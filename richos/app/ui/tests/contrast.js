@@ -716,6 +716,32 @@ const SURFACES = [
       await p.click('.nav-thread[data-thread-id="hiring"]');
       await atHiringThread(p);
       await pageSettled(p);
+      // RichBrief uses generated chevrons for More. Exercise both states
+      // in the message renderer so the generated-text audit measures them.
+      await p.evaluate(() => {
+        const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+        bridge.invoke = async (cmd, args) => {
+          if (cmd !== "meeting_passage") return invoke(cmd, args);
+          const recent = args.session === "latest";
+          return {call:args.session, companyId:"northwind", date:recent ? "April 9" : "April 2",
+            startsAt:recent ? 1800000000000 : 1799395200000, title:"Hiring review",
+            words:recent ? "The interviews are booked." : "The shortlist is ready.",
+            speaker:"Speaker not identified", available:false};
+        };
+        for (let i = 0; i < 2; i++) {
+          const answer = document.createElement("div");
+          answer.className = "tl-prose";
+          document.querySelector("#messages .tl-turn").append(answer);
+          window.RichTimeline.renderMarkdownInto(answer,
+            "Hiring update.\n\n`brief-source prior 1 00:05`\n\n`brief-source latest 2 00:09`\n\nThe dates are in the notes.");
+          window.RichMeetingNotes.decorate(answer);
+        }
+      });
+      const more = p.locator("#messages .rb-dated .rb-more");
+      await more.nth(1).locator("summary").click();
+      await p.waitForSelector("#messages .rb-more[open] summary");
+      await p.waitForSelector("#messages .rb-more:not([open]) summary");
+      await pageSettled(p);
       await assertStillHiring(p, "thread");
     },
   },
