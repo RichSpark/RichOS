@@ -850,6 +850,33 @@ async function main() {
     await page.close();
   });
 
+  await run.check("older notes keep their links and editable items even with missing or mismatched sections", async () => {
+    const page = await open("light", {});
+    for (const partial of [false,true]) {
+      await page.evaluate(async partial => {
+        const host = document.createElement("div");
+        host.id = "old-record";
+        const first = '<p><strong>Decisions:</strong> Agreed. <button class="cc-source">Source 02:04</button></p>';
+        const other = partial ? '<p><strong>Your actions:</strong></p><ul><li>Send both</li></ul>' : '<p>Send both</p>';
+        host.innerHTML = '<div class="tl-prose">' + first + other + '</div><div class="actions"></div>';
+        document.body.append(host);
+        const actions = host.querySelector(".actions");
+        const notes = "**Decisions:** Agreed. Source 02:04\n\n**Your actions:**\n- Send by May 4.\n- Send the rest.";
+        await window.RichCallActions.notes(actions, {id:"old",companyId:"west",title:"Review"}, notes);
+      },partial);
+      const host = page.locator("#old-record");
+      assertEqual(await host.locator(".cc-source").count(),1);
+      assertEqual(await host.getByRole("button",{name:"Correct",exact:true}).count(),3);
+      assertEqual(await host.getByRole("button",{name:"Done",exact:true}).count(),1);
+      const dated = host.locator(".ca-line").filter({hasText:"Send by May 4."});
+      assertEqual(await dated.getByText("Done",{exact:true}).count(),1);
+      await dated.getByText("Correct",{exact:true}).click();
+      assertEqual(await host.getByLabel("Correct this line").inputValue(),"Send by May 4.");
+      await host.evaluate(n=>n.remove());
+    }
+    await page.close();
+  });
+
   await run.check("search separates similar invitation names without mixing companies", async () => {
     const page = await open("dark", {});
     await page.evaluate(() => {

@@ -48,9 +48,10 @@
       return p.matches(".tl-md-p, p") && label?.nodeName === "STRONG" &&
         SECTIONS.includes(label.textContent.trim().replace(/:$/, ""));
     });
-    if (paragraphs.length !== groups.length || !groups.length) return [];
+    if (!groups.length) return [];
     const drawn = [];
-    for (const [i, p] of paragraphs.entries()) {
+    const mapped = new Set();
+    for (const [i, p] of (paragraphs.length === groups.length ? paragraphs : []).entries()) {
       const { section, lines } = groups[i];
       const label = p.firstChild;
       if (label.textContent.trim() !== section + ":" || !lines.length) continue;
@@ -59,6 +60,7 @@
       if (p.querySelectorAll("strong").length > 1 && p.textContent.includes("\n")) continue;
       const targets = [...(inline ? [p] : []), ...Array.from(list?.children || [])];
       if (targets.length !== lines.length) continue;
+      mapped.add(i);
       const block = el("section", "ca-section");
       const contents = el("ul", "ca-lines");
       block.append(el("h4", null, section), contents);
@@ -76,6 +78,25 @@
       }
       p.remove();
       list?.remove();
+    }
+    // Older Markdown can merge two headings into one paragraph or
+    // split a bullet over several nodes. Never attach the wrong button to
+    // those words. Preserve the original and its links, then show only the
+    // unmapped items with their own controls, using the saved line indices.
+    for (const [i, {section, lines}] of groups.entries()) {
+      if (mapped.has(i)) continue;
+      const list = el("ul", "ca-lines");
+      for (const item of lines) {
+        if (!item.raw || item.raw === "None recorded.") continue;
+        const line = el("li", "ca-line");
+        line.append(el("div", "ca-words", editable(item.raw)));
+        list.append(line);
+        drawn.push({line, item:{...item, section}});
+      }
+      if (!list.childElementCount) continue;
+      const block = el("section", "ca-section");
+      block.append(el("h4", null, section), list);
+      prose.append(block);
     }
     // The heading already gives this title and date. Keep any other
     // introductory text, especially a warning about a partial recording.
