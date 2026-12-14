@@ -72,6 +72,10 @@ pub struct Change {
     pub before: String,
     pub after: String,
     pub source: Source,
+    /// The whole line of the notes that holds this change now (a later change to the same line
+    /// moves it): what Undo and a rewrite act on, so another item with the same words never is.
+    #[serde(default)]
+    pub line: String,
     /// His own words, when Rich made the change from them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
@@ -91,8 +95,8 @@ impl Change {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "op")]
 enum Op {
-    Add { change: Change },
-    Undo { id: String, at: u64, by: Source },
+    Add { change: Change, reline: (String, String) },
+    Undo { id: String, at: u64, by: Source, reline: (String, String) },
 }
 
 /// A save in progress: what it does, and the notes it leaves when `brief.md` was replaced.
@@ -123,13 +127,23 @@ impl History {
         format!("c{}", n + 1)
     }
     fn commit(&mut self, op: Op) {
+        // Every confirmed change on the line that changed is on its new text now.
+        let reline = |changes: &mut Vec<Change>, (from, to): &(String, String)| {
+            for c in changes.iter_mut().filter(|c| c.active() && &c.line == from) {
+                c.line = to.clone();
+            }
+        };
         match op {
-            Op::Add { change } => self.changes.push(change),
-            Op::Undo { id, at, by } => {
+            Op::Add { change, reline: moved } => {
+                reline(&mut self.changes, &moved);
+                self.changes.push(change);
+            }
+            Op::Undo { id, at, by, reline: moved } => {
                 if let Some(c) = self.changes.iter_mut().find(|c| c.id == id) {
                     c.undone_at = Some(at);
                     c.undone_by = Some(by);
                 }
+                reline(&mut self.changes, &moved);
             }
         }
     }
@@ -254,6 +268,48 @@ fn occurrences(text: &str, part: &str) -> usize {
     if part.is_empty() { 0 } else { text.matches(part).count() }
 }
 
+/// The whole line that holds `part` (which is in `text` once).
+fn line_of<'a>(text: &'a str, part: &str) -> Option<&'a str> {
+    text.lines().find(|line| line.contains(part))
+}
+
+fn same_lines(text: &str, line: &str) -> usize {
+    text.lines().filter(|l| *l == line).count()
+}
+
+/// `text` with its one line `from` replaced by `to`, every other byte kept.
+fn replace_line(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(text.len() + to.len());
+    let mut done = false;
+    for piece in text.split_inclusive('\n') {
+        let (body, end) = piece.strip_suffix('\n').map_or((piece, ""), |b| (b, "\n"));
+        if !done && body == from {
+            out.push_str(to);
+            done = true;
+        } else {
+            out.push_str(body);
+        }
+        out.push_str(end);
+    }
+    out
+}
+
+/// What Undo puts back on the change's own line, or `None` when that line no longer carries it.
+fn undone_line(change: &Change) -> Option<String> {
+    let mark = match change.kind {
+        // A Done is its mark at the item's end: Undo takes the mark away, whatever else changed.
+        Kind::Done => change.after.get(change.before.trim_end().len()..)?,
+        Kind::Correct => change.after.as_str(),
+    };
+    if occurrences(&change.line, mark) != 1 {
+        return None;
+    }
+    Some(match change.kind {
+        Kind::Done => change.line.replacen(mark, "", 1),
+        Kind::Correct => change.line.replacen(&change.after, &change.before, 1),
+    })
+}
+
 /// Save one operation: record it, replace the notes, commit. On a failed step the notes are put
 /// back as they were and the save is dropped.
 fn save(first: &Path, mut history: History, old: &str, new: String, op: Op) -> Result<History, Refused> {
@@ -298,6 +354,9 @@ fn said(value: Option<&str>) -> Option<String> {
 pub fn correct(first: &Path, before: &str, after: &str, source: Source, words: Option<&str>, now: u64) -> Result<Saved, Refused> {
     let before = text(before, "say which text in the notes changes.")?;
     let after = text(after, "say what the notes should say instead.")?;
+    if before.contains('\n') || after.contains('\n') {
+        return Err(Refused::Invalid("change one line of the notes at a time."));
+    }
     if before == after {
         return Err(Refused::Invalid("the new text is the same as the old."));
     }
@@ -307,6 +366,9 @@ pub fn correct(first: &Path, before: &str, after: &str, source: Source, words: O
 /// **Done**: the item, exactly as the notes have it, is closed on his word with the date he gave.
 pub fn done(first: &Path, item: &str, on: &str, source: Source, words: Option<&str>, now: u64) -> Result<Saved, Refused> {
     let item = text(item, "say which item is done.")?;
+    if item.contains('\n') {
+        return Err(Refused::Invalid("say one item of the notes."));
+    }
     let on = on.trim();
     if on.is_empty() || on.len() > MAX_ON {
         return Err(Refused::Invalid("say the date it was done."));
@@ -330,9 +392,14 @@ fn change(first: &Path, kind: Kind, before: String, after: String, source: Sourc
     if kind == Kind::Done && old.contains(&format!("{} (Done ", before.trim_end())) {
         return Err(Refused::AlreadyDone);
     }
-    let new = old.replacen(&before, &after, 1);
-    let change = Change { id: history.next_id(), kind, before, after, source, said: said(words), at: now, undone_at: None, undone_by: None };
-    save(first, history, &old, new.clone(), Op::Add { change: change.clone() })?;
+    let line_before = line_of(&old, &before).ok_or(Refused::NotFound)?.to_string();
+    if same_lines(&old, &line_before) != 1 {
+        return Err(Refused::Ambiguous(same_lines(&old, &line_before)));
+    }
+    let line_after = line_before.replacen(&before, &after, 1);
+    let new = replace_line(&old, &line_before, &line_after);
+    let change = Change { id: history.next_id(), kind, before, after, source, line: line_after.clone(), said: said(words), at: now, undone_at: None, undone_by: None };
+    save(first, history, &old, new.clone(), Op::Add { change: change.clone(), reline: (line_before, line_after) })?;
     Ok(Saved { change, notes: new })
 }
 
@@ -343,26 +410,33 @@ pub fn undo(first: &Path, id: &str, by: Source, now: u64) -> Result<Saved, Refus
     let history = recover_locked(first).map_err(|e| Refused::Failed(e.to_string()))?;
     let change = history.changes.iter().find(|c| c.id == id && c.active()).cloned().ok_or(Refused::NoChange)?;
     let old = read_notes(first)?;
-    if occurrences(&old, &change.after) != 1 {
+    // Undo acts on the change's own line, never on the same words elsewhere in the notes.
+    if same_lines(&old, &change.line) != 1 {
         return Err(Refused::Conflict);
     }
-    let new = old.replacen(&change.after, &change.before, 1);
-    let saved = save(first, history, &old, new.clone(), Op::Undo { id: id.to_string(), at: now, by })?;
+    let restored = undone_line(&change).ok_or(Refused::Conflict)?;
+    let new = replace_line(&old, &change.line, &restored);
+    let reline = (change.line.clone(), restored);
+    let saved = save(first, history, &old, new.clone(), Op::Undo { id: id.to_string(), at: now, by, reline })?;
     let change = saved.changes.iter().find(|c| c.id == id).cloned().unwrap_or(change);
     Ok(Saved { change, notes: new })
 }
 
-/// Reapply one confirmed change to rewritten notes. Its `after` text already there (the writer
-/// was told the change) carries it; otherwise its `before` text must appear exactly once outside
-/// any `after` text, and is replaced. Anything else is ambiguous and refuses.
+/// Reapply one confirmed change to rewritten notes. The confirmed line itself, whole, carries it
+/// (the writer was told it); otherwise its earlier text must be in the rewrite exactly once, and
+/// only that place changes. The new words somewhere else never count: they may be another item.
 fn reapply(text: &str, change: &Change) -> Option<String> {
-    let pieces: Vec<&str> = text.split(change.after.as_str()).collect();
-    let found: usize = pieces.iter().map(|p| occurrences(p, &change.before)).sum();
-    match found {
-        1 => Some(pieces.iter().map(|p| p.replacen(&change.before, &change.after, 1)).collect::<Vec<_>>().join(&change.after)),
-        0 if pieces.len() > 1 => Some(text.to_string()),
-        _ => None,
+    if !change.line.is_empty() && same_lines(text, &change.line) == 1 {
+        return Some(text.to_string());
     }
+    if occurrences(text, &change.before) != 1 {
+        return None;
+    }
+    let line = line_of(text, &change.before)?;
+    if change.kind == Kind::Done && line.contains(" (Done ") {
+        return None;
+    }
+    Some(replace_line(text, line, &line.replacen(&change.before, &change.after, 1)))
 }
 
 /// Every confirmed change carried onto rewritten notes, in the order they were made, or `None`
@@ -371,9 +445,15 @@ pub fn carry(history: &History, rewritten: &str) -> Option<String> {
     history.active().try_fold(rewritten.to_string(), |text, change| reapply(&text, change))
 }
 
-/// What the meeting writer is told was confirmed, so a rewrite keeps it: `(before, after)`.
-pub fn confirmed(first: &Path) -> Vec<(String, String)> {
-    recover(first).map(|h| h.active().map(|c| (c.before.clone(), c.after.clone())).collect()).unwrap_or_default()
+/// What the meeting writer is told was confirmed, so a rewrite keeps it: each confirmed line, once.
+pub fn confirmed(first: &Path) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for c in recover(first).map(|h| h.active().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+        if !c.line.is_empty() && !lines.contains(&c.line) {
+            lines.push(c.line);
+        }
+    }
+    lines
 }
 
 /// Said as a failed rewrite: the confirmed notes are kept and Try again offers the rewrite again.
@@ -531,17 +611,19 @@ mod tests {
     #[test]
     fn an_interrupted_save_is_finished_or_dropped_from_what_the_notes_say() {
         let dir = meeting("recover");
-        let change = Change { id: "c1".into(), kind: Kind::Correct, before: "ten".into(), after: "twelve".into(), source: Source::Rich, said: None, at: 5, undone_at: None, undone_by: None };
+        let line = "**Decisions:** Keep the pilot at twelve seats.".to_string();
+        let change = Change { id: "c1".into(), kind: Kind::Correct, before: "ten".into(), after: "twelve".into(), source: Source::Rich, line: line.clone(), said: None, at: 5, undone_at: None, undone_by: None };
+        let reline = ("**Decisions:** Keep the pilot at ten seats.".to_string(), line.clone());
         let corrected = NOTES.replace("ten", "twelve");
         // Quit after the history said "saving" and before the notes were replaced: dropped.
-        write(&dir, &History { changes: vec![], saving: Some(Saving { op: Op::Add { change: change.clone() }, notes: corrected.clone() }) }).unwrap();
+        write(&dir, &History { changes: vec![], saving: Some(Saving { op: Op::Add { change: change.clone(), reline: reline.clone() }, notes: corrected.clone() }) }).unwrap();
         assert!(recover(&dir).unwrap().changes.is_empty());
         assert!(read(&dir).unwrap().saving.is_none());
         // Quit after the notes were replaced and before the commit: committed.
-        write(&dir, &History { changes: vec![], saving: Some(Saving { op: Op::Add { change }, notes: corrected.clone() }) }).unwrap();
+        write(&dir, &History { changes: vec![], saving: Some(Saving { op: Op::Add { change, reline }, notes: corrected.clone() }) }).unwrap();
         write_notes(&dir, &corrected).unwrap();
         assert_eq!(recover(&dir).unwrap().changes.len(), 1);
-        assert_eq!(confirmed(&dir), vec![("ten".to_string(), "twelve".to_string())]);
+        assert_eq!(confirmed(&dir), vec![line]);
         cleanup(&dir);
     }
 
@@ -570,6 +652,45 @@ mod tests {
         assert_eq!(write_regenerated(&dir, &twice), Err(CONFLICT.to_string()));
         assert_eq!(notes(&dir), carried);
         let _ = confirmed_notes;
+        cleanup(&dir);
+    }
+
+    /// Review rv-20261214T081719Z-d574f13a-cc36 #3: the new words already in another item must
+    /// never count as the correction carried, or the corrected item quietly goes back.
+    #[test]
+    fn a_rewrite_never_takes_the_new_words_in_another_item_for_the_correction() {
+        let dir = meeting("other-item");
+        let text = "**Draft · 1 May 2027**\n\n**Decisions:** Budget review on May 14.\n\n**Your actions:**\n- Send the draft by May 4.\n";
+        meeting_notes::write_brief(&dir, text.trim_end()).unwrap();
+        correct(&dir, "by May 4", "by May 14", Source::Rich, None, 1).unwrap();
+        let confirmed_notes = std::fs::read_to_string(dir.join(BRIEF_FILE)).unwrap();
+        let rewritten = "**Draft · 1 May 2027**\n\n**Decisions:** Budget review on May 14.\n\n**Your actions:**\n- Send the draft by 4 May.\n";
+        assert_eq!(write_regenerated(&dir, rewritten), Err(CONFLICT.to_string()));
+        assert_eq!(std::fs::read_to_string(dir.join(BRIEF_FILE)).unwrap(), confirmed_notes, "the confirmed notes stay");
+        // The writer copied the confirmed line: carried as it is.
+        let copied = rewritten.replace("- Send the draft by 4 May.", "- Send the draft by May 14.");
+        write_regenerated(&dir, &copied).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(BRIEF_FILE)).unwrap(), copied);
+        cleanup(&dir);
+    }
+
+    /// Review rv-20261214T081719Z-d574f13a-cc36 #4: Undo reverses the change on its own item,
+    /// whatever other items say, and a Done undone after its item was corrected reopens it with
+    /// the corrected words.
+    #[test]
+    fn undo_acts_on_the_changed_item_only() {
+        let dir = meeting("undo-item");
+        let text = "**Draft · 1 May 2027**\n\n**Decisions:** Budget review on May 14.\n\n**Your actions:**\n- Send the draft by May 4.\n";
+        meeting_notes::write_brief(&dir, text.trim_end()).unwrap();
+        let fix = correct(&dir, "by May 4", "by May 14", Source::CallPage, None, 1).unwrap();
+        undo(&dir, &fix.change.id, Source::CallPage, 2).unwrap();
+        assert_eq!(notes(&dir), text);
+        let closed = done(&dir, "Send the draft by May 4.", "3 May 2027", Source::Rich, None, 3).unwrap();
+        correct(&dir, "by May 4", "by May 6", Source::Rich, None, 4).unwrap();
+        assert!(notes(&dir).contains("- Send the draft by May 6. (Done 3 May 2027.)\n"));
+        undo(&dir, &closed.change.id, Source::CallPage, 5).unwrap();
+        assert!(notes(&dir).contains("- Send the draft by May 6.\n"), "reopened with the corrected date: {}", notes(&dir));
+        assert!(notes(&dir).contains("Budget review on May 14."));
         cleanup(&dir);
     }
 

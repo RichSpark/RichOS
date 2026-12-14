@@ -158,9 +158,9 @@ pub struct MeetingFacts {
 }
 
 /// The one writer prompt. `transcript` is `transcript.md` as the pipeline wrote it, whole.
-/// `confirmed`: the CEO's confirmed changes to this meeting's earlier notes, `(before, after)`
-/// (`brief_changes`), so a rejoin's or a Retry's rewrite keeps them.
-pub fn writer_prompt(engine: &Path, facts: &MeetingFacts, transcript: &str, confirmed: &[(String, String)]) -> std::io::Result<String> {
+/// `confirmed`: the lines of this meeting's earlier notes the CEO confirmed (`brief_changes`), so
+/// a rejoin's or a Retry's rewrite keeps them word for word.
+pub fn writer_prompt(engine: &Path, facts: &MeetingFacts, transcript: &str, confirmed: &[String]) -> std::io::Result<String> {
     let instructions = std::fs::read_to_string(engine.join("app/meeting-writer.md"))?;
     let mut facts = serde_json::json!({
         "date": facts.date_line,
@@ -170,7 +170,7 @@ pub fn writer_prompt(engine: &Path, facts: &MeetingFacts, transcript: &str, conf
         "warnings": facts.warnings,
     });
     if !confirmed.is_empty() {
-        facts["confirmedChanges"] = confirmed.iter().map(|(before, after)| serde_json::json!({"before": before, "after": after})).collect();
+        facts["confirmedLines"] = serde_json::json!(confirmed);
     }
     Ok(format!(
         "{}\n\n<meeting-facts>\n{}\n</meeting-facts>\n\n<transcript>\n{}\n</transcript>\n",
@@ -722,10 +722,10 @@ mod tests {
 
     #[test]
     fn a_rewrite_is_told_his_confirmed_changes_and_a_first_write_is_not() {
-        let p = writer_prompt(&engine(), &facts(), "x", &[("by March 2".into(), "by March 9".into())]).unwrap();
-        assert!(p.contains(r#""confirmedChanges":[{"after":"by March 9","before":"by March 2"}]"#), "{p}");
-        assert!(p.contains("write its `after` text exactly as given and never its `before` text"));
-        assert!(!writer_prompt(&engine(), &facts(), "x", &[]).unwrap().contains(r#""confirmedChanges""#));
+        let p = writer_prompt(&engine(), &facts(), "x", &["- Send the terms by March 9.".into()]).unwrap();
+        assert!(p.contains(r#""confirmedLines":["- Send the terms by March 9."]"#), "{p}");
+        assert!(p.contains("write that line exactly as given, word for word"));
+        assert!(!writer_prompt(&engine(), &facts(), "x", &[]).unwrap().contains(r#""confirmedLines""#));
     }
 
     #[test]
