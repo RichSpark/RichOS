@@ -30,7 +30,7 @@ STEPS (steps in the guest, never on the host's screen):
   prompt       another process starts using the microphone: the app offers Take Notes at the top right;
                nothing records until it is pressed (no capture process, no session folder)
   record       Take Notes pressed: "Recording meeting"; speech played into the microphone
-  stop         Stop pressed on the panel: the recording ends; Rich posts the notes in the conversation
+  stop         Finish meeting pressed once on the panel: the recording ends; Rich posts the notes in the conversation
                and the transcript is in the Output panel
   settings     Settings carries "Start meeting notes" and "Pause meeting prompts"; Pause on: another
                mic user raises no prompt; Start meeting notes from Settings records; its row reads
@@ -337,8 +337,7 @@ def build_walk(folders, guest):
             return ev
 
         def stop(self):
-            self.panel_press('Stop')
-            self.panel_press('Stop recording')
+            self.panel_press('Finish meeting')
             if not self.wait_log('StopCapture', 40):
                 raise StepFailed('Stop pressed, no StopCapture in the log')
             self.stop_mic()

@@ -4160,9 +4160,10 @@
           emit("meeting-state", structuredClone(meetingNotes));
           return null;
         case "meeting_start_or_stop":
-          meetingCalls.push({ cmd });
-          if (meetingNotes.recording) Object.assign(meetingNotes, { recording: false, startedAt: null });
-          else Object.assign(meetingNotes, { recording: true, startedAt: Date.now() });
+          // As meetings.rs `start_or_finish`: a press that no longer fits changes nothing.
+          meetingCalls.push({ cmd, intent: args.intent || null });
+          if (meetingNotes.recording && args.intent !== "start") Object.assign(meetingNotes, { recording: false, startedAt: null });
+          else if (!meetingNotes.recording && args.intent !== "finish") Object.assign(meetingNotes, { recording: true, startedAt: Date.now() });
           emit("meeting-state", structuredClone(meetingNotes));
           return structuredClone(meetingNotes);
         case "meeting_set_paused":

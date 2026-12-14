@@ -283,7 +283,8 @@ impl CaptureRun {
             date_line: date_line(self.started_at),
             started_at: self.started_at,
             ended_at,
-            stopped_early: self.stop == Some(EndReason::StoppedEarly),
+            // Finish meeting is the normal end of a meeting, never "stopped early" (PRD line 33).
+            stopped_early: false,
             manual: self.manual,
             entity: self.entity.clone(),
             thread: self.thread.clone(),
@@ -752,6 +753,14 @@ impl Meetings {
     // ---- what the monitor decided ------------------------------------------------------------
 
     fn apply(&self, actions: Vec<Action>) {
+        self.apply_pressed(actions, false)
+    }
+
+    /// The monitor's decisions; `own_start`: they answer a start he pressed with no prompt up
+    /// (Settings, RichBrief's page), so the recording is filed as his own start is filed, in the
+    /// company conversation on screen, also when it is bound to the call still on the microphone
+    /// and so ends with it (review rv-20261214T081838Z-663b1559-d096 #2).
+    fn apply_pressed(&self, actions: Vec<Action>, own_start: bool) {
         let notes_taken = takes_notes(&actions);
         for action in actions {
             // One line per decision, so a walk's app log says what the monitor did and when.
@@ -778,7 +787,7 @@ impl Meetings {
                         self.show(PanelView::Hidden);
                     }
                 }
-                Action::StartCapture { title, event_id, manual } => self.start_capture(title, event_id, manual),
+                Action::StartCapture { title, event_id, manual } => self.start_capture(title, event_id, manual, own_start),
                 Action::Recognized { title, event_id } => {
                     let mut guard = self.inner.lock().unwrap();
                     let inner = &mut *guard;
@@ -1035,13 +1044,13 @@ impl Meetings {
 
     // ---- the capture -------------------------------------------------------------------------
 
-    fn start_capture(&self, title: Option<String>, event_id: Option<String>, manual: bool) {
+    fn start_capture(&self, title: Option<String>, event_id: Option<String>, manual: bool, own_start: bool) {
         let known = event_id.as_ref().filter(|_| !manual).and_then(|e| self.inner.lock().unwrap().continued.get(e).cloned());
         let (Scope { zone, entity, thread, continues }, filing) = match (known.as_ref(), crate::call_filing_host::get(&self.app)) {
             (None, Some(calls)) => {
                 // Where it goes is the ladder's answer at the last calendar sync, or his choice;
                 // the conversation on screen no longer decides (design piece 3).
-                let (filing, here) = calls.start(event_id.as_deref(), manual, self.active_scope());
+                let (filing, here) = calls.start(event_id.as_deref(), manual || own_start, self.active_scope());
                 let entity = filing.home.as_ref().and_then(Home::company).map(str::to_string);
                 let zone = meeting_zone(&self.corpus_root(), entity.as_deref());
                 (Scope { zone, entity, thread: here, continues: None }, filing)
@@ -1228,7 +1237,7 @@ impl Meetings {
             code,
             match finished.stop {
                 Some(EndReason::CallEnded) => "the call ended",
-                Some(EndReason::StoppedEarly) => "stopped early",
+                Some(EndReason::Finished) => "finished",
                 None => "by itself",
             },
             finished.dir.as_deref().map(Path::display).map(|d| d.to_string()).unwrap_or_else(|| "none".into())
@@ -1305,7 +1314,7 @@ impl Meetings {
             eprintln!("[richos] meeting notes: the recorder closed without naming its session");
             return;
         };
-        let facts = run.facts(exited_at);
+        let facts = ended_facts(&run, exited_at);
         eprintln!(
             "[richos] meeting notes: recorded {} ({}, company {}, partial: {}) into {}",
             facts.title.as_deref().unwrap_or("a call"),
@@ -2032,8 +2041,19 @@ pub fn quit(app: &AppHandle) {
     }
 }
 
+/// What a closed recording's `meeting.json` says: a normal end (the call ended, or Finish meeting)
+/// as it is, and a recorder that ended by itself, told by nobody, cut off where it ended (PRD line
+/// 33: "Distinguish normal finish from a cut-off recording").
+fn ended_facts(run: &CaptureRun, ended_at: u64) -> MeetingFacts {
+    let mut facts = run.facts(ended_at);
+    if run.stop.is_none() && !facts.warnings.iter().any(|w| w == meeting_notes::ENDED_BY_ITSELF_WARNING) {
+        facts.warnings.push(meeting_notes::ENDED_BY_ITSELF_WARNING.to_string());
+    }
+    facts
+}
+
 /// What a quit writes as a recording's `meeting.json`: one already told to stop (the call ended,
-/// or Stop) ended where it was told to; one still running is cut short by the quit, and its notes
+/// or Finish meeting) ended where it was told to; one still running is cut short by the quit, and its notes
 /// say so. Nothing for a recorder that never started writing.
 fn quit_facts(run: &CaptureRun, now: u64) -> Option<MeetingFacts> {
     let dir = run.dir.as_deref().filter(|_| run.recording)?;
@@ -2383,7 +2403,8 @@ pub fn capturing(app: &AppHandle) -> bool {
     meetings(app).is_ok_and(|m| m.inner.lock().map_or(true, |i| i.audio_busy()))
 }
 
-/// A press on the panel: `take` (Take Notes), `not-this-one` (the voice bar's ×), `stop`, `retry`.
+/// A press on the panel: `take` (Take Notes), `not-this-one` (the voice bar's ×), `finish`
+/// (Finish meeting), `retry`.
 #[richos_command::command]
 pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -> Result<(), String> {
     let m = meetings(&app)?;
@@ -2413,11 +2434,16 @@ pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -
     let input = answer_input(&answer)?;
     let (actions, view) = {
         let mut inner = m.inner.lock().unwrap();
-        if answer == "stop" && !match inner.view {
+        // A repeated or stale Finish meeting, against a recording that is not the one on the
+        // panel now, is ignored: it never finishes the next recording (PRD line 33).
+        if answer == "finish" && !match inner.view {
             PanelView::Recording { started_at: start, .. } => started_at == Some(start),
             PanelView::Starting => started_at.is_none(),
             _ => false,
-        } { return Err("That recording has changed.".into()); }
+        } {
+            eprintln!("[richos] meeting notes: a Finish meeting press for a recording that is no longer on the panel was ignored");
+            return Ok(());
+        }
         let actions = inner.monitor.input(input);
         log_prompt_actions(&inner.monitor, &actions);
         (actions, inner.view.clone())
@@ -2439,7 +2465,7 @@ fn answer_input(answer: &str) -> Result<Input, String> {
         "take" => Ok(Input::TakeNotes),
         "retry" => Ok(Input::Retry),
         "not-this-one" => Ok(Input::NotThisOne),
-        "stop" => Ok(Input::Stop),
+        "finish" => Ok(Input::Stop),
         other => Err(format!("unknown answer {other}")),
     }
 }
@@ -2451,18 +2477,45 @@ fn hides_panel(answer: &str, view: &PanelView, actions: &[Action]) -> bool {
     answer == "not-this-one" && (actions.is_empty() || matches!(view, PanelView::Problem { .. }))
 }
 
-/// Settings: "Start meeting notes" (or, while recording, "Stop meeting notes").
+/// Settings and RichBrief's page: "Start meeting notes" (`intent` "start", Take Notes with no
+/// prompt) or, while recording, "Stop meeting notes" (`intent` "finish", Finish meeting, naming the
+/// recording the button showed by its `started_at`). A press whose intent no longer fits, a second
+/// start while one records or a finish for a recording that is not running any more, changes
+/// nothing: a double press never starts an unasked recording or finishes the next one.
 #[richos_command::command]
-pub fn meeting_start_or_stop(app: AppHandle) -> Result<MeetingState, String> {
+pub fn meeting_start_or_stop(app: AppHandle, intent: Option<String>, started_at: Option<u64>) -> Result<MeetingState, String> {
     let m = meetings(&app)?;
-    let actions = {
+    let (actions, own_start) = {
         let mut inner = m.inner.lock().unwrap();
-        let actions = if inner.capture.is_some() { inner.monitor.input(Input::Stop) } else { inner.monitor.input(Input::ManualStart) };
+        let own_start = inner.monitor.nothing_up();
+        let input = match start_or_finish(intent.as_deref(), inner.capture.as_ref().map(|c| c.recording.then_some(c.started_at)), started_at)? {
+            Some(input) => input,
+            None => {
+                eprintln!("[richos] meeting notes: a {} press that no longer fits the recording was ignored", intent.as_deref().unwrap_or("start or stop"));
+                drop(inner);
+                return Ok(m.state());
+            }
+        };
+        let actions = inner.monitor.input(input);
         log_prompt_actions(&inner.monitor, &actions);
-        actions
+        (actions, own_start)
     };
-    m.apply(actions);
+    m.apply_pressed(actions, own_start);
     Ok(m.state())
+}
+
+/// The monitor input a Start or Stop meeting notes press is, or None when it no longer fits.
+/// `current` is the running recording (`Some(None)` while it is still starting, `Some(Some(t))`
+/// once recording since `t`), `shown` the recording the pressed button showed.
+fn start_or_finish(intent: Option<&str>, current: Option<Option<u64>>, shown: Option<u64>) -> Result<Option<Input>, String> {
+    Ok(match (intent, current) {
+        (Some("start") | None, None) => Some(Input::ManualStart),
+        (Some("start"), Some(_)) => None,
+        (Some("finish"), Some(running)) => (running == shown).then_some(Input::Stop),
+        (Some("finish"), None) => None,
+        (None, Some(_)) => Some(Input::Stop),
+        (Some(other), _) => return Err(format!("unknown meeting notes press {other}")),
+    })
 }
 
 /// Settings: "Pause meeting prompts" and the chip's Resume.
@@ -2780,6 +2833,36 @@ mod tests {
         assert!(take_run(&mut capture, &mut draining, 20).is_none());
     }
 
+    /// PRD line 33: a normal finish is not "stopped early", and a recorder that ended by itself is
+    /// a cut-off recording whose notes say so.
+    #[test]
+    fn finish_meeting_is_a_normal_end_and_a_recorder_ending_by_itself_is_cut_off() {
+        let mut finished = run(40);
+        finished.stop = Some(EndReason::Finished);
+        let facts = ended_facts(&finished, 9_000);
+        assert!(!facts.stopped_early && facts.warnings.is_empty(), "{facts:?}");
+        let mut ended = run(41);
+        ended.stop = Some(EndReason::CallEnded);
+        assert!(ended_facts(&ended, 9_000).warnings.is_empty());
+        let by_itself = run(42);
+        assert_eq!(ended_facts(&by_itself, 9_000).warnings, vec![meeting_notes::ENDED_BY_ITSELF_WARNING.to_string()]);
+    }
+
+    /// A Start or Stop meeting notes press does what its button said, or nothing: a double press
+    /// never starts an unasked recording, and a stale Stop never finishes the next recording.
+    #[test]
+    fn a_start_or_finish_press_that_no_longer_fits_changes_nothing() {
+        assert_eq!(start_or_finish(Some("start"), None, None), Ok(Some(Input::ManualStart)));
+        assert_eq!(start_or_finish(Some("start"), Some(Some(5)), None), Ok(None), "a second start while recording");
+        assert_eq!(start_or_finish(Some("finish"), Some(Some(5)), Some(5)), Ok(Some(Input::Stop)));
+        assert_eq!(start_or_finish(Some("finish"), None, Some(5)), Ok(None), "a repeated finish: nothing to finish, nothing started");
+        assert_eq!(start_or_finish(Some("finish"), Some(Some(9)), Some(5)), Ok(None), "a stale finish against the next recording");
+        assert_eq!(start_or_finish(Some("finish"), Some(None), None), Ok(Some(Input::Stop)), "finishing while it starts");
+        assert_eq!(start_or_finish(None, None, None), Ok(Some(Input::ManualStart)));
+        assert_eq!(start_or_finish(None, Some(Some(5)), None), Ok(Some(Input::Stop)));
+        assert!(start_or_finish(Some("restart"), None, None).is_err());
+    }
+
     #[test]
     fn a_quit_during_a_recording_keeps_it_and_says_it_was_cut_short() {
         // Handover review rv-20261013T145354Z-da4ac5cf-c86a #1: Quit during a recording left it
@@ -2879,6 +2962,7 @@ mod tests {
         assert!(!hides_panel("retry", &problem, &[]));
         assert_eq!(answer_input("retry"), Ok(Input::Retry));
         assert_eq!(answer_input("take"), Ok(Input::TakeNotes));
+        assert_eq!(answer_input("finish"), Ok(Input::Stop));
         assert!(answer_input("aside").is_err());
     }
 }

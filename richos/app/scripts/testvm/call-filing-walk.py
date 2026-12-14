@@ -378,8 +378,7 @@ def build(folders, guest):
             rec = self.both('d-sure', 'Recording for')
             self.g(f'nohup {LABDIR}/mac-audio-lab play {LABDIR}/speech.wav --device "BlackHole 2ch" > {LABDIR}/near.log 2>&1 &')
             time.sleep(self.speech_seconds + 5)
-            self.panel_press('Stop')
-            self.panel_press('Stop recording')
+            self.panel_press('Finish meeting')
             self.stop_mic()
             if not self.wait_log('notes filed (own_address)', 900):
                 self.shot('filed-no-notes.png')
@@ -437,8 +436,7 @@ def build(folders, guest):
             rec = self.both('d-held', 'No company yet')
             self.g(f'nohup {LABDIR}/mac-audio-lab play {LABDIR}/speech.wav --device "BlackHole 2ch" > {LABDIR}/near2.log 2>&1 &')
             time.sleep(self.speech_seconds + 5)
-            self.panel_press('Stop')
-            self.panel_press('Stop recording')
+            self.panel_press('Finish meeting')
             self.stop_mic()
             end = time.monotonic() + 900
             outcome = None

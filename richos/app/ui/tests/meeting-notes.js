@@ -254,11 +254,37 @@ async function main() {
     await page.click("#mn-paused-chip");
     await page.locator("#bp-pause[aria-checked=false]").waitFor();
     assertEqual((await calls(page)).filter(c => c.cmd !== "meeting_state"), [
-      { cmd: "meeting_start_or_stop" },
+      { cmd: "meeting_start_or_stop", intent: "start" },
       { cmd: "meeting_set_paused", paused: true },
-      { cmd: "meeting_start_or_stop" },
+      { cmd: "meeting_start_or_stop", intent: "finish" },
       { cmd: "meeting_set_paused", paused: false },
     ]);
+    await page.close();
+  });
+
+
+  // Review rv-20261214T091902Z-04c957d8-279a #2: Finish puts Start where Stop was, so a double
+  // click or a repeated key there must not start another recording.
+  await run.check("a repeated Finish press on RichBrief's page never starts another recording", async () => {
+    const page = await open("dark", {});
+    await page.click("#nr-brief");
+    await page.click("#bp-start");
+    await page.locator("#bp-stop").waitFor();
+    await page.waitForTimeout(1600);
+    const box = await page.locator("#bp-stop").boundingBox();
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    await page.locator("#bp-start").waitFor();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    const presses = (await calls(page)).filter(c => c.cmd === "meeting_start_or_stop").map(c => c.intent);
+    assertEqual(presses, ["start", "finish"], "one start, one finish, nothing after");
+    assert(await page.evaluate(() => document.activeElement?.id !== "bp-start"), "the focus is not left on Start");
+    // A Start of its own, a moment later, starts at once.
+    await page.waitForTimeout(1000);
+    await page.click("#bp-start");
+    await page.locator("#bp-stop").waitFor();
+    const after = (await calls(page)).filter(c => c.cmd === "meeting_start_or_stop").map(c => c.intent);
+    assertEqual(after, ["start", "finish", "start"], "a deliberate Start one second after Finish starts");
     await page.close();
   });
 

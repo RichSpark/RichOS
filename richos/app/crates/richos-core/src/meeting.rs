@@ -26,14 +26,16 @@
 //! The scheduled end time, silence, muting, and a recording started before the call began.
 //! A recording started from a calendar prompt before anyone joined is UNARMED: it has no call
 //! yet, so nothing can end it until a call's microphone use starts (it then arms on that app)
-//! and stops again. A manual start (an in-person conversation) never arms: only Stop ends it.
+//! and stops again. A manual start (an in-person conversation) never arms: only Finish meeting
+//! (the `Stop` input) ends it. A start pressed after Finish meeting while that call's app still
+//! holds the microphone is the next meeting in that app: it arms on that call and ends with it.
 //!
 //! # One prompt, one recording, per call
 //!
 //! A calendar prompt and the microphone signal for the same meeting are one call: whichever
 //! comes first is the prompt, the other attaches to it (the calendar title replaces "Call
 //! detected in …"), when the call is in the app the meeting's link opens; a call in any other app
-//! is a different call and waits for its own prompt. Not this one, and Stop, hold for that call: it does not prompt again until
+//! is a different call and waits for its own prompt. Not this one, and Finish meeting, hold for that call: it does not prompt again until
 //! it has ended. The next call prompts normally. A calendar meeting he answered (Take Notes, Not
 //! this one, Stop) asks once: every call that begins during the meeting's own scheduled time, in
 //! the meeting link's app when the event names one ([`Scheduled::covers`]), is that meeting,
@@ -217,13 +219,16 @@ pub enum PromptKind {
     Unscheduled { app: String },
 }
 
-/// Why a recording ended.
+/// Why a recording ended. Both are a normal end; a recording that ended by itself (the capture
+/// failed or was cut off) is [`Input::CaptureEnded`], never one of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndReason {
     /// The call's app stopped using the microphone and stayed off for [`END_GRACE_MS`].
     CallEnded,
-    /// The CEO pressed Stop.
-    StoppedEarly,
+    /// The CEO pressed Finish meeting (richos-hq `docs/prds/2026-12-14-richbrief-everyday-meetings.md`,
+    /// line 33): one press ends RichBrief's recording and leaves the call alone, so the call may
+    /// still be on. It is the normal end of a meeting, not an early stop.
+    Finished,
 }
 
 /// What the app should do now.
@@ -246,8 +251,11 @@ pub enum Input {
     TakeNotes,
     /// "Not this one" (and the voice bar's ×): neither records, and the call does not prompt again.
     NotThisOne,
+    /// Finish meeting (the panel, the RichBrief page, Settings' "Stop meeting notes").
     Stop,
-    /// "Start meeting notes" in Settings (a meeting nothing detected, an in-person conversation).
+    /// Take Notes with no prompt up: RichBrief's page, Settings' "Start meeting notes" (a
+    /// meeting nothing detected, the next meeting in a call app still on the microphone, an
+    /// in-person conversation).
     ManualStart,
     /// The capture process ended by itself (failed, or its permission was revoked). The
     /// recording is over; the app reports what was saved.
@@ -326,7 +334,7 @@ enum Phase {
     /// The recording ended by itself and the problem card is up. The call is still followed, so
     /// "Try again" records it as before and still stops when it ends.
     Failed { call: Option<Call>, start: Start },
-    /// Declined or stopped early: this call does not prompt again until it ends. Always holds a
+    /// Declined or finished: this call does not prompt again until it ends. Always holds a
     /// call; with none to wait for, the state is Idle.
     Done { call: Call },
 }
@@ -406,6 +414,9 @@ pub struct MeetingMonitor {
     /// into that meeting again without asking (meet7b's report: a rejoin after notes started
     /// recorded nothing). Dropped with the answer.
     taking_notes: BTreeSet<String>,
+    /// The latest time the watcher or the clock gave, so a start pressed between two of them
+    /// knows when it began ([`MeetingMonitor::bind_to_call`]).
+    now: u64,
 }
 
 impl MeetingMonitor {
@@ -437,6 +448,11 @@ impl MeetingMonitor {
     pub fn is_prompting(&self) -> bool {
         matches!(self.phase, Phase::Prompting { .. })
     }
+    /// No prompt, recording or problem card is up (a finished or declined call may be held): a
+    /// start pressed now is his own, with no prompt it answers.
+    pub fn nothing_up(&self) -> bool {
+        matches!(self.phase, Phase::Idle | Phase::Done { .. })
+    }
     pub fn paused(&self) -> bool {
         self.paused
     }
@@ -456,6 +472,7 @@ impl MeetingMonitor {
 
     /// One watcher line, at `now`.
     pub fn watch(&mut self, line: &WatchLine, now: u64) -> Vec<Action> {
+        self.now = self.now.max(now);
         match line {
             WatchLine::Started { pid, family, app, .. } if !self.excluded.contains(pid) => self.mic_started(*pid, family, app.clone(), now),
             WatchLine::Stopped { pid, family, .. } if !self.excluded.contains(pid) => self.mic_stopped(*pid, family, now),
@@ -704,6 +721,7 @@ impl MeetingMonitor {
 
     /// The clock. Ends a call whose app has stayed off the microphone for [`END_GRACE_MS`].
     pub fn tick(&mut self, now: u64) -> Vec<Action> {
+        self.now = self.now.max(now);
         let mut out = vec![];
         if self.phase.call().is_some_and(|c| c.ended(now)) {
             out.extend(self.end_call(now));
@@ -854,6 +872,17 @@ impl MeetingMonitor {
         vec![]
     }
 
+    /// The held call, as the call of a recording started on it now: the meeting it was known to
+    /// be is over (finished or declined), so it is no meeting yet, and it began now. A calendar
+    /// meeting due from here on is then this recording's when it began close enough to it
+    /// ([`Call::is_meeting`]), and is told to it at the call's end ([`Action::Recognized`]).
+    fn bind_to_call(&self, mut call: Call) -> Call {
+        call.event = None;
+        call.meetings.clear();
+        call.since = self.now;
+        call
+    }
+
     pub fn input(&mut self, input: Input) -> Vec<Action> {
         let mut out = self.answer(input);
         // Declining or stopping may leave the state free: a call that waited prompts now.
@@ -900,27 +929,74 @@ impl MeetingMonitor {
                 vec![Action::HidePrompt, action]
             }
             (Input::ManualStart | Input::Retry, Phase::Idle | Phase::Done { .. }) => {
-                // A manual start never arms on a call: an in-person conversation has no app. A
-                // declined call is still followed (it never ends this recording, `tick`), so it
-                // does not prompt again after this recording either.
-                let declined = match &self.phase {
+                let held = match &self.phase {
                     Phase::Done { call } => Some(call.clone()),
                     _ => None,
                 };
-                let start = Start { manual: true, ..Start::default() };
-                let action = start.action();
-                self.phase = Phase::Recording { call: declined, start };
-                vec![action]
+                // A call that holds the microphone now: the held one (finished or declined, its
+                // app still on the microphone), else another app's call waiting behind it, such
+                // as a Meet joined inside a finished Zoom call's end grace (reviews B5 and
+                // rv-20261214T101934Z-21e9fad8-04bf #1). An explicit start records that call, and
+                // the app letting go of the microphone ends it, as any call's recording ends.
+                let live = match held.clone().filter(|c| !c.live.is_empty()) {
+                    Some(call) => Some(call),
+                    None => {
+                        let next = self.others.iter().filter(|(_, c)| !c.live.is_empty()).min_by_key(|(_, c)| c.since).map(|(f, _)| f.clone());
+                        next.and_then(|family| self.others.remove(&family))
+                    }
+                };
+                match live {
+                    Some(call) => {
+                        // The quiet held call, if it was not this one, waits with the others and is
+                        // forgotten when its end grace runs out.
+                        if let Some(quiet) = held.filter(|h| h.family != call.family) {
+                            self.others.entry(quiet.family.clone()).or_insert(quiet);
+                        }
+                        let call = self.bind_to_call(call);
+                        let start = Start::default();
+                        let action = start.action();
+                        self.phase = Phase::Recording { call: Some(call), start };
+                        vec![action]
+                    }
+                    None => {
+                        // No call holds the microphone (an in-person conversation): a manual
+                        // recording, ended only by a press. A held call is still followed (it never
+                        // ends this recording, `tick`), so it does not prompt again after it either.
+                        let start = Start { manual: true, ..Start::default() };
+                        let action = start.action();
+                        self.phase = Phase::Recording { call: held, start };
+                        vec![action]
+                    }
+                }
             }
             (Input::Stop, Phase::Recording { call, start }) => {
-                // Stopped early: this call does not prompt again until it ends. A calendar
+                // Finish meeting: this call does not prompt again until it ends. A calendar
                 // recording's meeting was answered by its Take Notes and stays answered, and a
-                // rejoin does not record it again.
+                // rejoin does not record it again (no automatic restart after a finish).
                 for id in start.event_id.iter().chain(call.as_ref().and_then(|c| c.event.as_ref())) {
                     self.taking_notes.remove(id);
                 }
+                // A calendar meeting that came due during this recording and has begun WAS this
+                // recording: finished, it is answered now, as the call's end would answer it, so it
+                // is never taken for the next recording on this call, nor recorded on a rejoin
+                // (review rv-20261214T081838Z-663b1559-d096 #1).
+                // Begun while the call still held the microphone: a call that let go before the
+                // meeting started was not it, as at the call's end (rv-20261214T091902Z #1).
+                let held_until = call.as_ref().and_then(|c| c.quiet_since).unwrap_or(self.now);
+                let was: Vec<Scheduled> = call.iter().flat_map(|c| c.meetings.values()).filter(|m| m.starts_at <= held_until).cloned().collect();
+                for meeting in &was {
+                    self.prompted_events.insert(meeting.event_id.clone());
+                    self.answered.insert(meeting.event_id.clone(), meeting.clone());
+                }
+                // A recording started before its meeting was known keeps that meeting's title and
+                // event, as the call's end gives them (rv-20261214T101934Z-21e9fad8-04bf #3).
+                let mut out = vec![];
+                if let Some(meeting) = was.iter().max_by_key(|m| m.starts_at).filter(|_| start.event_id.is_none()) {
+                    out.push(Action::Recognized { title: meeting.title.clone(), event_id: meeting.event_id.clone() });
+                }
                 self.phase = Phase::done(call);
-                vec![Action::StopCapture(EndReason::StoppedEarly)]
+                out.push(Action::StopCapture(EndReason::Finished));
+                out
             }
             (Input::CaptureEnded, Phase::Recording { call, start }) => {
                 self.phase = Phase::Failed { call: call.clone(), start: start.clone() };
@@ -1010,7 +1086,7 @@ mod tests {
         let mut m = MeetingMonitor::new();
         m.watch(&started(10, ZOOM, "zoom.us"), 0);
         m.input(Input::TakeNotes);
-        assert_eq!(m.input(Input::Stop), vec![Action::StopCapture(EndReason::StoppedEarly)]);
+        assert_eq!(m.input(Input::Stop), vec![Action::StopCapture(EndReason::Finished)]);
         assert_eq!(m.watch(&started(11, ZOOM, "zoom.us"), 6_000), vec![]);
         m.watch(&stopped(10, ZOOM), 9_000);
         m.watch(&stopped(11, ZOOM), 9_000);
@@ -1057,6 +1133,32 @@ mod tests {
         assert_eq!(m.tick(40 * 60_000 + END_GRACE_MS), vec![Action::StopCapture(EndReason::CallEnded)]);
     }
 
+    /// Blocker B5 of the everyday-meetings review: after Finish meeting the call app still holds
+    /// the microphone, so the call is held and does not prompt again. Take Notes for the next
+    /// meeting then records a recording that the call's end stops, never one that runs until
+    /// somebody remembers to press again.
+    #[test]
+    fn take_notes_after_finish_while_the_call_app_holds_the_microphone_ends_with_that_call() {
+        let mut m = MeetingMonitor::new();
+        m.watch(&started(10, ZOOM, "zoom.us"), 0);
+        m.input(Input::TakeNotes);
+        assert!(matches!(&m.input(Input::Stop)[..], [Action::StopCapture(_)]), "one press finishes the recording");
+        assert_eq!(m.input(Input::Stop), vec![], "a repeated press finishes nothing and starts nothing");
+        assert_eq!(m.tick(60_000), vec![], "the call goes on and does not prompt again");
+        assert!(m.nothing_up(), "a start pressed now is his own, filed as his own start is");
+        assert_eq!(m.input(Input::ManualStart), vec![Action::StartCapture { title: None, event_id: None, manual: false }], "bound to the call");
+        m.watch(&stopped(10, ZOOM), 120_000);
+        assert_eq!(m.tick(120_000 + END_GRACE_MS), vec![Action::StopCapture(EndReason::CallEnded)], "the call's end stops it");
+        assert!(!m.is_recording());
+        // Once the call app has let go of the microphone, a start has no call and stays manual.
+        let mut gone = MeetingMonitor::new();
+        gone.watch(&started(10, ZOOM, "zoom.us"), 0);
+        gone.input(Input::TakeNotes);
+        gone.input(Input::Stop);
+        gone.watch(&stopped(10, ZOOM), 1_000);
+        assert_eq!(gone.input(Input::ManualStart), vec![Action::StartCapture { title: None, event_id: None, manual: true }], "no call holds the microphone");
+    }
+
     #[test]
     fn a_manual_start_ends_only_with_stop() {
         let mut m = MeetingMonitor::new();
@@ -1064,7 +1166,7 @@ mod tests {
         m.watch(&started(10, ZOOM, "zoom.us"), 1_000);
         m.watch(&stopped(10, ZOOM), 2_000);
         assert_eq!(m.tick(2_000 + 10 * END_GRACE_MS), vec![]);
-        assert_eq!(m.input(Input::Stop), vec![Action::StopCapture(EndReason::StoppedEarly)]);
+        assert_eq!(m.input(Input::Stop), vec![Action::StopCapture(EndReason::Finished)]);
     }
 
     #[test]
@@ -1072,8 +1174,11 @@ mod tests {
         let mut m = MeetingMonitor::new();
         m.watch(&started(10, ZOOM, "zoom.us"), 0);
         m.input(Input::NotThisOne);
-        // Declined, then started from Settings: a manual recording; the call still never re-prompts.
-        assert_eq!(m.input(Input::ManualStart), vec![Action::StartCapture { title: None, event_id: None, manual: true }]);
+        // Declined, then started from Settings while the call still holds the microphone: that
+        // call's recording after all, ended by the call; the call never re-prompts.
+        assert_eq!(m.input(Input::ManualStart), vec![Action::StartCapture { title: None, event_id: None, manual: false }]);
+        m.watch(&stopped(10, ZOOM), 1_000);
+        assert_eq!(m.tick(1_000 + END_GRACE_MS), vec![Action::StopCapture(EndReason::CallEnded)]);
         let mut p = MeetingMonitor::new();
         p.watch(&started(10, ZOOM, "zoom.us"), 0);
         assert_eq!(p.input(Input::ManualStart), vec![Action::HidePrompt, Action::StartCapture { title: None, event_id: None, manual: false }]);
@@ -1113,7 +1218,7 @@ mod tests {
         m.input(Input::ManualStart);
         m.input(Input::CaptureEnded);
         assert_eq!(m.input(Input::Retry), vec![Action::HidePrompt, Action::StartCapture { title: None, event_id: None, manual: true }]);
-        assert_eq!(m.input(Input::Stop), vec![Action::StopCapture(EndReason::StoppedEarly)]);
+        assert_eq!(m.input(Input::Stop), vec![Action::StopCapture(EndReason::Finished)]);
         assert_eq!(m.watch(&started(10, ZOOM, "zoom.us"), 1_000), zoom_prompt());
         // A failed capture declined from its card, with no call: the next call prompts.
         let mut f = MeetingMonitor::new();
@@ -1335,7 +1440,7 @@ mod tests {
             Action::StartCapture { title: None, .. } => "start".into(),
             Action::Recognized { title, .. } => format!("it was '{title}'"),
             Action::StopCapture(EndReason::CallEnded) => "stop: call ended".into(),
-            Action::StopCapture(EndReason::StoppedEarly) => "stop: early".into(),
+            Action::StopCapture(EndReason::Finished) => "stop: finished".into(),
         }
     }
 
@@ -1583,12 +1688,12 @@ mod tests {
                 (670, Off(1, ZOOM), &[], "holding Zoom"),
                 (678, Wait, &["prompt 'B'"], "prompting 'B'"),
             ]),
-            ("a known meeting stopped early, its call running into the next meeting: the next prompts when it ends", &[
+            ("a known meeting finished, its call running into the next meeting: the next prompts when it ends", &[
                 (0, Cal("A", 60, 660), &["prompt 'A'"], "prompting 'A'"),
                 (0, Cal("B", 660, 1260), &[], "prompting 'A'"),
                 (60, On(1, ZOOM), &[], "prompting 'A' on Zoom"),
                 (61, Do(TakeNotes), &["hide", "start 'A'"], "recording 'A' on Zoom"),
-                (120, Do(Stop), &["stop: early"], "holding Zoom"),
+                (120, Do(Stop), &["stop: finished"], "holding Zoom"),
                 (600, Wait, &[], "holding Zoom"),
                 (670, Off(1, ZOOM), &[], "holding Zoom"),
                 (678, Wait, &["prompt 'B'"], "prompting 'B'"),
@@ -1622,12 +1727,81 @@ mod tests {
             ("manual notes, then a call: offered when the notes stop", &[
                 (0, Do(ManualStart), &["start manual"], "recording manual"),
                 (10, On(1, ZOOM), &[], "recording manual"),
-                (60, Do(Stop), &["stop: early", "prompt Zoom"], "prompting on Zoom"),
+                (60, Do(Stop), &["stop: finished", "prompt Zoom"], "prompting on Zoom"),
+            ]),
+            // Finish meeting (richos-hq everyday-meetings PRD line 33, review B5): one press, the
+            // call goes on; Take Notes for the next meeting in that app ends with the call.
+            ("Finish meeting, a repeated press, then Take Notes for the next meeting in the same call", &[
+                (10, On(1, ZOOM), &["prompt Zoom"], "prompting on Zoom"),
+                (12, Do(TakeNotes), &["hide", "start"], "recording on Zoom"),
+                (600, Do(Stop), &["stop: finished"], "holding Zoom"),
+                (601, Do(Stop), &[], "holding Zoom"),
+                (700, Wait, &[], "holding Zoom"),
+                (701, Do(ManualStart), &["start"], "recording on Zoom"),
+                (1300, Off(1, ZOOM), &[], "recording on Zoom"),
+                (1308, Wait, &["stop: call ended"], "idle"),
+                (1330, On(2, ZOOM), &["prompt Zoom"], "prompting on Zoom"),
+            ]),
+            ("Finish meeting after the call app let go of the microphone: the next start stays manual", &[
+                (10, On(1, ZOOM), &["prompt Zoom"], "prompting on Zoom"),
+                (12, Do(TakeNotes), &["hide", "start"], "recording on Zoom"),
+                (600, Off(1, ZOOM), &[], "recording on Zoom"),
+                (603, Do(Stop), &["stop: finished"], "holding Zoom"),
+                (608, Wait, &[], "idle"),
+                (620, Do(ManualStart), &["start manual"], "recording manual"),
+                (2000, Wait, &[], "recording manual"),
+            ]),
+            // rv-20261214T081838Z-663b1559-d096 #1: the meeting that came due during the first
+            // recording was that recording; it never becomes the next one's, or arms a rejoin.
+            ("joined early, the meeting due during the recording, Finish, then Take Notes for an unplanned next one", &[
+                (60, On(1, ZOOM), &["prompt Zoom"], "prompting on Zoom"),
+                (61, Do(TakeNotes), &["hide", "start"], "recording on Zoom"),
+                (61, CalIn("A", 180, 1980, MeetingApp::Zoom), &[], "recording on Zoom"),
+                (900, Do(Stop), &["it was 'A'", "stop: finished"], "holding Zoom"),
+                (901, Do(ManualStart), &["start"], "recording on Zoom"),
+                (1200, Off(1, ZOOM), &[], "recording on Zoom"),
+                (1208, Wait, &["stop: call ended"], "idle"),
+                (1240, On(2, ZOOM), &[], "holding Zoom"),
+            ]),
+            // rv-20261214T091902Z-04c957d8-279a #1: Finish inside the end grace, after the next
+            // meeting began but after the call had let go of the microphone: that meeting still
+            // prompts when the grace runs out.
+            ("Finish inside the end grace, the next meeting begun after the call let go: it still prompts", &[
+                (0, CalIn("B", 603, 2400, MeetingApp::Zoom), &[], "idle"),
+                (10, On(1, ZOOM), &["prompt Zoom"], "prompting on Zoom"),
+                (12, Do(TakeNotes), &["hide", "start"], "recording on Zoom"),
+                (600, Off(1, ZOOM), &[], "recording on Zoom"),
+                (605, Do(Stop), &["stop: finished"], "holding Zoom"),
+                (608, Wait, &["prompt 'B'"], "prompting 'B'"),
+            ]),
+            // rv-20261214T101934Z-21e9fad8-04bf #1: Finish in Zoom, Meet joined inside Zoom's end
+            // grace, Take Notes: the recording is Meet's and ends with it.
+            ("Finish in Zoom, Meet joined inside the end grace, Take Notes: Meet's recording ends with Meet", &[
+                (10, On(1, ZOOM), &["prompt Zoom"], "prompting on Zoom"),
+                (12, Do(TakeNotes), &["hide", "start"], "recording on Zoom"),
+                (600, Do(Stop), &["stop: finished"], "holding Zoom"),
+                (601, Off(1, ZOOM), &[], "holding Zoom"),
+                (603, On(2, CHROME), &[], "holding Zoom"),
+                (604, Do(ManualStart), &["start"], "recording on Chrome"),
+                (620, Wait, &[], "recording on Chrome"),
+                (1200, Off(2, CHROME), &[], "recording on Chrome"),
+                (1208, Wait, &["stop: call ended"], "idle"),
+            ]),
+            ("the next calendar meeting, due after Finish meeting in the same call, is the recording Take Notes started", &[
+                (0, CalIn("A", 60, 1860, MeetingApp::Zoom), &["prompt 'A'"], "prompting 'A'"),
+                (0, CalIn("B", 1860, 3660, MeetingApp::Zoom), &[], "prompting 'A'"),
+                (60, On(1, ZOOM), &[], "prompting 'A' on Zoom"),
+                (61, Do(TakeNotes), &["hide", "start 'A'"], "recording 'A' on Zoom"),
+                (1850, Do(Stop), &["stop: finished"], "holding Zoom"),
+                (1862, Do(ManualStart), &["start"], "recording on Zoom"),
+                (3600, Off(1, ZOOM), &[], "recording on Zoom"),
+                (3608, Wait, &["it was 'B'", "stop: call ended"], "idle"),
+                (3640, Wait, &[], "idle"),
             ]),
             ("Take Notes before joining, Stop, then joined: that meeting does not ask again (rv-20261014T095959Z #1)", &[
                 (0, Cal("A", 60, 3660), &["prompt 'A'"], "prompting 'A'"),
                 (5, Do(TakeNotes), &["hide", "start 'A'"], "recording 'A' unarmed"),
-                (10, Do(Stop), &["stop: early"], "idle"),
+                (10, Do(Stop), &["stop: finished"], "idle"),
                 (60, On(1, ZOOM), &[], "holding Zoom"),
                 (900, Off(1, ZOOM), &[], "holding Zoom"),
                 (908, Wait, &[], "idle"),
@@ -1663,7 +1837,7 @@ mod tests {
             ("a Zoom meeting stopped before joining, then joined in Zoom 11 minutes late: no prompt", &[
                 (0, CalIn("A", 60, 3660, MeetingApp::Zoom), &["prompt 'A'"], "prompting 'A'"),
                 (0, Do(TakeNotes), &["hide", "start 'A'"], "recording 'A' unarmed"),
-                (0, Do(Stop), &["stop: early"], "idle"),
+                (0, Do(Stop), &["stop: finished"], "idle"),
                 (720, On(1, ZOOM), &[], "holding Zoom"),
             ]),
             // A browser call is a meeting only when the meeting's link is a browser meeting
@@ -1693,7 +1867,7 @@ mod tests {
             ("Stop before joining, joined, left and rejoined (rv-20261014T105556Z #1)", &[
                 (0, CalIn("A", 60, 3660, MeetingApp::Zoom), &["prompt 'A'"], "prompting 'A'"),
                 (0, Do(TakeNotes), &["hide", "start 'A'"], "recording 'A' unarmed"),
-                (0, Do(Stop), &["stop: early"], "idle"),
+                (0, Do(Stop), &["stop: finished"], "idle"),
                 (720, On(1, ZOOM), &[], "holding Zoom"),
                 (900, Off(1, ZOOM), &[], "holding Zoom"),
                 (908, Wait, &[], "idle"),
@@ -1746,11 +1920,11 @@ mod tests {
                 (1000, Off(2, ZOOM), &[], "recording 'A' on Zoom"),
                 (1008, Wait, &["stop: call ended"], "idle"),
             ]),
-            ("notes on A stopped early, left and rejoined: no prompt and nothing records", &[
+            ("notes on A finished, left and rejoined: no prompt and nothing records", &[
                 (0, CalIn("A", 60, 3660, MeetingApp::Zoom), &["prompt 'A'"], "prompting 'A'"),
                 (60, On(1, ZOOM), &[], "prompting 'A' on Zoom"),
                 (61, Do(TakeNotes), &["hide", "start 'A'"], "recording 'A' on Zoom"),
-                (300, Do(Stop), &["stop: early"], "holding Zoom"),
+                (300, Do(Stop), &["stop: finished"], "holding Zoom"),
                 (900, Off(1, ZOOM), &[], "holding Zoom"),
                 (908, Wait, &[], "idle"),
                 (930, On(2, ZOOM), &[], "holding Zoom"),
@@ -1797,13 +1971,13 @@ mod tests {
             ("Stop before joining, joined on time (rv-20261014T102622Z)", &[
                 (0, Cal("A", 60, 3660), &["prompt 'A'"], "prompting 'A'"),
                 (0, Do(TakeNotes), &["hide", "start 'A'"], "recording 'A' unarmed"),
-                (0, Do(Stop), &["stop: early"], "idle"),
+                (0, Do(Stop), &["stop: finished"], "idle"),
                 (60, On(1, ZOOM), &[], "holding Zoom"),
             ]),
             ("Stop before joining, joined 11 minutes late (rv-20261014T102622Z #1)", &[
                 (0, Cal("A", 60, 3660), &["prompt 'A'"], "prompting 'A'"),
                 (0, Do(TakeNotes), &["hide", "start 'A'"], "recording 'A' unarmed"),
-                (0, Do(Stop), &["stop: early"], "idle"),
+                (0, Do(Stop), &["stop: finished"], "idle"),
                 (720, On(1, ZOOM), &[], "holding Zoom"),
             ]),
             ("a failed pre-call capture closed, joined on time (rv-20261014T102622Z)", &[

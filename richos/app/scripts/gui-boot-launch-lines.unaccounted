@@ -677,3 +677,6 @@
 # RichBrief reports first rows only when the user opens call history.
 [richos] RichBrief list: first rows mounted rows={} elapsed_ms={}
 [richos] RichBrief search: first rows mounted rows={} elapsed_ms={}
+# Finish meeting and Start or Stop meeting notes presses that no longer fit are ignored only after a press.
+[richos] meeting notes: a Finish meeting press for a recording that is no longer on the panel was ignored
+[richos] meeting notes: a {} press that no longer fits the recording was ignored
