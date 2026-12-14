@@ -431,6 +431,12 @@ impl MeetingMonitor {
         }
     }
 
+    /// A decline or a manual finish leaves the call app running. Keep
+    /// non-urgent meeting notices out of the way until that call ends too.
+    pub fn between_calls(&self) -> bool {
+        matches!(self.phase, Phase::Idle) && self.others.is_empty()
+    }
+
     pub fn is_recording(&self) -> bool {
         matches!(self.phase, Phase::Recording { .. })
     }
@@ -989,6 +995,19 @@ mod tests {
         m.watch(&stopped(10, ZOOM), 30_000);
         assert_eq!(m.tick(30_000 + END_GRACE_MS), vec![Action::HidePrompt]);
         assert!(!m.is_recording());
+    }
+
+    #[test]
+    fn between_calls_waits_for_the_call_even_after_declining() {
+        let mut m = MeetingMonitor::new();
+        assert!(m.between_calls());
+        m.watch(&started(10, ZOOM, "zoom.us"), 0);
+        assert!(!m.between_calls());
+        m.input(Input::NotThisOne);
+        assert!(!m.between_calls());
+        m.watch(&stopped(10, ZOOM), 5_000);
+        m.tick(5_000 + END_GRACE_MS);
+        assert!(m.between_calls());
     }
 
     #[test]

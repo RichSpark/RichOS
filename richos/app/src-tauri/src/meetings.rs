@@ -87,6 +87,7 @@ const PANEL_TOP_INSET: f64 = 10.0 - 6.0;
 #[serde(tag = "view", rename_all = "kebab-case")]
 pub enum PanelView {
     Hidden,
+    Comparison,
     /// `filing`: the company line under "Starts in 1 minute." (round 146), absent with one company.
     Prompt { title: String, sub: Option<String>, filing: Option<serde_json::Value> },
     Starting,
@@ -109,10 +110,47 @@ pub struct PanelAction {
     pub primary: bool,
 }
 
+/// Keep an explicit Proactive selection distinct from accepting the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HelpLevel {
+    OnDemand,
+    QuietlyProactive,
+    #[default]
+    Proactive,
+}
+
+impl HelpLevel {
+    pub fn prepares(self) -> bool { self == Self::QuietlyProactive || self.briefs() }
+    pub fn briefs(self) -> bool { self == Self::Proactive }
+}
+
+pub fn help_level(app: &AppHandle) -> HelpLevel {
+    meetings(app).ok().and_then(|m| m.inner.lock().ok()?.help.choice).unwrap_or_default()
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Help {
+    choice: Option<HelpLevel>,
+    comparison_seen: bool,
+}
+
+fn save_preferences(marker: &Path, seen: bool, paused: bool, help: Help) -> std::io::Result<()> {
+    let body = serde_json::json!({"systemAudioSeen":seen,"paused":paused,"help":help});
+    let temp = marker.with_extension("json.new");
+    std::fs::write(&temp, format!("{body}\n"))?;
+    std::fs::rename(temp, marker)
+}
+
 /// What the main window shows about meeting notes (Settings rows, the paused chip, the quiet
 /// status in the conversation).
 #[derive(Debug, Clone, Serialize)]
 pub struct MeetingState {
+    #[serde(rename = "helpLevel")]
+    pub help_level: HelpLevel,
+    #[serde(rename = "helpChoice")]
+    pub help_choice: Option<HelpLevel>,
     pub available: bool,
     pub paused: bool,
     pub recording: bool,
@@ -395,6 +433,10 @@ struct Inner {
     continued: BTreeMap<String, Continued>,
     /// The prompt on screen: its calendar event (`None`: a call on no calendar).
     prompt_event: Option<Option<String>>,
+    help: Help,
+    comparison_pending: bool,
+    comparison_until: Option<Instant>,
+    prompt_prepares: bool,
     prompt_number: u64,
     earlier_ready: bool,
 }
@@ -474,6 +516,10 @@ pub fn start(app: &AppHandle) {
             last_layout: None,
             continued: BTreeMap::new(),
             prompt_event: None,
+            help: serde_json::from_value(remembered["help"].clone()).unwrap_or_default(),
+            comparison_pending: false,
+            comparison_until: None,
+            prompt_prepares: false,
             prompt_number: 0,
             earlier_ready: false,
         }),
@@ -522,6 +568,7 @@ pub fn start(app: &AppHandle) {
                 };
                 clock.apply(actions);
                 clock.due(now);
+                clock.offer_comparison();
                 let current = clock.finding();
                 if current != finding {
                     finding = current;
@@ -554,8 +601,7 @@ impl Meetings {
     /// What survives a relaunch (`meeting-notes.json` in the data folder): whether the
     /// system-audio grant has been seen, and whether prompts are paused.
     fn remember(&self, inner: &Inner) -> std::io::Result<()> {
-        let body = serde_json::json!({ "systemAudioSeen": inner.system_audio_seen, "paused": inner.monitor.paused() });
-        std::fs::write(&self.marker, format!("{body}\n"))
+        save_preferences(&self.marker, inner.system_audio_seen, inner.monitor.paused(), inner.help)
     }
 
     // ---- the calendar ------------------------------------------------------------------------
@@ -813,7 +859,10 @@ impl Meetings {
             inner.view = view;
             inner.prompt_number += 1;
             inner.earlier_ready = false;
-            matches!(inner.view, PanelView::Prompt { .. }).then_some(inner.prompt_number)
+            // A new choice takes effect on the next prompt, never mid-call.
+            inner.prompt_prepares = matches!(inner.view, PanelView::Prompt { .. })
+                && inner.help.choice.unwrap_or_default().prepares();
+            inner.prompt_prepares.then_some(inner.prompt_number)
         };
         self.ensure_panel();
         // Hidden too: the page fades the panel out and then reports 0 x 0, which hides the window.
@@ -850,6 +899,8 @@ impl Meetings {
     pub fn state(&self) -> MeetingState {
         let inner = self.inner.lock().unwrap();
         MeetingState {
+            help_level: inner.help.choice.unwrap_or_default(),
+            help_choice: inner.help.choice,
             available: true,
             paused: inner.monitor.paused(),
             recording: inner.capture.is_some(),
@@ -877,6 +928,32 @@ impl Meetings {
                 })
             }).collect(),
         }
+    }
+
+    // The existing meeting clock owns deferral. No queue or second notification.
+    fn offer_comparison(&self) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.view == PanelView::Comparison && (!inner.monitor.between_calls()
+                || inner.comparison_until.is_some_and(|until| Instant::now() >= until)) {
+                inner.view = PanelView::Hidden;
+            } else if inner.comparison_pending && inner.monitor.between_calls()
+                && inner.view == PanelView::Hidden && !inner.audio_busy() && inner.processing.is_none() {
+                inner.comparison_pending = false;
+                inner.help.comparison_seen = true;
+                if let Err(error) = self.remember(&inner) {
+                    inner.help.comparison_seen = false;
+                    logged("saving the meeting comparison", Err::<(), _>(error));
+                    return;
+                }
+                inner.view = PanelView::Comparison;
+                inner.comparison_until = Some(Instant::now() + Duration::from_secs(60));
+            } else {
+                return;
+            }
+        }
+        self.ensure_panel();
+        logged("the meeting comparison", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
     }
 
     fn publish_state(&self) {
@@ -1552,6 +1629,10 @@ impl Meetings {
             || self.write_brief_once(brief_dir, facts, transcript, transcripts),
             |n| std::thread::sleep(RETRY_AFTER[(n as usize - 1).min(RETRY_AFTER.len() - 1)]),
         );
+        if matches!(&preparation, Ok(PreparedBrief::Deliver(_))) {
+            let mut inner = self.inner.lock().unwrap();
+            inner.comparison_pending = !inner.help.comparison_seen && inner.help.choice.is_none();
+        }
         match preparation {
             Ok(PreparedBrief::Deliver(mut state)) if held(facts) => {
                 // Held, or not a company call: nothing goes into any conversation. The notes are
@@ -2261,7 +2342,7 @@ pub fn show_question(app: &AppHandle, question: Option<serde_json::Value>) {
     let (Ok(m), Some(question)) = (meetings(app), question) else { return };
     let free = {
         let inner = m.inner.lock().unwrap();
-        inner.capture.is_none() && matches!(inner.view, PanelView::Hidden | PanelView::Ask { .. })
+        inner.capture.is_none() && matches!(inner.view, PanelView::Hidden | PanelView::Ask { .. } | PanelView::Comparison)
     };
     if free {
         m.show(PanelView::Ask { question });
@@ -2346,7 +2427,7 @@ pub fn meeting_question_done(app: AppHandle) {
 pub(super) fn earlier_event(app: &AppHandle, prompt: u64) -> Option<Option<String>> {
     let m = meetings(app).ok()?;
     let inner = m.inner.lock().ok()?;
-    if inner.prompt_number != prompt || !matches!(inner.view, PanelView::Prompt { .. }) {
+    if inner.prompt_number != prompt || !inner.prompt_prepares || !matches!(inner.view, PanelView::Prompt { .. }) {
         return None;
     }
     inner.prompt_event.clone()
@@ -2465,6 +2546,42 @@ pub fn meeting_start_or_stop(app: AppHandle) -> Result<MeetingState, String> {
     Ok(m.state())
 }
 
+#[richos_command::command]
+pub fn meeting_set_help(app: AppHandle, level: HelpLevel) -> Result<MeetingState, String> {
+    let m = meetings(&app)?;
+    {
+        let mut inner = m.inner.lock().unwrap();
+        let help = Help { choice: Some(level), comparison_seen: true };
+        if save_preferences(&m.marker, inner.system_audio_seen, inner.monitor.paused(), help).is_err() {
+            crate::chat_list::record("RichBrief preference", "save failed", None);
+            return Err("Your choice couldn’t be saved. Try again.".into());
+        }
+        inner.help = help;
+        if inner.view == PanelView::Comparison {
+            inner.comparison_until = Some(Instant::now() + Duration::from_secs(60));
+        }
+        inner.comparison_pending = false;
+    }
+    crate::chat_list::record("RichBrief preference", "saved", None);
+    m.publish_state();
+    if m.inner.lock().unwrap().view == PanelView::Comparison {
+        logged("the meeting comparison", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
+    }
+    Ok(m.state())
+}
+
+#[richos_command::command]
+pub fn meeting_close_comparison(app: AppHandle) -> Result<(), String> {
+    let m = meetings(&app)?;
+    {
+        let mut inner = m.inner.lock().unwrap();
+        if inner.view != PanelView::Comparison { return Ok(()); }
+        inner.view = PanelView::Hidden;
+    }
+    logged("closing the meeting comparison", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
+    Ok(())
+}
+
 /// Settings: "Pause meeting prompts" and the chip's Resume.
 #[richos_command::command]
 pub fn meeting_set_paused(app: AppHandle, paused: bool) -> Result<MeetingState, String> {
@@ -2513,7 +2630,7 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
 pub fn meeting_state(app: AppHandle) -> MeetingState {
     match meetings(&app) {
         Ok(m) => m.state(),
-        Err(_) => MeetingState { available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new() },
+        Err(_) => MeetingState { help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new() },
     }
 }
 
@@ -2523,6 +2640,27 @@ mod tests {
 
     /// Review rv-20261211T024857Z-9101bd54-ce8e #1: only the batch that records the prompt's call
     /// keeps the company chosen on it; Not this one and the call ending forget it.
+    #[test]
+    fn help_choice_persists_independently_of_pause_and_the_default() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("meeting-notes.json");
+        let initial = Help::default();
+        assert!(initial.choice.is_none());
+        assert_eq!(initial.choice.unwrap_or_default(), HelpLevel::Proactive);
+        for (level, prepares, briefs) in [(HelpLevel::OnDemand, false, false),
+            (HelpLevel::QuietlyProactive, true, false), (HelpLevel::Proactive, true, true)] {
+            let saved = Help { choice: Some(level), comparison_seen: true };
+            save_preferences(&marker, true, true, saved).unwrap();
+            let read: serde_json::Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+            assert_eq!(read["paused"], true);
+            assert_eq!(read["systemAudioSeen"], true);
+            let help: Help = serde_json::from_value(read["help"].clone()).unwrap();
+            assert_eq!(help, saved);
+            assert_eq!((level.prepares(), level.briefs()), (prepares, briefs));
+        }
+        assert!(save_preferences(&root.path().join("missing/file"), false, false, initial).is_err());
+    }
+
     #[test]
     fn only_take_notes_keeps_the_company_chosen_on_the_prompt() {
         let started = WatchLine::Started { pid: 10, family: "us.zoom.xos".into(), app: Some("zoom.us".into()), at: 0 };
