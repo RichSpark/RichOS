@@ -76,6 +76,10 @@ pub struct Change {
     /// moves it): what Undo and a rewrite act on, so another item with the same words never is.
     #[serde(default)]
     pub line: String,
+    /// Zero-based position in the saved notes. A correction may make two
+    /// lines identical. The position identifies the edited one in that case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_index: Option<usize>,
     /// Where in `line` a correction's new words start (byte offset), so Undo puts back exactly
     /// those words even when the same words appear again in the item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,23 +137,26 @@ impl History {
     fn commit(&mut self, op: Op) {
         // Every confirmed change on the line that changed is on its new text now, and a
         // correction's recorded place moves with the words before it.
-        let reline = |changes: &mut Vec<Change>, (from, to): &(String, String)| {
+        let reline = |changes: &mut Vec<Change>, (from, to): &(String, String), index: Option<usize>| {
             for c in changes.iter_mut().filter(|c| c.active() && &c.line == from) {
+                if c.line_index.is_some() && c.line_index != index { continue; }
+                c.line_index = index;
                 c.pos = c.pos.and_then(|at| moved_place(from, to, at, c.after.len()));
                 c.line = to.clone();
             }
         };
         match op {
             Op::Add { change, reline: moved } => {
-                reline(&mut self.changes, &moved);
+                reline(&mut self.changes, &moved, change.line_index);
                 self.changes.push(change);
             }
             Op::Undo { id, at, by, reline: moved } => {
                 if let Some(c) = self.changes.iter_mut().find(|c| c.id == id) {
                     c.undone_at = Some(at);
                     c.undone_by = Some(by);
+                    let index = c.line_index;
+                    reline(&mut self.changes, &moved, index);
                 }
-                reline(&mut self.changes, &moved);
             }
         }
     }
@@ -342,29 +349,20 @@ fn occurrences(text: &str, part: &str) -> usize {
 }
 
 /// The whole line that holds `part` (which is in `text` once).
-fn line_of<'a>(text: &'a str, part: &str) -> Option<&'a str> {
-    text.lines().find(|line| line.contains(part))
-}
-
 fn same_lines(text: &str, line: &str) -> usize {
     text.lines().filter(|l| *l == line).count()
 }
 
-/// `text` with its one line `from` replaced by `to`, every other byte kept.
-fn replace_line(text: &str, from: &str, to: &str) -> String {
-    let mut out = String::with_capacity(text.len() + to.len());
-    let mut done = false;
-    for piece in text.split_inclusive('\n') {
-        let (body, end) = piece.strip_suffix('\n').map_or((piece, ""), |b| (b, "\n"));
-        if !done && body == from {
-            out.push_str(to);
-            done = true;
-        } else {
-            out.push_str(body);
-        }
-        out.push_str(end);
+/// Validate the exact line at its recorded position and keep all other
+/// bytes, including the line endings. Never guess between identical items.
+fn replace_line(text: &str, index: usize, from: &str, to: &str) -> Result<String, Refused> {
+    if text.lines().nth(index) != Some(from) {
+        return Err(Refused::Conflict);
     }
-    out
+    let start: usize = text.split_inclusive('\n').take(index).map(str::len).sum();
+    let mut out = text.to_string();
+    out.replace_range(start..start + from.len(), to);
+    Ok(out)
 }
 
 /// Where words at `at` (of `len` bytes) in `from` are in `to`: the edit between them is the span
@@ -510,7 +508,8 @@ fn change(first: &Path, kind: Kind, before: String, after: String, within: Optio
     if kind == Kind::Done && old.contains(&format!("{} (Done ", before.trim_end())) {
         return Err(Refused::AlreadyDone);
     }
-    let line_before = line_of(&old, anchor).ok_or(Refused::NotFound)?.to_string();
+    let (index, line) = old.lines().enumerate().find(|(_, l)| l.contains(anchor)).ok_or(Refused::NotFound)?;
+    let line_before = line.to_string();
     match occurrences(&line_before, &before) {
         0 => return Err(Refused::NotFound),
         1 => {}
@@ -520,9 +519,9 @@ fn change(first: &Path, kind: Kind, before: String, after: String, within: Optio
         return Err(Refused::Ambiguous(same_lines(&old, &line_before)));
     }
     let line_after = line_before.replacen(&before, &after, 1);
-    let new = replace_line(&old, &line_before, &line_after);
+    let new = replace_line(&old, index, &line_before, &line_after)?;
     let pos = (kind == Kind::Correct).then(|| line_before.find(&before)).flatten();
-    let change = Change { id: history.next_id(), kind, before, after, source, line: line_after.clone(), pos, said: said(words), at: now, undone_at: None, undone_by: None };
+    let change = Change { id: history.next_id(), kind, before, after, source, line: line_after.clone(), line_index: Some(index), pos, said: said(words), at: now, undone_at: None, undone_by: None };
     save(first, history, &old, new.clone(), Op::Add { change: change.clone(), reline: (line_before, line_after) })?;
     Ok(Saved { change, notes: new })
 }
@@ -535,11 +534,14 @@ pub fn undo(first: &Path, id: &str, by: Source, now: u64) -> Result<Saved, Refus
     let change = history.changes.iter().find(|c| c.id == id && c.active()).cloned().ok_or(Refused::NoChange)?;
     let old = read_notes(first)?;
     // Undo acts on the change's own line, never on the same words elsewhere in the notes.
-    if same_lines(&old, &change.line) != 1 {
-        return Err(Refused::Conflict);
-    }
+    let index = match change.line_index {
+        Some(index) => index,
+        None if same_lines(&old, &change.line) == 1 =>
+            old.lines().position(|l| l == change.line).ok_or(Refused::Conflict)?,
+        None => return Err(Refused::Conflict),
+    };
     let restored = undone_line(&change).ok_or(Refused::Conflict)?;
-    let new = replace_line(&old, &change.line, &restored);
+    let new = replace_line(&old, index, &change.line, &restored)?;
     let reline = (change.line.clone(), restored);
     let saved = save(first, history, &old, new.clone(), Op::Undo { id: id.to_string(), at: now, by, reline })?;
     let change = saved.changes.iter().find(|c| c.id == id).cloned().unwrap_or(change);
@@ -609,6 +611,7 @@ pub fn carry(history: &History, rewritten: &str) -> Option<(String, History)> {
     }
     for c in history.changes.iter_mut().filter(|c| c.active()) {
         c.line = reapply(rewritten, c)?;
+        c.line_index = Some(rewritten.lines().position(|l| l == c.line)?);
     }
     Some((rewritten.to_string(), history))
 }
@@ -787,7 +790,7 @@ mod tests {
     fn an_interrupted_save_is_finished_or_dropped_from_what_the_notes_say() {
         let dir = meeting("recover");
         let line = "**Decisions:** Keep the pilot at twelve seats.".to_string();
-        let change = Change { id: "c1".into(), kind: Kind::Correct, before: "ten".into(), after: "twelve".into(), source: Source::Rich, line: line.clone(), pos: None, said: None, at: 5, undone_at: None, undone_by: None };
+        let change = Change { id: "c1".into(), kind: Kind::Correct, before: "ten".into(), after: "twelve".into(), source: Source::Rich, line: line.clone(), line_index: None, pos: None, said: None, at: 5, undone_at: None, undone_by: None };
         let reline = ("**Decisions:** Keep the pilot at ten seats.".to_string(), line.clone());
         let corrected = NOTES.replace("ten", "twelve");
         // Quit after the history said "saving" and before the notes were replaced: dropped.
@@ -953,6 +956,29 @@ mod tests {
         let shown = correct_in(&dir, "Send Maya the draft and Liam the agenda.", "Send Maya the draft and Liam the agenda.", "Send Maya the draft and Maya the agenda.", Source::CallPage, None, 3).unwrap();
         undo(&dir, &shown.change.id, Source::CallPage, 4).unwrap();
         assert_eq!(notes(&dir), text, "from the page too");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn undo_uses_the_saved_line_even_when_two_actions_now_match() {
+        let dir = meeting("duplicate-draft");
+        let text = "**Draft · 1 May 2027**\n\n**Your actions:**\n- Email the signed draft\n- Email the revised draft\n";
+        meeting_notes::write_brief(&dir, text.trim_end()).unwrap();
+        let earlier = correct(&dir, "signed", "approved", Source::Rich, None, 1).unwrap();
+        let item = "Email the revised draft";
+        let edit = correct_in(&dir, item, item, "Email the approved draft", Source::CallPage, None, 2).unwrap();
+        assert_eq!(notes(&dir).matches("- Email the approved draft").count(), 2);
+        assert_eq!(recover(&dir).unwrap().changes[1].line_index, Some(4));
+        undo(&dir, &edit.change.id, Source::CallPage, 3).unwrap();
+        assert_eq!(notes(&dir), text.replace("signed", "approved"));
+        undo(&dir, &earlier.change.id, Source::Rich, 4).unwrap();
+        assert_eq!(notes(&dir), text);
+
+        let edit = correct(&dir, "revised", "signed", Source::Rich, None, 5).unwrap();
+        let other = text.replace("revised", "different");
+        meeting_notes::write_brief(&dir, other.trim_end()).unwrap();
+        assert_eq!(undo(&dir, &edit.change.id, Source::CallPage, 6), Err(Refused::Conflict));
+        assert_eq!(notes(&dir), other);
         cleanup(&dir);
     }
 
