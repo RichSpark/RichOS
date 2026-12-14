@@ -111,6 +111,20 @@ def build(year):
             self.applog = self.g('ls -t ' + shlex.quote(self.payload) + '/relaunch-*.log | head -1').strip()
             return launched
 
+        def open_brief_page(self):
+            """RichBrief's page by its rail icon; from the home screen (no rail) Talk to Rich first."""
+            try:
+                self.ax('click', '--id', 'nr-brief', '--first')
+            except StepFailed:
+                self.ax('click', '--title', 'Talk to Rich', '--first')
+                end = time.monotonic() + 20
+                while time.monotonic() < end and not self.nodes('--id', 'nr-brief'):
+                    time.sleep(1)
+                self.ax('click', '--id', 'nr-brief', '--first')
+            end = time.monotonic() + 20
+            while time.monotonic() < end and not self.nodes('--id', 'bp-start'):
+                time.sleep(1)
+
         def written_after_load(self):
             return year.untouched(self.g, self.home, self.marker) if (year and self.marker) else None
 
@@ -144,6 +158,7 @@ def build(year):
             self.start_mic()
             if not self.wait_log('ShowPrompt', 60, more_than=prompts0):
                 self.shot('finish-no-prompt.png')
+                self.meeting_log('finish-no-prompt-log.txt')
                 raise StepFailed('no prompt after another app took the microphone; mic-user: ' + self.g(f'cat {LABDIR}/mic-user.log'))
             self.panel_press('Take Notes')
             if not self.wait_log('StartCapture', 40, more_than=starts0):
@@ -169,7 +184,7 @@ def build(year):
             ev['mic_user_still_running'] = self.g('pgrep -x mic-user || echo none').strip() != 'none'
             # Take Notes at once for the next meeting in the same call app: RichBrief's page.
             bound0, manual0 = len(self.lines(BOUND_START)), len(self.lines(MANUAL_START))
-            self.ax('click', '--id', 'nr-brief', '--first')
+            self.open_brief_page()
             self.ax('click', '--id', 'bp-start', '--first')
             ev['seconds_finish_to_next_start'] = round((self.clock() - pressed_ms) / 1000, 1)
             ev['bound_start_logged'] = self.wait_log(BOUND_START, 40, more_than=bound0)
