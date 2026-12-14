@@ -51,6 +51,8 @@
     if (now && now.show) now.show();
     document.body.dataset.page = page;
     paint();
+    // Going to a page is his own navigation: the shell closes a company question it answers.
+    window.dispatchEvent(new CustomEvent("richos:rail-page", { detail: page }));
   }
 
   // ---- what each item opens --------------------------------------------------------------------

@@ -60,7 +60,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { leaveHome, loadPlaywright, createRun, assert, assertEqual, UI_DIR } = require("./lib/harness");
+const { leaveHome, leaveSplash, loadPlaywright, createRun, assert, assertEqual, UI_DIR } = require("./lib/harness");
 const {
   inventory,
   normalize,
@@ -2415,6 +2415,137 @@ async function main() {
     assertEqual(errors, [], "the shell logged errors on the one-company path");
     await page.close();
     return `with ${only} company on the install the picker is skipped and he lands on its new-thread screen; with six it opens, titled "${title}"`;
+  });
+
+  // ---- the company question over work he chose (2026-12-14 guests) ----------------------
+  //
+  // Leaving the home screen asks which company the work is in (`pickerAfterHome`). On the signed
+  // guests that question stayed over 20 answers, its counts painted once at opening ("0 threads"
+  // beside a company row of 20). Two halves: a conversation created behind it (background work
+  // does this) brings the dialog's count with the rail's, and his own press of a company's new
+  // chat is his answer, so the dialog goes.
+  await run.check("the company question follows the rail and goes when he picks a company himself", async () => {
+    // The thread question, reached by the door that still asks it (the unbound screen's way
+    // out); the launch asks the same question with the same dialog (`startNewThreadFlow`).
+    const page = await FIXTURES.unbound(browser);
+    await page.click("#unbound-new-thread");
+    await page.waitForSelector("#entity-picker:not([hidden])");
+    const tree = await page.evaluate(() => window.RichBridge.invoke("navigation_tree"));
+    // A company with a chat in its row (not pinned, archived or put off), so a new one counts.
+    const shown = (t) => !t.archived && !t.pinned && !(t.chat && t.chat.later_until);
+    const group = tree.groups.find((g) => g.threads.some(shown));
+    const company = group.entity.id;
+    const railCount = () => page.evaluate((id) =>
+      document.querySelector(`.nav-group--entity[data-entity="${id}"] .nav-group-count`).textContent, company);
+    const label = (n) => (Number(n) === 1 ? "1 thread" : n + " threads");
+    const metaOf = () => page.evaluate((id) =>
+      document.querySelector(`#entity-picker .picker-item[data-company="${id}"] .picker-meta`).textContent, company);
+    const before = await metaOf();
+    // The dialog counts what the rail's row counts (review rv-20261214T112920Z-9698993a-0a1a: a
+    // pinned chat made them differ).
+    assertEqual(before, label(await railCount()), "the open question and the rail disagree before anything changes");
+    // A conversation appears behind the open question, announced the way the app announces one.
+    const railBefore = await railCount();
+    await page.evaluate(([tree, id]) => {
+      const shown = (t) => !t.archived && !t.pinned && !(t.chat && t.chat.later_until);
+      const groups = tree.groups.map((g) => g.entity.id !== id ? g
+        : Object.assign({}, g, { threads: g.threads.concat([Object.assign({}, g.threads.find(shown), { id: "thr_made_behind_it" })]) }));
+      window.__overrides.navigation_tree = { value: Object.assign({}, tree, { groups, sequence: (tree.sequence || 0) + 1000 }) };
+      window.__emit("rich://thread-summary-updated", { threadId: "thr_made_behind_it" });
+    }, [tree, company]);
+    // The rail is repainted from the same snapshot as the dialog: once the rail's number moves,
+    // the dialog's count is read (no timer decides it; the wait only catches a hang).
+    await page.waitForFunction(([id, was]) =>
+      document.querySelector(`.nav-group--entity[data-entity="${id}"] .nav-group-count`)?.textContent !== was, [company, railBefore]);
+    const want = label(await railCount());
+    const after = await metaOf();
+    assertEqual(after, want, `the open question disagrees with the rail beside it`);
+    assert(before !== want, `negative control: the count did not change behind the dialog (${before})`);
+    // His own press of that company's new chat in the rail, the button the guests pressed; the
+    // dialog is read in the same task as the press.
+    const pressed = await page.evaluate((id) => {
+      const name = document.querySelector(`#entity-picker .picker-item[data-company="${id}"] .picker-name`).textContent;
+      document.querySelector(`.nav-group-add[aria-label="New chat in ${name}"]`).click();
+      return { picker: !document.getElementById("entity-picker").hidden, view: !document.getElementById("entity-view").hidden };
+    }, company);
+    assertEqual(pressed.picker, false, "the company question stayed over the new chat he opened in a company himself");
+    assertEqual(pressed.view, true, "his press did not open the company's new chat");
+    assertEqual(page.__errors, [], "the shell logged errors on this path");
+    await page.close();
+    return `count ${before} -> ${want} while open; closed by his own "New chat in" press`;
+  });
+
+  // The same on a rail page he goes to: Codex's guest run, a call prompt's "Earlier calls" left
+  // the company question over RichBrief's page.
+  await run.check("the company question goes when he goes to a rail page", async () => {
+    const page = await FIXTURES.unbound(browser);
+    await page.click("#unbound-new-thread");
+    await page.waitForSelector("#entity-picker:not([hidden])");
+    const went = await page.evaluate(() => {
+      window.RichNavRail.showPage("brief");
+      return { page: window.RichNavRail.page, picker: !document.getElementById("entity-picker").hidden };
+    });
+    assertEqual(went.page, "brief", "the RichBrief page is not registered in this build, so this check proves nothing");
+    assertEqual(went.picker, false, "the company question stayed over the RichBrief page he went to");
+    assertEqual(page.__errors, [], "the shell logged errors on this path");
+    await page.close();
+    return "showing RichBrief's page closed the open company question";
+  });
+
+  // After a relaunch with no conversation to restore, leaving the home screen for a rail page
+  // (RichBrief, from a call prompt's "Earlier calls") must not cover that page with the company
+  // question, and must not drop it either: back in the chats with nothing chosen, the composer
+  // would have nowhere to send (review rv-20261214T123015Z-47b7fde4-ad4a).
+  await run.check("after a relaunch the company question waits out a rail page and is asked back in the chats", async () => {
+    const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.addInitScript(() => {
+      window.__RICHOS_LAUNCH__ = Object.freeze({ kind: "normal", ordinal: 2 });
+      window.__asked = [];
+      let real = null;
+      Object.defineProperty(window, "RichBridge", {
+        configurable: true,
+        get: () => real,
+        set(v) {
+          real = v;
+          const invoke = v.invoke.bind(v);
+          v.invoke = async (cmd, args) => {
+            window.__asked.push(cmd);
+            if (cmd === "active_thread" || cmd === "active_context") return null;
+            const out = await invoke(cmd, args);
+            // A relaunch restores no conversation: the tree names no active one either.
+            return cmd === "navigation_tree" && out ? Object.assign({}, out, { active: null }) : out;
+          };
+        },
+      });
+    });
+    await page.goto(APP);
+    await leaveSplash(page);
+    // The launch has decided what to ask once it reads the running turn (`init`, after
+    // `askStartupQuestionsOffHome`); the home screen is still up.
+    await page.waitForFunction(() => window.__asked.includes("running_turn"));
+    const onHome = await page.evaluate(() => window.RichHome.isOpen());
+    assert(onHome, "the home screen was not up after the relaunch, so this check proves nothing");
+    // His way off the home screen is a page, as "Earlier calls" takes him to RichBrief.
+    const onPage = await page.evaluate(() => {
+      window.RichNavRail.showPage("brief");
+      return window.RichNavRail.page;
+    });
+    assertEqual(onPage, "brief", "the RichBrief page is not registered in this build");
+    // The home screen's leaving is observed in a microtask, which has run by the next evaluate.
+    const overPage = await page.evaluate(() => !document.getElementById("entity-picker").hidden);
+    assertEqual(overPage, false, "the company question covered the RichBrief page he went to");
+    const back = await page.evaluate(() => {
+      window.RichNavRail.showPage("chats");
+      return { picker: !document.getElementById("entity-picker").hidden,
+        title: document.getElementById("entity-picker-title").textContent.trim() };
+    });
+    assertEqual(back.picker, true, "back in the chats with no conversation or company chosen, nothing asked where the work goes");
+    assertEqual(back.title, "Which company is this work in?", "the wrong question came back");
+    assertEqual(errors, [], "the shell logged errors on this path");
+    await page.close();
+    return "held over RichBrief, asked on the way back to the chats";
   });
 
   // ---- the company setting, which the string inventory cannot see ------------------------

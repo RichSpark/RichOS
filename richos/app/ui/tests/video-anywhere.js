@@ -492,7 +492,7 @@ async function main() {
     // TEXT HE HIGHLIGHTS IS IN THE FILE (CEO 2026-11-15: "I would expect the screen recording to
     // record the text highlighting as well"): a line of the conversation is selected, as a drag
     // of the mouse over it selects it. Keep it selected until the actual recording canvas
-    // contains the highlight, then leave enough captured frames for the file's timestamp sample.
+    // contains the highlight, then keep it there for twelve more recorded frames.
     const lit = await page.evaluate(() => {
       const walker = document.createTreeWalker(document.querySelector("#app"), NodeFilter.SHOW_TEXT);
       for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -545,7 +545,6 @@ async function main() {
       throw new Error(`The recorder never painted the selection on "${lit.text}"`, { cause: error });
     });
     await painted(page, 12);
-    lit.at = await fileTime() - 0.25;
     await page.evaluate(() => window.getSelection().removeAllRanges());
     // Settings, while it records: the button in its heading is the same red Stop
     await page.click("#set-btn");
@@ -617,10 +616,25 @@ async function main() {
     assert(arrow.there, "no mouse pointer in the file at 620,300: " + JSON.stringify(arrow));
     const red = [colorIn(marks[0].window, stop, [185, 52, 38]), colorIn(marks[0].frame, stop, [185, 52, 38])];
     assert(red[0] > 60 && red[1] < 6, `the recorder's own button: ${red[0]} red pixels in the window and ${red[1]} in the file, where there must be none`);
-    // the highlight is in the file behind the line he selected, while it was selected and not before
+    // The canvas has already shown the selection. Verify the saved file
+    // separately. Its presentation clock can drift from performance.now().
+    // Require plain chat, selection on that chat and then Settings, in order.
     const area = (lit.box.right - lit.box.left) * (lit.box.bottom - lit.box.top);
-    const tinted = [colorIn(marks[0].frame, lit.box, lit.color), colorIn(frameOf(file, lit.at), lit.box, lit.color)];
-    assert(tinted[0] < area * 0.02 && tinted[1] > area * 0.3, `the highlight on "${lit.text}": ${tinted[0]} of ${area} pixels in its color before he selected it and ${tinted[1]} while it was selected (the color ${JSON.stringify(lit.raw)}, on the page ${JSON.stringify(lit.color)})`);
+    const tinted = [colorIn(marks[0].frame, lit.box, lit.color), 0];
+    const onScreen = (img, i) => {
+      const distances = marks.map((m) => apart(img, m.window));
+      return distances.indexOf(Math.min(...distances)) === i;
+    };
+    await recordedScenes(file, [
+      { name:"chat before selection", matches: img =>
+        colorIn(img, lit.box, lit.color) < area * 0.02 && onScreen(img, 0) },
+      { name:"selected text on the chat", matches: img => {
+        tinted[1] = colorIn(img, lit.box, lit.color);
+        return tinted[1] > area * 0.3 && onScreen(img, 0);
+      } },
+      { name:"Settings after selection", matches: img => onScreen(img, 1) },
+    ]);
+    assert(tinted[0] < area * 0.02 && tinted[1] > area * 0.3, `the highlight on "${lit.text}": ${tinted[0]} of ${area} pixels before and ${tinted[1]} while selected`);
     await page.click(".rv-sheet .row .rv-plain:last-child");
     assertEqual([(await st(page)).state, await shown(page, ".rv-sheet"), await shown(page, "#video-anywhere-stop"), await shown(page, "#home-video")], ["idle", false, false, true], "Done did not put everything back");
     assertEqual(page.__errors, [], "the page reported errors");
