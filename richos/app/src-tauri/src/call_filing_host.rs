@@ -25,6 +25,7 @@ use crate::AppState;
 use richos_core::read_view::SpineView;
 use richos_core::call_filing::{self as cf, Call, CallState, Calls, Company, Decision, Filing, Home, Meeting, Rung};
 use richos_core::ledger::AttentionTier;
+use richos_core::call_history::{brief_title, History};
 use richos_core::meeting_notes::{self, MeetingFacts};
 use richos_core::questions::{self, OptionInput, QuestionInput};
 use serde_json::{json, Value};
@@ -44,6 +45,7 @@ pub struct CallFiling {
     app: AppHandle,
     /// One writer of `calls.json` and `facts.json` at a time.
     write: Mutex<()>,
+    history: Mutex<Option<Arc<History>>>,
     upcoming: Mutex<Upcoming>,
     /// Calls being moved now, and where to: the line says "Moving..." from the press on.
     moving: Mutex<BTreeMap<String, Home>>,
@@ -97,6 +99,7 @@ pub fn start(app: &AppHandle) {
     let filing = Arc::new(CallFiling {
         app: app.clone(),
         write: Mutex::new(()),
+        history: Mutex::new(None),
         upcoming: Mutex::new(Upcoming::default()),
         moving: Mutex::new(BTreeMap::new()),
         panel_answering: Mutex::new(None),
@@ -817,6 +820,67 @@ impl CallFiling {
 
     // ---- what the windows show ------------------------------------------------------------------
 
+    // Read once per visit or filing change. The rail never triggers a folder
+    // scan. Keep the app's copy for lookups, without trusting a path from JS.
+    fn history_rows(&self) -> Result<Value, String> {
+        let mut cached = self.history.lock().unwrap();
+        *cached = None;
+        let corpus = self.corpus();
+        let companies = self.companies();
+        let history = History::read(&corpus, &companies).map_err(|_| HISTORY_ERROR)?;
+        let calls = cf::read_calls(&corpus);
+        let filed: BTreeMap<_, _> = calls.calls.iter().map(|c| (&c.id, c)).collect();
+        let state = self.app.state::<AppState>();
+        let view = state.reader.snapshot();
+        let threads: BTreeMap<_, _> = view.ledger().threads().iter().filter(|t| !t.withdrawn)
+            .map(|t| (&t.id, t.entity_id().map(|id| id.as_str()))).collect();
+        let names = state.nav.lock().unwrap().state().renamed_threads.clone();
+        let mut rows = Vec::with_capacity(history.calls.len());
+        let mut unavailable = history.unavailable;
+        for row in &history.calls {
+            let record = filed.get(&row.id).copied();
+            if record.is_some_and(|c| !row.belongs_to(c, &corpus)) {
+                unavailable += 1;
+                continue;
+            }
+            let thread = record.and_then(|c| c.thread.as_ref()).or(row.facts.thread.as_ref())
+                .filter(|t| row.company.is_some() && threads.get(*t) == Some(&row.company.as_deref()));
+            let title = thread.and_then(|id| names.get(id))
+                .or_else(|| record.map(|c| &c.title).filter(|s| !s.trim().is_empty())).unwrap_or(&row.title);
+            let personal = row.facts.filing.as_ref().is_some_and(|f| f.home == Some(Home::Personal))
+                || record.is_some_and(|c| c.home() == Some(&Home::Personal));
+            let company = companies.iter().find(|c| Some(&c.id) == row.company.as_ref());
+            rows.push(json!({
+                "id": row.id, "companyId": row.company, "companyName": company.map(|c| &c.name),
+                "title": title, "startsAt": row.facts.started_at, "endsAt": row.ended_at,
+                "scheduled": row.facts.filing.as_ref().and_then(|f| f.meeting.as_ref()).map(|m| m.starts_at),
+                "invited": record.map(Call::who), "personal": personal, "filed": record.is_some(),
+                "recordings": row.recordings.len(), "missing": row.missing_transcripts,
+                "ready": row.notes_ready, "interrupted": row.interrupted, "failed": row.failed,
+            }));
+        }
+        *cached = Some(Arc::new(history));
+        Ok(json!({"rows": rows, "unavailable": unavailable}))
+    }
+
+    fn open_history(&self, id: &str, company: Option<&str>) -> Result<Option<String>, String> {
+        let corpus = self.corpus();
+        let companies = self.companies();
+        if company.is_some_and(|id| !companies.iter().any(|c| c.id == id))
+            || self.moving.lock().unwrap().contains_key(id) {
+            return Err(HISTORY_ERROR.into());
+        }
+        let history = self.history.lock().unwrap().clone().ok_or(HISTORY_ERROR)?;
+        let row = history.calls.iter().find(|r| r.id == id && r.company.as_deref() == company).ok_or(HISTORY_ERROR)?;
+        let calls = cf::read_calls(&corpus);
+        let text = row.brief(&corpus, calls.get(id)).map_err(|_| HISTORY_ERROR)?;
+        if self.moving.lock().unwrap().contains_key(id)
+            || row.current_folder(&corpus, cf::read_calls(&corpus).get(id)).is_err() {
+            return Err(HISTORY_ERROR.into());
+        }
+        Ok(text.map(|t| meeting_notes::plain_brief_sources(&t)))
+    }
+
     /// Everything the main window draws: whether he has more than one company, his companies,
     /// and every call with where it is and why.
     pub fn view(&self) -> Value {
@@ -834,8 +898,6 @@ impl CallFiling {
                 CallState::Filed { home: Home::Personal, rung } => ("personal", None, match rung { Rung::Chose | Rung::Answered { .. } | Rung::Moved { .. } => "You said so".into(), r => cf::reason(r, &Home::Personal, &companies) }, false),
                 CallState::Held { .. } => ("held", None, String::new(), false),
             };
-            let notes = (!matches!(c.state, CallState::Filed { home: Home::Company(_), .. }))
-                .then(|| std::fs::read_to_string(c.zone.join(&c.id).join(meeting_notes::BRIEF_FILE)).ok()).flatten();
             let question = c.question.as_ref().and_then(|q| questions.get(q)).filter(|q| q.state == questions::State::Open).map(|q| q.item(0));
             json!({
                 "id": c.id, "title": c.title, "startsAt": c.starts_at, "who": c.who(), "state": state,
@@ -843,7 +905,7 @@ impl CallFiling {
                 "thread": c.thread, "turns": c.turns,
                 "link": c.link.as_ref().map(|l| json!({"id": l, "name": name(l)})),
                 "two": match &c.state { CallState::Held { two: Some((a, b)) } => json!([a, b]), _ => Value::Null },
-                "question": question, "notes": notes.map(|n| meeting_notes::plain_brief_sources(&n)), "notesReady": c.notes_ready,
+                "question": question, "notesReady": c.notes_ready,
                 "moving": moving.get(&c.id).map(|h| match h { Home::Company(id) => json!({"id": id, "name": name(id)}), Home::Personal => json!({"id": "none", "name": "RichBrief"}) }),
                 "failed": c.move_failed,
                 "noCalendar": c.meeting.is_none(),
@@ -887,14 +949,6 @@ pub fn call_id(first: &Path) -> String {
     first.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The title the notes give themselves (`**Title · date**`), for a call on no calendar.
-fn brief_title(first: &Path) -> Option<String> {
-    let brief = std::fs::read_to_string(first.join(meeting_notes::BRIEF_FILE)).ok()?;
-    let line = brief.lines().next()?.trim().trim_matches('*').trim();
-    let title = line.split(" · ").next()?.trim();
-    (!title.is_empty()).then(|| title.to_string())
-}
-
 /// "2:00 PM" in his own time zone, for the question.
 pub fn clock_line(at_ms: u64) -> String {
     let secs = (at_ms / 1000) as libc::time_t;
@@ -918,6 +972,33 @@ fn filing(app: &AppHandle) -> Result<Arc<CallFiling>, String> {
 }
 
 // ---- window commands ------------------------------------------------------------------------------
+
+const HISTORY_ERROR: &str = "The call list could not be read.";
+
+pub(super) fn measured_history<T>(stage: &'static str, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let started = std::time::Instant::now();
+    let result = read();
+    crate::chat_list::record(stage, if result.is_ok() { "read" } else { "unavailable" }, Some(started.elapsed().as_millis()));
+    result
+}
+
+/// Page request to first mounted buttons, reported by the window. No user
+/// strings or identifiers. The chat list collector keeps the last 24 entries.
+#[richos_command::command]
+pub fn call_history_rendered(rows: u32, elapsed_ms: u32) {
+    crate::chat_list::record("RichBrief list", "first rows mounted", Some(elapsed_ms.into()));
+    eprintln!("[richos] RichBrief list: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
+}
+
+#[richos_command::command]
+pub fn call_history_rows(app: AppHandle) -> Result<Value, String> {
+    measured_history("RichBrief list", || filing(&app)?.history_rows())
+}
+
+#[richos_command::command]
+pub fn call_history_notes(app: AppHandle, call: String, company: Option<String>) -> Result<Option<String>, String> {
+    measured_history("RichBrief notes", || filing(&app)?.open_history(&call, company.as_deref()))
+}
 
 /// Every call, where it is and why (RichBrief's page, the filing line, the sidebar's rows).
 #[richos_command::command]

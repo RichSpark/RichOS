@@ -319,7 +319,10 @@
   const chip = document.getElementById("mn-paused-chip");
   if (chip) chip.addEventListener("click", async () => apply(await call("meeting_set_paused", { paused: false })));
   if (page) {
-    window.RichNavRail.registerToolPage("brief", "RichBrief", page, { onShow: read });
+    window.RichNavRail.registerToolPage("brief", "RichBrief", page, {
+      onShow() { read(); window.RichCallFiling?.loadHistory(); },
+      onHide() { window.RichCallFiling?.leaveHistory(); },
+    });
     $("bp-start").addEventListener("click", () => {
       if (Date.now() - finishedAt < FINISH_SETTLE_MS) return;
       runPageAction("meeting_start_or_stop", { intent: "start" }, "Starting…");
