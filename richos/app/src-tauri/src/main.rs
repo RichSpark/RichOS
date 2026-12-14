@@ -4896,6 +4896,8 @@ fn main() {
             meetings::inline::meeting_question_focus,
             meetings::inline::meeting_question_send,
             meetings::inline::meeting_question_passage,
+            meetings::gaps::meeting_close_count,
+            meetings::gaps::meeting_show_count,
             meetings::source::meeting_coverage,
             meetings::source::meeting_passage,
             meetings::source::call_history_transcript,

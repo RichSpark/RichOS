@@ -228,3 +228,8 @@ body { font-family: var(--font); }
 .fl-answer .rb-more p { margin: 0 0 .5rem; }
 .fl-answer { max-height: 432px; overflow-y: auto; overflow-wrap: anywhere; }
 .fl-answer p { white-space: pre-line; }
+
+.fl-gaps { margin-top: 10px; }
+.fl-gaps p { display: flex; align-items: center; justify-content: space-between; margin: 0; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 1rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+.fl-gaps .desk-btn { padding: 3px 12px; }
+.fl-gaps { max-height: 320px; overflow: auto; }

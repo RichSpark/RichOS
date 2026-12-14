@@ -354,6 +354,24 @@ async function main() {
     assertEqual(await page.locator(".fl-askbox").count(),0);
     assert(!(await text(page, "#fl")).includes("Never show this."));
     assertEqual((await calls(page, "meeting_question_focus")).at(-1).open, false);
+  });
+
+  await run.check("one discreet count and only times on request", async () => {
+    const page = await open(browser,"dark");
+    await page.setViewportSize({width:800,height:620});
+    const at = Date.now();
+    await say(page,"meeting-panel",{view:"missed",number:81,starts:[at,at+60000]});
+    assertEqual(await text(page,".fl-title"),"2 calls today have no notes.");
+    assertEqual(await page.locator(".fl-gaps").count(),0);
+    await page.click('[data-act="show-count"]');
+    assertEqual(await page.locator("[data-purpose]").count(),2);
+    await page.locator("[data-purpose]").first().click();
+    assertEqual((await calls(page,"meeting_gap_private")).at(-1).start,at);
+    await say(page,"meeting-panel",{view:"missed",number:81,starts:[at+60000]});
+    assertEqual(await text(page,".fl-title"),"1 call today has no notes.");
+    assertEqual(await page.locator("[data-purpose]").count(),1);
+    await page.click('[data-act="close-count"]');
+    assertEqual((await calls(page,"meeting_close_count")).at(-1).number,81);
     assertEqual(page.__errors,[]);
     await page.close();
   });
