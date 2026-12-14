@@ -964,7 +964,10 @@ impl MeetingMonitor {
                 // recording: finished, it is answered now, as the call's end would answer it, so it
                 // is never taken for the next recording on this call, nor recorded on a rejoin
                 // (review rv-20261214T081838Z-663b1559-d096 #1).
-                for meeting in call.iter().flat_map(|c| c.meetings.values()).filter(|m| m.starts_at <= self.now) {
+                // Begun while the call still held the microphone: a call that let go before the
+                // meeting started was not it, as at the call's end (rv-20261214T091902Z #1).
+                let held_until = call.as_ref().and_then(|c| c.quiet_since).unwrap_or(self.now);
+                for meeting in call.iter().flat_map(|c| c.meetings.values()).filter(|m| m.starts_at <= held_until) {
                     self.prompted_events.insert(meeting.event_id.clone());
                     self.answered.insert(meeting.event_id.clone(), meeting.clone());
                 }
@@ -1735,6 +1738,17 @@ mod tests {
                 (1200, Off(1, ZOOM), &[], "recording on Zoom"),
                 (1208, Wait, &["stop: call ended"], "idle"),
                 (1240, On(2, ZOOM), &[], "holding Zoom"),
+            ]),
+            // rv-20261214T091902Z-04c957d8-279a #1: Finish inside the end grace, after the next
+            // meeting began but after the call had let go of the microphone: that meeting still
+            // prompts when the grace runs out.
+            ("Finish inside the end grace, the next meeting begun after the call let go: it still prompts", &[
+                (0, CalIn("B", 603, 2400, MeetingApp::Zoom), &[], "idle"),
+                (10, On(1, ZOOM), &["prompt Zoom"], "prompting on Zoom"),
+                (12, Do(TakeNotes), &["hide", "start"], "recording on Zoom"),
+                (600, Off(1, ZOOM), &[], "recording on Zoom"),
+                (605, Do(Stop), &["stop: finished"], "holding Zoom"),
+                (608, Wait, &["prompt 'B'"], "prompting 'B'"),
             ]),
             ("the next calendar meeting, due after Finish meeting in the same call, is the recording Take Notes started", &[
                 (0, CalIn("A", 60, 1860, MeetingApp::Zoom), &["prompt 'A'"], "prompting 'A'"),
