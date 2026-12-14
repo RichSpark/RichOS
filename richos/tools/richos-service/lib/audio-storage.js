@@ -18,6 +18,11 @@
  * that verify against it are kept with what the WAV showed (`sealLiveCheckpoints`), so the excerpt
  * quotes the same passages afterwards.
  *
+ * Filing can move the call's folder to another company while this runs (`call_filing.rs`
+ * `move_recordings` renames it). So the work is done from inside the folder, the process's
+ * working directory, with names relative to it: the directory follows the rename and every step,
+ * the encoder's included, still lands in the call's folder wherever it now is.
+ *
  * Why AAC in M4A and these settings (every one is set here, none left to the encoder's defaults):
  *   - M4A is the audio container the app's player already serves (`output.rs#kind_of`,
  *     `audio/mp4`) and WebKit and Core Audio decode; ffmpeg's native `aac` encoder is in every
@@ -44,7 +49,7 @@ import { ffmpegBin } from './config.js';
 import { PIPELINE_STATUS } from './contract.js';
 import { CHANNEL_FILES, listAudioParts, parseChannels } from './normalize.js';
 import { sealLiveCheckpoints } from './live-transcription.js';
-import { privateDirectory, privateFile, withPrivateOutputs } from './private-files.js';
+import { privateDirectory } from './private-files.js';
 import { log } from './log.js';
 
 export const STORED_EXTENSION = 'm4a';
@@ -93,12 +98,21 @@ export function decodedSeconds(file) {
   return Number(times.at(-1)[1]) / 1e6;
 }
 
-function readRecord(sessionDir) {
+function readRecord() {
   try {
-    return JSON.parse(fs.readFileSync(path.join(sessionDir, 'session.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync('session.json', 'utf8'));
   } catch {
     return null;
   }
+}
+
+/** A name in the call's folder that is a regular file with one link, or absent. */
+function ownFile(name) {
+  const entry = fs.lstatSync(name, { throwIfNoEntry: false });
+  if (entry && (!entry.isFile() || entry.nlink !== 1)) {
+    throw new Error('storage boundary: output must be a regular unlinked file');
+  }
+  return name;
 }
 
 const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
@@ -116,25 +130,36 @@ const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
  */
 export function storeProcessedAudio(sessionDir, decodeOptions, knownToolchain) {
   const dir = privateDirectory(sessionDir);
-  const record = readRecord(dir);
-  const sessionId = record?.sessionId || path.basename(dir);
+  const back = process.cwd();
+  process.chdir(dir);
+  try {
+    return storeHere(path.basename(dir), decodeOptions, knownToolchain);
+  } finally {
+    process.chdir(back);
+  }
+}
+
+// Every name below is relative to the call's folder, the working directory (see the header).
+function storeHere(folderName, decodeOptions, knownToolchain) {
+  const record = readRecord();
+  const sessionId = record?.sessionId || folderName;
   if (record?.status !== 'closed' || record?.pipeline?.status !== PIPELINE_STATUS.ready
-    || !fs.existsSync(path.join(dir, 'transcript.md'))) {
+    || !fs.existsSync('transcript.md')) {
     return { stored: false, reason: 'the call is not processed yet' };
   }
-  const wavParts = listAudioParts(dir).filter((f) => /\.wav$/i.test(f));
-  const working = Object.values(CHANNEL_FILES).filter((f) => fs.existsSync(path.join(dir, f)));
+  const wavParts = listAudioParts('.').filter((f) => /\.wav$/i.test(f));
+  const working = Object.values(CHANNEL_FILES).filter((f) => fs.existsSync(f));
   if (!wavParts.length && !working.length) return { stored: false, reason: 'already stored' };
 
   // A run of a native tool that was killed leaves its private staging folder behind
   // (`withPrivateOutputs`); in a processed session nothing is running, so any is garbage.
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  for (const entry of fs.readdirSync('.', { withFileTypes: true })) {
     if (entry.isDirectory() && entry.name.startsWith('.richos-output-')) {
-      fs.rmSync(path.join(dir, entry.name), { recursive: true, force: true });
+      fs.rmSync(entry.name, { recursive: true, force: true });
     }
   }
   if (wavParts.length) {
-    const sealed = sealLiveCheckpoints(dir, decodeOptions, knownToolchain);
+    const sealed = sealLiveCheckpoints('.', decodeOptions, knownToolchain);
     if (sealed !== null) log.info(`${sessionId} — ${sealed} live checkpoint(s) kept for a rejoin before the WAV is stored`);
   }
 
@@ -143,11 +168,14 @@ export function storeProcessedAudio(sessionDir, decodeOptions, knownToolchain) {
   let bytesBefore = 0;
   let bytesAfter = 0;
   for (const part of wavParts) {
-    const source = privateFile(path.join(dir, part), dir);
-    const target = path.join(dir, part.replace(/\.wav$/i, `.${STORED_EXTENSION}`));
+    const source = ownFile(part);
+    const target = ownFile(part.replace(/\.wav$/i, `.${STORED_EXTENSION}`));
     const format = audioFormat(source);
     if (!format.channels || !format.rate) throw new Error(`audio storage: ${part} is not readable audio`);
-    withPrivateOutputs([target], ([output]) => {
+    // Written in a private staging folder, then renamed into place (`withPrivateOutputs`, by name).
+    const staging = fs.mkdtempSync('.richos-output-');
+    try {
+      const output = path.join(staging, `0-${target}`);
       execFileSync(ffmpegBin(), storageArgs(source, output, format));
       const copy = audioFormat(output);
       if (copy.channels !== format.channels || copy.rate !== format.rate) {
@@ -158,20 +186,23 @@ export function storeProcessedAudio(sessionDir, decodeOptions, knownToolchain) {
       if (Math.abs(want - got) > LENGTH_TOLERANCE_SEC) {
         throw new Error(`audio storage: the copy of ${part} decodes to ${got} s, the original to ${want} s`);
       }
-    });
+      ownFile(output);
+      fs.renameSync(output, ownFile(target));
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
     const size = fs.statSync(source).size;
     fs.rmSync(source);
     bytesBefore += size;
     bytesAfter += fs.statSync(target).size;
-    kept.push(path.basename(target));
+    kept.push(target);
     removed.push({ file: part, bytes: size });
   }
   // Only once no WAV part is left: the working copies are derived from the parts.
-  if (!listAudioParts(dir).some((f) => /\.wav$/i.test(f))) {
+  if (!listAudioParts('.').some((f) => /\.wav$/i.test(f))) {
     for (const name of working) {
-      const file = privateFile(path.join(dir, name), dir);
-      const size = fs.statSync(file).size;
-      fs.rmSync(file);
+      const size = fs.statSync(ownFile(name)).size;
+      fs.rmSync(name);
       bytesBefore += size;
       removed.push({ file: name, bytes: size });
     }

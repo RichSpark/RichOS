@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { audioFormat, decodedSeconds, LENGTH_TOLERANCE_SEC, storeProcessedAudio } from '../lib/audio-storage.js';
+import { ffmpegBin } from '../lib/config.js';
 import { measureSpanVolume, normalizeSession, SILENCE_MAX_DB } from '../lib/normalize.js';
 
 const RATE = 48_000;
@@ -91,4 +92,35 @@ test('a call whose transcript is not made yet keeps its WAV audio', (t) => {
     assert.deepEqual(storeProcessedAudio(dir), { stored: false, reason: 'the call is not processed yet' });
     assert.deepEqual(fs.readdirSync(dir).sort(), before);
   }
+});
+
+test('a call filed into another folder while its audio is encoded still finishes storage there', (t) => {
+  // Handover review rv-20261213T234623Z-dff8a5c2-bc7e #2: filing renames the call's folder
+  // (`call_filing.rs#move_recordings`) while storage runs; storage failed and left the WAV and a
+  // stranded staging folder. The rename here happens while the encoder is running.
+  const dir = session(t, 'ready');
+  const filed = `${dir}-filed`;
+  t.after(() => fs.rmSync(filed, { recursive: true, force: true }));
+  const tools = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-filing-ffmpeg-'));
+  t.after(() => fs.rmSync(tools, { recursive: true, force: true }));
+  const wrapper = path.join(tools, 'ffmpeg');
+  fs.writeFileSync(wrapper, [
+    '#!/bin/sh',
+    `"${ffmpegBin()}" "$@" &`,
+    'encoder=$!',
+    `case " $* " in *" aac_low "*) [ -d "${dir}" ] && mv "${dir}" "${filed}";; esac`,
+    'wait $encoder',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  const was = process.env.RICHOS_FFMPEG_BIN;
+  process.env.RICHOS_FFMPEG_BIN = wrapper;
+  try {
+    assert.equal(storeProcessedAudio(dir).stored, true);
+  } finally {
+    if (was === undefined) delete process.env.RICHOS_FFMPEG_BIN;
+    else process.env.RICHOS_FFMPEG_BIN = was;
+  }
+  assert.ok(!fs.existsSync(dir), 'the call was filed during the encode');
+  assert.deepEqual(fs.readdirSync(filed).sort(), ['audio-part-00.m4a', 'session.json', 'transcript.md']);
+  assert.ok(Math.abs(decodedSeconds(path.join(filed, 'audio-part-00.m4a')) - SECONDS) <= LENGTH_TOLERANCE_SEC);
 });
