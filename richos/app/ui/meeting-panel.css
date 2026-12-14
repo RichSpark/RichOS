@@ -173,7 +173,7 @@ body { font-family: var(--font); }
    frame would slide both buttons under the pointer for half a second. */
 #fl.is-rec{transition:background-color .35s ease,border-color .35s ease,border-radius .5s ease}
 
-#fl:has(.fl-earlier) { --fl-w: 500px; }
+#fl:has(.fl-gaps), #fl:has(.fl-earlier) { --fl-w: 500px; }
 #fl .fl-actions { flex-wrap: wrap; }
 #fl .fl-actions .desk-btn { color: var(--ink); }
 #fl .fl-actions .desk-btn--primary { color: var(--on-gold); }
@@ -233,5 +233,5 @@ body { font-family: var(--font); }
 
 .fl-gaps { margin-top: 10px; }
 .fl-gaps p { display: flex; align-items: center; justify-content: space-between; margin: 0; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 1rem; color: var(--ink); font-variant-numeric: tabular-nums; }
-.fl-gaps .desk-btn { padding: 3px 12px; }
+#fl .fl-gaps .desk-btn { padding: 3px 12px; color: var(--ink); white-space: nowrap; }
 .fl-gaps { max-height: 320px; overflow: auto; }

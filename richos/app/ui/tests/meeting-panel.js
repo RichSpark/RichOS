@@ -400,7 +400,12 @@ async function main() {
     await say(page,"meeting-panel",{view:"missed",number:81,starts:[at,at+60000]});
     assertEqual(await text(page,".fl-title"),"2 calls today have no notes.");
     assertEqual(await page.locator(".fl-gaps").count(),0);
+    const width = async () => Math.round((await page.locator("#fl").boundingBox()).width);
+    await settle(page, 500);
+    assertEqual(await width(),420);
     await page.click('[data-act="show-count"]');
+    await settle(page, 500);
+    assertEqual(await width(),500);
     assertEqual(await page.locator("[data-purpose]").count(),2);
     await page.locator("[data-purpose]").first().click();
     assertEqual((await calls(page,"meeting_gap_private")).at(-1).start,at);
