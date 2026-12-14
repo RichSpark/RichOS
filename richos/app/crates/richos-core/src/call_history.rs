@@ -1,9 +1,9 @@
 //! The CEO's read-only recording list. A folder can predate both call filing and
 //! delivery to a conversation. Never import it, or let a filing path choose what to read.
-use crate::call_filing::{Call, Company, Home};
+use crate::call_filing::{Call, Company, Home, Meeting};
 use crate::entity::EntityId;
 use crate::meeting_notes::{self as notes, MeetingFacts};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -210,7 +210,97 @@ impl History {
     }
 }
 
+/// A title may narrow the list of old recordings. It never identifies a
+/// person or supports an automatic finding. Ignore generic meeting words
+/// and require at least two words so a first name alone cannot match.
+fn distinctive(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    let mut words = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty());
+    let generic = |w: &str| {
+        matches!(
+            w,
+            "a" | "an"
+                | "the"
+                | "with"
+                | "and"
+                | "call"
+                | "meeting"
+                | "catch"
+                | "up"
+                | "catchup"
+                | "check"
+                | "in"
+                | "checkin"
+                | "sync"
+                | "chat"
+                | "zoom"
+                | "teams"
+                | "meet"
+                | "google"
+                | "video"
+                | "weekly"
+                | "daily"
+                | "monthly"
+                | "quarterly"
+                | "review"
+                | "team"
+                | "update"
+                | "follow"
+                | "one"
+                | "on"
+                | "to"
+                | "1"
+                | "1on1"
+                | "standup"
+        )
+    };
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let Some(second) = words.next() else {
+        return false;
+    };
+    !generic(first) || !generic(second) || words.any(|w| !generic(w))
+}
+
 impl RecordedCall {
+    /// Compare the frozen invitation, never text from the brief, the custom
+    /// display title, a person's name or the user's own calendar address.
+    pub fn earlier_for(
+        &self,
+        company: &str,
+        event: &str,
+        upcoming: &Meeting,
+        mine: &BTreeSet<String>,
+    ) -> bool {
+        if company.is_empty()
+            || self.company.as_deref() != Some(company)
+            || !matches_home(&self.facts, Some(company))
+            || self.ended_at == 0
+            || self.ended_at >= upcoming.starts_at
+        {
+            return false;
+        }
+        let Some(past) = self.facts.filing.as_ref().and_then(|f| f.meeting.as_ref()) else {
+            return (!event.trim().is_empty() && self.facts.event_id.as_deref() == Some(event))
+                || (self.facts.title.as_deref() == Some(&upcoming.title)
+                    && distinctive(&upcoming.title));
+        };
+        if upcoming
+            .series
+            .as_ref()
+            .is_some_and(|key| !key.trim().is_empty() && past.series.as_ref() == Some(key))
+        {
+            return true;
+        }
+        let invited = upcoming.others(mine);
+        past.others(mine)
+            .iter()
+            .any(|p| invited.iter().any(|q| q.email == p.email))
+    }
+
     /// Only attach conversation, invitation and filing data from this same home.
     pub fn belongs_to(&self, call: &Call, corpus: &Path) -> bool {
         self.id == call.id
@@ -323,6 +413,78 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn earlier_calls_use_only_the_matching_company_and_invitation() {
+        use crate::call_filing::Person;
+        let f = Fixture::new();
+        f.add(Some("a"), "past", 10, None);
+        let mut row = f.read().calls.remove(0);
+        let mut next = Meeting {
+            starts_at: 50,
+            title: "Orchid pricing".into(),
+            ..Default::default()
+        };
+        let matches = |row: &RecordedCall, next: &Meeting| {
+            row.earlier_for(
+                "a",
+                "event",
+                next,
+                &BTreeSet::from(["me@example.org".into()]),
+            )
+        };
+        row.title.clone_from(&next.title);
+        assert!(!matches(&row, &next)); // display name alone
+        row.facts.title = Some(next.title.clone());
+        assert!(matches(&row, &next));
+        assert!(!row.earlier_for("b", "event", &next, &BTreeSet::new()));
+        assert!(!row.earlier_for(
+            "a",
+            "event",
+            &Meeting {
+                starts_at: 15,
+                ..next.clone()
+            },
+            &BTreeSet::new()
+        ));
+        for weak in [
+            "",
+            "Lee",
+            "Catch-up",
+            "Call",
+            "Weekly sync",
+            "1:1",
+            "Team meeting",
+            "Google Meet",
+        ] {
+            next.title = weak.into();
+            row.facts.title = Some(weak.into());
+            assert!(!matches(&row, &next), "{weak}");
+        }
+        row.facts.event_id = Some("event".into());
+        assert!(matches(&row, &next));
+        let me = Person::new("me@example.org", "Me");
+        next.attendees = vec![me.clone(), Person::new("lee@new.example", "Lee")];
+        next.series = Some("next".into());
+        let mut past = Meeting {
+            attendees: vec![me, Person::new("lee@old.example", "Lee")],
+            series: Some("old".into()),
+            ..next.clone()
+        };
+        let mut filing = Filing::held(None, Some(past.clone()));
+        filing.home = Some(Home::Company("a".into()));
+        row.facts.filing = Some(filing);
+        assert!(!matches(&row, &next)); // names, self and old event id cannot override different guests
+        next.series = past.series.take();
+        assert!(matches(&row, &next));
+        next.series = None;
+        next.attendees[1] = Person::new("lee@old.example", "L");
+        assert!(matches(&row, &next));
+        for home in [None, Some(Home::Personal), Some(Home::Company("b".into()))] {
+            row.facts.filing.as_mut().unwrap().home = home;
+            assert!(!matches(&row, &next));
         }
     }
 
