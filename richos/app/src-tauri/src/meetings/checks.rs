@@ -698,6 +698,7 @@ fn invite_current(
 }
 
 fn invitations(m: &Meetings) -> Vec<meeting_calendar::Invite> {
+    if m.inner.lock().unwrap().help.calendar_off { return vec![]; }
     meeting_calendar::invitations(&meeting_calendar::workspace_zone(&m.corpus_root()))
 }
 
@@ -1466,6 +1467,15 @@ impl Meetings {
             let mut view = json!(inner.view);
             if inner.view == PanelView::Comparison {
                 view["helpChoice"] = json!(inner.help.choice);
+            }
+            if matches!(inner.view, PanelView::Prompt { .. }) {
+                if let Some(Some(id)) = &inner.prompt_event {
+                    if let Some(event) = inner.calendar.iter().find(|event| event.event_id == *id) {
+                        view["startsAt"] = json!(event.starts_at);
+                    }
+                } else {
+                    view["sub"] = json!("No calendar entry.");
+                }
             }
             if inner.prompt_prepares && matches!(inner.view, PanelView::Prompt { .. }) {
                 view["prompt"] = json!(inner.prompt_number);

@@ -22,10 +22,19 @@ window.RichBriefChoices = (() => {
   return function compare(root, choice, save) {
     if (!root) return;
     const active = choice || "proactive";
-    if (root.firstChild && root.dataset.choice === (choice || "")) return;
+    const calendar = root.dataset.calendar === "on";
+    const upcoming = calendar && root.id === "bp-choices" ? window.RichCallFiling?.nextMeeting?.() : null;
+    const key = JSON.stringify([choice, calendar, upcoming?.startsAt, upcoming?.title]);
+    if (root.firstChild && root.dataset.choice === key) return;
     const prior = root.contains(document.activeElement) && document.activeElement.dataset.level;
-    root.dataset.choice = choice || "";
+    root.dataset.choice = key;
     root.replaceChildren();
+    if (root.id === "bp-choices") {
+      const caption = add(root, "p", "No choice is needed. ");
+      caption.className = "cc-sheet-meta";
+      add(caption, "b", levels.find(([key]) => key === active)[1]);
+      caption.append(choice ? " is in use, by your choice." : " is in use because it is the default.");
+    }
     const table = add(root, "table");
     table.className = "rb-cmp";
     table.setAttribute("aria-label", "How Rich handles your meetings");
@@ -37,16 +46,21 @@ window.RichBriefChoices = (() => {
       th.scope = "col";
       const used = active === level;
       th.classList.toggle("is-on", used);
-      const tags = add(th, "div");
-      if (level === "proactive") add(tags, "span", "Default");
-      if (choice === level) add(tags, "span", "Your choice");
+      const tags = add(th, "span");
+      tags.className = "rb-cmp-tags";
+      if (level === "proactive") add(tags, "span", "Default").className = "rb-pill";
+      if (choice === level) add(tags, "span", "Your choice").className = "rb-pill is-yours";
       const pick = add(th, "button");
+      pick.className = "rb-cmp-pick";
       picks.push(pick);
       pick.type = "button";
       pick.dataset.level = level;
       pick.setAttribute("aria-pressed", String(used));
+      const radio = add(pick, "span");
+      radio.className = "rb-radio";
+      radio.setAttribute("aria-hidden", "true");
       add(pick, "b", name);
-      add(pick, "span", used ? "In use" : "Use this");
+      add(pick, "small", used ? "In use" : "Use this");
       pick.onclick = async () => {
         if (choice === level || pick.disabled) return;
         for (const b of picks) b.disabled = true;
@@ -68,13 +82,42 @@ window.RichBriefChoices = (() => {
       const row = add(body, "tr");
       add(row, "th", text).scope = "row";
       levels.forEach(([level], index) => {
-        const cell = add(row, "td", index >= least ? "Yes" : "No");
+        const cell = add(row, "td");
+        cell.className = index >= least ? "y" : "n";
+        if (index >= least) cell.innerHTML = '<svg class="rb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+        add(cell, "span", index >= least ? "Yes" : "No");
         cell.classList.toggle("is-on", level === active);
       });
     }
     const status = add(root, "p");
     status.setAttribute("role", "status");
-    add(root, "p", "One click starts notes and nothing is recorded without it. You can always ask Rich about previous calls. Preparing for a call needs a connected calendar. You can change this any time without losing your notes.");
+    add(root, "p", "Whatever you pick, one click still starts notes and nothing is recorded without it. Everything marked No stays available whenever you ask. Preparing for a call needs your calendar connected. You can change this any time without losing your notes.").className = "rb-cmp-p";
+    if (root.id === "bp-choices") {
+      const next = add(root, "section");
+      next.className = "rb-next";
+      next.setAttribute("aria-live","polite");
+      add(next, "h2", "What this changes next");
+      const meeting = upcoming;
+      if (calendar && !meeting) add(next, "p", "No more calls on your calendar today.");
+      else {
+        const title = meeting ? new Date(meeting.startsAt).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"}) + " · " + meeting.title : "Call detected in Zoom.";
+        const details = add(next, "p");
+        add(details, "b", meeting ? "Your next call: " : "Example without a calendar");
+        if (meeting) details.append(title);
+        const prepares = active !== "on-demand";
+        add(next, "p", prepares && !calendar ? "The prompt offers Take Notes and reads Earlier calls · not prepared, because no calendar is connected." :
+          prepares ? "The prompt offers Take Notes and Earlier calls. Nothing prepared shows until you press it." :
+          "The prompt offers Take Notes and Not this one. You can ask Rich about earlier calls at any time.");
+        const demo = add(next, "div");
+        demo.className = "rb-next-demo";
+        demo.setAttribute("aria-hidden", "true");
+        demo.inert = true;
+        demo.innerHTML = '<div class="fl-body"><img src="assets/app-icons/richbrief-128.png" width="50" height="50" alt=""><div class="fl-text"><p class="fl-app-name">RichBrief</p><p class="fl-title"></p><p class="fl-sub">Starts in 1 minute.</p><div class="fl-actions"><span class="desk-btn desk-btn--primary">Take Notes</span><span class="desk-btn">Not this one</span></div></div></div>';
+        demo.querySelector(".fl-title").textContent = title;
+        if (!calendar) demo.querySelector(".fl-sub").textContent = "No calendar entry.";
+        if (prepares) add(demo.querySelector(".fl-actions"), "span", calendar ? "Earlier calls" : "Earlier calls · not prepared").className = "desk-btn fl-earlier";
+      }
+    }
     if (prior) picks.find(b => b.dataset.level === prior)?.focus({preventScroll:true});
   };
 })();

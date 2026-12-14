@@ -448,6 +448,12 @@ impl MeetingMonitor {
         matches!(self.phase, Phase::Idle) && self.others.is_empty()
     }
 
+    /// An answered occurrence is no longer an upcoming call. In particular,
+    /// do not keep its invitation visible after a deliberate decline.
+    pub fn answered_occurrence(&self, event: &str, starts_at: u64) -> bool {
+        self.answered.get(event).is_some_and(|s| s.starts_at == starts_at)
+    }
+
     pub fn is_recording(&self) -> bool {
         matches!(self.phase, Phase::Recording { .. })
     }
@@ -889,6 +895,29 @@ impl MeetingMonitor {
         call
     }
 
+    /// Stop relying on invitations for future prompts. A detected call
+    /// stays available without its invitation. Never end a recording.
+    pub fn disconnect_calendar(&mut self) -> Vec<Action> {
+        self.answered.clear();
+        self.taking_notes.clear();
+        self.prompted_events.clear();
+        if let Phase::Prompting { call, scheduled } = &mut self.phase {
+            if scheduled.take().is_some() {
+                if let Some(call) = call {
+                    call.event = None;
+                    call.meetings.clear();
+                    let app = call.app.clone().unwrap_or_else(|| call.family.clone());
+                    return vec![Action::ShowPrompt(PromptKind::Unscheduled { app })];
+                }
+                self.phase = Phase::Idle;
+                let mut actions = vec![Action::HidePrompt];
+                actions.extend(self.settle());
+                return actions;
+            }
+        }
+        vec![]
+    }
+
     pub fn input(&mut self, input: Input) -> Vec<Action> {
         let mut out = self.answer(input);
         // Declining or stopping may leave the state free: a call that waited prompts now.
@@ -1130,6 +1159,20 @@ mod tests {
     }
 
     #[test]
+    fn disconnecting_calendar_keeps_capture_and_removes_invitation_context() {
+        let mut m = MeetingMonitor::new();
+        let event = Scheduled { event_id: "e1".into(), title: "Review".into(), starts_at: 60_000, ends_at: 900_000, app: None };
+        m.scheduled(event.clone());
+        assert_eq!(m.disconnect_calendar(), vec![Action::HidePrompt]);
+        m.scheduled(event);
+        m.watch(&started(10, ZOOM, "zoom.us"), 59_000);
+        assert_eq!(m.disconnect_calendar(), zoom_prompt());
+        assert!(matches!(&m.input(Input::TakeNotes)[1], Action::StartCapture { title: None, event_id: None, .. }));
+        assert!(m.disconnect_calendar().is_empty());
+        assert!(matches!(&m.input(Input::Stop)[..], [Action::StopCapture(_)]));
+    }
+
+    #[test]
     fn a_calendar_prompt_during_an_unscheduled_prompt_gives_it_the_title() {
         let mut m = MeetingMonitor::new();
         m.watch(&started(10, ZOOM, "zoom.us"), 0);
@@ -1308,6 +1351,8 @@ mod tests {
         m.scheduled(meeting);
         assert_eq!(m.input(Input::NotThisOne), vec![Action::HidePrompt]);
         assert!(m.answered.contains_key("e1"));
+        assert!(m.answered_occurrence("e1", 60_000));
+        assert!(!m.answered_occurrence("e1", 120_000));
         assert_eq!(m.watch(&started(10, ZOOM, "zoom.us"), 70_000), vec![], "its call does not prompt");
         // Held as declined until it ends; a rejoin during the meeting is still it (no link named,
         // so any call in its time: rv-20261014T105556Z #1), and a call after it ends prompts.

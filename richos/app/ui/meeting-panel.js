@@ -107,7 +107,7 @@ window.RichMeetingPanel = (function () {
   }
   function btns(list) {
     return '<div class="fl-actions">' + list.map(function (a) {
-      return '<button type="button" class="desk-btn' + (a.primary ? " desk-btn--primary" : "") + '" data-act="' + esc(a.act) + '">' + esc(a.label) + "</button>";
+      return '<button type="button" class="desk-btn' + (a.primary ? " desk-btn--primary" : "") + (a.act === "earlier" ? " fl-earlier" : "") + '" data-act="' + esc(a.act) + '">' + esc(a.label) + "</button>";
     }).join("") + "</div>";
   }
   function card(title, sub, actions, life, extra) {
@@ -119,11 +119,28 @@ window.RichMeetingPanel = (function () {
       (life ? '<span class="fl-life" aria-hidden="true"><i></i></span>' : ""), "RichBrief: " + title);
   }
   function recLabel() { return state.filing && state.filing.key ? state.filing.key : "Recording meeting"; }
+  // Show this once on the first live recording. Checking local storage
+  // here never holds up capture or prevents the recording controls.
+  let firstRecording;
+  function firstUse(starting) {
+    if (starting || picking) return false;
+    if (firstRecording === undefined) {
+      firstRecording = null;
+      try {
+        if (!localStorage.getItem("richbrief-recording-notice")) {
+          firstRecording = state.startedAt;
+          localStorage.setItem("richbrief-recording-notice", "seen");
+        }
+      } catch (_) { firstRecording = state.startedAt; }
+    }
+    return firstRecording != null && firstRecording === state.startedAt;
+  }
   function recPanel(starting, note) {
+    const first = firstUse(starting);
     // Round 146: "Recording for" and the company sit in the part that folds away, so Stop, the
     // time and Ask Rich keep their size and place, folded, sliding and open.
     var f = !starting && state.filing;
-    panel("is-rec" + (starting ? " is-starting" : "") + (note && !starting && !picking ? " has-note" : "") + (f && picking ? " has-pick" : ""),
+    panel("is-rec" + (first ? " has-first" : "") + (starting ? " is-starting" : "") + (note && !starting && !picking ? " has-note" : "") + (f && picking ? " has-pick" : ""),
       '<div class="fl-rec"><span class="fl-rec-dot" aria-hidden="true"></span>' +
       '<span class="fl-rec-fold">' + (f ? '<span class="fl-rec-lead"><span class="fl-rec-label">' + esc(recLabel()) + "</span> " + coButton("fl-rec-co", f) + "</span>"
         : '<span class="fl-rec-label">' + (starting ? "Starting…" : "Recording meeting") + "</span>") + "</span>" +
@@ -131,6 +148,7 @@ window.RichMeetingPanel = (function () {
       (starting ? "" : '<span class="fl-rec-time" id="flTime">0:00</span>' +
         '<button type="button" class="desk-btn desk-btn--primary fl-ask" data-act="ask">Ask Rich</button>') + '</div>' +
       (f && picking ? pickList(f) : note && !starting ? '<div class="fl-note-fold"><div><p class="fl-note">' + esc(note) + "</p></div></div>" : "") +
+      (first ? '<div class="fl-first"><p>Recording and transcription happen on this Mac. To write your notes, RichOS sends the text of the transcript to your AI provider. It does the same with the passages Rich reads when you ask him about a call.</p><button type="button" class="desk-btn" data-act="first-ok">OK</button></div>' : "") +
       '<p class="fl-error" role="status" hidden></p>',
       starting ? "RichBrief: starting meeting notes" : "RichBrief: recording meeting" + (f ? ", " + f.button : ""));
   }
@@ -147,7 +165,7 @@ window.RichMeetingPanel = (function () {
     stopFold(); if (state.view !== "recording") return;
     foldTimer = setTimeout(function () {
       foldTimer = null;
-      if (picking || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
+      if (picking || fl.classList.contains("has-first") || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
       fl.classList.add("is-compact"); report();
     }, ms);
   }
@@ -265,8 +283,11 @@ window.RichMeetingPanel = (function () {
     return state.earlierReady ? "Earlier calls" : "Earlier calls · not prepared";
   }
   function promptCard() {
-    const earlier = state.prompt ? '<button type="button" class="desk-btn fl-earlier" data-act="earlier">' + earlierLabel() + '</button>' : "";
-    card(state.title, state.sub, [{ label: "Take Notes", act: "take", primary: true }, { label: "Not this one", act: "aside" }], true, companyLine(state.filing) + earlier);
+    const actions = [{ label: "Take Notes", act: "take", primary: true }, { label: "Not this one", act: "aside" }];
+    if (state.prompt) actions.push({ label: earlierLabel(), act: "earlier" });
+    const time = state.startsAt && new Date(state.startsAt).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"});
+    const title = time ? time + " · " + state.title : state.title;
+    card(title, state.sub, actions, true, companyLine(state.filing));
   }
   function comparison() {
     if (!fl.classList.contains("is-compare")) {
@@ -274,13 +295,16 @@ window.RichMeetingPanel = (function () {
       fl.classList.add("is-compare");
       const close = document.createElement("button");
       close.type = "button";
-      close.className = "desk-btn rb-close";
-      close.textContent = "Close";
+      close.className = "rb-xbtn rb-close";
+      close.setAttribute("aria-label","Close");
+      close.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>';
       close.onclick = () => invoke("meeting_close_comparison");
       const choices = document.createElement("div");
       choices.className = "rb-comparison";
       fl.append(close, choices);
     }
+    const current = {"on-demand":"On demand", "quietly-proactive":"Quietly proactive"}[state.helpChoice] || "Proactive";
+    fl.querySelector(".fl-sub").textContent = "Nothing to decide. " + current + " is in use. This is also in RichBrief’s settings.";
     window.RichBriefChoices(fl.querySelector(".rb-comparison"), state.helpChoice,
       level => tauri.core.invoke("meeting_set_help", {level}));
     report();
@@ -295,7 +319,7 @@ window.RichMeetingPanel = (function () {
         comparison();
         break;
       case "prompt":
-        if (prev.view === "prompt" && prev.title === state.title && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
+        if (prev.view === "prompt" && prev.title === state.title && prev.startsAt === state.startsAt && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
           // A completed local lookup must not take focus or unfold a set-aside prompt.
           const earlier = fl.querySelector(".fl-earlier");
           if (earlier) earlier.textContent = earlierLabel();
@@ -357,6 +381,14 @@ window.RichMeetingPanel = (function () {
     }
     var b = e.target.closest("[data-act]"); if (!b) return;
     var act = b.dataset.act;
+    if (act === "first-ok") {
+      firstRecording = null;
+      fl.querySelector(".fl-first")?.remove();
+      fl.classList.remove("has-first");
+      report();
+      armFold(5000);
+      return;
+    }
     if (act === "pick") { picking = !picking; openFold(); redraw(); return; }
     if (act === "later" || act === "done") { clearTimeout(doneTimer); return invoke("meeting_question_done"); }
     if (act === "earlier") {

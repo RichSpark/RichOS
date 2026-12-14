@@ -47,6 +47,27 @@ pub fn connected_vendors(zone: &Path) -> Vec<&'static str> {
     VENDORS.iter().filter(|(_, file)| zone.join(file).is_file()).map(|(v, _)| *v).collect()
 }
 
+/// Only accounts configured for invitations belong in RichBrief. A
+/// workspace client can be installed for mail or files alone.
+pub fn calendar_accounts(zone: &Path) -> Vec<String> {
+    let mut addresses = BTreeSet::new();
+    for (_, file) in VENDORS {
+        let Ok(text) = std::fs::read_to_string(zone.join(file)) else { continue };
+        let Ok(config) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        for entry in config["accounts"].as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(&config)) {
+            let Some(id) = entry["accountId"].as_str().map(str::trim).filter(|id| id.contains('@')) else { continue };
+            let sources = entry["sources"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let scopes = entry["scopes"].as_array().into_iter().flatten().chain(entry["legacyScopes"].as_array().into_iter().flatten());
+            let legacy = scopes.filter_map(serde_json::Value::as_str).collect::<Vec<_>>();
+            if (sources.is_empty() && legacy.is_empty()) || sources.iter().any(|s| s == "calendar")
+                || legacy.iter().any(|s| s.starts_with("https://www.googleapis.com/auth/calendar") || s.to_ascii_lowercase().contains("calendars.read")) {
+                addresses.insert(id.to_lowercase());
+            }
+        }
+    }
+    addresses.into_iter().collect()
+}
+
 /// One meeting that may prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalendarMeeting {
@@ -421,6 +442,15 @@ mod tests {
         assert_eq!(titles, vec![("Acme pricing review", 4_600_000), ("Partner sync", 5_000_000)]);
         // The meeting link's app, from the location or else the invite text.
         assert_eq!(found.iter().map(|m| m.app).collect::<Vec<_>>(), vec![Some(MeetingApp::Zoom), Some(MeetingApp::Teams)]);
+    }
+
+    #[test]
+    fn the_calendar_control_never_treats_a_mail_account_as_an_invitation_source() {
+        let z = Zone::new("calendar-accounts");
+        assert!(calendar_accounts(&z.0).is_empty());
+        std::fs::write(z.0.join("_oauth_client.json"),
+            r#"{"accounts":[{"accountId":"mail@example.test","sources":["mail"]},{"accountId":"events@example.test","sources":["calendar"]}]}"#).unwrap();
+        assert_eq!(calendar_accounts(&z.0), ["events@example.test"]);
     }
 
     #[test]

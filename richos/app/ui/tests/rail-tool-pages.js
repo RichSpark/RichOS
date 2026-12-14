@@ -43,6 +43,11 @@ async function open(browser, theme, available = true, delayTools = false, shortc
             calls.push({ command, args });
           }
           switch (command) {
+            case "call_history_rows": {
+              const at = new Date().setHours(9, 0, 0, 0);
+              return { rows: [{ id: "test", companyId: "west", companyName: "West", title: "Review",
+                startsAt: at, endsAt: at + 1800000, counts: [1, 0], ready: true, recordings: 1, missing: 0 }] };
+            }
             case "glance_capture_status":
               if (delayTools) await new Promise(resolve => { window.releaseGlanceStatus = resolve; });
               return structuredClone(state.shortcut);
@@ -126,13 +131,21 @@ async function checkContrast(page, container) {
         check(style.backgroundColor, ground(node.parentElement), 3, label + " track");
         check(getComputedStyle(node, "::after").backgroundColor, ground(node), 3, label + " knob");
       }
-      if (node.matches("button:not([role=switch]), kbd.gp-key")) {
+      // The single rule between call rows is a divider. The status
+      // marker, company glyph and focus ring carry the visual information.
+      // A boxed row (e.g. a filing question) must also pass the edge test.
+      if (node.matches("button.cc-call") && style.borderBottomStyle === "none") {
+        if (node.matches(":focus-visible")) {
+          if (parseFloat(style.outlineWidth) < 2) failures.push({ label, focus: "missing outline" });
+          check(style.outlineColor, ground(node), 3, "call keyboard focus");
+        }
+      } else if (node.matches("button:not([role=switch]), kbd.gp-key, #cc-query, .cc-day b, .cc-call-st i")) {
         check(style.borderTopColor, ground(node.parentElement), 3, label + " edge");
       }
       if (node.matches(".bp-dot, #nr-brief-dot")) {
         check(style.backgroundColor, ground(node.parentElement), 3, label);
       }
-      if (node.matches(".bp-fi svg, .gp-fi svg, .bp-state > svg, .gp-seg svg, svg.nr-glyph")) {
+      if (node.matches(".cc-call-co svg, .bp-fi svg, .gp-fi svg, .bp-state > svg, .gp-seg svg, svg.nr-glyph")) {
         check(style.color, ground(node), 3, String(label));
       }
     }
@@ -160,6 +173,25 @@ async function main() {
           await page.locator("#" + section).waitFor();
           assertEqual(await page.getAttribute("#nr-" + name, "aria-current"), "page");
           const primary = page.locator(name === "brief" ? "#bp-start" : "#gp-capture");
+          if (name === "brief") {
+            await page.waitForSelector("button.cc-call .cc-call-st i");
+            await page.waitForSelector("button.cc-call .cc-call-co svg");
+            const divider = await page.locator("button.cc-call").first().evaluate(row => {
+              const css = getComputedStyle(row);
+              const soft = getComputedStyle(row).getPropertyValue("--line-soft");
+              const probe = document.createElement("i");
+              probe.style.color = soft;
+              row.append(probe);
+              const matches = !!soft && getComputedStyle(probe).color === css.borderTopColor;
+              probe.remove();
+              return [css.borderTopWidth, css.borderBottomWidth, matches];
+            });
+            assertEqual(divider, ["1px", "0px", true], "one soft divider between calls");
+            await page.focus("#cc-query");
+            await page.keyboard.press("ArrowDown");
+            await page.waitForSelector("button.cc-call:focus-visible");
+            records.push("focused call " + await checkContrast(page, "#brief-page"));
+          }
           await primary.hover();
           assertEqual(await primary.evaluate(node => getComputedStyle(node).filter), "none",
             "the gold hover keeps the measured fill and edge colors");

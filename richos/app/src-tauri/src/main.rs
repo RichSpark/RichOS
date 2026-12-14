@@ -4906,6 +4906,7 @@ fn main() {
             meetings::meeting_close_comparison,
             meetings::meeting_state,
             meetings::meeting_retry_saved,
+            meetings::meeting_use_calendar,
             meetings::meeting_reconnect_calendar,
             meetings::meeting_call_company,
             meetings::meeting_question_done,
@@ -4919,6 +4920,8 @@ fn main() {
             call_filing_host::call_filing_move,
             call_filing_host::call_filing_confirm,
             call_filing_host::call_filing_answer,
+            call_filing_host::call_notes_change,
+            call_filing_host::call_notes_changes,
             // --- the user's own team on the home screen (product hunt 2026-10-15, finding 7)
             // — appended ---
             home_team,

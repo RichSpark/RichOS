@@ -134,6 +134,7 @@ pub fn help_level(app: &AppHandle) -> HelpLevel {
 struct Help {
     choice: Option<HelpLevel>,
     comparison_seen: bool,
+    calendar_off: bool,
 }
 
 fn save_preferences(marker: &Path, seen: bool, paused: bool, help: Help) -> std::io::Result<()> {
@@ -168,6 +169,10 @@ pub struct MeetingState {
     pub retry_turns: Vec<String>,
     #[serde(rename = "calendarRecovery")]
     pub calendar_recovery: Vec<CalendarNotice>,
+    #[serde(rename = "calendarAccounts")]
+    pub calendar_accounts: Vec<String>,
+    #[serde(rename = "calendarOff")]
+    pub calendar_off: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -411,6 +416,8 @@ struct Inner {
     /// Recorders told to stop that are still finishing their files ([`take_run`]).
     draining: Vec<CaptureRun>,
     processing: Option<String>,
+    // The notes worker is serial. Only its own call can show “notes being written”.
+    writing: Option<String>,
     notes_ready: Option<SavedRetry>,
     retry_turns: BTreeMap<String, PathBuf>,
     /// Holding this keeps the watcher's stdin open; dropping it ends the watcher.
@@ -424,6 +431,7 @@ struct Inner {
     level: Option<LevelRun>,
     /// The synced calendar's meetings that may prompt, as of the last refresh.
     calendar: Vec<CalendarMeeting>,
+    calendar_accounts: Vec<String>,
     calendar_recovery: BTreeMap<String, Vec<String>>,
     calendar_reconnecting: Option<CalendarAccount>,
     calendar_reconnect_failed: Option<CalendarAccount>,
@@ -453,7 +461,7 @@ pub struct Meetings {
     companion: PathBuf,
     /// `<app data>/meeting-notes.json`: what this Mac has shown about meeting notes (the grant).
     marker: PathBuf,
-    calendar_requests: mpsc::Sender<CalendarAccount>,
+    calendar_requests: mpsc::Sender<Option<CalendarAccount>>,
     ask: Mutex<Option<(u64, u64)>>,
     checks: Mutex<Option<checks::Book>>,
     review: Mutex<Option<serde_json::Value>>,
@@ -503,6 +511,7 @@ pub fn start(app: &AppHandle) {
             capture: None,
             draining: Vec::new(),
             processing: None,
+            writing: None,
             notes_ready: None,
             retry_turns: BTreeMap::new(),
             watcher_stdin: None,
@@ -510,6 +519,7 @@ pub fn start(app: &AppHandle) {
             system_audio_seen,
             level: None,
             calendar: Vec::new(),
+            calendar_accounts: vec![],
             calendar_recovery: BTreeMap::new(),
             calendar_reconnecting: None,
             calendar_reconnect_failed: None,
@@ -589,7 +599,8 @@ pub fn start(app: &AppHandle) {
                 let started = Instant::now();
                 calendar.refresh_calendar(&mut known, &mut instances);
                 match calendar_replies.recv_timeout(meeting_calendar::refresh_delay(started.elapsed())) {
-                    Ok(account) => calendar.reconnect_calendar(account),
+                    Ok(Some(account)) => calendar.reconnect_calendar(account),
+                    Ok(None) => {} // Resume invitation sync immediately.
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
@@ -615,11 +626,20 @@ impl Meetings {
     fn refresh_calendar(&self, known: &mut BTreeMap<String, u64>, instances: &mut BTreeMap<String, Vec<String>>) {
         let zone = meeting_calendar::workspace_zone(&self.corpus_root());
         let vendors = meeting_calendar::connected_vendors(&zone);
-        let mut recovery = self.inner.lock().unwrap().calendar_recovery.clone();
+        let accounts = meeting_calendar::calendar_accounts(&zone);
+        let (configured_changed, disabled, mut recovery) = {
+            let mut inner = self.inner.lock().unwrap();
+            let changed = inner.calendar_accounts != accounts;
+            inner.calendar_accounts = accounts;
+            (changed, inner.help.calendar_off, inner.calendar_recovery.clone())
+        };
+        if configured_changed { self.publish_state(); }
+        if disabled { return; }
         recovery.retain(|vendor, _| vendors.contains(&vendor.as_str()));
         instances.retain(|vendor, _| vendors.contains(&vendor.as_str()));
         if let Some(service) = service_cli() {
             for &vendor in &vendors {
+                if self.inner.lock().unwrap().help.calendar_off { return; }
                 let mut command = self.calendar_command(&service);
                 command.args(["workspace", "sync", vendor, "--once", "--source", "calendar", "--desktop-calendar"])
                     .stdout(Stdio::piped());
@@ -648,14 +668,15 @@ impl Meetings {
         } else if !vendors.is_empty() {
             eprintln!("[richos] meeting notes: no calendar sync in this build; keeping the last known calendar status");
         }
-        if let Some(filing) = crate::call_filing_host::get(&self.app) {
-            filing.refresh(&zone);
-        }
+        if self.inner.lock().unwrap().help.calendar_off { return; }
+        let invitations_changed = crate::call_filing_host::get(&self.app).is_some_and(|filing| filing.refresh(&zone));
         let current = meeting_calendar::cached_meetings(&zone, &vendors, instances);
         let gone = meeting_calendar::withdrawn(known, &current);
         *known = current.iter().map(|m| (m.event_id.clone(), m.starts_at)).collect();
-        let (actions, recovery_changed) = {
+        let (actions, recovery_changed, changed) = {
             let mut inner = self.inner.lock().unwrap();
+            if inner.help.calendar_off { return; }
+            let changed = inner.calendar != current;
             inner.calendar = current;
             let recovery_changed = inner.calendar_recovery != recovery;
             if inner.calendar_reconnect_failed.as_ref().is_some_and(|failed|
@@ -666,11 +687,12 @@ impl Meetings {
             inner.calendar_recovery = recovery;
             let actions = gone.iter().flat_map(|id| inner.monitor.withdraw(id)).collect::<Vec<_>>();
             log_prompt_actions(&inner.monitor, &actions);
-            (actions, recovery_changed)
+            (actions, recovery_changed, changed)
         };
         self.apply(actions);
         self.invalidate_invites();
         if recovery_changed { self.publish_state(); }
+        if changed || invitations_changed { drop(self.app.emit("meeting-agenda-changed", ())); }
     }
 
     fn calendar_command(&self, service: &Path) -> Command {
@@ -924,6 +946,8 @@ impl Meetings {
             processing: inner.processing.clone(),
             notes_ready: inner.notes_ready.clone(),
             retry_turns: inner.retry_turns.keys().cloned().collect(),
+            calendar_accounts: inner.calendar_accounts.clone(),
+            calendar_off: inner.help.calendar_off,
             calendar_recovery: inner.calendar_recovery.iter().flat_map(|(vendor, accounts)| {
                 accounts.iter().map(|account| {
                     let account = CalendarAccount { vendor: vendor.clone(), account: account.clone() };
@@ -1574,6 +1598,7 @@ impl Meetings {
             }
             eprintln!("[richos] meeting notes: retrying a saved recording");
         }
+        self.inner.lock().unwrap().writing = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned);
         self.set_processing(Some("preparing"));
         if !dir.join(meeting_notes::TRANSCRIPT_FILE).is_file() {
             if let Err(why) = self.transcribe(dir, zone, &facts) {
@@ -1824,13 +1849,16 @@ impl Meetings {
         let engine = state.engine_dir.lock().unwrap().clone();
         let (annotated, citations) = meeting_notes::brief_sources(transcripts)
             .unwrap_or_else(|_| (transcript.to_owned(), Default::default()));
-        let prompt = meeting_notes::writer_prompt(&engine, facts, &annotated)
+        // His confirmed changes to this meeting's notes: the writer is told them, and the write
+        // below reapplies each one or keeps the confirmed notes (`brief_changes`).
+        let confirmed = richos_core::brief_changes::confirmed(dir);
+        let prompt = meeting_notes::writer_prompt(&engine, facts, &annotated, &confirmed)
             .map_err(|err| format!("meeting writer instructions could not be loaded: {err}"))?;
         let input = richos_core::bug_report::writer_input(&prompt, None);
         let answer = crate::bug_report::ask_rich_within(&self.app, &bin, folder.as_deref(), dir, &input, BRIEF_DEADLINE)?;
         let brief = meeting_notes::accept_brief(&answer)?;
         let brief = meeting_notes::link_brief_sources(&brief, &citations);
-        meeting_notes::write_brief(dir, &brief).map(|_| ()).map_err(|e| format!("brief.md could not be written: {e}"))
+        richos_core::brief_changes::write_regenerated(dir, &brief).map(|_| ())
     }
 
     /// Rich says it, in the conversation and company captured at meeting start, as a visible
@@ -2404,6 +2432,7 @@ pub fn meeting_call_company(app: AppHandle, choice: String) -> Result<(), String
         }
         _ => return Err("That call has changed.".into()),
     }
+    drop(app.emit("meeting-agenda-changed", ()));
     Ok(())
 }
 
@@ -2441,6 +2470,26 @@ pub fn meeting_question_done(app: AppHandle) {
             m.show(PanelView::Hidden);
         }
     }
+}
+
+/// Use the same eligible accounts, latest revisions and timed invitations as
+/// the monitor. A row here cannot start capture or contribute to coverage.
+pub(super) fn agenda(app: &AppHandle) -> (Vec<CalendarMeeting>, Option<MeetingFacts>, Option<String>) {
+    let Ok(m) = meetings(app) else { return Default::default() };
+    let inner = m.inner.lock().unwrap();
+    let now = now_millis();
+    let today = date_line(now);
+    let events = inner.calendar.iter()
+        .filter(|event| event.starts_at >= now && event.starts_at - now < 26 * 60 * 60_000)
+        .filter(|event| date_line(event.starts_at) == today)
+        .filter(|event| !inner.monitor.answered_occurrence(&event.event_id, event.starts_at))
+        .cloned().collect();
+    let active = inner.capture.as_ref().filter(|run| run.recording && run.stop.is_none());
+    let writing = match inner.processing.as_deref() {
+        Some("preparing" | "waiting-model") => inner.writing.clone(),
+        _ => None,
+    };
+    (events, active.map(|run| run.facts(0)), writing)
 }
 
 /// Accept only the current prompt. No event id or company supplied by the window.
@@ -2536,6 +2585,7 @@ pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -
         m.show(PanelView::Hidden);
     }
     m.apply(actions);
+    if answer == "not-this-one" { drop(app.emit("meeting-agenda-changed", ())); }
     Ok(())
 }
 
@@ -2604,7 +2654,7 @@ pub fn meeting_set_help(app: AppHandle, level: HelpLevel) -> Result<MeetingState
     let m = meetings(&app)?;
     {
         let mut inner = m.inner.lock().unwrap();
-        let help = Help { choice: Some(level), comparison_seen: true };
+        let help = Help { choice: Some(level), comparison_seen: true, ..inner.help };
         if save_preferences(&m.marker, inner.system_audio_seen, inner.monitor.paused(), help).is_err() {
             crate::chat_list::record("RichBrief preference", "save failed", None);
             return Err("Your choice couldn’t be saved. Try again.".into());
@@ -2656,6 +2706,40 @@ pub fn meeting_retry_saved(app: AppHandle, turn_id: String) -> Result<(), String
     meetings(&app)?.retry_saved(turn_id)
 }
 
+/// The workspace grant may also serve mail and files. Change only
+/// RichBrief's use of invitations, never the account or its scopes.
+#[richos_command::command]
+pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingState, String> {
+    let m = meetings(&app)?;
+    let actions = {
+        let mut inner = m.inner.lock().unwrap();
+        if inner.calendar_accounts.is_empty() { return Err("No calendar is connected.".into()); }
+        if inner.calendar_reconnecting.is_some() { return Err("Finish signing in first.".into()); }
+        let help = Help { calendar_off: !enabled, ..inner.help };
+        if help == inner.help {
+            drop(inner);
+            return Ok(m.state());
+        }
+        save_preferences(&m.marker, inner.system_audio_seen, inner.monitor.paused(), help)
+            .map_err(|_| "The calendar setting couldn’t be saved. Try again.".to_string())?;
+        inner.help = help;
+        if enabled {
+            let _wake = m.calendar_requests.send(None);
+            vec![]
+        } else {
+            inner.calendar.clear();
+            inner.calendar_recovery.clear();
+            inner.calendar_reconnect_failed = None;
+            inner.monitor.disconnect_calendar()
+        }
+    };
+    m.apply(actions);
+    m.invalidate_invites();
+    m.publish_state();
+    drop(app.emit("meeting-agenda-changed", ()));
+    Ok(m.state())
+}
+
 /// Re-authorize a calendar account that the desktop sync identified as needing recovery.
 #[richos_command::command]
 pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: String) -> Result<MeetingState, String> {
@@ -2670,7 +2754,7 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
             drop(inner);
             return Ok(m.state());
         }
-        m.calendar_requests.send(account.clone()).map_err(|_| "Calendar sign-in couldn't start.".to_string())?;
+        m.calendar_requests.send(Some(account.clone())).map_err(|_| "Calendar sign-in couldn't start.".to_string())?;
         inner.calendar_reconnect_failed = None;
         inner.calendar_reconnecting = Some(account);
     }
@@ -2683,7 +2767,7 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
 pub fn meeting_state(app: AppHandle) -> MeetingState {
     match meetings(&app) {
         Ok(m) => m.state(),
-        Err(_) => MeetingState { help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new() },
+        Err(_) => MeetingState { help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_off: false },
     }
 }
 
@@ -2702,7 +2786,7 @@ mod tests {
         assert_eq!(initial.choice.unwrap_or_default(), HelpLevel::Proactive);
         for (level, prepares, briefs) in [(HelpLevel::OnDemand, false, false),
             (HelpLevel::QuietlyProactive, true, false), (HelpLevel::Proactive, true, true)] {
-            let saved = Help { choice: Some(level), comparison_seen: true };
+            let saved = Help { choice: Some(level), comparison_seen: true, calendar_off: true };
             save_preferences(&marker, true, true, saved).unwrap();
             let read: serde_json::Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
             assert_eq!(read["paused"], true);

@@ -234,10 +234,31 @@ async function main() {
     });
   }
 
+  await run.check("no first-time connect, local disconnect leaves recording and the account alone", async () => {
+    const page = await open("dark", {});
+    await page.click("#nr-brief");
+    await page.click("#cc-settings");
+    assert(await page.locator("#bp-calendar").isHidden());
+    await page.locator(".rb-next-demo .fl-earlier").filter({hasText:"not prepared"}).waitFor();
+    await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({calendarAccounts:["me@example.test"],recording:true,startedAt:Date.now()}));
+    const control = page.locator("#bp-calendar");
+    await page.getByRole("button",{name:"Disconnect",exact:true}).waitFor();
+    await control.click();
+    assertEqual(await control.innerText(),"Reconnect");
+    await control.click();
+    assertEqual(await control.innerText(),"Disconnect");
+    await page.click("#cc-return");
+    await page.locator("#bp-stop").waitFor();
+    assertEqual((await calls(page)).filter(c=>c.cmd!=="meeting_state"),[
+      {cmd:"meeting_use_calendar",enabled:false},{cmd:"meeting_use_calendar",enabled:true}
+    ]);
+    await page.close();
+  });
+
   await run.check("Meeting help separates the default, the active level and the CEO’s choice", async () => {
     const page = await open("light", {});
     await page.click("#nr-brief");
-    await page.click("#bp-help summary");
+    await page.click("#cc-settings");
     const table = page.locator("#bp-choices table");
     const active = table.locator('[aria-pressed="true"]');
     assertEqual(await active.getAttribute("data-level"),"proactive");
@@ -273,6 +294,7 @@ async function main() {
     await page.locator("#bp-stop").waitFor();
     await page.locator("#nr-brief-dot").waitFor();
     assert((await text(page, "#bp-live")).startsWith("Recording · "), "the page shows the recording clock");
+    await page.click("#cc-settings");
     await page.click("#bp-pause");
     await page.locator("#mn-paused-chip").waitFor();
     await page.click("#nr-chats");
@@ -281,7 +303,10 @@ async function main() {
     await page.click("#bp-stop");
     await page.locator("#nr-brief-dot").waitFor({ state: "hidden" });
     await page.click("#mn-paused-chip");
+    await page.click("#cc-settings");
     await page.locator("#bp-pause[aria-checked=false]").waitFor();
+    await page.click("#cc-return");
+    await page.waitForSelector("#cc-settings:focus");
     assertEqual((await calls(page)).filter(c => c.cmd !== "meeting_state"), [
       { cmd: "meeting_start_or_stop", intent: "start" },
       { cmd: "meeting_set_paused", paused: true },
@@ -635,8 +660,9 @@ async function main() {
     await page.close();
   });
 
-  for (const [theme, width, height] of [["light", 1440, 900], ["dark", 1280, 720]]) {
-    await run.check("Your calls uses a window of rows and reads only the chosen call, " + theme, async () => {
+  for (const [theme, width, height] of [["light", 1440, 900], ["dark", 1280, 720],
+      ["light", 1280, 720], ["dark", 1440, 900]]) {
+    await run.check("Your calls uses a window of rows and reads only the chosen call, " + theme + " " + width, async () => {
       const page = await open(theme, {});
       await page.setViewportSize({ width, height });
       await page.evaluate(() => {
@@ -647,7 +673,7 @@ async function main() {
           if (cmd === "call_history_rows") return {
             rows: Array.from({length: 1300}, (_, i) => ({
               id: String(i), title: "Review " + i, companyId: "acme", companyName: "Acme",
-              startsAt: Date.UTC(2026, 11, 1) - i * 3600000, endsAt: Date.UTC(2026, 11, 1) - i * 3600000 + 30000,
+              startsAt: Date.UTC(2026, 11, 1 - i), endsAt: Date.UTC(2026, 11, 1 - i) + 30000,
               missing: 0, recordings: 1, ready: true
             }))
           };
@@ -663,6 +689,23 @@ async function main() {
       await page.waitForFunction(() => window.rowsReady?.rows === 1300);
       assertEqual(await page.evaluate(() => Object.keys(window.rowsReady).sort()), ["elapsedMs","rows"]);
       assertEqual(await page.textContent("#cc-calls-h span"), "1300");
+      const layout = await page.evaluate(() => {
+        const css = selector => getComputedStyle(document.querySelector(selector));
+        const query = css("#cc-query");
+        return {
+          edge: query.borderTopColor, radius: query.borderRadius, input: query.height,
+          size: query.fontSize, day: css(".cc-day").height, row: css(".cc-call").height,
+          selected: css(".cc-filter[aria-pressed=true]").backgroundColor === css("#bp-start").backgroundColor,
+          marker: css(".cc-call-st.is-ok i").width, company: css(".cc-call-co").display !== "none",
+          label: document.querySelector("#bp-start").textContent.trim(),
+          overflow: document.querySelector("#brief-page").scrollWidth > document.querySelector("#brief-page").clientWidth,
+        };
+      });
+      assertEqual(layout, {
+        edge: theme === "light" ? "rgb(118, 124, 141)" : "rgb(107, 126, 168)",
+        radius: "10px", input: "48px", size: "17px", day: "50px", row: "70px",
+        selected: true, marker: "10px", company: true, label: "Take Notes", overflow: false,
+      });
       assert(await page.locator(".cc-call").count() < 40, "a year of calls stays out of the DOM");
       assertEqual(await page.evaluate(() => window.historyReads), []);
       await page.locator(".cc-call").first().focus();
@@ -743,12 +786,128 @@ async function main() {
     await page.close();
   });
 
+  await run.check("notes keep source links on their own lines through Correct, Done and Undo", async () => {
+    const page = await open("dark", {});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const row = {id:"test", companyId:"west", companyName:"West", title:"Review", startsAt:100, endsAt:200, ready:true, missing:0, recordings:1};
+      let notes = "**Review · March 4**\n\n**Decisions:** Offer only. `meeting-source test 1 00:05`\n\n**Your actions:**\n- Send the file by March 7.\n- Read the proposal.\n\n**Other commitments:** None recorded.\n\n**Open questions:** What changes on March 8?";
+      const changes = [];
+      window.pageEditRefreshes = [];
+      const refresh = window.RichSearch.refreshCalls;
+      window.RichSearch.refreshCalls = id => { window.pageEditRefreshes.push(id); refresh(); };
+      bridge.invoke = async (cmd, args) => {
+        if (cmd === "call_history_rows") return {rows:[row]};
+        if (cmd === "call_history_notes") return notes;
+        if (cmd === "call_history_transcript") return [];
+        if (cmd === "call_notes_changes") return {status:"read", changes:structuredClone(changes)};
+        if (cmd === "call_notes_change") {
+          const e = args.change;
+          if (e.action === "undo") {
+            const old = changes.find(c => c.id === e.change);
+            notes = notes.replace(old.after,old.before);
+            old.undoneAt = Date.now();
+            window.__RICHOS_MOCK__.callNotesChanged(row.id);
+            return {status:"saved",undone:true,change:old.id};
+          }
+          const before = e.before || e.item;
+          const after = e.after || before + " (Done March 6.)";
+          const id = String(changes.length+1);
+          notes = notes.replace(before,after);
+          window.__RICHOS_MOCK__.callNotesChanged(row.id);
+          changes.push({id,before,after,lineIndex:notes.split("\n").findIndex(s=>s.includes(after)),line:notes.split("\n").find(s=>s.includes(after)),at:Date.now(),
+            kind:e.action, said:e.action === "done" ? "Sent it yesterday." : null});
+          return {status:"saved",change:id,before,after,kind:e.action};
+        }
+        return invoke(cmd,args);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.click("button.cc-call");
+    await page.waitForSelector(".ca-acts");
+    assertEqual(await page.locator(".ca-section h4").allTextContents(),["Decisions","Your actions","Other commitments","Open questions"]);
+    assertEqual(await page.locator(".ca-line").count(),5);
+    assertEqual(await page.locator(".ca-line .cc-source").count(),1);
+    assertEqual(await page.getByRole("button",{name:"Done",exact:true}).count(),1);
+    await page.getByRole("button",{name:"Done",exact:true}).click();
+    const notice = page.locator(".ca-said");
+    await notice.getByText("Closed: Send the file by March 7.").waitFor();
+    await page.locator(".ca-tagline").filter({hasText:"Sent it yesterday."}).waitFor();
+    await page.getByText("1 closed on your word. Undo is on the line.").waitFor();
+    await page.locator(".ca-tagline button").click();
+    await notice.getByText(/Reopened: Send the file/).waitFor();
+    await page.locator(".ca-line").first().getByText("Correct").click();
+    const field = page.getByLabel("Correct this line");
+    assertEqual(await field.inputValue(),"Offer only.");
+    await field.fill("Offer pending review.");
+    await field.press("Enter");
+    await page.locator(".ca-tagline").filter({hasText:"Corrected by you"}).waitFor();
+    await notice.getByText("Undo").click();
+    await notice.getByText("Put back as it was.").waitFor();
+    assertEqual(await page.locator(".ca-line .cc-source").count(),1);
+    assertEqual(await page.locator(".ca-tagline").count(),0);
+    assertEqual(await page.evaluate(()=>window.pageEditRefreshes),["test","test","test","test"]);
+    await page.close();
+  });
+
+  await run.check("search separates similar invitation names without mixing companies", async () => {
+    const page = await open("dark", {});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const rows = ["Lee Masters", "Lee Masterson"].map((name,i) => ({
+        companyId:["a","b"][i], companyName:["East","West"][i], id:String(i), people:[name], invited:name,
+        title:"Planning", startsAt:10, endsAt:20, missing:0, recordings:1, ready:true
+      }));
+      bridge.invoke = async (cmd,args) => {
+        if (cmd === "call_history_rows") return {rows};
+        if (cmd === "call_history_search") return {rows:rows.filter(r=>!args.company || args.company === r.companyId)};
+        return invoke(cmd,args);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.fill("#cc-query","Master");
+    await page.waitForSelector(".cc-person");
+    assertEqual(await page.locator(".cc-person b").allTextContents(), ["Lee Masters","Lee Masterson"]);
+    await page.locator(".cc-person").last().click();
+    await page.waitForSelector(".cc-person");
+    assertEqual(await page.locator(".cc-person b").allTextContents(), ["Lee Masterson"]);
+    assertEqual(await page.inputValue("#cc-query"), "Lee Masterson");
+    assertEqual(await page.locator(".cc-filter[aria-pressed=true]").textContent(),"West");
+    await page.close();
+  });
+
+  await run.check("calendar and live entries stay separate from saved calls", async () => {
+    const page = await open("light", {});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const at = new Date().setHours(10,0,0,0);
+      const company = {companyName:"West", companyId:"west"};
+      bridge.invoke = async (cmd, args) => {
+        if (cmd === "call_history_rows") return {
+          rows:[{...company, id:"prior", title:"Planning", startsAt:at - 60000, endsAt:at, ready:true, recordings:1, missing:0}],
+          agenda:[{...company, live:true, title:"Review", startsAt:at},
+            {...company, onCalendar:true, title:"Budget", startsAt:at + 3600000, invited:"Pat Lee"}]
+        };
+        return invoke(cmd,args);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.waitForSelector(".cc-call-st.is-sched");
+    assertEqual(await page.locator(".cc-call-h b").allTextContents(), ["Planning","Review","Budget"]);
+    assertEqual(await page.locator(".cc-call-st").allTextContents(), ["complete","recording now","on your calendar"]);
+    assertEqual(await page.locator(".cc-call-s").last().textContent(),"Pat Lee (invited)");
+    assertEqual(await page.locator("button.cc-call").count(),1);
+    await page.getByRole("button",{name:"Without full notes"}).click();
+    assertEqual(await page.locator(".cc-call").count(),0);
+    await page.close();
+  });
+
   await run.check("call search keeps the company, scroll, title and draft across both ways in", async () => {
     const page = await open("light", {});
     await page.evaluate(() => {
       const rows = Array.from({length:120}, (_, i) => ({
         id:"r"+i, title:"Weekly " + i, companyId:i%2 ? "b" : "a", companyName:i%2 ? "Baker" : "Able",
-        startsAt:Date.UTC(2026, 11, 1) - i * 3600000, endsAt:Date.UTC(2026, 11, 1) - i * 3600000 + 30000,
+        startsAt:Date.UTC(2026, 11, 1 - i), endsAt:Date.UTC(2026, 11, 1 - i) + 30000,
         missing:i===0 ? 1 : 0, recordings:1, ready:true
       }));
       const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
