@@ -340,7 +340,8 @@ const SURFACES = [
   },
   {
     name: "richbrief",
-    what: "RichBrief's meeting controls, filters and call rows",
+    what: "RichBrief's meeting controls, notes processing, filters and call rows",
+    preset: {meetingNotes:{processing:"preparing"}},
     nativeReplies: {
       call_history_rows: {
         companies: [{id:"west", name:"West"}, {id:"east", name:"East"}],
@@ -354,6 +355,7 @@ const SURFACES = [
     drive: async p => {
       await p.click("#nr-brief");
       await p.waitForSelector("#brief-page #cc-query");
+      await p.waitForSelector("#bp-status:not([hidden])");
       await p.waitForSelector("#brief-page .cc-call-st.is-bad");
     },
   },
@@ -861,7 +863,7 @@ const SURFACES = [
   },
   {
     name: "meeting-notes-processing",
-    what: "paused meeting prompts, notes processing and the calendar reconnect notice with its manual sign-in address",
+    what: "paused meeting prompts and the calendar reconnect notice with its manual sign-in address",
     preset: {
       meetingNotes: {
         paused: true,
@@ -876,7 +878,6 @@ const SURFACES = [
       await p.click('.nav-thread[data-thread-id="hiring"]');
       await atHiringThread(p);
       await p.waitForSelector("#mn-paused-chip:not([hidden])");
-      await p.waitForSelector("#mn-status:not([hidden])");
       await p.waitForSelector("#mn-calendar-recovery:not([hidden]) button:disabled");
       await p.waitForSelector("#mn-calendar-recovery [role=status]:not([hidden]):last-child");
       await pageSettled(p);

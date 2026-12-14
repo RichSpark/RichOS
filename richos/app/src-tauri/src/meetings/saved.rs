@@ -22,7 +22,7 @@ impl Meetings {
                 ready: false,
                 failed: false,
             };
-            inner.saved_until = Some(Instant::now() + Duration::from_secs(60));
+            inner.saved_until = None;
         }
         self.ensure_panel();
         self.emit_saved();
@@ -46,7 +46,7 @@ impl Meetings {
                 started_at,
                 stopped_at,
             };
-            inner.saved_until = Some(Instant::now() + Duration::from_secs(60));
+            inner.saved_until = None;
         }
         self.emit_saved();
     }
@@ -57,12 +57,9 @@ impl Meetings {
             if !set_result(&mut inner.view, dir, ready, failed) {
                 return;
             }
-            let seconds = if ready && inner.comparison_pending {
-                2
-            } else {
-                60
-            };
-            inner.saved_until = Some(Instant::now() + Duration::from_secs(seconds));
+            // Normally the next prompt replaces this panel. Only make way
+            // for the one-time comparison when the first notes are ready.
+            inner.saved_until = comparison_due(ready, inner.comparison_pending);
         }
         self.emit_saved();
     }
@@ -123,6 +120,10 @@ pub fn meeting_open_saved(app: AppHandle, call: String) -> Result<(), String> {
     )
 }
 
+fn comparison_due(ready: bool, pending: bool) -> Option<Instant> {
+    (ready && pending).then(|| Instant::now() + Duration::from_secs(2))
+}
+
 fn set_result(view: &mut PanelView, dir: &Path, ready: bool, failed: bool) -> bool {
     let PanelView::Saved {
         session,
@@ -144,6 +145,13 @@ fn set_result(view: &mut PanelView, dir: &Path, ready: bool, failed: bool) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn routine_and_failed_receipts_stay_until_another_prompt_or_open() {
+        assert!(comparison_due(false, false).is_none());
+        assert!(comparison_due(false, true).is_none());
+        assert!(comparison_due(true, false).is_none());
+        assert!(comparison_due(true, true).is_some());
+    }
     #[test]
     fn previous_part_cannot_flip_the_current_receipt_to_ready() {
         let mut panel = PanelView::Saved {

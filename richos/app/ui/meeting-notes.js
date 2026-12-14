@@ -9,9 +9,7 @@
 //   running recording.
 // - THE PAUSED CHIP in the stage header, "Meeting prompts paused · Resume", wherever the user is,
 //   until Resume or the switch.
-// - THE QUIET STATUS at the foot of the conversation while the notes are prepared: the working
-//   dot and "Preparing your meeting notes…", nothing else moves; the composer still works. The
-//   notes themselves, and any failure, arrive as Rich's own message.
+// - Processing belongs to RichBrief. Leave the conversation in place.
 //
 // Every word is the round's; every fact is the app's (`meeting_state`, the `meeting-state`
 // event, src-tauri/src/meetings.rs). A build without meeting notes answers available: false and
@@ -312,14 +310,6 @@
     for (const slot of document.querySelectorAll("[data-meeting-retry]")) fillRetry(slot);
     const chip = document.getElementById("mn-paused-chip");
     if (chip) chip.hidden = !(st && st.available && st.paused);
-    const status = document.getElementById("mn-status");
-    if (status) {
-      const waiting = st?.processing === "waiting-model";
-      status.hidden = !waiting && st?.processing !== "preparing";
-      status.lastElementChild.textContent = waiting
-        ? "Recording saved. Finishing setup for your notes…"
-        : "Preparing your meeting notes…";
-    }
     // The row's time moves only while a recording runs.
     if (st && st.recording && !ticker) ticker = setInterval(paintClock, 1000);
     if (!(st && st.recording) && ticker) { clearInterval(ticker); ticker = null; }

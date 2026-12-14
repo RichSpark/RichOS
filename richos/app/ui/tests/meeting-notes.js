@@ -86,18 +86,14 @@ async function main() {
     await page.close();
   });
 
-  await run.check("while notes are prepared, the quiet status sits at the foot of the conversation, and goes", async () => {
+  await run.check("normal processing belongs to RichBrief and leaves the open conversation alone", async () => {
     const page = await open("dark", {});
-    assert(await page.locator("#mn-status").isHidden(), "no status before a recording ends");
-    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({ processing: "preparing" }));
-    await page.waitForSelector("#mn-status:not([hidden])");
-    assertEqual(await text(page, "#mn-status"), "Preparing your meeting notes…");
-    const after = await page.evaluate(() => document.getElementById("mn-status").previousElementSibling.id);
-    assertEqual(after, "messages", "it follows the conversation's messages");
-    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({ processing: "waiting-model" }));
-    assertEqual(await text(page, "#mn-status"), "Recording saved. Finishing setup for your notes…");
-    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({ processing: null }));
-    await page.waitForSelector("#mn-status[hidden]", { state: "attached" });
+    const before = await text(page, "#messages");
+    for (const processing of ["preparing", "waiting-model", null]) {
+      await page.evaluate(value => window.__RICHOS_MOCK__.meetingSet({processing:value}), processing);
+      assertEqual(await text(page, "#messages"),before);
+      assertEqual(await page.locator("#mn-status").count(),0);
+    }
     await page.close();
   });
 
@@ -202,7 +198,7 @@ async function main() {
             for (const p of chain) { const c = parse(getComputedStyle(p).backgroundColor); if (!c) failures.push({ unparsed: getComputedStyle(p).backgroundColor }); else bg = C.compositeOver(c, bg); } return bg; };
           const ratio = (paint, on) => { const bg = ground(on), c = parse(paint); if (!c) { failures.push({ unparsed: paint }); return 0; } return C.round2(C.contrastRatio(C.compositeOver(c, bg), bg)); };
           let worstText = 99, nodes = 0;
-          const roots = ["set-meeting", "mn-paused-chip", "mn-status"].map(id => document.getElementById(id)).filter(e => e && !e.hidden);
+          const roots = ["set-meeting", "mn-paused-chip"].map(id => document.getElementById(id)).filter(e => e && !e.hidden);
           for (const root of roots) {
             for (const e of [root, ...root.querySelectorAll("*")]) {
               if (!e.getClientRects().length || e.closest("[hidden]")) continue;
@@ -218,8 +214,6 @@ async function main() {
           ind.switch = sw.getAttribute("aria-checked") === "true" ? ratio(sst.backgroundColor, sw.parentElement) : ratio(sst.borderTopColor, sw.parentElement);
           const chip = document.getElementById("mn-paused-chip");
           if (!chip.hidden) ind.chipDot = ratio(getComputedStyle(chip.querySelector(".dot")).backgroundColor, chip);
-          const status = document.getElementById("mn-status");
-          if (!status.hidden) ind.workingDot = ratio(getComputedStyle(status.querySelector(".working-dot")).backgroundColor, status);
           const glyph = document.querySelector("#mn-start svg");
           ind.glyph = ratio(getComputedStyle(glyph).color, glyph.parentElement);
           for (const [k, v] of Object.entries(ind)) if (v < 3) failures.push({ indicator: k, ratio: v });
