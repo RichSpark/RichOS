@@ -956,7 +956,9 @@ impl CallFiling {
         let live: BTreeSet<_> = history.calls.iter().map(|r| (r.company.clone(), r.id.clone())).collect();
         briefs.retain(|key, _| live.contains(key));
         let mut matches = Vec::new();
-        let mut unavailable = history.unavailable;
+        // The list already reports unreadable folders. A search retry can
+        // only recover failures reading calls that made it into that list.
+        let mut unavailable = 0usize;
         for row in &history.calls {
             if company.is_some() && row.company.as_deref() != company { continue; }
             if !scope(row.company.as_deref()) || self.moving.lock().unwrap().contains_key(&row.id) { continue; }
