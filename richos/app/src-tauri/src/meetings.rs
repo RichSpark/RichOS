@@ -156,6 +156,8 @@ pub struct MeetingState {
     pub help_level: HelpLevel,
     #[serde(rename = "helpChoice")]
     pub help_choice: Option<HelpLevel>,
+    #[serde(rename="unansweredCount")]
+    pub unanswered_count: usize,
     pub available: bool,
     pub paused: bool,
     pub recording: bool,
@@ -474,6 +476,7 @@ struct Inner {
     help: Help,
     count_until: Option<Instant>,
     count_check: Option<Instant>,
+    quiet_count: Vec<u64>,
     comparison_pending: bool,
     comparison_until: Option<Instant>,
     prompt_prepares: bool,
@@ -563,6 +566,7 @@ pub fn start(app: &AppHandle) {
             prompt_event: None,
             count_until: None,
             count_check: None,
+            quiet_count: Vec::new(),
             help: serde_json::from_value(remembered["help"].clone()).unwrap_or_default(),
             comparison_pending: false,
             comparison_until: None,
@@ -977,6 +981,7 @@ impl Meetings {
         MeetingState {
             help_level: inner.help.choice.unwrap_or_default(),
             help_choice: inner.help.choice,
+            unanswered_count: inner.quiet_count.len(),
             available: true,
             paused: inner.monitor.paused(),
             recording: inner.capture.is_some(),
@@ -2884,7 +2889,7 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
 pub fn meeting_state(app: AppHandle) -> MeetingState {
     match meetings(&app) {
         Ok(m) => m.state(),
-        Err(_) => MeetingState { help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_off: false },
+        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_off: false },
     }
 }
 

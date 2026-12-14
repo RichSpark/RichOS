@@ -274,6 +274,7 @@ async function main() {
     const matrix = await table.locator("tbody tr").evaluateAll(rows=>rows.map(r=>Array.from(r.querySelectorAll("td"),c=>c.textContent)));
     assertEqual(matrix.slice(0,3), Array(3).fill(["Yes","Yes","Yes"]));
     assertEqual(matrix[3],["No","Yes","Yes"]);
+    assertEqual(matrix[5],["No","Yes","Yes"]);
     await page.evaluate(()=>{
       const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
       bridge.invoke=(cmd,args)=>cmd==="meeting_set_help" ? Promise.reject(Error()) : invoke(cmd,args);
@@ -1172,6 +1173,25 @@ async function main() {
     assertEqual(await page.locator(".cc-call").count(),1);
     assertEqual(await page.locator(".cc-call").getAttribute("data-cc-row"),"b");
     assertEqual(await page.locator(".cc-earlier-options").count(),0);
+    await page.close();
+  });
+
+  await run.check("a quiet count waits on the shelf with no names until explicitly opened",async () => {
+    const page = await open("dark",{});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke=bridge.invoke.bind(bridge);
+      bridge.invoke=async (cmd,args) => {
+        if(cmd==="meeting_show_count") {window.openedCount=true;return;}
+        return invoke(cmd,args);
+      };
+      window.__RICHOS_MOCK__.meetingSet({unansweredCount:2});
+    });
+    const row=page.locator("#rail-nav .cc-needs-row button").filter({hasText:"2 calls today have no notes."});
+    await row.waitFor();
+    await row.click();
+    assert(await page.evaluate(()=>window.openedCount));
+    await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({recording:true,unansweredCount:0}));
+    await row.waitFor({state:"detached"});
     await page.close();
   });
 

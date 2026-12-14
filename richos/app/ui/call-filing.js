@@ -1393,10 +1393,19 @@
     li.querySelector("button").addEventListener("click", onClick);
     return li;
   }
+  let missedCount = 0;
+  function counts(state) {
+    const n = state?.recording || state?.paused || state?.helpLevel === "on-demand" ? 0 : state?.unansweredCount || 0;
+    if (missedCount === n) return;
+    missedCount = n;
+    railChanged();
+  }
   function needsRows() {
-    if (!view.multi) return [];
-    return view.calls.filter((c) => c.state === "held" && c.question)
-      .map((c) => railRow(c.title, "RichBrief · Which company?", () => openSheet(c.id), sheetCall === c.id && !page?.hidden));
+    const rows = view.multi ? view.calls.filter((c) => c.state === "held" && c.question)
+      .map((c) => railRow(c.title, "RichBrief · Which company?", () => openSheet(c.id), sheetCall === c.id && !page?.hidden)) : [];
+    if (missedCount) rows.unshift(railRow("RichBrief", missedCount + (missedCount === 1 ?
+      " call today has no notes." : " calls today have no notes."), () => bridge.invoke("meeting_show_count").catch(()=>{}),false));
+    return rows;
   }
   function linkRows(entity) {
     if (!view.multi) return [];
@@ -1514,6 +1523,7 @@
     let captureState;
     bridge.listen("meeting-state", event => {
       const s = event?.payload || event;
+      counts(s);
       if (s?.recording || s?.audioBusy) stopPlayback();
       const key = JSON.stringify([s?.recording, s?.startedAt, s?.processing]);
       if (key !== captureState && !page?.hidden) loadHistory();
