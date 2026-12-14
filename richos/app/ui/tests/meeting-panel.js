@@ -318,6 +318,7 @@ async function main() {
       window.__TAURI__.core.invoke = async (name,args) => {
         await original(name,args);
         if (name === "meeting_question_send") return new Promise(resolve => {window.replyToQuestion = resolve;});
+        if (name === "meeting_question_passage" && args.citation.session === "old") return {startsAt:Date.UTC(2026,4,1,12),title:"May",words:"Earlier terms."};
         if (name === "meeting_question_passage") return {startsAt:Date.UTC(2026,9,6,12), title:"Company review",speaker:"Speaker not identified",words:"Only if they sign."};
       };
     });
@@ -332,10 +333,14 @@ async function main() {
     await input.press("Enter");
     await page.waitForSelector(".fl-wait");
     assertEqual((await calls(page,"meeting_question_send"))[0], {startedAt:at,company:"first",text:"Was that an offer?"});
-    await page.evaluate(() => window.replyToQuestion({thread:"one",answer:"Conditional. `brief-source abc 7 00:14`"}));
-    await page.waitForSelector(".rb-pass");
-    assertEqual(await text(page, ".rb-pass blockquote"), "“Only if they sign.”");
-    assert((await text(page,".rb-src")).includes("Company review · Speaker not identified · 00:14"));
+    await page.evaluate(() => window.replyToQuestion({thread:"one",coverage:{company:"First",full:1183,partial:0,missing:16},answer:"Conditional. `brief-source old 3 00:02` `brief-source abc 7 00:14`"}));
+    await page.waitForSelector(".fl-answer > .rb-pass");
+    assert((await text(page,".rb-cov")).includes("First · 1,183 transcripts available · 0 partial or flagged · 16 missing · Number actually searched unknown"));
+    assertEqual(await page.locator(".fl-answer > .rb-pass").count(),1);
+    assertEqual(await page.locator(".rb-more .rb-pass").count(),1);
+    assertEqual(await page.locator(".rb-more .rb-pass").isVisible(),false);
+    assertEqual(await text(page, ".fl-answer > .rb-pass blockquote"), "“Only if they sign.”");
+    assert((await text(page,".fl-answer > .rb-pass .rb-src")).includes("Company review · Speaker not identified · 00:14"));
     assertEqual(await text(page,".fl-rec-label"),"Recording meeting");
     await page.click(".rb-src");
     const opened = (await calls(page,"meeting_question_passage")).at(-1);

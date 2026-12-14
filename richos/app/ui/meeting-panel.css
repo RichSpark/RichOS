@@ -218,5 +218,13 @@ body { font-family: var(--font); }
 .fl-answer .rb-src .rb-go { color: var(--gold-text); }
 .fl-answer .rb-pass blockquote { margin: 2px 0 0; padding: 0; border: 0; font-size: 1rem; line-height: 1.5; color: var(--ink); }
 .fl-askbox { width: 100%; contain: inline-size; box-sizing: border-box; }
-.fl-answer { max-height: 300px; overflow-y: auto; overflow-wrap: anywhere; }
+.fl-answer .rb-cov { margin: .9rem 0 .4rem !important; padding-top: .6rem; border-top: 1px solid var(--line-strong); font-size: 1rem; line-height: 1.5; color: var(--ink-soft); }
+.fl-answer .rb-more { font-size: 1rem; color: var(--ink-soft); }
+.fl-answer .rb-more summary { display: inline-block; cursor: pointer; color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; list-style: none; }
+.fl-answer .rb-more summary::-webkit-details-marker { display: none; }
+.fl-answer .rb-more summary::after { content: " ›"; }
+.fl-answer .rb-more[open] summary::after { content: " ‹"; }
+.fl-answer .rb-more > div { margin-top: .5rem; font-size: 1.125rem; line-height: 1.55; color: var(--ink); }
+.fl-answer .rb-more p { margin: 0 0 .5rem; }
+.fl-answer { max-height: 432px; overflow-y: auto; overflow-wrap: anywhere; }
 .fl-answer p { white-space: pre-line; }

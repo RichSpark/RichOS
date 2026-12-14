@@ -186,6 +186,15 @@ window.RichMeetingPanel = (function () {
     report();
   }
 
+  function transcriptCounts(c) {
+    if (!c) return "Transcript counts unavailable. Number actually searched unknown.";
+    const date = t => new Date(t).toLocaleDateString("en-US", {month:"short",day:"numeric",year:"numeric"});
+    const dates = c.last ? (c.first === c.last ? date(c.last) : date(c.first) + " to " + date(c.last)) : "";
+    return [c.company, dates, c.full.toLocaleString("en-US") + " transcripts available",
+      c.partial + " partial or flagged", c.missing + " missing", c.incomplete && "List incomplete",
+      "Number actually searched unknown", "Calls with no recording are not counted here."].filter(Boolean).join(" · ");
+  }
+
   function showQuestion() {
     if (question) return hideQuestion();
     const current = question = { startedAt:state.startedAt, company:state.company };
@@ -233,7 +242,11 @@ window.RichMeetingPanel = (function () {
         const plain = (answer || "").replace(/`(?:brief|meeting)-[^`]*(?:`|$)/g, "").replace(/\*\*/g, "").trim();
         const [lead,...rest] = plain.split(/\n\s*\n/);
         result.innerHTML = '<p class="rb-l1">' + esc(lead || "Open the chat to check Rich’s reply.") + '</p>' +
-          '<details><summary>More</summary>' + (rest.length ? '<p>' + esc(rest.join("\n\n")) + '</p>' : "") + chat + '</details>';
+          '<p class="rb-cov">' + esc(transcriptCounts(response.coverage)) + '</p>' +
+          '<details class="rb-more"><summary>More</summary><div>' + (rest.length ? '<p>' + esc(rest.join("\n\n")) + '</p>' : "") + chat + '</div></details>';
+        const more = result.querySelector("details");
+        more.ontoggle = report;
+        report();
         const sources = Array.from((answer || "").matchAll(/`(?:brief|meeting)-source ([a-zA-Z0-9._:-]{1,160}) ([1-9]\d{0,6}) ((?:\d{1,2}:)?\d{2}:\d{2})`/g)).slice(0, 6);
         const passages = await Promise.all(sources.map(async ([,session,line,stamp]) => {
           const ref = {...current,thread,citation:{session,line:Number(line),stamp}};
@@ -243,7 +256,7 @@ window.RichMeetingPanel = (function () {
           } catch { return null; }
         }));
         if (question !== current) return;
-        for (const {ref,row} of passages.filter(Boolean).sort((a,b) => b.row.startsAt - a.row.startsAt).slice(0,3)) {
+        for (const [i,{ref,row}] of passages.filter(Boolean).sort((a,b) => b.row.startsAt - a.row.startsAt).entries()) {
           const card = document.createElement("div");
           card.className = "rb-pass";
           const date = new Date(row.startsAt).toLocaleDateString("en-US",{month:"short",day:"numeric"});
@@ -255,7 +268,8 @@ window.RichMeetingPanel = (function () {
           card.querySelector("button").onclick = () => {
             if (current === question) tauri.core.invoke("meeting_question_passage", {...ref,open:true}).catch(panelError);
           };
-          result.insertBefore(card, result.querySelector("details") || result.lastElementChild);
+          if (!i) result.insertBefore(card, result.querySelector(".rb-cov"));
+          else more.querySelector("div").insertBefore(card, more.querySelector("button[data-act]"));
         }
         if (passages.includes(null)) panelError("A source is unavailable. Check the original meeting record.");
       } catch (error) {

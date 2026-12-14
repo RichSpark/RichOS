@@ -103,6 +103,8 @@ pub fn meeting_question_send(
         .map_err(|_| CHANGED)?;
     check(&m, started_at, &company, &thread)?;
     m.publish_state();
+    let coverage = crate::call_filing_host::get(&app).and_then(|c| c.panel_counts(&company));
+    check(&m, started_at, &company, &thread)?;
     let rows = crate::send_message(
         app.clone(),
         state,
@@ -114,7 +116,7 @@ pub fn meeting_question_send(
     )?;
     check(&m, started_at, &company, &thread)?;
     let answer = reply(&rows, &prior, text);
-    Ok(serde_json::json!({"answer":answer, "thread":thread}))
+    Ok(serde_json::json!({"answer":answer, "thread":thread, "coverage":coverage}))
 }
 
 #[derive(Deserialize)]

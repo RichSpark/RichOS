@@ -902,6 +902,13 @@ impl CallFiling {
 
     // Read once per visit or filing change. The rail never triggers a folder
     // scan. Keep the app's copy for lookups, without trusting a path from JS.
+    // Snapshot the same logical calls as Your calls. Only company totals
+    // leave the host. No invitation, private time or other company's name.
+    pub(crate) fn panel_counts(&self, company: &str) -> Option<Value> {
+        let list = self.history_rows().ok()?;
+        panel_counts(&list, company)
+    }
+
     fn history_rows(&self) -> Result<Value, String> {
         // Snapshot capture before taking the history lock. The monitor
         // never needs to wait for a history scan under its own lock.
@@ -1187,6 +1194,44 @@ pub fn call_history_rendered(rows: u32, elapsed_ms: u32, search: Option<bool>) {
     } else {
         eprintln!("[richos] RichBrief list: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
     }
+}
+
+fn panel_counts(list: &Value, company: &str) -> Option<Value> {
+    let name = list["companies"].as_array()?.iter().find(|c| c["id"] == company)?["name"].as_str()?;
+    let (mut full, mut partial, mut missing) = (0, 0, 0);
+    let (mut first, mut last) = (u64::MAX, 0);
+    for row in list["rows"].as_array()? {
+        if row["companyId"] != company || row["personal"] != false || row["endsAt"].as_u64()? == 0 {
+            continue;
+        }
+        let at = row["startsAt"].as_u64()?;
+        first = first.min(at);
+        last = last.max(at);
+        if row["missing"] == row["recordings"] {
+            missing += 1;
+        } else if row["missing"] != 0 || row["interrupted"] == true {
+            partial += 1;
+        } else {
+            full += 1;
+        }
+    }
+    Some(json!({"company":name, "first":first.min(last), "last":last,
+        "full":full, "partial":partial, "missing":missing, "incomplete":list["unavailable"] != 0}))
+}
+
+#[test]
+fn panel_counts_exclude_private_live_and_other_companies_and_count_a_rejoin_once() {
+    let row = |company: &str, personal: bool, end: u64, missing: usize| json!({
+        "companyId":company, "personal":personal, "startsAt":120, "endsAt":end,
+        "recordings":2, "missing":missing, "interrupted":false
+    });
+    let list = json!({"companies":[{"id":"a","name":"A"}], "unavailable":1, "rows":[
+        row("b",false,150,0), row("a",true,160,0), row("a",false,0,0),
+        row("a",false,190,1), row("a",false,195,2), row("a",false,200,0)
+    ]});
+    assert!(panel_counts(&list, "b").is_none());
+    assert_eq!(panel_counts(&list, "a").unwrap(), json!({"company":"A","first":120,"last":120,
+        "full":1,"partial":1,"missing":1,"incomplete":true}));
 }
 
 #[richos_command::command]
