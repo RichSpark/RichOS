@@ -679,6 +679,7 @@ mod tests {
         assert!(told.contains("mcp__richos_status__change_call_notes") && told.contains("Never edit `brief.md` yourself"));
         assert!(told.contains("never keep a company fact in your own memory") && told.contains("only after the tool answers `saved`"));
         assert!(told.contains("`brief-changes.json`") && told.contains("superseded, never current notes"));
+        assert!(told.contains("mark it Done on the CEO's word or later meeting evidence"));
     }
 
     #[test]
