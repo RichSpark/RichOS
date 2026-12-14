@@ -279,6 +279,12 @@ async function main() {
     const presses = (await calls(page)).filter(c => c.cmd === "meeting_start_or_stop").map(c => c.intent);
     assertEqual(presses, ["start", "finish"], "one start, one finish, nothing after");
     assert(await page.evaluate(() => document.activeElement?.id !== "bp-start"), "the focus is not left on Start");
+    // A Start of its own, a moment later, starts at once.
+    await page.waitForTimeout(1000);
+    await page.click("#bp-start");
+    await page.locator("#bp-stop").waitFor();
+    const after = (await calls(page)).filter(c => c.cmd === "meeting_start_or_stop").map(c => c.intent);
+    assertEqual(after, ["start", "finish", "start"], "a deliberate Start one second after Finish starts");
     await page.close();
   });
 

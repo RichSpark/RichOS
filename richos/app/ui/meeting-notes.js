@@ -41,12 +41,6 @@
   const page = $("brief-page");
   const icon = $("nr-brief");
   let pending = null;
-  // When RichBrief's page last finished a recording. Finish puts Start in the same place, so a
-  // double click or a repeated key on it must not start a new recording (review
-  // rv-20261214T091902Z-04c957d8-279a #2): Start is ignored for a moment after, and the focus
-  // goes to the page's title, not to Start.
-  let finishedAt = 0;
-  const FINISH_SETTLE_MS = 1500;
 
   function pageStatus(text) {
     const status = $("bp-status");
@@ -323,15 +317,15 @@
       onShow() { read(); window.RichCallFiling?.loadHistory(); },
       onHide() { window.RichCallFiling?.leaveHistory(); },
     });
-    $("bp-start").addEventListener("click", () => {
-      if (Date.now() - finishedAt < FINISH_SETTLE_MS) return;
+    // Finish puts Start where Stop was. The second click of a double click (detail 2 and up) is
+    // the same press repeating and starts nothing; a click of its own does (reviews
+    // rv-20261214T091902Z-04c957d8-279a #2, rv-20261214T101934Z-21e9fad8-04bf #2). A repeated
+    // key cannot reach Start: after Finish the focus goes to the page's title (paintPage).
+    $("bp-start").addEventListener("click", e => {
+      if (e.detail > 1) return;
       runPageAction("meeting_start_or_stop", { intent: "start" }, "Starting…");
     });
-    $("bp-stop").addEventListener("click", async () => {
-      finishedAt = Date.now();
-      await runPageAction("meeting_start_or_stop", { intent: "finish", startedAt: st?.startedAt || null }, "Stopping…");
-      finishedAt = Date.now();
-    });
+    $("bp-stop").addEventListener("click", () => runPageAction("meeting_start_or_stop", { intent: "finish", startedAt: st?.startedAt || null }, "Stopping…"));
     $("bp-pause").addEventListener("click", () => runPageAction("meeting_set_paused", { paused: !st?.paused }, "Saving…"));
     $("bp-open").addEventListener("click", async () => {
       if (pending || !st?.notesReady) return;
