@@ -289,12 +289,32 @@ window.RichMeetingPanel = (function () {
     const earlier = state.prompt ? '<button type="button" class="desk-btn fl-earlier" data-act="earlier">' + earlierLabel() + '</button>' : "";
     card(state.title, state.sub, [{ label: "Take Notes", act: "take", primary: true }, { label: "Not this one", act: "aside" }], true, companyLine(state.filing) + earlier);
   }
+  function comparison() {
+    if (!fl.classList.contains("is-compare")) {
+      card("How should Rich handle your meetings?", "No choice is needed. You can change this in RichBrief settings.", [], false);
+      fl.classList.add("is-compare");
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "desk-btn rb-close";
+      close.textContent = "Close";
+      close.onclick = () => invoke("meeting_close_comparison");
+      const choices = document.createElement("div");
+      choices.className = "rb-comparison";
+      fl.append(close, choices);
+    }
+    window.RichBriefChoices(fl.querySelector(".rb-comparison"), state.helpChoice,
+      level => tauri.core.invoke("meeting_set_help", {level}));
+    report();
+  }
   function render(next) {
     var prev = state; state = next || { view: "hidden" };
     if (state.view !== "recording") stopClock();
     if (prev.view !== state.view) picking = false;
     if (state.view !== "ask") clearTimeout(doneTimer);
     switch (state.view) {
+      case "comparison":
+        comparison();
+        break;
       case "prompt":
         if (prev.view === "prompt" && prev.title === state.title && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
           // A completed local lookup must not take focus or unfold a set-aside prompt.
@@ -394,6 +414,7 @@ window.RichMeetingPanel = (function () {
     if (picking && !e.target.closest(".fl-pick") && !e.target.closest("[data-act='pick']")) { picking = false; redraw(); }
   });
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && state.view === "comparison") return invoke("meeting_close_comparison");
     if (e.key === "Escape" && picking) { picking = false; redraw(); return; }
     if (e.key === "Escape" && confirmTimer) { confirmStop(false); return; }
     // Escape does what Not this one does (round 25.1): the bar, never a dismissal.

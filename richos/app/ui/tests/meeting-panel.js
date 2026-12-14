@@ -159,6 +159,22 @@ async function main() {
     return "scheduled and unscheduled prompts, Starting…, Recording meeting 0:42, a problem";
   });
 
+  await run.check("The one-time meeting comparison yields to the next prompt", async () => {
+    const page = await open(browser,"light");
+    await page.setViewportSize({width:1280,height:720});
+    await say(page, "meeting-panel", {view:"comparison",helpChoice:null});
+    const table = page.locator("#fl .rb-cmp");
+    assertEqual(await table.locator('[aria-pressed="true"]').getAttribute("data-level"),"proactive");
+    assert(await page.locator("#fl").evaluate(el=>el.offsetHeight<650 && el.scrollWidth<=el.clientWidth), "comparison fits the panel");
+    await page.click(".rb-close");
+    assertEqual(await calls(page, "meeting_close_comparison"),[{}]);
+    await say(page, "meeting-panel", SCHEDULED);
+    assertEqual(await table.count(),0);
+    assertEqual(await page.locator(".fl-earlier").count(),0, "an on-demand prompt is still actionable");
+    assertEqual(await text(page, "#fl .fl-actions"), "Take Notes Not this one");
+    await page.close();
+  });
+
   await run.check("Earlier calls uses the current prompt without accepting or declining", async () => {
     const page = await open(browser);
     await say(page, "meeting-panel", {...UNSCHEDULED, prompt:7});

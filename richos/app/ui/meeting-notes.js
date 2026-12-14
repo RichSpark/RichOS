@@ -130,6 +130,11 @@
 
   function paintPage() {
     if (!page) return;
+    window.RichBriefChoices($("bp-choices"), st?.helpChoice, async level => {
+      const result = await bridge.invoke("meeting_set_help", {level});
+      apply(result);
+      return result;
+    });
     const recording = !!st?.recording;
     icon.hidden = !st?.available;
     // The dot also says a held call's company question is waiting (round 146).
