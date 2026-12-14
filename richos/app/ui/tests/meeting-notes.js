@@ -1230,21 +1230,41 @@ async function main() {
     await page.waitForFunction(()=>window.sentQuestions.length);
     assertEqual(await page.evaluate(()=>window.sentQuestions[0].text),"Did we agree?");
     assertEqual(await page.evaluate(()=>window.RichBriefCompany(window.sentQuestions[0].threadId)),"Lumen Labs");
-    assert((await page.textContent("#cc-coverage")).includes("2 available · 0 partial or flagged · 1 missing"));
-    assert((await page.textContent("#cc-coverage")).includes("actually searched unknown"));
-    const counted = await page.textContent("#cc-coverage");
+    await page.waitForSelector(".cc-pending .tl-duration-label");
+    assertEqual(await text(page,".cc-pending .tl-duration-label"),"Asking Rich about calls at Lumen Labs");
+    assertEqual(await page.locator(".cc-coverage").count(),0);
+    const counted = await page.evaluate(()=>currentCallQuestion().coverage.full);
+    assert(counted.includes("2 available · 0 partial or flagged · 1 missing"));
+    assert(counted.includes("actually searched unknown"));
     assert(counted.includes("company unknown: 1 private, 1 reason unknown, 1 prompt unanswered, 1 recording failed"), counted);
     assert(!/Not for a chat|Another company|Oct 9|11:00/.test(counted), counted);
     await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({recording:true,audioBusy:true}));
-    await page.waitForFunction(()=>!document.querySelector("#cc-coverage").textContent.includes("Lumen Labs"));
-    assert((await page.textContent("#cc-coverage")).includes("1 missing"), "keep neutral counts during recording");
+    await page.waitForFunction(()=>!document.querySelector(".cc-pending .tl-duration-label")?.textContent.includes("Lumen Labs"));
     await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({recording:false,audioBusy:false}));
-    await page.waitForFunction(()=>document.querySelector("#cc-coverage").textContent.includes("Lumen Labs"));
     await page.evaluate(()=> {
       const q = currentCallQuestion();
       q.started=Date.now()-20001;
       renderWaitBand();
     });
+    await page.waitForSelector(".cc-open-related");
+    const where = await page.evaluate(() => {
+      const q = currentCallQuestion();
+      const host = document.createElement("div");
+      host.innerHTML = ["first", "later"].map(id => '<section class="tl-turn" data-turn-id="' + id + '"><article class="tl-rich"><div class="tl-prose"><div class="rb-dated"><details class="rb-more"></details></div></div></article></section>').join("");
+      document.querySelector("#messages").append(host);
+      q.answered = true;
+      q.turn = "first";
+      paintCallCoverage();
+      paintCallCoverage();
+      const line = host.querySelector(".cc-coverage");
+      const result = [host.querySelectorAll(".cc-coverage").length, line.closest(".tl-turn").dataset.turnId,
+        line.nextElementSibling.className, line.textContent];
+      host.remove();
+      delete q.answered;
+      delete q.turn;
+      return result;
+    });
+    assertEqual(where, [1,"first","rb-more",counted]);
     await page.click(".cc-open-related");
     await page.waitForSelector('.cc-filters [aria-pressed="true"]');
     assertEqual(await page.textContent('.cc-filters [aria-pressed="true"]'),"Lumen Labs");
@@ -1253,7 +1273,7 @@ async function main() {
     await openThread(page,"acme");
     assertEqual(await page.inputValue("#input"),"Draft for Northwind");
     await page.evaluate(()=>window.acceptQuestion());
-    assert(await page.locator("#cc-coverage").isHidden());
+    assertEqual(await page.locator(".cc-coverage").count(),0);
     assertEqual(await page.evaluate(()=>window.sentQuestions.length),1);
     await page.close();
   });

@@ -250,8 +250,14 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 .cc-question select { max-width: 100%; padding: .45rem; font: inherit; color: var(--ink); background: var(--surface); }
 .cc-question p { flex-basis: 100%; }
 .cc-question p:empty { display: none; }
-.turn-wait .cc-open-related { grid-column: 2 / 4; justify-self: start; margin-top: .3rem; }
-.cc-coverage { padding: .6rem 1rem; color: var(--ink-soft); line-height: 1.4; }
+/* The ordinary wait band still owns recovery, elapsed waits and real progress. */
+.turn-wait.cc-pending { display: block; }
+.turn-wait.cc-pending > span { display: none; }
+.turn-wait .rb-late { grid-column: 1 / -1; margin: 6px 0 0; font-size: 1rem; color: var(--ink); }
+.turn-wait .rb-link:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.turn-wait .rb-link { display: inline; padding: 0; border: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; cursor: pointer; }
+.turn-wait .rb-link:hover { color: var(--gold-text); }
+.tl-prose .rb-cov { margin: .9rem 0 .4rem !important; padding-top: .6rem; border-top: 1px solid var(--line-strong); font-size: 1rem; line-height: 1.5; color: var(--ink-soft); }
 
 .rb-dated { margin-block: 1rem; font-size: 1rem; }
 /* Keep questions with a verified passage in the conversation's normal reading column. */
