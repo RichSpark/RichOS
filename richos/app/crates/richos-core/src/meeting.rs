@@ -273,6 +273,12 @@ struct Start {
     /// The calendar meeting it records (answered: [`MeetingMonitor::answered`]).
     scheduled: Option<Scheduled>,
     manual: bool,
+    /// Pressed on the held call (finished or declined, its app still on the microphone) while
+    /// another app's call was on the microphone too: which of the two is the next meeting is
+    /// settled by which one lets go first. When the held call lets go and that other call still
+    /// holds the microphone, the recording is that call's and goes on (rv-20261214T123944Z-adb61d37-0ea1
+    /// #2: Zoom letting go stopped the Meet recording just started and prompted again).
+    on_held: bool,
 }
 
 impl Start {
@@ -598,7 +604,7 @@ impl MeetingMonitor {
                 call.event = answered;
                 match meeting {
                     Some(meeting) => {
-                        let start = Start { title: Some(meeting.title.clone()), event_id: Some(meeting.event_id.clone()), scheduled: Some(meeting), manual: false };
+                        let start = Start { title: Some(meeting.title.clone()), event_id: Some(meeting.event_id.clone()), scheduled: Some(meeting), manual: false, on_held: false };
                         let action = start.action();
                         self.phase = Phase::Recording { call: Some(call), start };
                         vec![action]
@@ -669,6 +675,24 @@ impl MeetingMonitor {
     /// The followed call is over: its grace ran out ([`MeetingMonitor::tick`]), or its app came
     /// back as the next call ([`MeetingMonitor::watch`]).
     fn end_call(&mut self, now: u64) -> Vec<Action> {
+        // A start pressed on the held, finished call while another app's call was also on the
+        // microphone ([`Start::on_held`]): the held call letting go first makes that other call
+        // the recording's, when it still holds the microphone. Only a call already on at the press
+        // (the bound call began at the press, [`MeetingMonitor::bind_to_call`]): one joined after
+        // it is the next call and prompts.
+        if let Phase::Recording { call: Some(held), start } = &self.phase {
+            if start.on_held {
+                let pressed = held.since;
+                let next = self.others.iter().filter(|(_, c)| !c.live.is_empty() && c.since <= pressed).min_by_key(|(_, c)| c.since).map(|(f, _)| f.clone());
+                if let Some(call) = next.and_then(|family| self.others.remove(&family)) {
+                    if let Phase::Recording { call: slot, start } = &mut self.phase {
+                        *slot = Some(call);
+                        start.on_held = false;
+                    }
+                    return vec![];
+                }
+            }
+        }
         let mut out = vec![];
         if let Some(c) = self.phase.call() {
             // A meeting this call began close enough to be WAS this call if the call was still on
@@ -905,6 +929,7 @@ impl MeetingMonitor {
                     event_id: scheduled.as_ref().map(|s| s.event_id.clone()),
                     scheduled: scheduled.clone(),
                     manual: false,
+                    on_held: false,
                 };
                 let action = start.action();
                 self.phase = Phase::Recording { call: call.clone(), start };
@@ -949,11 +974,12 @@ impl MeetingMonitor {
                     Some(call) => {
                         // The quiet held call, if it was not this one, waits with the others and is
                         // forgotten when its end grace runs out.
+                        let on_held = held.as_ref().is_some_and(|h| h.family == call.family) && self.others.values().any(|c| !c.live.is_empty());
                         if let Some(quiet) = held.filter(|h| h.family != call.family) {
                             self.others.entry(quiet.family.clone()).or_insert(quiet);
                         }
                         let call = self.bind_to_call(call);
-                        let start = Start::default();
+                        let start = Start { on_held, ..Start::default() };
                         let action = start.action();
                         self.phase = Phase::Recording { call: Some(call), start };
                         vec![action]
@@ -1515,6 +1541,39 @@ mod tests {
             }
         }
         wrong
+    }
+
+    /// rv-20261214T123944Z-adb61d37-0ea1 #2: Finish in Zoom, join Meet while Zoom still holds the
+    /// microphone, press Start meeting notes. Zoom letting go later must not end the new
+    /// recording while Meet still holds the microphone; a call that only began after the press is
+    /// never taken for it.
+    #[test]
+    fn a_start_on_a_finished_call_is_not_ended_when_that_call_lets_go_while_the_next_call_holds_the_microphone() {
+        use Input::*;
+        let tables: &[(&str, &[Row])] = &[
+            ("Finish in Zoom, Meet joined while Zoom holds the microphone, Start: Zoom letting go leaves Meet's recording on", &[
+                (10, On(1, ZOOM), &["prompt Zoom"], "prompting on Zoom"),
+                (12, Do(TakeNotes), &["hide", "start"], "recording on Zoom"),
+                (600, Do(Stop), &["stop: finished"], "holding Zoom"),
+                (603, On(2, CHROME), &[], "holding Zoom"),
+                (604, Do(ManualStart), &["start"], "recording on Zoom"),
+                (640, Off(1, ZOOM), &[], "recording on Zoom"),
+                (660, Wait, &[], "recording on Chrome"),
+                (1200, Off(2, CHROME), &[], "recording on Chrome"),
+                (1208, Wait, &["stop: call ended"], "idle"),
+            ]),
+            ("Finish in Zoom, Start while Zoom holds the microphone, Meet joined after the press: Zoom's end still ends it", &[
+                (10, On(1, ZOOM), &["prompt Zoom"], "prompting on Zoom"),
+                (12, Do(TakeNotes), &["hide", "start"], "recording on Zoom"),
+                (600, Do(Stop), &["stop: finished"], "holding Zoom"),
+                (604, Do(ManualStart), &["start"], "recording on Zoom"),
+                (640, Off(1, ZOOM), &[], "recording on Zoom"),
+                (643, On(2, CHROME), &[], "recording on Zoom"),
+                (648, Wait, &["stop: call ended", "prompt Chrome"], "prompting on Chrome"),
+            ]),
+        ];
+        let wrong: Vec<String> = tables.iter().flat_map(|(name, rows)| walk(name, rows)).collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
