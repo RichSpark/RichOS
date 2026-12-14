@@ -975,6 +975,8 @@ async function main() {
     await cards.first().waitFor();
     assertEqual(await cards.count(),2);
     assert((await cards.first().innerText()).includes("Revised offer"), "newer record first");
+    assertEqual(await page.locator("#test-terms > .tl-md-p").allTextContents(), ["The term changed."]);
+    assertEqual(await cards.evaluateAll(nodes=>nodes.map(n=>n.previousSibling.textContent.trim())), ["Revised","Original"]);
     await cards.first().locator(".rb-open-transcript").click();
     await page.waitForSelector(".cc-passages p:focus");
     assert((await page.textContent(".cc-passages p:focus")).includes("Changed."), "precise passage");
