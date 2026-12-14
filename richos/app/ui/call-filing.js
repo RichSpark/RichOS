@@ -263,7 +263,7 @@
     }, immediate ? 0 : 120);
   }
 
-  function drawSearch(parent, count) {
+  function searchField() {
     const field = document.createElement("div");
     field.className = "cc-search";
     const input = document.createElement("input");
@@ -273,7 +273,6 @@
     input.placeholder = "Search calls by person, company, word or date";
     input.setAttribute("aria-label", "Search your calls");
     input.id = "cc-query";
-    input.value = term;
     input.oninput = e => { if (!e.isComposing) changeSearch(input.value, filter); };
     input.oncompositionend = () => { if (input.isConnected) changeSearch(input.value, filter); };
     input.onkeydown = e => {
@@ -285,13 +284,25 @@
       if (e.key === "ArrowDown") list?.querySelector("button")?.focus();
     };
     field.append(input);
-    if (term) {
+    return field;
+  }
+
+  function drawSearch(parent, count) {
+    // Keep the editor mounted through each keystroke, delayed result and
+    // refresh. Replacing even a focused input breaks composition and undo.
+    const field = parent.querySelector(".cc-search") || searchField();
+    if (!field.parentElement) parent.append(field);
+    const input = field.querySelector("input");
+    if (input.value !== term) input.value = term;
+    const prior = field.querySelector(".cc-clear");
+    if (!term) prior?.remove();
+    if (term && !prior) {
       const clear = document.createElement("button");
-      clear.className = "desk-btn";
+      clear.className = "desk-btn cc-clear";
       clear.type = "button";
       clear.textContent = "Clear search";
-      clear.onclick = () => { changeSearch("", filter); $("cc-query")?.focus(); };
-      field.append(clear);
+      clear.onclick = () => { changeSearch("", filter); input.focus(); };
+      input.after(clear);
     }
     const filters = document.createElement("div");
     filters.className = "cc-filters";
@@ -314,7 +325,7 @@
     choice("", "All calls");
     for (const [id,name] of companies) choice(id, name);
     choice("!gaps", "Without full notes");
-    parent.append(field, filters);
+    parent.append(filters);
     if (searching) {
       const status = document.createElement("p");
       status.setAttribute("role","status");
@@ -431,19 +442,15 @@
     const scroll = sheetCall ? listScroll : list?.scrollTop || 0;
     const focus = document.activeElement?.closest?.("[data-cc-row]")?.dataset.ccRow;
     const rows = displayed = visibleRows();
-    const field = document.activeElement?.id === "cc-query" ? document.activeElement : null;
-    const caret = field ? [field.selectionStart, field.selectionEnd] : null;
     const chip = document.activeElement?.closest?.(".cc-filters button")?.textContent;
     page.classList.toggle("cc-has-history", history.rows.length > 0);
     calls.hidden = false;
-    calls.innerHTML = '<h2 class="cc-calls-h" id="cc-calls-h">Your calls<span>' + rows.length + '</span></h2>';
+    const editor = calls.querySelector(".cc-search");
+    for (const child of [...calls.children]) if (child !== editor) child.remove();
+    calls.insertAdjacentHTML("afterbegin", '<h2 class="cc-calls-h" id="cc-calls-h">Your calls<span>' + rows.length + '</span></h2>');
     if (earlier) $("cc-calls-h").firstChild.textContent = "Earlier calls";
     drawSearch(calls, rows.length);
-    if (field) {
-      const next = $("cc-query");
-      next.focus({preventScroll:true});
-      next.setSelectionRange(...caret);
-    } else if (chip) {
+    if (chip) {
       Array.from(calls.querySelectorAll(".cc-filters button")).find(b => b.textContent === chip)?.focus({preventScroll:true});
     }
     if (history.unavailable) {

@@ -711,12 +711,14 @@ async function main() {
     });
     await page.click("#nr-brief");
     const q = page.locator("#cc-query");
-    await q.fill("old");
+    await q.evaluate(el => { window.originalQuery = el; });
+    await q.pressSequentially("old");
     await page.waitForFunction(()=>!!window.finishOld);
     await q.fill("launch");
     await page.locator(".cc-filters button").filter({hasText:"Baker"}).click();
     await page.waitForFunction(()=>document.querySelector("#cc-calls-h span")?.textContent==="60");
     await page.evaluate(()=>window.finishOld());
+    assert(await q.evaluate(el => el === window.originalQuery), "typing and a late search must keep the original field");
     await page.locator(".cc-call").first().focus();
     await page.keyboard.press("End");
     await page.waitForSelector('[data-cc-row="r119"]:focus');
