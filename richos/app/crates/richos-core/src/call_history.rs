@@ -1,0 +1,378 @@
+//! The CEO's read-only recording list. A folder can predate both call filing and
+//! delivery to a conversation. Never import it, or let a filing path choose what to read.
+use crate::call_filing::{Call, Company, Home};
+use crate::entity::EntityId;
+use crate::meeting_notes::{self as notes, MeetingFacts};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, BufRead, Read};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug)]
+pub struct RecordedCall {
+    pub id: String,
+    pub company: Option<String>,
+    pub facts: MeetingFacts,
+    pub title: String,
+    pub ended_at: u64,
+    pub recordings: Vec<String>,
+    pub missing_transcripts: usize,
+    pub notes_ready: bool,
+    pub interrupted: bool,
+    pub failed: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct History {
+    pub calls: Vec<RecordedCall>,
+    /// Unreadable or inconsistent records must not look like a complete list.
+    pub unavailable: usize,
+}
+
+fn regular(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+// Check the individual components even when a link points back inside the corpus.
+// The corpus itself is the app's configured root.
+fn checked_folder(corpus: &Path, path: &Path) -> io::Result<()> {
+    let mut base = corpus.to_owned();
+    for part in path
+        .strip_prefix(corpus)
+        .map_err(|_| io::ErrorKind::InvalidInput)?
+    {
+        base.push(part);
+        if !base.symlink_metadata()?.is_dir() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(())
+}
+
+fn zone(corpus: &Path, company: Option<&str>) -> io::Result<PathBuf> {
+    if let Some(id) = company {
+        EntityId::parse(id).map_err(|_| io::ErrorKind::InvalidInput)?;
+    }
+    let dir = notes::meeting_zone(corpus, company);
+    checked_folder(corpus, &dir)?;
+    Ok(dir)
+}
+
+fn matches_home(facts: &MeetingFacts, company: Option<&str>) -> bool {
+    facts.entity.as_deref() == company
+        && facts
+            .filing
+            .as_ref()
+            .is_none_or(|f| f.home.as_ref().and_then(Home::company) == company)
+}
+
+fn facts_in(dir: &Path, company: Option<&str>) -> Option<MeetingFacts> {
+    if !regular(&dir.join(notes::MEETING_FILE)) {
+        return None;
+    }
+    notes::read_facts(dir).filter(|facts| matches_home(facts, company))
+}
+
+/// Use the writer's title for older unscheduled calls. Never load a whole brief for a row.
+pub fn brief_title(dir: &Path) -> Option<String> {
+    let path = dir.join(notes::BRIEF_FILE);
+    if !regular(&path) {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?.take(1024);
+    let mut line = String::new();
+    io::BufReader::new(file).read_line(&mut line).ok()?;
+    let title = line
+        .trim()
+        .trim_matches('*')
+        .trim()
+        .split(" · ")
+        .next()?
+        .trim();
+    (!title.is_empty() && title.len() < 1024).then(|| title.to_string())
+}
+
+struct Part {
+    id: String,
+    facts: MeetingFacts,
+    transcript: bool,
+}
+
+impl History {
+    /// Read each meeting.json once. Group inside its own zone, even when a
+    /// different company has an identically named folder. Do not call segments()
+    /// here: that would scan the entire year again for every row.
+    pub fn read(corpus: &Path, companies: &[Company]) -> io::Result<Self> {
+        let mut history = Self::default();
+        for company in companies.iter().map(|c| Some(c.id.as_str())).chain([None]) {
+            let dir = match zone(corpus, company) {
+                Ok(dir) => dir,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let mut groups: BTreeMap<String, Vec<Part>> = BTreeMap::new();
+            for entry in fs::read_dir(&dir)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                let folder = entry.path();
+                if !folder.join(notes::MEETING_FILE).try_exists()? {
+                    continue;
+                }
+                let Some(facts) = facts_in(&folder, company) else {
+                    history.unavailable += 1;
+                    continue;
+                };
+                let Ok(id) = entry.file_name().into_string() else {
+                    history.unavailable += 1;
+                    continue;
+                };
+                let first = facts.continues.as_ref().unwrap_or(&id).clone();
+                groups.entry(first).or_default().push(Part {
+                    id,
+                    facts,
+                    transcript: regular(&folder.join(notes::TRANSCRIPT_FILE)),
+                });
+            }
+            for (id, mut parts) in groups {
+                parts.sort_by(|a, b| {
+                    (a.facts.continues.is_some(), a.facts.started_at, &a.id).cmp(&(
+                        b.facts.continues.is_some(),
+                        b.facts.started_at,
+                        &b.id,
+                    ))
+                });
+                let first = &parts[0];
+                // A link, including an orphan or a path from JSON, never supplies a path.
+                if first.facts.continues.is_some() || first.id != id {
+                    history.unavailable += 1;
+                    continue;
+                }
+                let folder = dir.join(&first.id);
+                let title = first
+                    .facts
+                    .title
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| brief_title(&folder))
+                    .unwrap_or_else(|| "Call".into());
+                let notes_ready = regular(&folder.join(notes::BRIEF_FILE));
+                let failed = !notes_ready
+                    && regular(&folder.join(notes::STATE_FILE))
+                    && notes::read_state(&folder).failure_said;
+                history.calls.push(RecordedCall {
+                    id,
+                    company: company.map(str::to_owned),
+                    title,
+                    facts: first.facts.clone(),
+                    ended_at: parts.last().unwrap().facts.ended_at,
+                    recordings: parts.iter().map(|p| p.id.clone()).collect(),
+                    missing_transcripts: parts.iter().filter(|p| !p.transcript).count(),
+                    notes_ready,
+                    failed,
+                    interrupted: parts
+                        .iter()
+                        .any(|p| p.facts.stopped_early || !p.facts.warnings.is_empty()),
+                });
+            }
+        }
+        history
+            .calls
+            .sort_by_key(|c| std::cmp::Reverse(c.facts.started_at));
+        Ok(history)
+    }
+}
+
+impl RecordedCall {
+    /// Only attach conversation, invitation and filing data from this same home.
+    pub fn belongs_to(&self, call: &Call, corpus: &Path) -> bool {
+        self.id == call.id
+            && self.company.as_deref() == call.home().and_then(Home::company)
+            && call.zone == notes::meeting_zone(corpus, self.company.as_deref())
+            && self
+                .facts
+                .filing
+                .as_ref()
+                .is_none_or(|f| f.home.as_ref() == call.home())
+    }
+
+    /// The caller looks up this row in the app's current list, checks the active
+    /// companies and supplies the current filing record. No paths come from the window.
+    pub fn current_folder(&self, corpus: &Path, filed: Option<&Call>) -> io::Result<PathBuf> {
+        let company = self.company.as_deref();
+        let dir = zone(corpus, company)?;
+        if Path::new(&self.id).file_name().and_then(|n| n.to_str()) != Some(&self.id)
+            || filed.is_some_and(|call| !self.belongs_to(call, corpus))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let folder = dir.join(&self.id);
+        checked_folder(corpus, &folder)?;
+        let current = facts_in(&folder, company).ok_or(io::ErrorKind::InvalidData)?;
+        if current.continues.is_some()
+            || current.started_at != self.facts.started_at
+            || current.filing.as_ref().map(|f| &f.home)
+                != self.facts.filing.as_ref().map(|f| &f.home)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(folder)
+    }
+
+    pub fn brief(&self, corpus: &Path, filed: Option<&Call>) -> io::Result<Option<String>> {
+        let path = self.current_folder(corpus, filed)?.join(notes::BRIEF_FILE);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Ok(meta) if meta.is_file() => fs::read_to_string(path).map(Some),
+            Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::call_filing::{CallState, Filing, Rung};
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()))
+        }
+        fn add(&self, co: Option<&str>, id: &str, at: u64, first: Option<&str>) -> PathBuf {
+            let dir = notes::meeting_zone(&self.0, co).join(id);
+            fs::create_dir_all(&dir).unwrap();
+            notes::write_facts(
+                &dir,
+                &MeetingFacts {
+                    started_at: at,
+                    ended_at: at + 5,
+                    continues: first.map(String::from),
+                    entity: co.map(String::from),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            dir
+        }
+        fn read(&self) -> History {
+            let companies = ["a", "b"].map(|id| Company {
+                id: id.into(),
+                name: id.into(),
+                domains: Default::default(),
+            });
+            History::read(&self.0, &companies).unwrap()
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn one_row_for_rejoins_and_no_cross_company_joins_or_writes() {
+        let f = Fixture::new();
+        let first = f.add(Some("a"), "first", 1, None);
+        fs::write(first.join(notes::TRANSCRIPT_FILE), "words").unwrap();
+        fs::write(
+            first.join(notes::BRIEF_FILE),
+            "**Review · Friday**\nprivate",
+        )
+        .unwrap();
+        f.add(Some("a"), "third", 21, Some("first"));
+        f.add(Some("a"), "second", 10, Some("first"));
+        f.add(Some("b"), "orphan", 30, Some("first"));
+        f.add(None, "other", 40, None);
+        let h = f.read();
+        assert_eq!(h.unavailable, 1);
+        assert_eq!(h.calls.len(), 2);
+        assert_eq!(h.calls[0].company, None);
+        let c = &h.calls[1];
+        assert_eq!(c.recordings, ["first", "second", "third"]);
+        assert_eq!((c.ended_at, c.missing_transcripts), (26, 2));
+        assert_eq!(c.title, "Review");
+        assert!(c.notes_ready);
+        assert!(!crate::call_filing::folder(&f.0).exists());
+        fs::write(first.join(notes::BRIEF_FILE), "corrected").unwrap();
+        assert_eq!(c.brief(&f.0, None).unwrap().unwrap(), "corrected");
+        fs::rename(first, notes::meeting_zone(&f.0, Some("b")).join("first")).unwrap();
+        assert!(c.brief(&f.0, None).is_err());
+        assert_eq!(f.read().calls.len(), 1);
+    }
+
+    #[test]
+    fn filing_must_match_real_folder_and_current_home() {
+        let f = Fixture::new();
+        let dir = f.add(Some("a"), "x", 5, None);
+        let home = Home::Company("a".into());
+        let mut facts = notes::read_facts(&dir).unwrap();
+        facts.filing = Some(Filing {
+            home: Some(home.clone()),
+            ..Default::default()
+        });
+        notes::write_facts(&dir, &facts).unwrap();
+        let mut filed = Call {
+            id: "x".into(),
+            title: "custom".into(),
+            starts_at: 5,
+            people: vec![],
+            meeting: None,
+            zone: dir.parent().unwrap().to_owned(),
+            state: CallState::Filed {
+                home,
+                rung: Rung::OneCompany,
+            },
+            thread: None,
+            turn: None,
+            turns: vec![],
+            failure_pending: false,
+            link: None,
+            question: None,
+            learned: None,
+            notes_ready: false,
+            move_failed: None,
+        };
+        let c = f.read().calls.pop().unwrap();
+        assert!(c.belongs_to(&filed, &f.0));
+        assert_eq!(c.brief(&f.0, Some(&filed)).unwrap(), None);
+        filed.zone = notes::meeting_zone(&f.0, Some("b"));
+        assert!(c.brief(&f.0, Some(&filed)).is_err());
+        filed.zone = dir.parent().unwrap().to_owned();
+        filed.state = CallState::Held { two: None };
+        assert!(c.brief(&f.0, Some(&filed)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_links_or_forged_rejoins_and_damaged_records_are_reported() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::new();
+        let dir = f.add(Some("a"), "x", 1, None);
+        let other = f.add(Some("b"), "x", 2, None);
+        fs::write(other.join(notes::BRIEF_FILE), "different").unwrap();
+        symlink(other.join(notes::BRIEF_FILE), dir.join(notes::BRIEF_FILE)).unwrap();
+        symlink(&other, dir.with_file_name("link")).unwrap();
+        f.add(Some("a"), "bad", 3, Some("../x"));
+        let broken = f.add(Some("a"), "broken", 4, None);
+        fs::write(broken.join(notes::MEETING_FILE), "{").unwrap();
+        let h = f.read();
+        assert_eq!(h.unavailable, 2);
+        assert_eq!(h.calls.len(), 2);
+        assert_eq!(h.calls[0].brief(&f.0, None).unwrap().unwrap(), "different");
+        assert!(h.calls[1].brief(&f.0, None).is_err());
+        assert!(!h.calls[1].notes_ready);
+        assert!(History::read(
+            &f.0,
+            &[Company {
+                id: "..".into(),
+                name: String::new(),
+                domains: Default::default()
+            }]
+        )
+        .is_err());
+    }
+}

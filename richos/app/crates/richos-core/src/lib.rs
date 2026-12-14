@@ -72,6 +72,7 @@ pub mod bug_report;
 /// size and cache clock, read off its two sessions' own streams.
 pub mod brief_changes;
 pub mod call_filing;
+pub mod call_history;
 pub mod chat_cache;
 pub mod claude_accounts;
 pub mod cognition;

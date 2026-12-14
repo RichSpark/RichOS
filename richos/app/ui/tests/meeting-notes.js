@@ -580,6 +580,53 @@ async function main() {
     await page.close();
   });
 
+  for (const [theme, width, height] of [["light", 1440, 900], ["dark", 1280, 720]]) {
+    await run.check("Your calls uses a window of rows and reads only the chosen call, " + theme, async () => {
+      const page = await open(theme, {});
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => {
+        const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+        window.historyReads = [];
+        bridge.invoke = async (cmd, args) => {
+          if (cmd === "call_history_rendered") { window.rowsReady = args; return; }
+          if (cmd === "call_history_rows") return {
+            rows: Array.from({length: 1300}, (_, i) => ({
+              id: String(i), title: "Review " + i, companyId: "acme", companyName: "Acme",
+              startsAt: Date.UTC(2026, 11, 1) - i * 3600000, endsAt: Date.UTC(2026, 11, 1) - i * 3600000 + 30000,
+              missing: 0, recordings: 1, ready: true
+            }))
+          };
+          if (cmd === "call_history_notes") {
+            window.historyReads.push(args);
+            return "Selected call " + args.call;
+          }
+          return invoke(cmd, args);
+        };
+      });
+      await page.click("#nr-brief");
+      await page.waitForSelector(".cc-call");
+      await page.waitForFunction(() => window.rowsReady?.rows === 1300);
+      assertEqual(await page.evaluate(() => Object.keys(window.rowsReady).sort()), ["elapsedMs","rows"]);
+      assertEqual(await page.textContent("#cc-calls-h span"), "1300");
+      assert(await page.locator(".cc-call").count() < 40, "a year of calls stays out of the DOM");
+      assertEqual(await page.evaluate(() => window.historyReads), []);
+      await page.locator(".cc-call").first().focus();
+      await page.keyboard.press("End");
+      await page.waitForSelector('[data-index="1299"]:focus');
+      const scroll = await page.locator(".cc-scroll").evaluate(el => el.scrollTop);
+      assert(scroll > 0, "End reaches the oldest call");
+      await page.keyboard.press("Enter");
+      await page.locator(".cc-sheet .tl-prose").filter({hasText:"Selected call 1299"}).waitFor();
+      assertEqual(await page.evaluate(() => window.historyReads), [{call:"1299",company:"acme"}]);
+      await page.click("[data-cc-back]");
+      await page.waitForSelector('[data-index="1299"]:focus');
+      assertEqual(await page.locator(".cc-scroll").evaluate(el => el.scrollTop), scroll);
+      await page.keyboard.press("Home");
+      await page.waitForSelector('[data-index="0"]:focus');
+      await page.close();
+    });
+  }
+
   await run.check("no renderer errors", async () => assertEqual(errors, []));
   await browser.close();
   process.exitCode = run.report() ? 1 : 0;

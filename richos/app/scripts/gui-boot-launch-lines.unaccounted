@@ -677,3 +677,5 @@
 # A meeting-notes correction, Done or Undo saved or refused: only when he or Rich changes the notes.
 [richos] meeting notes: a confirmed change saved ({}, {})
 [richos] meeting notes: a change was refused ({})
+# RichBrief reports first rows only when the user opens call history.
+[richos] RichBrief list: first rows mounted rows={} elapsed_ms={}
