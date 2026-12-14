@@ -61,6 +61,7 @@ UNFINISHED_LINE = 'previous launch left unfinished'
 FINISHED = 'StopCapture(Finished)'
 CALL_ENDED = 'StopCapture(CallEnded)'
 BOUND_START = 'StartCapture { title: None, event_id: None, manual: false }'
+MANUAL_START = 'StartCapture { title: None, event_id: None, manual: true }'
 CLOSED_LINE = 'meeting notes: recorded '
 NOTES_WITHIN_S = 900
 
@@ -165,26 +166,26 @@ def build(year):
                 ev['second_press'] = 'a Finish meeting button was still there and was pressed'
             except StepFailed as exc:
                 ev['second_press'] = 'no Finish meeting button left to press: ' + str(exc)[-160:]
-            time.sleep(12)
             ev['mic_user_still_running'] = self.g('pgrep -x mic-user || echo none').strip() != 'none'
+            # Take Notes at once for the next meeting in the same call app: RichBrief's page.
+            bound0, manual0 = len(self.lines(BOUND_START)), len(self.lines(MANUAL_START))
+            self.ax('click', '--id', 'nr-brief', '--first')
+            self.ax('click', '--id', 'bp-start', '--first')
+            ev['seconds_finish_to_next_start'] = round((self.clock() - pressed_ms) / 1000, 1)
+            ev['bound_start_logged'] = self.wait_log(BOUND_START, 40, more_than=bound0)
+            ev['manual_start_logged'] = len(self.lines(MANUAL_START)) - manual0
+            self.shot('finish-next-recording.png')
+            # Nothing else came of the finish: one Finish, one prompt, his two starts.
+            time.sleep(12)
             ev['finished_lines'] = len(self.lines(FINISHED))
             ev['prompts_after_finish'] = len(self.lines('ShowPrompt')) - prompts0
             ev['starts_after_finish'] = len(self.lines('StartCapture')) - starts0
-            ev['seconds_press_to_check'] = round((self.clock() - pressed_ms) / 1000, 1)
-            self.shot('finish-call-goes-on.png')
-            # Take Notes at once for the next meeting in the same call app: RichBrief's page.
-            self.ax('click', '--id', 'nr-brief', '--first')
-            time.sleep(2)
-            self.ax('click', '--id', 'bp-start', '--first')
-            ev['bound_start_logged'] = self.wait_log(BOUND_START, 40)
-            ev['manual_start_logged'] = len(self.lines('manual: true'))
-            self.shot('finish-next-recording.png')
             self.g(f'nohup {LABDIR}/mac-audio-lab play {LABDIR}/near-track.wav --device "BlackHole 2ch" > {LABDIR}/near2.log 2>&1 &')
             time.sleep(20)
-            closed0 = len(self.lines(CLOSED_LINE))
+            closed0, ended0 = len(self.lines(CLOSED_LINE)), len(self.lines(CALL_ENDED))
             released_ms = self.clock()
             self.stop_mic()
-            ev['call_end_logged'] = self.wait_log(CALL_ENDED, 40)
+            ev['call_end_logged'] = self.wait_log(CALL_ENDED, 40, more_than=ended0)
             ev['seconds_release_to_stop'] = round((self.clock() - released_ms) / 1000, 1)
             # The recording is closed on disk and its notes are being written: the restart's moment.
             ev['second_closed'] = self.wait_log(CLOSED_LINE, 60, more_than=closed0)
@@ -198,8 +199,8 @@ def build(year):
                 problems.append('a confirmation was on screen after one press')
             if not ev['mic_user_still_running']:
                 problems.append('the call app no longer held the microphone, so this proves nothing about B5')
-            if ev['prompts_after_finish'] != 1 or ev['starts_after_finish'] != 1:
-                problems.append(f"after Finish: {ev['prompts_after_finish']} prompts and {ev['starts_after_finish']} starts, not 1 and 1")
+            if ev['prompts_after_finish'] != 1 or ev['starts_after_finish'] != 2:
+                problems.append(f"{ev['prompts_after_finish']} prompts and {ev['starts_after_finish']} starts, not 1 and 2")
             if not ev['bound_start_logged'] or ev['manual_start_logged']:
                 problems.append('Take Notes with the microphone open was not bound to the call')
             if not ev['call_end_logged']:
@@ -211,16 +212,22 @@ def build(year):
         def restart(self):
             if self.finish_from_ms is None:
                 raise StepFailed('finish did not run')
-            ev = {}
+            # The notes of the recording that just closed must still be in progress at the quit, or
+            # this is not a restart while notes are being written.
+            names = sorted({s.rsplit('/', 2)[-2] for s in set(self.sessions()) - self.before})
+            ev = {'new_recordings': names, 'state_at_quit': {}}
+            for path in self.sessions():
+                if path.rsplit('/', 2)[-2] in names:
+                    d = path.rsplit('/', 1)[0]
+                    ev['state_at_quit'][d.rsplit('/', 1)[-1]] = self.g('cat ' + shlex.quote(d + '/brief-state.json') + ' 2>/dev/null || true').strip() or None
             quit_app(self.vm)
             relaunched_ms = self.clock()
             ev['launched'] = self.relaunched()
-            new = sorted(set(self.sessions()) - self.before)
-            ev['new_sessions'] = new
-            dirs = [s.rsplit('/', 1)[0] for s in new]
             end = time.monotonic() + NOTES_WITHIN_S
-            states = {}
+            states, dirs = {}, []
             while time.monotonic() < end:
+                # Where each recording is now: filing can move a call's folder once its notes are made.
+                dirs = sorted(s.rsplit('/', 1)[0] for s in self.sessions() if s.rsplit('/', 2)[-2] in names)
                 states = {}
                 for d in dirs:
                     raw = self.g('cat ' + shlex.quote(d + '/brief-state.json') + ' 2>/dev/null || true')
@@ -250,20 +257,31 @@ def build(year):
             self.shot('restart-after.png')
             self.save()
             problems = []
-            if len(dirs) != 2:
-                problems.append(f'{len(dirs)} new recordings, not 2')
+            if len(names) != 2 or len(dirs) != 2:
+                problems.append(f'{len(names)} new recordings in {len(dirs)} folders, not 2 in 2')
+            if ev['conversations_opened']:
+                problems.append(f"{len(ev['conversations_opened'])} conversations opened that nobody asked for")
+            def finished(raw):
+                try:
+                    st = json.loads(raw) if raw else {}
+                except ValueError:
+                    return False
+                return bool(st.get('delivered') or st.get('failureSaid'))
+            if not names or all(finished(raw) for raw in ev['state_at_quit'].values()):
+                problems.append('no recording\'s notes were in progress at the quit: ' + json.dumps(ev['state_at_quit']))
             for d in dirs:
-                if not (states.get(d) and (states[d].get('delivered') or states[d].get('failureSaid'))):
-                    problems.append(f'{d} has no finished notes state')
-                if ev['briefs'].get(d) not in ('0', '1'):
-                    problems.append(f'{d} has {ev["briefs"].get(d)} brief files')
-            taken = [line for line in ev['taken_up_after_restart'] if not any(d in line for d in dirs)]
+                if not (states.get(d) and states[d].get('delivered')):
+                    problems.append(f'{d} has no delivered notes: {states.get(d)}')
+                if ev['briefs'].get(d) != '1':
+                    problems.append(f'{d} has {ev["briefs"].get(d)} brief files, not 1')
+                if not (ev['facts'].get(d) and ev['facts'][d].get('endedAt')):
+                    problems.append(f'{d} has no end time in meeting.json')
+            taken = [line for line in ev['taken_up_after_restart'] if not any(n in line for n in names)]
             if taken:
                 problems.append('the relaunch took up recordings that are not this walk\'s: ' + json.dumps(taken[:5]))
             if any(f and f.get('stoppedEarly') for f in ev['facts'].values()):
                 problems.append('a recording says it was stopped early')
-            mine = {d.rsplit('/', 1)[-1] for d in dirs}
-            year_notes = [f for f in (ev['written_after_load'] or {}).get('notes_files', []) if f.split('/')[-2] not in mine]
+            year_notes = [f for f in (ev['written_after_load'] or {}).get('notes_files', []) if f.split('/')[-2] not in names]
             if year_notes:
                 problems.append('notes files were written for the year: ' + json.dumps(year_notes[:5]))
             if problems:
