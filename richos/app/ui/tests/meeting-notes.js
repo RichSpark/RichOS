@@ -672,6 +672,13 @@ async function main() {
     assert(text.includes("June 2") && text.includes("Transcript unavailable."), "each part states date and availability");
     await page.click(".cc-passages p:focus button");
     await page.waitForFunction(() => window.seek === 10.5);
+    await page.evaluate(() => {
+      window.beforeRefresh = document.querySelector(".cc-call");
+      window.__RICHOS_MOCK__.callFiled("other");
+    });
+    await page.waitForFunction(() => window.beforeRefresh && !window.beforeRefresh.isConnected);
+    assertEqual(await page.evaluate(() => !!window.closedId), false);
+    assert(await page.locator(".cc-passages").isVisible());
     assertEqual(await page.evaluate(() => window.sources), [{call:"first",company:"a"},
       {call:"first",company:"a",session:"second",line:3,stamp:"00:10"}]);
     await page.click(".cc-transcript");
@@ -704,12 +711,14 @@ async function main() {
     });
     await page.click("#nr-brief");
     const q = page.locator("#cc-query");
-    await q.fill("old");
+    await q.evaluate(el => { window.originalQuery = el; });
+    await q.pressSequentially("old");
     await page.waitForFunction(()=>!!window.finishOld);
     await q.fill("launch");
     await page.locator(".cc-filters button").filter({hasText:"Baker"}).click();
     await page.waitForFunction(()=>document.querySelector("#cc-calls-h span")?.textContent==="60");
     await page.evaluate(()=>window.finishOld());
+    assert(await q.evaluate(el => el === window.originalQuery), "typing and a late search must keep the original field");
     await page.locator(".cc-call").first().focus();
     await page.keyboard.press("End");
     await page.waitForSelector('[data-cc-row="r119"]:focus');
@@ -726,6 +735,19 @@ async function main() {
     await page.locator(".cc-calls").getByText(/No calls match/).waitFor();
     await page.locator(".cc-search button").click();
     assertEqual(await q.inputValue(),"");
+    // A stale ID, one in another company and a duplicate cannot widen
+    // the prompt's selection. Typing within it keeps that selection.
+    await page.evaluate(() => window.RichCallFiling.openEarlier("a", ["r2", "r119", "r2", "missing"]));
+    await page.waitForSelector('[data-cc-row="r2"]');
+    assertEqual(await page.textContent("#cc-calls-h span"),"1");
+    await q.fill("launch");
+    await page.waitForSelector('[data-cc-row="r2"]');
+    assertEqual(await page.textContent("#cc-calls-h span"),"1");
+    await page.evaluate(() => window.RichCallFiling.openEarlier("a", []));
+    await page.getByText("No calls in this view.").waitFor();
+    assertEqual(await page.textContent("#cc-calls-h span"),"0");
+    await page.getByRole("button",{name:"All calls", exact:true}).click();
+    assertEqual(await page.textContent("#cc-calls-h span"),"120");
     await page.click("#nr-chats");
     await page.locator("#input").fill("Keep this draft.");
     await page.evaluate(()=>window.RichSearch.open());
@@ -774,8 +796,14 @@ async function main() {
     assertEqual(await page.locator(".cc-question select").inputValue(),"lumen");
     assert(await page.locator(".cc-question select").isDisabled());
     await page.fill(".cc-question input","Did we agree?");
+    await page.evaluate(() => {
+      window.blurCount = 0;
+      document.querySelector(".cc-question input").addEventListener("blur", () => window.blurCount++);
+    });
     await page.evaluate(() => window.RichCallFiling.loadHistory());
     assertEqual(await page.inputValue(".cc-question input"),"Did we agree?");
+    assertEqual(await page.evaluate(() => window.blurCount),0);
+    assertEqual(await page.locator(".cc-ask").count(),1);
     await page.click(".cc-question [type=submit]");
     await page.waitForFunction(()=>window.sentQuestions.length);
     assertEqual(await page.evaluate(()=>window.sentQuestions[0].text),"Did we agree?");
@@ -797,6 +825,41 @@ async function main() {
     await page.evaluate(()=>window.acceptQuestion());
     assert(await page.locator("#cc-coverage").isHidden());
     assertEqual(await page.evaluate(()=>window.sentQuestions.length),1);
+    await page.close();
+  });
+
+  await run.check("a filing question keeps focus through a slow list, a missing row and a retry", async () => {
+    const page = await open("dark", {});
+    await page.evaluate(async () => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const held = {id:"saved", startsAt:1, title:"Review", state:"held", question:{question:{
+        id:"q1", state:"open", text:"Which company?", options:[{id:"a",label:"Example"}], revision:1
+      }}};
+      bridge.invoke = async (cmd, args) => {
+        if (cmd === "call_filing_state") return {multi:true, calls:[held], companies:[{id:"a", name:"Example"}]};
+        if (cmd === "call_history_rows") return new Promise((resolve,reject) => {
+          window.readList = result => result ? resolve(result) : reject(Error());
+        });
+        if (cmd === "call_history_notes") return "Verified note";
+        return invoke(cmd,args);
+      };
+      await window.RichCallFiling.refresh();
+      window.RichCallFiling.openQuestion();
+    });
+    const focus = ".cc-sheet .question-card button:focus";
+    await page.waitForSelector(focus);
+    await page.evaluate(() => { window.firstOption = document.activeElement; window.readList(null); });
+    await page.waitForSelector(".cc-sheet [data-cc-read]");
+    assert(await page.evaluate(() => window.firstOption === document.activeElement), "option kept after a failed read");
+    await page.evaluate(() => { window.RichCallFiling.loadHistory(); window.readList({rows:[]}); });
+    await page.waitForSelector(".cc-empty", { state: "attached" });
+    assert(await page.evaluate(() => window.firstOption === document.activeElement), "option kept after an empty list");
+    await page.evaluate(() => {
+      window.RichCallFiling.loadHistory();
+      window.readList({rows:[{id:"saved",companyId:null,startsAt:1,endsAt:100,title:"Review",filed:true,ready:true}]});
+    });
+    await page.locator(".cc-sheet .tl-prose").filter({hasText:"Verified note"}).waitFor();
+    assert(await page.evaluate(() => window.firstOption === document.activeElement), "option kept after a successful read");
     await page.close();
   });
 

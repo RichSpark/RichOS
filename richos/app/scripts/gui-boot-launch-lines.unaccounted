@@ -674,3 +674,6 @@
 [richos] meeting notes: storing a processed call's audio ended with {}; its WAV files stay
 [richos] meeting notes: storing a processed call's audio: {}
 [richos] meeting notes: no call model yet, so a processed call keeps its WAV audio for now
+# RichBrief reports first rows only when the user opens call history.
+[richos] RichBrief list: first rows mounted rows={} elapsed_ms={}
+[richos] RichBrief search: first rows mounted rows={} elapsed_ms={}

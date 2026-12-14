@@ -191,6 +191,7 @@
 
   // The rail still uses filing records. Read older calls only on the RichBrief
   // page, without asking for any note bodies on startup or on a chat refresh.
+  let historyFailed = false;
   let history = null, listRequest = 0, detailRequest = 0, selected = null;
   const dayFormat = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
   const timeFormat = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
@@ -219,9 +220,11 @@
 
   let filter = "", term = "", results = null, searching = false, searchFailure = false;
   let queryTicket = 0, queryTimer, unmatched = false;
+  let earlier = null;
   const matchesFilter = c => !filter || (filter === "!gaps" ? !c.ready || c.interrupted || c.missing > 0 : c.companyId === filter);
   const resultKey = c => JSON.stringify([c.companyId, c.id]);
-  const visibleRows = () => history.rows.filter(c => matchesFilter(c) && (!term.trim() || results?.has(resultKey(c))));
+  const visibleRows = () => history.rows.filter(c => matchesFilter(c) &&
+    (!earlier || (c.companyId === filter && earlier.has(c.id) && !c.personal)) && (!term.trim() || results?.has(resultKey(c))));
 
   function changeSearch(next, nextFilter, immediate = false, restoreScroll = 0) {
     const start = performance.now();
@@ -302,6 +305,7 @@
       destination.value = current || (choices.length === 1 ? choices[0].id : "");
       const text = document.createElement("input");
       text.type = "text";
+      text.id = "cc-question-text";
       text.autocomplete = "off";
       text.placeholder = "Ask about these calls";
       text.setAttribute("aria-label", text.placeholder);
@@ -348,7 +352,7 @@
       };
       destination.disabled = !!current;
       parent.querySelector("input").disabled = true;
-      const clear = parent.querySelector("button:not(.cc-ask)");
+      const clear = parent.querySelector(".cc-clear");
       if (clear) clear.disabled = true;
       parent.classList.add("cc-asking");
       ask.hidden = true;
@@ -358,7 +362,7 @@
     };
   }
 
-  function drawSearch(parent, count) {
+  function searchField() {
     const field = document.createElement("div");
     field.className = "cc-search";
     const input = document.createElement("input");
@@ -368,7 +372,6 @@
     input.placeholder = "Search calls by person, company, word or date";
     input.setAttribute("aria-label", "Search your calls");
     input.id = "cc-query";
-    input.value = term;
     input.oninput = e => { if (!e.isComposing) changeSearch(input.value, filter); };
     input.oncompositionend = () => { if (input.isConnected) changeSearch(input.value, filter); };
     input.onkeydown = e => {
@@ -380,13 +383,25 @@
       if (e.key === "ArrowDown") list?.querySelector("button")?.focus();
     };
     field.append(input);
-    if (term) {
+    return field;
+  }
+
+  function drawSearch(parent, count) {
+    // Keep the editor mounted through each keystroke, delayed result and
+    // refresh. Replacing even a focused input breaks composition and undo.
+    const field = parent.querySelector(".cc-search") || searchField();
+    if (!field.parentElement) parent.append(field);
+    const input = field.querySelector("input");
+    if (input.value !== term) input.value = term;
+    const prior = field.querySelector(".cc-clear");
+    if (!term) prior?.remove();
+    if (term && !prior) {
       const clear = document.createElement("button");
-      clear.className = "desk-btn";
+      clear.className = "desk-btn cc-clear";
       clear.type = "button";
       clear.textContent = "Clear search";
-      clear.onclick = () => { changeSearch("", filter); $("cc-query")?.focus(); };
-      field.append(clear);
+      clear.onclick = () => { changeSearch("", filter); input.focus(); };
+      input.after(clear);
     }
     const filters = document.createElement("div");
     filters.className = "cc-filters";
@@ -404,6 +419,7 @@
           calls.querySelector(".cc-question select")?.focus();
           return;
         }
+        earlier = null;
         changeSearch(term, id, true);
         calls.querySelector('.cc-filters [aria-pressed="true"]')?.focus({preventScroll:true});
       };
@@ -412,8 +428,8 @@
     choice("", "All calls");
     for (const [id,name] of companies) choice(id, name);
     choice("!gaps", "Without full notes");
-    parent.append(field, filters);
-    if (history.companies?.length) askFromHistory(field);
+    parent.append(filters);
+    if (history.companies?.length && !field.querySelector(".cc-ask")) askFromHistory(field);
     if (searching) {
       const status = document.createElement("p");
       status.setAttribute("role","status");
@@ -439,6 +455,21 @@
   }
 
   let paletteHit = null, returnFromPalette = null;
+  // A prompt supplies logical call IDs. Read the current company and
+  // order from history even when the list is already open. An empty
+  // selection must never broaden to all of the company's calls.
+  function openEarlier(company, ids) {
+    if (typeof company !== "string" || !company.trim() || company === "!gaps" ||
+        !Array.isArray(ids) || !ids.every(id => typeof id === "string" && id)) return false;
+    leaveHistory();
+    earlier = new Set(ids);
+    filter = company;
+    page.scrollTop = 0;
+    if (page.hidden) window.RichNavRail.showPage("brief");
+    else loadHistory();
+    return true;
+  }
+
   function openSearchHit(hit, back) {
     paletteHit = hit;
     returnFromPalette = back;
@@ -448,6 +479,7 @@
 
   async function loadHistory() {
     if (!calls || page.hidden) return;
+    historyFailed = false;
     const request = ++listRequest;
     ++queryTicket;
     clearTimeout(queryTimer);
@@ -496,7 +528,9 @@
       history = null;
       drawn = null;
       list = null;
-      if (sheetCall) closeSheet();
+      historyFailed = true;
+      if (selected) closeSheet();
+      else if (sheetCall) paintSheet();
       calls.hidden = false;
       calls.replaceChildren();
       showReadProblem(calls, "Calls could not be loaded.");
@@ -512,24 +546,20 @@
     const scroll = sheetCall ? listScroll : list?.scrollTop || 0;
     const focus = document.activeElement?.closest?.("[data-cc-row]")?.dataset.ccRow;
     const rows = displayed = visibleRows();
-    const field = document.activeElement?.id === "cc-query" ? document.activeElement : null;
-    const caret = field ? [field.selectionStart, field.selectionEnd] : null;
     const chip = document.activeElement?.closest?.(".cc-filters button")?.textContent;
     page.classList.toggle("cc-has-history", history.rows.length > 0);
     calls.hidden = false;
-    const askingField = calls.querySelector(".cc-asking");
-    const keep = askingField?.contains(document.activeElement) ? document.activeElement : null;
-    calls.innerHTML = '<h2 class="cc-calls-h" id="cc-calls-h">Your calls<span>' + rows.length + '</span></h2>';
-    drawSearch(calls, rows.length);
-    if (askingField && history.companies?.some(c => c.id === askingField.querySelector("select")?.value || !askingField.querySelector("select")?.value)) {
-      calls.querySelector(".cc-search").replaceWith(askingField);
-      keep?.focus({preventScroll:true});
+    const editor = calls.querySelector(".cc-search");
+    const destination = editor?.querySelector(".cc-question select")?.value;
+    if (editor?.querySelector(".cc-ask") && (!history.companies?.length ||
+        (destination && !history.companies.some(c => c.id === destination)))) {
+      editor.remove();
     }
-    if (field) {
-      const next = $("cc-query");
-      next.focus({preventScroll:true});
-      next.setSelectionRange(...caret);
-    } else if (chip) {
+    for (const child of [...calls.children]) if (child !== editor) child.remove();
+    calls.insertAdjacentHTML("afterbegin", '<h2 class="cc-calls-h" id="cc-calls-h">Your calls<span>' + rows.length + '</span></h2>');
+    if (earlier) $("cc-calls-h").firstChild.textContent = "Earlier calls";
+    drawSearch(calls, rows.length);
+    if (chip) {
       Array.from(calls.querySelectorAll(".cc-filters button")).find(b => b.textContent === chip)?.focus({preventScroll:true});
     }
     if (history.unavailable) {
@@ -827,25 +857,38 @@
     }
     if (!selected && !c) { closeSheet(); return; }
     const row = selected || history?.rows.find(r => r.id === c.id && r.companyId === (c.company?.id || null));
-    const key = JSON.stringify([row, c && shows(c, null)]);
+    const key = JSON.stringify([row, c && shows(c, null), !row && (!!history || historyFailed)]);
     if (sheet.dataset.ccShows === key && !sheet.hidden) return;
     stopPlayback();
+    const card = sheet.querySelector(":scope > .question-row");
+    const focus = document.activeElement;
+    const keepHeading = focus === sheet.querySelector("h2");
+    const sameQuestion = c?.question && sheet.dataset.ccQuestion === JSON.stringify(c.question);
+    const keepCard = card?.contains(focus) && sameQuestion && c.state === "held" && view.multi;
+    sheet.dataset.ccQuestion = JSON.stringify(c?.question || null);
     sheet.dataset.ccShows = key;
     page.classList.add("cc-on-sheet");
     sheet.hidden = false;
-    sheet.innerHTML = '<button type="button" class="cc-back" data-cc-back>' + I.back + "RichBrief</button>";
+    // Keep the question itself mounted during a late history read. The
+    // pressed option or partially entered answer belongs to this card.
+    const saved = keepCard && card.parentElement === sheet ? card : null;
+    for (const child of [...sheet.children]) if (child !== saved) child.remove();
+    const back = document.createElement("div");
+    back.innerHTML = '<button type="button" class="cc-back" data-cc-back>' + I.back + "RichBrief</button>";
+    sheet.insertBefore(back.firstChild, saved);
     const h = document.createElement("h2");
     h.textContent = row?.title || c.title;
     h.tabIndex = -1;
-    sheet.append(h);
+    sheet.insertBefore(h, saved);
+    if (keepHeading) h.focus({preventScroll:true});
     const meta = document.createElement("p");
     meta.className = "cc-sheet-meta";
     meta.textContent = row ? [dayFormat.format(row.startsAt), timeRange(row), homeLabel(row),
       row.invited ? row.invited + " (invited)" : "", row.interrupted ? "Recording has gaps or warnings" : statusOf(row)].filter(Boolean).join(" · ") : when(c.startsAt);
-    sheet.append(meta);
+    sheet.insertBefore(meta, saved);
     if (c && view.multi && (!row || (row.filed && row.companyId === (c.company?.id || null)))) {
-      sheet.append(filedLine(c, false));
-      if (c.question && window.RichQuestions) {
+      sheet.insertBefore(filedLine(c, false), saved);
+      if (!saved && c.question && window.RichQuestions) {
         sheet.append(window.RichQuestions.render(c.question, { showIdentity: () => false, showAvatar: () => false }));
       }
     }
@@ -862,6 +905,7 @@
       sheet.append(transcript);
       readNotes(row, body, actions, transcriptFor(row, transcript));
     }
+    else if (history || historyFailed) showReadProblem(body, "These notes could not be opened.", true);
     else body.textContent = "Loading notes…";
   }
 
@@ -1012,11 +1056,14 @@
   });
   if (bridge.listen) {
     bridge.listen("meeting-capture-starting", stopPlayback);
-    bridge.listen("call-filing", () => {
+    bridge.listen("call-filing", event => {
+      const changed = event?.payload ?? event;
       window.RichSearch?.refreshCalls?.();
       if (!page?.hidden) {
-        detailRequest++;
-        if (sheetCall) {
+        // Still refresh the list and any search. A different call being
+        // filed must not interrupt a passage or a question on this one.
+        if (sheetCall && (!changed || typeof changed !== "string" || changed === sheetCall)) {
+          detailRequest++;
           sheet.dataset.ccShows = "";
           stopPlayback();
           sheet.querySelector(".cc-record")?.remove();
@@ -1046,6 +1093,7 @@
   function leaveHistory() {
     queryTicket++;
     clearTimeout(queryTimer);
+    earlier = null;
     filter = term = "";
     searching = unmatched = searchFailure = false;
     results = paletteHit = returnFromPalette = null;
@@ -1058,5 +1106,5 @@
     calls?.replaceChildren();
   }
 
-  window.RichCallFiling = { openSearchHit, openRelated, loadHistory, leaveHistory, filedSlot, needsRows, linkRows, asking, openQuestion, refresh, openWhereItLives };
+  window.RichCallFiling = { openEarlier, openSearchHit, openRelated, loadHistory, leaveHistory, filedSlot, needsRows, linkRows, asking, openQuestion, refresh, openWhereItLives };
 })();

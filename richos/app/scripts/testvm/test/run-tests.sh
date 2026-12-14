@@ -2259,6 +2259,10 @@ t "dictation-walk: the expected words use stt.rs's own decode flags and annotati
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/dictation-walk.test.py" >"$TMP/dictation-walk.log" 2>&1; ok $? "$(cat "$TMP/dictation-walk.log")"
 t_done
 
+t "richbrief history: the year is marked finished as the app reads it, the private steps need their scenario, a turn's times are the ledger's, wait feedback is only what was read and an unexpandable folder is BLOCKED"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/richbrief-history-walk.test.py" >"$TMP/richbrief-history-walk.log" 2>&1; ok $? "$(cat "$TMP/richbrief-history-walk.log")"
+t_done
+
 t "permission-provider: only the exact native decision releases a request; interruption never approves"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/permission-provider.test.py" >"$TMP/permission-provider.log" 2>&1; ok $? "$(cat "$TMP/permission-provider.log")"
 t_done

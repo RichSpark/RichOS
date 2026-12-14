@@ -361,7 +361,7 @@ impl CallFiling {
             self.teach(&filing, &home, None);
         }
         eprintln!("[richos] call filing: notes filed ({})", rung.log());
-        self.changed();
+        self.changed(&call_id(first));
     }
 
     /// A held call, or one he said is not a company call: its notes are ready (or could not be
@@ -382,10 +382,10 @@ impl CallFiling {
             if filing.rung.as_ref().is_some_and(cf::teaches) {
                 self.teach(&filing, &Home::Personal, None);
             }
-            self.changed();
+            self.changed(&call_id(first));
             return;
         }
-        self.changed();
+        self.changed(&call_id(first));
         let me = self.clone();
         let (id, two) = (call_id(first), filing.two.is_some());
         let brief = first.join(meeting_notes::BRIEF_FILE);
@@ -449,7 +449,7 @@ impl CallFiling {
             Ok(q) => {
                 self.record_call(id, |c| c.question = Some(q.id.clone()));
                 eprintln!("[richos] call filing: the company question is asked");
-                self.changed();
+                self.changed(id);
                 #[cfg(target_os = "macos")]
                 crate::meetings::show_question(&self.app, self.panel_question(id));
             }
@@ -511,7 +511,7 @@ impl CallFiling {
             c.learned = Some(line.clone());
         });
         eprintln!("[richos] call filing: a guess confirmed (confirmed)");
-        self.changed();
+        self.changed(id);
         Ok(())
     }
 
@@ -528,7 +528,7 @@ impl CallFiling {
             return Ok(());
         }
         self.moving.lock().unwrap().insert(id.to_string(), to.clone());
-        self.changed();
+        self.changed(id);
         let result = self.move_now(&call, &to, &rung);
         self.moving.lock().unwrap().remove(id);
         match &result {
@@ -539,7 +539,7 @@ impl CallFiling {
                 self.record_call(id, |c| c.move_failed = Some(was.clone()));
             }
         }
-        self.changed();
+        self.changed(id);
         result
     }
 
@@ -814,9 +814,9 @@ impl CallFiling {
         }
     }
 
-    fn changed(&self) {
+    fn changed(&self, id: &str) {
         self.history.lock().unwrap().take();
-        drop(self.app.emit(EVENT, ()));
+        drop(self.app.emit(EVENT, id));
         // The phone's list holds each held call whose question is open (phone/bridge.rs).
         crate::tell_the_phone_the_threads(&self.app);
     }
@@ -1055,7 +1055,11 @@ pub(super) fn measured_history<T>(stage: &'static str, read: impl FnOnce() -> Re
 pub fn call_history_rendered(rows: u32, elapsed_ms: u32, search: Option<bool>) {
     let stage = if search == Some(true) { "RichBrief search" } else { "RichBrief list" };
     crate::chat_list::record(stage, "first rows mounted", Some(elapsed_ms.into()));
-    eprintln!("[richos] {stage}: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
+    if search == Some(true) {
+        eprintln!("[richos] RichBrief search: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
+    } else {
+        eprintln!("[richos] RichBrief list: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
+    }
 }
 
 #[richos_command::command]
