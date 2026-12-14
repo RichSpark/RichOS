@@ -292,6 +292,26 @@ async function main() {
     return "take, the bar (hover back, Escape), the × as the decline, one-press Finish meeting";
   });
 
+  await run.check("one discreet count and only times on request", async () => {
+    const page = await open(browser,"dark");
+    await page.setViewportSize({width:800,height:620});
+    const at = Date.now();
+    await say(page,"meeting-panel",{view:"missed",number:81,starts:[at,at+60000]});
+    assertEqual(await text(page,".fl-title"),"2 calls today have no notes.");
+    assertEqual(await page.locator(".fl-gaps").count(),0);
+    await page.click('[data-act="show-count"]');
+    assertEqual(await page.locator("[data-purpose]").count(),2);
+    await page.locator("[data-purpose]").first().click();
+    assertEqual((await calls(page,"meeting_gap_private")).at(-1).start,at);
+    await say(page,"meeting-panel",{view:"missed",number:81,starts:[at+60000]});
+    assertEqual(await text(page,".fl-title"),"1 call today has no notes.");
+    assertEqual(await page.locator("[data-purpose]").count(),1);
+    await page.click('[data-act="close-count"]');
+    assertEqual((await calls(page,"meeting_close_count")).at(-1).number,81);
+    assertEqual(page.__errors,[]);
+    await page.close();
+  });
+
   await run.check("a window never yet on screen still asks to be shown: the size goes out in the same turn, no animation frame", async () => {
     // The installed app (walk run 7, 2026-10-13): the panel window is built hidden and only this
     // report shows it, and WebKit runs no animation frame for a window that has never been on

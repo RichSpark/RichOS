@@ -269,6 +269,15 @@ impl CallFiling {
         changed
     }
 
+    pub(crate) fn external(&self, event: &str, start:u64, companies:&[Company]) -> bool {
+        let up = self.upcoming.lock().unwrap();
+        let Some(invite) = up.meetings.get(event).filter(|i| i.starts_at == start) else { return false; };
+        let own = |domain:&str| companies.iter().flat_map(|c| &c.domains)
+            .any(|d| d == domain || domain.ends_with(&format!(".{d}")))
+            || up.mine.iter().filter_map(|e| cf::domain_of(e)).any(|d| d == domain && cf::company_domain(&d));
+        invite.others(&up.mine).iter().filter_map(|p| cf::domain_of(&p.email)).any(|d| !own(&d))
+    }
+
     fn multi(&self) -> bool {
         self.companies().len() > 1
     }

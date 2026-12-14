@@ -149,8 +149,143 @@ pub(crate) fn list(app: &AppHandle) -> Result<Vec<serde_json::Value>, String> {
 pub fn meeting_gap_private(app: AppHandle, start: u64) -> Result<(), String> {
     let m = meetings(&app)?;
     m.gaps.lock().unwrap().private(start)?;
+    let mut inner = m.inner.lock().unwrap();
+    if let PanelView::Missed { starts } = &mut inner.view {
+        starts.retain(|t| *t != start);
+        if starts.is_empty() {inner.view = PanelView::Hidden;}
+        drop(inner);
+        logged("updating the count", m.app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
+    }
     drop(app.emit("meeting-agenda-changed", ()));
     Ok(())
+}
+
+// Only a real, displayed and unanswered prompt during an observed call
+// can produce a count. Recheck the original occurrence before showing it.
+pub(super) fn local_day(at: u64) -> Option<chrono::NaiveDate> {
+    chrono::DateTime::from_timestamp_millis(i64::try_from(at).ok()?)
+        .map(|time| time.with_timezone(&chrono::Local).date_naive())
+}
+
+fn eligible(rows: &[Gap], now: u64, since: u64, mut external: impl FnMut(&str) -> bool) -> Vec<u64> {
+    let Some(today) = local_day(now) else { return Vec::new() };
+    rows.iter().filter_map(|gap| {
+        let Outcome::Unanswered { occurrence:Some(key), .. } = &gap.outcome else { return None };
+        (gap.end > gap.start && gap.start > since && gap.end <= now && local_day(gap.end) == Some(today)
+            && external(key)).then_some(gap.start)
+    }).collect()
+}
+
+fn in_use() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
+    }
+    // SAFETY: query only the age of the last combined session input, no
+    // event contents, polling tap, permission or persistent activity log.
+    let idle = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+    (0.0..60.0).contains(&idle)
+}
+
+impl Meetings {
+    fn missed_calls(&self, now:u64) -> Vec<u64> {
+        let (calendar, since) = {
+            let inner = self.inner.lock().unwrap();
+            if inner.help.calendar_off || !inner.help.choice.unwrap_or_default().prepares()
+                || inner.monitor.paused() || !inner.monitor.between_calls() || inner.audio_busy()
+                || inner.help.count_shown.is_some_and(|when| local_day(when) == local_day(now)) {
+                return vec![];
+            }
+            (inner.calendar.clone(), inner.help.count_after)
+        };
+        let candidates = {
+            let gaps = self.gaps.lock().unwrap();
+            if gaps.unreadable { return vec![]; }
+            eligible(&gaps.rows, now, since, |_| true)
+        };
+        if candidates.is_empty() { return vec![]; }
+        let Some(filing) = crate::call_filing_host::get(&self.app) else {return vec![]};
+        let companies = filing.companies();
+        let external: std::collections::BTreeSet<_> = calendar.iter()
+            .filter(|e| local_day(e.starts_at) == local_day(now))
+            .filter(|e| filing.external(&e.event_id,e.starts_at,&companies))
+            .map(|e| occurrence(&e.event_id, e.starts_at)).collect();
+        let gaps = self.gaps.lock().unwrap();
+        eligible(&gaps.rows, now, since, |key| external.contains(key))
+    }
+
+    pub(super) fn offer_count(&self, now:u64) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if matches!(inner.view,PanelView::Missed { .. }) {
+                if inner.monitor.between_calls() && inner.count_until.is_none_or(|end| Instant::now() < end) {return}
+                inner.view = PanelView::Hidden;
+                drop(inner);
+                logged("retiring count", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
+                return;
+            }
+            if inner.view != PanelView::Hidden || inner.comparison_pending || inner.processing.is_some()
+                || inner.help.calendar_off || !inner.help.choice.unwrap_or_default().prepares()
+                || inner.help.count_shown.is_some_and(|when| local_day(when) == local_day(now))
+                || inner.count_check.is_some_and(|last| last.elapsed() < Duration::from_secs(10)) {return}
+            inner.count_check = Some(Instant::now());
+        }
+        if self.gaps.lock().unwrap().rows.last().is_none_or(|g| local_day(g.end) != local_day(now)) {return}
+        let state = self.app.state::<crate::AppState>();
+        if state.config.lock().unwrap().assertiveness().as_str() != "balanced" { return; }
+        let starts = self.missed_calls(now);
+        if starts.is_empty() || self.finding().is_some() || !in_use() { return; }
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.view != PanelView::Hidden || !inner.monitor.between_calls() || inner.monitor.paused()
+                || inner.help.calendar_off || !inner.help.choice.unwrap_or_default().prepares() ||
+                starts.iter().any(|s| *s <= inner.help.count_after) {return}
+            inner.prompt_number += 1;
+            inner.view = PanelView::Missed { starts };
+            inner.count_until = Some(Instant::now()+Duration::from_secs(60));
+        }
+        self.ensure_panel();
+        logged("showing count", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
+    }
+}
+
+#[richos_command::command]
+pub fn meeting_close_count(app: AppHandle, number:u64) -> Result<(),String> {
+    let m = meetings(&app)?;
+    {
+        let mut inner = m.inner.lock().unwrap();
+        if inner.prompt_number != number || !matches!(inner.view, PanelView::Missed { .. }) { return Ok(()) }
+        inner.view = PanelView::Hidden;
+    }
+    logged("closing count", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
+    Ok(())
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    #[test]
+    fn only_answerable_external_intervals_today_after_the_choice() {
+        let now = 1_789_733_500_000;
+        let gap = |start,end,key:Option<&str>| Gap {start,end,outcome:Outcome::Unanswered {
+            app:"App".into(), occurrence:key.map(str::to_owned)
+        }};
+        let rows = [
+            gap(now-100,now,Some("external")),
+            gap(now-200,now-100,Some("internal")),
+            gap(now-400,now-300,None),
+            gap(now-500,now-500,Some("external")),
+            gap(now-95_000_000,now-94_000_000,Some("external")),
+            Gap {start:now-200,end:now-100,outcome:Outcome::Private},
+            Gap {start:now-300,end:now-200,outcome:Outcome::Unknown},
+            Gap {start:now-400,end:now-300,outcome:Outcome::Failed},
+        ];
+        assert!(eligible(&[],now,0,|_| true).is_empty());
+        assert_eq!(eligible(&rows,now,0,|k| k=="external"),[now-100]);
+        assert!(eligible(&rows,now,now,|_|true).is_empty());
+        assert!(eligible(&rows,now,0,|_|false).is_empty());
+    }
 }
 
 #[cfg(test)]

@@ -7166,4 +7166,7 @@ module.exports = [
   {"s":"Nothing to decide.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
   {"s":"Recording and transcription happen on this Mac. To write your notes, RichOS sends the text of the transcript to your AI provider. It does the same with the passages Rich reads when you ask him about a call.","c":"INFORMATIONAL","why":"Explains processing on the first recording and in settings."},
   {"s":"is in use. This is also in RichBrief’s settings.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
+  {"s": "</span><button type=\"button\" class=\"desk-btn\" data-purpose=\"", "c": "FRAGMENT", "why": "A count with no names, linked to the private choice."},
+  {"s": "call today has no notes.", "c": "FRAGMENT", "why": "A count with no names, linked to the private choice."},
+  {"s": "calls today have no notes.", "c": "FRAGMENT", "why": "A count with no names, linked to the private choice."},
 ];

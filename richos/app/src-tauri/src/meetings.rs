@@ -90,6 +90,7 @@ const PANEL_TOP_INSET: f64 = 10.0 - 6.0;
 pub enum PanelView {
     Hidden,
     Comparison,
+    Missed { starts:Vec<u64> },
     /// `filing`: the company line under "Starts in 1 minute." (round 146), absent with one company.
     Prompt { title: String, sub: Option<String>, filing: Option<serde_json::Value> },
     Starting,
@@ -136,6 +137,8 @@ struct Help {
     choice: Option<HelpLevel>,
     comparison_seen: bool,
     calendar_off: bool,
+    count_after: u64,
+    count_shown: Option<u64>,
 }
 
 fn save_preferences(marker: &Path, seen: bool, paused: bool, help: Help) -> std::io::Result<()> {
@@ -469,6 +472,8 @@ struct Inner {
     /// The prompt on screen: its calendar event (`None`: a call on no calendar).
     prompt_event: Option<Option<String>>,
     help: Help,
+    count_until: Option<Instant>,
+    count_check: Option<Instant>,
     comparison_pending: bool,
     comparison_until: Option<Instant>,
     prompt_prepares: bool,
@@ -556,6 +561,8 @@ pub fn start(app: &AppHandle) {
             last_layout: None,
             continued: BTreeMap::new(),
             prompt_event: None,
+            count_until: None,
+            count_check: None,
             help: serde_json::from_value(remembered["help"].clone()).unwrap_or_default(),
             comparison_pending: false,
             comparison_until: None,
@@ -609,6 +616,7 @@ pub fn start(app: &AppHandle) {
                 clock.apply(actions);
                 clock.due(now);
                 clock.offer_comparison();
+                clock.offer_count(now);
                 let current = clock.finding();
                 if current != finding {
                     finding = current;
@@ -1122,6 +1130,12 @@ impl Meetings {
                 let mut inner = m.inner.lock().unwrap();
                 if win.is_visible() && inner.prompt_number == number && matches!(inner.view, PanelView::Prompt { .. }) {
                     inner.monitor.prompt_visible(aside);
+                } else if win.is_visible() && inner.prompt_number == number && matches!(inner.view, PanelView::Missed { .. }) {
+                    let now = now_millis();
+                    if inner.help.count_shown.is_none_or(|at| gaps::local_day(at) != gaps::local_day(now)) {
+                        inner.help.count_shown = Some(now);
+                        logged("remembering the count", m.remember(&inner));
+                    }
                 }
             }
         }));
@@ -2754,7 +2768,10 @@ pub fn meeting_set_help(app: AppHandle, level: HelpLevel) -> Result<MeetingState
     let m = meetings(&app)?;
     {
         let mut inner = m.inner.lock().unwrap();
-        let help = Help { choice: Some(level), comparison_seen: true, ..inner.help };
+        let after = if !inner.help.choice.unwrap_or_default().prepares() && level.prepares() {
+            now_millis()
+        } else { inner.help.count_after };
+        let help = Help { choice: Some(level), comparison_seen: true, count_after:after, ..inner.help };
         if save_preferences(&m.marker, inner.system_audio_seen, inner.monitor.paused(), help).is_err() {
             crate::chat_list::record("RichBrief preference", "save failed", None);
             return Err("Your choice couldn’t be saved. Try again.".into());
@@ -2886,7 +2903,7 @@ mod tests {
         assert_eq!(initial.choice.unwrap_or_default(), HelpLevel::Proactive);
         for (level, prepares, briefs) in [(HelpLevel::OnDemand, false, false),
             (HelpLevel::QuietlyProactive, true, false), (HelpLevel::Proactive, true, true)] {
-            let saved = Help { choice: Some(level), comparison_seen: true, calendar_off: true };
+            let saved = Help { choice: Some(level), comparison_seen: true, calendar_off: true, ..Default::default() };
             save_preferences(&marker, true, true, saved).unwrap();
             let read: serde_json::Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
             assert_eq!(read["paused"], true);

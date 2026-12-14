@@ -327,12 +327,28 @@ window.RichMeetingPanel = (function () {
       level => tauri.core.invoke("meeting_set_help", {level}));
     report();
   }
+  let countOpen = false;
+  function missed() {
+    const n = state.starts.length;
+    const actions = [{act:"close-count",label:"Close"}];
+    if (!countOpen) actions.unshift({act:"show-count",label:"Show",primary:true});
+    const clock = new Intl.DateTimeFormat("en-US",{hour:"numeric",minute:"2-digit"});
+    const extra = !countOpen ? "" : '<div class="fl-gaps">' + state.starts.map(start =>
+      '<p><span>' + esc(clock.format(start)) + '</span><button type="button" class="desk-btn" data-purpose="' + start +
+      '">On purpose</button></p>').join("") + '</div>';
+    card(n + (n === 1 ? " call today has no notes." : " calls today have no notes."), null, actions, false, extra);
+  }
+
   function render(next) {
     var prev = state; state = next || { view: "hidden" };
     if (state.view !== "recording") stopClock();
     if (prev.view !== state.view) picking = false;
     if (state.view !== "ask") clearTimeout(doneTimer);
+    if (state.view !== "missed" || prev.number !== state.number) countOpen = false;
     switch (state.view) {
+      case "missed":
+        missed();
+        break;
       case "comparison":
         comparison();
         break;
@@ -384,6 +400,16 @@ window.RichMeetingPanel = (function () {
     var current = fl.querySelector('.fl-pick-o[aria-selected="true"]'); if (current) current.focus();
   }
   fl.addEventListener("click", function (e) {
+    const purpose = e.target.closest("[data-purpose]");
+    if (purpose && state.view === "missed") {
+      const number = state.number;
+      purpose.disabled = true;
+      return tauri.core.invoke("meeting_gap_private", {start:Number(purpose.dataset.purpose)}).catch(why => {
+        if (state.view !== "missed" || state.number !== number) return;
+        purpose.disabled = false;
+        panelError(why);
+      });
+    }
     var pick = e.target.closest("[data-pick]");
     if (pick) {
       var f = state.filing; picking = false;
@@ -410,6 +436,8 @@ window.RichMeetingPanel = (function () {
       armFold(5000);
       return;
     }
+    if (act === "show-count") { countOpen = true; return missed(); }
+    if (act === "close-count") return invoke("meeting_close_count", {number:state.number});
     if (act === "pick") { picking = !picking; openFold(); redraw(); return; }
     if (act === "later" || act === "done") { clearTimeout(doneTimer); return invoke("meeting_question_done"); }
     if (act === "earlier") {

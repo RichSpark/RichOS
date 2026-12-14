@@ -195,3 +195,8 @@ body { font-family: var(--font); }
 .fl-fail b { font-weight: 650; }
 #fl.is-rec.is-failed { width: max-content; min-width: 500px; }
 .fl-fail { width: 465px; }
+
+.fl-gaps { margin-top: 10px; }
+.fl-gaps p { display: flex; align-items: center; justify-content: space-between; margin: 0; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 1rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+.fl-gaps .desk-btn { padding: 3px 12px; }
+.fl-gaps { max-height: 320px; overflow: auto; }
