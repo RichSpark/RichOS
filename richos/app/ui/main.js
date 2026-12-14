@@ -9760,7 +9760,7 @@ function renderSearchRecords(prevKey = searchState.items[searchState.active]?.ke
     else for (const hit of memory.hits) frag.appendChild(searchDocRow(hit, memory, "memory"));
   }
   const calls = searchState.calls;
-  if (calls?.rows?.length || calls?.unavailable) {
+  if (calls?.rows?.length || calls?.unavailable || calls?.incomplete) {
     const group = searchNode("div", "result-group srch-group");
     group.appendChild(searchNode("span", null, "Your calls"));
     group.appendChild(searchNode("span", "srch-group-mode", "Text matches"));

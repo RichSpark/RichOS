@@ -783,7 +783,12 @@ async function main() {
     await page.click("#nr-chats");
     await page.locator("#input").fill("Keep this draft.");
     await page.evaluate(()=>window.RichSearch.open());
+    await page.fill("#search-input","unmatched");
+    await page.getByText("Call list incomplete.",{exact:true}).waitFor();
+    assertEqual(await page.locator(".srch-call").count(),0);
+    assertEqual(await page.getByText("Search calls again",{exact:true}).count(),0);
     await page.fill("#search-input","launch");
+    await page.locator(".srch-call").first().waitFor();
     await page.getByText("Call list incomplete.",{exact:true}).waitFor();
     assertEqual(await page.getByText("Search calls again",{exact:true}).count(),0);
     await page.locator(".srch-call").first().click();
@@ -814,6 +819,10 @@ async function main() {
     await page.waitForSelector('[data-cc-row="b"]');
     assertEqual(await page.locator(".cc-call").count(),1);
     const blindside = page.getByRole("button",{name:"What might blindside me?"});
+    await page.setViewportSize({width:1280,height:720});
+    const question = await blindside.boundingBox(), list = await page.locator(".cc-scroll").boundingBox();
+    assert(question && list && question.y >= 0 && question.y + question.height <= Math.min(720, list.y),
+      "the question is visible before the list, without scrolling past the calls");
     await blindside.click();
     const requested = await page.evaluate(()=>window.requested);
     assertEqual(requested.company,"b");
@@ -828,6 +837,48 @@ async function main() {
     await page.getByRole("button",{name:"Find earlier calls"}).click();
     await page.waitForSelector("#cc-query:focus");
     assertEqual(await page.locator(".cc-call").count(),2);
+    await page.close();
+  });
+
+  await run.check("Take Notes keeps the earlier passage open until the call moves", async () => {
+    const page = await open("dark", {});
+    await page.evaluate(() => {
+      const companies = [{id:"a",name:"Able"},{id:"b",name:"Baker"}];
+      const row = {id:"prior",companyId:"b",companyName:"Baker",title:"Earlier discussion",
+        startsAt:Date.UTC(2026,9,10),endsAt:Date.UTC(2026,9,10)+30000,missing:0,ready:true,recordings:1};
+      const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
+      bridge.invoke=async (cmd,args)=>{
+        if (cmd==="call_history_rows") {
+          const rows = [window.moved ? {...row,companyId:"a",companyName:"Able"} : row, {...row,id:"other"}];
+          return {rows, companies, earlier:!args.prompt ? null : window.started ?
+            {expired:true,company:null,ids:[],reason:"Expired"} : {company:"b",ids:["prior"]}};
+        }
+        if (cmd==="call_history_notes") return "Confirmed offer";
+        if (cmd==="call_history_rendered") return;
+        return invoke(cmd,args);
+      };
+      window.RichCallFiling.openEarlier("",[],9);
+    });
+    await page.click('[data-cc-row="prior"]');
+    const note = page.locator(".cc-sheet .tl-prose").filter({hasText:"Confirmed offer"});
+    await note.waitFor();
+    await page.evaluate(()=>{
+      window.started=true;
+      window.__RICHOS_MOCK__.meetingSet({recording:true,startedAt:Date.now()});
+    });
+    await page.locator(".cc-earlier-options").waitFor({state:"detached"});
+    assert(await note.isVisible(),"recording closed the passage");
+    await page.click("[data-cc-back]");
+    assertEqual(await page.textContent("#cc-calls-h span"), "1");
+    assertEqual(await page.locator('.cc-filters [aria-pressed="true"]').textContent(),"Baker");
+    await page.click('[data-cc-row="prior"]');
+    await note.waitFor();
+    await page.evaluate(()=>{
+      window.moved=true;
+      window.__RICHOS_MOCK__.callFiled("prior");
+    });
+    await page.locator(".cc-sheet").waitFor({state:"hidden"});
+    assertEqual(await page.locator(".cc-call").count(),0);
     await page.close();
   });
 
