@@ -672,6 +672,13 @@ async function main() {
     assert(text.includes("June 2") && text.includes("Transcript unavailable."), "each part states date and availability");
     await page.click(".cc-passages p:focus button");
     await page.waitForFunction(() => window.seek === 10.5);
+    await page.evaluate(() => {
+      window.beforeRefresh = document.querySelector(".cc-call");
+      window.__RICHOS_MOCK__.callFiled("other");
+    });
+    await page.waitForFunction(() => window.beforeRefresh && !window.beforeRefresh.isConnected);
+    assertEqual(await page.evaluate(() => !!window.closedId), false);
+    assert(await page.locator(".cc-passages").isVisible());
     assertEqual(await page.evaluate(() => window.sources), [{call:"first",company:"a"},
       {call:"first",company:"a",session:"second",line:3,stamp:"00:10"}]);
     await page.click(".cc-transcript");

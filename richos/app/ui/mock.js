@@ -5916,6 +5916,7 @@
 
   // --- dev-only test hooks, exercised by a headless check, never by real users ----------
   window.__RICHOS_MOCK__ = {
+    callFiled(id) { emit("call-filing", id); },
     richpassChanged(view) { emit("rich://richpass", view); },
     /// Command-Z as the Mac app delivers it: the menu's Undo, routed as `chat_undo::route`
     /// does with the conversation window in front; `menuUndoState().native` counts text undos.

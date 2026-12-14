@@ -922,11 +922,14 @@
   });
   if (bridge.listen) {
     bridge.listen("meeting-capture-starting", stopPlayback);
-    bridge.listen("call-filing", () => {
+    bridge.listen("call-filing", event => {
+      const changed = event?.payload ?? event;
       window.RichSearch?.refreshCalls?.();
       if (!page?.hidden) {
-        detailRequest++;
-        if (sheetCall) {
+        // Still refresh the list and any search. A different call being
+        // filed must not interrupt a passage or a question on this one.
+        if (sheetCall && (!changed || typeof changed !== "string" || changed === sheetCall)) {
+          detailRequest++;
           sheet.dataset.ccShows = "";
           stopPlayback();
           sheet.querySelector(".cc-record")?.remove();
