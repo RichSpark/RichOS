@@ -7190,4 +7190,8 @@ module.exports = [
   {"s":"Recording failed at","c":"INFORMATIONAL","why":"Reports saved audio or processing on the call."},
   {"s":"Saved less than a second.","c":"INFORMATIONAL","why":"Reports saved audio or processing on the call."},
   {"s":"Saved the first","c":"INFORMATIONAL","why":"Reports saved audio or processing on the call."},
+  {"s":"<button class=\"cc-back\" type=\"button\">Back to your calls</button><h2 tabindex=\"-1\">From Rich today</h2>","c":"INFORMATIONAL","why":"Describes the source and limits of a decision comparison on request."},
+  {"s":"From Rich today","c":"INFORMATIONAL","why":"Describes the source and limits of a decision comparison on request."},
+  {"s":"I have not checked any document for the old decision.","c":"INFORMATIONAL","why":"Describes the source and limits of a decision comparison on request."},
+  {"s":"Two calls disagree.","c":"INFORMATIONAL","why":"Describes the source and limits of a decision comparison on request."},
 ];

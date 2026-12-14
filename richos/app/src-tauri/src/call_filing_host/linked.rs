@@ -121,6 +121,60 @@ impl CallFiling {
     }
 }
 
+// Use the just-filed call as the invitation for a retrospective comparison.
+// No calendar connection is needed. A company or title alone cannot link calls.
+impl CallFiling {
+    pub(crate) fn through_call(&self, company: &str, id: &str) -> Option<Linked> {
+        if self.history.lock().ok()?.is_none() {
+            self.history_rows().ok()?;
+        }
+        let history = self.history.lock().ok()?.clone()?;
+        let row = history
+            .calls
+            .iter()
+            .find(|r| r.id == id && r.company.as_deref() == Some(company))?;
+        if row.ended_at == 0 || row.interrupted || row.missing_transcripts != 0 {
+            return None;
+        }
+        let mut invitation = row
+            .facts
+            .filing
+            .as_ref()
+            .and_then(|f| f.meeting.clone())
+            .unwrap_or_default();
+        invitation.starts_at = row.ended_at.checked_add(1)?;
+        let event = row.facts.event_id.clone().unwrap_or_default();
+        let target = Earlier {
+            company: Some(company.to_owned()),
+            meeting: Some(invitation),
+            event,
+            mine: self.upcoming.lock().ok()?.mine.clone(),
+            reason: None,
+        };
+        let corpus = self.corpus();
+        let filing = cf::read_calls(&corpus);
+        let linked = target.read_linked(&history, &corpus, &filing).ok()?;
+        // Use only complete, current evidence. No truncated or reordered history.
+        if linked.notes.len() < 2
+            || linked.notes.last()?.id != id
+            || linked.notes.iter().any(|n| n.partial || n.text.is_none())
+            || self
+                .history
+                .lock()
+                .ok()?
+                .as_ref()
+                .is_none_or(|h| !Arc::ptr_eq(h, &history))
+            || !self.companies().iter().any(|c| c.id == company)
+        {
+            return None;
+        }
+        let moving = self.moving.lock().ok()?;
+        if linked.notes.iter().any(|n| moving.contains_key(&n.id)) {
+            return None;
+        }
+        Some(linked)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,7 +245,11 @@ mod tests {
         let saved = bc::correct(&folder, "Friday", "Tuesday", bc::Source::Rich, None, 1).unwrap();
         let edited = read();
         assert_ne!(first.version, edited.version);
-        assert!(edited.notes[0].text.as_ref().unwrap().ends_with("Tuesday.\n"));
+        assert!(edited.notes[0]
+            .text
+            .as_ref()
+            .unwrap()
+            .ends_with("Tuesday.\n"));
         bc::undo(&folder, &saved.change.id, bc::Source::Rich, 2).unwrap();
         assert_eq!(first, read());
         std::fs::rename(&folder, folder.with_file_name("moved")).unwrap();
