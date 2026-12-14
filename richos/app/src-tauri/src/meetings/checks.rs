@@ -1461,7 +1461,15 @@ impl Meetings {
             .map(|s| s.id.clone())
     }
     pub(super) fn panel_view(&self) -> Value {
-        let mut view = json!(self.inner.lock().unwrap().view);
+        let mut view = {
+            let inner = self.inner.lock().unwrap();
+            let mut view = json!(inner.view);
+            if matches!(inner.view, PanelView::Prompt { .. }) {
+                view["prompt"] = json!(inner.prompt_number);
+                view["earlierReady"] = json!(inner.earlier_ready);
+            }
+            view
+        };
         if let Some(id) = self.finding() {
             if view["view"] == "hidden" {
                 view["view"] = json!("finding");

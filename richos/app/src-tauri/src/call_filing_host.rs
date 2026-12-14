@@ -64,7 +64,53 @@ struct Upcoming {
     mine: BTreeSet<String>,
 }
 
+/// One invitation at a time, and no calendar text or addresses in the panel payload.
+#[derive(PartialEq, Eq)]
+struct Earlier {
+    company: Option<String>,
+    event: String,
+    meeting: Option<Meeting>,
+    mine: BTreeSet<String>,
+    reason: Option<&'static str>,
+}
+
+impl Earlier {
+    fn selection(&self, history: &History) -> Value {
+        let mut ids = Vec::new();
+        if let (None, Some(company), Some(meeting)) = (&self.reason, &self.company, &self.meeting) {
+            for row in &history.calls {
+                if row.earlier_for(company, &self.event, meeting, &self.mine) {
+                    ids.push(&row.id);
+                }
+            }
+        }
+        let reason = self.reason.or_else(|| ids.is_empty().then_some("I couldn’t reliably match this invitation to an earlier call."));
+        let title = self.meeting.as_ref().filter(|_| reason.is_none()).map(|m| &m.title);
+        json!({"company":self.company,"ids":ids,"reason":reason,"title":title})
+    }
+}
+
 impl Upcoming {
+    fn earlier(&self, event: Option<&str>, companies: &[Company]) -> Earlier {
+        let (filing, _) = self.planned(event);
+        let company = if companies.len() == 1 {
+            Some(companies[0].id.clone())
+        } else {
+            filing.home.as_ref().and_then(Home::company)
+                .filter(|id| companies.iter().any(|c| c.id == *id)).map(str::to_owned)
+        };
+        let reason = if event.is_none() {
+            Some("There’s no calendar invitation for this call.")
+        } else if filing.meeting.is_none() {
+            Some("The invitation is no longer available.")
+        } else if company.is_none() {
+            Some("This call isn’t linked to one company.")
+        } else {
+            None
+        };
+        Earlier { company, event: event.unwrap_or_default().into(), meeting: filing.meeting, mine: self.mine.clone(), reason }
+    }
+
     /// Where an upcoming call would go now: his choice on its prompt, else the ladder's answer.
     fn planned(&self, event_id: Option<&str>) -> (Filing, bool) {
         let key = event_id.unwrap_or(UNSCHEDULED);
@@ -863,6 +909,29 @@ impl CallFiling {
         Ok(json!({"rows": rows, "unavailable": unavailable, "companies": choices}))
     }
 
+    // A prompt can arrive while the window is showing a different company.
+    // Recheck its identity, current company and invitation after reading the list.
+    fn earlier(&self, prompt: u64) -> Result<Value, String> {
+        let current = || {
+            let event = crate::meetings::earlier_event(&self.app, prompt)?;
+            let companies = self.companies();
+            Some(self.upcoming.lock().unwrap().earlier(event.as_deref(), &companies))
+        };
+        let scope = current().ok_or(HISTORY_ERROR)?;
+        if self.history.lock().unwrap().is_none() && scope.reason.is_none() {
+            self.history_rows()?;
+        }
+        let history = self.history.lock().unwrap().clone().unwrap_or_default();
+        let result = scope.selection(&history);
+        if current().as_ref() != Some(&scope) { return Err(HISTORY_ERROR.into()); }
+        Ok(result)
+    }
+
+    pub(crate) fn prepared_list(&self, prompt: u64) -> bool {
+        measured_history("RichBrief earlier calls", || self.earlier(prompt))
+            .is_ok_and(|v| v["reason"].is_null())
+    }
+
     // Reuse the list from the page. A palette opened in a conversation
     // may be the first reader since launch. The projection lives in memory.
     fn search_history(&self, text: &str, company: Option<&str>) -> Result<Value, String> {
@@ -1063,8 +1132,17 @@ pub fn call_history_rendered(rows: u32, elapsed_ms: u32, search: Option<bool>) {
 }
 
 #[richos_command::command]
-pub fn call_history_rows(app: AppHandle) -> Result<Value, String> {
-    measured_history("RichBrief list", || filing(&app)?.history_rows())
+pub fn call_history_rows(app: AppHandle, prompt: Option<u64>) -> Result<Value, String> {
+    measured_history("RichBrief list", || {
+        let calls = filing(&app)?;
+        let mut list = calls.history_rows()?;
+        if let Some(id) = prompt {
+            list["earlier"] = calls.earlier(id).unwrap_or_else(|_| json!({
+                "company":null, "ids":[], "reason":"The meeting changed. Open its prompt again or find a call."
+            }));
+        }
+        Ok(list)
+    })
 }
 
 #[richos_command::command]
@@ -1219,6 +1297,30 @@ pub fn call_history_search(app: AppHandle, query: String, company: Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earlier_calls_keep_the_prompt_company_and_explain_no_match() {
+        let mut up = Upcoming::default();
+        let both = ["a", "b"].map(|id| Company { id:id.into(), name:id.into(), domains:Default::default() });
+        let history = History::default();
+        let read = |scope: Earlier| {
+            let value = scope.selection(&history);
+            assert_eq!(value["ids"], json!([]));
+            assert!(value["title"].is_null());
+            value
+        };
+        assert_eq!(read(up.earlier(None, &both))["reason"], "There’s no calendar invitation for this call.");
+        assert_eq!(read(up.earlier(Some("missing"), &both))["reason"], "The invitation is no longer available.");
+        up.meetings.insert("event".into(), Meeting {title:"Sync".into(), ..Default::default()});
+        assert_eq!(read(up.earlier(Some("event"), &both))["reason"], "This call isn’t linked to one company.");
+        assert_eq!(read(up.earlier(Some("event"), &both[..1]))["company"], "a");
+        up.chosen.insert("event".into(), Some(Home::Company("b".into())));
+        let weak = read(up.earlier(Some("event"), &both));
+        assert_eq!(weak["company"], "b");
+        assert_eq!(weak["reason"], "I couldn’t reliably match this invitation to an earlier call.");
+        up.chosen.insert("event".into(), Some(Home::Personal));
+        assert!(read(up.earlier(Some("event"), &both))["company"].is_null());
+    }
 
     #[test]
     fn a_call_on_no_calendar_takes_the_title_its_notes_give_it() {

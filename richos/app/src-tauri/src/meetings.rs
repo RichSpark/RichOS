@@ -395,6 +395,8 @@ struct Inner {
     continued: BTreeMap<String, Continued>,
     /// The prompt on screen: its calendar event (`None`: a call on no calendar).
     prompt_event: Option<Option<String>>,
+    prompt_number: u64,
+    earlier_ready: bool,
 }
 
 /// The level reader: its pid (to end it) and its stdin (dropping it also ends it).
@@ -472,6 +474,8 @@ pub fn start(app: &AppHandle) {
             last_layout: None,
             continued: BTreeMap::new(),
             prompt_event: None,
+            prompt_number: 0,
+            earlier_ready: false,
         }),
     });
     app.manage(meetings.clone());
@@ -804,10 +808,30 @@ impl Meetings {
         if !matches!(view, PanelView::Prompt { .. } | PanelView::Problem { .. }) {
             self.set_level(false);
         }
-        self.inner.lock().unwrap().view = view.clone();
+        let prompt = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.view = view;
+            inner.prompt_number += 1;
+            inner.earlier_ready = false;
+            matches!(inner.view, PanelView::Prompt { .. }).then_some(inner.prompt_number)
+        };
         self.ensure_panel();
         // Hidden too: the page fades the panel out and then reports 0 x 0, which hides the window.
         logged("the panel event", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
+        // Never wait for history on the monitor or delay Take Notes.
+        if let Some(number) = prompt {
+            let app = self.app.clone();
+            std::thread::spawn(move || {
+                let Some(calls) = crate::call_filing_host::get(&app) else { return };
+                if !calls.prepared_list(number) { return; }
+                let Ok(m) = meetings(&app) else { return };
+                let mut inner = m.inner.lock().unwrap();
+                if inner.prompt_number != number { return; }
+                inner.earlier_ready = true;
+                drop(inner);
+                logged("earlier calls", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
+            });
+        }
     }
 
     /// The capture companion's processes this app started and is holding now (the watcher, the
@@ -2318,9 +2342,29 @@ pub fn meeting_question_done(app: AppHandle) {
     }
 }
 
+/// Accept only the current prompt. No event id or company supplied by the window.
+pub(super) fn earlier_event(app: &AppHandle, prompt: u64) -> Option<Option<String>> {
+    let m = meetings(app).ok()?;
+    let inner = m.inner.lock().ok()?;
+    if inner.prompt_number != prompt || !matches!(inner.view, PanelView::Prompt { .. }) {
+        return None;
+    }
+    inner.prompt_event.clone()
+}
+
+#[richos_command::command]
+pub fn meeting_earlier(app: AppHandle, prompt: u64) -> Result<(), String> {
+    earlier_event(&app, prompt).ok_or("This meeting prompt has changed.")?;
+    open_call_window(app, "earlier-calls", serde_json::json!(prompt))
+}
+
 /// Open the notes from the panel: the main window comes forward on the call where it lives.
 #[richos_command::command]
 pub fn meeting_open_call(app: AppHandle, call: String) -> Result<(), String> {
+    open_call_window(app, "call-filing-open", serde_json::json!(call))
+}
+
+fn open_call_window(app: AppHandle, event: &'static str, value: serde_json::Value) -> Result<(), String> {
     let owner = app.clone();
     app.run_on_main_thread(move || {
         if crate::conversation_window(&owner).is_none() {
@@ -2331,7 +2375,7 @@ pub fn meeting_open_call(app: AppHandle, call: String) -> Result<(), String> {
             logged("showing the window", window.show());
             logged("focusing the window", window.set_focus());
         }
-        logged("opening the call", owner.emit("call-filing-open", call));
+        logged("opening the call", owner.emit(event, value));
     }).map_err(|e| e.to_string())
 }
 
