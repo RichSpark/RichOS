@@ -4142,8 +4142,8 @@
           return structuredClone(codexReviews);
         // MEETING NOTES (meetings.rs): the main window's view, the manual start/stop and the pause.
         case "call_history_rendered": return null;
-        case "call_history_search":
         case "meeting_gap_private": throw new Error("No matching call.");
+        case "call_history_search":
         case "call_history_rows": return { rows: [], unavailable: 0 };
         case "meeting_state":
           meetingCalls.push({ cmd });
