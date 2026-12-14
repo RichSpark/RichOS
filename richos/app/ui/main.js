@@ -2293,6 +2293,7 @@ function scheduleProse(messageId) {
       }
     }
     proseDirty.clear();
+    if (callQuestions.has(activeThreadId)) paintCallCoverage();
     if (followBottom) conversationEl.scrollTop = conversationEl.scrollHeight;
   });
 }
@@ -2348,6 +2349,7 @@ function flushRender() {
     },
   });
   window.RichMeetingNotes?.jobs?.(messagesEl, activeThreadId, assignments, stopAssignment);
+  if (callQuestions.has(activeThreadId)) paintCallCoverage();
   // The DOM was just rebuilt; re-mark the open worker's chip.
   markSelectedChip();
   if (turns.some((t) => t.stream.some((i) => i.kind === "rich_message"))) sessionAvatarShown = true;
@@ -10195,7 +10197,9 @@ function callQuestionStatus(payload) {
   q.turn = payload.turnId;
   if (payload.answered || !["working", "recovering", "queued"].includes(payload.status)) {
     q.pending = false;
+    q.answered = payload.answered || payload.status === "completed";
     q.query = "";
+    if (q.thread === activeThreadId) paintCallCoverage();
   }
 }
 
@@ -10205,37 +10209,63 @@ function currentCallQuestion() {
     ["conversation","opening"].includes(mainView) ? q : null;
 }
 
+// Keep the counted line with its own turn. A later reply in this thread
+// did not necessarily search those calls. Never pin it under a later turn.
 function paintCallCoverage() {
-  const line = el("cc-coverage");
-  if (!line) return;
   const q = currentCallQuestion();
-  line.hidden = !q;
-  line.textContent = !q ? "" : window.RichMeetingNotes?.recording?.() ? q.coverage.counts : q.coverage.full;
+  const prior = messagesEl.querySelector(".cc-coverage");
+  const turn = q?.answered && q.turn && messagesEl.querySelector('.tl-turn[data-turn-id="' + CSS.escape(q.turn) + '"]');
+  const body = turn && [...turn.querySelectorAll(".tl-rich .tl-prose")].at(-1);
+  if (!body) { prior?.remove(); return; }
+  const line = prior || document.createElement("p");
+  line.className = "cc-coverage rb-cov";
+  line.textContent = window.RichMeetingNotes?.recording?.() ? q.coverage.counts : q.coverage.full;
+  const records = body.querySelector(":scope > .rb-dated");
+  if (records) records.insertBefore(line, records.querySelector(":scope > .rb-more"));
+  else body.append(line);
 }
 
 function offerCallList(band, now) {
   const q = currentCallQuestion();
-  if (q?.pending && waitTurn?.status === "working") {
-    band.querySelector(".wait-head").textContent = "Rich is working on your meeting question";
-  }
-  const prior = band.querySelector(".cc-open-related");
+  const compact = q?.pending && !["quiet","recovering"].includes(band.dataset.tone) &&
+    !band.querySelector(".wait-pace:not([hidden])");
+  band.classList.toggle("cc-pending", !!compact);
+  let status = band.querySelector(".tl-duration");
+  if (compact) {
+    if (!status) {
+      status = document.createElement("div");
+      status.className = "tl-duration";
+      status.dataset.tone = "active";
+      status.innerHTML = '<div class="tl-duration-btn tl-duration-btn--static"><span class="tl-duration-label"></span><span class="tl-pulse" data-contrast-role="indicator" aria-hidden="true"></span></div><span class="tl-rule"></span>';
+      band.prepend(status);
+    }
+    const company = !window.RichMeetingNotes?.recording?.() && entityLabel(q.company);
+    status.querySelector(".tl-duration-label").textContent = company ? "Asking Rich about calls at " + company :
+      "Rich is working on your meeting question";
+  } else status?.remove();
+  const prior = band.querySelector(".rb-late");
   if (!q?.pending || now - q.started < 20000) {
     prior?.remove();
     return;
   }
   if (prior?.dataset.thread === q.thread) return;
   prior?.remove();
+  const late = document.createElement("p");
+  late.className = "rb-late";
+  late.dataset.thread = q.thread;
+  late.textContent = "Still waiting. ";
   const button = document.createElement("button");
   button.dataset.thread = q.thread;
   button.type = "button";
-  button.className = "desk-btn cc-open-related";
+  button.className = "rb-link cc-open-related";
   button.textContent = "Open the call list";
   button.onclick = () => {
     if (q === currentCallQuestion() && q.pending) {
       window.RichCallFiling.openRelated(q.company, window.RichMeetingNotes?.recording?.() ? "" : q.query);
     }
   };
-  band.append(button);
+  late.append(button);
+  band.append(late);
 }
 
 window.RichBriefThread = () => ["opening","conversation"].includes(mainView) ? activeThreadId : null;
@@ -10258,6 +10288,7 @@ window.RichBriefPrepare = (thread, text) => {
 };
 function paintMeetingScope() {
   paintCallCoverage();
+  if (currentCallQuestion()?.pending && waitBandEl?.isConnected) offerCallList(waitBandEl, Date.now());
   window.RichMeetingNotes?.refreshChecks?.();
   const line = el("meeting-scope");
   if (!line) return;

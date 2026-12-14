@@ -516,6 +516,8 @@
       if (node !== lead && node.matches(".tl-md-p,ul,ol,h1,h2,h3,h4,h5,h6,pre,blockquote,table") &&
           !node.querySelector("button,input,textarea,select,[role=alert]")) prose.append(node);
     }
+    const coverage = body.querySelector(":scope > .cc-coverage");
+    if (coverage) records.append(coverage);
     if (prose.childElementCount) extra.append(prose);
     if (extra.childElementCount > 1) records.append(extra);
     lead.after(records);
