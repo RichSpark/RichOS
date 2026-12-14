@@ -6642,6 +6642,7 @@ module.exports = [
   {"s": "result-item srch-hit srch-nav srch-call", "c": "NOT-RENDERED", "why": "CSS classes on the palette result."},
   {"s": "The call list could not be read.", "c": "NOT-RENDERED", "why": "The bridge rejection is handled by the list or notes retry control."},
   {"s": "Calls could not be loaded.", "c": "ACTIONABLE", "control": "[data-cc-reload]", "fixture": "calls-list", "why": "Try again reloads the affected recording history or notes."},
+  {"s": "Call list incomplete.", "c": "INFORMATIONAL", "why": "The palette is showing matches from readable calls. The list offers a reload."},
   {"s": "Some calls could not be read.", "c": "ACTIONABLE", "control": "[data-cc-reload]", "fixture": "calls-partial", "why": "Try again reloads the affected recording history or notes."},
   {"s": "These notes could not be opened.", "c": "ACTIONABLE", "control": "[data-cc-read]", "fixture": "calls-notes", "why": "Try again reloads the affected recording history or notes."},
   {"s": "first rows mounted", "c": "NOT-RENDERED", "why": "Duration label in local RichBrief list diagnostics."},

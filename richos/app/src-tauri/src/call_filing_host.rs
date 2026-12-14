@@ -876,7 +876,7 @@ impl CallFiling {
         *cached = None;
         let corpus = self.corpus();
         let companies = self.companies();
-        let history = History::read(&corpus, &companies).map_err(|_| HISTORY_ERROR)?;
+        let mut history = History::read(&corpus, &companies).map_err(|_| HISTORY_ERROR)?;
         let calls = cf::read_calls(&corpus);
         let filed: BTreeMap<_, _> = calls.calls.iter().map(|c| (&c.id, c)).collect();
         let state = self.app.state::<AppState>();
@@ -884,14 +884,15 @@ impl CallFiling {
         let threads: BTreeMap<_, _> = view.ledger().threads().iter().filter(|t| !t.withdrawn)
             .map(|t| (&t.id, t.entity_id().map(|id| id.as_str()))).collect();
         let names = state.nav.lock().unwrap().state().renamed_threads.clone();
+        // All readers see the same list. An inconsistent filing belongs to
+        // the list warning only, never to the set of retryable search failures.
+        let before = history.calls.len();
+        history.calls.retain(|row| filed.get(&row.id).is_none_or(|call| row.belongs_to(call, &corpus)));
+        history.unavailable += before - history.calls.len();
+        let unavailable = history.unavailable;
         let mut rows = Vec::with_capacity(history.calls.len());
-        let mut unavailable = history.unavailable;
         for row in &history.calls {
             let record = filed.get(&row.id).copied();
-            if record.is_some_and(|c| !row.belongs_to(c, &corpus)) {
-                unavailable += 1;
-                continue;
-            }
             let (title, company_name) = history_labels(row, record, &threads, &names, &companies);
             let personal = row.facts.filing.as_ref().is_some_and(|f| f.home == Some(Home::Personal))
                 || record.is_some_and(|c| c.home() == Some(&Home::Personal));
@@ -959,12 +960,13 @@ impl CallFiling {
         // The list already reports unreadable folders. A search retry can
         // only recover failures reading calls that made it into that list.
         let mut unavailable = 0usize;
+        let mut incomplete = history.unavailable != 0;
         for row in &history.calls {
             if company.is_some() && row.company.as_deref() != company { continue; }
             if !scope(row.company.as_deref()) || self.moving.lock().unwrap().contains_key(&row.id) { continue; }
             let record = filed.get(&row.id).copied();
             if record.is_some_and(|c| !row.belongs_to(c, &corpus)) {
-                unavailable += 1;
+                incomplete = true;
                 continue;
             }
             let (title, company_name) = history_labels(row, record, &threads, &names, &companies);
@@ -989,7 +991,7 @@ impl CallFiling {
             || self.companies().iter().map(|c| &c.id).ne(companies.iter().map(|c| &c.id)) {
             return Err(HISTORY_ERROR.into());
         }
-        Ok(json!({"rows":matches, "unavailable":unavailable}))
+        Ok(json!({"rows":matches, "unavailable":unavailable, "incomplete":incomplete}))
     }
 
     pub(crate) fn with_history<T>(&self, id: &str, company: Option<&str>,

@@ -704,7 +704,7 @@ async function main() {
         if (cmd==="call_history_search") {
           if (args.query==="broken" && !window.triedBroken) { window.triedBroken=true; return {rows:[], unavailable:1}; }
           if (args.query==="old") return new Promise(r=>{window.finishOld=()=>r({rows:[]});});
-          return {rows:args.query==="launch" ? rows.filter(r=>!args.company || args.company===r.companyId) : []};
+          return {incomplete:true, rows:args.query==="launch" ? rows.filter(r=>!args.company || args.company===r.companyId) : []};
         }
         return invoke(cmd,args);
       };
@@ -755,6 +755,8 @@ async function main() {
     await page.locator("#input").fill("Keep this draft.");
     await page.evaluate(()=>window.RichSearch.open());
     await page.fill("#search-input","launch");
+    await page.getByText("Call list incomplete.",{exact:true}).waitFor();
+    assertEqual(await page.getByText("Search calls again",{exact:true}).count(),0);
     await page.locator(".srch-call").first().click();
     await page.locator(".cc-sheet .tl-prose").filter({hasText:"Confirmed r0"}).waitFor();
     await page.click("[data-cc-back]");

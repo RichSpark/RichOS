@@ -9765,6 +9765,7 @@ function renderSearchRecords(prevKey = searchState.items[searchState.active]?.ke
     group.appendChild(searchNode("span", null, "Your calls"));
     group.appendChild(searchNode("span", "srch-group-mode", "Text matches"));
     frag.appendChild(group);
+    if (calls.incomplete) frag.appendChild(searchNote("Call list incomplete."));
     if (calls.unavailable) {
       const retry = searchNode("button", "desk-btn cc-search-retry", "Search calls again");
       retry.type = "button";
