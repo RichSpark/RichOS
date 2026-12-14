@@ -549,6 +549,15 @@ struct Converge {
     engine_state: PathBuf,
 }
 
+#[derive(Clone)]
+struct MeetingClip {
+    file: Located,
+    version: FileVersion,
+    // A call opened in RichBrief has no conversation. Resolve its current
+    // recording on each request, including subsequent range reads.
+    call: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
 /// The file commands' state, managed by the app.
 pub struct OutputFiles {
     store: OutputStore,
@@ -562,7 +571,7 @@ pub struct OutputFiles {
     runner: Runner,
     /// The app list last shown for each id: what *Open with…*'s index is compared against.
     shown: Mutex<HashMap<String, Apps>>,
-    clip: Mutex<Option<(Located, FileVersion)>>,
+    clip: Mutex<Option<MeetingClip>>,
 }
 
 #[derive(Serialize)]
@@ -694,17 +703,38 @@ impl OutputFiles {
         let key = format!("{}:{version:?}", path.display());
         let id = format!("rb_{}", entry_id(&thread, &key));
         let located = Located { id: id.clone(), thread_id: thread, canonical: Some(path.clone()), path };
-        *self.clip.lock().unwrap() = Some((located, version));
+        *self.clip.lock().unwrap() = Some(MeetingClip { file: located, version, call: None });
         Ok(id)
+    }
+
+    pub(crate) fn history_clip(&self, path: PathBuf, version: FileVersion,
+                               current: Arc<dyn Fn() -> bool + Send + Sync>) -> String {
+        let key = format!("{}:{version:?}:{:?}", path.display(), std::time::SystemTime::now());
+        let id = format!("rb_{}", entry_id("RichBrief", &key));
+        let file = Located { id: id.clone(), thread_id: String::new(), canonical: Some(path.clone()), path };
+        *self.clip.lock().unwrap() = Some(MeetingClip { file, version, call: Some(current) });
+        id
+    }
+
+    pub(crate) fn close_history_clip(&self, id: &str) {
+        let mut clip = self.clip.lock().unwrap();
+        if clip.as_ref().is_some_and(|c| c.call.is_some() && c.file.id == id) {
+            clip.take();
+        }
     }
 
     fn preview_location(&self, id: &str) -> Result<(Located, Option<FileVersion>), PreviewLocationError> {
         if id.starts_with("rb_") {
-            let active = (self.active)();
-            return self.clip.lock().unwrap().as_ref()
-                .filter(|(file, _)| file.id == id && Some(&file.thread_id) == active.as_ref())
-                .map(|(file, version)| (file.clone(), Some(version.clone())))
-                .ok_or(PreviewLocationError::MomentsOutsideConversation);
+            let clip = self.clip.lock().unwrap().clone()
+                .filter(|c| c.file.id == id).ok_or(PreviewLocationError::MomentsOutsideConversation)?;
+            let current = match &clip.call {
+                Some(check) => check(),
+                None => (self.active)().as_ref() == Some(&clip.file.thread_id),
+            };
+            if !current || self.clip.lock().unwrap().as_ref().is_none_or(|c| c.file.id != id) {
+                return Err(PreviewLocationError::MomentsOutsideConversation);
+            }
+            return Ok((clip.file, Some(clip.version)));
         }
         if !id.starts_with("mm_") {
             return self.locate(id).map(|located| (located, None)).map_err(PreviewLocationError::Refused);
@@ -1795,6 +1825,29 @@ mod tests {
 
     const THREAD: &str = "thr_s3";
     const PNG_1280_800: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x05\x00\0\0\x03\x20\x08\x06\0\0\0";
+
+    #[test]
+    fn call_history_clip_rechecks_each_request_and_stops_on_capture() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = Dir::new("call-source");
+        let (files, _) = files(&dir);
+        let (path, version) = FileVersion::capture_recording(&dir.file("call.wav", b"test recording bytes")).unwrap();
+        assert!(files.meeting_clip("other".into(), path.clone(), version.clone()).is_err());
+        let allowed = Arc::new(AtomicBool::new(true));
+        let gate = allowed.clone();
+        let id = files.history_clip(path.clone(), version.clone(), Arc::new(move || gate.load(Ordering::SeqCst)));
+        let Preview::Audio { url, .. } = files.preview(&id).unwrap() else { panic!("missing audio") };
+        let range = || files.serve(&Request::builder().uri(&url).header(header::RANGE, "bytes=5-13").body(Vec::new()).unwrap());
+        assert_eq!(range().body(), b"recording");
+        allowed.store(false, Ordering::SeqCst);
+        assert_eq!(range().status(), StatusCode::NOT_FOUND);
+        let next = files.history_clip(path.clone(), version, Arc::new(|| true));
+        files.close_history_clip(&id);
+        assert!(files.preview_location(&next).is_ok());
+        assert_eq!(range().status(), StatusCode::NOT_FOUND);
+        files.close_meeting_clip();
+        assert!(files.preview_location(&next).is_err());
+    }
 
     #[test]
     fn media_moments_preview_the_active_conversations_recording_and_nothing_else() {

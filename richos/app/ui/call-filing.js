@@ -371,7 +371,176 @@
     list.querySelector('[data-index="' + target + '"]')?.focus({ preventScroll: true });
   }
 
-  async function readNotes(c, body) {
+  let playback = null;
+  function stopPlayback() {
+    if (!playback) return;
+    const { player, id, button } = playback;
+    playback = null;
+    if (player) {
+      player.pause();
+      player.removeAttribute("src");
+      player.load();
+    }
+    if (id) bridge.invoke("call_history_close", { id }).catch(() => {});
+    button.textContent = button.dataset.play;
+  }
+
+  async function playPassage(button, args, status) {
+    const stopping = playback?.button === button;
+    stopPlayback();
+    if (stopping) { status.textContent = ""; return; }
+    const active = playback = { button };
+    const current = () => playback === active && button.isConnected && !page.hidden;
+    button.textContent = "Stop playback";
+    status.textContent = "Opening recording…";
+    try {
+      const clip = await bridge.invoke("call_history_play", args);
+      active.id = clip.id;
+      if (!current()) {
+        bridge.invoke("call_history_close", { id: clip.id }).catch(() => {});
+        return;
+      }
+      const preview = await bridge.invoke("output_preview", { outputId: clip.id });
+      if (!current()) return;
+      if (!preview?.url || preview.view !== "audio") throw Error("Recording unavailable.");
+      const player = active.player = new Audio();
+      const started = performance.now();
+      let reported = false;
+      const report = outcome => {
+        if (reported) return;
+        reported = true;
+        bridge.invoke("media_moment_playback", { outcome, elapsedMs: Math.round(performance.now() - started) }).catch(() => {});
+      };
+      const finish = (message, outcome) => {
+        if (!current()) return;
+        if (outcome) report(outcome);
+        stopPlayback();
+        status.textContent = message;
+      };
+      player.onloadedmetadata = () => {
+        if (!current()) return;
+        if (!Number.isFinite(player.duration) || clip.startMs >= player.duration * 1000) {
+          finish("This passage is outside the available recording.", "outsideRecording");
+          return;
+        }
+        player.currentTime = clip.startMs / 1000;
+        player.play().catch(() => finish("Playback could not start.", "couldNotPlay"));
+      };
+      player.onplaying = () => {
+        if (!current()) return;
+        report("seeked");
+        status.textContent = clip.approximate ? "Approximate playback, up to 30 seconds." : "Playing the passage.";
+      };
+      player.ontimeupdate = () => { if (player.currentTime * 1000 >= clip.endMs) finish(""); };
+      player.onended = () => finish("");
+      player.onerror = () => finish("Playback unavailable.", "couldNotPlay");
+      player.src = preview.url;
+    } catch (error) {
+      if (!current()) return;
+      stopPlayback();
+      status.textContent = String(error.message || error);
+    }
+  }
+
+  function transcriptFor(row, box) {
+    const args = { call: row.id, company: row.companyId };
+    const toggle = document.createElement("button"), content = document.createElement("div");
+    toggle.type = "button";
+    toggle.className = "desk-btn cc-transcript";
+    content.className = "cc-passages";
+    content.id = "cc-transcript-content";
+    toggle.setAttribute("aria-controls", content.id);
+    box.append(toggle, content);
+    const expand = open => {
+      content.hidden = !open;
+      toggle.textContent = open ? "Hide transcript" : "View transcript";
+      toggle.setAttribute("aria-expanded", String(open));
+      if (!open) stopPlayback();
+    };
+    expand(false);
+    const status = document.createElement("p");
+    status.setAttribute("role", "status");
+    const lines = new Map();
+    const address = ({ session, line, stamp }) => JSON.stringify([session, line, stamp]);
+    function draw(parts) {
+      content.replaceChildren(status);
+      lines.clear();
+      for (const [index, part] of parts.entries()) {
+        const title = document.createElement("h3");
+        title.textContent = (parts.length > 1 ? "Recording " + (index + 1) + " · " : "") +
+          (part.date || dayFormat.format(part.startsAt)) + " · " + timeFormat.format(part.startsAt);
+        content.append(title);
+        if (!part.lines.length || !part.available) {
+          const problem = document.createElement("p");
+          problem.textContent = part.lines.length ? "Recording unavailable. The transcript is below." : "Transcript unavailable.";
+          content.append(problem);
+        }
+        for (const { stamp, line, speaker, words } of part.lines) {
+          const p = document.createElement("p");
+          if (stamp) {
+            const source = { session: part.session, line, stamp };
+            lines.set(address(source), p);
+            p.tabIndex = -1;
+            const time = document.createElement(part.available ? "button" : "strong");
+            time.textContent = stamp;
+            if (part.available) {
+              time.type = "button";
+              time.className = "desk-btn cc-play";
+              time.textContent = time.dataset.play = "Play from " + stamp;
+              time.onclick = () => playPassage(time, { ...args, ...source }, status);
+            }
+            p.append(time, " " + speaker + " · ");
+          }
+          p.append(words);
+          content.append(p);
+        }
+      }
+    }
+    let loaded = false, loading;
+    async function open(source) {
+      expand(true);
+      if (!loaded) {
+        try {
+          content.replaceChildren(status);
+          status.textContent = "Loading transcript…";
+          loading ||= bridge.invoke("call_history_transcript", args);
+          const parts = await loading;
+          if (!box.isConnected || page.hidden || content.hidden) return;
+          if (!loaded) draw(parts);
+          loaded = true;
+        } catch (_) {
+          loading = null;
+          status.textContent = "Transcript could not be opened. ";
+          const retry = document.createElement("button");
+          retry.className = "desk-btn cc-read-again";
+          retry.type = "button";
+          retry.textContent = "Try again";
+          retry.onclick = () => open(source);
+          status.append(retry);
+          return;
+        }
+      }
+      status.textContent = "";
+      if (source) {
+        const target = lines.get(address(source));
+        if (!target) status.textContent = "That passage is unavailable. Check the transcript below.";
+        const anchor = target || toggle;
+        anchor.focus({ preventScroll: true });
+        anchor.scrollIntoView({ block: "center" });
+      }
+    }
+    toggle.onclick = () => content.hidden ? open(null) : expand(false);
+    return source => {
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "cc-source";
+      link.textContent = "Source " + source.stamp;
+      link.onclick = () => open(source);
+      return link;
+    };
+  }
+
+  async function readNotes(c, body, actions, meetingSource) {
     const request = ++detailRequest;
     body.textContent = "Loading notes…";
     try {
@@ -379,7 +548,8 @@
       if (request !== detailRequest || !body.isConnected) return;
       if (notes) {
         body.replaceChildren();
-        window.RichTimeline.renderMarkdownInto(body, notes, null, {});
+        window.RichTimeline.renderMarkdownInto(body, notes, { meetingSource }, {});
+        window.RichCallActions?.notes?.(actions, c, notes);
       } else body.textContent = statusOf(c);
     } catch (_) {
       if (request !== detailRequest || !body.isConnected) return;
@@ -401,6 +571,7 @@
     const row = selected || history?.rows.find(r => r.id === c.id && r.companyId === (c.company?.id || null));
     const key = JSON.stringify([row, c && shows(c, null)]);
     if (sheet.dataset.ccShows === key && !sheet.hidden) return;
+    stopPlayback();
     sheet.dataset.ccShows = key;
     page.classList.add("cc-on-sheet");
     sheet.hidden = false;
@@ -423,7 +594,16 @@
     const body = document.createElement("div");
     body.className = "tl-prose";
     sheet.append(body);
-    if (row) readNotes(row, body);
+    if (row) {
+      const actions = document.createElement("div");
+      actions.className = "cc-actions";
+      body.before(actions);
+      window.RichCallActions?.mount?.(actions, row);
+      const transcript = document.createElement("div");
+      transcript.className = "cc-record";
+      sheet.append(transcript);
+      readNotes(row, body, actions, transcriptFor(row, transcript));
+    }
     else body.textContent = "Loading notes…";
   }
 
@@ -439,6 +619,7 @@
     sheet?.querySelector("h2")?.focus({ preventScroll: true });
   }
   function closeSheet() {
+    stopPlayback();
     const prior = selected;
     selected = null;
     sheetCall = null;
@@ -569,11 +750,15 @@
     if (menus.size && !e.target.closest(".cc-filed")) { menus.clear(); paintAll(); }
   });
   if (bridge.listen) {
+    bridge.listen("meeting-capture-starting", stopPlayback);
     bridge.listen("call-filing", () => {
       if (!page?.hidden) {
         detailRequest++;
         if (sheetCall) {
           sheet.dataset.ccShows = "";
+          stopPlayback();
+          sheet.querySelector(".cc-record")?.remove();
+          sheet.querySelector(".cc-actions")?.remove();
           sheet.querySelector(".tl-prose")?.replaceChildren();
         }
         loadHistory();
@@ -583,6 +768,7 @@
     let captureState;
     bridge.listen("meeting-state", event => {
       const s = event?.payload || event;
+      if (s?.recording || s?.audioBusy) stopPlayback();
       const key = JSON.stringify([s?.recording, s?.startedAt, s?.processing]);
       if (key !== captureState && !page?.hidden) loadHistory();
       captureState = key;

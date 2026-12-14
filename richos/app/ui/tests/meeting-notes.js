@@ -627,6 +627,60 @@ async function main() {
     });
   }
 
+  await run.check("a dated passage resolves the precise rejoin, without sending a folder or opening a chat", async () => {
+    const page = await open("light", {});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      window.sources = [];
+      window.Audio = class {
+        set src(url) { this.duration = 23; this.onloadedmetadata(); }
+        play() { window.seek = this.currentTime; this.onplaying(); return Promise.resolve(); }
+        pause() {}
+        removeAttribute() {}
+        load() {}
+      };
+      bridge.invoke = async (cmd, a) => {
+        if (cmd === "call_history_rows") return { rows: [{ id: "first", title: "My title", companyId: "a",
+          companyName: "Acme", startsAt: 1, endsAt: 1000, missing: 1, recordings: 2, ready: true }] };
+        if (cmd === "call_history_notes") return "Decision `meeting-source second 3 00:10`\n\nUnrelated `meeting-source other 3 00:10`";
+        if (cmd === "call_history_transcript") {
+          window.sources.push(a);
+          return [{session:"first", date:"June 1", startsAt:1, lines:[]},
+            {session:"second", date:"June 2", startsAt:1000, available:true, lines:[
+              {line:2, stamp:"00:10", speaker:"Speaker not identified", words:"Earlier."},
+              {line:3, stamp:"00:10", speaker:"Speaker not identified", words:"We could consider it."}]}];
+        }
+        if (cmd === "call_history_play") {
+          window.sources.push(a);
+          return {id:"rb_clip", startMs:10500, endMs:12500};
+        }
+        if (cmd === "call_history_close") { window.closedId = a.id; return; }
+        if (cmd === "output_preview") return {view:"audio",url:"mock"};
+        if (cmd === "media_moment_playback") return;
+        return invoke(cmd,a);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.click(".cc-call");
+    await page.waitForSelector(".cc-source");
+    assertEqual(await page.textContent(".cc-sheet h2"), "My title");
+    assertEqual(await page.evaluate(() => window.sources), []);
+    await page.locator(".cc-source").first().click();
+    await page.waitForSelector(".cc-passages p:focus");
+    assert((await page.textContent(".cc-passages p:focus")).includes("We could consider it."), "same second, correct line");
+    const text = await page.textContent(".cc-passages");
+    assert(text.includes("June 2") && text.includes("Transcript unavailable."), "each part states date and availability");
+    await page.click(".cc-passages p:focus button");
+    await page.waitForFunction(() => window.seek === 10.5);
+    assertEqual(await page.evaluate(() => window.sources), [{call:"first",company:"a"},
+      {call:"first",company:"a",session:"second",line:3,stamp:"00:10"}]);
+    await page.click(".cc-transcript");
+    await page.waitForFunction(() => window.closedId === "rb_clip");
+    await page.locator(".cc-source").last().click();
+    assert((await page.textContent(".cc-passages")).includes("That passage is unavailable."), "no guessing at a rejoin");
+    await page.close();
+  });
+
   await run.check("no renderer errors", async () => assertEqual(errors, []));
   await browser.close();
   process.exitCode = run.report() ? 1 : 0;

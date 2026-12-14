@@ -863,7 +863,9 @@ impl CallFiling {
         Ok(json!({"rows": rows, "unavailable": unavailable}))
     }
 
-    fn open_history(&self, id: &str, company: Option<&str>) -> Result<Option<String>, String> {
+    pub(crate) fn with_history<T>(&self, id: &str, company: Option<&str>,
+        read: impl FnOnce(&richos_core::call_history::RecordedCall, &Path, Option<&Call>) -> Result<T, String>,
+    ) -> Result<T, String> {
         let corpus = self.corpus();
         let companies = self.companies();
         if company.is_some_and(|id| !companies.iter().any(|c| c.id == id))
@@ -873,12 +875,19 @@ impl CallFiling {
         let history = self.history.lock().unwrap().clone().ok_or(HISTORY_ERROR)?;
         let row = history.calls.iter().find(|r| r.id == id && r.company.as_deref() == company).ok_or(HISTORY_ERROR)?;
         let calls = cf::read_calls(&corpus);
-        let text = row.brief(&corpus, calls.get(id)).map_err(|_| HISTORY_ERROR)?;
+        let value = read(row, &corpus, calls.get(id))?;
         if self.moving.lock().unwrap().contains_key(id)
-            || row.current_folder(&corpus, cf::read_calls(&corpus).get(id)).is_err() {
+            || row.current_folder(&corpus, cf::read_calls(&corpus).get(id)).is_err()
+            || company.is_some_and(|id| !self.companies().iter().any(|c| c.id == id)) {
             return Err(HISTORY_ERROR.into());
         }
-        Ok(text.map(|t| meeting_notes::plain_brief_sources(&t)))
+        Ok(value)
+    }
+
+    fn open_history(&self, id: &str, company: Option<&str>) -> Result<Option<String>, String> {
+        self.with_history(id, company, |row, corpus, filed| {
+            row.brief(corpus, filed).map_err(|_| HISTORY_ERROR.into())
+        })
     }
 
     /// Everything the main window draws: whether he has more than one company, his companies,

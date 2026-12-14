@@ -145,3 +145,12 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 #cc-pointer .desk-btn--primary { border-color: var(--gold); background: var(--gold); color: var(--on-gold); font-weight: 600; }
 .nav-thread .cc-rail-sub { display: block; }
 .cc-needs-row .cc-rail-sub { display: block; font-size: 1rem; color: var(--ink-soft); }
+
+.cc-actions:empty, .cc-passages[hidden], .cc-passages [role="status"]:empty { display: none; }
+.cc-record { border-top: 1px solid var(--line); padding-top: 1rem; }
+.cc-sheet .cc-source { font: inherit; color: var(--gold-text); text-decoration: underline; cursor: pointer; background: none; border: none; }
+.cc-passages { font-size: 1rem; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
+.cc-passages p { margin: .5rem 0; padding: .5rem; border-radius: 8px; }
+.cc-passages p:focus { outline: 2px solid var(--gold-text); background: var(--gold-soft); }
+.cc-passages h3 { font-size: 1rem; margin: 1rem 0 .5rem; }
+.cc-play, .cc-transcript { font-variant-numeric: tabular-nums; }

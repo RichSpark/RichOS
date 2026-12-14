@@ -650,6 +650,16 @@ const FIXTURES = {
     await page.waitForSelector("[data-cc-reload]");
     return page;
   },
+  async "calls-transcript"(browser) {
+    const rows = [{id: "one", title: "Review", companyId: "acme", companyName: "Acme", startsAt: 10, endsAt: 20, ready: true}];
+    const page = await openApp(browser, undefined, undefined, {call_history_rows: {value: {rows}},
+      call_history_notes: {value:"Notes"}, call_history_transcript: {reject:true}});
+    await page.click("#nr-brief");
+    await page.click(".cc-call");
+    await page.click(".cc-transcript");
+    await page.waitForSelector(".cc-read-again");
+    return page;
+  },
   async "calls-notes"(browser) {
     const rows = [{id: "one", title: "Review", companyId: "acme", companyName: "Acme", startsAt: 10, endsAt: 20, ready: true}];
     const page = await openApp(browser, undefined, undefined, {call_history_rows: {value: {rows}}, call_history_notes: {reject: true}});

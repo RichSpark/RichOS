@@ -741,6 +741,8 @@ mod tests {
     fn bug_report_excerpt_keeps_only_bounded_outcomes() {
         use crate::call_filing_host::measured_history;
         let text = "a private call";
+        assert!(measured_history::<()>("RichBrief playback", || Err(text.into())).is_err());
+        measured_history("RichBrief transcript", || Ok(text)).unwrap();
         let loaded = measured_history("RichBrief list", || Ok(text)).unwrap();
         assert_eq!(loaded, text);
         assert!(measured_history::<()>("RichBrief notes", || Err(text.into())).is_err());
@@ -748,6 +750,8 @@ mod tests {
         let report = crate::chat_list::recent_diagnostics().unwrap();
         assert!(report.contains("RichBrief list · first rows mounted · 42 ms"));
         assert!(report.contains("RichBrief list · read · "));
+        assert!(report.contains("RichBrief playback · unavailable · "));
+        assert!(report.contains("RichBrief transcript · read · "));
         assert!(report.contains("RichBrief notes · unavailable · "));
         assert!(!report.contains(text));
         for n in 0..30 {

@@ -1970,6 +1970,7 @@
           const source = meetingSource(code);
           const label = source ? "Source " + source.stamp : code;
           if (hit) into.appendChild(fileLink(hit, label));
+          else if (source && links?.meetingSource) into.appendChild(links.meetingSource(source));
           else if (source) into.appendChild(document.createTextNode(label));
           else into.appendChild(elem("code", "tl-md-code", code));
           i = end + 1;

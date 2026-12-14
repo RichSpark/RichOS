@@ -25,9 +25,11 @@ pub(super) fn seconds(stamp: &str) -> Option<u64> {
 }
 
 fn passage(text: &str, line: usize, stamp: &str) -> Option<(String, String, u64)> {
-    let mut lines = text.lines().skip(line.checked_sub(1)?);
-    let (speaker, words) = lines
-        .next()?
+    passage_line(text.lines().nth(line.checked_sub(1)?)?, stamp)
+}
+
+fn passage_line(raw: &str, stamp: &str) -> Option<(String, String, u64)> {
+    let (speaker, words) = raw
         .strip_prefix(&format!("**[{stamp}] "))?
         .split_once(":**")?;
     let start = seconds(stamp)?;
@@ -216,11 +218,7 @@ pub fn meeting_passage(
     let facts = meeting_notes::read_facts(&dir)
         .filter(|f| f.entity.as_ref() == Some(&entity))
         .ok_or(missing)?;
-    let transcript = dir.join(meeting_notes::TRANSCRIPT_FILE);
-    if !std::fs::symlink_metadata(&transcript).is_ok_and(|m| m.is_file() && m.len() <= 16_000_000) {
-        return Err(missing.into());
-    }
-    let text = std::fs::read_to_string(transcript).map_err(|_| missing)?;
+    let text = transcript(&dir).map_err(|_| missing)?;
     let (speaker, words, second) = passage(&text, line, &stamp).ok_or(missing)?;
     let measured = measured_clip(&dir, &text, line, second);
     let (start, end) = measured.unwrap_or((second, second + 30_000));
@@ -242,9 +240,143 @@ pub fn meeting_passage(
     Ok(value)
 }
 
+const SOURCE_MISSING: &str = "This passage is no longer available. Reopen the call.";
+
+fn transcript(dir: &Path) -> Result<String, String> {
+    let path = dir.join(meeting_notes::TRANSCRIPT_FILE);
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 16_000_000) {
+        return Err(SOURCE_MISSING.into());
+    }
+    std::fs::read_to_string(path).map_err(|_| SOURCE_MISSING.into())
+}
+
+fn transcript_rows(text: &str) -> Vec<Value> {
+    text.lines()
+        .enumerate()
+        .filter_map(|(i, raw)| {
+            if raw.trim().is_empty() {
+                return None;
+            }
+            let parsed = raw
+                .strip_prefix("**[")
+                .and_then(|s| s.split_once("] "))
+                .and_then(|(stamp, _)| {
+                    passage_line(raw, stamp).map(|(speaker, words, _)| {
+                json!({"line": i+1, "stamp": stamp, "speaker": speaker, "words": words})
+            })
+                });
+            Some(parsed.unwrap_or_else(|| json!({"line": i+1, "words": raw})))
+        })
+        .collect()
+}
+
+#[richos_command::command]
+pub fn call_history_transcript(
+    app: AppHandle,
+    call: String,
+    company: Option<String>,
+) -> Result<Value, String> {
+    use crate::call_filing_host::{get, measured_history};
+    measured_history("RichBrief transcript", || {
+        get(&app).ok_or(SOURCE_MISSING)?.with_history(&call, company.as_deref(), |row, corpus, filed| {
+            let mut parts = Vec::new();
+            for session in &row.recordings {
+                let dir = row.source_folder(corpus, filed, session).map_err(|_| SOURCE_MISSING)?;
+                let facts = meeting_notes::read_facts(&dir).ok_or(SOURCE_MISSING)?;
+                let lines = transcript(&dir).map(|text| transcript_rows(&text)).unwrap_or_default();
+                parts.push(json!({"session": session, "date": facts.date_line, "startsAt": facts.started_at,
+                    "available": FileVersion::capture_recording(&meeting_notes::recording_file(&dir)).is_ok(),
+                    "lines": lines}));
+            }
+            Ok(json!(parts))
+        })
+    })
+}
+
+#[richos_command::command]
+pub fn call_history_play(
+    app: AppHandle,
+    call: String,
+    company: Option<String>,
+    session: String,
+    line: usize,
+    stamp: String,
+) -> Result<Value, String> {
+    use crate::call_filing_host::{get, measured_history};
+    measured_history("RichBrief playback", || {
+        let host = get(&app).ok_or(SOURCE_MISSING)?;
+        let (path, version, measured, second) =
+            host.with_history(&call, company.as_deref(), |row, corpus, filed| {
+                let dir = row
+                    .source_folder(corpus, filed, &session)
+                    .map_err(|_| SOURCE_MISSING)?;
+                let text = transcript(&dir)?;
+                let (_, _, second) = passage(&text, line, &stamp).ok_or(SOURCE_MISSING)?;
+                let (path, version) =
+                    FileVersion::capture_recording(&meeting_notes::recording_file(&dir))
+                        .map_err(|_| "Recording unavailable. The quote is still here.")?;
+                Ok((
+                    path,
+                    version,
+                    measured_clip(&dir, &text, line, second),
+                    second,
+                ))
+            })?;
+        let (start, end) = measured.unwrap_or((second, second + 30_000));
+        let expected = path.clone();
+        let weak = Arc::downgrade(&host);
+        let current = Arc::new(move || {
+            let Some(host) = weak.upgrade() else {
+                return false;
+            };
+            host.with_history(&call, company.as_deref(), |row, corpus, filed| {
+                let dir = row
+                    .source_folder(corpus, filed, &session)
+                    .map_err(|_| SOURCE_MISSING)?;
+                Ok(meeting_notes::recording_file(&dir)
+                    .canonicalize()
+                    .ok()
+                    .as_ref()
+                    == Some(&expected))
+            })
+            .unwrap_or(false)
+        });
+        let m = meetings(&app)?;
+        let inner = m.inner.lock().unwrap();
+        if inner.audio_busy() {
+            return Err("Playback available after recording.".into());
+        }
+        let id = app
+            .state::<crate::output_files::OutputFiles>()
+            .history_clip(path, version, current);
+        Ok(json!({"id":id,"startMs":start,"endMs":end,"approximate":measured.is_none()}))
+    })
+}
+
+#[richos_command::command]
+pub fn call_history_close(app: AppHandle, id: String) {
+    app.state::<crate::output_files::OutputFiles>()
+        .close_history_clip(&id);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn call_history_transcript_preserves_original_lines_times_and_unattributed_words() {
+        let text = "Earlier words\n\n**[01:21] Them:** No approval yet.\n**[01:21] Me:** Agreed.\n**[00:99] Them:** Later.";
+        let rows = transcript_rows(text);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["words"], "Earlier words");
+        assert_eq!(rows[1]["line"], 3);
+        assert_eq!(rows[1]["stamp"], "01:21");
+        assert_eq!(rows[1]["speaker"], "Speaker not identified");
+        assert_eq!(rows[2]["speaker"], "Microphone · speaker not identified");
+        assert_eq!(rows[2]["words"], "Agreed.");
+        assert!(rows[3]["stamp"].is_null());
+        assert!(transcript_rows("\n ").is_empty());
+    }
+
     #[test]
     fn live_quotes_are_bound_to_the_words_and_second_without_storing_speech() {
         let words = "We would consider it.";
