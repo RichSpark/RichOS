@@ -1517,6 +1517,27 @@ mod tests {
         wrong
     }
 
+    /// rv-20261214T162330Z-44f14d41-86da #1: Finish, then an explicit Start for the next meeting in
+    /// the same Zoom room while Chrome also holds the microphone. Nothing is recorded that the user
+    /// did not choose: the recording ends with Zoom and is never moved to Chrome, which prompts.
+    #[test]
+    fn a_start_in_the_same_zoom_room_ends_with_zoom_and_is_never_moved_to_chrome() {
+        use Input::*;
+        let rows: &[Row] = &[
+            (10, On(1, ZOOM), &["prompt Zoom"], "prompting on Zoom"),
+            (12, Do(TakeNotes), &["hide", "start"], "recording on Zoom"),
+            (510, On(2, CHROME), &[], "recording on Zoom"),
+            (600, Do(Stop), &["stop: finished"], "holding Zoom"),
+            (604, Do(ManualStart), &["start"], "recording on Zoom"),
+            (630, CalIn("Second Zoom", 660, 1860, MeetingApp::Zoom), &[], "recording on Zoom"),
+            (1200, Off(1, ZOOM), &[], "recording on Zoom"),
+            (1207, Wait, &[], "recording on Zoom"),
+            (1208, Wait, &["it was 'Second Zoom'", "stop: call ended", "prompt Chrome"], "prompting on Chrome"),
+        ];
+        let wrong = walk("Second meeting in the same Zoom room, Chrome holding the microphone since before Finish", rows);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     #[test]
     fn every_call_sequence_gives_the_expected_prompt_and_recording() {
         use Input::*;
