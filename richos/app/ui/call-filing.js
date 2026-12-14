@@ -271,9 +271,10 @@
     const label = history.companies.find(c => c.id === company).name;
     const date = t => new Date(t).toLocaleDateString(undefined, { month:"short", day:"numeric", year:"numeric" });
     const period = rows.length ? date(rows.at(-1).startsAt) + " to " + date(rows[0].startsAt) : "";
-    return [label, period, "Transcripts at the time of your question", full + " available",
+    const counts = ["Transcripts at the time of your question", full + " available",
       partial + " partial or flagged", missing + " missing", history.unavailable && "List incomplete",
       "Number actually searched unknown"].filter(Boolean).join(" · ");
+    return { counts, full: [label, period, counts].filter(Boolean).join(" · ") };
   }
 
   function openRelated(company, query = "") {

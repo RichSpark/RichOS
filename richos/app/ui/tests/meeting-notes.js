@@ -810,6 +810,11 @@ async function main() {
     assertEqual(await page.evaluate(()=>window.RichBriefCompany(window.sentQuestions[0].threadId)),"Lumen Labs");
     assert((await page.textContent("#cc-coverage")).includes("2 available · 0 partial or flagged · 1 missing"));
     assert((await page.textContent("#cc-coverage")).includes("actually searched unknown"));
+    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({recording:true,audioBusy:true}));
+    await page.waitForFunction(()=>!document.querySelector("#cc-coverage").textContent.includes("Lumen Labs"));
+    assert((await page.textContent("#cc-coverage")).includes("1 missing"), "keep neutral counts during recording");
+    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({recording:false,audioBusy:false}));
+    await page.waitForFunction(()=>document.querySelector("#cc-coverage").textContent.includes("Lumen Labs"));
     await page.evaluate(()=> {
       const q = currentCallQuestion();
       q.started=Date.now()-20001;

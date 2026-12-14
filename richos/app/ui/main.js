@@ -10209,11 +10209,14 @@ function paintCallCoverage() {
   if (!line) return;
   const q = currentCallQuestion();
   line.hidden = !q;
-  line.textContent = q ? q.coverage : "";
+  line.textContent = !q ? "" : window.RichMeetingNotes?.recording?.() ? q.coverage.counts : q.coverage.full;
 }
 
 function offerCallList(band, now) {
   const q = currentCallQuestion();
+  if (q?.pending && waitTurn?.status === "working") {
+    band.querySelector(".wait-head").textContent = "Rich is working on your meeting question";
+  }
   const prior = band.querySelector(".cc-open-related");
   if (!q?.pending || now - q.started < 20000) {
     prior?.remove();
