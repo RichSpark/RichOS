@@ -23,6 +23,7 @@
 
 use crate::AppState;
 use richos_core::read_view::SpineView;
+pub(super) mod linked;
 use richos_core::brief_changes as bc;
 use richos_core::call_filing::{self as cf, Call, CallState, Calls, Company, Decision, Filing, Home, Meeting, Rung};
 use richos_core::ledger::AttentionTier;

@@ -878,7 +878,16 @@
     part(host, "strong", data.summary);
     const proof = part(host, "code", data.evidence.source + " · “" + data.evidence.words + "”", "rb-source");
     const source = window.RichTimeline.meetingSource(data.evidence.source.replace("brief-source ", "meeting-source "));
-    if (source) sourceCard(proof, source);
+    if (data.evidence.call && data.evidence.companyId) {
+      proof.textContent = "“" + data.evidence.words + "”";
+      const date = new Date(data.evidence.at).toLocaleDateString(undefined,{month:"short", day:"numeric", year:"numeric"});
+      button(host, date + " · " + data.evidence.meeting, async () => {
+        const current = await check(thread, "review", {id});
+        if (!host.isConnected || revealedThread !== thread || current.version !== data.version) return;
+        window.RichCallFiling.openSearchHit({id:current.evidence.call,companyId:current.evidence.companyId},
+          () => window.RichNavRail.showPage("chats"), window.RichBriefThreadTitle(thread));
+      });
+    } else if (source) sourceCard(proof, source);
     else proof.textContent = data.evidence.source.replace(/^brief-live /, "") + " · “" + data.evidence.words + "” · Live text can still change.";
     if (data.old) {
       const dates = part(host,"p","","rb-dates");
@@ -902,7 +911,7 @@
         window.RichBriefPrepare(thread,
           "Draft a quote for my review before “" + current.invite.title + "”. Check the recipient, terms, approved prices, tax and arithmetic. Ask about any missing details before preparing a draft. When verified, show the RichBrief quote review control here with the sources. Leave sending to me.\n\n" +
           "The invitation lists " + current.invite.people.join(", ") + ". The meeting record says “" + current.evidence.words +
-          "” (" + current.evidence.meeting + ", " + current.evidence.source.split(" ").pop() + ").");
+          "” (" + current.evidence.meeting + ", " + (current.evidence.call ? new Date(current.evidence.at).toLocaleDateString() : current.evidence.source.split(" ").pop()) + ").");
       }, true);
     }
     button(host, "Close finding", () => { revealedThread = null; return refreshChecks(true); });

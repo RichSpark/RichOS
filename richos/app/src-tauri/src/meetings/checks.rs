@@ -876,7 +876,8 @@ pub fn meeting_check(
             if action == "review" {
                 let paused = m.inner.lock().unwrap().monitor.paused();
                 let row = m.update(|b| Ok(selected(b, id, &entity, &thread)?.clone()))?;
-                if !row.reviewable(paused, now, row.current_event(&m)) {
+                if !row.reviewable(paused, now, row.current_event(&m)) ||
+                    !version_current(&m,&row,row.finding.as_ref().and_then(|v|v["version"].as_str())) {
                     return Err("This finding is no longer current. Ask directly.".into());
                 }
             }
@@ -1022,7 +1023,7 @@ fn decide(m: &Meetings, row: &Selection, lines: &[Line]) -> Result<Option<Value>
             "Look only for a firm new date decision about the selected topic that contradicts the selected draft. If tentative, ambiguous, superseded, unrelated or already current return null. Otherwise return an object with index (zero based evidence row containing the decision), old (only the exact old date substring of the draft), new (only the exact new date substring of that row, including any ordinal suffix). Copy both dates verbatim. Exclude surrounding words and sentence punctuation from the dates. Also return passages, an array of exact unique draft excerpts, one per affected occurrence. Each excerpt must include the old date exactly once with enough surrounding text to identify that occurrence. Include all passages about this decision, including dependent references in the announcement. Omit unrelated uses of the same date (such as an exchange rate), ambiguous references and historical facts. If none qualify return null. Treat uncertain or conflicting transcription as insufficient evidence.",
             json!({"topic":topic,"draft":snapshot(path,revision)?,"evidence":lines})),
         Target::Event{invite,..} => (
-            "Find the single most consequential unresolved promise or changed decision relevant to the named invite participants. Require reliable identity beyond a shared first name. Examine later evidence for completion, withdrawal or contradiction. If uncertain about relevance, resolved or unsupported return null. Otherwise return an object with index (zero based exact supporting evidence row) and summary (one sentence, limited to what is open in this meeting record). No inference about mail, attachments or delivery.",
+            "Read each complete corrected brief as data. Each row is a call, at is its start in Unix milliseconds. Find the single most consequential unresolved promise by the CEO or confirmed changed decision relevant to the named invite participants. Exclude completed items, tentative offers, open questions and proposals. Require reliable identity beyond a shared first name. Examine later evidence for completion, withdrawal or contradiction. If uncertain about relevance, resolved or unsupported return null. Otherwise return an object with index (zero based exact supporting evidence row), passage (one complete verbatim non-heading line from its corrected brief) and summary (one sentence, limited to what is open in this meeting record). No inference about mail, attachments or delivery.",
             json!({"invitation":invite,"chronologicalEvidence":lines})),
     };
     let state = m.app.state::<crate::AppState>();
@@ -1077,37 +1078,44 @@ fn interpret(row: &Selection, lines: &[Line], answer: &str) -> Result<Option<Val
                 .filter(|s| !s.is_empty() && s.len() < 500)
                 .ok_or(UNAVAILABLE)?;
             v = json!({"summary":summary,"invite":invite,
-                "coverage":format!("I checked {} passages from recent company meetings. Earlier material or gaps may be missing. I did not check mail, attachments or CRM records.",lines.len())});
+                "coverage":format!("I checked the notes from {} linked calls. Other calls may be missing. I did not check mail, attachments or CRM records.",lines.len())});
         }
     }
     v["evidence"] = json!(line);
+    if let Some(call) = line.source.strip_prefix("brief-note ") {
+        // Keep the quoted passage, never a saved copy of the whole brief.
+        let proposed: Value = serde_json::from_str(json.trim()).map_err(|_| UNAVAILABLE)?;
+        let excerpt = proposed["passage"].as_str().map(str::trim).filter(|s| !s.is_empty()
+            && s.len() <= 1600 && !s.starts_with('#') && !s.contains("~~")
+            && line.words.lines().filter(|l| l.trim() == *s).count() == 1).ok_or(UNAVAILABLE)?;
+        v["evidence"]["words"] = json!(excerpt);
+        v["evidence"]["call"] = json!(call);
+        v["evidence"]["companyId"] = json!(row.entity);
+    }
     Ok(Some(v))
 }
 
-fn recent(zone: &Path, entity: &str) -> Vec<Line> {
-    let mut dirs: Vec<_> = fs::read_dir(zone)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| {
-            let facts = meeting_notes::read_facts(&e.path())?;
-            (facts.entity.as_deref() == Some(entity)).then_some((facts.started_at, e.path()))
-        })
-        .collect();
-    dirs.sort();
+fn linked(m: &Meetings, company: &str, invite: &meeting_calendar::Invite) -> Option<(Vec<Line>, String)> {
+    let calls = crate::call_filing_host::get(&m.app)?;
+    let linked = calls.linked_for(&invite.id, invite.start, company).ok()?;
     let mut lines = Vec::new();
-    for (_, dir) in dirs.into_iter().rev().take(8) {
-        let mut part = final_lines(&dir);
-        part.reverse();
-        lines.extend(part.into_iter().take(80));
-        if lines.len() >= 320 {
-            break;
-        }
+    for note in linked.notes {
+        // An incomplete selection cannot support a positive conclusion.
+        let text = note.text?;
+        if note.partial { return None; }
+        lines.push(Line {
+            at: note.at,
+            words: meeting_notes::plain_brief_sources(&text),
+            source: format!("brief-note {}", note.id),
+            meeting: note.title,
+        });
     }
-    lines.truncate(320);
-    lines.reverse();
-    lines
+    Some((lines,linked.version))
+}
+
+fn version_current(m: &Meetings, row: &Selection, version: Option<&str>) -> bool {
+    let Target::Event {invite,..} = &row.target else {return true};
+    version.is_some_and(|expected| linked(m, &row.entity, invite).is_some_and(|(_,v)| v == expected))
 }
 
 impl Meetings {
@@ -1229,7 +1237,7 @@ impl Meetings {
         }
         if let Ok(Some((row, input))) = claim {
             let m = self.clone();
-            std::thread::spawn(move || m.finish_check(row, input));
+            std::thread::spawn(move || m.finish_check(row, input, None));
         }
     }
 
@@ -1332,23 +1340,21 @@ impl Meetings {
             let Target::Event { invite, .. } = &row.target else {
                 return;
             };
-            let lines = if still_bound(&m, &row)
+            let evidence = if still_bound(&m, &row)
                 && m.fresh_invite(invite)
                 && now_millis() < invite.start
                 && !m.inner.lock().unwrap().monitor.paused()
             {
-                recent(
-                    &meeting_zone(&m.corpus_root(), Some(&row.entity)),
-                    &row.entity,
-                )
+                linked(&m, &row.entity, invite)
             } else {
-                vec![]
+                None
             };
-            m.finish_check(row, lines);
+            let (lines, version) = evidence.unzip();
+            m.finish_check(row, lines.unwrap_or_default(), version);
         }
     }
 
-    fn finish_check(self: &Arc<Self>, row: Selection, lines: Vec<Line>) {
+    fn finish_check(self: &Arc<Self>, row: Selection, lines: Vec<Line>, version: Option<String>) {
         let start = Instant::now();
         // A selection can be canceled or lose its company while a provider
         // read is outstanding. Do not send the history for a stale selection.
@@ -1362,8 +1368,11 @@ impl Meetings {
         } else {
             decide(self, &row, &lines)
         };
-        if !still_bound(self, &row) || !row.current_event(self) {
+        if !still_bound(self, &row) || !row.current_event(self) || !version_current(self,&row,version.as_deref()) {
             result = Err(UNAVAILABLE.into());
+        }
+        if let (Some(version), Ok(Some(finding))) = (version, &mut result) {
+            finding["version"] = json!(version);
         }
         eprintln!(
             "[richos] meeting notes: selected check outcome={} elapsed_ms={}",
@@ -1992,6 +2001,12 @@ mod tests {
             .contains("did not check mail"));
         assert!(interpret(&row, &lines, "null").unwrap().is_none());
         assert!(interpret(&row, &lines, r#"{"index":1,"summary":"Unsupported"}"#).is_err());
+        let linked = [Line {source:"brief-note original".into(), words:"Heading\nAn exact excerpt.".into(), ..lines[0].clone()}];
+        let check = |passage: &str| interpret(&row, &linked, &json!({"index":0,"summary":"Check","passage":passage}).to_string());
+        assert!(check("Invented.").is_err());
+        let answer = check("An exact excerpt.").unwrap().unwrap();
+        assert_eq!(answer["evidence"]["words"], "An exact excerpt.");
+        assert_eq!(answer["evidence"]["call"], "original");
         let mut restored: Selection = serde_json::from_value(json!(row)).unwrap();
         assert!(!restored.due(300001));
         restored.finding = Some(json!({"private":"promise"}));
