@@ -328,6 +328,29 @@ impl RecordedCall {
         upcoming: &Meeting,
         mine: &BTreeSet<String>,
     ) -> bool {
+        self.matches_invitation(company, event, upcoming, mine, true)
+    }
+
+    // A distinctive title can narrow a list. Only a series, the same
+    // invitation or a known address can carry evidence into a review.
+    pub fn linked_to(
+        &self,
+        company: &str,
+        event: &str,
+        upcoming: &Meeting,
+        mine: &BTreeSet<String>,
+    ) -> bool {
+        self.matches_invitation(company, event, upcoming, mine, false)
+    }
+
+    fn matches_invitation(
+        &self,
+        company: &str,
+        event: &str,
+        upcoming: &Meeting,
+        mine: &BTreeSet<String>,
+        allow_title: bool,
+    ) -> bool {
         if company.is_empty()
             || self.company.as_deref() != Some(company)
             || !matches_home(&self.facts, Some(company))
@@ -338,7 +361,7 @@ impl RecordedCall {
         }
         let Some(past) = self.facts.filing.as_ref().and_then(|f| f.meeting.as_ref()) else {
             return (!event.trim().is_empty() && self.facts.event_id.as_deref() == Some(event))
-                || (self.facts.title.as_deref() == Some(&upcoming.title)
+                || (allow_title && self.facts.title.as_deref() == Some(&upcoming.title)
                     && distinctive(&upcoming.title));
         };
         if upcoming
@@ -351,7 +374,7 @@ impl RecordedCall {
         let invited = upcoming.others(mine);
         past.others(mine)
             .iter()
-            .any(|p| invited.iter().any(|q| q.email == p.email))
+            .any(|p| invited.iter().any(|q| p.email.contains('@') && q.email == p.email))
     }
 
     /// Only attach conversation, invitation and filing data from this same home.
@@ -513,6 +536,7 @@ mod tests {
         assert!(!matches(&row, &next)); // display name alone
         row.facts.title = Some(next.title.clone());
         assert!(matches(&row, &next));
+        assert!(!row.linked_to("a", "event", &next, &BTreeSet::new()));
         assert!(!row.earlier_for("b", "event", &next, &BTreeSet::new()));
         assert!(!row.earlier_for(
             "a",
@@ -539,6 +563,7 @@ mod tests {
         }
         row.facts.event_id = Some("event".into());
         assert!(matches(&row, &next));
+        assert!(row.linked_to("a", "event", &next, &BTreeSet::new()));
         let me = Person::new("me@example.org", "Me");
         next.attendees = vec![me.clone(), Person::new("lee@new.example", "Lee")];
         next.series = Some("next".into());
@@ -553,6 +578,7 @@ mod tests {
         assert!(!matches(&row, &next)); // names, self and old event id cannot override different guests
         next.series = past.series.take();
         assert!(matches(&row, &next));
+        assert!(row.linked_to("a", "event", &next, &BTreeSet::new()));
         next.series = None;
         next.attendees[1] = Person::new("lee@old.example", "L");
         assert!(matches(&row, &next));

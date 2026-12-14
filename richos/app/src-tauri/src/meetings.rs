@@ -475,6 +475,7 @@ struct Inner {
     prompt_prepares: bool,
     prompt_number: u64,
     earlier_ready: bool,
+    earlier_revision: u64,
 }
 
 /// The level reader: its pid (to end it) and its stdin (dropping it also ends it).
@@ -563,6 +564,7 @@ pub fn start(app: &AppHandle) {
             prompt_prepares: false,
             prompt_number: 0,
             earlier_ready: false,
+            earlier_revision: 0,
         }),
     });
     app.manage(meetings.clone());
@@ -722,7 +724,10 @@ impl Meetings {
         self.apply(actions);
         self.invalidate_invites();
         if recovery_changed { self.publish_state(); }
-        if changed || invitations_changed { drop(self.app.emit("meeting-agenda-changed", ())); }
+        if changed || invitations_changed {
+            refresh_earlier(&self.app);
+            drop(self.app.emit("meeting-agenda-changed", ()));
+        }
     }
 
     fn calendar_command(&self, service: &Path) -> Command {
@@ -937,19 +942,7 @@ impl Meetings {
         // Hidden too: the page fades the panel out and then reports 0 x 0, which hides the window.
         logged("the panel event", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
         // Never wait for history on the monitor or delay Take Notes.
-        if let Some(number) = prompt {
-            let app = self.app.clone();
-            std::thread::spawn(move || {
-                let Some(calls) = crate::call_filing_host::get(&app) else { return };
-                if !calls.prepared_list(number) { return; }
-                let Ok(m) = meetings(&app) else { return };
-                let mut inner = m.inner.lock().unwrap();
-                if inner.prompt_number != number { return; }
-                inner.earlier_ready = true;
-                drop(inner);
-                logged("earlier calls", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
-            });
-        }
+        if prompt.is_some() {refresh_earlier(&self.app);}
     }
 
     /// The capture companion's processes this app started and is holding now (the watcher, the
@@ -2573,6 +2566,32 @@ pub(super) fn agenda(app: &AppHandle) -> (Vec<CalendarMeeting>, Option<MeetingFa
         _ => None,
     };
     (events, active.map(|run| run.facts(0)), writing)
+}
+
+// Called on durable changes as well as invitation refresh. A slow older
+// read cannot put the ready label back after a newer change.
+pub(crate) fn refresh_earlier(app: &AppHandle) {
+    let Ok(m) = meetings(app) else { return };
+    let (number, revision, was_ready) = {
+        let mut inner = m.inner.lock().unwrap();
+        if !inner.prompt_prepares || !matches!(inner.view, PanelView::Prompt { .. }) {return;}
+        inner.earlier_revision += 1;
+        let was_ready = std::mem::take(&mut inner.earlier_ready);
+        (inner.prompt_number,inner.earlier_revision,was_ready)
+    };
+    if was_ready {
+        logged("updating earlier calls", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
+    }
+    std::thread::spawn(move || {
+        let Some(calls) = crate::call_filing_host::get(&m.app) else {return};
+        if !calls.prepared_list(number) {return;}
+        let mut inner = m.inner.lock().unwrap();
+        if inner.prompt_number != number || inner.earlier_revision != revision ||
+            !matches!(inner.view, PanelView::Prompt { .. }) {return;}
+        inner.earlier_ready = true;
+        drop(inner);
+        logged("earlier calls", m.app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
+    });
 }
 
 /// Accept only the current prompt. No event id or company supplied by the window.
