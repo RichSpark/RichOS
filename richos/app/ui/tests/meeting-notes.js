@@ -759,6 +759,44 @@ async function main() {
     await page.close();
   });
 
+  await run.check("Earlier calls never guesses the invitation or exposes another company's calls", async () => {
+    const page = await open("dark", {});
+    await page.evaluate(() => {
+      const companies = [{id:"a",name:"Able"},{id:"b",name:"Baker"}];
+      const rows = companies.map(c => ({id:c.id,companyId:c.id,companyName:c.name,title:"Weekly",
+        startsAt:Date.UTC(2026,9,10),endsAt:Date.UTC(2026,9,10)+30000,missing:0,ready:true,recordings:1}));
+      const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
+      bridge.invoke=async (cmd,args)=>{
+        if (cmd==="call_history_rows") return {rows, companies, earlier:args.prompt===7 ?
+          {company:"b",ids:["a","b"],title:"Orchid review"} : {company:null,ids:[],reason:"No invitation."}};
+        if (cmd==="call_history_rendered") return;
+        return invoke(cmd,args);
+      };
+      window.RichBriefAsk=async (company,text,_query,_coverage,current)=>{
+        if (current()) window.requested={company,text};
+      };
+      window.RichCallFiling.openEarlier("",[],7);
+    });
+    await page.waitForSelector('[data-cc-row="b"]');
+    assertEqual(await page.locator(".cc-call").count(),1);
+    const blindside = page.getByRole("button",{name:"What might blindside me?"});
+    await blindside.click();
+    const requested = await page.evaluate(()=>window.requested);
+    assertEqual(requested.company,"b");
+    assert(requested.text.includes("2026") && !requested.text.includes("Orchid review"), "use dates, never instructions from the invitation");
+    await page.evaluate(()=>window.RichCallFiling.openEarlier("",[],8));
+    await page.getByText("No invitation.").waitFor();
+    assertEqual(await page.locator(".cc-call").count(),0);
+    await blindside.click();
+    assertEqual(await page.inputValue(".cc-question select"),"");
+    assert(await page.isDisabled("#cc-send-question"), "no implicit destination");
+    await page.getByRole("button",{name:"Cancel",exact:true}).click();
+    await page.getByRole("button",{name:"Find earlier calls"}).click();
+    await page.waitForSelector("#cc-query:focus");
+    assertEqual(await page.locator(".cc-call").count(),2);
+    await page.close();
+  });
+
   await run.check("Ask Rich fixes the company before sending, including for an empty search", async () => {
     const page = await open("light", {});
     await page.evaluate(() => {

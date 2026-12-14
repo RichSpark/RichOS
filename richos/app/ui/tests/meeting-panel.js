@@ -159,6 +159,22 @@ async function main() {
     return "scheduled and unscheduled prompts, Starting…, Recording meeting 0:42, a problem";
   });
 
+  await run.check("Earlier calls uses the current prompt without accepting or declining", async () => {
+    const page = await open(browser);
+    await say(page, "meeting-panel", {...UNSCHEDULED, prompt:7});
+    assertEqual(await text(page, ".fl-earlier"), "Earlier calls · not prepared");
+    await page.click(".fl-earlier");
+    await say(page, "meeting-panel", {...SCHEDULED, prompt:8});
+    await page.locator('[data-act="take"]').focus();
+    await say(page, "meeting-panel", {...SCHEDULED, prompt:8, earlierReady:true});
+    assertEqual(await page.evaluate(() => document.activeElement.dataset.act), "take");
+    assertEqual(await text(page, ".fl-earlier"), "Earlier calls");
+    await page.click(".fl-earlier");
+    assertEqual(await calls(page, "meeting_earlier"), [{prompt:7},{prompt:8}]);
+    assertEqual(await calls(page, "meeting_answer"), []);
+    await page.close();
+  });
+
   await run.check("the answers reach Rust, and Not this one or Escape puts the prompt aside, never away", async () => {
     const page = await open(browser);
     await say(page, "meeting-panel", SCHEDULED);

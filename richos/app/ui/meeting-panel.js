@@ -282,8 +282,12 @@ window.RichMeetingPanel = (function () {
     clearTimeout(doneTimer);
     doneTimer = setTimeout(function () { invoke("meeting_question_done"); }, 6000);   // it leaves by itself
   }
+  function earlierLabel() {
+    return state.earlierReady ? "Earlier calls" : "Earlier calls · not prepared";
+  }
   function promptCard() {
-    card(state.title, state.sub, [{ label: "Take Notes", act: "take", primary: true }, { label: "Not this one", act: "aside" }], true, companyLine(state.filing));
+    const earlier = state.prompt ? '<button type="button" class="desk-btn fl-earlier" data-act="earlier">' + earlierLabel() + '</button>' : "";
+    card(state.title, state.sub, [{ label: "Take Notes", act: "take", primary: true }, { label: "Not this one", act: "aside" }], true, companyLine(state.filing) + earlier);
   }
   function render(next) {
     var prev = state; state = next || { view: "hidden" };
@@ -292,7 +296,12 @@ window.RichMeetingPanel = (function () {
     if (state.view !== "ask") clearTimeout(doneTimer);
     switch (state.view) {
       case "prompt":
-        if (prev.view === "prompt" && prev.title === state.title && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing)) return;   // the same prompt: keep the bar
+        if (prev.view === "prompt" && prev.title === state.title && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
+          // A completed local lookup must not take focus or unfold a set-aside prompt.
+          const earlier = fl.querySelector(".fl-earlier");
+          if (earlier) earlier.textContent = earlierLabel();
+          return;
+        }
         picking = false;
         promptCard();
         if (state.finding) findingLine();
@@ -351,6 +360,9 @@ window.RichMeetingPanel = (function () {
     var act = b.dataset.act;
     if (act === "pick") { picking = !picking; openFold(); redraw(); return; }
     if (act === "later" || act === "done") { clearTimeout(doneTimer); return invoke("meeting_question_done"); }
+    if (act === "earlier") {
+      return tauri?.core.invoke("meeting_earlier", {prompt:state.prompt}).catch(panelError);
+    }
     if (act === "open-call") {
       clearTimeout(doneTimer);
       invoke("meeting_open_call", { call: state.question && state.question.call });

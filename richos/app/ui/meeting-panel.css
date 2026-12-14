@@ -172,3 +172,5 @@ body { font-family: var(--font); }
 /* The prompt has wider insets. Interpolating its padding on the first recording
    frame would slide both buttons under the pointer for half a second. */
 #fl.is-rec{transition:background-color .35s ease,border-color .35s ease,border-radius .5s ease}
+
+#fl .fl-earlier { display:block; margin-top:8px; max-width:100%; white-space:normal; text-align:left; }

@@ -220,7 +220,7 @@
 
   let filter = "", term = "", results = null, searching = false, searchFailure = false;
   let queryTicket = 0, queryTimer, unmatched = false;
-  let earlier = null;
+  let earlier = null, promptNumber = null;
   const matchesFilter = c => !filter || (filter === "!gaps" ? !c.ready || c.interrupted || c.missing > 0 : c.companyId === filter);
   const resultKey = c => JSON.stringify([c.companyId, c.id]);
   const visibleRows = () => history.rows.filter(c => matchesFilter(c) &&
@@ -420,7 +420,7 @@
           calls.querySelector(".cc-question select")?.focus();
           return;
         }
-        earlier = null;
+        earlier = promptNumber = null;
         changeSearch(term, id, true);
         calls.querySelector('.cc-filters [aria-pressed="true"]')?.focus({preventScroll:true});
       };
@@ -447,7 +447,7 @@
       retry.onclick = () => changeSearch(term, filter, true);
       failure.append(retry);
       parent.append(failure);
-    } else if (!count && history.rows.length) {
+    } else if (!count && history.rows.length && !(promptNumber && !term.trim())) {
       const empty = document.createElement("p");
       empty.setAttribute("role", "status");
       empty.textContent = unmatched ? "Close the quotation marks in your search." : term.trim() ? "No calls match “" + term.trim() + "”." : "No calls in this view.";
@@ -459,16 +459,77 @@
   // A prompt supplies logical call IDs. Read the current company and
   // order from history even when the list is already open. An empty
   // selection must never broaden to all of the company's calls.
-  function openEarlier(company, ids) {
-    if (typeof company !== "string" || !company.trim() || company === "!gaps" ||
+  function openEarlier(company, ids, prompt = null) {
+    if (prompt != null && (!Number.isSafeInteger(prompt) || prompt <= 0)) return false;
+    if ((prompt === null && (typeof company !== "string" || !company.trim() || company === "!gaps")) ||
         !Array.isArray(ids) || !ids.every(id => typeof id === "string" && id)) return false;
     leaveHistory();
+    promptNumber = prompt;
     earlier = new Set(ids);
     filter = company;
     page.scrollTop = 0;
     if (page.hidden) window.RichNavRail.showPage("brief");
     else loadHistory();
     return true;
+  }
+
+  function earlierOptions(parent, count) {
+    if (!promptNumber) return;
+    const match = history.earlier;
+    const reason = match.reason || (!earlier.size || (!count && !term.trim()) ? "The earlier calls are no longer available." : "");
+    const options = document.createElement("div");
+    options.className = "cc-earlier-options";
+    if (reason) {
+      const line = document.createElement("p");
+      line.setAttribute("role","status");
+      line.textContent = reason;
+      options.append(line);
+      const find = document.createElement("button");
+      find.type = "button";
+      find.className = "desk-btn";
+      find.textContent = "Find earlier calls";
+      find.onclick = () => {
+        if (parent.querySelector(".cc-asking")) return $("cc-question-text")?.focus();
+        earlier = promptNumber = null;
+        changeSearch("", filter, true);
+        $("cc-query").focus();
+      };
+      options.append(find);
+    }
+    if (history.companies?.length) {
+      const question = document.createElement("button");
+      question.type = "button";
+      question.className = "desk-btn";
+      question.textContent = "What might blindside me?";
+      question.onclick = () => {
+        if (parent.querySelector(".cc-asking")) return $("cc-question-text")?.focus();
+        // Use dates from the matched rows. An organizer controls the title,
+        // so it must not become a user instruction sent to Rich.
+        const dates = reason ? [] : history.rows.filter(r => r.companyId === filter && !r.personal && earlier.has(r.id))
+          .slice(0, 3).map(r => dayFormat.format(r.startsAt) + " at " + timeFormat.format(r.startsAt));
+        const text = dates.length ? "What might blindside me in my next meeting? Start with our earlier calls on " +
+          dates.join(", ") + ". Check later decisions across this company too." : "What might blindside me?";
+        const company = filter, prompt = promptNumber;
+        if (company && dates.length) {
+          question.disabled = true;
+          window.RichBriefAsk(company, text, "", companyCoverage(company),
+            () => question.isConnected && !page.hidden && filter === company && prompt === promptNumber)
+            .catch(() => { if (question.isConnected) { question.disabled = false; edit(); } });
+        } else edit();
+        // Without a reliable match, ask the CEO to supply the missing topic or company.
+        function edit() {
+          parent.querySelector(".cc-ask")?.click();
+          const input = $("cc-question-text");
+          if (input) {
+            input.value = text;
+            input.dispatchEvent(new Event("input"));
+            if (company) input.focus();
+          }
+        }
+      };
+      options.append(question);
+    }
+    parent.append(options);
   }
 
   function openSearchHit(hit, back) {
@@ -490,9 +551,24 @@
       calls.innerHTML = '<p role="status" id="cc-calls-h">Loading calls…</p>';
     }
     try {
-      const next = await bridge.invoke("call_history_rows");
+      const prompt = promptNumber;
+      const next = await bridge.invoke("call_history_rows", {prompt});
       if (request !== listRequest) return;
       if (!next?.rows) throw Error();
+      if (prompt && prompt === promptNumber) {
+        const match = next.earlier;
+        if (!Array.isArray(match?.ids)) throw Error();
+        const destination = next.companies?.some(c => c.id === match.company) ? match.company : "";
+        if (destination !== filter && history) {
+          // A choice on the prompt must never carry a draft or search to a new company.
+          term = "";
+          results = null;
+          calls.querySelector(".cc-search")?.remove();
+          if (selected) closeSheet();
+        }
+        filter = destination;
+        earlier = new Set(filter && !match.reason ? match.ids : []);
+      }
       history = next;
       if (term.trim()) changeSearch(term, filter, true, sheetCall ? listScroll : list?.scrollTop);
       if (paletteHit) {
@@ -568,6 +644,7 @@
       showReadProblem(calls, "Some calls could not be read.");
     }
     if (!rows.length) {
+      earlierOptions(calls, 0);
       if (!history.unavailable && !history.rows.length) calls.insertAdjacentHTML("beforeend", '<p class="cc-empty">No recorded calls yet.</p>');
       list = null;
       return;
@@ -592,6 +669,7 @@
     space.style.height = listHeight + "rem";
     list.append(space);
     calls.append(list);
+    earlierOptions(calls, rows.length);
     list.addEventListener("scroll", drawRows, { passive: true });
     list.addEventListener("keydown", navigateRows);
     list.scrollTop = scroll;
@@ -1086,6 +1164,7 @@
       if (key !== captureState && !page?.hidden) loadHistory();
       captureState = key;
     });
+    bridge.listen("earlier-calls", event => openEarlier("", [], event.payload ?? event));
     bridge.listen("call-filing-open", (event) => {
       const id = event && event.payload !== undefined ? event.payload : event;
       refresh().then(() => openWhereItLives(id));
@@ -1097,7 +1176,7 @@
   function leaveHistory() {
     queryTicket++;
     clearTimeout(queryTimer);
-    earlier = null;
+    earlier = promptNumber = null;
     filter = term = "";
     searching = unmatched = searchFailure = false;
     results = paletteHit = returnFromPalette = null;
