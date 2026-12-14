@@ -477,10 +477,7 @@
     records.className = "rb-dated";
     records.setAttribute("aria-label", "Meeting passages · newest first");
     const extra = document.createElement("details");
-    const summary = part(extra, "summary", "More");
-    const arrow = part(summary, "span", " ›");
-    arrow.setAttribute("aria-hidden", "true");
-    extra.ontoggle = () => { arrow.textContent = extra.open ? " ‹" : " ›"; };
+    part(extra, "summary", "More");
     cards.sort((a,b) => Number(b.dataset.recorded) - Number(a.dataset.recorded));
     for (const [index, card] of cards.entries()) {
       const parent = card.parentElement;
@@ -496,7 +493,16 @@
       target.append(card);
       if (parent !== body && !parent.textContent.trim() && !parent.children.length) parent.remove();
     }
-    if (cards.length > 3) records.append(extra);
+    // The lead and the verified passages stay in view. Preserve the rest of
+    // the original markdown in order without duplicating controls or text.
+    extra.className = "rb-more";
+    const prose = document.createElement("div");
+    for (const node of [...body.children]) {
+      if (node !== lead && node.matches(".tl-md-p,ul,ol,h1,h2,h3,h4,h5,h6,pre,blockquote,table") &&
+          !node.querySelector("button,input,textarea,select,[role=alert]")) prose.append(node);
+    }
+    if (prose.childElementCount) extra.append(prose);
+    if (extra.childElementCount > 1) records.append(extra);
     lead.after(records);
   }
 

@@ -254,7 +254,6 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 .cc-coverage { padding: .6rem 1rem; color: var(--ink-soft); line-height: 1.4; }
 
 .rb-dated { margin-block: 1rem; font-size: 1rem; }
-.rb-dated summary { cursor: pointer; color: var(--gold-text); }
 /* Keep questions with a verified passage in the conversation's normal reading column. */
 .rb-answer:has(.rb-verified) > .tl-md-p:first-child { font: inherit; font-size: 1.125rem; font-weight: 650; line-height: 1.5; color: var(--ink); }
 .rb-answer .rb-source.rb-verified { margin: .2rem 0 .9rem; padding: 2px 0 2px 14px; border: 0; border-left: 2px solid var(--line-control); border-radius: 0; background: none; }
@@ -264,7 +263,6 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 .rb-verified .rb-open-transcript:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .rb-verified .rb-words { margin-top: 2px; font-size: 1.125rem; line-height: 1.5; color: var(--ink); }
 .rb-verified .desk-btn { margin-top: .4rem; }
-.rb-dated summary { display: inline-block; color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; }
 
 .cc-earlier-options { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .5rem; }
 .cc-earlier-options p { flex-basis: 100%; color: var(--ink-soft); line-height: 1.5; }
@@ -272,3 +270,10 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 #brief-page .desk-btn { color: var(--ink); white-space: nowrap; }
 #brief-page .desk-btn:hover { border-color: var(--gold); background: var(--gold-soft); }
 #brief-page .desk-btn--primary, #brief-page .desk-btn--primary:hover { color: var(--on-gold); background: var(--gold); }
+.rb-dated .rb-more { font-size: 1rem; color: var(--ink-soft); }
+.rb-dated .rb-more summary { display: inline-block; cursor: pointer; color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; list-style: none; }
+.rb-dated .rb-more summary::-webkit-details-marker { display: none; }
+.rb-dated .rb-more summary::after { content: " ›"; }
+.rb-dated .rb-more[open] summary::after { content: " ‹"; }
+.rb-dated .rb-more > div { margin-top: .5rem; font-size: 1.125rem; line-height: 1.55; color: var(--ink); }
+.rb-dated .rb-more p { margin: 0 0 .5rem; }
