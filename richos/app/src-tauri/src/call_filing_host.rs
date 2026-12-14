@@ -1142,7 +1142,7 @@ pub fn call_history_rows(app: AppHandle, prompt: Option<u64>) -> Result<Value, S
         let mut list = calls.history_rows()?;
         if let Some(id) = prompt {
             list["earlier"] = calls.earlier(id).unwrap_or_else(|_| json!({
-                "company":null, "ids":[], "reason":"The meeting changed. Open its prompt again or find a call."
+                "expired":true, "company":null, "ids":[], "reason":"The meeting changed. Open its prompt again or find a call."
             }));
         }
         Ok(list)

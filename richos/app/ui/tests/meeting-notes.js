@@ -806,6 +806,48 @@ async function main() {
     await page.close();
   });
 
+  await run.check("Take Notes keeps the earlier passage open until the call moves", async () => {
+    const page = await open("dark", {});
+    await page.evaluate(() => {
+      const companies = [{id:"a",name:"Able"},{id:"b",name:"Baker"}];
+      const row = {id:"prior",companyId:"b",companyName:"Baker",title:"Earlier discussion",
+        startsAt:Date.UTC(2026,9,10),endsAt:Date.UTC(2026,9,10)+30000,missing:0,ready:true,recordings:1};
+      const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
+      bridge.invoke=async (cmd,args)=>{
+        if (cmd==="call_history_rows") {
+          const rows = [window.moved ? {...row,companyId:"a",companyName:"Able"} : row, {...row,id:"other"}];
+          return {rows, companies, earlier:!args.prompt ? null : window.started ?
+            {expired:true,company:null,ids:[],reason:"Expired"} : {company:"b",ids:["prior"]}};
+        }
+        if (cmd==="call_history_notes") return "Confirmed offer";
+        if (cmd==="call_history_rendered") return;
+        return invoke(cmd,args);
+      };
+      window.RichCallFiling.openEarlier("",[],9);
+    });
+    await page.click('[data-cc-row="prior"]');
+    const note = page.locator(".cc-sheet .tl-prose").filter({hasText:"Confirmed offer"});
+    await note.waitFor();
+    await page.evaluate(()=>{
+      window.started=true;
+      window.__RICHOS_MOCK__.meetingSet({recording:true,startedAt:Date.now()});
+    });
+    await page.locator(".cc-earlier-options").waitFor({state:"detached"});
+    assert(await note.isVisible(),"recording closed the passage");
+    await page.click("[data-cc-back]");
+    assertEqual(await page.textContent("#cc-calls-h span"), "1");
+    assertEqual(await page.locator('.cc-filters [aria-pressed="true"]').textContent(),"Baker");
+    await page.click('[data-cc-row="prior"]');
+    await note.waitFor();
+    await page.evaluate(()=>{
+      window.moved=true;
+      window.__RICHOS_MOCK__.callFiled("prior");
+    });
+    await page.locator(".cc-sheet").waitFor({state:"hidden"});
+    assertEqual(await page.locator(".cc-call").count(),0);
+    await page.close();
+  });
+
   await run.check("Ask Rich fixes the company before sending, including for an empty search", async () => {
     const page = await open("light", {});
     await page.evaluate(() => {

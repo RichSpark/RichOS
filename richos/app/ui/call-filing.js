@@ -555,7 +555,15 @@
       const next = await bridge.invoke("call_history_rows", {prompt});
       if (request !== listRequest) return;
       if (!next?.rows) throw Error();
-      if (prompt && prompt === promptNumber) {
+      if (prompt && prompt === promptNumber && next.earlier?.expired && history?.earlier && filter &&
+          next.companies?.some(c => c.id === filter)) {
+        // The CEO may be reading a passage when Take Notes retires the
+        // prompt. Keep the existing company filter and selection, but drop
+        // the pre-call action. Recheck each row against its current home.
+        promptNumber = null;
+        earlier = new Set(next.rows.filter(c => c.companyId === filter && !c.personal && earlier.has(c.id))
+          .map(c => c.id));
+      } else if (prompt && prompt === promptNumber) {
         const match = next.earlier;
         if (!Array.isArray(match?.ids)) throw Error();
         const destination = next.companies?.some(c => c.id === match.company) ? match.company : "";
