@@ -1115,11 +1115,15 @@ pub struct ToolRequest {
 /// checked here; the app resolves the company and the call and refuses what it cannot.
 pub fn tool_request(state_root: &Path, entity: &str, thread: &str, tool: &str, arguments: serde_json::Value, wait: std::time::Duration) -> Result<serde_json::Value, String> {
     let text = |key: &str, max: usize| arguments[key].as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= max);
+    let notes = tool == crate::brief_changes::TOOL;
+    if notes {
+        crate::brief_changes::check_arguments(&arguments)?;
+    }
     let allowed: &[&str] = if tool == FILE_CALL_TOOL { &["company", "call"] } else { &["company", "person"] };
-    if !arguments.is_object() || arguments.as_object().is_some_and(|o| o.keys().any(|k| !allowed.contains(&k.as_str()))) {
+    if !notes && (!arguments.is_object() || arguments.as_object().is_some_and(|o| o.keys().any(|k| !allowed.contains(&k.as_str())))) {
         return Err(format!("{tool} takes only {}.", allowed.join(" and ")));
     }
-    if text("company", 200).is_none() {
+    if !notes && text("company", 200).is_none() {
         return Err("Name the company as he said it or \"Not a company call\".".into());
     }
     if tool == CALL_RULE_TOOL && text("person", 300).is_none() {
@@ -1137,6 +1141,10 @@ pub fn tool_request(state_root: &Path, entity: &str, thread: &str, tool: &str, a
             return serde_json::from_slice(&bytes).map_err(|e| e.to_string());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if notes {
+        // Never confirmed without the app's answer: a change is said only after its durable write.
+        return Ok(serde_json::json!({"status": "unconfirmed", "say": "RichOS has not confirmed the change yet. Do not tell him it is saved; look at brief-changes.json in a moment."}));
     }
     Ok(serde_json::json!({"status": "in_progress", "say": "RichOS is doing it now. The call's filing line shows where it went when it is done."}))
 }
@@ -1530,6 +1538,23 @@ mod tests {
 
     /// Rich's request waits for the app, carries only the arguments the tool takes, and comes
     /// back with what the app did; the company he names resolves by name or the short name.
+    /// The notes tool rides the same request: the app answers it, and without that answer Rich is
+    /// told nothing was confirmed (a change is said only after its durable write).
+    #[test]
+    fn a_notes_change_goes_to_the_app_and_is_never_saved_without_its_answer() {
+        let root = std::env::temp_dir().join(format!("richos-notes-tool-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&root));
+        let tool = crate::brief_changes::TOOL;
+        assert!(tool_request(&root, "lumen", "thr_1", tool, serde_json::json!({"action": "correct", "before": "a"}), std::time::Duration::ZERO).is_err());
+        assert!(tool_request(&root, "lumen", "thr_1", tool, serde_json::json!({"action": "undo", "change": "c1", "company": "other"}), std::time::Duration::ZERO).is_err());
+        let unanswered = tool_request(&root, "lumen", "thr_1", tool, serde_json::json!({"action": "undo", "change": "c1"}), std::time::Duration::ZERO).unwrap();
+        assert_eq!(unanswered["status"], "unconfirmed");
+        let left = pending_requests(&root);
+        assert_eq!(left.len(), 1);
+        assert_eq!((left[0].tool.as_str(), left[0].entity_id.as_str(), left[0].thread_id.as_str()), (tool, "lumen", "thr_1"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn richs_request_reaches_the_app_and_its_answer_comes_back() {
         let root = std::env::temp_dir().join(format!("richos-call-tool-{}", std::process::id()));

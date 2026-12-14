@@ -1443,9 +1443,11 @@ async function main() {
     // neither needs a px declaration.
     // `writing-notice.css` (the RichScribe writing panel, shared by its menu and Settings) sizes
     // every line in `rem`, none below 1rem.
+    // `call-actions.css` (Correct, Done and Undo on a call's page, round 148) sizes every line in
+    // `rem`, none below 1rem.
     assertEqual(
       SOURCES.styleSources(),
-      ["fonts/fonts.css", "style.css", "rich-profile.css", "assets/app-icons/richscribe-glyph.css", "chat-list.css", "cleaner.css", "writing-notice.css", "search-folder-settings.css", "speckle.css", "splash.css", "openings.css", "home.css", "instructions-update.css", "terminal-and-git.css", "suite-tools.css", "video-anywhere.css", "context-meter.css", "keep-alive.css", "richos-monitor.css", "call-filing.css", "meeting-choices.css", "dictation-overlay.css", "meeting-panel.css"],
+      ["fonts/fonts.css", "style.css", "rich-profile.css", "assets/app-icons/richscribe-glyph.css", "chat-list.css", "cleaner.css", "writing-notice.css", "search-folder-settings.css", "speckle.css", "splash.css", "openings.css", "home.css", "instructions-update.css", "terminal-and-git.css", "suite-tools.css", "video-anywhere.css", "context-meter.css", "keep-alive.css", "richos-monitor.css", "call-filing.css", "meeting-choices.css", "call-actions.css", "dictation-overlay.css", "meeting-panel.css"],
       "the shipped windows have a different set of stylesheets from the declared list"
     );
     // THE TWO DERIVATIONS ARE JOINED, the way `lib/harness.js` joins its two PNG decoders: a

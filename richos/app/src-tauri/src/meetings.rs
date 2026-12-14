@@ -1824,13 +1824,16 @@ impl Meetings {
         let engine = state.engine_dir.lock().unwrap().clone();
         let (annotated, citations) = meeting_notes::brief_sources(transcripts)
             .unwrap_or_else(|_| (transcript.to_owned(), Default::default()));
-        let prompt = meeting_notes::writer_prompt(&engine, facts, &annotated)
+        // His confirmed changes to this meeting's notes: the writer is told them, and the write
+        // below reapplies each one or keeps the confirmed notes (`brief_changes`).
+        let confirmed = richos_core::brief_changes::confirmed(dir);
+        let prompt = meeting_notes::writer_prompt(&engine, facts, &annotated, &confirmed)
             .map_err(|err| format!("meeting writer instructions could not be loaded: {err}"))?;
         let input = richos_core::bug_report::writer_input(&prompt, None);
         let answer = crate::bug_report::ask_rich_within(&self.app, &bin, folder.as_deref(), dir, &input, BRIEF_DEADLINE)?;
         let brief = meeting_notes::accept_brief(&answer)?;
         let brief = meeting_notes::link_brief_sources(&brief, &citations);
-        meeting_notes::write_brief(dir, &brief).map(|_| ()).map_err(|e| format!("brief.md could not be written: {e}"))
+        richos_core::brief_changes::write_regenerated(dir, &brief).map(|_| ())
     }
 
     /// Rich says it, in the conversation and company captured at meeting start, as a visible

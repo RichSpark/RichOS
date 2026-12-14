@@ -140,6 +140,9 @@ pub fn tools() -> Value {
         ,{"name":crate::call_filing::CALL_RULE_TOOL,
           "description":"Remember which of the CEO's companies calls with a person belong to (or \"Not a company call\"), as he stated it. Upcoming calls with that person are filed there from the next calendar sync. Does not move a call already filed; use file_call for that.",
           "inputSchema":{"type":"object","required":["person","company"],"properties":{"person":{"type":"string"},"company":{"type":"string"}},"additionalProperties":false}}
+        ,{"name":crate::brief_changes::TOOL,
+          "description":"Change a meeting's notes in this company the one way RichOS saves them: correct a passage, mark an item done on the CEO's word or undo a change (which reopens a done item). recording is any recording folder name of the meeting in this company's meeting folder; without it, the call whose notes are in this conversation. correct: before exactly as brief.md has it, appearing once and after. done: item exactly as brief.md has it and on, the date it was done when he gave one, written like 13 October 2026 (else today). undo: change, the id from the answer or brief-changes.json. said: his words. Nothing changed unless status is saved; the answer gives the exact before and after.",
+          "inputSchema":{"type":"object","required":["action"],"properties":{"action":{"enum":["correct","done","undo"]},"recording":{"type":"string"},"before":{"type":"string"},"after":{"type":"string"},"item":{"type":"string"},"on":{"type":"string"},"change":{"type":"string"},"said":{"type":"string"}},"additionalProperties":false}}
         ,{"name":"sessions","description":"List recorded native Rich and Stu sessions in this company and conversation.",
           "inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}
         ,{"name":"transcript","description":"Read original native session JSONL directly, including live messages, tool calls and results. No peer request or turn lock. Defaults to the latest 64 KiB; use byte offsets to page earlier content. Optional worker selects a native subagent transcript within that session.",
@@ -214,7 +217,7 @@ pub fn call(
             .map_err(|error| error.to_string());
     }
     if name == crate::codex_bridge::TOOL {return crate::codex_bridge::call(scope_path,&read_scope(scope_path)?,arguments)}
-    if name == crate::call_filing::FILE_CALL_TOOL || name == crate::call_filing::CALL_RULE_TOOL {
+    if name == crate::call_filing::FILE_CALL_TOOL || name == crate::call_filing::CALL_RULE_TOOL || name == crate::brief_changes::TOOL {
         let scope = read_scope(scope_path)?;
         return crate::call_filing::tool_request(&scope.state_root, &scope.entity_id, &scope.thread_id, name, arguments, std::time::Duration::from_secs(20));
     }
@@ -826,7 +829,7 @@ mod tests {
         let peer_tools = ["send", "delegate", crate::codex_bridge::TOOL];
         // Rich's two call-filing tools act through the app; the company and conversation they
         // act in are the host's, never an argument.
-        let call_tools = [crate::call_filing::FILE_CALL_TOOL, crate::call_filing::CALL_RULE_TOOL];
+        let call_tools = [crate::call_filing::FILE_CALL_TOOL, crate::call_filing::CALL_RULE_TOOL, crate::brief_changes::TOOL];
         assert_eq!(listed.len(), read_only.len() + peer_tools.len() + call_tools.len());
         for name in call_tools {
             let tool = listed.iter().find(|tool| tool["name"] == name).unwrap();

@@ -23,6 +23,7 @@
 
 use crate::AppState;
 use richos_core::read_view::SpineView;
+use richos_core::brief_changes as bc;
 use richos_core::call_filing::{self as cf, Call, CallState, Calls, Company, Decision, Filing, Home, Meeting, Rung};
 use richos_core::ledger::AttentionTier;
 use richos_core::call_history::{brief_title, History};
@@ -758,6 +759,9 @@ impl CallFiling {
     }
 
     fn serve(&self, request: &cf::ToolRequest) -> Value {
+        if request.tool == bc::TOOL {
+            return self.serve_notes(request);
+        }
         let refuse = |say: &str| json!({"status": "refused", "say": say});
         let companies = self.companies();
         let said = request.arguments["company"].as_str().unwrap_or("");
@@ -1296,6 +1300,132 @@ fn history_labels<'a>(
 #[richos_command::command]
 pub fn call_history_search(app: AppHandle, query: String, company: Option<String>) -> Result<Value, String> {
     measured_history("RichBrief search", || filing(&app)?.search_history(&query, company.as_deref()))
+}
+
+// ---- one write for a correction, Done and Undo (brief_changes; PRD section 2, review B1) ---------
+
+impl CallFiling {
+    /// The meeting's first recording folder, in `company`'s meeting folder (his own area for
+    /// `None`), from a recording folder name. Never a path from a window or from Rich.
+    fn notes_folder(&self, company: Option<&str>, recording: &str) -> Result<PathBuf, bc::Refused> {
+        if company.is_some_and(|id| !self.companies().iter().any(|c| c.id == id)) {
+            return Err(bc::Refused::NoMeeting);
+        }
+        let zone = meeting_notes::meeting_zone(&self.corpus(), company);
+        let first = bc::first_recording(&zone, recording).ok_or(bc::Refused::NoMeeting)?;
+        let facts = meeting_notes::read_facts(&first).ok_or(bc::Refused::NoMeeting)?;
+        if facts.entity.as_deref() != company
+            || facts.filing.as_ref().is_some_and(|f| f.home.as_ref().and_then(Home::company) != company)
+        {
+            return Err(bc::Refused::NoMeeting);
+        }
+        if self.moving.lock().unwrap().contains_key(&call_id(&first)) {
+            return Err(bc::Refused::Moving);
+        }
+        Ok(first)
+    }
+
+    /// **The one operation** for both entrances: the call page and Rich's tool.
+    pub fn change_notes(&self, company: Option<&str>, recording: &str, arguments: &Value, source: bc::Source) -> Result<bc::Saved, bc::Refused> {
+        let first = self.notes_folder(company, recording)?;
+        let now = richos_core::util::now_millis();
+        let result = {
+            let moving = self.moving.lock().unwrap();
+            if moving.contains_key(&call_id(&first)) { return Err(bc::Refused::Moving); }
+            bc::apply(&first, arguments, source, &today(), now)
+        };
+        match &result {
+            Ok(saved) => {
+                eprintln!("[richos] meeting notes: a confirmed change saved ({:?}, {:?})", saved.change.kind, source);
+                // A page save re-reads its own lines and leaves Undo in place.
+                // An edit through Rich must also replace the open call's notes.
+                let id = call_id(&first);
+                if source == bc::Source::Rich {
+                    self.changed(&id);
+                } else {
+                    self.history.lock().unwrap().take();
+                }
+                drop(self.app.emit(NOTES_EVENT, json!({"call":id, "source":source})));
+            }
+            Err(refused) => eprintln!("[richos] meeting notes: a change was refused ({})", refused_log(refused)),
+        }
+        result
+    }
+
+    /// Rich's `change_call_notes`, in the company and conversation he asked from.
+    fn serve_notes(&self, request: &cf::ToolRequest) -> Value {
+        let named = request.arguments["recording"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let recording = named.or_else(|| {
+            cf::read_calls(&self.corpus()).calls.into_iter()
+                .find(|c| c.thread.as_deref() == Some(request.thread_id.as_str()) && c.home() == Some(&Home::Company(request.entity_id.clone())))
+                .map(|c| c.id)
+        });
+        let result = match recording {
+            Some(recording) => self.change_notes(Some(&request.entity_id), &recording, &request.arguments, bc::Source::Rich),
+            None => Err(bc::Refused::NoMeeting),
+        };
+        bc::answer(&result)
+    }
+
+    /// The call page's Undo list: the meeting's confirmed changes, any interrupted save finished.
+    pub fn notes_changes(&self, company: Option<&str>, recording: &str) -> Result<Vec<bc::Change>, bc::Refused> {
+        let first = self.notes_folder(company, recording)?;
+        bc::recover(&first).map(|h| h.changes).map_err(|e| bc::Refused::Failed(e.to_string()))
+    }
+}
+
+/// "14 December 2026", his local day, the way the notes date a meeting.
+fn today() -> String {
+    #[cfg(target_os = "macos")]
+    return crate::meetings::date_line(richos_core::util::now_millis());
+    #[cfg(not(target_os = "macos"))]
+    String::new()
+}
+
+/// What the main window and the panel listen to when a meeting's notes change.
+pub const NOTES_EVENT: &str = "call-notes-changed";
+
+fn refused_log(refused: &bc::Refused) -> &'static str {
+    match refused {
+        bc::Refused::NoNotes => "no notes",
+        bc::Refused::NotFound => "not found",
+        bc::Refused::Ambiguous(_) => "ambiguous",
+        bc::Refused::Invalid(_) => "invalid",
+        bc::Refused::AlreadyDone => "already done",
+        bc::Refused::NoChange => "no change",
+        bc::Refused::Conflict => "conflict",
+        bc::Refused::Failed(_) => "write failed",
+        bc::Refused::NoMeeting => "no meeting",
+        bc::Refused::Moving => "moving",
+    }
+}
+
+/// Correct, Done or Undo on a call's page: `change` is `{action, before, after, item, on, change}`
+/// as Rich's tool takes them. The answer is the tool's: `saved` with the exact change, or
+/// `refused` with the line to show; the notes are read again after a save.
+#[richos_command::command]
+pub fn call_notes_change(app: AppHandle, call: String, company: Option<String>, change: Value) -> Result<Value, String> {
+    let f = filing(&app)?;
+    let mut change = change;
+    // Done on the page is done today, his own press.
+    if change["action"] == "done" && change["on"].as_str().is_none_or(|on| on.trim().is_empty()) && change.is_object() {
+        change["on"] = Value::String(today());
+    }
+    if let Err(why) = bc::check_arguments(&change) {
+        return Ok(json!({"status": "refused", "say": why}));
+    }
+    let result = f.change_notes(company.as_deref(), &call, &change, bc::Source::CallPage);
+    Ok(bc::answer(&result))
+}
+
+/// The meeting's confirmed changes, newest last, for Undo on the call page.
+#[richos_command::command]
+pub fn call_notes_changes(app: AppHandle, call: String, company: Option<String>) -> Result<Value, String> {
+    let f = filing(&app)?;
+    Ok(match f.notes_changes(company.as_deref(), &call) {
+        Ok(changes) => json!({"status": "read", "changes": changes}),
+        Err(refused) => json!({"status": "refused", "say": refused.say()}),
+    })
 }
 
 #[cfg(test)]
