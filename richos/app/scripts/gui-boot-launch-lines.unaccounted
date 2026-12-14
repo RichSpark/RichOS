@@ -672,3 +672,5 @@
 [richos] meeting notes: the call's log could not be opened to store its audio: {}
 [richos] meeting notes: storing a processed call's audio did not start: {}
 [richos] meeting notes: storing a processed call's audio ended with {}; its WAV files stay
+[richos] meeting notes: storing a processed call's audio: {}
+[richos] meeting notes: no call model yet, so a processed call keeps its WAV audio for now
