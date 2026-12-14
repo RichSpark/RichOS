@@ -726,6 +726,19 @@ async function main() {
     await page.locator(".cc-calls").getByText(/No calls match/).waitFor();
     await page.locator(".cc-search button").click();
     assertEqual(await q.inputValue(),"");
+    // A stale ID, one in another company and a duplicate cannot widen
+    // the prompt's selection. Typing within it keeps that selection.
+    await page.evaluate(() => window.RichCallFiling.openEarlier("a", ["r2", "r119", "r2", "missing"]));
+    await page.waitForSelector('[data-cc-row="r2"]');
+    assertEqual(await page.textContent("#cc-calls-h span"),"1");
+    await q.fill("launch");
+    await page.waitForSelector('[data-cc-row="r2"]');
+    assertEqual(await page.textContent("#cc-calls-h span"),"1");
+    await page.evaluate(() => window.RichCallFiling.openEarlier("a", []));
+    await page.getByText("No calls in this view.").waitFor();
+    assertEqual(await page.textContent("#cc-calls-h span"),"0");
+    await page.getByRole("button",{name:"All calls", exact:true}).click();
+    assertEqual(await page.textContent("#cc-calls-h span"),"120");
     await page.click("#nr-chats");
     await page.locator("#input").fill("Keep this draft.");
     await page.evaluate(()=>window.RichSearch.open());

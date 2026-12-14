@@ -219,9 +219,11 @@
 
   let filter = "", term = "", results = null, searching = false, searchFailure = false;
   let queryTicket = 0, queryTimer, unmatched = false;
+  let earlier = null;
   const matchesFilter = c => !filter || (filter === "!gaps" ? !c.ready || c.interrupted || c.missing > 0 : c.companyId === filter);
   const resultKey = c => JSON.stringify([c.companyId, c.id]);
-  const visibleRows = () => history.rows.filter(c => matchesFilter(c) && (!term.trim() || results?.has(resultKey(c))));
+  const visibleRows = () => history.rows.filter(c => matchesFilter(c) &&
+    (!earlier || (c.companyId === filter && earlier.has(c.id) && !c.personal)) && (!term.trim() || results?.has(resultKey(c))));
 
   function changeSearch(next, nextFilter, immediate = false, restoreScroll = 0) {
     const start = performance.now();
@@ -302,6 +304,7 @@
       button.textContent = name;
       button.setAttribute("aria-pressed", String(filter === id));
       button.onclick = () => {
+        earlier = null;
         changeSearch(term, id, true);
         calls.querySelector('.cc-filters [aria-pressed="true"]')?.focus({preventScroll:true});
       };
@@ -336,6 +339,21 @@
   }
 
   let paletteHit = null, returnFromPalette = null;
+  // A prompt supplies logical call IDs. Read the current company and
+  // order from history even when the list is already open. An empty
+  // selection must never broaden to all of the company's calls.
+  function openEarlier(company, ids) {
+    if (typeof company !== "string" || !company.trim() || company === "!gaps" ||
+        !Array.isArray(ids) || !ids.every(id => typeof id === "string" && id)) return false;
+    leaveHistory();
+    earlier = new Set(ids);
+    filter = company;
+    page.scrollTop = 0;
+    if (page.hidden) window.RichNavRail.showPage("brief");
+    else loadHistory();
+    return true;
+  }
+
   function openSearchHit(hit, back) {
     paletteHit = hit;
     returnFromPalette = back;
@@ -415,6 +433,7 @@
     page.classList.toggle("cc-has-history", history.rows.length > 0);
     calls.hidden = false;
     calls.innerHTML = '<h2 class="cc-calls-h" id="cc-calls-h">Your calls<span>' + rows.length + '</span></h2>';
+    if (earlier) $("cc-calls-h").firstChild.textContent = "Earlier calls";
     drawSearch(calls, rows.length);
     if (field) {
       const next = $("cc-query");
@@ -937,6 +956,7 @@
   function leaveHistory() {
     queryTicket++;
     clearTimeout(queryTimer);
+    earlier = null;
     filter = term = "";
     searching = unmatched = searchFailure = false;
     results = paletteHit = returnFromPalette = null;
@@ -949,5 +969,5 @@
     calls?.replaceChildren();
   }
 
-  window.RichCallFiling = { openSearchHit, loadHistory, leaveHistory, filedSlot, needsRows, linkRows, asking, openQuestion, refresh, openWhereItLives };
+  window.RichCallFiling = { openEarlier, openSearchHit, loadHistory, leaveHistory, filedSlot, needsRows, linkRows, asking, openQuestion, refresh, openWhereItLives };
 })();
