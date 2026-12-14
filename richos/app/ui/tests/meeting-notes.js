@@ -785,6 +785,10 @@ async function main() {
     await page.waitForSelector('[data-cc-row="b"]');
     assertEqual(await page.locator(".cc-call").count(),1);
     const blindside = page.getByRole("button",{name:"What might blindside me?"});
+    await page.setViewportSize({width:1280,height:720});
+    const question = await blindside.boundingBox(), list = await page.locator(".cc-scroll").boundingBox();
+    assert(question && list && question.y >= 0 && question.y + question.height <= Math.min(720, list.y),
+      "the question is visible before the list, without scrolling past the calls");
     await blindside.click();
     const requested = await page.evaluate(()=>window.requested);
     assertEqual(requested.company,"b");

@@ -643,8 +643,8 @@
     if (history.unavailable) {
       showReadProblem(calls, "Some calls could not be read.");
     }
+    earlierOptions(calls, rows.length);
     if (!rows.length) {
-      earlierOptions(calls, 0);
       if (!history.unavailable && !history.rows.length) calls.insertAdjacentHTML("beforeend", '<p class="cc-empty">No recorded calls yet.</p>');
       list = null;
       return;
@@ -669,7 +669,6 @@
     space.style.height = listHeight + "rem";
     list.append(space);
     calls.append(list);
-    earlierOptions(calls, rows.length);
     list.addEventListener("scroll", drawRows, { passive: true });
     list.addEventListener("keydown", navigateRows);
     list.scrollTop = scroll;
