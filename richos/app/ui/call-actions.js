@@ -230,7 +230,45 @@
     target.append(acts);
   }
 
+  // A meeting answer uses the call page's eligibility and write. Re-read
+  // the source before acting so a stale answer cannot close a changed item.
+  function promise(card, data, args, current) {
+    const action = data.action;
+    if (!action || !dated({section:"Your actions",raw:editable(action.item)})) return;
+    const closed = action.closed;
+    const row = el("span", "rb-state" + (closed ? " is-closed" : ""));
+    const stamp = closed && new Date(closed.at).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
+    if (closed) row.append(el("span","rb-ico","✓"));
+    const state = el("span", null, closed ? "Closed on your word, " + stamp + "." :
+      "Open in the record. Completion hasn’t been confirmed.");
+    state.setAttribute("role","status");
+    const act = button(closed ? "Undo" : "Done", closed ? "ca-link" : "rb-done", async () => {
+      if (!current() || !card.isConnected || act.disabled) return;
+      act.disabled = true;
+      try {
+        const read = await bridge.invoke("meeting_passage", {...args,play:false});
+        if (!current() || !card.isConnected) return;
+        if (read.companyId !== data.companyId || read.call !== data.call || read.action?.item !== action.item ||
+            read.action?.closed?.change !== closed?.change || read.words !== data.words || read.partial) {
+          await card.refresh();
+          return;
+        }
+        const change = closed ? {action:"undo",change:closed.change} : {action:"done",item:action.item};
+        const result = await bridge.invoke("call_notes_change", {call:data.call,company:data.companyId,change});
+        if (!current() || !card.isConnected) return;
+        if (result?.status === "saved") await card.refresh();
+        else state.textContent = result?.say || "Nothing changed: the notes could not be saved.";
+      } catch (_) {
+        if (current()) state.textContent = "Nothing changed: the notes could not be saved.";
+      } finally { act.disabled = false; }
+    });
+    act.setAttribute("aria-label", (closed ? "Undo: " : "Done: ") + editable(action.item));
+    row.append(state,act);
+    card.append(row);
+  }
+
   const api = {
+    promise,
     mount(actions, row) {
       if (!actions || !row) return;
       actions.textContent = "";

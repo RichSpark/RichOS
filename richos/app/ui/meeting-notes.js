@@ -388,6 +388,13 @@
     return child;
   }
 
+  if (bridge.listen) bridge.listen("call-notes-changed", event => {
+    const changed = event?.payload ?? event;
+    for (const card of document.querySelectorAll(".rb-source[data-call-id]")) {
+      if (card.dataset.callId === changed?.call) card.refresh?.();
+    }
+  });
+
   function sourceCard(code, source) {
     const card = document.createElement("span");
     card.className = "rb-source";
@@ -456,6 +463,9 @@
             }, window.RichBriefThreadTitle(thread));
           };
           card.dataset.recorded = String(data.startsAt);
+          card.dataset.callId = data.call;
+          if (!data.partial && data.action) window.RichCallActions?.promise(card, data, args,
+            () => ticket === revision && thread === window.RichBriefThread());
           if (!data.partial && data.words && data.words.length <= 320) {
             card.terms = {date, words:data.words, company:data.companyId, call:data.call};
           }

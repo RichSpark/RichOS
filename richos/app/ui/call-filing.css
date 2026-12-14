@@ -262,6 +262,11 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 .rb-verified .rb-open-transcript:hover { color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; }
 .rb-verified .rb-open-transcript:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .rb-verified .rb-words { margin-top: 2px; font-size: 1.125rem; line-height: 1.5; color: var(--ink); }
+.rb-verified .rb-done { color: var(--ink) !important; font-weight: 600; }
+.rb-verified .rb-state { background: none !important; padding: 0 !important; border: 0 !important; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 0 !important; font-size: 1rem; color: var(--ink-soft); }
+.rb-verified .rb-state .desk-btn { padding: 3px 12px; }
+.rb-verified .rb-state.is-closed { color: var(--ink); }
+.rb-verified .rb-state.is-closed .rb-ico { color: var(--gold-text); }
 .rb-verified .desk-btn { margin-top: .4rem; }
 
 .cc-earlier-options { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .5rem; }

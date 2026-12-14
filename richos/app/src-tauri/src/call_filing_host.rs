@@ -1463,10 +1463,63 @@ impl CallFiling {
     }
 
     /// The call page's Undo list: the meeting's confirmed changes, any interrupted save finished.
+    // A transcript button must work even on a restored conversation before
+    // Your calls has ever been opened. Reuse the edit path's home checks.
+    pub(crate) fn sourced_action(&self, company: &str, call: &str, marker: &str) -> Option<Value> {
+        let first = self.notes_folder(Some(company), call).ok()?;
+        let history = bc::recover(&first).ok()?;
+        let file = first.join(meeting_notes::BRIEF_FILE);
+        if !file.symlink_metadata().ok()?.is_file() { return None; }
+        let notes = std::fs::read_to_string(file).ok()?;
+        if self.notes_folder(Some(company), call).ok()? != first { return None; }
+        action_at(&notes, marker, &history)
+    }
+
     pub fn notes_changes(&self, company: Option<&str>, recording: &str) -> Result<Vec<bc::Change>, bc::Refused> {
         let first = self.notes_folder(company, recording)?;
         bc::recover(&first).map(|h| h.changes).map_err(|e| bc::Refused::Failed(e.to_string()))
     }
+}
+
+// The reader cannot choose an action, a completion date or a change id.
+// Only an exact transcript reference in the saved personal action qualifies.
+fn action_at(notes: &str, marker: &str, history: &bc::History) -> Option<Value> {
+    let mut own = false;
+    let mut hit = None;
+    for (i, line) in notes.lines().enumerate() {
+        let text = line.trim();
+        let item = if let Some(rest) = text.strip_prefix("**Your actions:**") {
+            own = true;
+            rest.trim()
+        } else if !own || text.is_empty() {
+            continue;
+        } else if let Some(rest) = text.strip_prefix("- ").or_else(|| text.strip_prefix("* ")) {
+            rest.trim()
+        } else {
+            own = false;
+            continue;
+        };
+        if !item.contains(marker) { continue; }
+        if hit.is_some() { return None; }
+        let closed = history.active().find(|change| change.kind == bc::Kind::Done
+            && change.line_index == Some(i) && change.line == line);
+        if closed.is_none() && item.contains(" (Done ") { return None; }
+        hit = Some(json!({"item":item, "closed":closed.map(|c| json!({"change":c.id,"at":c.at}))}));
+    }
+    hit
+}
+
+#[test]
+fn action_buttons_require_one_exact_personal_source_in_current_notes() {
+    let marker = "`meeting-source rejoin 7 02:15`";
+    let action = format!("Send by May 14. {marker}");
+    let text = format!("**Decisions:** Same time. {marker}\n**Your actions:**\n- {action}\n**Other commitments:**\n- Pay tomorrow. {marker}");
+    let history = bc::History::default();
+    assert_eq!(action_at(&text,marker,&history).unwrap()["item"],action);
+    assert!(action_at(&text,"`meeting-source first 7 02:15`",&history).is_none());
+    assert!(action_at(&text,"`meeting-source rejoin 6 02:15`",&history).is_none());
+    assert!(action_at(&format!("{text}\n**Your actions:** Another item. {marker}"),marker,&history).is_none());
+    assert!(action_at(&format!("**Your actions:** {action} (Done Jan 3.)"),marker,&history).is_none());
 }
 
 /// "14 December 2026", his local day, the way the notes date a meeting.
