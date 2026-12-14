@@ -43,7 +43,7 @@
 .rb-comparison .rb-ico, .rb-opt .rb-ico { flex: none; width: 16px; height: 16px; }
 .rb-cmp-pick:focus-visible { outline: 2px solid var(--gold); outline-offset: -3px; }
 .rb-comparison { container-type: inline-size; }
-@container (max-width: 52rem) {
+@container (max-width: 48rem) {
   .rb-cmp-pick b { white-space: normal; overflow-wrap: anywhere; }
   .rb-cmp-pick { grid-template-columns: auto; gap: 4px; justify-items: center; }
   .rb-next { grid-template-columns: minmax(0, 1fr); }
@@ -56,3 +56,6 @@
 .rb-xbtn { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--ink-soft); cursor: pointer; }
 .rb-xbtn:hover { color: var(--ink); border-color: var(--line-control); }
 #fl.is-compare .fl-actions:empty { display: none; }
+#fl.is-compare .rb-cmp { margin-top: .6rem; }
+#fl.is-compare .rb-cmp tbody th, #fl.is-compare .rb-cmp tbody td { padding-top: 6px; padding-bottom: 6px; }
+#fl.is-compare .rb-cmp-p { margin-top: .7rem; line-height: 1.45; }

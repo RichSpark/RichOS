@@ -196,6 +196,12 @@ async function main() {
     const table = page.locator("#fl .rb-cmp");
     assertEqual(await table.locator('[aria-pressed="true"]').getAttribute("data-level"),"proactive");
     assert(await page.locator("#fl").evaluate(el=>el.offsetHeight<650 && el.scrollWidth<=el.clientWidth), "comparison fits the panel");
+    const alignment = await table.locator(".rb-cmp-pick").evaluateAll(buttons => buttons.map(b => {
+      const dot = b.querySelector(".rb-radio").getBoundingClientRect();
+      const label = b.querySelector("b").getBoundingClientRect();
+      return dot.right <= label.left && Math.abs(dot.top + dot.height/2 - label.top - label.height/2) < 2;
+    }));
+    assertEqual(alignment,[true,true,true],"each indicator sits beside its heading");
     await page.click(".rb-close");
     assertEqual(await calls(page, "meeting_close_comparison"),[{}]);
     await say(page, "meeting-panel", SCHEDULED);

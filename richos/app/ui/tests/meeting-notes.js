@@ -269,6 +269,8 @@ async function main() {
     assertEqual(matrix.slice(0,3), Array(3).fill(["Yes","Yes","Yes"]));
     assertEqual(matrix[3],["No","Yes","Yes"]);
     assertEqual(matrix[5],["No","Yes","Yes"]);
+    assertEqual(matrix[6],["No","No","Yes"]);
+    assertEqual(await table.locator("tbody tr").last().locator("th").textContent(),"Flag conflicting decisions proactively");
     await page.evaluate(()=>{
       const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
       bridge.invoke=(cmd,args)=>cmd==="meeting_set_help" ? Promise.reject(Error()) : invoke(cmd,args);

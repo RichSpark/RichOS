@@ -6622,6 +6622,7 @@ module.exports = [
   {"s": "Prepare a list of earlier calls before a meeting", "c": "INFORMATIONAL", "why": "Describes meeting help in the first notes panel and RichBrief settings."},
   {"s": "Search meeting history", "c": "INFORMATIONAL", "why": "Describes meeting help in the first notes panel and RichBrief settings."},
   {"s": "Warn immediately if recording fails", "c": "INFORMATIONAL", "why": "Describes meeting help in the first notes panel and RichBrief settings."},
+  {"s": "Flag conflicting decisions proactively", "c": "INFORMATIONAL", "why": "A confirmed change is offered only at the most proactive level."},
   {"s": "Notify you of unintentionally missed recordings", "c": "INFORMATIONAL", "why": "Describes meeting help in the first notes panel and RichBrief settings."},
   {"s": "Your choice couldn’t be saved. Try again.", "c": "ACTIONABLE", "control": ".rb-cmp button", "fixture": null, "why": "The prior choice stays active and the same controls allow another attempt."},
   {"s": "saving the meeting comparison", "c": "NOT-RENDERED", "why": "Log context for a failed local settings write."},

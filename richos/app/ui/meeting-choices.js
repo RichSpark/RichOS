@@ -12,7 +12,8 @@ window.RichBriefChoices = (() => {
     ["Answer questions across hundreds of meetings", 0],
     ["Prepare a list of earlier calls before a meeting", 1],
     ["Warn immediately if recording fails", 0],
-    ["Notify you of unintentionally missed recordings", 1]
+    ["Notify you of unintentionally missed recordings", 1],
+    ["Flag conflicting decisions proactively", 2]
   ];
   function add(parent, tag, text) {
     const el = document.createElement(tag);
