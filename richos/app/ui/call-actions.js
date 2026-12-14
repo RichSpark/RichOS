@@ -41,9 +41,10 @@
     return out;
   }
 
-  // What Correct edits: the words before the line's source marks, exactly as the notes have them.
+  // What Correct edits: the words before the line's source marks, raw (`meeting-source ...`) or
+  // as the page shows them ("Source 02:04"). The app maps the item back to the notes' own text.
   function editable(raw) {
-    const at = raw.search(/`(meeting|brief)-source /);
+    const at = raw.search(/`(meeting|brief)-source |\s+Source \d{1,2}(:\d{2}){1,2}\b/);
     return (at > 0 ? raw.slice(0, at) : raw).trim();
   }
 
@@ -135,7 +136,7 @@
       const after = input.value.trim();
       if (!after || after === before) { cancel(); return; }
       save.disabled = true;
-      const answer = await send(actions, { action: "correct", before, after });
+      const answer = await send(actions, { action: "correct", item: item.raw, before, after });
       if (answer) await changed(actions, answer, "Fixed in the notes. The recording is unchanged.");
       else save.disabled = false;
     });

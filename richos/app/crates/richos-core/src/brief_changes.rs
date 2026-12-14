@@ -264,6 +264,73 @@ pub fn recover(first: &Path) -> std::io::Result<History> {
     recover_locked(first)
 }
 
+/// An item's own words: a line without its list bullet or its inline heading.
+fn item_text(line: &str) -> &str {
+    let line = line.trim_start();
+    let line = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
+    for heading in ["**Decisions:**", "**Your actions:**", "**Other commitments:**", "**Open questions:**"] {
+        if let Some(rest) = line.strip_prefix(heading) {
+            return rest.trim_start();
+        }
+    }
+    line
+}
+
+/// The item as the notes have it, from the text the asker gave: that text itself when it is in
+/// the notes once, else the one item that reads as it on the call page (its source marks shown
+/// as "Source 02:04").
+fn resolve_item(notes: &str, item: &str) -> Result<String, Refused> {
+    let item = item.trim();
+    if occurrences(notes, item) == 1 {
+        return Ok(item.to_string());
+    }
+    let shown: Vec<&str> = notes.lines().map(item_text)
+        .filter(|raw| !raw.is_empty() && meeting_notes::plain_brief_sources(raw).trim() == item).collect();
+    match shown.as_slice() {
+        [one] => Ok(one.to_string()),
+        [] if occurrences(notes, item) == 0 => Err(Refused::NotFound),
+        _ => Err(Refused::Ambiguous(shown.len().max(occurrences(notes, item)))),
+    }
+}
+
+/// The words that changed between an item as it was shown and as he edited it, widened to whole
+/// words so the earlier text is never empty, and a word further at a time while they are not
+/// the only such words in `line` (the item as the notes have it).
+fn changed_words(before: &str, after: &str, line: &str) -> Option<(String, String)> {
+    let (b, a): (Vec<char>, Vec<char>) = (before.trim().chars().collect(), after.trim().chars().collect());
+    if b == a {
+        return None;
+    }
+    let mut start = b.iter().zip(&a).take_while(|(x, y)| x == y).count();
+    let mut tail = b.iter().rev().zip(a.iter().rev()).take_while(|(x, y)| x == y).count().min(b.len() - start).min(a.len() - start);
+    while start > 0 && !b[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    while tail > 0 && !b[b.len() - tail].is_whitespace() {
+        tail -= 1;
+    }
+    let word_left = |mut at: usize, text: &[char]| {
+        while at > 0 && text[at - 1].is_whitespace() { at -= 1; }
+        while at > 0 && !text[at - 1].is_whitespace() { at -= 1; }
+        at
+    };
+    loop {
+        let old: String = b[start..b.len() - tail].iter().collect();
+        if occurrences(line, &old) <= 1 || (start == 0 && tail == 0) {
+            let new: String = a[start..a.len() - tail].iter().collect();
+            return (!old.trim().is_empty()).then_some((old, new));
+        }
+        if start > 0 {
+            start = word_left(start, &b);
+        } else {
+            let mut end = b.len() - tail;
+            while end < b.len() && b[end].is_whitespace() { end += 1; }
+            while end < b.len() && !b[end].is_whitespace() { end += 1; }
+            tail = b.len() - end;
+        }
+    }
+}
+
 fn occurrences(text: &str, part: &str) -> usize {
     if part.is_empty() { 0 } else { text.matches(part).count() }
 }
@@ -360,7 +427,19 @@ pub fn correct(first: &Path, before: &str, after: &str, source: Source, words: O
     if before == after {
         return Err(Refused::Invalid("the new text is the same as the old."));
     }
-    change(first, Kind::Correct, before, after, source, words, now)
+    change(first, Kind::Correct, before, after, None, source, words, now)
+}
+
+/// **Correct inside one item**: `item` is that item exactly as the notes have it (or as the call
+/// page shows it); the changed words need to appear once in that item only.
+pub fn correct_in(first: &Path, item: &str, before: &str, after: &str, source: Source, words: Option<&str>, now: u64) -> Result<Saved, Refused> {
+    let item = text(item, "say which item changes.")?;
+    let raw = resolve_item(&read_notes(first)?, &item)?;
+    let (before, after) = changed_words(before, after, &raw).ok_or(Refused::Invalid("the new text is the same as the old."))?;
+    if before.contains('\n') || after.contains('\n') {
+        return Err(Refused::Invalid("change one line of the notes at a time."));
+    }
+    change(first, Kind::Correct, before, after, Some(raw), source, words, now)
 }
 
 /// **Done**: the item, exactly as the notes have it, is closed on his word with the date he gave.
@@ -376,15 +455,19 @@ pub fn done(first: &Path, item: &str, on: &str, source: Source, words: Option<&s
     if is_done(&item) {
         return Err(Refused::AlreadyDone);
     }
+    let item = resolve_item(&read_notes(first)?, &item)?;
     let after = done_mark(&item, on);
-    change(first, Kind::Done, item, after, source, words, now)
+    change(first, Kind::Done, item, after, None, source, words, now)
 }
 
-fn change(first: &Path, kind: Kind, before: String, after: String, source: Source, words: Option<&str>, now: u64) -> Result<Saved, Refused> {
+#[allow(clippy::too_many_arguments)]
+fn change(first: &Path, kind: Kind, before: String, after: String, within: Option<String>, source: Source, words: Option<&str>, now: u64) -> Result<Saved, Refused> {
     let _one = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let history = recover_locked(first).map_err(|e| Refused::Failed(e.to_string()))?;
     let old = read_notes(first)?;
-    match occurrences(&old, &before) {
+    // The item it is in: the one named, or the one holding the only place the text appears.
+    let anchor = within.as_deref().unwrap_or(&before);
+    match occurrences(&old, anchor) {
         0 => return Err(Refused::NotFound),
         1 => {}
         n => return Err(Refused::Ambiguous(n)),
@@ -392,7 +475,12 @@ fn change(first: &Path, kind: Kind, before: String, after: String, source: Sourc
     if kind == Kind::Done && old.contains(&format!("{} (Done ", before.trim_end())) {
         return Err(Refused::AlreadyDone);
     }
-    let line_before = line_of(&old, &before).ok_or(Refused::NotFound)?.to_string();
+    let line_before = line_of(&old, anchor).ok_or(Refused::NotFound)?.to_string();
+    match occurrences(&line_before, &before) {
+        0 => return Err(Refused::NotFound),
+        1 => {}
+        n => return Err(Refused::Ambiguous(n)),
+    }
     if same_lines(&old, &line_before) != 1 {
         return Err(Refused::Ambiguous(same_lines(&old, &line_before)));
     }
@@ -426,7 +514,7 @@ pub fn undo(first: &Path, id: &str, by: Source, now: u64) -> Result<Saved, Refus
 /// rewrite, so the same confirmed line can come back with a new or an unverified mark.
 fn plain(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
-    let mut rest = line;
+    let mut rest = item_text(line);
     while let Some(at) = rest.find('`') {
         let (before, after) = rest.split_at(at);
         out.push_str(before);
@@ -464,31 +552,12 @@ fn find_line<'a>(text: &'a str, line: &str) -> Option<&'a str> {
     }
 }
 
-/// Reapply one confirmed change to rewritten notes: the new text, and the line that holds the
-/// change in it. The confirmed line itself carries it (the writer was told it); otherwise its
-/// earlier text must be in the rewrite exactly once, and only that line changes. The new words
-/// somewhere else never count: they may be another item.
-struct Reapplied {
-    text: String,
-    /// The line this change rewrote, from and to, when it rewrote one.
-    moved: Option<(String, String)>,
-    /// The line that holds the change now.
-    line: String,
-}
-
-fn reapply(text: &str, change: &Change) -> Option<Reapplied> {
-    if let Some(line) = find_line(text, &change.line) {
-        return Some(Reapplied { text: text.to_string(), moved: None, line: line.to_string() });
-    }
-    if occurrences(text, &change.before) != 1 {
-        return None;
-    }
-    let line = line_of(text, &change.before)?;
-    if change.kind == Kind::Done && line.contains(" (Done ") {
-        return None;
-    }
-    let to = line.replacen(&change.before, &change.after, 1);
-    Some(Reapplied { text: replace_line(text, line, &to), moved: Some((line.to_string(), to.clone())), line: to })
+/// Reapply one confirmed change to rewritten notes: the line that holds it there. Only the
+/// change's own item counts, found by its words (its source marks, bullet or inline heading set
+/// aside, since the writer may link and lay it out afresh). Its earlier or later words anywhere
+/// else never do: they may be another item. No such line: the confirmed notes are kept.
+fn reapply(text: &str, change: &Change) -> Option<String> {
+    find_line(text, &change.line).map(str::to_string)
 }
 
 /// Every confirmed change carried onto rewritten notes, in the order they were made, with the
@@ -496,23 +565,16 @@ fn reapply(text: &str, change: &Change) -> Option<Reapplied> {
 /// be carried unambiguously.
 pub fn carry(history: &History, rewritten: &str) -> Option<(String, History)> {
     let mut history = history.clone();
-    let mut text = rewritten.to_string();
-    let ids: Vec<String> = history.active().map(|c| c.id.clone()).collect();
-    for id in ids {
-        let change = history.changes.iter().find(|c| c.id == id)?.clone();
-        let Reapplied { text: next, moved, line } = reapply(&text, &change)?;
-        text = next;
-        // A change that rewrote a line moves every earlier change on it, as a save does.
-        if let Some((from, to)) = moved {
-            for c in history.changes.iter_mut().filter(|c| c.active() && c.line == from) {
-                c.line = to.clone();
-            }
-        }
-        if let Some(c) = history.changes.iter_mut().find(|c| c.id == id) {
-            c.line = line;
-        }
+    // A rewrite still carrying a change he undid (the writer was told it before the Undo) is
+    // stale: it never brings the change back.
+    let live: Vec<String> = history.active().map(|c| plain(&c.line)).collect();
+    if history.changes.iter().any(|c| !c.active() && !live.contains(&plain(&c.line)) && find_line(rewritten, &c.line).is_some()) {
+        return None;
     }
-    Some((text, history))
+    for c in history.changes.iter_mut().filter(|c| c.active()) {
+        c.line = reapply(rewritten, c)?;
+    }
+    Some((rewritten.to_string(), history))
 }
 
 /// What the meeting writer is told was confirmed, so a rewrite keeps it: each confirmed line,
@@ -590,6 +652,7 @@ pub fn apply(first: &Path, arguments: &serde_json::Value, source: Source, today:
     let s = |k: &str| arguments[k].as_str().unwrap_or("");
     let words = arguments["said"].as_str();
     match s("action") {
+        "correct" if !s("item").trim().is_empty() => correct_in(first, s("item"), s("before"), s("after"), source, words, now),
         "correct" => correct(first, s("before"), s("after"), source, words, now),
         "done" => done(first, s("item"), if s("on").trim().is_empty() { today } else { s("on") }, source, words, now),
         "undo" => undo(first, s("change"), source, now),
@@ -699,7 +762,8 @@ mod tests {
         write(&dir, &History { changes: vec![], saving: Some(Saving { op: Op::Add { change, reline }, notes: corrected.clone() }) }).unwrap();
         write_notes(&dir, &corrected).unwrap();
         assert_eq!(recover(&dir).unwrap().changes.len(), 1);
-        assert_eq!(confirmed(&dir), vec![line]);
+        assert_eq!(confirmed(&dir), vec!["Keep the pilot at twelve seats.".to_string()]);
+        let _ = line;
         cleanup(&dir);
     }
 
@@ -709,25 +773,19 @@ mod tests {
         correct(&dir, "by March 2", "by March 9", Source::Rich, None, 1).unwrap();
         done(&dir, "Book the review.", "4 March 2027", Source::CallPage, None, 2).unwrap();
         let confirmed_notes = notes(&dir);
-        // A rejoin's rewrite from every recording: the writer said the old date again, in the
-        // same words, and the new recording added a line.
-        let rewritten = NOTES.replace("- Book the review.\n", "- Book the review.\n- Call the bank.\n");
+        // A rejoin's rewrite that copied the confirmed lines (as the writer is told to) and added
+        // a new item: carried as it is.
+        let rewritten = confirmed_notes.replace("- Book the review. (Done 4 March 2027.)\n", "- Book the review. (Done 4 March 2027.)\n- Call the bank.\n");
         write_regenerated(&dir, rewritten.trim_end()).unwrap();
-        let carried = notes(&dir);
-        assert!(carried.contains("by March 9.") && !carried.contains("by March 2."));
-        assert!(carried.contains("- Book the review. (Done 4 March 2027.)\n- Call the bank.\n"));
-        // A rewrite that already carries a change (the writer was told it) keeps it once.
-        write_regenerated(&dir, &carried).unwrap();
-        assert_eq!(notes(&dir), carried);
-        // A rewrite where a change matches nothing keeps the confirmed notes and fails.
+        assert_eq!(notes(&dir), rewritten);
+        // The old words again instead of the confirmed line: never placed by guesswork; the
+        // confirmed notes stay and the attempt fails.
+        let old_words = NOTES.replace("- Book the review.\n", "- Book the review.\n- Call the bank.\n");
+        assert_eq!(write_regenerated(&dir, old_words.trim_end()), Err(CONFLICT.to_string()));
+        assert_eq!(notes(&dir), rewritten, "the confirmed version stays");
         let lost = "**Supplier terms · 1 March 2027**\n\n**Decisions:** None recorded.\n";
         assert_eq!(write_regenerated(&dir, lost), Err(CONFLICT.to_string()));
-        assert_eq!(notes(&dir), carried, "the confirmed version stays");
-        // Or more than one place.
-        let twice = format!("{rewritten}\nAgain by March 2.\n");
-        assert_eq!(write_regenerated(&dir, &twice), Err(CONFLICT.to_string()));
-        assert_eq!(notes(&dir), carried);
-        let _ = confirmed_notes;
+        assert_eq!(notes(&dir), rewritten);
         cleanup(&dir);
     }
 
@@ -770,18 +828,60 @@ mod tests {
         cleanup(&dir);
     }
 
-    /// Review rv-20261214T091746Z-add6cdc8-7fd4 #1: a rewrite that carries a correction onto a
-    /// longer item leaves Undo working on that item.
+    /// Review rv-20261214T091746Z-add6cdc8-7fd4 #1 and rv-20261214T101934Z-147f9675-d98a #1 and
+    /// #3: a confirmed item moved from its inline heading into a list (a rejoin added a second
+    /// action) is still that item, and Undo works on it there; an item the rewrite changed into
+    /// something else is not, and the confirmed notes stay.
     #[test]
-    fn undo_follows_a_correction_carried_onto_a_rewritten_item() {
+    fn undo_follows_a_confirmed_item_into_a_rewritten_list() {
         let dir = meeting("carried-undo");
-        let text = "**Draft · 1 May 2027**\n\n**Your actions:**\n- Send the draft by May 4.\n";
+        let text = "**Draft · 1 May 2027**\n\n**Your actions:** Send the draft by May 4.\n";
         meeting_notes::write_brief(&dir, text.trim_end()).unwrap();
         let fix = correct(&dir, "by May 4", "by May 14", Source::Rich, None, 1).unwrap();
-        write_regenerated(&dir, "**Draft · 1 May 2027**\n\n**Your actions:**\n- Send the draft by May 4 and copy the team.").unwrap();
-        assert!(notes(&dir).contains("- Send the draft by May 14 and copy the team.\n"));
+        let expanded = "**Draft · 1 May 2027**\n\n**Your actions:** Send the draft by May 4 and copy the team.";
+        assert_eq!(write_regenerated(&dir, expanded), Err(CONFLICT.to_string()));
+        let listed = "**Draft · 1 May 2027**\n\n**Your actions:**\n- Send the draft by May 14 `meeting-source 2027-05-01T10-30-00Z--system--call 2 00:42`.\n- Send the price list by May 4.";
+        write_regenerated(&dir, listed).unwrap();
+        assert_eq!(notes(&dir), format!("{listed}\n"), "the rejoin's new item is kept");
         undo(&dir, &fix.change.id, Source::CallPage, 2).unwrap();
-        assert!(notes(&dir).contains("- Send the draft by May 4 and copy the team.\n"), "{}", notes(&dir));
+        assert!(notes(&dir).contains("- Send the draft by May 4 `meeting-source"), "{}", notes(&dir));
+        assert!(notes(&dir).contains("- Send the price list by May 4.\n"), "the other item is untouched");
+        cleanup(&dir);
+    }
+
+    /// Review rv-20261214T101934Z-147f9675-d98a #2: an Undo made while the writer was running
+    /// (it was told the change before) is never brought back by the rewrite.
+    #[test]
+    fn an_undo_made_during_a_rewrite_is_never_brought_back() {
+        let dir = meeting("undo-during");
+        let closed = done(&dir, "Book the review.", "4 March 2027", Source::CallPage, None, 1).unwrap();
+        let told = confirmed(&dir);
+        assert_eq!(told, vec!["Book the review. (Done 4 March 2027.)".to_string()]);
+        let stale = notes(&dir);
+        undo(&dir, &closed.change.id, Source::CallPage, 2).unwrap();
+        assert_eq!(write_regenerated(&dir, stale.trim_end()), Err(CONFLICT.to_string()));
+        assert_eq!(notes(&dir), NOTES, "the reopened item stays open");
+        write_regenerated(&dir, NOTES.trim_end()).unwrap();
+        cleanup(&dir);
+    }
+
+    /// Review rv-20261214T101934Z-147f9675-d98a #4: the call page shows an item's source as
+    /// "Source 02:04"; Correct and Done from that text change the stored item.
+    #[test]
+    fn the_call_page_changes_an_item_from_the_text_it_shows() {
+        let dir = meeting("shown");
+        let text = "**Draft · 1 May 2027**\n\n**Your actions:**\n- Send the draft by May 4 `meeting-source 2027-05-01T10-00-00Z--system--call 3 02:04`.\n- Book the room.\n";
+        meeting_notes::write_brief(&dir, text.trim_end()).unwrap();
+        let shown = meeting_notes::plain_brief_sources("Send the draft by May 4 `meeting-source 2027-05-01T10-00-00Z--system--call 3 02:04`.");
+        assert_eq!(shown, "Send the draft by May 4 Source 02:04.");
+        assert_eq!(done(&dir, &shown, "3 May 2027", Source::CallPage, None, 1).map(|s| s.change.before),
+                   Ok("Send the draft by May 4 `meeting-source 2027-05-01T10-00-00Z--system--call 3 02:04`.".to_string()));
+        let fixed = correct_in(&dir, "Book the room.", "Book the room.", "Book the large room.", Source::CallPage, None, 2).unwrap();
+        assert_eq!((fixed.change.before.as_str(), fixed.change.after.as_str()), ("room.", "large room."));
+        let shown_done = meeting_notes::plain_brief_sources(item_text(notes(&dir).lines().find(|l| l.contains("(Done ")).unwrap()));
+        let dated = correct_in(&dir, &shown_done, "Send the draft by May 4", "Send the draft by May 6", Source::CallPage, None, 3).unwrap();
+        assert_eq!((dated.change.before.as_str(), dated.change.after.as_str()), ("May 4", "May 6"), "widened past the 4 in the source time");
+        assert!(notes(&dir).contains("- Send the draft by May 6 `meeting-source 2027-05-01T10-00-00Z--system--call 3 02:04`. (Done 3 May 2027.)\n"), "{}", notes(&dir));
         cleanup(&dir);
     }
 
@@ -794,7 +894,7 @@ mod tests {
         let text = format!("**Draft · 1 May 2027**\n\n**Your actions:**\n- Send the draft by May 4 {mark}.\n");
         meeting_notes::write_brief(&dir, text.trim_end()).unwrap();
         let fix = correct(&dir, "by May 4", "by May 14", Source::Rich, None, 1).unwrap();
-        assert_eq!(confirmed(&dir), vec!["- Send the draft by May 14.".to_string()], "the writer gets the words, not the old mark");
+        assert_eq!(confirmed(&dir), vec!["Send the draft by May 14.".to_string()], "the writer gets the item's words, not the old mark");
         let unverified = "**Draft · 1 May 2027**\n\n**Your actions:**\n- Send the draft by May 14 `unverified source 2027-05-01T10-00-00Z--system--call 3 02:04`.";
         write_regenerated(&dir, unverified).unwrap();
         assert_eq!(notes(&dir), format!("{unverified}\n"));

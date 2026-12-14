@@ -725,7 +725,7 @@ mod tests {
     fn a_rewrite_is_told_his_confirmed_changes_and_a_first_write_is_not() {
         let p = writer_prompt(&engine(), &facts(), "x", &["- Send the terms by March 9.".into()]).unwrap();
         assert!(p.contains(r#""confirmedLines":["- Send the terms by March 9."]"#), "{p}");
-        assert!(p.contains("write that line exactly as given, word for word"));
+        assert!(p.contains("write it exactly as given, word for word, under the same heading"));
         assert!(!writer_prompt(&engine(), &facts(), "x", &[]).unwrap().contains(r#""confirmedLines""#));
     }
 
