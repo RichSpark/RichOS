@@ -184,3 +184,14 @@ body { font-family: var(--font); }
 .fl-first p { margin: 0; }
 .fl-first .desk-btn { color: var(--ink); }
 #fl.is-rec .fl-note { white-space: normal; margin-left: 0; }
+
+#fl.is-rec.has-under { border-radius: 14px; width: 500px; padding-bottom: 12px; }
+#fl.is-rec.has-under .fl-rec { justify-content: flex-start; }
+#fl.is-rec.has-under .fl-rec-fold { flex: none; margin-right: auto; }
+#fl.is-failed .fl-rec-dot { background: var(--attention); animation: none; border-radius: 2px; transform: rotate(45deg); }
+#fl.is-failed { border-color: var(--attention); }
+.fl-fail { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 10px; margin: 10px 0 0; padding: 10px 2px 0 0; border-top: 1px solid var(--line); font-size: 1rem; line-height: 1.45; color: var(--ink); }
+.fl-fail .rb-ico { width: 18px; height: 18px; color: var(--attention); }
+.fl-fail b { font-weight: 650; }
+#fl.is-rec.is-failed { width: max-content; min-width: 500px; }
+.fl-fail { width: 465px; }

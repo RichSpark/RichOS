@@ -244,7 +244,7 @@
       row.detail = "Not recorded. " + (c.calendarTitle ? "On your calendar then: " + c.calendarTitle + "." : "No matching calendar entry available.");
     }
     if (c.gap === "unknown") row.detail = "Nothing says why. A calendar entry alone proves nothing.";
-    if (c.gap === "failed") row.detail = "No recording was saved.";
+    if (c.gap === "failed") row.detail = "No saved audio could be verified.";
     return row;
   }
 
@@ -255,6 +255,11 @@
     if (c.gap === "failed") return ["bad", "recording failed at " + timeFormat.format(c.endsAt)];
     if (c.onCalendar) return ["sched", "on your calendar"];
     if (c.live) return ["live", "recording now"];
+    if (c.breaks?.length) {
+      const [end, resumed] = c.breaks.at(-1);
+      return resumed ? ["part", "partial · stopped at " + timeFormat.format(end)] :
+        ["bad", "recording failed at " + timeFormat.format(end)];
+    }
     if (!c.endsAt) return ["gap", "recording started"];
     if (c.writing && !c.interrupted) return ["live", "notes being written"];
     if (c.missing && c.missing === c.recordings) return ["bad", "saved · no transcript"];
@@ -630,6 +635,7 @@
     drawAsk();
   }
 
+  let askSaved = false;
   let paletteHit = null, returnFromPalette = null, returnLabel = "";
   // A prompt supplies logical call IDs. Read the current company and
   // order from history even when the list is already open. An empty
@@ -747,6 +753,7 @@
       if (request !== listRequest) return;
       if (!next?.rows) throw Error();
       next.gaps = (next.gaps || []).map(gapRow);
+      if (askSaved && !next.companies?.some(c => c.id === filter)) filter = "";
       if (prompt && prompt === promptNumber && next.earlier?.expired && history?.earlier &&
           (!filter || next.companies?.some(c => c.id === filter))) {
         // The CEO may be reading a passage when Take Notes retires the
@@ -847,6 +854,10 @@
     $("cc-calls-h").firstChild.textContent = earlier ? "Earlier calls" : "Your calls";
     $("cc-calls-h").querySelector("span").textContent = String(rows.length);
     drawSearch(calls, rows);
+    if (askSaved) {
+      askSaved = false;
+      calls.querySelector(".cc-ask")?.click();
+    }
     if (chip) {
       Array.from(choices.querySelectorAll("button")).find(b => b.textContent === chip)?.focus({preventScroll:true});
     }
@@ -942,6 +953,8 @@
           const invited = !c.onCalendar && c.invited ? c.invited + " (invited)" : "";
           const sub = c.gap ? c.detail || "" : c.onCalendar ? (c.invited ? c.invited + " (invited)" : "") :
             c.live ? "Take Notes was pressed at " + timeFormat.format(c.startsAt) + "." :
+            c.breaks?.length ? "Saved audio through " + timeFormat.format(c.breaks.at(-1)[0]) +
+              (c.breaks.at(-1)[1] ? ". Recording resumed at " + timeFormat.format(c.breaks.at(-1)[1]) + "." : ". Nothing after that.") :
             c.writing && !c.interrupted ? "Recording saved." :
             c.counts && !c.missing && !c.interrupted ? "Decisions " + c.counts[0] + " · Your actions " + c.counts[1] :
             results?.get(resultKey(c))?.detail || (c.scheduled ? "Scheduled " + timeFormat.format(c.scheduled) : record?.reason || "");
@@ -1202,7 +1215,7 @@
       box.innerHTML = "<p><b>No notes. Reason not known.</b> Rich treats this as a call you may have skipped on purpose and never raises it.</p><p>A calendar entry alone does not show that the call happened or that you were on it.</p>";
     } else if (row.gap === "failed") {
       box.classList.add("is-bad");
-      box.innerHTML = "<p><b>Recording failed.</b> No recording was saved.</p>";
+      box.innerHTML = "<p><b>Recording failed.</b> No saved audio could be verified.</p>";
     } else {
       box.innerHTML = "<p><b>Not recorded. The prompt was not answered.</b> " + esc(row.title) + " from " + esc(timeRange(row)) + ".</p><p>" +
         (row.calendarTitle ? "On your calendar then: " + esc(row.calendarTitle) + ". The title is read from your calendar when you look here. It is not copied into the record." : "No matching calendar entry available.") +
@@ -1277,6 +1290,17 @@
     if (row?.gap) {
       sheet.append(gapDetails(row));
       return;
+    }
+    for (const [end, resumed] of row?.breaks || []) {
+      const box = document.createElement("div");
+      box.className = "cc-box is-bad";
+      const precise = ms => new Date(ms).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit",second:"2-digit"});
+      const stop = esc(precise(end));
+      box.innerHTML = resumed ?
+        "<p><b>Partial.</b> The recording stopped at " + stop + " and started again at " + esc(precise(resumed)) +
+        ". That time is missing from the recording.</p>" :
+        "<p><b>The recording failed at " + stop + ".</b></p><p><b>Saved:</b> audio through " + stop + ". Nothing after that.</p>";
+      sheet.append(box);
     }
     if (row?.invited) {
       const people = document.createElement("p");
@@ -1496,6 +1520,15 @@
       captureState = key;
     });
     bridge.listen("meeting-agenda-changed", () => { if (!page?.hidden) loadHistory(); });
+    bridge.listen("ask-saved-calls", event => {
+      const company = event?.payload ?? event;
+      if (editor?.querySelector(".cc-question")) return $("cc-question-text")?.focus();
+      leaveHistory();
+      filter = typeof company === "string" ? company : "";
+      askSaved = true;
+      if (page.hidden) window.RichNavRail.showPage("brief");
+      else loadHistory();
+    });
     bridge.listen("earlier-calls", event => openEarlier("", [], event.payload ?? event));
     bridge.listen("call-filing-open", (event) => {
       const id = event && event.payload !== undefined ? event.payload : event;
@@ -1506,6 +1539,7 @@
   refresh();
 
   function leaveHistory() {
+    askSaved = false;
     clearTimeout(nextAgenda);
     queryTicket++;
     clearTimeout(queryTimer);

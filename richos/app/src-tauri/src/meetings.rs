@@ -26,6 +26,7 @@
 
 mod beside;
 pub mod gaps;
+mod prefix;
 pub mod checks;
 pub mod source;
 
@@ -101,14 +102,13 @@ pub enum PanelView {
     },
     /// The company question for a held call, once its notes are ready (round 146, "The question").
     Ask { question: serde_json::Value },
-    Problem { title: String, sub: Option<String>, actions: Vec<PanelAction> },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct PanelAction {
-    pub label: String,
-    pub act: String,
-    pub primary: bool,
+    Failed {
+        #[serde(rename = "startedAt")]
+        started_at: u64,
+        #[serde(rename = "stoppedAt")]
+        stopped_at: u64,
+        saved: bool,
+    },
 }
 
 /// Keep an explicit Proactive selection distinct from accepting the default.
@@ -283,6 +283,8 @@ struct CaptureRun {
     /// The capture reported `started`: audio is really being written.
     recording: bool,
     live_unavailable: bool,
+    retry_after: Option<(u64, u64)>,
+    stalled: bool,
     stop: Option<EndReason>,
     /// A side that stalled during the recording, in the capture's own words: the notes must say
     /// the capture is partial instead of reading as complete (PRD V4).
@@ -409,11 +411,34 @@ fn take_run(capture: &mut Option<CaptureRun>, draining: &mut Vec<CaptureRun>, pi
     Some((draining.remove(i), false))
 }
 
+struct Interrupted {
+    started: u64,
+    stopped: u64,
+    previous: Option<Continued>,
+}
+
+impl CaptureRun {
+    fn resume_after_failure(&self, saved: bool) -> Option<Continued> {
+        // A retry can fail before the companion even supplies a folder.
+        if self.continues.is_some() {
+            return Some(self.resume_at(&self.zone));
+        }
+        self.dir.as_deref().filter(|_| saved).map(|dir| self.resume_at(dir))
+    }
+
+    fn resume_at(&self, dir: &Path) -> Continued {
+        let first = self.continues.as_ref().map_or_else(|| dir.to_owned(), |id| self.zone.join(id));
+        Continued { first, zone:self.zone.clone(), entity:self.entity.clone(), thread:self.thread.clone(), filing:self.filing.clone() }
+    }
+}
+
 struct Inner {
     monitor: MeetingMonitor,
     view: PanelView,
     /// The recording now running (Settings' Stop, the voice bar), if any.
     capture: Option<CaptureRun>,
+    // The retry belongs to this failed recording only, even for an unscheduled call.
+    retry_capture: Option<Interrupted>,
     /// Recorders told to stop that are still finishing their files ([`take_run`]).
     draining: Vec<CaptureRun>,
     processing: Option<String>,
@@ -512,6 +537,7 @@ pub fn start(app: &AppHandle) {
             monitor,
             view: PanelView::Hidden,
             capture: None,
+            retry_capture: None,
             draining: Vec::new(),
             processing: None,
             writing: None,
@@ -834,6 +860,10 @@ impl Meetings {
     fn apply_pressed(&self, actions: Vec<Action>, own_start: bool) {
         self.save_intervals();
         let notes_taken = takes_notes(&actions);
+        // HidePrompt precedes the new capture. Consume its retry context now.
+        let mut retry = if notes_taken {
+            self.inner.lock().unwrap().retry_capture.take()
+        } else { None };
         for action in actions {
             // One line per decision, so a walk's app log says what the monitor did and when.
             eprintln!("[richos] meeting notes: {action:?}");
@@ -853,13 +883,13 @@ impl Meetings {
                     self.show(view);
                 }
                 Action::HidePrompt => {
-                    let prompting = matches!(self.inner.lock().unwrap().view, PanelView::Prompt { .. } | PanelView::Problem { .. });
+                    let prompting = matches!(self.inner.lock().unwrap().view, PanelView::Prompt { .. } | PanelView::Failed { .. });
                     self.prompt_closed(notes_taken);
                     if prompting {
                         self.show(PanelView::Hidden);
                     }
                 }
-                Action::StartCapture { title, event_id, manual } => self.start_capture(title, event_id, manual, own_start),
+                Action::StartCapture { title, event_id, manual } => self.start_capture(title, event_id, manual, own_start, retry.take()),
                 Action::Recognized { title, event_id } => {
                     let mut guard = self.inner.lock().unwrap();
                     let inner = &mut *guard;
@@ -886,11 +916,14 @@ impl Meetings {
     }
 
     fn show(&self, view: PanelView) {
-        if !matches!(view, PanelView::Prompt { .. } | PanelView::Problem { .. }) {
+        if !matches!(view, PanelView::Prompt { .. } | PanelView::Failed { .. }) {
             self.set_level(false);
         }
         let prompt = {
             let mut inner = self.inner.lock().unwrap();
+            if !matches!(view, PanelView::Failed { .. }) {
+                inner.retry_capture = None;
+            }
             inner.view = view;
             inner.prompt_number += 1;
             inner.earlier_ready = false;
@@ -1156,8 +1189,9 @@ impl Meetings {
 
     // ---- the capture -------------------------------------------------------------------------
 
-    fn start_capture(&self, title: Option<String>, event_id: Option<String>, manual: bool, own_start: bool) {
-        let known = event_id.as_ref().filter(|_| !manual).and_then(|e| self.inner.lock().unwrap().continued.get(e).cloned());
+    fn start_capture(&self, title: Option<String>, event_id: Option<String>, manual: bool, own_start: bool, retry: Option<Interrupted>) {
+        let known = retry.as_ref().and_then(|r| r.previous.clone()).or_else(||
+            event_id.as_ref().filter(|_| !manual).and_then(|e| self.inner.lock().unwrap().continued.get(e).cloned()));
         let (Scope { zone, entity, thread, continues }, filing) = match (known.as_ref(), crate::call_filing_host::get(&self.app)) {
             (None, Some(calls)) => {
                 // Where it goes is the ladder's answer at the last calendar sync, or his choice;
@@ -1173,7 +1207,7 @@ impl Meetings {
             }
         };
         if let Err(e) = std::fs::create_dir_all(&zone) {
-            self.capture_failed(&format!("the meeting folder could not be created: {e}"), false);
+            self.start_failed(&e, retry);
             return;
         }
         self.show(PanelView::Starting);
@@ -1199,7 +1233,7 @@ impl Meetings {
         let mut child = match command.spawn() {
             Ok(c) => c,
             Err(e) => {
-                self.capture_failed(&format!("the recorder did not start: {e}"), false);
+                self.start_failed(&e, retry);
                 return;
             }
         };
@@ -1222,6 +1256,8 @@ impl Meetings {
                 dir: None,
                 recording: false,
                 live_unavailable: false,
+                retry_after: retry.as_ref().map(|failed| (failed.started,failed.stopped)),
+                stalled: false,
                 stop: None,
                 warnings: Vec::new(),
                 _stdin: child.stdin.take().map(Arc::new),
@@ -1270,21 +1306,32 @@ impl Meetings {
                 run.recording = true;
                 run.started_at = v["at"].as_u64().unwrap_or_else(now_millis);
                 run.dir = v["dir"].as_str().map(PathBuf::from);
+                let resumed = run.retry_after.map(|(_,stopped)| {
+                    let time = |ms| chrono::DateTime::from_timestamp_millis(ms as i64)
+                        .map(|t| t.with_timezone(&chrono::Local).format("%-I:%M:%S %p").to_string()).unwrap_or_default();
+                    let gap = format!("{} to {} was not recorded.", time(stopped), time(run.started_at));
+                    run.warnings.push(gap.clone());
+                    format!("Recording again. {gap}")
+                });
+                let mut replaced = None;
                 // Written now, not only when the recording closes: a quit, an update or a crash
                 // in the middle of the call still leaves a session the next launch finds.
                 if let Some(dir) = &run.dir {
-                    logged("writing meeting.json at the start", meeting_notes::write_facts(dir, &run.facts(0)));
+                    let written = meeting_notes::write_facts(dir, &run.facts(0));
+                    if written.is_ok() { replaced = run.retry_after; }
+                    logged("writing meeting.json at the start", written);
                 }
                 // A calendar meeting's first recording: a rejoin's goes where this one went.
                 let first = run.continued();
                 let recording = run.dir.clone().map(|dir| (dir, run.zone.clone()));
                 let line = crate::call_filing_host::get(&self.app).and_then(|f| f.recording_line(&run.filing));
-                let view = PanelView::Recording { started_at: run.started_at, note: None, filing: line };
+                let view = PanelView::Recording { started_at: run.started_at, note: resumed, filing: line };
                 if let Some((e, first)) = first {
                     inner.continued.entry(e).or_insert(first);
                 }
                 drop(inner);
                 self.show(view);
+                if let Some((start,_)) = replaced { self.replace_failure(start); }
                 self.publish_state();
                 return recording;
             }
@@ -1307,20 +1354,23 @@ impl Meetings {
                 inner.system_audio_seen = true;
                 logged("remembering the system-audio grant", self.remember(&inner));
             }
-            "alarm" => eprintln!("[richos] meeting notes: capture alarm: {}", v["message"].as_str().unwrap_or("")),
-            // What the recorder says about itself (the microphone following a device change, with
-            // the gap it filled): the log is the only place this is visible.
-            "info" => eprintln!("[richos] meeting notes: capture: {}", v["message"].as_str().unwrap_or("")),
-            "failed" | "stand-down" => {
-                let message = v["message"].as_str().or(v["reason"].as_str()).unwrap_or("").to_string();
-                let recorded = run.recording;
-                eprintln!("[richos] meeting notes: capture {kind}: {message}");
-                drop(inner);
-                if kind == "stand-down" {
-                    self.capture_failed("Another RichOS recorder already has this call.", recorded);
-                } else {
-                    self.capture_failed(&message, recorded);
+            "alarm" => {
+                let message = v["message"].as_str().unwrap_or("");
+                eprintln!("[richos] meeting notes: capture alarm: {message}");
+                // The companion reports one stalled channel separately. End the run
+                // only on the watchdog's whole-file stall, so retry cannot overlap it.
+                if current && !run.stalled && message.starts_with("no audio has been written for 15s") {
+                    run.stalled = true;
+                    // SAFETY: the recording thread owns this child and has not reaped it.
+                    unsafe { libc::kill(pid as i32, libc::SIGINT); }
                 }
+            }
+            "info" => eprintln!("[richos] meeting notes: capture: {}", v["message"].as_str().unwrap_or("")),
+            // Both terminal messages are followed by exit. Report exactly once
+            // when the child no longer holds the recorder and the header is stable.
+            "failed" | "stand-down" => {
+                run.stalled = true;
+                eprintln!("[richos] meeting notes: capture {kind}");
             }
             _ => {}
         }
@@ -1338,7 +1388,7 @@ impl Meetings {
                 finish_live_transcription(live);
                 return;
             };
-            if run.stop.is_none() {
+            if current && run.stop.is_none() {
                 inner.monitor.input(Input::CaptureEnded);
             }
             (run, current)
@@ -1354,25 +1404,39 @@ impl Meetings {
             },
             finished.dir.as_deref().map(Path::display).map(|d| d.to_string()).unwrap_or_else(|| "none".into())
         );
-        // Only the current recorder's indicator is its to take down; a stopped one's went at the stop.
-        if current && matches!(self.inner.lock().unwrap().view, PanelView::Recording { .. } | PanelView::Starting) {
-            if code == Some(0) {
-                self.show(PanelView::Hidden);
-            } else {
-                self.capture_failed("The recorder stopped unexpectedly.", finished.recording);
-            }
+        let mut finished = finished;
+        let clean = code == Some(0) && !finished.stalled && finished.stop.is_some();
+        let duration = finished.dir.as_deref().filter(|_| finished.recording).and_then(prefix::saved_ms);
+        let stopped = duration.map(|ms| finished.started_at.saturating_add(ms).min(exited_at));
+        let saved = stopped.is_some();
+        if !clean && saved {
+            finished.warnings.push(meeting_notes::ENDED_BY_ITSELF_WARNING.into());
         }
-        if code == Some(0) && finished.recording {
-            self.recording_closed(finished, live, exited_at);
+        if let Some(dir) = finished.dir.as_ref().filter(|_| !saved) {
+            self.inner.lock().unwrap().continued.retain(|_, k| k.first != *dir);
+        }
+        if current && !clean {
+            let previous = finished.resume_after_failure(saved);
+            let (started, stopped) = if saved {
+                (finished.started_at, stopped.unwrap_or(exited_at))
+            } else {
+                finished.retry_after.unwrap_or((finished.started_at, exited_at))
+            };
+            self.warn_stopped(Interrupted { started, stopped, previous }, saved);
+        }
+        if saved {
+            self.recording_closed(finished, live, if clean { exited_at } else { stopped.unwrap_or(exited_at) });
         } else {
+            if finished.continues.is_none() {
+                let start = finished.retry_after.map_or(finished.started_at, |(start, _)| start);
+                self.record_failure(start, exited_at);
+            }
             let had_live_worker = live.is_some();
             finish_live_transcription(live);
             if let Some(dir) = finished.dir.as_deref().filter(|_| finished.recording) {
-                if had_live_worker {
-                    clear_live_staging(dir, &finished.zone);
-                }
-                // The failure was already shown. Don't resume this session as a normal quit.
-                logged("removing the failed recording's meeting.json", std::fs::remove_file(dir.join(meeting_notes::MEETING_FILE)));
+                if had_live_worker { clear_live_staging(dir, &finished.zone); }
+                // No readable WAV prefix. Leave the audio itself untouched.
+                logged("retiring the empty recording", std::fs::remove_file(dir.join(meeting_notes::MEETING_FILE)));
             }
         }
         self.publish_state();
@@ -1397,25 +1461,26 @@ impl Meetings {
         self.show(PanelView::Hidden);
     }
 
-    fn capture_failed(&self, why: &str, partly_recorded: bool) {
-        eprintln!("[richos] meeting notes: {why}");
+    fn start_failed(&self, error: &std::io::Error, retry: Option<Interrupted>) {
+        eprintln!("[richos] meeting notes: recorder could not start: {error}");
+        let now = now_millis();
+        self.inner.lock().unwrap().monitor.input(Input::CaptureEnded);
+        if retry.is_none() { self.record_failure(now, now); }
+        self.warn_stopped(retry.unwrap_or(Interrupted { started:now, stopped:now, previous:None }), false);
+    }
+
+    fn warn_stopped(&self, failed: Interrupted, saved: bool) {
+        // Install the retry and the warning under the same lock. A draining
+        // recorder cannot overwrite a newer call or bring back a retired prompt.
         {
-            // A start that failed before a recorder ran has no process whose exit would tell the
-            // monitor; without this it stays "recording" and Try again does nothing.
             let mut inner = self.inner.lock().unwrap();
-            if inner.capture.is_none() {
-                inner.monitor.input(Input::CaptureEnded);
-            }
+            if inner.capture.is_some() || !inner.monitor.capture_failed() { return }
+            inner.prompt_number += 1;
+            inner.view = PanelView::Failed { started_at:failed.started, stopped_at:failed.stopped, saved };
+            inner.retry_capture = Some(failed);
         }
-        let title = if partly_recorded { "Only part of this meeting was recorded." } else { "Nothing was recorded." };
-        self.show(PanelView::Problem {
-            title: title.into(),
-            sub: Some(why.to_string()),
-            actions: vec![
-                PanelAction { label: "Try again".into(), act: "retry".into(), primary: true },
-                PanelAction { label: "Not this one".into(), act: "aside".into(), primary: false },
-            ],
-        });
+        self.ensure_panel();
+        logged("recording failure", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
     }
 
     /// A recording is closed on disk: write down what the app knows about it (`meeting.json`),
@@ -2453,7 +2518,9 @@ pub fn meeting_call_company(app: AppHandle, choice: String) -> Result<(), String
 pub fn call_moved(app: &AppHandle, old_first: &Path, new_first: &Path, entity: Option<&str>, thread: Option<&str>, rung: &call_filing::Rung) {
     let Ok(m) = meetings(app) else { return };
     let mut inner = m.inner.lock().unwrap();
-    for known in inner.continued.values_mut().filter(|k| k.first == old_first) {
+    let inner = &mut *inner;
+    let retry = inner.retry_capture.iter_mut().filter_map(|r| r.previous.as_mut());
+    for known in inner.continued.values_mut().chain(retry).filter(|k| k.first == old_first) {
         known.first = new_first.to_path_buf();
         known.zone = new_first.parent().map(Path::to_path_buf).unwrap_or_default();
         known.entity = entity.map(str::to_string);
@@ -2550,6 +2617,20 @@ pub fn capturing(app: &AppHandle) -> bool {
 pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -> Result<(), String> {
     let m = meetings(&app)?;
     if answer == "ask" {
+        // After a recording breaks there is no live excerpt. Open an explicit
+        // question about saved calls instead. Never send or create a chat here.
+        let failed_company = {
+            let inner = m.inner.lock().unwrap();
+            match inner.view {
+                PanelView::Failed { started_at: start, .. } if Some(start) == started_at =>
+                    Some(inner.retry_capture.as_ref().and_then(|r| r.previous.as_ref()).and_then(|p| p.entity.clone())),
+                PanelView::Recording { started_at: start, .. } if Some(start) == started_at => None,
+                _ => return Ok(()),
+            }
+        };
+        if let Some(company) = failed_company {
+            return open_call_window(app, "ask-saved-calls", serde_json::json!(company));
+        }
         m.ensure_conversation()?;
         let state = m.state();
         let start = started_at.filter(|_| started_at == state.started_at && state.conversation.is_some())
@@ -2572,12 +2653,20 @@ pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -
         if ask.is_some_and(|(_, id)| Some(id) == started_at) { *ask = None; }
         return Ok(());
     }
-    let input = answer_input(&answer)?;
+    let mut input = answer_input(&answer)?;
     let (actions, view) = {
         let mut inner = m.inner.lock().unwrap();
         // A repeated or stale Finish meeting, against a recording that is not the one on the
         // panel now, is ignored: it never finishes the next recording (PRD line 33).
+        if answer == "retry" && (!inner.monitor.capture_failed() ||
+            !matches!(inner.view, PanelView::Failed { started_at: start, .. } if Some(start) == started_at)) {
+            return Ok(());
+        }
         if answer == "finish" && !match inner.view {
+            PanelView::Failed { started_at: start, .. } => {
+                input = Input::NotThisOne;
+                started_at == Some(start)
+            }
             PanelView::Recording { started_at: start, .. } => started_at == Some(start),
             PanelView::Starting => started_at.is_none(),
             _ => false,
@@ -2616,7 +2705,7 @@ fn answer_input(answer: &str) -> Result<Input, String> {
 /// x / "Not this one" always closes it: on a problem card (the monitor may hold nothing to hide)
 /// and when the monitor answered nothing at all. A prompt the monitor hides is left to `apply`.
 fn hides_panel(answer: &str, view: &PanelView, actions: &[Action]) -> bool {
-    answer == "not-this-one" && (actions.is_empty() || matches!(view, PanelView::Problem { .. }))
+    answer == "not-this-one" && (actions.is_empty() || matches!(view, PanelView::Failed { .. }))
 }
 
 /// Settings and RichBrief's page: "Start meeting notes" (`intent` "start", Take Notes with no
@@ -2937,6 +3026,8 @@ mod tests {
             dir: None,
             recording: true,
             live_unavailable: false,
+            retry_after: None,
+            stalled: false,
             stop: None,
             warnings: Vec::new(),
             _stdin: None,
@@ -2974,6 +3065,25 @@ mod tests {
         assert!(capture.live_scope("acme", "original-thread", 99).is_none());
         capture.stop = Some(EndReason::CallEnded);
         assert!(capture.live_scope("acme", "original-thread", 101).is_none());
+    }
+
+    #[test]
+    fn an_unscheduled_retry_and_a_second_break_keep_the_original_scope() {
+        let mut run = run(1);
+        run.zone = PathBuf::from("meetings");
+        run.entity = Some("original".into());
+        run.thread = Some("first-chat".into());
+        let known = run.resume_at(&run.zone.join("first"));
+        let next = capture_scope(Some(&known), || panic!("switched company"), || panic!("new call"));
+        assert_eq!(next.continues.as_deref(),Some("first"));
+        assert_eq!(next.entity.as_deref(),Some("original"));
+        assert_eq!(next.thread.as_deref(),Some("first-chat"));
+        run.continues = next.continues;
+        assert_eq!(run.resume_at(&run.zone.join("second")),known);
+        run.dir = None;
+        assert_eq!(run.resume_after_failure(false), Some(known));
+        run.continues = None;
+        assert_eq!(run.resume_after_failure(false), None);
     }
 
     #[test]
@@ -3186,7 +3296,7 @@ mod tests {
         // set the view to Hidden without emitting, so the page kept the bar on screen. The rule
         // now: on a problem card the x closes through `show` (which emits) whatever the monitor
         // answers; `apply`'s HidePrompt then finds it hidden and emits nothing twice.
-        let problem = PanelView::Problem { title: "Nothing was recorded.".into(), sub: None, actions: vec![] };
+        let problem = PanelView::Failed { started_at: 10, stopped_at: 20, saved: false };
         let prompt = PanelView::Prompt { title: "Call detected in Zoom.".into(), sub: None, filing: None };
         assert!(hides_panel("not-this-one", &problem, &[Action::HidePrompt]));
         assert!(hides_panel("not-this-one", &problem, &[]));

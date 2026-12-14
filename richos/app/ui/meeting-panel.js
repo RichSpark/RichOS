@@ -154,6 +154,23 @@ window.RichMeetingPanel = (function () {
       starting ? "RichBrief: starting meeting notes" : "RichBrief: recording meeting" + (f ? ", " + f.button : ""));
   }
 
+  function failurePanel() {
+    const stopped = new Date(state.stoppedAt).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"});
+    const seconds = Math.max(0, Math.floor((state.stoppedAt - state.startedAt) / 1000));
+    const kept = !state.saved ? "No saved audio could be verified." : seconds < 1 ? "Less than a second was saved." :
+      "The first " + fmt(seconds) + " of audio was saved.";
+    panel("is-rec is-failed has-under",
+      '<div class="fl-rec"><span class="fl-rec-dot" aria-hidden="true"></span>' +
+      '<span class="fl-rec-fold"><span class="fl-rec-label">Not recording</span></span>' +
+      '<button type="button" class="desk-btn fl-stop" data-act="finish">Finish meeting</button>' +
+      '<span class="fl-rec-time">' + fmt(state.saved ? seconds : 0) + '</span>' +
+      '<button type="button" class="desk-btn desk-btn--primary fl-ask" data-act="ask">Ask Rich</button></div>' +
+      '<div class="fl-fail" role="alert"><svg class="rb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>' +
+      '<div><b>Not recording.</b> Stopped at ' + esc(stopped) + ". " + esc(kept) + ' Nothing since then is being kept.</div>' +
+      '<button type="button" class="desk-btn desk-btn--primary" data-act="retry">Try again</button></div>' +
+      '<p class="fl-error" role="status" hidden></p>', "RichBrief: not recording");
+  }
+
   // ---- the recording's clock and fold ----
   function stopClock() { clearInterval(clock); clock = null; }
   function startClock(startedAt) {
@@ -347,6 +364,9 @@ window.RichMeetingPanel = (function () {
         if (prev.finding !== state.finding || (!!state.finding !== !!fl.querySelector(".fl-finding"))) findingLine();
         startClock(state.startedAt);
         break;
+      case "failed":
+        failurePanel();
+        break;
       case "problem":
         card(state.title, state.sub, state.actions || [], false);
         break;
@@ -403,7 +423,7 @@ window.RichMeetingPanel = (function () {
     if (act === "review" || act === "dismiss") {
       return tauri?.core.invoke("meeting_finding", {id:state.finding, dismiss:act === "dismiss"}).catch(panelError);
     }
-    if (act === "finish" || act === "ask") {
+    if (act === "finish" || act === "ask" || act === "retry" && state.view === "failed") {
       var error = fl.querySelector(".fl-error");
       error.hidden = true;
       // Finish names the recording on the panel: a repeated or late press is ignored by Rust

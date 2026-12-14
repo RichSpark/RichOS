@@ -211,6 +211,33 @@ async function main() {
     await page.close();
   });
 
+  for (const theme of ["dark","light"]) {
+    await run.check("a stopped recording shows the saved interval and safe actions in " + theme, async () => {
+      const page = await open(browser,theme);
+      const startedAt = Date.now() - 125000;
+      await say(page, "meeting-panel", {view:"recording",startedAt});
+      await say(page, "meeting-panel", {view:"failed",startedAt,stoppedAt:startedAt+100000,saved:true});
+      assertEqual(await text(page, ".fl-rec-label"), "Not recording");
+      assertEqual(await text(page, ".fl-rec-time"), "1:40");
+      assert((await text(page,'[role=alert]')).includes("1:40 of audio was saved."), "verified duration only");
+      const fits = await page.evaluate(() => {
+        const panel = document.querySelector("#fl").getBoundingClientRect();
+        return Array.from(document.querySelectorAll("#fl button")).every(el=>{
+          const r = el.getBoundingClientRect();
+          return r.x >= panel.x && r.right <= panel.right && r.bottom <= panel.bottom;
+        });
+      });
+      assert(fits,"Finish meeting, Ask Rich and Try again fit the panel");
+      await page.locator('[data-act=retry]').click();
+      assertEqual((await calls(page,"meeting_answer")).pop(),{answer:"retry",startedAt});
+      await say(page, "meeting-panel", {view:"failed",startedAt,stoppedAt:startedAt+2000,saved:false});
+      assert((await text(page,'[role=alert]')).includes("No saved audio could be verified."), "no fabricated duration");
+      await page.locator('[data-act=finish]').click();
+      assertEqual((await calls(page,"meeting_answer")).pop(),{answer:"finish",startedAt});
+      await page.close();
+    });
+  }
+
   await run.check("the answers reach Rust, and Not this one or Escape puts the prompt aside, never away", async () => {
     const page = await open(browser);
     await say(page, "meeting-panel", SCHEDULED);

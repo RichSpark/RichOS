@@ -935,7 +935,7 @@ impl CallFiling {
                 "id": row.id, "companyId": row.company, "companyName": company_name,
                 "title": title, "startsAt": row.facts.started_at, "endsAt": row.ended_at,
                 "scheduled": row.facts.filing.as_ref().and_then(|f| f.meeting.as_ref()).map(|m| m.starts_at),
-                "counts": row.counts,
+                "counts": row.counts, "breaks":row.breaks,
                 "writing": writing.as_ref().is_some_and(|id| row.recordings.contains(id)),
                 "people": record.map(|c| c.people.iter().filter(|p| !p.name.trim().is_empty())
                     .map(|p| &p.name).collect::<Vec<_>>()),

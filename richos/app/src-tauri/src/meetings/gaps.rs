@@ -105,6 +105,28 @@ impl Gaps {
 }
 
 impl Meetings {
+    pub(super) fn record_failure(&self, start: u64, end: u64) {
+        let mut gaps = self.gaps.lock().unwrap();
+        if let Some(previous) = gaps.rows.iter_mut().find(|g| g.start == start && g.outcome == Outcome::Failed) {
+            previous.end = end;
+        } else {
+            gaps.rows.push(Gap { start, end, outcome:Outcome::Failed });
+        }
+        logged("saving recording failure",gaps.save());
+        drop(gaps);
+        drop(self.app.emit("meeting-agenda-changed", ()));
+    }
+
+    // Only remove a no-audio marker once a recording exists to carry its warning.
+    pub(super) fn replace_failure(&self, start: u64) {
+        let mut gaps = self.gaps.lock().unwrap();
+        let before = gaps.rows.len();
+        gaps.rows.retain(|g| g.start != start || g.outcome != Outcome::Failed);
+        if gaps.rows.len() != before {
+            logged("replacing recording failure", gaps.save());
+        }
+    }
+
     pub(super) fn save_intervals(&self) {
         let calls = self.inner.lock().unwrap().monitor.take_unrecorded();
         if calls.is_empty() { return }

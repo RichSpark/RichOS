@@ -902,6 +902,30 @@ async function main() {
     await page.close();
   });
 
+  await run.check("a resumed call still identifies the recording break on its page", async () => {
+    const page = await open("light", {});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const at = new Date().setHours(10,0,0,0);
+      bridge.invoke = async (cmd,args) => {
+        if (cmd === "call_history_rows") return {rows:[{id:"first",title:"Planning",companyId:"a",
+          companyName:"West",startsAt:at,endsAt:at+600000,ready:true,recordings:2,missing:0,
+          interrupted:true,breaks:[[at+61000,at+184000]]}]};
+        if (cmd === "call_history_notes") return "A saved note.";
+        return invoke(cmd,args);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.getByRole("button",{name:"Without full notes"}).click();
+    await page.waitForSelector(".cc-call .is-part");
+    assert((await page.locator(".cc-call-st").innerText()).includes("partial"),"unresolved break");
+    await page.click(".cc-call");
+    await page.waitForSelector(".cc-sheet .cc-box.is-bad");
+    const text = await page.locator(".cc-box.is-bad").innerText();
+    assert(text.includes("10:01:01") && text.includes("10:03:04"),"both observed boundaries");
+    await page.close();
+  });
+
   await run.check("unrecorded calls stay out of companies and On purpose removes the invitation", async () => {
     const page = await open("dark", {});
     await page.evaluate(() => {

@@ -509,6 +509,9 @@ impl MeetingMonitor {
         self.answered.get(event).is_some_and(|s| s.starts_at == starts_at)
     }
 
+    pub fn capture_failed(&self) -> bool {
+        matches!(self.phase, Phase::Failed { .. })
+    }
     pub fn is_recording(&self) -> bool {
         matches!(self.phase, Phase::Recording { .. })
     }
@@ -778,8 +781,8 @@ impl MeetingMonitor {
                 (None, false)
             }
             Phase::Recording { .. } => (Some(Action::StopCapture(EndReason::CallEnded)), true),
-            // A failed recording's call ended: nothing is left to retry against. The problem
-            // card stays until answered; "Try again" is then a manual start.
+            // Retire the retry with its call. A delayed click must not start a new one.
+            Phase::Failed { .. } => (Some(Action::HidePrompt), true),
             _ => (None, true),
         };
         if idle {
@@ -1349,6 +1352,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_captures_retry_retires_with_its_call() {
+        let mut m = MeetingMonitor::new();
+        m.watch(&started(10, ZOOM, "zoom.us"), 100);
+        m.input(Input::TakeNotes);
+        m.input(Input::CaptureEnded);
+        m.watch(&stopped(10, ZOOM), 60_000);
+        assert_eq!(m.tick(60_000 + END_GRACE_MS), [Action::HidePrompt]);
+        assert!(m.take_unrecorded().is_empty());
+        assert!(m.nothing_up());
+    }
+
+    #[test]
     fn try_again_after_a_failed_capture_records_the_same_call_and_hang_up_still_ends_it() {
         // Second review rv-20261013T100322Z-8bfcf4fe-37ac #1: Try again used to become an unarmed
         // manual recording that hang-up could not stop.
@@ -1808,7 +1823,7 @@ mod tests {
                 (60, Do(Retry), &["hide", "start"], "recording on Zoom"),
                 (70, Do(CaptureEnded), &[], "failed on Zoom"),
                 (100, Off(1, ZOOM), &[], "failed on Zoom"),
-                (108, Wait, &["prompt Teams"], "prompting on Teams"),
+                (108, Wait, &["hide", "prompt Teams"], "prompting on Teams"),
             ]),
             ("a pre-call capture fails, then the call starts (rv-20261013T120455Z #2)", &[
                 (0, Cal("Standup", 60, 960), &["prompt 'Standup'"], "prompting 'Standup'"),

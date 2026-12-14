@@ -20,6 +20,8 @@ pub struct RecordedCall {
     pub notes_ready: bool,
     pub counts: Option<(usize, usize)>,
     pub interrupted: bool,
+    /// End of each prematurely stopped recording and the next actual start.
+    pub breaks: Vec<(u64, Option<u64>)>,
     pub failed: bool,
 }
 
@@ -243,6 +245,11 @@ impl History {
                     notes_ready,
                     counts,
                     failed,
+                    breaks: parts.iter().enumerate().filter_map(|(i, part)| {
+                        let facts = &part.facts;
+                        (facts.ended_at != 0 && facts.warnings.iter().any(|w| w == notes::ENDED_BY_ITSELF_WARNING))
+                            .then(|| (facts.ended_at, parts.get(i+1).map(|next| next.facts.started_at)))
+                    }).collect(),
                     interrupted: parts
                         .iter()
                         .any(|p| p.facts.stopped_early || !p.facts.warnings.is_empty()),
@@ -575,6 +582,21 @@ mod tests {
         f.add(Some("a"), "later", 2, Some("first"));
         fs::rename(&first, first.with_file_name("moved")).unwrap();
         assert!(source("later").is_err());
+    }
+
+    #[test]
+    fn stopped_audio_keeps_the_actual_gap_across_retry() {
+        let f = Fixture::new();
+        let first = f.add(Some("a"), "first", 100, None);
+        let mut facts = notes::read_facts(&first).unwrap();
+        facts.warnings.push(notes::ENDED_BY_ITSELF_WARNING.into());
+        notes::write_facts(&first, &facts).unwrap();
+        assert_eq!(f.read().calls[0].breaks, [(105, None)]);
+        f.add(Some("a"), "next", 500, Some("first"));
+        let h = f.read();
+        assert_eq!(h.calls.len(), 1);
+        assert!(h.calls[0].interrupted);
+        assert_eq!(h.calls[0].breaks, [(105, Some(500))]);
     }
 
     #[test]
