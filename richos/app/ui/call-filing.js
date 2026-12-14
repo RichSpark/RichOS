@@ -523,7 +523,7 @@
       status.textContent = "";
       if (source) {
         const target = lines.get(address(source));
-        if (!target) status.textContent = "That passage is unavailable. Check the transcript below.";
+        if (!target) status.textContent = "That passage is unavailable. The transcript is below.";
         const anchor = target || toggle;
         anchor.focus({ preventScroll: true });
         anchor.scrollIntoView({ block: "center" });

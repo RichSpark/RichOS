@@ -6614,7 +6614,7 @@ module.exports = [
   {"s": "Playback could not start.", "c": "INFORMATIONAL", "why": "Reports a failed player start alongside the same playback button."},
   {"s": "Playing the passage.", "c": "INFORMATIONAL", "why": "Identifies a clip playing on the call page."},
   {"s": "Recording unavailable. The transcript is below.", "c": "INFORMATIONAL", "why": "Text remains readable when the recording is gone."},
-  {"s": "That passage is unavailable. Check the transcript below.", "c": "INFORMATIONAL", "why": "Transcript is already expanded at this notice. The selected line could not be matched."},
+  {"s": "That passage is unavailable. The transcript is below.", "c": "INFORMATIONAL", "why": "Transcript is already expanded at this notice. The selected line could not be matched."},
   {"s": "This passage is no longer available. Reopen the call.", "c": "ACTIONABLE", "control": "[data-cc-back]", "fixture": null, "why": "A recording moved or disappeared after the call was opened. Back returns to the list."},
   {"s": "The call list could not be read.", "c": "NOT-RENDERED", "why": "The bridge rejection is handled by the list or notes retry control."},
   {"s": "Calls could not be loaded.", "c": "ACTIONABLE", "control": "[data-cc-reload]", "fixture": "calls-list", "why": "Try again reloads the affected recording history or notes."},
