@@ -859,7 +859,8 @@ impl CallFiling {
             }));
         }
         *cached = Some(Arc::new(history));
-        Ok(json!({"rows": rows, "unavailable": unavailable}))
+        let choices: Vec<_> = companies.iter().map(|c| json!({"id":c.id, "name":c.name})).collect();
+        Ok(json!({"rows": rows, "unavailable": unavailable, "companies": choices}))
     }
 
     // Reuse the list from the page. A palette opened in a conversation

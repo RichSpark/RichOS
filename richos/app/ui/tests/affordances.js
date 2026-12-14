@@ -659,6 +659,18 @@ const FIXTURES = {
     await page.getByText("Close the quotation marks in your search.").waitFor();
     return page;
   },
+  async "calls-question"(browser) {
+    const companies = [{id:"northwind", name:"Northwind Traders"}];
+    const page = await openApp(browser, undefined, undefined, {
+      call_history_rows: {value: {rows: [], companies}}, create_thread_in: {reject: true}
+    });
+    await page.click("#nr-brief");
+    await page.click(".cc-ask");
+    await page.fill(".cc-question input", "Which date changed?");
+    await page.click(".cc-question button[type=submit]");
+    await page.getByText("This question could not be sent. Try again.").waitFor();
+    return page;
+  },
   async "calls-search"(browser) {
     const rows = [{id: "one", title: "Review", companyId: "acme", companyName: "Acme", startsAt: 10, endsAt: 20, ready: true}];
     const page = await openApp(browser, undefined, undefined, {call_history_rows: {value: {rows}},

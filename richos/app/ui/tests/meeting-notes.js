@@ -737,6 +737,69 @@ async function main() {
     await page.close();
   });
 
+  await run.check("Ask Rich fixes the company before sending, including for an empty search", async () => {
+    const page = await open("light", {});
+    await page.evaluate(() => {
+      const companies=[{id:"northwind", name:"Northwind Traders"},{id:"lumen",name:"Lumen Labs"}];
+      const rows = Array.from({length:5}, (_,i)=>({
+        id:"r"+i, companyId:i<3?"lumen":"northwind",companyName:i<3?"Lumen Labs":"Northwind Traders",
+        title:"Weekly",startsAt:Date.UTC(2026,9,10-i), endsAt:Date.UTC(2026,9,10-i)+30000,
+        missing:i===1?1:0, ready:true, recordings:1
+      }));
+      const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
+      window.sentQuestions=[];
+      bridge.invoke=async (cmd,args)=>{
+        if (cmd==="call_history_rows") return {companies,rows};
+        if (cmd==="call_history_search") return {rows:[]};
+        if (cmd==="call_history_rendered") return;
+        if (cmd==="send_message") {
+          window.sentQuestions.push(args);
+          await new Promise(r=>window.acceptQuestion=r);
+          return;
+        }
+        return invoke(cmd,args);
+      };
+    });
+    await page.locator("#input").fill("Draft for Northwind");
+    await page.click("#nr-brief");
+    await page.fill("#cc-query","Unmatched");
+    await page.getByText(/No calls match/).waitFor();
+    await page.click(".cc-ask");
+    assertEqual(await page.locator(".cc-question select").inputValue(),"");
+    assert(await page.locator(".cc-question [type=submit]").isDisabled());
+    await page.locator(".cc-question").getByText("Cancel").click();
+    await page.locator(".cc-filters button").filter({hasText:"Lumen Labs"}).click();
+    await page.getByText(/No calls match/).waitFor();
+    await page.click(".cc-ask");
+    assertEqual(await page.locator(".cc-question select").inputValue(),"lumen");
+    assert(await page.locator(".cc-question select").isDisabled());
+    await page.fill(".cc-question input","Did we agree?");
+    await page.evaluate(() => window.RichCallFiling.loadHistory());
+    assertEqual(await page.inputValue(".cc-question input"),"Did we agree?");
+    await page.click(".cc-question [type=submit]");
+    await page.waitForFunction(()=>window.sentQuestions.length);
+    assertEqual(await page.evaluate(()=>window.sentQuestions[0].text),"Did we agree?");
+    assertEqual(await page.evaluate(()=>window.RichBriefCompany(window.sentQuestions[0].threadId)),"Lumen Labs");
+    assert((await page.textContent("#cc-coverage")).includes("2 available · 0 partial or flagged · 1 missing"));
+    assert((await page.textContent("#cc-coverage")).includes("actually searched unknown"));
+    await page.evaluate(()=> {
+      const q = currentCallQuestion();
+      q.started=Date.now()-20001;
+      renderWaitBand();
+    });
+    await page.click(".cc-open-related");
+    await page.waitForSelector('.cc-filters [aria-pressed="true"]');
+    assertEqual(await page.textContent('.cc-filters [aria-pressed="true"]'),"Lumen Labs");
+    assertEqual(await page.inputValue("#cc-query"),"Unmatched");
+    await page.click("#nr-chats");
+    await openThread(page,"acme");
+    assertEqual(await page.inputValue("#input"),"Draft for Northwind");
+    await page.evaluate(()=>window.acceptQuestion());
+    assert(await page.locator("#cc-coverage").isHidden());
+    assertEqual(await page.evaluate(()=>window.sentQuestions.length),1);
+    await page.close();
+  });
+
   await run.check("no renderer errors", async () => assertEqual(errors, []));
   await browser.close();
   process.exitCode = run.report() ? 1 : 0;

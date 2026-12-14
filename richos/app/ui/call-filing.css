@@ -161,3 +161,11 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 .cc-filters button { max-width: 18rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cc-filters button[aria-pressed="true"] { color: var(--gold-text); background: var(--gold-soft); border-color: var(--gold-text); }
 .cc-calls [role="status"] { margin: .45rem 0; color: var(--ink-soft); }
+
+.cc-search.cc-asking { flex-wrap: wrap; }
+.cc-question { display: flex; flex: 1 1 100%; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.cc-question select { max-width: 100%; padding: .45rem; font: inherit; color: var(--ink); background: var(--surface); }
+.cc-question p { flex-basis: 100%; }
+.cc-question p:empty { display: none; }
+.turn-wait .cc-open-related { grid-column: 2 / 4; justify-self: start; margin-top: .3rem; }
+.cc-coverage { padding: .6rem 1rem; color: var(--ink-soft); line-height: 1.4; }

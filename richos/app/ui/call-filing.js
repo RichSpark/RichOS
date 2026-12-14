@@ -260,6 +260,104 @@
     }, immediate ? 0 : 120);
   }
 
+  function companyCoverage(company) {
+    const rows = history.rows.filter(r => r.companyId === company && !r.personal && r.endsAt);
+    const full = rows.filter(r => r.missing === 0 && !r.interrupted).length;
+    const partial = rows.filter(r => (r.interrupted || r.missing > 0) && r.missing < r.recordings).length;
+    const missing = rows.filter(r => r.missing === r.recordings).length;
+    const label = history.companies.find(c => c.id === company).name;
+    const date = t => new Date(t).toLocaleDateString(undefined, { month:"short", day:"numeric", year:"numeric" });
+    const period = rows.length ? date(rows.at(-1).startsAt) + " to " + date(rows[0].startsAt) : "";
+    return [label, period, "Transcripts at the time of your question", full + " available",
+      partial + " partial or flagged", missing + " missing", history.unavailable && "List incomplete",
+      "Number actually searched unknown"].filter(Boolean).join(" · ");
+  }
+
+  function openRelated(company, query = "") {
+    if (typeof company !== "string" || !company.trim() || company === "!gaps" || typeof query !== "string") return false;
+    leaveHistory();
+    filter = company;
+    term = query;
+    page.scrollTop = 0;
+    if (page.hidden) window.RichNavRail.showPage("brief");
+    else loadHistory();
+    return true;
+  }
+
+  function askFromHistory(parent) {
+    const ask = document.createElement("button");
+    ask.type = "button";
+    ask.className = "desk-btn cc-ask";
+    ask.textContent = "Ask Rich";
+    parent.append(ask);
+    ask.onclick = () => {
+      const form = document.createElement("form");
+      form.className = "cc-question";
+      const destination = document.createElement("select");
+      destination.setAttribute("aria-label", "Company for this question");
+      const current = filter && filter !== "!gaps" ? filter : "";
+      const choices = history.companies || [];
+      destination.append(new Option("Choose a company", ""));
+      for (const c of choices) destination.append(new Option(c.name, c.id));
+      destination.value = current || (choices.length === 1 ? choices[0].id : "");
+      const text = document.createElement("input");
+      text.type = "text";
+      text.autocomplete = "off";
+      text.placeholder = "Ask about these calls";
+      text.setAttribute("aria-label", text.placeholder);
+      text.value = term.trim();
+      const submit = document.createElement("button");
+      submit.type = "submit";
+      submit.className = "desk-btn";
+      submit.id = "cc-send-question";
+      submit.textContent = "Send";
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "desk-btn";
+      cancel.textContent = "Cancel";
+      cancel.onclick = () => {
+        form.remove();
+        parent.querySelector("input").disabled = false;
+        if (clear) clear.disabled = false;
+        parent.classList.remove("cc-asking");
+        ask.hidden = false;
+        ask.focus();
+      };
+      const sync = () => { submit.disabled = !destination.value || !text.value.trim(); };
+      text.oninput = destination.onchange = sync;
+      sync();
+      const status = document.createElement("p");
+      status.setAttribute("role", "status");
+      form.append(destination, text, submit, cancel, status);
+      form.onsubmit = async e => {
+        e.preventDefault();
+        if (submit.disabled || !form.isConnected) return;
+        const company = destination.value;
+        if (!choices.some(c => c.id === company) || (current && company !== current)) return;
+        text.disabled = submit.disabled = cancel.disabled = destination.disabled = true;
+        status.textContent = "Opening conversation…";
+        try {
+          await window.RichBriefAsk(company, text.value.trim(), term, companyCoverage(company),
+            () => form.isConnected && !page.hidden && !!history?.companies?.some(c => c.id === company));
+        } catch (_) {
+          if (!form.isConnected) return;
+          status.textContent = "This question could not be sent. Try again.";
+          text.disabled = submit.disabled = cancel.disabled = false;
+          destination.disabled = !!current;
+        }
+      };
+      destination.disabled = !!current;
+      parent.querySelector("input").disabled = true;
+      const clear = parent.querySelector("button:not(.cc-ask)");
+      if (clear) clear.disabled = true;
+      parent.classList.add("cc-asking");
+      ask.hidden = true;
+      parent.append(form);
+      if (!destination.value) destination.focus();
+      else text.focus();
+    };
+  }
+
   function drawSearch(parent, count) {
     const field = document.createElement("div");
     field.className = "cc-search";
@@ -302,6 +400,10 @@
       button.textContent = name;
       button.setAttribute("aria-pressed", String(filter === id));
       button.onclick = () => {
+        if (calls.querySelector(".cc-asking")) {
+          calls.querySelector(".cc-question select")?.focus();
+          return;
+        }
         changeSearch(term, id, true);
         calls.querySelector('.cc-filters [aria-pressed="true"]')?.focus({preventScroll:true});
       };
@@ -311,6 +413,7 @@
     for (const [id,name] of companies) choice(id, name);
     choice("!gaps", "Without full notes");
     parent.append(field, filters);
+    if (history.companies?.length) askFromHistory(field);
     if (searching) {
       const status = document.createElement("p");
       status.setAttribute("role","status");
@@ -414,8 +517,14 @@
     const chip = document.activeElement?.closest?.(".cc-filters button")?.textContent;
     page.classList.toggle("cc-has-history", history.rows.length > 0);
     calls.hidden = false;
+    const askingField = calls.querySelector(".cc-asking");
+    const keep = askingField?.contains(document.activeElement) ? document.activeElement : null;
     calls.innerHTML = '<h2 class="cc-calls-h" id="cc-calls-h">Your calls<span>' + rows.length + '</span></h2>';
     drawSearch(calls, rows.length);
+    if (askingField && history.companies?.some(c => c.id === askingField.querySelector("select")?.value || !askingField.querySelector("select")?.value)) {
+      calls.querySelector(".cc-search").replaceWith(askingField);
+      keep?.focus({preventScroll:true});
+    }
     if (field) {
       const next = $("cc-query");
       next.focus({preventScroll:true});
@@ -949,5 +1058,5 @@
     calls?.replaceChildren();
   }
 
-  window.RichCallFiling = { openSearchHit, loadHistory, leaveHistory, filedSlot, needsRows, linkRows, asking, openQuestion, refresh, openWhereItLives };
+  window.RichCallFiling = { openSearchHit, openRelated, loadHistory, leaveHistory, filedSlot, needsRows, linkRows, asking, openQuestion, refresh, openWhereItLives };
 })();

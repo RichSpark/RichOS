@@ -24,6 +24,7 @@ if (!window.RichBridge) {
   };
 }
 const Bridge = window.RichBridge;
+const callQuestions = new Map();
 
 // ---------------------------------------------------------------------------------------
 // PATHS AND URLS BREAK AT THEIR OWN JOINTS, not mid-word (audit D7, 2026-09-17). A path or
@@ -3917,6 +3918,7 @@ function renderWaitBand() {
   band.querySelector(".wait-time").textContent = copy.time;
   band.querySelector(".wait-detail").textContent = copy.detail;
   renderWaitPace(band, copy);
+  offerCallList(band, waitLastPaintAt);
   if (copy.tone === "quiet" && !(opening || waitTurn || pending).quietAnnounced) {
     (opening || waitTurn || pending).quietAnnounced = true;
     announce(copy.head + ". " + copy.detail + ".");
@@ -4510,6 +4512,7 @@ jumpLatestBtn.addEventListener("click", jumpToLatest);
 // gate, the idempotent upsert and the supersession merge all live in `timeline.js`.
 // ---------------------------------------------------------------------------------------
 Bridge.listen("rich://turn-status", ({ payload }) => {
+  callQuestionStatus(payload);
   // The send in line has been accepted: the next one may go (`sendLine`).
   if (payload.status === "queued" && !payload.supersedesTurnId && sendWaitingForAcceptance &&
       sendWaitingForAcceptance.threadId === payload.threadId) sendWaitingForAcceptance.leave();
@@ -10141,6 +10144,96 @@ async function openMessageAnchor(anchor) {
   }
 }
 
+// A question from RichBrief has a single destination before the first
+// character leaves the list. No files or unsubmitted drafts travel with it.
+
+window.RichBriefAsk = async (company, text, query, coverage, current) => {
+  if (!current() || !entityOf(company) || !text || foldingAttachments) throw Error();
+  const started = Date.now(), ticket = navTicket;
+  if (voiceMode) await exitVoiceMode();
+  if (!current() || ticket !== navTicket) throw Error();
+  const thread = await Bridge.invoke("create_thread_in", { entityId: company, title: "RichBrief" });
+  if (!current() || ticket !== navTicket) throw Error();
+  const [, scope] = await Promise.all([refreshNavigation(), Bridge.invoke("thread_scope", {threadId:thread})]);
+  if (!current() || ticket !== navTicket) throw Error();
+  if (!thread || threadRow(thread)?.entity_id !== company || foldingAttachments ||
+      scope?.thread_id !== thread || scope.entity_id !== company || !entityOf(company)) throw Error();
+  const question = { company, thread, query, coverage, started, pending:true };
+  for (const [id, q] of callQuestions) {
+    if (!q.pending && callQuestions.size >= 32) callQuestions.delete(id);
+  }
+  callQuestions.set(thread, question);
+  const opening = openThread(thread);
+  // The former new-chat draft is now stashed by openThread. Sending it
+  // here would start a second thread in its original company.
+  if (window.RichBriefThread() === thread) draftEntityId = null;
+  // openThread binds the destination synchronously. The durable inbox
+  // accepts typed text while the saved timeline is opening.
+  if (window.RichBriefThread() !== thread || threadRow(thread)?.entity_id !== company ||
+      sendBlockedReason || draftEntityId) {
+    callQuestions.delete(thread);
+    throw Error();
+  }
+  try {
+    await Promise.all([opening, send(text)]);
+  } finally {
+    if (!question.turn) callQuestions.delete(thread);
+    renderWaitBand();
+    paintCallCoverage();
+  }
+};
+
+function callQuestionStatus(payload) {
+  const q = callQuestions.get(payload.threadId);
+  if (!q || !q.pending) return;
+  if (threadRow(q.thread)?.entity_id !== q.company) {
+    callQuestions.delete(q.thread);
+    return;
+  }
+  if (q.turn && q.turn !== payload.turnId && q.turn !== payload.supersedesTurnId) return;
+  q.turn = payload.turnId;
+  if (payload.answered || !["working", "recovering", "queued"].includes(payload.status)) {
+    q.pending = false;
+    q.query = "";
+  }
+}
+
+function currentCallQuestion() {
+  const q = callQuestions.get(activeThreadId);
+  return q && threadRow(q.thread)?.entity_id === q.company &&
+    ["conversation","opening"].includes(mainView) ? q : null;
+}
+
+function paintCallCoverage() {
+  const line = el("cc-coverage");
+  if (!line) return;
+  const q = currentCallQuestion();
+  line.hidden = !q;
+  line.textContent = q ? q.coverage : "";
+}
+
+function offerCallList(band, now) {
+  const q = currentCallQuestion();
+  const prior = band.querySelector(".cc-open-related");
+  if (!q?.pending || now - q.started < 20000) {
+    prior?.remove();
+    return;
+  }
+  if (prior?.dataset.thread === q.thread) return;
+  prior?.remove();
+  const button = document.createElement("button");
+  button.dataset.thread = q.thread;
+  button.type = "button";
+  button.className = "desk-btn cc-open-related";
+  button.textContent = "Open the call list";
+  button.onclick = () => {
+    if (q === currentCallQuestion() && q.pending) {
+      window.RichCallFiling.openRelated(q.company, window.RichMeetingNotes?.recording?.() ? "" : q.query);
+    }
+  };
+  band.append(button);
+}
+
 window.RichBriefThread = () => ["opening","conversation"].includes(mainView) ? activeThreadId : null;
 window.RichBriefCompany = thread => entityLabel(threadRow(thread)?.entity_id);
 var meetingConversation, lastMeetingAsk;
@@ -10159,6 +10252,7 @@ window.RichBriefPrepare = (thread, text) => {
   inputEl.focus();
 };
 function paintMeetingScope() {
+  paintCallCoverage();
   window.RichMeetingNotes?.refreshChecks?.();
   const line = el("meeting-scope");
   if (!line) return;
