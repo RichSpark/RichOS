@@ -272,3 +272,8 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 #brief-page .desk-btn { color: var(--ink); white-space: nowrap; }
 #brief-page .desk-btn:hover { border-color: var(--gold); background: var(--gold-soft); }
 #brief-page .desk-btn--primary, #brief-page .desk-btn--primary:hover { color: var(--on-gold); background: var(--gold); }
+
+.cc-call.is-private .cc-call-h b, .cc-call.is-unanswered .cc-call-h b, .cc-call.is-unknown .cc-call-h b { font-weight: 500; }
+.cc-box { margin: 1.1rem 0 0; padding: 12px 16px; border: 1px solid var(--line-control); border-left: 3px solid var(--line-control); border-radius: 10px; background: var(--surface-raised); font-size: 1.0625rem; line-height: 1.5; color: var(--ink); }
+.cc-box p { margin: 0 0 .5rem; } .cc-box p:last-child { margin: 0; }
+.cc-box.is-bad { border-left-color: var(--attention); }

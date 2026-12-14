@@ -90,6 +90,7 @@ window.RichMeetingPanel = (function () {
       w: fl.offsetWidth + PAD.left + PAD.right,
       h: fl.offsetHeight + PAD.top + PAD.bottom,
       aside: aside,
+      number: state.number || null,
     });
   }
   fl.addEventListener("transitionend", function (e) { if (e.target === fl) report(); });
@@ -319,7 +320,7 @@ window.RichMeetingPanel = (function () {
         comparison();
         break;
       case "prompt":
-        if (prev.view === "prompt" && prev.title === state.title && prev.startsAt === state.startsAt && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
+        if (prev.view === "prompt" && prev.number === state.number && prev.title === state.title && prev.startsAt === state.startsAt && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
           // A completed local lookup must not take focus or unfold a set-aside prompt.
           const earlier = fl.querySelector(".fl-earlier");
           if (earlier) earlier.textContent = earlierLabel();

@@ -4892,6 +4892,7 @@ fn main() {
             meetings::meeting_panel_laid_out,
             meetings::meeting_panel_drag,
             meetings::meeting_answer,
+            meetings::gaps::meeting_gap_private,
             meetings::source::meeting_coverage,
             meetings::source::meeting_passage,
             meetings::source::call_history_transcript,

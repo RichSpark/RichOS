@@ -902,6 +902,57 @@ async function main() {
     await page.close();
   });
 
+  await run.check("unrecorded calls stay out of companies and On purpose removes the invitation", async () => {
+    const page = await open("dark", {});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const at = new Date().setHours(10,0,0,0);
+      let tries = 0;
+      const gaps = ["private","unknown","unanswered","failed"].map((gap,i) =>
+        ({gap,startsAt:at+i*600000,endsAt:at+i*600000+300000}));
+      Object.assign(gaps[2],{app:"Zoom",calendarTitle:"Review <draft>"});
+      bridge.invoke = async (cmd,args) => {
+        if (cmd === "call_history_rows") return {
+          gaps:structuredClone(gaps),
+          rows:[{id:"original",title:"Planning",companyId:"a",companyName:"West",startsAt:at-60000,endsAt:at,ready:true,recordings:1,missing:0}]
+        };
+        if (cmd === "meeting_gap_private" && args.start === gaps[2].startsAt) {
+          if (++tries === 1) throw Error();
+          gaps[2] = {gap:"private", startsAt:args.start,endsAt:gaps[2].endsAt};
+          return;
+        }
+        return invoke(cmd,args);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.waitForSelector(".cc-call.is-unanswered");
+    await page.getByRole("button",{name:"West",exact:true}).click();
+    assertEqual(await page.locator(".cc-call-h b").allTextContents(),["Planning"]);
+    await page.getByRole("button",{name:"Without full notes"}).click();
+    assertEqual(await page.locator(".cc-call-h b").allTextContents(),["Private","Call","Call in Zoom","Call"]);
+    assertEqual(await page.locator(".cc-call-co svg").count(),0);
+    for (const kind of ["private","unknown","failed"]) {
+      await page.click(".cc-call.is-"+kind);
+      await page.waitForSelector(".cc-sheet .cc-box");
+      assertEqual(await page.locator(".cc-box button").count(),0);
+      assertEqual(await page.locator(".cc-sheet .cc-record").count(),0);
+      await page.click(".cc-sheet [data-cc-back]");
+    }
+    await page.click(".cc-call.is-unanswered");
+    await page.waitForSelector(".cc-box");
+    assert((await page.locator(".cc-box").textContent()).includes("Review <draft>"));
+    await page.click(".cc-box button");
+    await page.waitForSelector('.cc-box [role="alert"]');
+    await page.click(".cc-box button");
+    await page.waitForSelector(".cc-sheet h2:text-is('Private')");
+    assertEqual(await page.locator(".cc-box button").count(),0);
+    assertEqual(await page.locator(".cc-sheet").textContent().then(t => /Zoom|Review/.test(t)),false);
+    await page.click(".cc-sheet [data-cc-back]");
+    assertEqual(await page.locator(".cc-call.is-private").count(),2);
+    assertEqual(await page.locator(".cc-call.is-unanswered").count(),0);
+    await page.close();
+  });
+
   await run.check("call search keeps the company, scroll, title and draft across both ways in", async () => {
     const page = await open("light", {});
     await page.evaluate(() => {

@@ -222,7 +222,7 @@
   const localDay = new Intl.DateTimeFormat("en-US", { weekday:"long", month:"long", day:"numeric" });
   function rowTime(c) {
     const start = timeFormat.format(c.startsAt);
-    if (!(c.endsAt > c.startsAt)) return start;
+    if (c.gap === "private" || !(c.endsAt > c.startsAt)) return start;
     const end = timeFormat.format(c.endsAt);
     return (start.slice(-2) === end.slice(-2) ? start.slice(0, -3) : start) + "-" + end;
   }
@@ -236,7 +236,23 @@
     return c.ready ? "Notes ready" : c.failed ? "Notes failed" : "Notes pending";
   }
 
+  function gapRow(c) {
+    const row = { ...c, id: "unrecorded:" + c.startsAt, title: "Call" };
+    if (c.gap === "private") row.title = "Private";
+    if (c.gap === "unanswered") {
+      row.title = c.app ? "Call in " + c.app : "Call";
+      row.detail = "Not recorded. " + (c.calendarTitle ? "On your calendar then: " + c.calendarTitle + "." : "No matching calendar entry available.");
+    }
+    if (c.gap === "unknown") row.detail = "Nothing says why. A calendar entry alone proves nothing.";
+    if (c.gap === "failed") row.detail = "No recording was saved.";
+    return row;
+  }
+
   function rowState(c) {
+    if (c.gap === "private") return ["gap", "no notes, your choice"];
+    if (c.gap === "unanswered") return ["gap", "prompt not answered"];
+    if (c.gap === "unknown") return ["gap", "no notes, reason not known"];
+    if (c.gap === "failed") return ["bad", "recording failed at " + timeFormat.format(c.endsAt)];
     if (c.onCalendar) return ["sched", "on your calendar"];
     if (c.live) return ["live", "recording now"];
     if (!c.endsAt) return ["gap", "recording started"];
@@ -276,6 +292,8 @@
         if (matchesFilter(c) && words.every(w => text.includes(w))) rows.push(c);
       }
     }
+    // Unrecorded intervals have no company. Never infer one from an invitation.
+    if (!earlier && !term.trim() && (!filter || filter === "!gaps")) rows.push(...history.gaps);
     // Newest day first, with each day's meetings in the order they happen.
     // The history itself stays newest first for preparation and coverage.
     const days = new Map(rows.map(c => [c, new Date(c.startsAt).setHours(0,0,0,0)]));
@@ -728,6 +746,7 @@
       const next = await bridge.invoke("call_history_rows", {prompt});
       if (request !== listRequest) return;
       if (!next?.rows) throw Error();
+      next.gaps = (next.gaps || []).map(gapRow);
       if (prompt && prompt === promptNumber && next.earlier?.expired && history?.earlier &&
           (!filter || next.companies?.some(c => c.id === filter))) {
         // The CEO may be reading a passage when Take Notes retires the
@@ -773,7 +792,7 @@
         }
       }
       if (selected) {
-        const current = history.rows.find(c => c.id === selected.id && c.companyId === selected.companyId);
+        const current = (selected.gap ? history.gaps : history.rows).find(c => c.id === selected.id && c.companyId === selected.companyId);
         if (!current) closeSheet();
         else if (JSON.stringify(current) !== JSON.stringify(selected)) {
           selected = current;
@@ -834,6 +853,7 @@
     if (history.unavailable) {
       showReadProblem(calls, "Some calls could not be read.");
     }
+    if (history.gapStatusUnavailable) showReadProblem(calls, "Could not read the status of unrecorded calls.");
     earlierOptions(calls, rows.length);
     if (!rows.length) {
       list = null;
@@ -918,23 +938,24 @@
             node.dataset.index = index;
           }
           const record = c.filed && call(c.id);
-          const company = record?.question ? "Which company?" : homeLabel(c);
+          const company = c.gap ? "" : record?.question ? "Which company?" : homeLabel(c);
           const invited = !c.onCalendar && c.invited ? c.invited + " (invited)" : "";
-          const sub = c.onCalendar ? (c.invited ? c.invited + " (invited)" : "") :
+          const sub = c.gap ? c.detail || "" : c.onCalendar ? (c.invited ? c.invited + " (invited)" : "") :
             c.live ? "Take Notes was pressed at " + timeFormat.format(c.startsAt) + "." :
             c.writing && !c.interrupted ? "Recording saved." :
             c.counts && !c.missing && !c.interrupted ? "Decisions " + c.counts[0] + " · Your actions " + c.counts[1] :
             results?.get(resultKey(c))?.detail || (c.scheduled ? "Scheduled " + timeFormat.format(c.scheduled) : record?.reason || "");
           const [marker, state] = rowState(c);
-          node.title = [day, timeRange(c), c.title, invited, sub, company, state].filter(Boolean).join(" · ");
+          node.title = [day, c.gap === "private" ? rowTime(c) : timeRange(c), c.title, invited, sub, company, state].filter(Boolean).join(" · ");
           node.setAttribute("aria-label", node.title);
           const prefix = (term.trim() ? "<b>" + esc(shortDay.format(c.startsAt)) + "</b> · " : "") + (c.live ? "from " : "");
           node.innerHTML = '<span class="cc-call-t">' + prefix + esc(rowTime(c)) +
             '</span><span class="cc-call-m"><span class="cc-call-h"><b>' + esc(c.title) + '</b>' +
             (invited ? '<span>' + esc(invited) + '</span>' : '') + '</span><span class="cc-call-s">' + esc(sub) +
-            '</span></span><span class="cc-call-co">' + (c.personal ? I.none : I.co) + '<span>' + esc(company) +
+            '</span></span><span class="cc-call-co">' + (c.gap ? "" : c.personal ? I.none : I.co) + '<span>' + esc(company) +
             '</span></span><span class="cc-call-st is-' + marker + '" data-company="' + esc(company) +
             '"><i aria-hidden="true"></i><span>' + esc(state) + '</span></span>';
+          if (c.gap) node.classList.add("is-" + c.gap);
           if (record?.question) node.classList.add("is-held");
         }
         space.insertBefore(node, before);
@@ -1172,6 +1193,39 @@
     }
   }
 
+  function gapDetails(row) {
+    const box = document.createElement("div");
+    box.className = "cc-box";
+    if (row.gap === "private") {
+      box.innerHTML = "<p><b>No notes, your choice.</b> Nothing was recorded. No title, names or invitation were kept with this call.</p><p>Rich never raises this call or asks about it.</p>";
+    } else if (row.gap === "unknown") {
+      box.innerHTML = "<p><b>No notes. Reason not known.</b> Rich treats this as a call you may have skipped on purpose and never raises it.</p><p>A calendar entry alone does not show that the call happened or that you were on it.</p>";
+    } else if (row.gap === "failed") {
+      box.classList.add("is-bad");
+      box.innerHTML = "<p><b>Recording failed.</b> No recording was saved.</p>";
+    } else {
+      box.innerHTML = "<p><b>Not recorded. The prompt was not answered.</b> " + esc(row.title) + " from " + esc(timeRange(row)) + ".</p><p>" +
+        (row.calendarTitle ? "On your calendar then: " + esc(row.calendarTitle) + ". The title is read from your calendar when you look here. It is not copied into the record." : "No matching calendar entry available.") +
+        '</p><p><button type="button" class="desk-btn">That was on purpose</button> turns this into a private line and removes the title.</p>';
+      const button = box.querySelector("button");
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await bridge.invoke("meeting_gap_private", {start:row.startsAt});
+          if (selected === row) await loadHistory();
+        } catch {
+          button.disabled = false;
+          if (box.querySelector('[role="alert"]')) return;
+          const error = document.createElement("p");
+          error.setAttribute("role", "alert");
+          error.textContent = "Could not mark this call private. Try again.";
+          box.append(error);
+        }
+      };
+    }
+    return box;
+  }
+
   function paintSheet() {
     if (!sheet || !sheetCall) return;
     const c = call(sheetCall);
@@ -1217,9 +1271,13 @@
       const [marker, state] = rowState(row);
       meta.innerHTML = esc(dayFormat.format(row.startsAt)) + " · " + esc(rowTime(row)) +
         ' · <span class="cc-call-st is-' + marker + '"><i aria-hidden="true"></i>' + esc(state) +
-        '</span> · <span class="cc-call-co">' + (row.personal ? I.none : I.co) + esc(homeLabel(row)) + "</span>";
+        '</span>' + (row.gap ? "" : ' · <span class="cc-call-co">' + (row.personal ? I.none : I.co) + esc(homeLabel(row)) + "</span>");
     } else meta.textContent = when(c.startsAt);
     sheet.insertBefore(meta, saved);
+    if (row?.gap) {
+      sheet.append(gapDetails(row));
+      return;
+    }
     if (row?.invited) {
       const people = document.createElement("p");
       people.className = "cc-sheet-meta";

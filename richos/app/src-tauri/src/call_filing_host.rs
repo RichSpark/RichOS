@@ -906,6 +906,7 @@ impl CallFiling {
         // Snapshot capture before taking the history lock. The monitor
         // never needs to wait for a history scan under its own lock.
         let (events, live, writing) = crate::meetings::agenda(&self.app);
+        let gaps = crate::meetings::gaps::list(&self.app);
         let mut cached = self.history.lock().unwrap();
         *cached = None;
         let corpus = self.corpus();
@@ -960,7 +961,7 @@ impl CallFiling {
         }
         *cached = Some(Arc::new(history));
         let choices: Vec<_> = companies.iter().map(|c| json!({"id":c.id, "name":c.name})).collect();
-        Ok(json!({"rows": rows, "agenda": agenda, "unavailable": unavailable, "companies": choices}))
+        Ok(json!({"rows": rows, "agenda": agenda, "gapStatusUnavailable":gaps.is_err(), "gaps":gaps.unwrap_or_default(), "unavailable": unavailable, "companies": choices}))
     }
 
     // A prompt can arrive while the window is showing a different company.

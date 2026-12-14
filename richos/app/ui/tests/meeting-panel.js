@@ -217,18 +217,22 @@ async function main() {
     await page.locator("button", { hasText: "Take Notes" }).click();
     assertEqual(JSON.stringify(await calls(page, "meeting_answer")), JSON.stringify([{ answer: "take" }]), "Take Notes");
     await say(page, "meeting-panel", { view: "hidden" });
-    await say(page, "meeting-panel", UNSCHEDULED);
+    await say(page, "meeting-panel", {...UNSCHEDULED, number: 42});
     await page.locator("button", { hasText: "Not this one" }).click();
     await settle(page, 700);
     assert(await page.locator("#fl.is-bar").count() === 1, "Not this one made the voice bar");
     assertEqual((await calls(page, "meeting_answer")).length, 1, "putting it aside tells Rust nothing but the window");
     const aside = (await calls(page, "meeting_panel_laid_out")).pop();
+    assertEqual(aside.number, 42, "only the prompt actually set aside is private");
     assertEqual(aside.aside, true, "the bar's window says it is the bar");
     // Pointing at the bar's main part for 200 ms brings the card back.
     await page.locator(".fl-vb-main").hover();
     await settle(page, 900);
     assertEqual(await page.locator("#fl.is-bar").count(), 0, "the card came back");
     assertEqual(await text(page, "#fl .fl-title"), "Call detected in Zoom.", "the same prompt");
+    // Leave the hover target before the keyboard test. Otherwise Escape can
+    // put the bar right under the pointer and trigger another 200 ms reopen.
+    await page.mouse.move(5, 250);
     // Escape with the card focused does what Not this one does.
     await page.locator("button", { hasText: "Take Notes" }).focus();
     await page.keyboard.press("Escape");
@@ -297,7 +301,7 @@ async function main() {
 
   await run.check("the bar rests with no level and moves with the call's sound", async () => {
     const page = await open(browser);
-    await say(page, "meeting-panel", UNSCHEDULED);
+    await say(page, "meeting-panel", {...UNSCHEDULED, number: 42});
     await page.locator("button", { hasText: "Not this one" }).click();
     await settle(page, 700);
     const rest = await page.evaluate(() => document.querySelector(".fl-vb-lvl").style.height || getComputedStyle(document.querySelector(".fl-vb-lvl")).height);

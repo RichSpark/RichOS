@@ -25,6 +25,7 @@
 //! [`Meetings::recording_closed`]'s job.
 
 mod beside;
+pub mod gaps;
 pub mod checks;
 pub mod source;
 
@@ -466,6 +467,7 @@ pub struct Meetings {
     checks: Mutex<Option<checks::Book>>,
     review: Mutex<Option<serde_json::Value>>,
     inner: Mutex<Inner>,
+    gaps: Mutex<gaps::Gaps>,
 }
 
 /// The capture companion this build carries: `RICHOS_COMPANION_BIN` for a developer, else the
@@ -501,6 +503,7 @@ pub fn start(app: &AppHandle) {
         app: app.clone(),
         companion,
         checks: Mutex::new(checks::load(&marker)),
+        gaps: Mutex::new(gaps::Gaps::load(&marker)),
         review: Mutex::new(None),
         marker,
         calendar_requests,
@@ -829,6 +832,7 @@ impl Meetings {
     /// company conversation on screen, also when it is bound to the call still on the microphone
     /// and so ends with it (review rv-20261214T081838Z-663b1559-d096 #2).
     fn apply_pressed(&self, actions: Vec<Action>, own_start: bool) {
+        self.save_intervals();
         let notes_taken = takes_notes(&actions);
         for action in actions {
             // One line per decision, so a walk's app log says what the monitor did and when.
@@ -1037,7 +1041,8 @@ impl Meetings {
     /// A first show goes to the top right of the display under the pointer; after that the panel's
     /// right edge and top stay where they are (the voice bar may have been dragged), except that a
     /// card coming back from the bar near the display's left edge opens to the right instead.
-    pub fn laid_out(&self, w: f64, h: f64) {
+    pub fn laid_out(&self, w: f64, h: f64, number: Option<u64>, aside: bool) {
+        let app = self.app.clone();
         let Some(window) = self.app.get_webview_window(PANEL) else { return };
         let Ok(ns) = window.ns_window() else { return };
         let win = Win(ns as *mut _);
@@ -1080,6 +1085,12 @@ impl Meetings {
             }
             win.set_frame(Rect { x, y: top, w, h });
             win.show();
+            if let (Some(number), Ok(m)) = (number, meetings(&app)) {
+                let mut inner = m.inner.lock().unwrap();
+                if win.is_visible() && inner.prompt_number == number && matches!(inner.view, PanelView::Prompt { .. }) {
+                    inner.monitor.prompt_visible(aside);
+                }
+            }
         }));
     }
 
@@ -2318,9 +2329,9 @@ pub fn meeting_panel_state(app: AppHandle) -> Option<serde_json::Value> {
 
 /// The panel's page laid out a view: the window it needs, shadow room included.
 #[richos_command::command]
-pub fn meeting_panel_laid_out(app: AppHandle, w: f64, h: f64, aside: bool) {
+pub fn meeting_panel_laid_out(app: AppHandle, w: f64, h: f64, aside: bool, number: Option<u64>) {
     if let Ok(m) = meetings(&app) {
-        m.laid_out(w, h);
+        m.laid_out(w, h, number, aside);
         m.set_level(aside && w > 0.0 && h > 0.0);
     }
 }
