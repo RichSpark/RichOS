@@ -7142,4 +7142,5 @@ module.exports = [
   {"s":"A source is unavailable. Check the original meeting record.","c":"INFORMATIONAL","why":"A recording source failed a new verification."},
   {"s":"Open the chat to check Rich’s reply.","c":"ACTIONABLE","control":"[data-act=conversation]","fixture":null,"why":"The chat contains the full result and any requested controls."},
   {"s":"This recording or its company changed. Ask again on the current call.","c":"ACTIONABLE","control":".fl-ask","fixture":null,"why":"A stale response cannot be shown over another company."},
+  {"s":"How the terms changed","c":"INFORMATIONAL","why":"Labels the earlier and later original passages in a comparison."},
 ];

@@ -397,6 +397,8 @@
     card.refresh = async () => {
       const ticket = ++revision;
       const args = { ...source, thread };
+      card.closest(".rb-dated")?.querySelector(".rb-change")?.remove();
+      delete card.terms;
       delete card.dataset.recorded;
       card.classList.remove("rb-verified");
       card.textContent = source.stamp + " · Checking the source…";
@@ -454,6 +456,9 @@
             }, window.RichBriefThreadTitle(thread));
           };
           card.dataset.recorded = String(data.startsAt);
+          if (!data.partial && data.words && data.words.length <= 320) {
+            card.terms = {date, words:data.words, company:data.companyId, call:data.call};
+          }
         }
         card.appendChild(status);
       } catch (error) {
@@ -479,6 +484,26 @@
     const extra = document.createElement("details");
     part(extra, "summary", "More");
     cards.sort((a,b) => Number(b.dataset.recorded) - Number(a.dataset.recorded));
+    // Render only a pair explicitly labeled by the answer, in agreement
+    // with the original recordings. Two timestamps alone imply no change.
+    if (cards.length === 2) {
+      const [later, earlier] = cards;
+      const label = card => card.previousSibling?.textContent.trim().replace(/:$/, "");
+      const a = earlier.terms, b = later.terms;
+      if (a && b && a.company === b.company && a.call !== b.call && a.words !== b.words &&
+          label(earlier) === "Original terms" && label(later) === "Revised terms") {
+        const change = part(records,"div","","rb-change");
+        change.setAttribute("role","group");
+        change.setAttribute("aria-label","How the terms changed");
+        part(change,"span","How the terms changed","rb-change-h");
+        for (const term of [a,b]) {
+          if (term === b) part(change,"i","→").setAttribute("aria-hidden","true");
+          const cell = part(change,"div","",term === b ? "is-now" : "");
+          part(cell,"b",term.date);
+          part(cell,"span",term.words);
+        }
+      }
+    }
     for (const [index, card] of cards.entries()) {
       const parent = card.parentElement;
       const target = index < 3 ? records : extra;

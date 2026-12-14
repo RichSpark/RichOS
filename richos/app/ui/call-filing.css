@@ -277,3 +277,15 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 .rb-dated .rb-more[open] summary::after { content: " ‹"; }
 .rb-dated .rb-more > div { margin-top: .5rem; font-size: 1.125rem; line-height: 1.55; color: var(--ink); }
 .rb-dated .rb-more p { margin: 0 0 .5rem; }
+
+.rb-change { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; gap: 0 12px; max-width: 38rem; margin: .2rem 0 1rem; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-raised); font-size: 1rem; line-height: 1.4; color: var(--ink-soft); }
+.rb-change-h { grid-column: 1 / -1; margin-bottom: 8px; font-weight: 600; color: var(--ink-soft); }
+.rb-change > div { padding: 8px 12px; border: 1px solid var(--line-soft); border-radius: 8px; }
+.rb-change > div b { display: block; font-weight: 650; color: var(--ink-soft); }
+.rb-change > div span { color: var(--ink-soft); text-decoration: line-through; text-decoration-color: var(--line-control); }
+.rb-change > div.is-now { border-color: var(--gold); }
+.rb-change > div.is-now b { color: var(--gold-text); }
+.rb-change > div.is-now span { color: var(--ink); font-weight: 600; text-decoration: none; }
+.rb-change > i { align-self: center; font-style: normal; font-size: 1.25rem; color: var(--ink-soft); }
+.rb-change > p { grid-column: 1 / -1; margin: 9px 0 0; color: var(--ink); }
+.rb-change > div { min-width: 0; overflow-wrap: anywhere; }
