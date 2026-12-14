@@ -171,4 +171,16 @@ body { font-family: var(--font); }
    frame would slide both buttons under the pointer for half a second. */
 #fl.is-rec{transition:background-color .35s ease,border-color .35s ease,border-radius .5s ease}
 
-#fl .fl-earlier { display:block; margin-top:8px; max-width:100%; white-space:normal; text-align:left; }
+#fl:has(.fl-earlier) { --fl-w: 500px; }
+#fl .fl-actions { flex-wrap: wrap; }
+#fl .fl-actions .desk-btn { color: var(--ink); }
+#fl .fl-actions .desk-btn--primary { color: var(--on-gold); }
+#fl .fl-earlier { margin-left: auto; }
+
+#fl.is-rec.has-first { border-radius: 14px; width: 500px; padding-bottom: 12px; }
+#fl.is-rec.has-first .fl-rec { justify-content: flex-start; }
+#fl.is-rec.has-first .fl-rec-fold { flex: none; margin-right: auto; }
+.fl-first { display: flex; align-items: flex-end; gap: 12px; margin: 10px 0 0; padding: 10px 2px 0 0; border-top: 1px solid var(--line); font-size: 1rem; line-height: 1.5; color: var(--ink); }
+.fl-first p { margin: 0; }
+.fl-first .desk-btn { color: var(--ink); }
+#fl.is-rec .fl-note { white-space: normal; margin-left: 0; }

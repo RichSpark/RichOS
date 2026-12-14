@@ -1468,6 +1468,15 @@ impl Meetings {
             if inner.view == PanelView::Comparison {
                 view["helpChoice"] = json!(inner.help.choice);
             }
+            if matches!(inner.view, PanelView::Prompt { .. }) {
+                if let Some(Some(id)) = &inner.prompt_event {
+                    if let Some(event) = inner.calendar.iter().find(|event| event.event_id == *id) {
+                        view["startsAt"] = json!(event.starts_at);
+                    }
+                } else {
+                    view["sub"] = json!("No calendar entry.");
+                }
+            }
             if inner.prompt_prepares && matches!(inner.view, PanelView::Prompt { .. }) {
                 view["prompt"] = json!(inner.prompt_number);
                 view["earlierReady"] = json!(inner.earlier_ready);

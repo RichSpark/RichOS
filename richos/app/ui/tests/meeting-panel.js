@@ -54,7 +54,7 @@ async function open(browser, theme) {
   page.on("pageerror", (e) => page.__errors.push(String(e)));
   page.on("console", (m) => { if (m.type() === "error") page.__errors.push("console: " + m.text()); });
   await page.addInitScript(BRIDGE);
-  await page.addInitScript((t) => { try { localStorage.setItem("richos-theme", t); } catch (e) { /* none */ } }, theme || "dark");
+  await page.addInitScript((t) => { try { localStorage.setItem("richos-theme", t); localStorage.setItem("richbrief-recording-notice", "seen"); } catch (e) { /* none */ } }, theme || "dark");
   await page.goto(PANEL);
   await page.waitForFunction("window.__calls && window.__calls.some(c => c[0] === 'meeting_panel_state')");
   return page;
@@ -126,6 +126,22 @@ async function main() {
   const run = createRun("meeting notes' floating panel");
   const browser = await loadPlaywright().webkit.launch();
 
+  await run.check("the first live recording explains transcript processing once and keeps Finish meeting available", async () => {
+    const page = await open(browser);
+    await page.evaluate(() => localStorage.removeItem("richbrief-recording-notice"));
+    const startedAt = Date.now();
+    await say(page, "meeting-panel", {view:"recording",startedAt,note:null});
+    await page.locator(".fl-first").filter({hasText:"AI provider"}).waitFor();
+    assert(await page.locator('[data-act="finish"]').isVisible(), "the notice cannot replace Finish meeting");
+    await page.click('[data-act="first-ok"]');
+    assertEqual(await page.locator(".fl-first").count(),0);
+    assertEqual(await calls(page,"meeting_answer"),[]);
+    await say(page, "meeting-panel", {view:"hidden"});
+    await say(page, "meeting-panel", {view:"recording",startedAt:startedAt+1,note:null});
+    assertEqual(await page.locator(".fl-first").count(),0);
+    await page.close();
+  });
+
   await run.check("every view keeps round 25.1 actions and RichBrief branding", async () => {
     const page = await open(browser);
     await say(page, "meeting-panel", SCHEDULED);
@@ -180,9 +196,13 @@ async function main() {
     await say(page, "meeting-panel", {...UNSCHEDULED, prompt:7});
     assertEqual(await text(page, ".fl-earlier"), "Earlier calls · not prepared");
     await page.click(".fl-earlier");
-    await say(page, "meeting-panel", {...SCHEDULED, prompt:8});
+    const startsAt = new Date().setHours(9,0,0,0);
+    await say(page, "meeting-panel", {...SCHEDULED, startsAt, prompt:8});
+    assertEqual(await text(page, ".fl-title"), "9:00 AM · Acme pricing review");
+    assertEqual(await page.locator(".fl-actions [data-act]").evaluateAll(buttons=>buttons.map(b=>b.dataset.act)),
+      ["take", "aside", "earlier"]);
     await page.locator('[data-act="take"]').focus();
-    await say(page, "meeting-panel", {...SCHEDULED, prompt:8, earlierReady:true});
+    await say(page, "meeting-panel", {...SCHEDULED, startsAt, prompt:8, earlierReady:true});
     assertEqual(await page.evaluate(() => document.activeElement.dataset.act), "take");
     assertEqual(await text(page, ".fl-earlier"), "Earlier calls");
     await page.click(".fl-earlier");

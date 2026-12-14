@@ -7133,6 +7133,10 @@ module.exports = [
   {"s": "Finish signing in first.", "c": "INFORMATIONAL", "why": "The pending account sign-in finishes before another change."},
   {"s": "No calendar entry.", "c": "INFORMATIONAL", "why": "The detected call has no associated invitation."},
   {"s": "No calendar is connected.", "c": "INFORMATIONAL", "why": "A calendar account is absent and the app has no first-time connection action."},
-  {"s": "Not connected. Take Notes still works on any call. Rich cannot prepare, and a prompt carries no title.", "c": "INFORMATIONAL", "why": "Explains what a missing connection means for preparation."},
+  {"s": "Not connected. Take Notes still works on any call. Rich cannot prepare and a prompt carries no title.", "c": "INFORMATIONAL", "why": "Explains what a missing connection means for preparation."},
   {"s": "The prompt offers Take Notes and reads Earlier calls · not prepared, because no calendar is connected.", "c": "INFORMATIONAL", "why": "Forecast for the current calendar state in the active mode."},
+  {"s":"<div class=\"fl-first\"><p>Recording and transcription happen on this Mac. To write your notes, RichOS sends the text of the transcript to your AI provider. It does the same with the passages Rich reads when you ask him about a call.</p><button type=\"button\" class=\"desk-btn\" data-act=\"first-ok\">OK</button></div>","c":"INFORMATIONAL","why":"Explains processing on the first recording and in settings."},
+  {"s":"Nothing to decide.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
+  {"s":"Recording and transcription happen on this Mac. To write your notes, RichOS sends the text of the transcript to your AI provider. It does the same with the passages Rich reads when you ask him about a call.","c":"INFORMATIONAL","why":"Explains processing on the first recording and in settings."},
+  {"s":"is in use. This is also in RichBrief’s settings.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
 ];
