@@ -754,7 +754,12 @@ async function main() {
     await page.click("#nr-chats");
     await page.locator("#input").fill("Keep this draft.");
     await page.evaluate(()=>window.RichSearch.open());
+    await page.fill("#search-input","unmatched");
+    await page.getByText("Call list incomplete.",{exact:true}).waitFor();
+    assertEqual(await page.locator(".srch-call").count(),0);
+    assertEqual(await page.getByText("Search calls again",{exact:true}).count(),0);
     await page.fill("#search-input","launch");
+    await page.locator(".srch-call").first().waitFor();
     await page.getByText("Call list incomplete.",{exact:true}).waitFor();
     assertEqual(await page.getByText("Search calls again",{exact:true}).count(),0);
     await page.locator(".srch-call").first().click();
