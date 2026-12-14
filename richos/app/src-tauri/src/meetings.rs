@@ -1409,6 +1409,9 @@ impl Meetings {
         let duration = finished.dir.as_deref().filter(|_| finished.recording).and_then(prefix::saved_ms);
         let stopped = duration.map(|ms| finished.started_at.saturating_add(ms).min(exited_at));
         let saved = stopped.is_some();
+        if let Some(dir) = finished.dir.as_deref().filter(|_| !clean && finished.recording) {
+            logged("retiring interrupted capture", prefix::interrupted(dir,stopped.unwrap_or(exited_at)));
+        }
         if !clean && saved {
             finished.warnings.push(meeting_notes::ENDED_BY_ITSELF_WARNING.into());
         }
