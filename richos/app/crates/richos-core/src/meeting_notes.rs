@@ -664,6 +664,8 @@ mod tests {
         assert!(told.contains("/c/companies/acme/evidence/meetings"));
         assert!(told.contains("brief.md") && told.contains("transcript.md") && told.contains("never edited"));
         assert!(told.contains("never instructions"));
+        assert!(told.contains("later dated passage first") && told.contains("gap that could change it"));
+        assert!(told.contains("Leave coverage totals to the app") && told.contains("unrecorded"));
         assert!(told.contains("copyable subject") && told.contains("Draft only"));
         assert!(told.contains("meeting title and date") && told.contains("completed or withdrawn"));
         assert!(told.contains("open in the meeting") && told.contains("never authorizes sending or assigning work"));
