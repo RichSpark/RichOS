@@ -484,14 +484,16 @@
     const extra = document.createElement("details");
     part(extra, "summary", "More");
     cards.sort((a,b) => Number(b.dataset.recorded) - Number(a.dataset.recorded));
-    // Render only a pair explicitly labeled by the answer, in agreement
-    // with the original recordings. Two timestamps alone imply no change.
-    if (cards.length === 2) {
-      const [later, earlier] = cards;
-      const label = card => card.previousSibling?.textContent.trim().replace(/:$/, "");
+    // Supporting passages can accompany the two terms. Require one
+    // explicit pair in chronological order, never guess from timestamps.
+    const label = card => card.previousSibling?.textContent.trim().replace(/:$/, "");
+    const original = cards.filter(card => label(card) === "Original terms");
+    const revised = cards.filter(card => label(card) === "Revised terms");
+    if (original.length === 1 && revised.length === 1) {
+      const [earlier] = original, [later] = revised;
       const a = earlier.terms, b = later.terms;
       if (a && b && a.company === b.company && a.call !== b.call && a.words !== b.words &&
-          label(earlier) === "Original terms" && label(later) === "Revised terms") {
+          Number(earlier.dataset.recorded) < Number(later.dataset.recorded)) {
         const change = part(records,"div","","rb-change");
         change.setAttribute("role","group");
         change.setAttribute("aria-label","How the terms changed");

@@ -1553,6 +1553,31 @@ async function main() {
     const change = page.locator("#test-terms .rb-change");
     assertEqual(await change.locator("div span").allTextContents(),["Prior.","Changed."]);
     assertEqual(await change.locator(".is-now span").innerText(),"Changed.");
+    // A real answer can include other passages from both conversations.
+    for (const ambiguous of [false,true]) {
+      const id = ambiguous ? "two-originals" : "extra-passages";
+      await page.evaluate(({ambiguous,id}) => {
+        const answer = document.createElement("div");
+        answer.id = id;
+        document.querySelector("#meeting-checks").before(answer);
+        window.RichTimeline.renderMarkdownInto(answer,[
+          "The term changed.",
+          "Revised terms\n`brief-source rejoin 2 00:05`",
+          "`brief-source rejoin 3 00:09`",
+          "`brief-source rejoin 4 00:15`",
+          (ambiguous ? "Original terms\n" : "") + "`brief-source prior 5 00:01`",
+          "Original terms\n`brief-source prior 8 00:08`",
+          "`brief-source prior 9 00:14`"
+        ].join("\n\n"));
+        window.RichMeetingNotes.decorate(answer);
+      },{ambiguous,id});
+      const answer = page.locator("#"+id);
+      await answer.locator(".rb-dated").waitFor();
+      assertEqual(await answer.locator(".rb-change").count(),ambiguous ? 0 : 1);
+      assertEqual(await answer.locator(".rb-source").count(),6);
+      assertEqual(await answer.locator(".rb-more .rb-source").count(),3);
+      await answer.evaluate(el => el.remove());
+    }
     const details = page.locator("#test-terms .rb-more");
     assertEqual(await details.evaluate(el => el.open), false);
     await details.locator("summary").click();
