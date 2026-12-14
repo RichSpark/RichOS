@@ -674,3 +674,6 @@
 [richos] meeting notes: storing a processed call's audio ended with {}; its WAV files stay
 [richos] meeting notes: storing a processed call's audio: {}
 [richos] meeting notes: no call model yet, so a processed call keeps its WAV audio for now
+# Finish meeting and Start or Stop meeting notes presses that no longer fit are ignored only after a press.
+[richos] meeting notes: a Finish meeting press for a recording that is no longer on the panel was ignored
+[richos] meeting notes: a {} press that no longer fits the recording was ignored
