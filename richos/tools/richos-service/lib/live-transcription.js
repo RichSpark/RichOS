@@ -22,6 +22,8 @@ const CUT_SEARCH_SECONDS = 3;
 const MAX_WINDOW_SECONDS = 120;
 const CHECKPOINTS = '.live-transcription';
 const NORMALIZED_AUDIO = 'normalized-audio';
+// What a stored recording keeps of its verified checkpoints once its WAV is gone (`sealLiveCheckpoints`).
+const SEALED = 'sealed.json';
 const NORMALIZATION_RECEIPT = 'source.json';
 const NORMALIZE_BLOCK_FRAMES = 256 * 1024;
 
@@ -215,9 +217,18 @@ function readCheckpoint(file, key, fromMs, toMs) {
   return null;
 }
 
-function checkpointKey(wav, from, to, options, toolchain) {
+/** The decoder settings a checkpoint was made with: the model, its arguments and the toolchain. */
+function decoderSettings(options, toolchain) {
+  return [options.model, whisperArgs(options), toolchain.provenance];
+}
+
+function readerSettings(options, knownToolchain) {
+  return decoderSettings(options, knownToolchain ?? checkToolchain(resolveModel(options.model), options.model));
+}
+
+function checkpointKey(wav, from, to, settings) {
   return createHash('sha256')
-    .update(JSON.stringify([5, from, to, options.model, whisperArgs(options), toolchain.provenance]))
+    .update(JSON.stringify([5, from, to, ...settings]))
     .update(wav)
     .digest('hex');
 }
@@ -263,7 +274,8 @@ export function advanceLiveTranscription(dir, options, {
         continue;
       }
       const wav = readWindow(fd, header, cursor, to);
-      const key = checkpointKey(wav, cursor, to, options, toolchain);
+      const settings = decoderSettings(options, toolchain);
+      const key = checkpointKey(wav, cursor, to, settings);
       const file = path.join(cache, `${cursor}.json`);
       let result = readCheckpoint(file, key, cursor * 1_000 / rate, to * 1_000 / rate);
       if (result) {
@@ -288,6 +300,8 @@ export function advanceLiveTranscription(dir, options, {
         }
         result = {
           key,
+          // Named beside the key so the recording's stored copy can keep this checkpoint verified.
+          settings,
           me: absoluteSegments(segments.me, cursor, to, rate, firstAudibleMs(wav, 0, rate)),
           others: absoluteSegments(segments.others, cursor, to, rate, firstAudibleMs(wav, 2, rate)),
         };
@@ -440,29 +454,119 @@ export function removeLiveTranscriptionScratch(dir, { keepPrepared = false } = {
   }
 }
 
-// Keep each verified island. One damaged checkpoint must not hide a later decision.
-// Frame intervals are half open. Never decode a hole older than the live minute.
-function savedWindows(dir, options, fd, { header, frames, rate }, from, through, knownToolchain) {
+// The checkpoints saved beside a recording's WAV. Each is verified against the WAV's own bytes
+// and a reader's decoder settings; where a window ends is found in the audio itself.
+function wavCheckpoints(dir, fd, { header, frames, rate }, settingsOf) {
   const candidate = path.join(dir, CHECKPOINTS);
-  if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return [];
+  if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return null;
+  const cache = privateDirectory(candidate, dir);
+  const starts = fs.readdirSync(cache).filter(name => /^\d+\.json$/.test(name)).map(name => Number.parseInt(name, 10));
+  const readWith = settingsOf();
+  return {
+    rate, frames, starts,
+    end(start) {
+      const bound = Math.min(frames, start + (MAX_WINDOW_SECONDS + CUT_SEARCH_SECONDS) * rate);
+      return scanForQuietCut(fd, start + CORE_SECONDS * rate, bound, rate).cut;
+    },
+    rows(start, to, settings = readWith) {
+      const wav = readWindow(fd, header, start, to);
+      const saved = readCheckpoint(path.join(cache, `${start}.json`), checkpointKey(wav, start, to, settings),
+        start * 1_000 / rate, to * 1_000 / rate);
+      if (!saved) return null;
+      return {
+        me: firstAudibleMs(wav, 0, rate) === null ? [] : saved.me,
+        others: firstAudibleMs(wav, 2, rate) === null ? [] : saved.others,
+      };
+    },
+  };
+}
+
+/**
+ * Before a processed recording's WAV is replaced by its stored copy (`audio-storage.js`), keep
+ * every checkpoint that verifies against that WAV, with the window end and the per-channel
+ * silence the WAV showed, so a rejoin reads the same passages afterwards. Each checkpoint is
+ * verified with the decoder settings it names; one made before checkpoints named them, with
+ * `options` (the settings this host reads with), when given. Returns the number kept, or null
+ * when the recording has no checkpoints.
+ */
+export function sealLiveCheckpoints(dir, options, knownToolchain) {
+  const candidate = path.join(dir, CHECKPOINTS);
+  if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return null;
   const cache = privateDirectory(candidate, dir);
   const starts = fs.readdirSync(cache).filter(name => /^\d+\.json$/.test(name))
-    .map(name => Number.parseInt(name, 10))
+    .map(name => Number.parseInt(name, 10)).sort((a, b) => a - b);
+  if (!starts.length) return null;
+  const fd = fs.openSync(privateFile(path.join(dir, AUDIO), dir), 'r');
+  try {
+    const audio = readHeader(fd);
+    const source = wavCheckpoints(dir, fd, audio, () => null);
+    let hostSettings;
+    const windows = [];
+    for (const start of starts) {
+      let named;
+      try {
+        named = JSON.parse(fs.readFileSync(privateFile(path.join(cache, `${start}.json`), dir), 'utf8'))?.settings;
+      } catch (error) {
+        if (!(error instanceof SyntaxError) && error.code !== 'ENOENT') throw error;
+        continue;
+      }
+      let settings = Array.isArray(named) && named.length === 3 ? named : null;
+      if (!settings && options) {
+        hostSettings ??= readerSettings(options, knownToolchain);
+        settings = hostSettings;
+      }
+      if (!settings) continue;
+      const to = source.end(start);
+      if (to === null || to - start > MAX_WINDOW_SECONDS * audio.rate) continue;
+      const rows = source.rows(start, to, settings);
+      if (rows) windows.push({ start, to, settings: JSON.stringify(settings), ...rows });
+    }
+    writePrivateFile(path.join(cache, SEALED),
+      JSON.stringify({ version: 1, rate: audio.rate, frames: audio.frames, windows }), dir);
+    return windows.length;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// A stored recording's checkpoints: what `sealLiveCheckpoints` verified against the WAV, offered
+// only to a reader with the same decoder settings, as the WAV's checkpoint keys were.
+function sealedCheckpoints(dir, options, knownToolchain) {
+  const candidate = path.join(dir, CHECKPOINTS);
+  if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return null;
+  const sealed = storedJson(privateDirectory(candidate, dir), SEALED);
+  const { rate, frames } = sealed ?? {};
+  if (sealed?.version !== 1 || !Number.isSafeInteger(rate) || rate <= 0 || !Number.isSafeInteger(frames)
+    || !Array.isArray(sealed.windows)) return null;
+  const settings = sealed.windows.length ? JSON.stringify(readerSettings(options, knownToolchain)) : null;
+  const windows = new Map(sealed.windows.filter(row => row && row.settings === settings
+    && Number.isSafeInteger(row.start) && Number.isSafeInteger(row.to) && row.start < row.to
+    && validCheckpointRows(row.me, row.start * 1_000 / rate, row.to * 1_000 / rate)
+    && validCheckpointRows(row.others, row.start * 1_000 / rate, row.to * 1_000 / rate))
+    .map(row => [row.start, row]));
+  return {
+    rate, frames, starts: [...windows.keys()],
+    end: start => windows.get(start).to,
+    rows: start => windows.get(start),
+  };
+}
+
+// Keep each verified island. One damaged checkpoint must not hide a later decision.
+// Frame intervals are half open. Never decode a hole older than the live minute.
+function savedWindows(source, from, through) {
+  if (!source) return [];
+  const { rate } = source;
+  const starts = source.starts
     .filter(start => start < through && start + MAX_WINDOW_SECONDS * rate > from)
     .sort((a, b) => a - b);
-  const toolchain = knownToolchain ?? checkToolchain(resolveModel(options.model), options.model);
   const windows = [];
   for (const start of starts) {
     if (start < (windows.at(-1)?.to ?? 0)) continue;
-    const bound = Math.min(frames, start + (MAX_WINDOW_SECONDS + CUT_SEARCH_SECONDS) * rate);
-    const { cut: to } = scanForQuietCut(fd, start + CORE_SECONDS * rate, bound, rate);
+    const to = source.end(start);
     if (to === null || to <= from || to > through || to - start > MAX_WINDOW_SECONDS * rate) continue;
-    const wav = readWindow(fd, header, start, to);
-    const saved = readCheckpoint(path.join(cache, `${start}.json`), checkpointKey(wav, start, to, options, toolchain),
-      start * 1_000 / rate, to * 1_000 / rate);
+    const saved = source.rows(start, to);
     if (!saved) continue;
-    const me = firstAudibleMs(wav, 0, rate) === null ? [] : saved.me;
-    const others = firstAudibleMs(wav, 2, rate) === null ? [] : saved.others;
+    const { me, others } = saved;
     const begins = row => (row.displayStartMs ?? row.startMs) >= from * 1_000 / rate;
     // Never quote across the cutoff. Only the omitted utterance is missing.
     // Keep other complete passages, including an overlapping second speaker.
@@ -528,13 +632,22 @@ function earlierSegments(dir, grant, start, from, options, toolchain) {
     const part = { recording: entry.name, startedAt, fromMs: lo, throughMs: hi, gaps: [[lo, hi]], passages: [] };
     // A rejoin can precede final notes. Reuse verified checkpoints without
     // launching another decoder or waiting for the previous notes worker.
+    // A processed recording whose WAV was stored compressed reads the checkpoints kept for it.
     let fd;
     try {
-      fd = fs.openSync(privateFile(path.join(folder, AUDIO), folder), 'r');
-      const audio = readHeader(fd), rate = audio.rate;
-      const first = Math.ceil(lo * rate / 1000), last = Math.min(audio.frames, Math.floor(hi * rate / 1000));
-      const windows = savedWindows(folder, options, fd, audio, first, last, toolchain);
-      Object.assign(part, windowEvidence(windows, first, hi * rate / 1000, rate));
+      try {
+        fd = fs.openSync(privateFile(path.join(folder, AUDIO), folder), 'r');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      const audio = fd === undefined ? null : readHeader(fd);
+      const source = audio ? wavCheckpoints(folder, fd, audio, () => readerSettings(options, toolchain))
+        : sealedCheckpoints(folder, options, toolchain);
+      if (audio || source) {
+        const { rate, frames } = audio ?? source;
+        const first = Math.ceil(lo * rate / 1000), last = Math.min(frames, Math.floor(hi * rate / 1000));
+        Object.assign(part, windowEvidence(savedWindows(source, first, last), first, hi * rate / 1000, rate));
+      }
     } catch { /* Keep missing intervals visible if a recording is unavailable. */ }
     finally { if (fd !== undefined) fs.closeSync(fd); }
     try { fillFinalPassages(folder, part); } catch { /* Final notes may still be in progress. */ }
@@ -620,7 +733,8 @@ export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, known
     const through = Math.min(frames, requested);
     const from = Math.max(0, requested - Math.min(seconds, 900) * rate);
     const ms = frame => frame * 1_000 / rate;
-    const windows = through > from ? savedWindows(dir, options, fd, audio, from, through, knownToolchain) : [];
+    const windows = through > from
+      ? savedWindows(wavCheckpoints(dir, fd, audio, () => readerSettings(options, knownToolchain)), from, through) : [];
     const lower = at - Math.min(seconds, 900) * 1000;
     const previous = earlierSegments(dir, rejoin, record.startedAt, lower, options, knownToolchain);
     function result(parts) {

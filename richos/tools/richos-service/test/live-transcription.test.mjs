@@ -10,6 +10,7 @@ import { mergeTranscript, renderMarkdown } from '../lib/merge.js';
 import { normalizeSession } from '../lib/normalize.js';
 import { runPipeline } from '../lib/pipeline.js';
 import { log } from '../lib/log.js';
+import { storeProcessedAudio } from '../lib/audio-storage.js';
 import { assertPrivateTree } from '../lib/private-files.js';
 
 function nativeHeader(rate, dataBytes = 0) {
@@ -579,4 +580,108 @@ test('a granted rejoin reads earlier checkpoints before notes, keeps local citat
   assert.equal(read(grant).passages.at(-1).text,'Approved.');
   fs.appendFileSync(path.join(first,'transcript.md'),'changed');
   assert.deepEqual(read(grant).passages,result.passages);
+});
+
+test('a rejoin reads a processed earlier recording the same after its WAV is stored compressed', t => {
+  const zone = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-rejoin-stored-'));
+  t.after(() => fs.rmSync(zone, { recursive: true, force: true }));
+  const options = { model: 'fixture' }, toolchain = { provenance: 'fixture' };
+  const grant = { first: 'first', entity: 'alder', thread: 'original', event: 'review' };
+  const rate = 8000, capture = { source: 'desktop-companion-macos' };
+  const put = (dir, file, value) => fs.writeFileSync(path.join(dir,file), JSON.stringify(value));
+  function recording(name, start, duration, status) {
+    const dir = path.join(zone,name);
+    fs.mkdirSync(dir);
+    const pcm = Buffer.alloc(duration * rate * 4);
+    pcm.fill(Buffer.from([0,8,0,0]),16*rate*4,19*rate*4);
+    fs.writeFileSync(path.join(dir,'audio-part-00.wav'),Buffer.concat([nativeHeader(rate,pcm.length),pcm]));
+    put(dir,'session.json',{status,capture,startedAt:start,endedAt:start+duration*1000,pipeline:{status:'ready'}});
+    put(dir,'meeting.json',{entity:grant.entity,thread:grant.thread,eventId:grant.event,continues:name==='first'?null:'first'});
+    return dir;
+  }
+  const first = recording('first',1000,73,'closed');
+  const active = recording('active',84000,25,'open');
+  // Processed: the final transcript is made and the pipeline cleared the live checkpoints.
+  const verification = {};
+  const text = renderMarkdown({segments:[
+    {startMs:16000,endMs:19000,label:'Me',text:'The pilot needs your approval.'},
+    {startMs:72000,endMs:72800,label:'Them',text:'Approved.'},
+  ]},{},verification);
+  fs.writeFileSync(path.join(first,'transcript.md'),text);
+  put(first,'verification.json',verification);
+  const read = () => recentLiveExcerpt(active,options,104000,
+    () => assert.fail('no new decode of an earlier recording'),toolchain,90,undefined,grant);
+  const withWav = read();
+  assert.deepEqual(withWav.passages.map(p => p.text),['The pilot needs your approval.','Approved.']);
+
+  assert.equal(storeProcessedAudio(first).stored,true);
+  assert.ok(!fs.existsSync(path.join(first,'audio-part-00.wav')));
+  assert.ok(fs.existsSync(path.join(first,'audio-part-00.m4a')));
+  assert.deepEqual(read(),withWav);
+});
+
+test('a rejoin keeps a checkpoint passage inside an earlier paragraph after that recording is stored', t => {
+  // Handover review rv-20261213T234623Z-dff8a5c2-bc7e #1: the verified checkpoint quoted the
+  // decision, the final transcript joins it into a paragraph that starts before the cutoff, and
+  // storing the recording dropped the decision ("Approved." alone).
+  const zone = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-rejoin-sealed-'));
+  t.after(() => fs.rmSync(zone, { recursive: true, force: true }));
+  const options = { model: 'fixture' }, toolchain = { provenance: 'fixture' };
+  const grant = { first: 'first', entity: 'alder', thread: 'original', event: 'review' };
+  const rate = 48000, capture = { source: 'desktop-companion-macos' };
+  const put = (dir, file, value) => fs.writeFileSync(path.join(dir,file), JSON.stringify(value));
+  function recording(name, start, duration, status) {
+    const dir = path.join(zone,name);
+    fs.mkdirSync(dir);
+    const pcm = Buffer.alloc(duration * rate * 4);
+    if (name === 'first') {
+      pcm.fill(Buffer.from([0,8,0,0]),40.5*rate*4,42.5*rate*4);
+      pcm.fill(Buffer.from([0,8,0,0]),44*rate*4,46*rate*4);
+    }
+    fs.writeFileSync(path.join(dir,'audio-part-00.wav'),Buffer.concat([nativeHeader(rate,pcm.length),pcm]));
+    put(dir,'session.json',{status,capture,startedAt:start,endedAt:start+duration*1000,
+      pipeline:{status:status==='closed'?'ready':'pending'}});
+    put(dir,'meeting.json',{entity:grant.entity,thread:grant.thread,eventId:grant.event,continues:name==='first'?null:'first'});
+    return dir;
+  }
+  const first = recording('first',1000,73,'closed');
+  const active = recording('active',84000,25,'open');
+  const statements = [
+    {text:'We reviewed the timing and',startMs:40500,endMs:42500,label:'Me'},
+    {text:'the pilot needs your approval.',startMs:44000,endMs:46000,label:'Me'},
+  ];
+  let windows = 0;
+  advanceLiveTranscription(first,options,{toolchain,decode:() => ({toolchain,others:[],
+    me:windows++ === 1 ? statements.map(row => ({...row,startMs:row.startMs-24000,endMs:row.endMs-24000})) : []})});
+  const verification = {};
+  const text = renderMarkdown({segments:[...statements,{startMs:72000,endMs:72800,label:'Them',text:'Approved.'}]},{},verification);
+  fs.writeFileSync(path.join(first,'transcript.md'),text);
+  put(first,'verification.json',verification);
+  const read = () => recentLiveExcerpt(active,options,104000,
+    () => assert.fail('no new decode of an earlier recording'),toolchain,60,undefined,grant);
+  const withWav = read();
+  assert.deepEqual(withWav.passages.map(p => p.text),['the pilot needs your approval.','Approved.']);
+
+  const legacy = path.join(zone,'legacy');
+  fs.cpSync(first,legacy,{recursive:true});
+
+  assert.equal(storeProcessedAudio(first).stored,true);
+  assert.ok(!fs.existsSync(path.join(first,'audio-part-00.wav')));
+  assert.equal(fs.readFileSync(path.join(first,'transcript.md'),'utf8'),text);
+  assert.deepEqual(read(),withWav);
+
+  // A checkpoint saved before checkpoints named their decoder settings is kept with the host's.
+  for (const name of fs.readdirSync(path.join(legacy,'.live-transcription'))) {
+    const file = path.join(legacy,'.live-transcription',name);
+    const { settings, ...rest } = JSON.parse(fs.readFileSync(file,'utf8'));
+    assert.ok(settings);
+    fs.writeFileSync(file,JSON.stringify(rest));
+  }
+  assert.equal(storeProcessedAudio(legacy,options,toolchain).stored,true);
+  const sealed = path.join('.live-transcription','sealed.json');
+  assert.deepEqual(fs.readFileSync(path.join(legacy,sealed),'utf8'),fs.readFileSync(path.join(first,sealed),'utf8'));
+  // Another decoder's reader verifies nothing from the stored record, as it verified nothing from the WAV.
+  const other = () => recentLiveExcerpt(active,{model:'other'},104000,
+    () => assert.fail('no new decode of an earlier recording'),toolchain,60,undefined,grant);
+  assert.ok(!other().passages.some(p => p.text === 'the pilot needs your approval.'));
 });

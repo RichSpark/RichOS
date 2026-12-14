@@ -45,6 +45,30 @@ pub const MEETING_FILE: &str = "meeting.json";
 pub const MAX_ATTEMPTS: u32 = 3;
 /// The pipeline's own record of the transcript (`pipeline.js` ARTIFACTS.verification).
 pub const VERIFICATION_FILE: &str = "verification.json";
+/// The call's audio as the Mac recorder writes it (`SessionContract.swift` `audioPartFile(0)`).
+pub const CAPTURED_RECORDING: &str = "audio-part-00.wav";
+/// The same audio once the call is processed: one compressed copy replaces the WAV
+/// (`richos-service store-audio`, `audio-storage.js`).
+pub const STORED_RECORDING: &str = "audio-part-00.m4a";
+
+/// The call's recording as it is on disk now: the stored copy once there is one, else the WAV.
+pub fn recording_file(dir: &Path) -> PathBuf {
+    let stored = dir.join(STORED_RECORDING);
+    if std::fs::symlink_metadata(&stored).is_ok_and(|m| m.is_file()) { stored } else { dir.join(CAPTURED_RECORDING) }
+}
+
+/// Every recorded call that still holds WAV audio (a recording part, or the transcriber's
+/// `me.wav` / `others.wav`), oldest first. Whether it is processed is the service's to decide.
+pub fn sessions_with_wav_audio(corpus: &Path) -> Vec<PathBuf> {
+    let wav = |name: &str| {
+        name == "me.wav" || name == "others.wav"
+            || (name.starts_with("audio-part-") && name.to_ascii_lowercase().ends_with(".wav"))
+    };
+    session_folders(corpus).into_iter().filter(|dir| {
+        dir.join("session.json").is_file()
+            && std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.file_name().to_str().is_some_and(wav)))
+    }).collect()
+}
 
 /// The desktop supplies this link only for a rejoin of its own scheduled capture.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -369,6 +393,11 @@ pub fn retry_facts(corpus: &Path, dir: &Path, entity: Option<&str>, retry: &Save
 }
 
 fn recorded_sessions(corpus: &Path) -> Vec<PathBuf> {
+    session_folders(corpus).into_iter().filter(|s| s.join(MEETING_FILE).is_file()).collect()
+}
+
+/// Every session folder in every meeting folder (the unfiled one, then each company's), oldest first.
+fn session_folders(corpus: &Path) -> Vec<PathBuf> {
     let mut zones = vec![meeting_zone(corpus, None)];
     if let Ok(companies) = std::fs::read_dir(corpus.join("companies")) {
         let mut ids: Vec<String> = companies.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -379,7 +408,7 @@ fn recorded_sessions(corpus: &Path) -> Vec<PathBuf> {
         .iter()
         .filter_map(|zone| std::fs::read_dir(zone).ok())
         .flat_map(|sessions| sessions.flatten().map(|e| e.path()))
-        .filter(|s| !s.is_symlink() && s.join(MEETING_FILE).is_file())
+        .filter(|s| !s.is_symlink() && s.is_dir())
         .collect();
     // Session folders are named by their UTC start time, so the name orders them.
     out.sort_by_key(|s| s.file_name().map(|n| n.to_os_string()));
@@ -876,6 +905,40 @@ mod tests {
         write_state(&b, &state).unwrap();
         assert_eq!(unfinished_sessions(&corpus), vec![c, a]);
         assert!(unfinished_sessions(&corpus.join("nothing-here")).is_empty());
+        std::fs::remove_dir_all(&corpus).unwrap();
+    }
+
+    #[test]
+    fn a_processed_calls_stored_copy_is_its_recording_and_calls_left_with_wav_are_found() {
+        let corpus = std::env::temp_dir().join(format!("richos-notes-stored-{}", std::process::id()));
+        if corpus.exists() {
+            std::fs::remove_dir_all(&corpus).unwrap();
+        }
+        let call = |zone: &Path, name: &str, files: &[&str]| {
+            let dir = zone.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("session.json"), "{}").unwrap();
+            for f in files {
+                std::fs::write(dir.join(f), b"audio").unwrap();
+            }
+            dir
+        };
+        let acme = meeting_zone(&corpus, Some("acme"));
+        let unfiled = meeting_zone(&corpus, None);
+        let captured = call(&acme, "2026-12-13T10-00-00Z--system--call", &[CAPTURED_RECORDING, "me.wav", "others.wav"]);
+        let working = call(&unfiled, "2026-12-13T11-00-00Z--system--call", &[STORED_RECORDING, "me.wav", "others.wav"]);
+        let stored = call(&acme, "2026-12-13T09-00-00Z--system--call", &[STORED_RECORDING]);
+        let browser = call(&acme, "2026-12-13T08-00-00Z--meet--call", &["audio-part-00.webm"]);
+        std::fs::create_dir_all(acme.join("2026-12-13T07-00-00Z--system--call")).unwrap();
+
+        assert_eq!(recording_file(&captured), captured.join(CAPTURED_RECORDING));
+        assert_eq!(recording_file(&stored), stored.join(STORED_RECORDING), "playback reads the stored copy");
+        assert_eq!(recording_file(&browser), browser.join(CAPTURED_RECORDING), "no recording: the WAV's name, refused by its reader");
+        assert_eq!(sessions_with_wav_audio(&corpus), vec![captured.clone(), working.clone()], "oldest first, in every zone");
+        std::fs::remove_file(working.join("me.wav")).unwrap();
+        std::fs::remove_file(working.join("others.wav")).unwrap();
+        assert_eq!(sessions_with_wav_audio(&corpus), vec![captured]);
+        assert!(sessions_with_wav_audio(&corpus.join("nothing-here")).is_empty());
         std::fs::remove_dir_all(&corpus).unwrap();
     }
 

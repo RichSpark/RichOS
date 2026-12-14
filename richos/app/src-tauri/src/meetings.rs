@@ -493,6 +493,11 @@ pub fn start(app: &AppHandle) {
         resume.publish_state();
         resume.resume_unfinished(unfinished);
         resume.resume_filing(unfiled);
+        // Calls processed before this launch, or before RichOS kept one compressed copy of a
+        // processed call's audio, still holding their WAV files.
+        for dir in meeting_notes::sessions_with_wav_audio(&resume.corpus_root()) {
+            store_audio(&dir, &resume.corpus_root());
+        }
     }).ok();
     let watcher = meetings.clone();
     std::thread::Builder::new().name("meeting-watcher".into()).spawn(move || watcher.run_watcher()).ok();
@@ -1412,7 +1417,10 @@ impl Meetings {
         self.publish_state();
         let (worker, saved) = (self.clone(), dir.clone());
         if let Err(e) = std::thread::Builder::new().name("meeting-notes-retry".into())
-            .spawn(move || worker.run_notes(&saved, &zone, facts, Some(retry)))
+            .spawn(move || {
+                worker.run_notes(&saved, &zone, facts, Some(retry));
+                store_audio(&saved, &worker.corpus_root());
+            })
         {
             self.register_retry(turn, dir);
             eprintln!("[richos] meeting notes: starting saved retry failed: {e}");
@@ -1437,6 +1445,7 @@ impl Meetings {
     fn prepare_notes(&self, dir: &Path, zone: &Path, facts: MeetingFacts) {
         self.run_notes(dir, zone, facts, None);
         self.app.state::<Arc<Meetings>>().inner().finish_selection(dir);
+        store_audio(dir, &self.corpus_root());
     }
 
     fn run_notes(&self, dir: &Path, zone: &Path, facts: MeetingFacts, retry: Option<SavedRetry>) {
@@ -1828,6 +1837,43 @@ fn finish_live_transcription(live: Option<Child>) {
                 return;
             }
         }
+    }
+}
+
+/// Once a call is processed its WAV audio is no longer needed in that shape: the service replaces
+/// it with one compressed copy (`richos-service store-audio`, `audio-storage.js`) and refuses a
+/// call whose transcript is not made yet. What it kept and removed goes to the call's `pipeline.log`.
+/// It runs with the call model `live-excerpt` reads with ([`read_live_excerpt`]), so the live
+/// checkpoints a rejoin quotes stay verified once the WAV is gone; with no call model on this Mac
+/// yet, the WAV stays until a later launch.
+fn store_audio(dir: &Path, corpus: &Path) {
+    let Some(zone) = dir.parent() else { return };
+    let Ok(model) = richos_voice::stt::resolve_model(CALL_MODEL) else {
+        eprintln!("[richos] meeting notes: no call model yet, so a processed call keeps its WAV audio for now");
+        return;
+    };
+    let mut command = match transcription_command("store-audio", dir, zone, &model, corpus) {
+        Ok(command) => command,
+        Err(e) => {
+            eprintln!("[richos] meeting notes: storing a processed call's audio: {e}");
+            return;
+        }
+    };
+    let log = match std::fs::OpenOptions::new().create(true).append(true).open(dir.join("pipeline.log")) {
+        Ok(log) => log,
+        Err(e) => {
+            eprintln!("[richos] meeting notes: the call's log could not be opened to store its audio: {e}");
+            return;
+        }
+    };
+    match log.try_clone() {
+        Ok(out) => command.stdout(out).stderr(log),
+        Err(_) => command.stdout(Stdio::null()).stderr(log),
+    };
+    match command.status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => eprintln!("[richos] meeting notes: storing a processed call's audio ended with {status}; its WAV files stay"),
+        Err(e) => eprintln!("[richos] meeting notes: storing a processed call's audio did not start: {e}"),
     }
 }
 
