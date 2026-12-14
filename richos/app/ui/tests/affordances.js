@@ -638,6 +638,26 @@ const FIXTURES = {
     await page.waitForSelector("#gp-history-confirm:not([hidden])");
     return page;
   },
+  async "calls-list"(browser) {
+    const page = await openApp(browser, undefined, undefined, {call_history_rows: {reject: true}});
+    await page.click("#nr-brief");
+    await page.waitForSelector("[data-cc-reload]");
+    return page;
+  },
+  async "calls-partial"(browser) {
+    const page = await openApp(browser, undefined, undefined, {call_history_rows: {value: {rows: [], unavailable: 1}}});
+    await page.click("#nr-brief");
+    await page.waitForSelector("[data-cc-reload]");
+    return page;
+  },
+  async "calls-notes"(browser) {
+    const rows = [{id: "one", title: "Review", companyId: "acme", companyName: "Acme", startsAt: 10, endsAt: 20, ready: true}];
+    const page = await openApp(browser, undefined, undefined, {call_history_rows: {value: {rows}}, call_history_notes: {reject: true}});
+    await page.click("#nr-brief");
+    await page.click(".cc-call");
+    await page.waitForSelector("[data-cc-read]");
+    return page;
+  },
   async "richbrief-rail-notes"(browser) {
     const page = await openApp(browser, undefined, { meetingNotes: { notesReady: { thread: "acme", turn: "brief-fixture" } } });
     await page.click("#nr-brief");
@@ -1646,7 +1666,7 @@ const FIXTURES = {
 /// left as an unexplained asymmetry.
 const TEXT_RENDERING_FIXTURES = new Set([
   "richglance-rail-page", "richglance-rail-unregistered", "richglance-rail-stopped",
-  "richglance-rail-delete", "richbrief-rail-notes",
+  "richglance-rail-delete", "richbrief-rail-notes", "calls-list", "calls-partial", "calls-notes",
   "richglance-shortcut-collision",
   "swearmeter-preference-refused", "swearmeter-retry-refused", "swearmeter-card-unavailable",
   "context-meter-refused", "richos-monitor-refused", "keep-alive-refused",

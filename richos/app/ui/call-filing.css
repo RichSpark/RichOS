@@ -95,13 +95,22 @@
 .cc-calls[hidden] { display: none; }
 .cc-calls-h { display: flex; align-items: baseline; gap: 12px; margin: 0 0 4px; font-size: 1.0625rem; font-weight: 650; color: var(--ink); }
 .cc-calls-h span { font-weight: 400; font-size: 1rem; color: var(--ink-soft); }
-.cc-call { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr) minmax(0, 17.5rem); align-items: start; column-gap: 16px; width: 100%; box-sizing: border-box; padding: 11px 10px; border: 0; border-top: 1px solid var(--line-soft);
+.cc-call { display: grid; grid-template-columns: minmax(5rem, 23%) minmax(0, 1fr) minmax(0, 29%); align-items: center; column-gap: 12px; width: 100%; box-sizing: border-box; padding: 11px 10px; border: 0; border-top: 1px solid var(--line-soft);
   border-radius: 0; background: none; font: inherit; font-size: 1rem; line-height: 1.45; color: var(--ink-soft); text-align: left; cursor: pointer; }
+.cc-scroll { height: clamp(18rem, 53vh, 36rem); overflow-y: auto; position: relative; scrollbar-width: thin; }
+.cc-scroll > div { position: relative; }
+.cc-day, .cc-call { position: absolute; left: 0; right: 0; }
+.cc-day { margin: 0; height: 2.5rem; line-height: 2.5rem; font-size: 1rem; color: var(--ink); }
+.cc-call { height: 5rem; }
+.cc-call > span, .cc-call > span > * { min-width: 0; }
+.cc-call > span > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cc-call:focus-visible { outline-offset: -2px; }
+.cc-empty { color: var(--ink-soft); }
 .cc-call:hover { background: var(--tint-weak); }
 .cc-call b { display: block; font-weight: 600; color: var(--ink); }
 .cc-call-w { font-variant-numeric: tabular-nums; }
 .cc-call-co { display: flex; flex-direction: column; gap: 2px; }
-.cc-call-co b { display: flex; align-items: center; gap: 7px; }
+
 .cc-call.is-held { border: 1px solid var(--gold); border-radius: 10px; background: var(--gold-soft); margin-bottom: 6px; }
 .cc-call.is-held + .cc-call { border-top-color: transparent; }
 .cc-call.is-held .cc-call-co b { color: var(--ink); }
