@@ -7,13 +7,30 @@
 .ca-said span { flex: 1; min-width: 0; }
 .ca-said .desk-btn, .ca-acts .desk-btn, .ca-edit .desk-btn { color: var(--ink); white-space: nowrap; }
 .ca-line { position: relative; }
-.ca-acts { display: inline-flex; gap: 8px; margin-left: 12px; vertical-align: baseline; }
-.ca-acts .desk-btn { padding: 2px 10px; }
+.ca-acts { flex: none; display: flex; gap: 8px; }
+.ca-acts .desk-btn { padding: 3px 11px; }
 .ca-slot.is-saving .desk-btn { opacity: 0.6; pointer-events: none; }
 .ca-tagline { display: block; margin-top: 2px; font-style: normal; font-size: 1rem; color: var(--ink-soft); }
 .ca-link { border: 0; padding: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.ca-edit { display: flex; align-items: center; gap: 8px; }
+.ca-edit { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
 .ca-edit input { flex: 1; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid var(--gold); border-radius: 8px; background: var(--surface-raised, var(--bg)); font: inherit; font-size: 1.0625rem; color: var(--ink); }
 .ca-edit input:focus { outline: 2px solid var(--gold); outline-offset: 1px; }
-.ca-list { list-style: none; margin: 0 0 12px; padding: 0; font-size: 1.125rem; line-height: 1.5; color: var(--ink); }
-.ca-list li { padding: 3px 0; }
+
+.ca-section { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr); column-gap: 12px; padding: .55rem 0; border-bottom: 1px solid var(--line-soft); }
+.ca-section h4 { margin: 0; padding-top: 5px; font-size: 1rem; font-weight: 600; color: var(--ink-soft); }
+.ca-section .ca-lines { list-style: none; margin: 0; padding: 0; }
+.ca-line { display: flex; align-items: flex-start; gap: 14px; padding: 3px 0; font-size: 1.125rem; line-height: 1.5; color: var(--ink); }
+.ca-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ca-none .ca-words, .ca-line.is-closed .ca-words { color: var(--ink-soft); }
+.cc-sheet .tl-prose { container-type: inline-size; }
+@container (max-width: 38rem) {
+  .ca-section { grid-template-columns: minmax(0,1fr); }
+  .ca-line, .ca-edit { flex-wrap: wrap; }
+  .ca-line .ca-words { flex: 1 1 13rem; }
+  .ca-edit input { flex: 1 1 14rem; }
+}
+
+.ca-said.is-saved { position: fixed; left: 50%; top: 66px; transform: translateX(-50%); z-index: 45; gap: 14px; max-width: min(46rem, calc(100% - 48px)); padding: 9px 10px 9px 16px; border-left: 3px solid var(--gold);
+  border-radius: 10px; background: var(--surface-raised); box-shadow: 0 18px 44px -22px rgba(0, 0, 0, .55); overflow-wrap: anywhere; animation: ca-in .25s ease both; }
+.ca-foot { margin: .7rem 0 0; color: var(--ink-soft); font-size: 1rem; }
+@keyframes ca-in { from { opacity: 0; } to { opacity: 1; } }

@@ -340,10 +340,21 @@ const SURFACES = [
   },
   {
     name: "richbrief",
-    what: "RichBrief's meeting controls and calendar settings",
+    what: "RichBrief's meeting controls, filters and call rows",
+    nativeReplies: {
+      call_history_rows: {
+        companies: [{id:"west", name:"West"}, {id:"east", name:"East"}],
+        rows: [0, 1, 2].map(i => ({
+          id: String(i), title: "Review " + i, companyId: "west", companyName: "West",
+          startsAt: 1800000000000 - i * 3600000, endsAt: 1800000900000 - i * 3600000,
+          counts: [1, 2], ready: true, recordings: 1, missing: i === 2 ? 1 : 0,
+        })),
+      },
+    },
     drive: async p => {
       await p.click("#nr-brief");
-      await p.waitForSelector("#brief-page");
+      await p.waitForSelector("#brief-page #cc-query");
+      await p.waitForSelector("#brief-page .cc-call-st.is-bad");
     },
   },
   {

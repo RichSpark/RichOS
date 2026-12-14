@@ -152,7 +152,6 @@
     const movingFocus = document.activeElement === other;
     action.hidden = false;
     other.hidden = true;
-    $("bp-cap").hidden = recording || !!st?.paused;
     $("bp-live").hidden = !recording;
     $("bp-pause").setAttribute("aria-checked", String(!!st?.paused));
     $("bp-ready").hidden = !st?.notesReady || recording;
@@ -326,6 +325,7 @@
     // the same press repeating and starts nothing; a click of its own does (reviews
     // rv-20261214T091902Z-04c957d8-279a #2, rv-20261214T101934Z-21e9fad8-04bf #2). A repeated
     // key cannot reach Start: after Finish the focus goes to the page's title (paintPage).
+    $("cc-preferences").addEventListener("richbrief-preferences", paintPage);
     $("bp-start").addEventListener("click", e => {
       if (e.detail > 1) return;
       runPageAction("meeting_start_or_stop", { intent: "start" }, "Starting…");
@@ -371,6 +371,8 @@
     card.refresh = async () => {
       const ticket = ++revision;
       const args = { ...source, thread };
+      delete card.dataset.recorded;
+      card.classList.remove("rb-verified");
       card.textContent = source.stamp + " · Checking the source…";
       try {
         const data = await bridge.invoke("meeting_passage", { ...args, play: false });
@@ -401,14 +403,29 @@
         part(card, "span", data.speaker + " · “" + data.words + "”", "rb-words");
         if (data.partial) part(card, "span", "The meeting record is incomplete.", "rb-words");
         if (data.call && data.companyId && Number.isFinite(data.startsAt)) {
-          const show = part(card, "button", "Open transcript", "desk-btn rb-open-transcript");
+          const show = part(card, "button", "", "rb-open-transcript");
+          const date = new Date(data.startsAt).toLocaleDateString("en-US", {month:"short",day:"numeric"});
+          part(show, "b", date + " ·");
+          part(show, "span", [data.title, data.speaker, source.stamp].filter(Boolean).join(" · "));
+          const arrow = part(show, "span", "›");
+          arrow.setAttribute("aria-hidden","true");
+          show.setAttribute("aria-label", "Open transcript · " + data.date + " · " + data.title + " · " + source.stamp);
+          const title = card.querySelector("strong:last-of-type");
+          title?.remove();
+          const words = card.querySelector(".rb-words");
+          words.textContent = "“" + data.words + "”";
+          card.prepend(show);
+          const play = card.querySelector(".desk-btn");
+          if (play) card.append(play);
+          else card.querySelector("strong")?.remove();
+          card.classList.add("rb-verified");
           show.type = "button";
           show.onclick = () => {
             if (thread !== window.RichBriefThread() || !card.isConnected || ticket !== revision) return;
             window.RichCallFiling.openSearchHit({ id:data.call, companyId:data.companyId, passage:source }, () => {
               window.RichNavRail.showPage("chats");
               if (show.isConnected && thread === window.RichBriefThread()) show.focus({preventScroll:true});
-            });
+            }, window.RichBriefThreadTitle(thread));
           };
           card.dataset.recorded = String(data.startsAt);
         }
@@ -432,9 +449,12 @@
         new Set(cards.map(c => c.dataset.recorded)).size < 2) return;
     const records = document.createElement("section");
     records.className = "rb-dated";
-    part(records, "strong", "Meeting passages · newest first");
+    records.setAttribute("aria-label", "Meeting passages · newest first");
     const extra = document.createElement("details");
-    part(extra, "summary", "More passages");
+    const summary = part(extra, "summary", "More");
+    const arrow = part(summary, "span", " ›");
+    arrow.setAttribute("aria-hidden", "true");
+    extra.ontoggle = () => { arrow.textContent = extra.open ? " ‹" : " ›"; };
     cards.sort((a,b) => Number(b.dataset.recorded) - Number(a.dataset.recorded));
     for (const [index, card] of cards.entries()) {
       const parent = card.parentElement;

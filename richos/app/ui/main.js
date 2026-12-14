@@ -10239,6 +10239,7 @@ function offerCallList(band, now) {
 }
 
 window.RichBriefThread = () => ["opening","conversation"].includes(mainView) ? activeThreadId : null;
+window.RichBriefThreadTitle = thread => threadRow(thread)?.display_title || "Conversation";
 window.RichBriefCompany = thread => entityLabel(threadRow(thread)?.entity_id);
 var meetingConversation, lastMeetingAsk;
 window.RichBriefOpenThread = async thread => {
