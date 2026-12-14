@@ -1546,6 +1546,7 @@
       else loadHistory();
     });
     bridge.listen("earlier-calls", event => openEarlier("", [], event.payload ?? event));
+    bridge.listen("recording-passage", event => openSearchHit(event.payload ?? event, null));
     bridge.listen("call-filing-open", (event) => {
       const id = event && event.payload !== undefined ? event.payload : event;
       refresh().then(() => openWhereItLives(id));

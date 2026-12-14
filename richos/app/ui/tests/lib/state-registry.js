@@ -6988,7 +6988,7 @@ module.exports = [
   {"s": "No tax applies.", "c": "INFORMATIONAL", "why": "Tax treatment stated in the review and the copy, beside the confirmation checkbox."},
   {"s": "Tax shown as a line item.", "c": "INFORMATIONAL", "why": "Tax treatment stated in the review and the copy, beside the confirmation checkbox."},
   // RichBrief. The meeting-notes and meeting-panel suites operate these controls in both themes.
-  {"s": "<span class=\"fl-rec-time\" id=\"flTime\">0:00</span><button type=\"button\" class=\"desk-btn desk-btn--primary fl-ask\" data-act=\"ask\">Ask Rich</button>", "c": "FRAGMENT", "why": "Recording panel markup around the clock and confirmation buttons."},
+  {"s": "<span class=\"fl-rec-time\" id=\"flTime\">0:00</span><button type=\"button\" class=\"desk-btn desk-btn--primary fl-ask\" data-act=\"ask\" aria-expanded=\"false\">Ask Rich</button>", "c": "FRAGMENT", "why": "Recording panel markup around the clock and confirmation buttons."},
   {"s": "Already selected. Ask Rich directly for another check.", "c": "ACTIONABLE", "why": "The company composer remains available to ask directly or clarify the evidence.", "control": "#input", "fixture": null},
   {"s": "Cancel the current draft check before choosing another.", "c": "ACTIONABLE", "why": "Cancel check disarms the selected draft or event in the conversation.", "control": "#meeting-checks .rb-selection button", "fixture": null},
   {"s": "Check before this event", "c": "CONTROL", "why": "Label or accessible name of a selection, disclosure or Output review control. The meeting suites exercise these surfaces."},
@@ -7168,4 +7168,8 @@ module.exports = [
   {"s":"is in use. This is also in RichBrief’s settings.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
   {"s":"Calls with no recording are not counted here.","c":"INFORMATIONAL","why":"Explains a limit on the coverage totals."},
   {"s":"Unrecorded calls in this period, company unknown:","c":"INFORMATIONAL","why":"Anonymous gap totals lack a verified company."},
+  {"s":"A source is unavailable. Check the original meeting record.","c":"INFORMATIONAL","why":"A recording source failed a new verification."},
+  {"s":"Open the chat to check Rich’s reply.","c":"ACTIONABLE","control":"[data-act=conversation]","fixture":null,"why":"The chat contains the full result and any requested controls."},
+  {"s":"This recording or its company changed. Ask again on the current call.","c":"ACTIONABLE","control":".fl-ask","fixture":null,"why":"A stale response cannot be shown over another company."},
+  {"s":"How the terms changed","c":"INFORMATIONAL","why":"Labels the earlier and later original passages in a comparison."},
 ];

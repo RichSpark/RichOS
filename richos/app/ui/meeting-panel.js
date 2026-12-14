@@ -147,7 +147,7 @@ window.RichMeetingPanel = (function () {
         : '<span class="fl-rec-label">' + (starting ? "Starting…" : "Recording meeting") + "</span>") + "</span>" +
       '<button type="button" class="desk-btn fl-stop" data-act="finish">Finish meeting</button>' +
       (starting ? "" : '<span class="fl-rec-time" id="flTime">0:00</span>' +
-        '<button type="button" class="desk-btn desk-btn--primary fl-ask" data-act="ask">Ask Rich</button>') + '</div>' +
+        '<button type="button" class="desk-btn desk-btn--primary fl-ask" data-act="ask" aria-expanded="false">Ask Rich</button>') + '</div>' +
       (f && picking ? pickList(f) : note && !starting ? '<div class="fl-note-fold"><div><p class="fl-note">' + esc(note) + "</p></div></div>" : "") +
       (first ? '<div class="fl-first"><p>Recording and transcription happen on this Mac. To write your notes, RichOS sends the text of the transcript to your AI provider. It does the same with the passages Rich reads when you ask him about a call.</p><button type="button" class="desk-btn" data-act="first-ok">OK</button></div>' : "") +
       '<p class="fl-error" role="status" hidden></p>',
@@ -171,6 +171,106 @@ window.RichMeetingPanel = (function () {
       '<p class="fl-error" role="status" hidden></p>', "RichBrief: not recording");
   }
 
+  // Only the CEO's press opens a keyboard-capable panel. The call and
+  // company own the form, including any reply still being read.
+  let question = null, recordingLabel = [];
+  function hideQuestion() {
+    if (!question) return;
+    invoke("meeting_question_focus", {startedAt:question.startedAt, open:false});
+    fl.querySelector(".fl-rec-fold")?.replaceChildren(...recordingLabel);
+    question = null;
+    fl.querySelector(".fl-askbox")?.remove();
+    fl.classList.remove("has-question");
+    fl.querySelector(".fl-ask")?.setAttribute("aria-expanded", "false");
+    armFold(5000);
+    report();
+  }
+
+  function showQuestion() {
+    if (question) return hideQuestion();
+    const current = question = { startedAt:state.startedAt, company:state.company };
+    const fold = fl.querySelector(".fl-rec-fold");
+    recordingLabel = [...fold.childNodes];
+    fold.innerHTML = '<span class="fl-rec-label">Recording meeting</span>';
+    openFold();
+    fl.classList.add("has-question");
+    fl.querySelector(".fl-ask").setAttribute("aria-expanded", "true");
+    const box = document.createElement("div");
+    box.className = "fl-askbox";
+    box.innerHTML = '<form id="fl-askform"><input id="fl-q" type="text" autocomplete="off" placeholder="Ask Rich about your calls" aria-label="Ask Rich"><button type="submit" class="desk-btn desk-btn--primary">Ask</button></form>';
+    fl.querySelector(".fl-error").before(box);
+    const input = box.querySelector("input");
+    input.focus();
+    report();
+    invoke("meeting_question_focus", {startedAt:current.startedAt, open:true}).then(() => {
+      if (question === current) input.focus();
+    });
+    const submit = box.querySelector("button");
+    box.querySelector("form").onsubmit = async event => {
+      event.preventDefault();
+      const text = input.value.trim();
+      if (question !== current || !text || submit.disabled) return;
+      if (!current.company) return panelError("Pick where this call goes first, then ask Rich.");
+      fl.querySelector(".fl-error").hidden = true;
+      box.querySelector(".fl-answer")?.remove();
+      const result = document.createElement("div");
+      result.className = "fl-answer tl-prose";
+      result.innerHTML = '<p class="fl-wait" role="status"><span class="cc-pulse" aria-hidden="true"></span>One moment</p>';
+      box.append(result);
+      submit.disabled = true;
+      input.value = "";
+      const chat = '<button type="button" class="desk-btn" data-act="conversation">Open chat</button>';
+      const slow = setTimeout(() => {
+        if (question === current && result.querySelector(".fl-wait")) {
+          result.insertAdjacentHTML("beforeend", chat);
+        }
+      }, 20000);
+      try {
+        const response = await tauri.core.invoke("meeting_question_send", {...current,text});
+        if (question !== current) return;
+        clearTimeout(slow);
+        const { answer, thread } = response;
+        const plain = (answer || "").replace(/`(?:brief|meeting)-[^`]*(?:`|$)/g, "").replace(/\*\*/g, "").trim();
+        const [lead,...rest] = plain.split(/\n\s*\n/);
+        result.innerHTML = '<p class="rb-l1">' + esc(lead || "Open the chat to check Rich’s reply.") + '</p>' +
+          '<details><summary>More</summary>' + (rest.length ? '<p>' + esc(rest.join("\n\n")) + '</p>' : "") + chat + '</details>';
+        const sources = Array.from((answer || "").matchAll(/`(?:brief|meeting)-source ([a-zA-Z0-9._:-]{1,160}) ([1-9]\d{0,6}) ((?:\d{1,2}:)?\d{2}:\d{2})`/g)).slice(0, 6);
+        const passages = await Promise.all(sources.map(async ([,session,line,stamp]) => {
+          const ref = {...current,thread,citation:{session,line:Number(line),stamp}};
+          try {
+            const row = await tauri.core.invoke("meeting_question_passage", {...ref,open:false});
+            return {ref,row};
+          } catch { return null; }
+        }));
+        if (question !== current) return;
+        for (const {ref,row} of passages.filter(Boolean).sort((a,b) => b.row.startsAt - a.row.startsAt).slice(0,3)) {
+          const card = document.createElement("div");
+          card.className = "rb-pass";
+          const date = new Date(row.startsAt).toLocaleDateString("en-US",{month:"short",day:"numeric"});
+          const label = [row.title,row.speaker,ref.citation.stamp].filter(Boolean).join(" · ");
+          card.innerHTML = '<button type="button" class="rb-src"><b>' + esc(date) + " ·</b><span>" + esc(label) +
+            '</span><svg class="rb-go" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>' +
+            '<blockquote>“' + esc(row.words) + '”</blockquote>';
+          if (row.partial) card.append("The meeting record is incomplete.");
+          card.querySelector("button").onclick = () => {
+            if (current === question) tauri.core.invoke("meeting_question_passage", {...ref,open:true}).catch(panelError);
+          };
+          result.insertBefore(card, result.querySelector("details") || result.lastElementChild);
+        }
+        if (passages.includes(null)) panelError("A source is unavailable. Check the original meeting record.");
+      } catch (error) {
+        if (question !== current) return;
+        if (!input.value) input.value = text;
+        result.remove();
+        panelError(error);
+      } finally {
+        clearTimeout(slow);
+        submit.disabled = false;
+        report();
+      }
+    };
+  }
+
   // ---- the recording's clock and fold ----
   function stopClock() { clearInterval(clock); clock = null; }
   function startClock(startedAt) {
@@ -183,7 +283,7 @@ window.RichMeetingPanel = (function () {
     stopFold(); if (state.view !== "recording") return;
     foldTimer = setTimeout(function () {
       foldTimer = null;
-      if (picking || fl.classList.contains("has-first") || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
+      if (question || picking || fl.classList.contains("has-first") || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
       fl.classList.add("is-compact"); report();
     }, ms);
   }
@@ -329,6 +429,8 @@ window.RichMeetingPanel = (function () {
   }
   function render(next) {
     var prev = state; state = next || { view: "hidden" };
+    if (question && (state.view !== "recording" || state.startedAt !== prev.startedAt ||
+        prev.company !== state.company || !same(prev.filing, state.filing))) hideQuestion();
     if (state.view !== "recording") stopClock();
     if (prev.view !== state.view) picking = false;
     if (state.view !== "ask") clearTimeout(doneTimer);
@@ -360,7 +462,13 @@ window.RichMeetingPanel = (function () {
         recPanel(true, null);
         break;
       case "recording":
-        if (prev.view !== "recording" || prev.note !== state.note || prev.startedAt !== state.startedAt || !same(prev.filing, state.filing)) { picking = false; recPanel(false, state.note); armFold(5000); }
+        if (question && prev.note !== state.note) {
+          fl.querySelector(".fl-note-fold")?.remove();
+          if (state.note) fl.querySelector(".fl-askbox").insertAdjacentHTML("beforebegin",
+            '<div class="fl-note-fold"><div><p class="fl-note">' + esc(state.note) + '</p></div></div>');
+        } else if (prev.view !== "recording" || prev.note !== state.note || prev.startedAt !== state.startedAt || !same(prev.filing, state.filing)) {
+          picking = false; recPanel(false, state.note); armFold(5000);
+        }
         if (prev.finding !== state.finding || (!!state.finding !== !!fl.querySelector(".fl-finding"))) findingLine();
         startClock(state.startedAt);
         break;
@@ -410,7 +518,10 @@ window.RichMeetingPanel = (function () {
       armFold(5000);
       return;
     }
-    if (act === "pick") { picking = !picking; openFold(); redraw(); return; }
+    if (act === "ask" && state.view === "recording") return showQuestion();
+    if (act === "conversation") return tauri.core.invoke("meeting_answer",
+      {answer:"ask", startedAt:state.startedAt}).catch(panelError);
+    if (act === "pick") { hideQuestion(); picking = !picking; openFold(); redraw(); return; }
     if (act === "later" || act === "done") { clearTimeout(doneTimer); return invoke("meeting_question_done"); }
     if (act === "earlier") {
       return tauri?.core.invoke("meeting_earlier", {prompt:state.prompt}).catch(panelError);
@@ -445,6 +556,7 @@ window.RichMeetingPanel = (function () {
     if (picking && !e.target.closest(".fl-pick") && !e.target.closest("[data-act='pick']")) { picking = false; redraw(); }
   });
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && question) { hideQuestion(); return; }
     if (e.key === "Escape" && state.view === "comparison") return invoke("meeting_close_comparison");
     if (e.key === "Escape" && picking) { picking = false; redraw(); return; }
     // Escape does what Not this one does (round 25.1): the bar, never a dismissal.

@@ -397,6 +397,8 @@
     card.refresh = async () => {
       const ticket = ++revision;
       const args = { ...source, thread };
+      card.closest(".rb-dated")?.querySelector(".rb-change")?.remove();
+      delete card.terms;
       delete card.dataset.recorded;
       card.classList.remove("rb-verified");
       card.textContent = source.stamp + " · Checking the source…";
@@ -454,6 +456,9 @@
             }, window.RichBriefThreadTitle(thread));
           };
           card.dataset.recorded = String(data.startsAt);
+          if (!data.partial && data.words && data.words.length <= 320) {
+            card.terms = {date, words:data.words, company:data.companyId, call:data.call};
+          }
         }
         card.appendChild(status);
       } catch (error) {
@@ -477,11 +482,28 @@
     records.className = "rb-dated";
     records.setAttribute("aria-label", "Meeting passages · newest first");
     const extra = document.createElement("details");
-    const summary = part(extra, "summary", "More");
-    const arrow = part(summary, "span", " ›");
-    arrow.setAttribute("aria-hidden", "true");
-    extra.ontoggle = () => { arrow.textContent = extra.open ? " ‹" : " ›"; };
+    part(extra, "summary", "More");
     cards.sort((a,b) => Number(b.dataset.recorded) - Number(a.dataset.recorded));
+    // Render only a pair explicitly labeled by the answer, in agreement
+    // with the original recordings. Two timestamps alone imply no change.
+    if (cards.length === 2) {
+      const [later, earlier] = cards;
+      const label = card => card.previousSibling?.textContent.trim().replace(/:$/, "");
+      const a = earlier.terms, b = later.terms;
+      if (a && b && a.company === b.company && a.call !== b.call && a.words !== b.words &&
+          label(earlier) === "Original terms" && label(later) === "Revised terms") {
+        const change = part(records,"div","","rb-change");
+        change.setAttribute("role","group");
+        change.setAttribute("aria-label","How the terms changed");
+        part(change,"span","How the terms changed","rb-change-h");
+        for (const term of [a,b]) {
+          if (term === b) part(change,"i","→").setAttribute("aria-hidden","true");
+          const cell = part(change,"div","",term === b ? "is-now" : "");
+          part(cell,"b",term.date);
+          part(cell,"span",term.words);
+        }
+      }
+    }
     for (const [index, card] of cards.entries()) {
       const parent = card.parentElement;
       const target = index < 3 ? records : extra;
@@ -496,7 +518,16 @@
       target.append(card);
       if (parent !== body && !parent.textContent.trim() && !parent.children.length) parent.remove();
     }
-    if (cards.length > 3) records.append(extra);
+    // The lead and the verified passages stay in view. Preserve the rest of
+    // the original markdown in order without duplicating controls or text.
+    extra.className = "rb-more";
+    const prose = document.createElement("div");
+    for (const node of [...body.children]) {
+      if (node !== lead && node.matches(".tl-md-p,ul,ol,h1,h2,h3,h4,h5,h6,pre,blockquote,table") &&
+          !node.querySelector("button,input,textarea,select,[role=alert]")) prose.append(node);
+    }
+    if (prose.childElementCount) extra.append(prose);
+    if (extra.childElementCount > 1) records.append(extra);
     lead.after(records);
   }
 

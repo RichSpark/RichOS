@@ -1321,7 +1321,7 @@ async function main() {
       answer.id = "test-terms";
       document.querySelector("#meeting-checks").before(answer);
       window.RichTimeline.renderMarkdownInto(answer,
-        "The term changed.\n\nOriginal `brief-source prior 8 00:08`\n\nRevised `brief-source rejoin 2 00:05`");
+        "The term changed.\n\nOriginal terms `brief-source prior 8 00:08`\n\nRevised terms `brief-source rejoin 2 00:05`\n\nMore information here.\n\n- One\n- Two");
       window.RichMeetingNotes.decorate(answer);
     });
     const cards = page.locator("#test-terms .rb-dated .rb-source");
@@ -1329,7 +1329,16 @@ async function main() {
     assertEqual(await cards.count(),2);
     assert((await cards.first().innerText()).includes("Revised offer"), "newer record first");
     assertEqual(await page.locator("#test-terms > .tl-md-p").allTextContents(), ["The term changed."]);
-    assertEqual(await cards.evaluateAll(nodes=>nodes.map(n=>n.previousSibling.textContent.trim())), ["Revised","Original"]);
+    assertEqual(await cards.evaluateAll(nodes=>nodes.map(n=>n.previousSibling.textContent.trim())), ["Revised terms","Original terms"]);
+    const change = page.locator("#test-terms .rb-change");
+    assertEqual(await change.locator("div span").allTextContents(),["Prior.","Changed."]);
+    assertEqual(await change.locator(".is-now span").innerText(),"Changed.");
+    const details = page.locator("#test-terms .rb-more");
+    assertEqual(await details.evaluate(el => el.open), false);
+    await details.locator("summary").click();
+    assert((await details.innerText()).includes("More information here."), "extra context can be read");
+    assertEqual(await details.locator("li").count(),2);
+    await details.locator("summary").click();
     await cards.first().locator(".rb-open-transcript").click();
     await page.waitForSelector(".cc-passages p:focus");
     assert((await page.textContent(".cc-passages p:focus")).includes("Changed."), "precise passage");

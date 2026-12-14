@@ -1465,6 +1465,9 @@ impl Meetings {
         let mut view = {
             let inner = self.inner.lock().unwrap();
             let mut view = json!(inner.view);
+            if matches!(inner.view, PanelView::Recording { .. }) {
+                view["company"] = json!(inner.capture.as_ref().and_then(|run| run.entity.as_deref()));
+            }
             if inner.view == PanelView::Comparison {
                 view["helpChoice"] = json!(inner.help.choice);
             }

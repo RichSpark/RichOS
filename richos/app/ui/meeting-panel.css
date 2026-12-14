@@ -177,11 +177,14 @@ body { font-family: var(--font); }
 #fl .fl-actions .desk-btn--primary { color: var(--on-gold); }
 #fl .fl-earlier { margin-left: auto; }
 
-#fl.is-rec.has-first { border-radius: 14px; width: 500px; padding-bottom: 12px; }
+/* Size to the recording controls. Only the paragraph and company name
+   may wrap or truncate, even on the very first recording. */
+#fl.is-rec .fl-rec-co { max-width: 15rem; }
+#fl.is-rec.has-first { border-radius: 14px; min-width: 500px; padding-bottom: 12px; }
 #fl.is-rec.has-first .fl-rec { justify-content: flex-start; }
 #fl.is-rec.has-first .fl-rec-fold { flex: none; margin-right: auto; }
 .fl-first { display: flex; align-items: flex-end; gap: 12px; margin: 10px 0 0; padding: 10px 2px 0 0; border-top: 1px solid var(--line); font-size: 1rem; line-height: 1.5; color: var(--ink); }
-.fl-first p { margin: 0; }
+.fl-first p { margin: 0; flex: 1; min-width: 0; width: 0; }
 .fl-first .desk-btn { color: var(--ink); }
 #fl.is-rec .fl-note { white-space: normal; margin-left: 0; }
 
@@ -195,3 +198,25 @@ body { font-family: var(--font); }
 .fl-fail b { font-weight: 650; }
 #fl.is-rec.is-failed { width: max-content; min-width: 500px; }
 .fl-fail { width: 465px; }
+.fl-wait { display: flex; align-items: center; margin: 8px 0 0; font-size: 1rem; color: var(--ink); }
+#fl.is-rec.has-question { border-radius: 14px; min-width: 500px; padding-bottom: 12px; }
+#fl.is-rec.has-question .fl-rec { justify-content: flex-start; }
+#fl.is-rec.has-question .fl-rec-fold { flex: none; margin-right: auto; }
+.fl-askbox { margin: 10px 0 0; padding: 10px 2px 0 0; border-top: 1px solid var(--line); }
+.fl-askbox form { display: flex; gap: 8px; }
+.fl-askbox input { --placeholder-ink: var(--ink-soft); flex: 1; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid var(--line-control); border-radius: 8px; background: transparent; font: inherit; font-size: 1rem; color: var(--ink); }
+.fl-askbox input::placeholder { color: var(--placeholder-ink); opacity: 1; }
+.fl-askbox input:focus { outline: 2px solid var(--gold); outline-offset: 1px; }
+.fl-answer { margin-top: 12px; font-size: 1rem; }
+.fl-answer > p { margin: 0 0 .6rem; }
+.fl-answer .rb-l1 { font-size: 1.0625rem; font-weight: 650; line-height: 1.5; color: var(--ink); }
+.fl-answer .rb-pass { margin: .2rem 0 .9rem; padding: 2px 0 2px 14px; border-left: 2px solid var(--line-control); }
+.fl-answer .rb-src { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px 2px 0; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 1rem; color: var(--ink-soft); cursor: pointer; text-align: left; }
+.fl-answer .rb-src b { font-weight: 650; color: var(--gold-text); white-space: nowrap; }
+.fl-answer .rb-src .rb-go { flex: none; width: 14px; height: 14px; margin-left: 2px; }
+.fl-answer .rb-src:hover { color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; }
+.fl-answer .rb-src .rb-go { color: var(--gold-text); }
+.fl-answer .rb-pass blockquote { margin: 2px 0 0; padding: 0; border: 0; font-size: 1rem; line-height: 1.5; color: var(--ink); }
+.fl-askbox { width: 100%; contain: inline-size; box-sizing: border-box; }
+.fl-answer { max-height: 300px; overflow-y: auto; overflow-wrap: anywhere; }
+.fl-answer p { white-space: pre-line; }
