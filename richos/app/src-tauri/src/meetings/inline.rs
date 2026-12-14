@@ -38,23 +38,26 @@ pub(super) fn check(m: &Meetings, at: u64, company: &str, thread: &str) -> Resul
 pub fn meeting_question_focus(app: AppHandle, started_at: u64, open: bool) -> Result<(), String> {
     let m = meetings(&app)?;
     let window = app.get_webview_window(PANEL).ok_or(CHANGED)?;
-    app.run_on_main_thread(move || {
-        if open && live(&m.inner.lock().unwrap(), started_at).is_err() {
-            return;
-        }
-        let Ok(ns) = window.ns_window() else { return };
-        let win = Win(ns as *mut _);
-        if !open {
-            win.hide();
-        }
-        match win.make_panel(open) {
-            Ok(_) if open => win.show_key(),
-            Ok(_) if !matches!(m.inner.lock().unwrap().view, PanelView::Hidden) => win.show(),
-            Ok(_) => (),
-            Err(e) => logged("question panel", window.emit("meeting-panel-error", e)),
-        }
-    })
-    .map_err(|_| CHANGED.into())
+    app.run_on_main_thread(move || question_focus_on_main(&m, &window, started_at, open))
+        .map_err(|_| CHANGED.into())
+}
+
+// Main thread only. Recheck the recording here after the dispatch delay.
+fn question_focus_on_main(m: &Meetings, window: &tauri::WebviewWindow, started_at: u64, open: bool) {
+    if open && live(&m.inner.lock().unwrap(), started_at).is_err() {
+        return;
+    }
+    let Ok(ns) = window.ns_window() else { return };
+    let win = Win(ns as *mut _);
+    if !open {
+        win.hide();
+    }
+    match win.make_panel(open) {
+        Ok(_) if open => win.show_key(),
+        Ok(_) if !matches!(m.inner.lock().unwrap().view, PanelView::Hidden) => win.show(),
+        Ok(_) => (),
+        Err(e) => logged("question panel", window.emit("meeting-panel-error", e)),
+    }
 }
 
 fn reply<'a>(rows: &'a [Message], before: &[Message], text: &str) -> Option<&'a str> {
