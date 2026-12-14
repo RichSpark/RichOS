@@ -133,6 +133,20 @@ async function main() {
     await say(page, "meeting-panel", {view:"recording",startedAt,note:null});
     await page.locator(".fl-first").filter({hasText:"AI provider"}).waitFor();
     assert(await page.locator('[data-act="finish"]').isVisible(), "the notice cannot replace Finish meeting");
+    for (const company of ["", "Harbor", "A very long company name ".repeat(6)]) {
+      const filing = company ? {key:"Recording for", button:company, current:"c", companies:[]} : null;
+      await say(page, "meeting-panel", {view:"recording",startedAt,note:null,filing});
+      const bounds = await page.evaluate(() => {
+        const box = document.querySelector("#fl").getBoundingClientRect();
+        const buttons = [...document.querySelectorAll("#fl button")].map(b => {
+          const r = b.getBoundingClientRect();
+          return r.left >= box.left && r.right <= box.right && r.height > 0 && r.bottom <= box.bottom;
+        });
+        return {buttons, width:box.width, words:document.querySelector(".fl-first p").offsetWidth};
+      });
+      assert(bounds.width <= 800 && bounds.words >= 320, JSON.stringify(bounds));
+      assertEqual(bounds.buttons, Array(company ? 4 : 3).fill(true), "all recording actions inside the panel");
+    }
     await page.click('[data-act="first-ok"]');
     assertEqual(await page.locator(".fl-first").count(),0);
     assertEqual(await calls(page,"meeting_answer"),[]);

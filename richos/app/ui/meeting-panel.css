@@ -177,10 +177,13 @@ body { font-family: var(--font); }
 #fl .fl-actions .desk-btn--primary { color: var(--on-gold); }
 #fl .fl-earlier { margin-left: auto; }
 
-#fl.is-rec.has-first { border-radius: 14px; width: 500px; padding-bottom: 12px; }
+/* Size to the recording controls. Only the paragraph and company name
+   may wrap or truncate, even on the very first recording. */
+#fl.is-rec .fl-rec-co { max-width: 15rem; }
+#fl.is-rec.has-first { border-radius: 14px; min-width: 500px; padding-bottom: 12px; }
 #fl.is-rec.has-first .fl-rec { justify-content: flex-start; }
 #fl.is-rec.has-first .fl-rec-fold { flex: none; margin-right: auto; }
 .fl-first { display: flex; align-items: flex-end; gap: 12px; margin: 10px 0 0; padding: 10px 2px 0 0; border-top: 1px solid var(--line); font-size: 1rem; line-height: 1.5; color: var(--ink); }
-.fl-first p { margin: 0; }
+.fl-first p { margin: 0; flex: 1; min-width: 0; width: 0; }
 .fl-first .desk-btn { color: var(--ink); }
 #fl.is-rec .fl-note { white-space: normal; margin-left: 0; }
