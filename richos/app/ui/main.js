@@ -264,6 +264,7 @@ function updateCachedThread(method, payload) {
 }
 let navTicket = 0; // every openThread takes one, synchronously, before its first await
 let handNavigations = 0; // how many threads the CEO has asked for himself this launch
+let companyQuestionWaits = false; // the launch's company question, held while he is on a rail page
 
 /// The backend's activation, ISSUED IN THE ORDER IT WAS ASKED FOR.
 ///
@@ -874,9 +875,20 @@ function buildDraftRow(entityId) {
   return li;
 }
 
+/// A company row's chats in the rail: not pinned, archived or put off for later.
+function companyRowThreads(group) {
+  return group.threads.filter((t) => !t.archived && !t.pinned && !t.chat?.later_until);
+}
+
+/// The number beside a company in the rail, which the company question shows too: its row's
+/// chats and the calls another company shares with it.
+function companyRowCount(group) {
+  return companyRowThreads(group).length + (window.RichCallFiling?.linkRows?.(group.entity.id) || []).length;
+}
+
 function buildEntityGroup(group) {
   const entity = group.entity;
-  const visible = group.threads.filter((t) => !t.archived && !t.pinned && !t.chat?.later_until);
+  const visible = companyRowThreads(group);
   // Two of his companies in one call: the other company lists it, under the meeting's name
   // (round 146). The row holds none of the call's content, and counts as one of its rows.
   const links = window.RichCallFiling?.linkRows?.(entity.id) || [];
@@ -1126,7 +1138,11 @@ window.addEventListener("keydown", (event) => {
   event.stopImmediatePropagation();
 }, true);
 
-document.addEventListener("richos-call-filing-changed", () => renderRail());
+document.addEventListener("richos-call-filing-changed", () => {
+  renderRail();
+  // A shared call changes a company row's number; the open company question shows the same one.
+  paintEntityPickerCounts();
+});
 
 function renderRail() {
   // A rename open in the rail is not torn down under his typing by a turn event's rebuild; the
@@ -1260,6 +1276,8 @@ function showUnboundView(row, rawError) {
 function showEntityView(entityId, mode) {
   const entity = entityOf(entityId);
   if (!entity) return;
+  companyQuestionWaits = false;
+  closeAnsweredThreadQuestion();
   leaveRailPage();
   stashThreadViewState(ENTITY_DRAFT_PREFIX + entityId);
   viewEntityId = entityId;
@@ -1499,6 +1517,7 @@ async function openThread(threadId, opts) {
   opts = opts || {};
   const row = threadRow(threadId);
   if (!row) return;
+  if (!opts.restore) companyQuestionWaits = false;
   if (!opts.restore) leaveRailPage();
   // THE RESTORE NEVER OVERWRITES A CHOICE, and it is checked here as well as at the call site
   // so that a future second caller of the restore path inherits the rule rather than having to
@@ -1507,6 +1526,7 @@ async function openThread(threadId, opts) {
   // Counted BEFORE the "already there" return below: pressing the row you are on is still a
   // statement of where you want to be, and the restore has nothing to add to it.
   if (!opts.restore) handNavigations++;
+  if (!opts.restore) closeAnsweredThreadQuestion();
   if (threadId === activeThreadId && mainView === "conversation" && !opts.reopen) {
     if (row.chat?.unread || row.chat?.back_at) {
       window.RichChatList.open(row, true);
@@ -2067,6 +2087,7 @@ function applyNavigationSnapshot(latest) {
   }
   renderRail();
   renderScopeHeader();
+  paintEntityPickerCounts();
   if (mainView === "conversation") {
     window.RichChatList.paintBand(threadRow(activeThreadId));
     window.RichChatList.markVisible(timelineModel, threadRow(activeThreadId));
@@ -7126,6 +7147,9 @@ async function toggleEntityCollapsed(entityId) {
 // ---------------------------------------------------------------------------------------
 let entityPickerCancel = null;
 let entityPickerResolve = null;
+/// Whether the picker on screen asks which company ONE conversation is for (the thread question),
+/// as opposed to the first-run question about this copy of Rich.
+let entityPickerAsksThread = false;
 
 /// THE TITLE FOR EACH OF THE PICKER'S TWO JOBS, and they are two jobs rather than one.
 ///
@@ -7216,6 +7240,7 @@ function openEntityPicker(onPick, opts) {
   }
   entityPickerResolve = onPick;
   entityPickerCancel = opts?.onCancel || null;
+  entityPickerAsksThread = !forCompany;
   entityPickerTitleEl.textContent = forCompany ? PICKER_TITLE_COMPANY : PICKER_TITLE_THREAD;
   entityPickerNoteEl.textContent = forCompany ? PICKER_NOTE_COMPANY : "";
   entityPickerNoteEl.hidden = !forCompany;
@@ -7254,7 +7279,7 @@ function openEntityPicker(onPick, opts) {
     b.appendChild(name);
     const meta = document.createElement("span");
     meta.className = "picker-meta";
-    meta.textContent = group.threads.length === 1 ? "1 thread" : group.threads.length + " threads";
+    meta.textContent = threadCountLabel(companyRowCount(group));
     b.appendChild(meta);
     b.addEventListener("click", () => {
       const pick = entityPickerResolve;
@@ -7273,6 +7298,50 @@ function openEntityPicker(onPick, opts) {
   if (first) first.focus();
   else if (!entityAddEl.hidden) entityAddNameEl.focus();
 }
+
+function threadCountLabel(n) {
+  return n === 1 ? "1 thread" : n + " threads";
+}
+
+/// **THE PICKER'S COUNTS ARE THE RAIL'S COUNTS**, while it is open too. A conversation can be
+/// created behind it (background work opens one, as RichBrief did on the 2026-12-14 guest), and
+/// a count painted once at opening then disagrees with the rail beside it.
+function paintEntityPickerCounts() {
+  if (entityPickerEl.hidden) return;
+  for (const row of entityPickerListEl.querySelectorAll(".picker-item")) {
+    const group = navTree.groups.find((g) => g.entity.id === row.dataset.company);
+    const meta = row.querySelector(".picker-meta");
+    if (group && meta) meta.textContent = threadCountLabel(companyRowCount(group));
+  }
+}
+
+/// **A COMPANY CHOSEN ANOTHER WAY ANSWERS THE THREAD QUESTION.** The launch asks which company
+/// the work is in when he leaves the home screen (`pickerAfterHome`); when he opens a company's
+/// new chat or a conversation himself instead, that is his answer, and the question no longer
+/// stays over the work he chose (seen on the 2026-12-14 guests, over 20 answers). The first-run
+/// question about this copy of Rich is not answered by a navigation and stays.
+function closeAnsweredThreadQuestion() {
+  if (!entityPickerEl.hidden && entityPickerAsksThread) closeEntityPicker();
+}
+/// **THE LAUNCH'S QUESTION WAITS WHILE HE IS ON ANOTHER PAGE.** A rail page he goes to (RichBrief
+/// from a call prompt's "Earlier calls", RichFiles, RichPass) keeps the question off that page,
+/// but it is not an answer: back in the chats with no conversation and no company chosen, the
+/// composer would have nowhere to send, so the question is asked then (review
+/// rv-20261214T123015Z-47b7fde4-ad4a). A conversation or a company he opens clears it.
+function nothingChosen() {
+  return handNavigations === 0 && mainView !== "entity";
+}
+window.addEventListener("richos:rail-page", (e) => {
+  if (e.detail !== "chats") {
+    if (!entityPickerEl.hidden && entityPickerAsksThread) {
+      closeEntityPicker();
+      if (nothingChosen()) companyQuestionWaits = true;
+    }
+  } else if (companyQuestionWaits) {
+    companyQuestionWaits = false;
+    if (nothingChosen()) startNewThreadFlow();
+  }
+});
 
 function closeEntityPicker() {
   const cancel = entityPickerCancel;
@@ -8800,7 +8869,18 @@ function askStartupQuestionsOffHome() {
       requireCompanyChoice();
     } else if (pickerAfterHome) {
       pickerAfterHome = false;
-      startNewThreadFlow();
+      // Asked only when he comes in to nothing: a conversation or a company he opened already
+      // answers where the work is (`mainView` starts as "conversation" with no conversation
+      // open, so only "entity", which a company's new chat or overview sets, says he chose). A
+      // rail page he went to on his way off the home screen holds it until he is back in the
+      // chats (`companyQuestionWaits`).
+      if (!nothingChosen()) {
+        // answered
+      } else if (window.RichNavRail && window.RichNavRail.page !== "chats") {
+        companyQuestionWaits = true;
+      } else {
+        startNewThreadFlow();
+      }
     }
   });
   watch.observe(document.body, { attributes: true, attributeFilter: ["class"] });
