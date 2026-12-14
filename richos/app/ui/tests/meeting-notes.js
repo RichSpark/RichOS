@@ -863,6 +863,51 @@ async function main() {
     await page.close();
   });
 
+  await run.check("meeting answers lead with the newer verified passage and open the exact rejoin", async () => {
+    const page = await open("light", {});
+    await page.fill("#input", "Keep this draft");
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const first = {id:"base", companyId:"northwind", companyName:"Northwind Traders",
+        startsAt:10, endsAt:20, title:"Revised offer", missing:0, recordings:2, ready:true};
+      bridge.invoke = async (cmd, a) => {
+        if (cmd === "meeting_passage") {
+          const late = a.session === "rejoin";
+          return {title:late ? "Revised offer" : "Original offer", date:late ? "April 4" : "April 1",
+            companyId:"northwind", call:late ? "base" : "prior", startsAt:late ? 20 : 5,
+            speaker:"Speaker not identified", words:late ? "Changed." : "Prior.", available:false};
+        }
+        if (cmd === "call_history_rows") return {rows:[first]};
+        if (cmd === "call_history_notes") return "Revised.";
+        if (cmd === "call_history_transcript") {
+          window.resolvedCall = a;
+          return [{session:"rejoin", date:"April 4", startsAt:20, lines:[
+            {line:1, stamp:"00:05", words:"Other words."},
+            {line:2, stamp:"00:05", speaker:"Speaker not identified", words:"Changed."}]}];
+        }
+        return invoke(cmd,a);
+      };
+      const answer = document.createElement("div");
+      answer.id = "test-terms";
+      document.querySelector("#meeting-checks").before(answer);
+      window.RichTimeline.renderMarkdownInto(answer,
+        "The term changed.\n\nOriginal `brief-source prior 8 00:08`\n\nRevised `brief-source rejoin 2 00:05`");
+      window.RichMeetingNotes.decorate(answer);
+    });
+    const cards = page.locator("#test-terms .rb-dated .rb-source");
+    await cards.first().waitFor();
+    assertEqual(await cards.count(),2);
+    assert((await cards.first().innerText()).includes("Revised offer"), "newer record first");
+    await cards.first().locator(".rb-open-transcript").click();
+    await page.waitForSelector(".cc-passages p:focus");
+    assert((await page.textContent(".cc-passages p:focus")).includes("Changed."), "precise passage");
+    assertEqual(await page.evaluate(()=>window.resolvedCall),{call:"base",company:"northwind"});
+    await page.click("[data-cc-back]");
+    assertEqual(await page.inputValue("#input"),"Keep this draft");
+    await page.waitForSelector("#test-terms .rb-open-transcript:focus");
+    await page.close();
+  });
+
   await run.check("no renderer errors", async () => assertEqual(errors, []));
   await browser.close();
   process.exitCode = run.report() ? 1 : 0;

@@ -496,8 +496,9 @@
       if (term.trim()) changeSearch(term, filter, true, sheetCall ? listScroll : list?.scrollTop);
       if (paletteHit) {
         const row = history.rows.find(c => resultKey(c) === resultKey(paletteHit));
+        const passage = paletteHit.passage;
         paletteHit = null;
-        if (row) openSheet(row.id, row);
+        if (row) openSheet(row.id, row, passage);
         else {
           returnFromPalette = null;
           history.unavailable = (history.unavailable || 0) + 1;
@@ -817,6 +818,7 @@
         anchor.scrollIntoView({ block: "center" });
       }
     }
+    box.openPassage = open;
     toggle.onclick = () => content.hidden ? open(null) : expand(false);
     return source => {
       const link = document.createElement("button");
@@ -910,7 +912,7 @@
   }
 
   let listScroll = 0, pageScroll = 0;
-  function openSheet(id, row = null) {
+  function openSheet(id, row = null, passage = null) {
     listScroll = list?.scrollTop || 0;
     pageScroll = page.scrollTop;
     sheetCall = id;
@@ -919,6 +921,7 @@
     paintSheet();
     page.scrollTop = 0;
     sheet?.querySelector("h2")?.focus({ preventScroll: true });
+    if (passage && selected === row) sheet?.querySelector(".cc-record")?.openPassage?.(passage);
   }
   function closeSheet() {
     stopPlayback();

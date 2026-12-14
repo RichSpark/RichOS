@@ -223,7 +223,11 @@ pub fn meeting_passage(
     let measured = measured_clip(&dir, &text, line, second);
     let (start, end) = measured.unwrap_or((second, second + 30_000));
     let audio = FileVersion::capture_recording(&meeting_notes::recording_file(&dir)).ok();
+    // Use the recording facts, never a model-supplied date or company.
+    // Opening the transcript will check the current list and home again.
+    bound(&m, &thread)?;
     let mut value = json!({"title":facts.title.unwrap_or_else(|| "Meeting".into()), "date":facts.date_line,
+        "call":facts.continues.as_deref().unwrap_or(&session),"companyId":entity,"startsAt":facts.started_at,
         "speaker":speaker,"words":words,"startMs":start,"endMs":end,"approximate":measured.is_none(),"partial":!facts.warnings.is_empty(),
         "available":audio.is_some(),"recording":capturing(&app)});
     if play {

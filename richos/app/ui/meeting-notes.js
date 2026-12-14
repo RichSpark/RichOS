@@ -383,12 +383,49 @@
         part(card, "strong", "  " + data.title + " · " + data.date);
         part(card, "span", data.speaker + " · “" + data.words + "”", "rb-words");
         if (data.partial) part(card, "span", "The meeting record is incomplete.", "rb-words");
+        if (data.call && data.companyId && Number.isFinite(data.startsAt)) {
+          const show = part(card, "button", "Open transcript", "desk-btn rb-open-transcript");
+          show.type = "button";
+          show.onclick = () => {
+            if (thread !== window.RichBriefThread() || !card.isConnected || ticket !== revision) return;
+            window.RichCallFiling.openSearchHit({ id:data.call, companyId:data.companyId, passage:source }, () => {
+              window.RichNavRail.showPage("chats");
+              if (show.isConnected && thread === window.RichBriefThread()) show.focus({preventScroll:true});
+            });
+          };
+          card.dataset.recorded = String(data.startsAt);
+        }
         card.appendChild(status);
       } catch (error) {
         if (ticket === revision) card.textContent = source.stamp + " · " + String(error);
       }
     };
-    card.refresh();
+    return card.refresh().then(() => card);
+  }
+
+  // Rich's prose stays in its own order. Lead with the dated records
+  // from the app, independent of the order Rich quoted them in.
+  async function datedPassages(body, checks) {
+    const thread = window.RichBriefThread();
+    const cards = await Promise.all(checks);
+    if (thread !== window.RichBriefThread() || !body.isConnected ||
+        cards.some(c => !body.contains(c) || !c.dataset.recorded)) return;
+    const lead = body.firstElementChild;
+    if (!lead?.matches(".tl-md-p") || lead.querySelector(".rb-source") ||
+        new Set(cards.map(c => c.dataset.recorded)).size < 2) return;
+    const records = document.createElement("section");
+    records.className = "rb-dated";
+    part(records, "strong", "Meeting passages · newest first");
+    const extra = document.createElement("details");
+    part(extra, "summary", "More passages");
+    cards.sort((a,b) => Number(b.dataset.recorded) - Number(a.dataset.recorded));
+    for (const [index, card] of cards.entries()) {
+      const parent = card.parentElement;
+      (index < 3 ? records : extra).append(card);
+      if (parent !== body && !parent.textContent.trim() && !parent.children.length) parent.remove();
+    }
+    if (cards.length > 3) records.append(extra);
+    lead.after(records);
   }
 
   function button(host, label, run, primary = false) {
@@ -868,7 +905,7 @@
 
   function decorate(body) {
     if (!window.RichBriefThread?.()) return;
-    const sources = [], intervals = [];
+    const sources = [], intervals = [], checks = [];
     for (const code of body.querySelectorAll("code.tl-md-code")) {
       const text = code.textContent;
       if (text.startsWith("brief-quote ")) quote(code,text.slice(12));
@@ -877,7 +914,7 @@
       else if (text === "brief-event") proposal(code, "event", "");
       else if (text.startsWith("brief-source ")) {
         const source = window.RichTimeline.meetingSource(text.replace("brief-source ", "meeting-source "));
-        if (source) sourceCard(code, source);
+        if (source) checks.push(sourceCard(code, source));
       } else if (text.startsWith("brief-live ")) {
         const source = liveSource(code,text.slice(11));
         if (source) sources.push(source);
@@ -887,6 +924,7 @@
     }
     for (const [code,text] of intervals) coverage(code,text,sources);
     if (body.querySelector(".rb-source,.rb-coverage")) body.classList.add("rb-answer");
+    if (checks.length > 1 && !body.querySelector(".rb-live,.rb-card,.rb-coverage,.rb-job")) datedPassages(body, checks);
   }
 
   // For the page's own suite: the clock's spelling.

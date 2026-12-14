@@ -169,3 +169,7 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 .cc-question p:empty { display: none; }
 .turn-wait .cc-open-related { grid-column: 2 / 4; justify-self: start; margin-top: .3rem; }
 .cc-coverage { padding: .6rem 1rem; color: var(--ink-soft); line-height: 1.4; }
+
+.rb-dated { margin-block: 1rem; font-size: 1rem; }
+.rb-dated summary { cursor: pointer; color: var(--gold-text); }
+.rb-source .rb-open-transcript { margin: .5rem .5rem 0 0; }
