@@ -67,11 +67,30 @@ fn matches_home(facts: &MeetingFacts, company: Option<&str>) -> bool {
             .is_none_or(|f| f.home.as_ref().and_then(Home::company) == company)
 }
 
-fn facts_in(dir: &Path, company: Option<&str>) -> Option<MeetingFacts> {
+fn saved_facts(dir: &Path) -> Option<MeetingFacts> {
     if !regular(&dir.join(notes::MEETING_FILE)) {
         return None;
     }
-    notes::read_facts(dir).filter(|facts| matches_home(facts, company))
+    notes::read_facts(dir)
+}
+
+fn facts_in(dir: &Path, company: Option<&str>) -> Option<MeetingFacts> {
+    saved_facts(dir).filter(|facts| matches_home(facts, company))
+}
+
+// The recording panel writes a choice immediately. The recorder keeps
+// writing in its original folder until it closes. Do not expose the old
+// path to either company or suggest a retry during that handoff.
+fn awaiting_filing(dir: &Path, facts: &MeetingFacts) -> bool {
+    let Some(filing) = &facts.filing else {
+        return false;
+    };
+    let state = dir.join(notes::STATE_FILE);
+    facts.continues.is_none()
+        && filing.home.as_ref().and_then(Home::company) == facts.entity.as_deref()
+        && matches!(filing.rung, Some(crate::call_filing::Rung::Chose) | None)
+        && !dir.join(notes::BRIEF_FILE).exists()
+        && !state.exists()
 }
 
 /// Use the writer's title for older unscheduled calls. Never load a whole brief for a row.
@@ -121,10 +140,16 @@ impl History {
                 if !folder.join(notes::MEETING_FILE).try_exists()? {
                     continue;
                 }
-                let Some(facts) = facts_in(&folder, company) else {
+                let Some(facts) = saved_facts(&folder) else {
                     history.unavailable += 1;
                     continue;
                 };
+                if !matches_home(&facts, company) {
+                    if !awaiting_filing(&folder, &facts) {
+                        history.unavailable += 1;
+                    }
+                    continue;
+                }
                 let Ok(id) = entry.file_name().into_string() else {
                     history.unavailable += 1;
                     continue;
@@ -352,6 +377,35 @@ mod tests {
         fs::rename(first, notes::meeting_zone(&f.0, Some("b")).join("first")).unwrap();
         assert!(c.brief(&f.0, None).is_err());
         assert_eq!(f.read().calls.len(), 1);
+    }
+
+    #[test]
+    fn choice_during_capture_keeps_the_recording_private_until_the_move() {
+        let f = Fixture::new();
+        let dir = f.add(Some("a"), "session", 5, None);
+        let mut facts = notes::read_facts(&dir).unwrap();
+        facts.entity = Some("b".into());
+        facts.filing = Some(Filing {
+            home: Some(Home::Company("b".into())),
+            rung: Some(Rung::Chose),
+            ..Default::default()
+        });
+        for end in [0, 10] {
+            facts.ended_at = end;
+            notes::write_facts(&dir, &facts).unwrap();
+            let h = f.read();
+            assert!(h.calls.is_empty());
+            assert_eq!(h.unavailable, 0);
+        }
+        fs::write(dir.join(notes::BRIEF_FILE), "Filed").unwrap();
+        assert_eq!(f.read().unavailable, 1);
+        let target = notes::meeting_zone(&f.0, Some("b"));
+        fs::create_dir_all(&target).unwrap();
+        fs::rename(dir, target.join("session")).unwrap();
+        let h = f.read();
+        assert_eq!(h.unavailable, 0);
+        assert_eq!(h.calls.len(), 1);
+        assert_eq!(h.calls[0].company.as_deref(), Some("b"));
     }
 
     #[test]
