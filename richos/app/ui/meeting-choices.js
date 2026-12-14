@@ -22,8 +22,9 @@ window.RichBriefChoices = (() => {
   return function compare(root, choice, save) {
     if (!root) return;
     const active = choice || "proactive";
-    const upcoming = root.id === "bp-choices" ? window.RichCallFiling?.nextMeeting?.() : null;
-    const key = JSON.stringify([choice, upcoming?.startsAt, upcoming?.title]);
+    const calendar = root.dataset.calendar === "on";
+    const upcoming = calendar && root.id === "bp-choices" ? window.RichCallFiling?.nextMeeting?.() : null;
+    const key = JSON.stringify([choice, calendar, upcoming?.startsAt, upcoming?.title]);
     if (root.firstChild && root.dataset.choice === key) return;
     const prior = root.contains(document.activeElement) && document.activeElement.dataset.level;
     root.dataset.choice = key;
@@ -97,15 +98,15 @@ window.RichBriefChoices = (() => {
       next.setAttribute("aria-live","polite");
       add(next, "h2", "What this changes next");
       const meeting = upcoming;
-      if (!meeting) add(next, "p", "No more calls on your calendar today.");
+      if (calendar && !meeting) add(next, "p", "No more calls on your calendar today.");
       else {
-        const time = new Date(meeting.startsAt).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"});
-        const title = time + " · " + meeting.title;
+        const title = meeting ? new Date(meeting.startsAt).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"}) + " · " + meeting.title : "Call detected in Zoom.";
         const details = add(next, "p");
-        add(details, "b", "Your next call");
-        details.append(" · " + title);
+        add(details, "b", meeting ? "Your next call: " : "Example without a calendar");
+        if (meeting) details.append(title);
         const prepares = active !== "on-demand";
-        add(next, "p", prepares ? "The prompt offers Take Notes and Earlier calls. Nothing prepared shows until you press it." :
+        add(next, "p", prepares && !calendar ? "The prompt offers Take Notes and reads Earlier calls · not prepared, because no calendar is connected." :
+          prepares ? "The prompt offers Take Notes and Earlier calls. Nothing prepared shows until you press it." :
           "The prompt offers Take Notes and Not this one. You can ask Rich about earlier calls at any time.");
         const demo = add(next, "div");
         demo.className = "rb-next-demo";
@@ -113,7 +114,8 @@ window.RichBriefChoices = (() => {
         demo.inert = true;
         demo.innerHTML = '<div class="fl-body"><img src="assets/app-icons/richbrief-128.png" width="50" height="50" alt=""><div class="fl-text"><p class="fl-app-name">RichBrief</p><p class="fl-title"></p><p class="fl-sub">Starts in 1 minute.</p><div class="fl-actions"><span class="desk-btn desk-btn--primary">Take Notes</span><span class="desk-btn">Not this one</span></div></div></div>';
         demo.querySelector(".fl-title").textContent = title;
-        if (prepares) add(demo.querySelector(".fl-actions"), "span", "Earlier calls").className = "desk-btn fl-earlier";
+        if (!calendar) demo.querySelector(".fl-sub").textContent = "No calendar entry.";
+        if (prepares) add(demo.querySelector(".fl-actions"), "span", calendar ? "Earlier calls" : "Earlier calls · not prepared").className = "desk-btn fl-earlier";
       }
     }
     if (prior) picks.find(b => b.dataset.level === prior)?.focus({preventScroll:true});

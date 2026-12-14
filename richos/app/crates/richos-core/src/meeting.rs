@@ -895,6 +895,29 @@ impl MeetingMonitor {
         call
     }
 
+    /// Stop relying on invitations for future prompts. A detected call
+    /// stays available without its invitation. Never end a recording.
+    pub fn disconnect_calendar(&mut self) -> Vec<Action> {
+        self.answered.clear();
+        self.taking_notes.clear();
+        self.prompted_events.clear();
+        if let Phase::Prompting { call, scheduled } = &mut self.phase {
+            if scheduled.take().is_some() {
+                if let Some(call) = call {
+                    call.event = None;
+                    call.meetings.clear();
+                    let app = call.app.clone().unwrap_or_else(|| call.family.clone());
+                    return vec![Action::ShowPrompt(PromptKind::Unscheduled { app })];
+                }
+                self.phase = Phase::Idle;
+                let mut actions = vec![Action::HidePrompt];
+                actions.extend(self.settle());
+                return actions;
+            }
+        }
+        vec![]
+    }
+
     pub fn input(&mut self, input: Input) -> Vec<Action> {
         let mut out = self.answer(input);
         // Declining or stopping may leave the state free: a call that waited prompts now.
@@ -1133,6 +1156,20 @@ mod tests {
             m.input(Input::TakeNotes),
             vec![Action::HidePrompt, Action::StartCapture { title: Some("Acme pricing review".into()), event_id: Some("e1".into()), manual: false }]
         );
+    }
+
+    #[test]
+    fn disconnecting_calendar_keeps_capture_and_removes_invitation_context() {
+        let mut m = MeetingMonitor::new();
+        let event = Scheduled { event_id: "e1".into(), title: "Review".into(), starts_at: 60_000, ends_at: 900_000, app: None };
+        m.scheduled(event.clone());
+        assert_eq!(m.disconnect_calendar(), vec![Action::HidePrompt]);
+        m.scheduled(event);
+        m.watch(&started(10, ZOOM, "zoom.us"), 59_000);
+        assert_eq!(m.disconnect_calendar(), zoom_prompt());
+        assert!(matches!(&m.input(Input::TakeNotes)[1], Action::StartCapture { title: None, event_id: None, .. }));
+        assert!(m.disconnect_calendar().is_empty());
+        assert!(matches!(&m.input(Input::Stop)[..], [Action::StopCapture(_)]));
     }
 
     #[test]

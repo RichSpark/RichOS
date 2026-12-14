@@ -40,7 +40,7 @@
   const $ = id => document.getElementById(id);
   const page = $("brief-page");
   const icon = $("nr-brief");
-  let pending = null;
+  let pending = null, changingCalendar = false;
 
   function pageStatus(text) {
     const status = $("bp-status");
@@ -135,6 +135,17 @@
 
   function paintPage() {
     if (!page) return;
+    const calendar = $("bp-calendar");
+    const configured = !!st?.calendarAccounts?.length;
+    const connected = configured && !st?.calendarOff;
+    const recovery = st?.calendarRecovery || [];
+    calendar.hidden = !configured;
+    calendar.disabled = changingCalendar || recovery.some(n => n.reconnecting);
+    calendar.textContent = connected ? "Disconnect" : "Reconnect";
+    $("bp-calendar-status").textContent = connected
+      ? recovery.length ? "A calendar needs attention. Use Reconnect on Your calls." : "Connected: " + st.calendarAccounts.join(", ") + ". Rich prepares from your invitations."
+      : "Not connected. Take Notes still works on any call. Rich cannot prepare and a prompt carries no title.";
+    $("bp-choices").dataset.calendar = connected ? "on" : "off";
     window.RichBriefChoices($("bp-choices"), st?.helpChoice, async level => {
       const result = await bridge.invoke("meeting_set_help", {level});
       apply(result);
@@ -325,6 +336,21 @@
     // the same press repeating and starts nothing; a click of its own does (reviews
     // rv-20261214T091902Z-04c957d8-279a #2, rv-20261214T101934Z-21e9fad8-04bf #2). A repeated
     // key cannot reach Start: after Finish the focus goes to the page's title (paintPage).
+    $("bp-calendar").addEventListener("click", async () => {
+      if (changingCalendar || !st?.calendarAccounts?.length) return;
+      changingCalendar = true;
+      const error = $("bp-calendar-error");
+      error.textContent = "";
+      $("bp-calendar").disabled = true;
+      try {
+        apply(await bridge.invoke("meeting_use_calendar", { enabled: !!st.calendarOff }));
+      } catch (e) {
+        error.textContent = String(e);
+      } finally {
+        changingCalendar = false;
+        paintPage();
+      }
+    });
     $("cc-preferences").addEventListener("richbrief-preferences", paintPage);
     $("bp-start").addEventListener("click", e => {
       if (e.detail > 1) return;

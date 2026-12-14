@@ -234,6 +234,27 @@ async function main() {
     });
   }
 
+  await run.check("no first-time connect, local disconnect leaves recording and the account alone", async () => {
+    const page = await open("dark", {});
+    await page.click("#nr-brief");
+    await page.click("#cc-settings");
+    assert(await page.locator("#bp-calendar").isHidden());
+    await page.locator(".rb-next-demo .fl-earlier").filter({hasText:"not prepared"}).waitFor();
+    await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({calendarAccounts:["me@example.test"],recording:true,startedAt:Date.now()}));
+    const control = page.locator("#bp-calendar");
+    await page.getByRole("button",{name:"Disconnect",exact:true}).waitFor();
+    await control.click();
+    assertEqual(await control.innerText(),"Reconnect");
+    await control.click();
+    assertEqual(await control.innerText(),"Disconnect");
+    await page.click("#cc-return");
+    await page.locator("#bp-stop").waitFor();
+    assertEqual((await calls(page)).filter(c=>c.cmd!=="meeting_state"),[
+      {cmd:"meeting_use_calendar",enabled:false},{cmd:"meeting_use_calendar",enabled:true}
+    ]);
+    await page.close();
+  });
+
   await run.check("Meeting help separates the default, the active level and the CEO’s choice", async () => {
     const page = await open("light", {});
     await page.click("#nr-brief");

@@ -4147,6 +4147,11 @@
         case "meeting_state":
           meetingCalls.push({ cmd });
           return structuredClone(meetingNotes);
+        case "meeting_use_calendar":
+          meetingCalls.push({ cmd, enabled: args.enabled });
+          meetingNotes.calendarOff = !args.enabled;
+          emit("meeting-state", structuredClone(meetingNotes));
+          return structuredClone(meetingNotes);
         case "meeting_reconnect_calendar":
           meetingCalls.push({ cmd, vendor: args.vendor, account: args.account });
           meetingNotes.calendarRecovery = (meetingNotes.calendarRecovery || []).map(notice =>

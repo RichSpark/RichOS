@@ -698,6 +698,7 @@ fn invite_current(
 }
 
 fn invitations(m: &Meetings) -> Vec<meeting_calendar::Invite> {
+    if m.inner.lock().unwrap().help.calendar_off { return vec![]; }
     meeting_calendar::invitations(&meeting_calendar::workspace_zone(&m.corpus_root()))
 }
 
