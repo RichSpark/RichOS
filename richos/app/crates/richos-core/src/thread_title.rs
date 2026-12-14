@@ -20,7 +20,7 @@ const WAIT: Duration = Duration::from_secs(60);
 /// Enough of a pasted document for Haiku to see what it is; the frame stays well inside the
 /// provider reader's 64 KiB line.
 const MESSAGE_CHARS: usize = 8_000;
-/// A row title, not a sentence. Longer answers are cut at a word.
+/// Reject oversized replies intact. Cutting a qualification can change the meaning.
 pub const TITLE_CHARS: usize = 80;
 
 /// Ask Haiku for the title of the conversation that `first_message` opens.
@@ -33,15 +33,23 @@ pub fn write(bin: &Path, profile: &EngineProfile, first_message: &str) -> Result
     live.exchange(body, Instant::now() + WAIT, || false, title_of)
 }
 
-/// The one line Haiku answered, without the dressing a model sometimes adds anyway.
+/// Accept one complete structured reply. The caller keeps the provisional question
+/// on error. Avoid putting any provider text in the diagnostic.
 fn title_of(frame: &Value) -> Result<String, String> {
-    let text = frame["result"].as_str().unwrap_or_default();
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    let line = line.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '\u{201c}' | '\u{201d}')).trim();
-    if line.is_empty() { return Err("Empty conversation title".into()) }
-    if line.chars().count() <= TITLE_CHARS { return Ok(line.to_string()) }
-    let cut: String = line.chars().take(TITLE_CHARS).collect();
-    Ok(cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head).trim_end().to_string())
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply { title: String }
+
+    let text = frame["result"].as_str().ok_or("Missing title reply")?;
+    // A derived struct also accepts positional arrays. Require a named field.
+    if !text.trim_start().starts_with('{') { return Err("Expected a title object".into()) }
+    let reply: Reply = serde_json::from_str(text).map_err(|_| "Invalid title reply")?;
+    let title = reply.title.trim();
+    if title.is_empty() || title.chars().count() > TITLE_CHARS ||
+        reply.title.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+        return Err("Invalid conversation title".into())
+    }
+    Ok(title.to_owned())
 }
 
 #[cfg(test)]
@@ -50,15 +58,21 @@ mod tests {
     use crate::request_classifier::tests::fixture;
 
     #[test]
-    fn the_answer_is_the_first_line_without_quotes_and_never_empty() {
-        let title = |text: &str| title_of(&json!({"result": text}));
-        assert_eq!(title("Q4 board pack").unwrap(), "Q4 board pack");
-        assert_eq!(title("\n  \"Pricing for Acme\"  \nextra").unwrap(), "Pricing for Acme");
-        assert!(title("   ").is_err());
+    fn only_a_complete_title_object_can_replace_the_question() {
+        let read = |text: &str| title_of(&json!({"result": text}));
+        assert_eq!(read(" {\n  \"title\": \"  Budget et renouvellement  \"\n} ").unwrap(), "Budget et renouvellement");
+        for bad in [
+            "", "I will look that up.\nBudget", r#""Pricing""#, "<title>Pricing</title>",
+            r#"{"title":"Terms"} extra"#, r#"{"title":3}"#, r#"{"title":"  "}"#,
+            r#"{"title":"a","title":"b"}"#, r#"{"title":"a","reply":"yes"}"#,
+            r#"{"title":"a\nb"}"#, r#"{"title":"a\u2028b"}"#, r#"["title"]"#,
+        ] {
+            assert!(read(bad).is_err(), "{bad:?}");
+        }
         assert!(title_of(&json!({"result": null})).is_err());
-        let long = "word ".repeat(40);
-        let cut = title(&long).unwrap();
-        assert!(cut.chars().count() <= TITLE_CHARS && !cut.ends_with(' '), "{cut:?}");
+        let repeated = |n| read(&json!({"title":"á".repeat(n)}).to_string());
+        assert_eq!(repeated(TITLE_CHARS).unwrap().chars().count(), TITLE_CHARS);
+        assert!(repeated(TITLE_CHARS + 1).is_err());
     }
 
     /// Item 1 and item 3 of the brief, through the provider launch the app uses: a stub
@@ -71,7 +85,7 @@ print(json.dumps({'type':'system','subtype':'init','tools':[]}),flush=True)
 for line in sys.stdin:
     data=json.loads(json.loads(line)['message']['content'])
     open('asked.json','w').write(json.dumps(data))
-    result='Acme renewal pricing'
+    result=json.dumps({'title':'Acme renewal pricing'})
     print(json.dumps({'type':'assistant','message':{'model':'claude-haiku-5-5','content':[{'type':'text','text':result}]}}),flush=True)
     print(json.dumps({'type':'result','is_error':False,'result':result}),flush=True)
 "#);
