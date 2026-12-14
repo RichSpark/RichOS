@@ -14,8 +14,9 @@
  * What still reads the audio afterwards keeps working from the compressed part: replaying the
  * quoted words (the app's `meetings/source.rs`, which plays `.m4a` as audio), re-transcription
  * (`normalizeSession` decodes any part format ffmpeg reads) and a rejoin's excerpt of an earlier
- * recording (`live-transcription.js#earlierSegments`, which takes a processed recording's words
- * from its final transcript).
+ * recording (`live-transcription.js#earlierSegments`): before the WAV goes, the live checkpoints
+ * that verify against it are kept with what the WAV showed (`sealLiveCheckpoints`), so the excerpt
+ * quotes the same passages afterwards.
  *
  * Why AAC in M4A and these settings (every one is set here, none left to the encoder's defaults):
  *   - M4A is the audio container the app's player already serves (`output.rs#kind_of`,
@@ -42,6 +43,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { ffmpegBin } from './config.js';
 import { PIPELINE_STATUS } from './contract.js';
 import { CHANNEL_FILES, listAudioParts, parseChannels } from './normalize.js';
+import { sealLiveCheckpoints } from './live-transcription.js';
 import { privateDirectory, privateFile, withPrivateOutputs } from './private-files.js';
 import { log } from './log.js';
 
@@ -106,10 +108,13 @@ const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
  * WAV left is untouched, and a session whose transcript is not made yet is refused.
  *
  * @param {string} sessionDir
+ * @param {{model: string}} [decodeOptions] the decoder settings this host reads live checkpoints
+ *   with, for checkpoints made before they named their own (`sealLiveCheckpoints`)
+ * @param {{provenance: string}} [knownToolchain] those settings' toolchain, when already checked
  * @returns {{stored: boolean, reason?: string, kept?: string[], removed?: {file: string, bytes: number}[],
  *            bytesBefore?: number, bytesAfter?: number}}
  */
-export function storeProcessedAudio(sessionDir) {
+export function storeProcessedAudio(sessionDir, decodeOptions, knownToolchain) {
   const dir = privateDirectory(sessionDir);
   const record = readRecord(dir);
   const sessionId = record?.sessionId || path.basename(dir);
@@ -127,6 +132,10 @@ export function storeProcessedAudio(sessionDir) {
     if (entry.isDirectory() && entry.name.startsWith('.richos-output-')) {
       fs.rmSync(path.join(dir, entry.name), { recursive: true, force: true });
     }
+  }
+  if (wavParts.length) {
+    const sealed = sealLiveCheckpoints(dir, decodeOptions, knownToolchain);
+    if (sealed !== null) log.info(`${sessionId} — ${sealed} live checkpoint(s) kept for a rejoin before the WAV is stored`);
   }
 
   const kept = [];

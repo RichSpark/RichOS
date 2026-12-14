@@ -190,7 +190,9 @@ function main() {
       // Background work over finished calls: never ahead of the app or a call being transcribed.
       // The ffmpeg it runs inherits the priority.
       os.setPriority(os.constants.priority.PRIORITY_LOW);
-      const result = storeProcessedAudio(assertPrivateTree(dir));
+      // The decoder settings `live-excerpt` reads with, for live checkpoints made before they named their own.
+      const { model: selected, decodeArgs } = resolveTierForHost(tier || model);
+      const result = storeProcessedAudio(assertPrivateTree(dir), { model: selected, extraArgs: decodeArgs });
       process.stdout.write(`${JSON.stringify(result)}\n`);
       break;
     }
