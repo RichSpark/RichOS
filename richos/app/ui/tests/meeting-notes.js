@@ -263,6 +263,25 @@ async function main() {
   });
 
 
+  // Review rv-20261214T091902Z-04c957d8-279a #2: Finish puts Start where Stop was, so a double
+  // click or a repeated key there must not start another recording.
+  await run.check("a repeated Finish press on RichBrief's page never starts another recording", async () => {
+    const page = await open("dark", {});
+    await page.click("#nr-brief");
+    await page.click("#bp-start");
+    await page.locator("#bp-stop").waitFor();
+    await page.waitForTimeout(1600);
+    const box = await page.locator("#bp-stop").boundingBox();
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    await page.locator("#bp-start").waitFor();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    const presses = (await calls(page)).filter(c => c.cmd === "meeting_start_or_stop").map(c => c.intent);
+    assertEqual(presses, ["start", "finish"], "one start, one finish, nothing after");
+    assert(await page.evaluate(() => document.activeElement?.id !== "bp-start"), "the focus is not left on Start");
+    await page.close();
+  });
+
   await run.check("RichBrief shows preparation, opens the delivered chat and reconnects a calendar", async () => {
     const notice = { vendor: "google", account: "calendar@example.com" };
     const page = await open("light", { calendarRecovery: [notice] });
