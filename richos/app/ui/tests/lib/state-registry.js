@@ -7166,4 +7166,9 @@ module.exports = [
   {"s":"Nothing to decide.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
   {"s":"Recording and transcription happen on this Mac. To write your notes, RichOS sends the text of the transcript to your AI provider. It does the same with the passages Rich reads when you ask him about a call.","c":"INFORMATIONAL","why":"Explains processing on the first recording and in settings."},
   {"s":"is in use. This is also in RichBrief’s settings.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
+  {"s": "The notes could not be finished.", "c": "ACTIONABLE", "control": "[data-cc-retry]", "fixture": "calls-retry", "why": "Retry the failed job from this call."},
+  {"s": "Could not restart these notes. Check that the recording or transcript is still available.", "c": "ACTIONABLE", "control": "[data-cc-retry]", "fixture": "calls-restart", "why": "Retry the failed job from this call."},
+  {"s":"Rich is writing another call’s notes. Try again in a moment.","c":"INFORMATIONAL","why":"Reports the current processing state. No action is required."},
+  {"s":"The call is still being processed. Try again when its notes are ready.","c":"INFORMATIONAL","why":"Reports the current processing state. No action is required."},
+  {"s":"Writing your notes…","c":"INFORMATIONAL","why":"Reports the current processing state. No action is required."},
 ];

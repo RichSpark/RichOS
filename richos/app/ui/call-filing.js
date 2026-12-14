@@ -1325,6 +1325,28 @@
       heading.textContent = "Notes";
       body.before(heading, actions);
       window.RichCallActions?.mount?.(actions, row);
+      if (row.failed) {
+        const line = document.createElement("div");
+        line.className = "cc-box is-bad";
+        line.innerHTML = '<p role="status"></p><button type="button" class="desk-btn desk-btn--primary" data-cc-retry>Try again</button>';
+        line.querySelector("p").textContent = "The notes could not be finished.";
+        const retry = line.querySelector("button");
+        retry.onclick = async () => {
+          if (retry.disabled) return;
+          retry.disabled = true;
+          try {
+            await bridge.invoke("meeting_retry_call",{call:row.id,company:row.companyId || null});
+            if (line.isConnected) {
+              line.querySelector("p").textContent = "Writing your notes…";
+              retry.remove();
+            }
+          } catch {
+            line.querySelector("p").textContent = "Could not restart these notes. Check that the recording or transcript is still available.";
+            retry.disabled = false;
+          }
+        };
+        actions.after(line);
+      }
       const transcript = document.createElement("div");
       transcript.className = "cc-record";
       sheet.append(transcript);

@@ -1175,6 +1175,40 @@ async function main() {
     await page.close();
   });
 
+  await run.check("Retry stays on the saved call with or without a conversation", async () => {
+    for (const companyId of [null, "co"]) {
+      const page = await open("dark", {});
+      await page.evaluate(companyId => {
+        const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+        window.retries = [];
+        const at = Date.now()-60000;
+        bridge.invoke = async (cmd,args) => {
+          if (cmd === "call_history_rows") return {
+            rows:[{id:"one",title:"Workshop",startsAt:at,endsAt:at+1000,companyId,recordings:1,missing:0,failed:true}]
+          };
+          if (cmd === "call_history_notes") return null;
+          if (cmd === "meeting_retry_call") {
+            window.retries.push(args);
+            if (window.retries.length === 1) throw Error();
+            return;
+          }
+          return invoke(cmd,args);
+        };
+      },companyId);
+      await page.click("#nr-brief");
+      await page.click(".cc-call");
+      const request = page.locator(".cc-sheet .cc-box.is-bad button");
+      await request.click();
+      await page.getByText(/Could not restart these notes/).waitFor();
+      await request.click();
+      await page.locator(".cc-sheet .cc-box.is-bad").getByText(/Writing your notes/).waitFor();
+      const attempt = {call:"one",company:companyId};
+      assertEqual(await page.evaluate(()=>window.retries),[attempt,attempt]);
+      assertEqual(await request.count(),0);
+      await page.close();
+    }
+  });
+
   await run.check("Ask Rich fixes the company before sending, including for an empty search", async () => {
     const page = await open("light", {});
     await page.evaluate(() => {

@@ -26,6 +26,7 @@
 
 mod beside;
 pub mod gaps;
+pub mod retry;
 mod prefix;
 pub mod checks;
 pub mod source;
@@ -1674,6 +1675,11 @@ impl Meetings {
             }
             eprintln!("[richos] meeting notes: retrying a saved recording");
         }
+        let requested = retry.is_some();
+        self.run_claimed(dir, zone, facts, retry, requested);
+    }
+
+    fn run_claimed(&self, dir:&Path, zone:&Path, facts:MeetingFacts, retry:Option<SavedRetry>, requested:bool) {
         self.inner.lock().unwrap().writing = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned);
         self.set_processing(Some("preparing"));
         if !dir.join(meeting_notes::TRANSCRIPT_FILE).is_file() {
@@ -1701,9 +1707,9 @@ impl Meetings {
         // A rejoin's recording: the meeting's notes, in its first recording's folder, are written
         // again from every recording so far, and said again (rv-20261014T124853Z-b9f32acd-a19d #3).
         let first = facts.continues.as_ref().map(|name| zone.join(name))
-            .or_else(|| retry.as_ref().map(|_| dir.to_path_buf()));
+            .or_else(|| requested.then(|| dir.to_path_buf()));
         if let Some(first) = first {
-            let parts = meeting_notes::brief_segments(&first, dir, retry.is_some());
+            let parts = meeting_notes::brief_segments(&first, dir, requested);
             if parts.len() > 1 || facts.continues.is_some() {
                 let (transcript, missing) = meeting_notes::joined_transcript(&parts);
                 let latest = parts.last().and_then(|s| meeting_notes::read_facts(s)).unwrap_or_else(|| facts.clone());

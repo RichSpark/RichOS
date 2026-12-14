@@ -690,6 +690,20 @@ const FIXTURES = {
     await page.waitForSelector(".cc-read-again");
     return page;
   },
+  async "calls-restart"(browser) {
+    const page = await FIXTURES["calls-retry"](browser);
+    await page.click("[data-cc-retry]");
+    await page.waitForSelector("text=Could not restart these notes.");
+    return page;
+  },
+  async "calls-retry"(browser) {
+    const rows = [{id:"one", title:"Review", startsAt:10, endsAt:20, failed:true}];
+    const page = await openApp(browser, undefined, undefined, {call_history_rows:{value:{rows}}, call_history_notes:{value:null}, meeting_retry_call:{reject:true}});
+    await page.click("#nr-brief");
+    await page.click(".cc-call");
+    await page.waitForSelector("[data-cc-retry]");
+    return page;
+  },
   async "calls-notes"(browser) {
     const rows = [{id: "one", title: "Review", companyId: "acme", companyName: "Acme", startsAt: 10, endsAt: 20, ready: true}];
     const page = await openApp(browser, undefined, undefined, {call_history_rows: {value: {rows}}, call_history_notes: {reject: true}});
@@ -1706,7 +1720,7 @@ const FIXTURES = {
 /// left as an unexplained asymmetry.
 const TEXT_RENDERING_FIXTURES = new Set([
   "richglance-rail-page", "richglance-rail-unregistered", "richglance-rail-stopped",
-  "richglance-rail-delete", "richbrief-rail-notes", "calls-list", "calls-partial", "calls-notes",
+  "richglance-rail-delete", "richbrief-rail-notes", "calls-list", "calls-partial", "calls-notes", "calls-retry", "calls-restart",
   "richglance-shortcut-collision",
   "swearmeter-preference-refused", "swearmeter-retry-refused", "swearmeter-card-unavailable",
   "context-meter-refused", "richos-monitor-refused", "keep-alive-refused",

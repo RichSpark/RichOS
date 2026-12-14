@@ -330,6 +330,9 @@ pub struct BriefState {
     /// Rich's message for this brief has been raised (never raise it twice).
     #[serde(default)]
     pub delivered: bool,
+    /// Finished in history, independently of legacy chat delivery.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filed: bool,
     /// Rich has said the transcript or the notes could not be prepared: the session is finished
     /// for the app, and anything more is a request to Rich (never said twice).
     #[serde(default)]
@@ -345,12 +348,20 @@ pub struct BriefState {
 impl BriefState {
     /// What happened to this meeting has been said through Rich, the notes or why there are none.
     pub fn finished(&self) -> bool {
-        self.delivered || self.failure_said
+        self.delivered || self.filed || self.failure_said
     }
 
     /// Restart only the failed work. An existing transcript or written brief is still reusable.
     pub fn begin_retry(&mut self, retry: &SavedRetry) -> bool {
-        if self.delivered || !self.failure_said || self.retry.as_ref() != Some(retry) {
+        if self.retry.as_ref() != Some(retry) {
+            return false;
+        }
+        self.begin_call_retry()
+    }
+
+    /// A retry from the call page has already checked its current home.
+    pub fn begin_call_retry(&mut self) -> bool {
+        if self.delivered || self.filed || !self.failure_said {
             return false;
         }
         self.attempts = 0;
@@ -374,7 +385,7 @@ pub fn unfinished_sessions(corpus: &Path) -> Vec<PathBuf> {
 pub fn saved_retries(corpus: &Path) -> Vec<(String, PathBuf)> {
     recorded_sessions(corpus).into_iter().filter_map(|dir| {
         let state = read_state(&dir);
-        if !state.failure_said || state.delivered { return None; }
+        if !state.failure_said || state.delivered || state.filed { return None; }
         Some((state.retry?.turn, dir))
     }).collect()
 }
@@ -438,7 +449,7 @@ pub enum NextStep {
 
 pub fn next_step(session: &Path, state: &BriefState) -> NextStep {
     if session.join(BRIEF_FILE).is_file() {
-        return if state.delivered { NextStep::Done } else { NextStep::Deliver };
+        return if state.delivered || state.filed { NextStep::Done } else { NextStep::Deliver };
     }
     if state.attempts >= MAX_ATTEMPTS {
         return NextStep::GiveUp;
@@ -450,7 +461,7 @@ pub fn next_step(session: &Path, state: &BriefState) -> NextStep {
 /// ([`BriefState::written`]).
 pub fn next_step_joined(state: &BriefState) -> NextStep {
     if state.written {
-        return if state.delivered { NextStep::Done } else { NextStep::Deliver };
+        return if state.delivered || state.filed { NextStep::Done } else { NextStep::Deliver };
     }
     if state.attempts >= MAX_ATTEMPTS {
         return NextStep::GiveUp;
@@ -640,6 +651,22 @@ mod tests {
         MeetingFacts { title: Some("Acme pricing review".into()), date_line: "12 October 2026".into(), ..Default::default() }
     }
     const GOOD: &str = "**Acme pricing review · 12 October 2026**\n\nWe agreed to test the annual plan.\n\n**Decisions:** Keep monthly pricing unchanged.\n\n**Your actions:** Approve the pilot budget by Friday.\n\n**Other commitments:** Maya will prepare the customer list.\n\n**Open questions:** Who owns onboarding?";
+
+    #[test]
+    fn a_failed_call_retries_once_without_a_conversation_and_stays_finished() {
+        let mut state = BriefState { attempts:MAX_ATTEMPTS, failure_said:true, ..Default::default() };
+        assert!(state.finished());
+        assert!(state.begin_call_retry());
+        assert!(!state.finished());
+        assert!(!state.begin_call_retry());
+        assert_eq!(next_step_joined(&state), NextStep::Write(1));
+        state.written = true;
+        state.filed = true;
+        let restored:BriefState = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(restored.finished());
+        assert!(!restored.delivered);
+        assert_eq!(next_step_joined(&restored),NextStep::Done);
+    }
 
     #[test]
     fn the_transcriptions_own_warnings_reach_the_writer() {

@@ -51,9 +51,34 @@ pub struct CallFiling {
     upcoming: Mutex<Upcoming>,
     /// Calls being moved now, and where to: the line says "Moving..." from the press on.
     moving: Mutex<BTreeMap<String, Home>>,
+    retrying: Mutex<BTreeSet<String>>,
     /// The call whose question is being answered on RichBrief's panel now: its own card says
     /// where it went. An answer anywhere else takes the panel's card away.
     panel_answering: Mutex<Option<String>>,
+}
+
+pub(crate) struct Retrying<'a>(&'a CallFiling,String);
+impl Drop for Retrying<'_> {
+    fn drop(&mut self) {
+        self.0.retrying.lock().unwrap().remove(&self.1);
+    }
+}
+impl CallFiling {
+    // A failure can be retried before the first visit to Your calls.
+    pub(crate) fn retry_history(&self) -> Result<(), String> {
+        if self.history.lock().unwrap().is_none() {
+            self.history_rows()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reserve_retry(&self, id:&str) -> Result<Retrying<'_>,String> {
+        let mut current = self.retrying.lock().unwrap();
+        if self.moving.lock().unwrap().contains_key(id) || !current.insert(id.to_owned()) {
+            return Err(HISTORY_ERROR.into());
+        }
+        Ok(Retrying(self,id.to_owned()))
+    }
 }
 
 #[derive(Default)]
@@ -172,6 +197,7 @@ pub fn start(app: &AppHandle) {
         search: Mutex::new(BTreeMap::new()),
         upcoming: Mutex::new(Upcoming::default()),
         moving: Mutex::new(BTreeMap::new()),
+        retrying: Mutex::new(BTreeSet::new()),
         panel_answering: Mutex::new(None),
     });
     if INSTANCE.set(filing.clone()).is_ok() {
@@ -601,7 +627,11 @@ impl CallFiling {
         if from.as_ref() == Some(&to) && !matches!(rung, Rung::Answered { .. }) {
             return Ok(());
         }
-        self.moving.lock().unwrap().insert(id.to_string(), to.clone());
+        {
+            let retrying = self.retrying.lock().unwrap();
+            if retrying.contains(id) {return Err("The call is still being processed. Try again when its notes are ready.".into());}
+            self.moving.lock().unwrap().insert(id.to_string(), to.clone());
+        }
         self.changed(id);
         let result = self.move_now(&call, &to, &rung);
         self.moving.lock().unwrap().remove(id);
@@ -891,7 +921,7 @@ impl CallFiling {
         }
     }
 
-    fn changed(&self, id: &str) {
+    pub(crate) fn changed(&self, id: &str) {
         self.history.lock().unwrap().take();
         drop(self.app.emit(EVENT, id));
         // The phone's list holds each held call whose question is open (phone/bridge.rs).

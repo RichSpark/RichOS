@@ -231,9 +231,13 @@ impl History {
                     .or(preview)
                     .unwrap_or_else(|| "Call".into());
                 let notes_ready = regular(&folder.join(notes::BRIEF_FILE));
-                let failed = !notes_ready
-                    && regular(&folder.join(notes::STATE_FILE))
-                    && notes::read_state(&folder).failure_said;
+                // A failed rejoin still needs Retry even with an older brief.
+                let failed = parts.iter().any(|part| {
+                    let dir = dir.join(&part.id);
+                    (!notes_ready || part.facts.continues.is_some() || !part.transcript)
+                        && regular(&dir.join(notes::STATE_FILE))
+                        && notes::read_state(&dir).failure_said
+                });
                 history.calls.push(RecordedCall {
                     id,
                     company: company.map(str::to_owned),
