@@ -97,7 +97,12 @@
 .cc-calls-h span { font-weight: 400; font-size: 1rem; color: var(--ink-soft); }
 .cc-call { display: grid; grid-template-columns: minmax(5rem, 23%) minmax(0, 1fr) minmax(0, 29%); align-items: center; column-gap: 12px; width: 100%; box-sizing: border-box; padding: 11px 10px; border: 0; border-top: 1px solid var(--line-soft);
   border-radius: 0; background: none; font: inherit; font-size: 1rem; line-height: 1.45; color: var(--ink-soft); text-align: left; cursor: pointer; }
-.cc-scroll { height: clamp(18rem, 53vh, 36rem); overflow-y: auto; position: relative; scrollbar-width: thin; }
+/* Keep the first-use explanation on an empty page. Once there are
+   recordings, give that space to the calls and keep settings within reach. */
+#brief-page.cc-has-history .bp-lede, #brief-page.cc-has-history .bp-body { display: none; }
+#brief-page.cc-has-history .bp-col { max-width: 60rem; }
+#brief-page.cc-has-history .bp-facts { order: 1; }
+.cc-scroll { height: clamp(17rem, calc(100vh - 21rem), 48rem); overflow-y: auto; position: relative; scrollbar-width: thin; }
 .cc-scroll > div { position: relative; }
 .cc-day, .cc-call { position: absolute; left: 0; right: 0; }
 .cc-day { margin: 0; height: 2.5rem; line-height: 2.5rem; font-size: 1rem; color: var(--ink); }

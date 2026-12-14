@@ -982,6 +982,14 @@ pub(super) fn measured_history<T>(stage: &'static str, read: impl FnOnce() -> Re
     result
 }
 
+/// Page request to first mounted buttons, reported by the window. No user
+/// strings or identifiers. The chat list collector keeps the last 24 entries.
+#[richos_command::command]
+pub fn call_history_rendered(rows: u32, elapsed_ms: u32) {
+    crate::chat_list::record("RichBrief list", "first rows mounted", Some(elapsed_ms.into()));
+    eprintln!("[richos] RichBrief list: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
+}
+
 #[richos_command::command]
 pub fn call_history_rows(app: AppHandle) -> Result<Value, String> {
     measured_history("RichBrief list", || filing(&app)?.history_rows())

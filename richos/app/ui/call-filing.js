@@ -200,7 +200,7 @@
     if (!c.endsAt) return "Recording started";
     if (c.missing === c.recordings) return c.failed ? "No transcript" : "Transcript unavailable";
     if (c.missing) return "Partial transcript";
-    if (c.interrupted) return "Recording has gaps or warnings";
+    if (c.interrupted) return "Check recording";
     return c.ready ? "Notes ready" : c.failed ? "Notes failed" : "Notes pending";
   }
 
@@ -220,6 +220,7 @@
   async function loadHistory() {
     if (!calls || page.hidden) return;
     const request = ++listRequest;
+    const started = performance.now();
     if (!history) {
       calls.hidden = false;
       calls.innerHTML = '<p role="status" id="cc-calls-h">Loading calls…</p>';
@@ -239,6 +240,16 @@
       }
       paintCalls();
       if (sheetCall) paintSheet();
+      else if (list?.querySelector(".cc-call")) {
+        // Includes IPC, the host scan and mounting the first buttons. The next
+        // frame is a rendering opportunity, not proof of pixels on screen.
+        requestAnimationFrame(() => {
+          if (request !== listRequest || sheetCall || page.hidden) return;
+          bridge.invoke("call_history_rendered", {
+            rows: next.rows.length, elapsedMs: Math.round(performance.now() - started),
+          }).catch(() => {});
+        });
+      }
     } catch (_) {
       if (request !== listRequest) return;
       history = null;
@@ -260,6 +271,7 @@
     const scroll = sheetCall ? listScroll : list?.scrollTop || 0;
     const focus = document.activeElement?.closest?.("[data-cc-row]")?.dataset.ccRow;
     const rows = history.rows;
+    page.classList.toggle("cc-has-history", rows.length > 0);
     calls.hidden = false;
     calls.innerHTML = '<h2 class="cc-calls-h" id="cc-calls-h">Your calls<span>' + rows.length + '</span></h2>';
     if (history.unavailable) {
@@ -380,7 +392,7 @@
     if (!sheet || !sheetCall) return;
     const c = call(sheetCall);
     // Preserve the existing path when a held call was just answered.
-    if (c?.state === "filed" && c.thread && !page.hidden && (!selected || selected.companyId !== c.company?.id)) {
+    if (c?.state === "filed" && c.thread && !page.hidden && (!selected || (selected.filed && !selected.companyId))) {
       closeSheet();
       window.RichBriefOpenThread(c.thread).catch(() => {});
       return;
@@ -400,7 +412,7 @@
     const meta = document.createElement("p");
     meta.className = "cc-sheet-meta";
     meta.textContent = row ? [dayFormat.format(row.startsAt), timeRange(row), homeLabel(row),
-      row.invited ? row.invited + " (invited)" : "", statusOf(row)].filter(Boolean).join(" · ") : when(c.startsAt);
+      row.invited ? row.invited + " (invited)" : "", row.interrupted ? "Recording has gaps or warnings" : statusOf(row)].filter(Boolean).join(" · ") : when(c.startsAt);
     sheet.append(meta);
     if (c && view.multi && (!row || (row.filed && row.companyId === (c.company?.id || null)))) {
       sheet.append(filedLine(c, false));
@@ -588,6 +600,7 @@
     if (sheetCall) closeSheet();
     // No stale names or notes on re-entry after a change of home.
     history = drawn = list = null;
+    items = [];
     calls?.replaceChildren();
   }
 

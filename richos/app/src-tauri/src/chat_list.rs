@@ -744,7 +744,9 @@ mod tests {
         let loaded = measured_history("RichBrief list", || Ok(text)).unwrap();
         assert_eq!(loaded, text);
         assert!(measured_history::<()>("RichBrief notes", || Err(text.into())).is_err());
+        crate::call_filing_host::call_history_rendered(128, 42);
         let report = crate::chat_list::recent_diagnostics().unwrap();
+        assert!(report.contains("RichBrief list · first rows mounted · 42 ms"));
         assert!(report.contains("RichBrief list · read · "));
         assert!(report.contains("RichBrief notes · unavailable · "));
         assert!(!report.contains(text));

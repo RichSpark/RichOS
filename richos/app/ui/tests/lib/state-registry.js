@@ -6613,6 +6613,7 @@ module.exports = [
   {"s": "Calls could not be loaded.", "c": "ACTIONABLE", "control": "[data-cc-reload]", "fixture": "calls-list", "why": "Try again reloads the affected recording history or notes."},
   {"s": "Some calls could not be read.", "c": "ACTIONABLE", "control": "[data-cc-reload]", "fixture": "calls-partial", "why": "Try again reloads the affected recording history or notes."},
   {"s": "These notes could not be opened.", "c": "ACTIONABLE", "control": "[data-cc-read]", "fixture": "calls-notes", "why": "Try again reloads the affected recording history or notes."},
+  {"s": "first rows mounted", "c": "NOT-RENDERED", "why": "Duration label in local RichBrief list diagnostics."},
   // Round 146: which company a call belongs to (call-filing.js, the panel's company line and
   // question, call_filing_host.rs).
   {"s": "\" data-act=\"pick\" aria-haspopup=\"listbox\" aria-expanded=\"", "c": "FRAGMENT", "why": "The company button's markup on RichBrief's prompt and recording panel (round 146); its label is the company or Choose now."},

@@ -588,6 +588,7 @@ async function main() {
         const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
         window.historyReads = [];
         bridge.invoke = async (cmd, args) => {
+          if (cmd === "call_history_rendered") { window.rowsReady = args; return; }
           if (cmd === "call_history_rows") return {
             rows: Array.from({length: 1300}, (_, i) => ({
               id: String(i), title: "Review " + i, companyId: "acme", companyName: "Acme",
@@ -604,6 +605,8 @@ async function main() {
       });
       await page.click("#nr-brief");
       await page.waitForSelector(".cc-call");
+      await page.waitForFunction(() => window.rowsReady?.rows === 1300);
+      assertEqual(await page.evaluate(() => Object.keys(window.rowsReady).sort()), ["elapsedMs","rows"]);
       assertEqual(await page.textContent("#cc-calls-h span"), "1300");
       assert(await page.locator(".cc-call").count() < 40, "a year of calls stays out of the DOM");
       assertEqual(await page.evaluate(() => window.historyReads), []);

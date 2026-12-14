@@ -4905,6 +4905,7 @@ fn main() {
             meetings::meeting_call_company,
             meetings::meeting_question_done,
             meetings::meeting_open_call,
+            call_filing_host::call_history_rendered,
             call_filing_host::call_history_rows,
             call_filing_host::call_history_notes,
             call_filing_host::call_filing_state,
