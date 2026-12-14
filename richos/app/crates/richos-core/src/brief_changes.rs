@@ -131,9 +131,11 @@ impl History {
         format!("c{}", n + 1)
     }
     fn commit(&mut self, op: Op) {
-        // Every confirmed change on the line that changed is on its new text now.
+        // Every confirmed change on the line that changed is on its new text now, and a
+        // correction's recorded place moves with the words before it.
         let reline = |changes: &mut Vec<Change>, (from, to): &(String, String)| {
             for c in changes.iter_mut().filter(|c| c.active() && &c.line == from) {
+                c.pos = c.pos.and_then(|at| moved_place(from, to, at, c.after.len()));
                 c.line = to.clone();
             }
         };
@@ -363,6 +365,29 @@ fn replace_line(text: &str, from: &str, to: &str) -> String {
         out.push_str(end);
     }
     out
+}
+
+/// Where words at `at` (of `len` bytes) in `from` are in `to`: the edit between them is the span
+/// both lines do not share at their start and end. Words before it stay, words after it move by
+/// the change in length, words it touched have no known place any more.
+fn moved_place(from: &str, to: &str, at: usize, len: usize) -> Option<usize> {
+    let (f, t) = (from.as_bytes(), to.as_bytes());
+    let mut head = f.iter().zip(t).take_while(|(a, b)| a == b).count();
+    while !from.is_char_boundary(head) || !to.is_char_boundary(head) {
+        head -= 1;
+    }
+    let most = f.len().min(t.len()) - head;
+    let mut tail = f.iter().rev().zip(t.iter().rev()).take_while(|(a, b)| a == b).count().min(most);
+    while !from.is_char_boundary(f.len() - tail) || !to.is_char_boundary(t.len() - tail) {
+        tail -= 1;
+    }
+    if at + len <= head {
+        Some(at)
+    } else if at >= f.len() - tail {
+        Some(at + t.len() - f.len())
+    } else {
+        None
+    }
 }
 
 /// What Undo puts back on the change's own line, or `None` when that line no longer carries it.
@@ -928,6 +953,24 @@ mod tests {
         let shown = correct_in(&dir, "Send Maya the draft and Liam the agenda.", "Send Maya the draft and Liam the agenda.", "Send Maya the draft and Maya the agenda.", Source::CallPage, None, 3).unwrap();
         undo(&dir, &shown.change.id, Source::CallPage, 4).unwrap();
         assert_eq!(notes(&dir), text, "from the page too");
+        cleanup(&dir);
+    }
+
+    /// Review rv-20261214T122121Z-7470d072-e572 #1: a second correction earlier in the same item
+    /// moves the first one's recorded place, so its Undo puts back the very words it changed.
+    #[test]
+    fn undo_finds_its_words_after_an_earlier_part_of_the_item_changed() {
+        let dir = meeting("moved-place");
+        let text = "**Draft · 1 May 2027**\n\n**Your actions:**\n- Email Maya first and Liam later.\n";
+        meeting_notes::write_brief(&dir, text.trim_end()).unwrap();
+        let name = correct(&dir, "Liam later", "Maya later", Source::CallPage, None, 1).unwrap();
+        correct(&dir, "Email Maya", "Send the contract to Maya", Source::CallPage, None, 2).unwrap();
+        assert!(notes(&dir).contains("- Send the contract to Maya first and Maya later.\n"));
+        undo(&dir, &name.change.id, Source::CallPage, 3).unwrap();
+        assert!(notes(&dir).contains("- Send the contract to Maya first and Liam later.\n"), "{}", notes(&dir));
+        assert_eq!(moved_place("ab", "ab!", 0, 2), Some(0));
+        assert_eq!(moved_place("Email X", "Send to X", 6, 1), Some(8));
+        assert_eq!(moved_place("a X b", "a Y b", 2, 1), None);
         cleanup(&dir);
     }
 
