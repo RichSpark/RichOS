@@ -27,6 +27,7 @@
 mod beside;
 pub mod checks;
 pub mod source;
+pub mod inline;
 
 use crate::dictation::appkit::{self, Win};
 use richos_core::ledger::AttentionTier;
@@ -2337,10 +2338,11 @@ pub fn meeting_panel_drag(app: AppHandle) {
 impl Meetings {
     /// Ask Rich during a filed call whose meeting has no conversation yet: it is made now, so
     /// he asks where the notes will go. A held call has no company to ask in yet.
-    fn ensure_conversation(&self) -> Result<(), String> {
+    fn ensure_conversation(&self, start: u64, company: Option<&str>) -> Result<(), String> {
         let (entity, title, series) = {
             let inner = self.inner.lock().unwrap();
-            let Some(run) = inner.capture.as_ref() else { return Ok(()) };
+            let run = inner.capture.as_ref().filter(|run| run.recording && run.started_at == start
+                && company.is_none_or(|c| run.entity.as_deref() == Some(c))).ok_or("That call has changed.")?;
             if run.thread.is_some() {
                 return Ok(());
             }
@@ -2356,7 +2358,7 @@ impl Meetings {
         let calls = crate::call_filing_host::get(&self.app).ok_or("Call filing is not available in this build.")?;
         let thread = calls.meeting_thread(&entity, &title, series.as_deref())?;
         let mut inner = self.inner.lock().unwrap();
-        if let Some(run) = inner.capture.as_mut().filter(|r| r.entity.as_deref() == Some(entity.as_str())) {
+        if let Some(run) = inner.capture.as_mut().filter(|r| r.started_at == start && r.thread.is_none() && r.entity.as_deref() == Some(entity.as_str())) {
             run.thread = Some(thread);
             if let Some(dir) = run.dir.clone() {
                 logged("writing meeting.json", meeting_notes::write_facts(&dir, &run.facts(0)));
@@ -2539,7 +2541,7 @@ pub fn capturing(app: &AppHandle) -> bool {
 pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -> Result<(), String> {
     let m = meetings(&app)?;
     if answer == "ask" {
-        m.ensure_conversation()?;
+        m.ensure_conversation(started_at.ok_or("That call has changed.")?, None)?;
         let state = m.state();
         let start = started_at.filter(|_| started_at == state.started_at && state.conversation.is_some())
             .ok_or("This recording has no active company conversation. Open RichOS to choose a chat.")?;

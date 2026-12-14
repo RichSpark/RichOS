@@ -256,7 +256,11 @@ async function main() {
     const before = await stop.boundingBox(), right = await ask.boundingBox();
     assert(right.x - before.x - before.width >= 60, "clock separates the actions");
     await ask.click();
-    assertEqual((await calls(page, "meeting_answer")).at(-1).answer, "ask", "Ask still works");
+    assertEqual(await page.locator(".fl-askbox input").count(), 1, "Ask opens here");
+    assertEqual((await calls(page, "meeting_question_focus")).at(-1).open, true);
+    await page.keyboard.press("Escape");
+    assertEqual(await page.locator(".fl-askbox").count(), 0, "Escape closes the question");
+    assertEqual((await calls(page, "meeting_question_focus")).at(-1).open, false);
     await say(page,"meeting-panel",{view:"recording",startedAt:Date.now(),note:null,finding:"opaque"});
     assert((await page.locator(".fl-finding").innerText()).includes("RichBrief has a finding."),"only generic copy");
     await page.locator(".fl-finding [data-act=dismiss]").click();
@@ -273,6 +277,47 @@ async function main() {
     assertEqual(page.__errors.length, 0, page.__errors.join(" | "));
     await page.close();
     return "take, the bar (hover back, Escape), the × as the decline, one-press Finish meeting";
+  });
+
+  await run.check("the inline question stays on its recording, shows verified words and discards stale answers", async () => {
+    const page = await open(browser, "light");
+    await page.setViewportSize({width:1000, height:720});
+    await page.evaluate(() => {
+      const original = window.__TAURI__.core.invoke;
+      window.__TAURI__.core.invoke = async (name,args) => {
+        await original(name,args);
+        if (name === "meeting_question_send") return new Promise(resolve => {window.replyToQuestion = resolve;});
+        if (name === "meeting_question_passage") return {startsAt:Date.UTC(2026,9,6,12), words:"Only if they sign."};
+      };
+    });
+    const at = Date.now();
+    const call = {view:"recording",startedAt:at,company:"first",note:null};
+    await say(page,"meeting-panel",call);
+    await page.click(".fl-ask");
+    assertEqual((await calls(page,"meeting_answer")).length,0);
+    assertEqual(await page.evaluate(() => document.activeElement.id),"fl-q");
+    const input = page.locator("#fl-q");
+    await input.fill("Was that an offer?");
+    await input.press("Enter");
+    await page.waitForSelector(".fl-wait");
+    assertEqual((await calls(page,"meeting_question_send"))[0], {startedAt:at,company:"first",text:"Was that an offer?"});
+    await page.evaluate(() => window.replyToQuestion({thread:"one",answer:"Conditional. `brief-source abc 7 00:14`"}));
+    await page.waitForSelector(".rb-pass");
+    assertEqual(await text(page, ".rb-pass blockquote"), "Only if they sign.");
+    await page.click(".rb-src");
+    const opened = (await calls(page,"meeting_question_passage")).at(-1);
+    assertEqual(opened.open,true);
+    assertEqual(opened.citation,{session:"abc",line:7,stamp:"00:14"});
+    await input.fill("And now?");
+    await input.press("Enter");
+    await page.waitForSelector(".fl-wait");
+    await say(page,"meeting-panel",{...call,company:"second"});
+    await page.evaluate(() => window.replyToQuestion({thread:"one",answer:"Never show this."}));
+    assertEqual(await page.locator(".fl-askbox").count(),0);
+    assert(!(await text(page, "#fl")).includes("Never show this."));
+    assertEqual((await calls(page, "meeting_question_focus")).at(-1).open, false);
+    assertEqual(page.__errors,[]);
+    await page.close();
   });
 
   await run.check("a window never yet on screen still asks to be shown: the size goes out in the same turn, no animation frame", async () => {
