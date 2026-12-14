@@ -287,7 +287,7 @@ async function main() {
       window.__TAURI__.core.invoke = async (name,args) => {
         await original(name,args);
         if (name === "meeting_question_send") return new Promise(resolve => {window.replyToQuestion = resolve;});
-        if (name === "meeting_question_passage") return {startsAt:Date.UTC(2026,9,6,12), words:"Only if they sign."};
+        if (name === "meeting_question_passage") return {startsAt:Date.UTC(2026,9,6,12), title:"Company review",speaker:"Speaker not identified",words:"Only if they sign."};
       };
     });
     const at = Date.now();
@@ -303,7 +303,9 @@ async function main() {
     assertEqual((await calls(page,"meeting_question_send"))[0], {startedAt:at,company:"first",text:"Was that an offer?"});
     await page.evaluate(() => window.replyToQuestion({thread:"one",answer:"Conditional. `brief-source abc 7 00:14`"}));
     await page.waitForSelector(".rb-pass");
-    assertEqual(await text(page, ".rb-pass blockquote"), "Only if they sign.");
+    assertEqual(await text(page, ".rb-pass blockquote"), "“Only if they sign.”");
+    assert((await text(page,".rb-src")).includes("Company review · Speaker not identified · 00:14"));
+    assertEqual(await text(page,".fl-rec-label"),"Recording meeting");
     await page.click(".rb-src");
     const opened = (await calls(page,"meeting_question_passage")).at(-1);
     assertEqual(opened.open,true);

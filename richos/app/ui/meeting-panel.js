@@ -155,10 +155,11 @@ window.RichMeetingPanel = (function () {
 
   // Only the CEO's press opens a keyboard-capable panel. The call and
   // company own the form, including any reply still being read.
-  let question = null;
+  let question = null, recordingLabel = [];
   function hideQuestion() {
     if (!question) return;
     invoke("meeting_question_focus", {startedAt:question.startedAt, open:false});
+    fl.querySelector(".fl-rec-fold")?.replaceChildren(...recordingLabel);
     question = null;
     fl.querySelector(".fl-askbox")?.remove();
     fl.classList.remove("has-question");
@@ -170,6 +171,9 @@ window.RichMeetingPanel = (function () {
   function showQuestion() {
     if (question) return hideQuestion();
     const current = question = { startedAt:state.startedAt, company:state.company };
+    const fold = fl.querySelector(".fl-rec-fold");
+    recordingLabel = [...fold.childNodes];
+    fold.innerHTML = '<span class="fl-rec-label">Recording meeting</span>';
     openFold();
     fl.classList.add("has-question");
     fl.querySelector(".fl-ask").setAttribute("aria-expanded", "true");
@@ -211,7 +215,7 @@ window.RichMeetingPanel = (function () {
         const plain = (answer || "").replace(/`(?:brief|meeting)-[^`]*(?:`|$)/g, "").replace(/\*\*/g, "").trim();
         const [lead,...rest] = plain.split(/\n\s*\n/);
         result.innerHTML = '<p class="rb-l1">' + esc(lead || "Open the chat to check Rich’s reply.") + '</p>' +
-          (rest.length ? '<details><summary>More</summary><p>' + esc(rest.join("\n\n")) + '</p></details>' : "") + chat;
+          '<details><summary>More</summary>' + (rest.length ? '<p>' + esc(rest.join("\n\n")) + '</p>' : "") + chat + '</details>';
         const sources = Array.from((answer || "").matchAll(/`(?:brief|meeting)-source ([a-zA-Z0-9._:-]{1,160}) ([1-9]\d{0,6}) ((?:\d{1,2}:)?\d{2}:\d{2})`/g)).slice(0, 6);
         const passages = await Promise.all(sources.map(async ([,session,line,stamp]) => {
           const ref = {...current,thread,citation:{session,line:Number(line),stamp}};
@@ -224,9 +228,12 @@ window.RichMeetingPanel = (function () {
         for (const {ref,row} of passages.filter(Boolean).sort((a,b) => b.row.startsAt - a.row.startsAt).slice(0,3)) {
           const card = document.createElement("div");
           card.className = "rb-pass";
-          const date = new Date(row.startsAt).toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"});
-          card.innerHTML = '<button type="button" class="rb-src"><b>' + esc(date) + "</b> · " + esc(ref.citation.stamp) +
-            '</button><blockquote>' + esc(row.words) + '</blockquote>';
+          const date = new Date(row.startsAt).toLocaleDateString("en-US",{month:"short",day:"numeric"});
+          const label = [row.title,row.speaker,ref.citation.stamp].filter(Boolean).join(" · ");
+          card.innerHTML = '<button type="button" class="rb-src"><b>' + esc(date) + " ·</b><span>" + esc(label) +
+            '</span><svg class="rb-go" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>' +
+            '<blockquote>“' + esc(row.words) + '”</blockquote>';
+          if (row.partial) card.append("The meeting record is incomplete.");
           card.querySelector("button").onclick = () => {
             if (current === question) tauri.core.invoke("meeting_question_passage", {...ref,open:true}).catch(panelError);
           };
