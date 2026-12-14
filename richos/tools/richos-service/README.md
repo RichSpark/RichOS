@@ -96,8 +96,10 @@ session dir (closed)
                       append _ingest.jsonl (idempotent); RETAIN audio for re-transcription
  7. STORE             `store-audio`, run by the app once the call's notes are made (and at launch
                       for older calls): each WAV part -> one AAC-LC M4A copy (48 kbit/s per channel),
-                      me.wav / others.wav removed; re-transcription decodes the copy
-                      (lib/audio-storage.js)
+                      me.wav / others.wav removed; re-transcription decodes the copy; the live
+                      checkpoints a rejoin quotes are kept, verified, in .live-transcription/
+                      sealed.json first; works from inside the call's folder, so filing may move
+                      it meanwhile (lib/audio-storage.js)
 ```
 
 Default model **`large-v3-turbo-q5_0`** since 2026-09-10 — the CEO decision page §10, decided by
