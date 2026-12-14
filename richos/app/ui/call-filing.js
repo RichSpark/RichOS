@@ -350,9 +350,25 @@
     const label = history.companies.find(c => c.id === company).name;
     const date = t => new Date(t).toLocaleDateString(undefined, { month:"short", day:"numeric", year:"numeric" });
     const period = rows.length ? date(rows.at(-1).startsAt) + " to " + date(rows[0].startsAt) : "";
+    // These intervals have no reliable company. Count across the displayed
+    // period only and never expose a private timestamp, title or person.
+    const gaps = rows.length ? history.gaps.filter(g =>
+      g.startsAt >= new Date(rows.at(-1).startsAt).setHours(0,0,0,0) &&
+      g.startsAt <= new Date(rows[0].startsAt).setHours(23,59,59,999)) : [];
+    const unknown = history.gapStatusUnavailable || !rows.length;
+    const other = [];
+    if (!unknown && gaps.length) {
+      for (const [kind,label] of [["private","private"], ["unknown","reason unknown"],
+        ["unanswered","prompt unanswered"], ["failed","recording failed"]]) {
+        const n = gaps.filter(g => g.gap === kind).length;
+        if (n) other.push(n + " " + label);
+      }
+    }
+    const limit = other.length ? "Unrecorded calls in this period, company unknown: " + other.join(", ") :
+      "Calls with no recording are not counted here.";
     const counts = ["Transcripts at the time of your question", full + " available",
       partial + " partial or flagged", missing + " missing", history.unavailable && "List incomplete",
-      "Number actually searched unknown"].filter(Boolean).join(" · ");
+      "Number actually searched unknown", limit].filter(Boolean).join(" · ");
     return { counts, full: [label, period, counts].filter(Boolean).join(" · ") };
   }
 

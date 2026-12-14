@@ -7166,4 +7166,6 @@ module.exports = [
   {"s":"Nothing to decide.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
   {"s":"Recording and transcription happen on this Mac. To write your notes, RichOS sends the text of the transcript to your AI provider. It does the same with the passages Rich reads when you ask him about a call.","c":"INFORMATIONAL","why":"Explains processing on the first recording and in settings."},
   {"s":"is in use. This is also in RichBrief’s settings.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
+  {"s":"Calls with no recording are not counted here.","c":"INFORMATIONAL","why":"Explains a limit on the coverage totals."},
+  {"s":"Unrecorded calls in this period, company unknown:","c":"INFORMATIONAL","why":"Anonymous gap totals lack a verified company."},
 ];

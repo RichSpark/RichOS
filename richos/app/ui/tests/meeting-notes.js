@@ -1187,7 +1187,13 @@ async function main() {
       const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
       window.sentQuestions=[];
       bridge.invoke=async (cmd,args)=>{
-        if (cmd==="call_history_rows") return {companies,rows};
+        if (cmd==="call_history_rows") return {companies,rows,gaps:[
+          {gap:"private",startsAt:Date.UTC(2026,9,9,11),calendarTitle:"Not for a chat"},
+          {gap:"unknown",startsAt:Date.UTC(2026,9,9,12)},
+          {gap:"unanswered",startsAt:Date.UTC(2026,9,9,13),calendarTitle:"Another company"},
+          {gap:"failed",startsAt:Date.UTC(2026,9,9,14)},
+          {gap:"private",startsAt:Date.UTC(2026,8,1)}
+        ]};
         if (cmd==="call_history_search") return {rows:[]};
         if (cmd==="call_history_rendered") return;
         if (cmd==="send_message") {
@@ -1226,6 +1232,9 @@ async function main() {
     assertEqual(await page.evaluate(()=>window.RichBriefCompany(window.sentQuestions[0].threadId)),"Lumen Labs");
     assert((await page.textContent("#cc-coverage")).includes("2 available · 0 partial or flagged · 1 missing"));
     assert((await page.textContent("#cc-coverage")).includes("actually searched unknown"));
+    const counted = await page.textContent("#cc-coverage");
+    assert(counted.includes("company unknown: 1 private, 1 reason unknown, 1 prompt unanswered, 1 recording failed"), counted);
+    assert(!/Not for a chat|Another company|Oct 9|11:00/.test(counted), counted);
     await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({recording:true,audioBusy:true}));
     await page.waitForFunction(()=>!document.querySelector("#cc-coverage").textContent.includes("Lumen Labs"));
     assert((await page.textContent("#cc-coverage")).includes("1 missing"), "keep neutral counts during recording");
