@@ -208,6 +208,14 @@ pub fn meeting_passage(
     let m = meetings(&app)?;
     let (entity, zone) = bound(&m, &thread)?;
     let mut value = verified(&app, &entity, &zone, &session, line, &stamp)?;
+    if !play && value["partial"] == false {
+        if let Some(action) = crate::call_filing_host::get(&app).and_then(|calls| {
+            calls.sourced_action(&entity, value["call"].as_str()?,
+                &format!("`meeting-source {session} {line} {stamp}`"))
+        }) {
+            value["action"] = action;
+        }
+    }
     bound(&m, &thread)?;
     if play {
         let (path, version) = FileVersion::capture_recording(&meeting_notes::recording_file(&zone.join(&session)))

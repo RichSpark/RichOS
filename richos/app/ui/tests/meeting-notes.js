@@ -1438,6 +1438,48 @@ async function main() {
     await page.close();
   });
 
+  await run.check("only a current dated promise can be closed and reopened from its passage", async () => {
+    const page = await open("light",{});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      window.writes = [];
+      window.words = "Send the draft by May 14.";
+      let closed;
+      bridge.invoke = async (cmd, a) => {
+        if (cmd === "meeting_passage") {
+          const item = window.words + " `meeting-source part 7 02:15`";
+          return {title:"Review",date:"April 4",companyId:"northwind",call:"first",startsAt:20,
+            speaker:"Speaker not identified",words:"I will send it.",available:false,action:{item,closed}};
+        }
+        if (cmd === "call_notes_change") {
+          window.writes.push(a);
+          closed = a.change.action === "done" ? {change:"c3",at:1800000000000} : null;
+          return {status:"saved"};
+        }
+        return invoke(cmd,a);
+      };
+      const answer = document.createElement("div");
+      answer.id = "promised";
+      document.querySelector("#meeting-checks").before(answer);
+      window.RichTimeline.renderMarkdownInto(answer,"On the record.\n\n`brief-source part 7 02:15`");
+      window.RichMeetingNotes.decorate(answer);
+    });
+    const row = page.locator("#promised .rb-state");
+    await row.getByText("Done",{exact:true}).click();
+    await row.getByText("Closed on your word",{exact:false}).waitFor();
+    await row.getByText("Undo",{exact:true}).click();
+    await row.getByText("Done",{exact:true}).waitFor();
+    await page.evaluate(()=>window.words="Read the draft.");
+    await row.getByText("Done",{exact:true}).click();
+    await row.waitFor({state:"detached"});
+    await page.locator("#promised .rb-open-transcript").waitFor();
+    assertEqual(await page.evaluate(()=>window.writes),[
+      {call:"first",company:"northwind",change:{action:"done",item:"Send the draft by May 14. `meeting-source part 7 02:15`"}},
+      {call:"first",company:"northwind",change:{action:"undo",change:"c3"}}
+    ]);
+    await page.close();
+  });
+
   await run.check("meeting answers lead with the newer verified passage and open the exact rejoin", async () => {
     const page = await open("light", {});
     await page.fill("#input", "Keep this draft");

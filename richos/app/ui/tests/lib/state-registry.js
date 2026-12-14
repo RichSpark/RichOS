@@ -6637,6 +6637,7 @@ module.exports = [
   {"s":"Ask about these calls","c":"CONTROL","why":"Label on the question field."},
   {"s":"Company for this question","c":"CONTROL","why":"Label on the destination picker."},
   {"s":"Transcript counts unavailable. Number actually searched unknown.","c":"INFORMATIONAL","why":"The answer must disclose an unavailable company history."},
+  {"s":"Open in the record. Completion hasn’t been confirmed.","c":"INFORMATIONAL","why":"A dated action still open beside the verified passage. Done is next to it."},
   {"s":"Number actually searched unknown","c":"INFORMATIONAL","why":"The app cannot verify which calls the tools searched."},
   {"s":"Open the call list","c":"CONTROL","why":"Button in the existing wait band."},
   {"s":"This question could not be sent. Try again.","c":"ACTIONABLE","control":".cc-question button[type=submit]","fixture":"calls-question","why":"A failed send keeps the question and chosen company for a retry."},
