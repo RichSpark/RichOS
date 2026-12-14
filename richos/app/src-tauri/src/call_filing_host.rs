@@ -1054,7 +1054,11 @@ pub(super) fn measured_history<T>(stage: &'static str, read: impl FnOnce() -> Re
 pub fn call_history_rendered(rows: u32, elapsed_ms: u32, search: Option<bool>) {
     let stage = if search == Some(true) { "RichBrief search" } else { "RichBrief list" };
     crate::chat_list::record(stage, "first rows mounted", Some(elapsed_ms.into()));
-    eprintln!("[richos] {stage}: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
+    if search == Some(true) {
+        eprintln!("[richos] RichBrief search: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
+    } else {
+        eprintln!("[richos] RichBrief list: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
+    }
 }
 
 #[richos_command::command]
