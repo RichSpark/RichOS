@@ -78,6 +78,8 @@
   }
 
   const audioBusy = v => !!(v?.audioBusy || v?.recording);
+  /** Start meeting notes, or Finish meeting for the recording shown (`meeting_start_or_stop`). */
+  const startOrFinish = () => st?.recording ? { intent: "finish", startedAt: st.startedAt || null } : { intent: "start" };
   function apply(v) {
     if (!v) return;
     const changed = audioBusy(st) !== audioBusy(v);
@@ -99,8 +101,11 @@
     root = container;
     root.innerHTML = ROWS;
     root.querySelector("#mn-start").addEventListener("click", async () => {
+      // The press does what the row said when it was pressed; a second press after that changes
+      // nothing in Rust (no unasked recording, no finishing the next one).
+      const press = startOrFinish();
       if (window.RichSettings && window.RichSettings.close) window.RichSettings.close();
-      apply(await call("meeting_start_or_stop"));
+      apply(await call("meeting_start_or_stop", press));
     });
     root.querySelector("#mn-pause").addEventListener("click", async () => {
       apply(await call("meeting_set_paused", { paused: !(st && st.paused) }));
@@ -309,8 +314,8 @@
   if (chip) chip.addEventListener("click", async () => apply(await call("meeting_set_paused", { paused: false })));
   if (page) {
     window.RichNavRail.registerToolPage("brief", "RichBrief", page, { onShow: read });
-    $("bp-start").addEventListener("click", () => runPageAction("meeting_start_or_stop", {}, "Starting…"));
-    $("bp-stop").addEventListener("click", () => runPageAction("meeting_start_or_stop", {}, "Stopping…"));
+    $("bp-start").addEventListener("click", () => runPageAction("meeting_start_or_stop", { intent: "start" }, "Starting…"));
+    $("bp-stop").addEventListener("click", () => runPageAction("meeting_start_or_stop", { intent: "finish", startedAt: st?.startedAt || null }, "Stopping…"));
     $("bp-pause").addEventListener("click", () => runPageAction("meeting_set_paused", { paused: !st?.paused }, "Saving…"));
     $("bp-open").addEventListener("click", async () => {
       if (pending || !st?.notesReady) return;

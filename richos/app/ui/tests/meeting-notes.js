@@ -254,13 +254,14 @@ async function main() {
     await page.click("#mn-paused-chip");
     await page.locator("#bp-pause[aria-checked=false]").waitFor();
     assertEqual((await calls(page)).filter(c => c.cmd !== "meeting_state"), [
-      { cmd: "meeting_start_or_stop" },
+      { cmd: "meeting_start_or_stop", intent: "start" },
       { cmd: "meeting_set_paused", paused: true },
-      { cmd: "meeting_start_or_stop" },
+      { cmd: "meeting_start_or_stop", intent: "finish" },
       { cmd: "meeting_set_paused", paused: false },
     ]);
     await page.close();
   });
+
 
   await run.check("RichBrief shows preparation, opens the delivered chat and reconnects a calendar", async () => {
     const notice = { vendor: "google", account: "calendar@example.com" };

@@ -23,7 +23,7 @@ STEPS (in the guest, never on the host's screen):
               bar        Not this one: the voice bar
               starting   the bar brought back, Take Notes: "Starting..." (the recorder held stopped
                          while it is pictured, so the state lasts long enough for a shot)
-              recording  "Recording meeting", its time and Stop (it folds five seconds after it
+              recording  "Recording meeting", Finish meeting and its time (it folds five seconds after it
                          opens; a run that pictures it after that reports it missed)
               folded     seven seconds later
               part       the recorder is killed while recording (meetings.rs: a non-zero exit while

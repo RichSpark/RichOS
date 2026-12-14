@@ -7,8 +7,8 @@
 //
 //   1. Every view, word for word against round 25.1: the scheduled and unscheduled prompts (Take
 //      Notes, Not this one, the hairline that never expires), "Starting…", "Recording meeting"
-//      with its running time and Stop, a problem beside the call with its actions.
-//   2. The answers reach Rust: Take Notes, Stop, Try again; Not this one and Escape put the prompt
+//      with its running time and Finish meeting, a problem beside the call with its actions.
+//   2. The answers reach Rust: Take Notes, Finish meeting (one press, no confirmation), Try again; Not this one and Escape put the prompt
 //      ASIDE (the voice bar; nothing reaches Rust but the bar's window), and the bar's × is the
 //      decline (`not-this-one`). Pointing at the bar for 200 ms brings the card back.
 //   3. The window the page asks for is the panel plus its shadow room, and says when it is the bar.
@@ -143,10 +143,10 @@ async function main() {
     assertEqual(await text(page, "#fl .fl-title"), "Call detected in Zoom.", "the unscheduled prompt");
     assertEqual(await page.locator("#fl .fl-sub").count(), 0, "no start line for an unscheduled call");
     await say(page, "meeting-panel", { view: "starting" });
-    assertEqual(await text(page, "#fl .fl-rec"), "Starting… Stop", "Starting…");
+    assertEqual(await text(page, "#fl .fl-rec"), "Starting… Finish meeting", "Starting…");
     await say(page, "meeting-panel", { view: "recording", startedAt: Date.now() - 42_000, note: null });
     const rec = await text(page, "#fl .fl-rec");
-    assert(/^Recording meeting Stop 0:4[2-3] Ask Rich$/.test(rec), "Recording meeting with its time: " + rec);
+    assert(/^Recording meeting Finish meeting 0:4[2-3] Ask Rich$/.test(rec), "Recording meeting with its time: " + rec);
     await say(page, "meeting-panel", { view: "problem", title: "Only part of this meeting was recorded.", sub: "The recorder stopped unexpectedly.",
       actions: [{ label: "Try again", act: "retry", primary: true }, { label: "Not this one", act: "aside", primary: false }] });
     assertEqual(await text(page, "#fl .fl-title"), "Only part of this meeting was recorded.", "a problem beside the call");
@@ -189,32 +189,24 @@ async function main() {
     const ask = page.locator(".fl-ask");
     const before = await stop.boundingBox(), right = await ask.boundingBox();
     assert(right.x - before.x - before.width >= 60, "clock separates the actions");
-    await stop.click();
-    assertEqual(await stop.innerText(), "Keep recording", "safe default");
-    assertEqual((await ask.boundingBox()).x, right.x, "Ask stays put");
-    await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2);
-    assertEqual(await stop.innerText(), "Stop", "second click keeps recording");
-    await stop.click();
-    await page.keyboard.press("Escape");
-    assertEqual(await stop.innerText(), "Stop", "Escape keeps recording");
-    await stop.click();
     await ask.click();
     assertEqual((await calls(page, "meeting_answer")).at(-1).answer, "ask", "Ask still works");
-    assert(!(await calls(page, "meeting_answer")).some(a => a.answer === "stop"), "no accidental Stop");
-    await stop.click();
-    await page.waitForFunction(() => document.querySelector(".fl-stop")?.textContent === "Stop");
-    assert(!(await calls(page,"meeting_answer")).some(a => a.answer === "stop"), "timeout keeps recording");
     await say(page,"meeting-panel",{view:"recording",startedAt:Date.now(),note:null,finding:"opaque"});
     assert((await page.locator(".fl-finding").innerText()).includes("RichBrief has a finding."),"only generic copy");
     await page.locator(".fl-finding [data-act=dismiss]").click();
     assertEqual((await calls(page,"meeting_finding")).at(-1).dismiss,true);
+    // Everyday-meetings PRD line 33: one press on Finish meeting, no confirmation, naming the
+    // recording on the panel (Rust ignores a press for any other recording).
+    assertEqual(await stop.innerText(), "Finish meeting", "round 148's name for the old Stop");
+    const earlier = (await calls(page, "meeting_answer")).length;
     await stop.click();
-    await page.locator(".fl-stop-yes").click();
-    const answer = (await calls(page, "meeting_answer")).at(-1);
-    assert(answer.answer === "stop" && answer.startedAt > 0, "confirmed Stop names the recording");
+    const pressed = (await calls(page, "meeting_answer")).slice(earlier);
+    assertEqual(pressed.length, 1, "one press, one Finish");
+    assert(pressed[0].answer === "finish" && pressed[0].startedAt > 0, "Finish names the recording: " + JSON.stringify(pressed[0]));
+    assertEqual(await page.locator("#fl .fl-stop-yes, #fl.is-confirm").count(), 0, "no confirmation step");
     assertEqual(page.__errors.length, 0, page.__errors.join(" | "));
     await page.close();
-    return "take, the bar (hover back, Escape), the × as the decline, stop";
+    return "take, the bar (hover back, Escape), the × as the decline, one-press Finish meeting";
   });
 
   await run.check("a window never yet on screen still asks to be shown: the size goes out in the same turn, no animation frame", async () => {
@@ -470,7 +462,7 @@ async function main() {
     }
   });
 
-  await run.check("the card's buttons are 40px tall, as round 124 draws them; the pill's Stop is unchanged", async () => {
+  await run.check("the card's buttons are 40px tall, as round 124 draws them; the pill's Finish meeting is 34px, as round 148 draws it", async () => {
     const page = await open(browser);
     const got = [];
     for (const view of [UNSCHEDULED, PART]) {
@@ -482,9 +474,9 @@ async function main() {
     await say(page, "meeting-panel", { view: "recording", startedAt: Date.now(), note: null });
     await settle(page, 500);
     const stop = await page.locator("#fl .fl-stop").evaluate((b) => b.getBoundingClientRect().height);
-    assertEqual(Math.round(stop), 32, "the pill's Stop, unchanged");
+    assertEqual(Math.round(stop), 34, "the pill's Finish meeting (round 148)");
     await page.close();
-    return `card buttons ${got.map(Math.round).join(", ")}px; Stop ${Math.round(stop)}px`;
+    return `card buttons ${got.map(Math.round).join(", ")}px; Finish meeting ${Math.round(stop)}px`;
   });
 
   for (const theme of ["dark", "light"]) {

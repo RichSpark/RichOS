@@ -135,7 +135,10 @@ pub struct MeetingFacts {
     pub date_line: String,
     pub started_at: u64,
     pub ended_at: u64,
-    /// The CEO pressed Stop (the brief says "Stopped early").
+    /// The CEO pressed the old two-press Stop (the brief says "Stopped early"). Kept for
+    /// recordings made before Finish meeting; Finish meeting is a normal end and leaves it false,
+    /// and a cut-off recording says so in `warnings` ([`ENDED_BY_ITSELF_WARNING`],
+    /// [`CUT_SHORT_WARNING`]).
     pub stopped_early: bool,
     /// Started from Settings (an in-person conversation): there is no meeting app.
     pub manual: bool,
@@ -545,6 +548,10 @@ pub fn write_state(session: &Path, state: &BriefState) -> std::io::Result<()> {
 /// Said in the notes of a meeting whose recording RichOS did not see to its end: it was quit,
 /// relaunched for an update or crashed while the call was still being recorded.
 pub const CUT_SHORT_WARNING: &str = "RichOS closed while this meeting was being recorded, so the recording ends there.";
+
+/// Said in the notes of a meeting whose recorder ended by itself while RichOS ran, before anyone
+/// finished it and before the call ended: a cut-off recording, never read as a normal finish.
+pub const ENDED_BY_ITSELF_WARNING: &str = "The recording stopped by itself before the meeting ended, so it ends there.";
 
 /// The recorder finished its files: `session.json` says `closed` (the capture's own last write).
 pub fn recorder_closed(session: &Path) -> bool {

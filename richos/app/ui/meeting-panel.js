@@ -11,8 +11,11 @@
 //             its main part for 200 ms brings the card back, its grip drags it, its × closes the
 //             prompt for good (that is the decline Rust records).
 //   starting  "Starting…" until the capture says it is recording.
-//   recording the breathing dot, "Recording meeting", the time and Stop; it folds after five
-//             seconds and opens while pointed at or reached with Tab.
+//   recording the breathing dot, "Recording meeting", Finish meeting, the time and Ask Rich; it
+//             folds after five seconds and opens while pointed at or reached with Tab. One press
+//             on Finish meeting ends RichBrief's recording, with no confirmation, and leaves the
+//             call alone (richos-hq docs/prds/2026-12-14-richbrief-everyday-meetings.md line 33;
+//             round 148 draws it in the place of the old two-press Stop).
 //   problem   a sentence, a reason and its actions (permission, nothing recorded), beside the call.
 //
 // THE VOICE BAR'S LEVEL follows the call's sound (the CEO, 2026-10-13, answering
@@ -115,31 +118,8 @@ window.RichMeetingPanel = (function () {
       '<p class="fl-title">' + esc(title) + "</p>" + (sub ? '<p class="fl-sub">' + esc(sub) + "</p>" : "") + (extra || "") + btns(actions) + "</div></div>" +
       (life ? '<span class="fl-life" aria-hidden="true"><i></i></span>' : ""), "RichBrief: " + title);
   }
-  // Change the existing Stop button in place. Even during the fold a second
-  // click at that point keeps recording. Only the new button to its left stops.
-  var confirmTimer = null;
-  function confirmStop(on) {
-    clearTimeout(confirmTimer);
-    confirmTimer = null;
-    var stop = fl.querySelector(".fl-stop");
-    if (!stop) return;
-    if (on) openFold();
-    fl.classList.toggle("is-confirm", on);
-    fl.querySelector(".fl-rec-label").textContent = on ? "Stop recording?" :
-      state.view === "starting" ? "Starting…" : recLabel();
-    var yes = fl.querySelector(".fl-stop-yes");
-    if (!on && document.activeElement === yes) stop.focus();
-    yes.hidden = !on;
-    stop.textContent = on ? "Keep recording" : "Stop";
-    stop.classList.toggle("desk-btn--primary", on);
-    if (on) confirmTimer = setTimeout(function () { confirmStop(false); }, 6000);
-    else armFold(5000);
-    report();
-  }
   function recLabel() { return state.filing && state.filing.key ? state.filing.key : "Recording meeting"; }
   function recPanel(starting, note) {
-    clearTimeout(confirmTimer);
-    confirmTimer = null;
     // Round 146: "Recording for" and the company sit in the part that folds away, so Stop, the
     // time and Ask Rich keep their size and place, folded, sliding and open.
     var f = !starting && state.filing;
@@ -147,8 +127,7 @@ window.RichMeetingPanel = (function () {
       '<div class="fl-rec"><span class="fl-rec-dot" aria-hidden="true"></span>' +
       '<span class="fl-rec-fold">' + (f ? '<span class="fl-rec-lead"><span class="fl-rec-label">' + esc(recLabel()) + "</span> " + coButton("fl-rec-co", f) + "</span>"
         : '<span class="fl-rec-label">' + (starting ? "Starting…" : "Recording meeting") + "</span>") + "</span>" +
-      '<button type="button" class="desk-btn fl-stop-yes" data-act="confirm-stop" hidden>Stop recording</button>' +
-      '<button type="button" class="desk-btn fl-stop" data-act="stop">Stop</button>' +
+      '<button type="button" class="desk-btn fl-stop" data-act="finish">Finish meeting</button>' +
       (starting ? "" : '<span class="fl-rec-time" id="flTime">0:00</span>' +
         '<button type="button" class="desk-btn desk-btn--primary fl-ask" data-act="ask">Ask Rich</button>') + '</div>' +
       (f && picking ? pickList(f) : note && !starting ? '<div class="fl-note-fold"><div><p class="fl-note">' + esc(note) + "</p></div></div>" : "") +
@@ -168,7 +147,7 @@ window.RichMeetingPanel = (function () {
     stopFold(); if (state.view !== "recording") return;
     foldTimer = setTimeout(function () {
       foldTimer = null;
-      if (confirmTimer || picking || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
+      if (picking || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
       fl.classList.add("is-compact"); report();
     }, ms);
   }
@@ -359,14 +338,13 @@ window.RichMeetingPanel = (function () {
     if (act === "review" || act === "dismiss") {
       return tauri?.core.invoke("meeting_finding", {id:state.finding, dismiss:act === "dismiss"}).catch(panelError);
     }
-    if (act === "stop") return confirmStop(!confirmTimer);
-    if (act === "confirm-stop" || act === "ask") {
-      if (act === "confirm-stop" && !confirmTimer) return;
-      if (confirmTimer) confirmStop(false);
+    if (act === "finish" || act === "ask") {
       var error = fl.querySelector(".fl-error");
       error.hidden = true;
+      // Finish names the recording on the panel: a repeated or late press is ignored by Rust
+      // rather than finishing the next recording.
       if (tauri) tauri.core.invoke("meeting_answer", {
-        answer: act === "ask" ? "ask" : "stop", startedAt: state.startedAt || null,
+        answer: act, startedAt: state.startedAt || null,
       }).catch(function (why) {
         error.textContent = String(why); error.hidden = false; report();
       });
@@ -375,7 +353,7 @@ window.RichMeetingPanel = (function () {
     if (act === "aside") return putAside();
     if (act === "back") return bringBack();
     if (act === "close") return invoke("meeting_answer", { answer: "not-this-one" });
-    invoke("meeting_answer", { answer: act });   // take, stop, retry, settings, enable
+    invoke("meeting_answer", { answer: act });   // take, retry, settings, enable
   });
   // Escape or a press outside closes the list (round 146).
   document.addEventListener("pointerdown", function (e) {
@@ -383,7 +361,6 @@ window.RichMeetingPanel = (function () {
   });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && picking) { picking = false; redraw(); return; }
-    if (e.key === "Escape" && confirmTimer) { confirmStop(false); return; }
     // Escape does what Not this one does (round 25.1): the bar, never a dismissal.
     if (e.key === "Escape" && fl.contains(document.activeElement)) putAside();
   });
