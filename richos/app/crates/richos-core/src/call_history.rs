@@ -221,6 +221,34 @@ impl RecordedCall {
         Ok(folder)
     }
 
+    /// Resolve only a recording that belongs to this call, even if a citation
+    /// in the brief names a real recording in the same company's folder.
+    pub fn source_folder(
+        &self,
+        corpus: &Path,
+        filed: Option<&Call>,
+        session: &str,
+    ) -> io::Result<PathBuf> {
+        let first = self.current_folder(corpus, filed)?;
+        if session == self.id {
+            return Ok(first);
+        }
+        let Some(name) = self.recordings.iter().find(|name| *name == session) else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        if Path::new(name).file_name().and_then(|n| n.to_str()) != Some(name) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let folder = first.with_file_name(name);
+        checked_folder(corpus, &folder)?;
+        let current =
+            facts_in(&folder, self.company.as_deref()).ok_or(io::ErrorKind::InvalidData)?;
+        if current.continues.as_ref() != Some(&self.id) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(folder)
+    }
+
     pub fn brief(&self, corpus: &Path, filed: Option<&Call>) -> io::Result<Option<String>> {
         let path = self.current_folder(corpus, filed)?.join(notes::BRIEF_FILE);
         match path.symlink_metadata() {
@@ -271,6 +299,28 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn source_rechecks_the_recording_and_its_home_on_each_open() {
+        let f = Fixture::new();
+        let first = f.add(Some("a"), "first", 1, None);
+        let later = f.add(Some("a"), "later", 2, Some("first"));
+        f.add(Some("a"), "other", 3, None);
+        f.add(Some("b"), "separate", 4, None);
+        let h = f.read();
+        let row = h.calls.iter().find(|c| c.id == "first").unwrap();
+        let source = |id| row.source_folder(&f.0, None, id);
+        assert_eq!(source("first").unwrap(), first);
+        assert_eq!(source("later").unwrap(), later);
+        for id in ["other", "separate", "../first", "/other", ""] {
+            assert!(source(id).is_err());
+        }
+        f.add(Some("a"), "later", 2, Some("other"));
+        assert!(source("later").is_err());
+        f.add(Some("a"), "later", 2, Some("first"));
+        fs::rename(&first, first.with_file_name("moved")).unwrap();
+        assert!(source("later").is_err());
     }
 
     #[test]
