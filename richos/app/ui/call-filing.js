@@ -220,7 +220,7 @@
 
   let filter = "", term = "", results = null, searching = false, searchFailure = false;
   let queryTicket = 0, queryTimer, unmatched = false;
-  let earlier = null, promptNumber = null;
+  let earlier = null, promptNumber = null, earlierReason = null;
   const matchesFilter = c => !filter || (filter === "!gaps" ? !c.ready || c.interrupted || c.missing > 0 : c.companyId === filter);
   const resultKey = c => JSON.stringify([c.companyId, c.id]);
   const visibleRows = () => history.rows.filter(c => matchesFilter(c) &&
@@ -420,7 +420,7 @@
           calls.querySelector(".cc-question select")?.focus();
           return;
         }
-        earlier = promptNumber = null;
+        earlier = promptNumber = earlierReason = null;
         changeSearch(term, id, true);
         calls.querySelector('.cc-filters [aria-pressed="true"]')?.focus({preventScroll:true});
       };
@@ -447,7 +447,7 @@
       retry.onclick = () => changeSearch(term, filter, true);
       failure.append(retry);
       parent.append(failure);
-    } else if (!count && history.rows.length && !(promptNumber && !term.trim())) {
+    } else if (!count && history.rows.length && !((promptNumber || earlierReason) && !term.trim())) {
       const empty = document.createElement("p");
       empty.setAttribute("role", "status");
       empty.textContent = unmatched ? "Close the quotation marks in your search." : term.trim() ? "No calls match “" + term.trim() + "”." : "No calls in this view.";
@@ -474,9 +474,8 @@
   }
 
   function earlierOptions(parent, count) {
-    if (!promptNumber) return;
-    const match = history.earlier;
-    const reason = match.reason || (!earlier.size || (!count && !term.trim()) ? "The earlier calls are no longer available." : "");
+    if (!promptNumber && !earlierReason) return;
+    const reason = earlierReason || (!earlier.size || (!count && !term.trim()) ? "The earlier calls are no longer available." : "");
     const options = document.createElement("div");
     options.className = "cc-earlier-options";
     if (reason) {
@@ -490,13 +489,13 @@
       find.textContent = "Find earlier calls";
       find.onclick = () => {
         if (parent.querySelector(".cc-asking")) return $("cc-question-text")?.focus();
-        earlier = promptNumber = null;
+        earlier = promptNumber = earlierReason = null;
         changeSearch("", filter, true);
         $("cc-query").focus();
       };
       options.append(find);
     }
-    if (history.companies?.length) {
+    if (promptNumber && history.companies?.length) {
       const question = document.createElement("button");
       question.type = "button";
       question.className = "desk-btn";
@@ -555,8 +554,8 @@
       const next = await bridge.invoke("call_history_rows", {prompt});
       if (request !== listRequest) return;
       if (!next?.rows) throw Error();
-      if (prompt && prompt === promptNumber && next.earlier?.expired && history?.earlier && filter &&
-          next.companies?.some(c => c.id === filter)) {
+      if (prompt && prompt === promptNumber && next.earlier?.expired && history?.earlier &&
+          (!filter || next.companies?.some(c => c.id === filter))) {
         // The CEO may be reading a passage when Take Notes retires the
         // prompt. Keep the existing company filter and selection, but drop
         // the pre-call action. Recheck each row against its current home.
@@ -575,7 +574,8 @@
           if (selected) closeSheet();
         }
         filter = destination;
-        earlier = new Set(filter && !match.reason ? match.ids : []);
+        earlierReason = match.reason || null;
+        earlier = new Set(filter && !earlierReason ? match.ids : []);
       }
       history = next;
       if (term.trim()) changeSearch(term, filter, true, sheetCall ? listScroll : list?.scrollTop);
@@ -1183,7 +1183,7 @@
   function leaveHistory() {
     queryTicket++;
     clearTimeout(queryTimer);
-    earlier = promptNumber = null;
+    earlier = promptNumber = earlierReason = null;
     filter = term = "";
     searching = unmatched = searchFailure = false;
     results = paletteHit = returnFromPalette = null;

@@ -853,6 +853,39 @@ async function main() {
     await page.close();
   });
 
+  await run.check("Taking notes on a first meeting keeps the reason and a way to find calls", async () => {
+    const page = await open("light", {});
+    await page.evaluate(() => {
+      const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
+      bridge.invoke=async (cmd,args)=>{
+        if (cmd==="call_history_rows") return {
+          companies:[{id:"a",name:"Able"},{id:"b",name:"Baker"}],
+          rows:["a","b"].map(id=>({id,companyId:id,title:"Other",startsAt:10,endsAt:20,ready:true,recordings:1})),
+          earlier:window.started ? {expired:true,company:null,ids:[],reason:"Changed"} :
+            {company:"b",ids:[],reason:"No reliable match."}};
+        if (cmd==="call_history_rendered") return;
+        return invoke(cmd,args);
+      };
+      window.RichCallFiling.openEarlier("",[],7);
+    });
+    const question=page.getByRole("button",{name:"What might blindside me?"});
+    await question.waitFor();
+    await page.evaluate(()=>{
+      window.started=true;
+      window.__RICHOS_MOCK__.meetingSet({recording:true,startedAt:Date.now()});
+    });
+    await question.waitFor({state:"detached"});
+    await page.evaluate(()=>window.RichCallFiling.loadHistory());
+    assertEqual(await page.locator(".cc-call").count(),0);
+    assertEqual(await page.locator(".cc-earlier-options [role=status]").textContent(),"No reliable match.");
+    await page.getByRole("button",{name:"Find earlier calls"}).click();
+    await page.waitForSelector("#cc-query:focus");
+    assertEqual(await page.locator(".cc-call").count(),1);
+    assertEqual(await page.locator(".cc-call").getAttribute("data-cc-row"),"b");
+    assertEqual(await page.locator(".cc-earlier-options").count(),0);
+    await page.close();
+  });
+
   await run.check("Ask Rich fixes the company before sending, including for an empty search", async () => {
     const page = await open("light", {});
     await page.evaluate(() => {
