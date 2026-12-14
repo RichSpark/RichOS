@@ -698,11 +698,11 @@ async function main() {
       }));
       const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
       bridge.invoke=async (cmd,args) => {
-        if (cmd==="call_history_rows") return {rows};
+        if (cmd==="call_history_rows") return {rows, unavailable:1};
         if (cmd==="call_history_notes") return "Confirmed " + args.call;
         if (cmd==="call_history_rendered") return;
         if (cmd==="call_history_search") {
-          if (args.query==="broken") throw Error();
+          if (args.query==="broken" && !window.triedBroken) { window.triedBroken=true; return {rows:[], unavailable:1}; }
           if (args.query==="old") return new Promise(r=>{window.finishOld=()=>r({rows:[]});});
           return {rows:args.query==="launch" ? rows.filter(r=>!args.company || args.company===r.companyId) : []};
         }
@@ -731,7 +731,10 @@ async function main() {
     assertEqual(await page.locator(".cc-scroll").evaluate(n=>n.scrollTop),scroll);
     await q.fill("broken");
     await page.waitForSelector(".cc-search-retry");
-    await q.fill("zzz");
+    await page.click(".cc-search-retry");
+    await page.locator(".cc-calls").getByText(/No calls match/).waitFor();
+    assertEqual(await page.locator(".cc-search-retry").count(), 0);
+    assertEqual(await page.getByText(/Some calls could not be read/).count(), 1);
     await page.locator(".cc-calls").getByText(/No calls match/).waitFor();
     await page.locator(".cc-search button").click();
     assertEqual(await q.inputValue(),"");
