@@ -674,3 +674,6 @@
 [richos] meeting notes: storing a processed call's audio ended with {}; its WAV files stay
 [richos] meeting notes: storing a processed call's audio: {}
 [richos] meeting notes: no call model yet, so a processed call keeps its WAV audio for now
+# A meeting-notes correction, Done or Undo saved or refused: only when he or Rich changes the notes.
+[richos] meeting notes: a confirmed change saved ({}, {})
+[richos] meeting notes: a change was refused ({})
