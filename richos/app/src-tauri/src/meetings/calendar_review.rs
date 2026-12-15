@@ -56,7 +56,13 @@ fn review(m: &Meetings, thread: &str, id: &str, action: &str) -> Result<Value, S
     let (entity, _) = source::bound(m, thread)?;
     let state = m.marker.parent().ok_or(CLOSED)?.join("engine-state");
     let dir = state.join("calendar-reviews");
-    let bytes = fs::read(dir.join(format!("{id}.json"))).map_err(|_| CLOSED)?;
+    // The blocking worker can wait on this proposal alone. A simultaneous
+    // render or a second click then reads the first result. A crashed worker
+    // releases the lock but leaves its empty receipt, correctly uncertain.
+    let mut file = fs::File::open(dir.join(format!("{id}.json"))).map_err(|_| CLOSED)?;
+    file.lock().map_err(|_| CLOSED)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| CLOSED)?;
     if format!("{:x}", Sha256::digest(&bytes)) != id {
         return Err(CLOSED.into());
     }

@@ -140,6 +140,10 @@ pub struct ToolScope {
     pub binding: Binding,
     #[serde(default)]
     pub user_instruction: Option<UserInstruction>,
+    /// Replay attempts have a fresh binding but keep the original request's
+    /// ledger reference. An agent carrying that request is not a replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_of: Option<String>,
     /// **The ECS seat this scope's binding lives on** — the background-work spec §5.8's
     /// second cursor, one per assignment (§5.8c), or `None` for the CEO's own seat.
     ///

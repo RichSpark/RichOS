@@ -30,7 +30,7 @@ function active(env, review) {
   const config = loadClientConfig(path.join(zone, '_oauth_client.json'));
   const account = config?.accounts?.[0]?.accountId;
   if (!account || !config.clientId || config.accounts.length !== 1) return null;
-  return { zone, account, canEdit: help.calendarCanEdit === true, clientId: config.clientId, binding, instruction: scope.user_instruction.sha256 };
+  return { zone, account, canEdit: help.calendarCanEdit === true, clientId: config.clientId, binding, replayOf:scope.replay_of, ledger:scope.user_instruction.ledger_ref, instruction: scope.user_instruction.sha256 };
 }
 
 const instant = t => typeof t === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:\d\d)$/.test(t)
@@ -158,15 +158,19 @@ export async function prepareCalendarEvent(request, options = {}) {
   let record;
   const result = await calendarEvent(request, { ...options, review:undefined,
     approve: (proposal, selected) => {
-      const {binding, instruction, zone, clientId} = selected;
-      if (binding.thread_id && binding.entity_id) {
+      const {binding, instruction, ledger, replayOf, zone, clientId} = selected;
+      // A delegated continuation has the original instruction, but no
+      // matching CEO message in this turn to confirm against.
+      if (binding.thread_id && binding.entity_id &&
+          ledger === 'ledger:'+binding.thread_id+':'+(replayOf ?? binding.turn_id)) {
         record = JSON.stringify({binding, instruction, zone, clientId, request, proposal});
       }
       return false;
     }
   });
   if (result.stage === 'read-only') return {...result,control:'`brief-calendar read-only`'};
-  if (result.stage !== 'declined' || !record) return result;
+  if (result.stage !== 'declined') return result;
+  if (!record) return {stage:'inactive'};
   const id = createHash('sha256').update(record).digest('hex');
   const directory = path.join(env.RICHOS_APP_STATE,'calendar-reviews');
   const file = path.join(directory, id+'.json');

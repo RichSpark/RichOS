@@ -12,6 +12,7 @@ enum Stage {
     Waiting,
     Checking,
     Denied,
+    Wrongaccount,
     Timeout,
     Nobrowser,
     Failed,
@@ -28,6 +29,10 @@ pub struct Connection {
     changing: bool,
     manage: bool,
     account: Option<String>,
+    // Changing access on the selected calendar is distinct from switching
+    // accounts. Keep this constraint on retry, even after a failed first pull.
+    #[serde(skip)]
+    expected: Option<String>,
     #[serde(skip)]
     slot: u64,
     #[serde(skip)]
@@ -39,6 +44,11 @@ pub struct Connection {
 }
 
 impl Connection {
+    fn accepts(&self, accounts: &[String]) -> bool {
+        matches!(accounts, [account] if self.account.as_ref() == Some(account) &&
+            self.expected.as_ref().is_none_or(|email| email.eq_ignore_ascii_case(account)))
+    }
+
     fn busy(&self) -> bool {
         matches!(
             self.stage,
@@ -143,15 +153,19 @@ impl Meetings {
                 calendar_can_edit: inner.connect.manage,
                 ..inner.help
             };
-            if accounts.len() != 1
-                || inner.connect.account.as_ref() != accounts.first()
-                || save_preferences(
-                    &self.marker,
-                    inner.system_audio_seen,
-                    inner.monitor.paused(),
-                    help,
-                )
-                .is_err()
+            if !inner.connect.accepts(&accounts) {
+                outcome = if inner.connect.expected.is_some() && accounts.len() == 1 {
+                    Stage::Wrongaccount
+                } else {
+                    Stage::Failed
+                };
+            } else if save_preferences(
+                &self.marker,
+                inner.system_audio_seen,
+                inner.monitor.paused(),
+                help,
+            )
+            .is_err()
             {
                 outcome = Stage::Failed;
             } else {
@@ -421,6 +435,8 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         && !expired(&inner)
         && !inner.calendar_recovery.values().any(|v| !v.is_empty());
     let (action, explicit) = match action {
+        "access-manage" => ("access", Some(true)),
+        "access-read" => ("access", Some(false)),
         "connect-manage" => ("connect", Some(true)),
         "change-manage" => ("change", Some(true)),
         "reconnect-manage" => ("reconnect", Some(true)),
@@ -435,6 +451,11 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         inner.help.calendar_can_edit
     });
     let consent = match action {
+        "access"
+            if change && inner.calendar_accounts.len() == 1 && inner.help.calendar_slot != 0 =>
+        {
+            true
+        }
         "change" if change => true,
         "connect" if !change => needs_consent(inner.help, manage),
         "retry" if inner.connect.stage == Stage::Failed => {
@@ -459,6 +480,11 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
             Stage::Checking
         },
         changing: change,
+        expected: match action {
+            "access" => inner.calendar_accounts.first().cloned(),
+            "retry" => inner.connect.expected.clone(),
+            _ => None,
+        },
         manage,
         staged: !consent,
         account: if consent {
@@ -494,9 +520,40 @@ mod tests {
             };
             assert!(!needs_consent(help, edit));
             assert!(needs_consent(help, !edit));
-            assert!(needs_consent(Help { calendar_slot: 0, ..help }, edit));
-            assert!(needs_consent(Help { calendar_off: false, ..help }, edit));
+            assert!(needs_consent(
+                Help {
+                    calendar_slot: 0,
+                    ..help
+                },
+                edit
+            ));
+            assert!(needs_consent(
+                Help {
+                    calendar_off: false,
+                    ..help
+                },
+                edit
+            ));
         }
+    }
+
+    #[test]
+    fn changing_access_cannot_replace_the_account() {
+        let selected = "first@example.test".to_owned();
+        let other = "second@example.test".to_owned();
+        let mut c = Connection {
+            expected: Some(selected.clone()),
+            account: Some(other.clone()),
+            ..Default::default()
+        };
+        assert!(!c.accepts(std::slice::from_ref(&other)));
+        assert!(!c.accepts(std::slice::from_ref(&selected)));
+        c.account = Some(selected.clone());
+        assert!(c.accepts(std::slice::from_ref(&selected)));
+        assert!(!c.accepts(&[selected, other.clone()]));
+        c.expected = None;
+        c.account = Some(other.clone());
+        assert!(c.accepts(&[other]));
     }
 
     #[test]

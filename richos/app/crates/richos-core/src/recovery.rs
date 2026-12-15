@@ -486,7 +486,7 @@ mod tests {
                 audience: "worker".into(),
                 revision: 1,
             },
-            user_instruction: None,
+            replay_of: None, user_instruction: None,
             seat: Some("work-seat:obligation-1".into()),
             // An assignment that was live when the app died: its workers held the standing
             // grant, and the sweep below is what takes it back.
