@@ -2,6 +2,17 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.16-nightly.20261215.161
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261215.161)
+
+- Added Google Calendar for testing in RichBrief settings, with a choice of Read only or Read and manage events and a Google warning while access is unverified
+- Added options to switch Google accounts, change what Rich can do or disconnect your calendar in RichBrief settings
+- Added the option to ask Rich what’s on your primary Google Calendar
+- Added calendar changes in chat so you can create an event or move, edit or cancel one you organize after reviewing the details and who Google will be asked to notify
+- Added a fresh approval when an event changes in Google Calendar and a warning if Google doesn’t confirm a change
+- [technical] Added calendar connection status and timing to RichDoctor reports without including the account address in those entries
+
 ## 1.3.15-nightly.20261215.160
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.15-nightly.20261215.160)
