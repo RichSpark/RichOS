@@ -16,7 +16,11 @@ const read = file => fs.readFileSync(file, 'utf8');
 function active(env, review) {
   const scope = review ?? JSON.parse(read(env.RICHOS_APP_SCOPE));
   const binding = scope.binding;
-  if (scope.version !== 1 || scope.actions_allowed !== true || scope.seat != null ||
+  // Desktop conversations use ecs::ceo_seat(thread_id). Older engines use
+  // the default seat. A worker or a different thread cannot use this grant.
+  const seatMatches = scope.seat == null ||
+    (binding?.thread_id && scope.seat === 'ceo-thread:' + binding.thread_id);
+  if (scope.version !== 1 || scope.actions_allowed !== true || !seatMatches ||
       binding?.audience !== 'ceo' || !binding.turn_id || !scope.user_instruction?.sha256) return null;
   // Slot identifiers are unsigned 64-bit numbers. Never round one into a different account.
   const { help } = JSON.parse(read(path.resolve(env.RICHOS_APP_STATE, '..', 'meeting-notes.json')),

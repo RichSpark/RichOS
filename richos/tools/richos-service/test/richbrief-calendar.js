@@ -218,6 +218,11 @@ try {
   stored.missing=true;
   await exercise(create,'uncertain');
   mode = undefined;
+  for (const seat of ['ceo-thread:another','stu-thread:chat','worker']) {
+    save({...scope,seat});
+    assert.equal((await prepareCalendarEvent(edit,opts)).stage,'inactive');
+  }
+  save({...scope,seat:'ceo-thread:chat'});
   const prepared = await prepareCalendarEvent(edit, opts);
   assert.equal(prepared.stage,'review');
   const id = prepared.control.match(/^`brief-calendar ([0-9a-f]{64})`$/)[1];
