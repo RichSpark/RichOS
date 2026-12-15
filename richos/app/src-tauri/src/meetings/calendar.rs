@@ -394,6 +394,12 @@ fn fresh_slot() -> Result<u64, String> {
         .map_err(|_| "Couldn’t start the connection.".into())
 }
 
+// Reuse a disconnected grant only for the same access. Switching either
+// direction gets a fresh grant, leaving the selected account intact on failure.
+fn needs_consent(help: Help, manage: bool) -> bool {
+    !help.calendar_off || help.calendar_slot == 0 || manage != help.calendar_can_edit
+}
+
 pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, String> {
     let mut inner = m.inner.lock().unwrap();
     let c = &mut inner.connect;
@@ -417,6 +423,8 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
     let (action, explicit) = match action {
         "connect-manage" => ("connect", Some(true)),
         "change-manage" => ("change", Some(true)),
+        "reconnect-manage" => ("reconnect", Some(true)),
+        "reconnect-read" => ("reconnect", Some(false)),
         "connect-read" => ("connect", Some(false)),
         "change-read" => ("change", Some(false)),
         _ => (action, None),
@@ -428,7 +436,7 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
     });
     let consent = match action {
         "change" if change => true,
-        "connect" if !change => explicit.is_some() || !inner.help.calendar_off || inner.help.calendar_slot == 0,
+        "connect" if !change => needs_consent(inner.help, manage),
         "retry" if inner.connect.stage == Stage::Failed => {
             inner.connect.account.is_none() && !inner.connect.staged
         }
@@ -473,6 +481,23 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_connection_is_reused_only_for_matching_access() {
+        assert!(needs_consent(Help::default(), false));
+        for edit in [false, true] {
+            let help = Help {
+                calendar_slot: 1,
+                calendar_off: true,
+                calendar_can_edit: edit,
+                ..Default::default()
+            };
+            assert!(!needs_consent(help, edit));
+            assert!(needs_consent(help, !edit));
+            assert!(needs_consent(Help { calendar_slot: 0, ..help }, edit));
+            assert!(needs_consent(Help { calendar_off: false, ..help }, edit));
+        }
+    }
 
     #[test]
     fn the_browser_can_be_canceled_but_an_old_reply_cannot_change_the_next_attempt() {
