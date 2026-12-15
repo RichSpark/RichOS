@@ -1539,6 +1539,57 @@ async function main() {
     await page.close();
   });
 
+  await run.check("only an explicit current Calendar approval can change an event", async () => {
+    const page = await open("light", {calendarAccounts:["owner@example.org"],calendarCanEdit:true,calendarManaged:true});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const before = {title:"Planning <draft>",start:"2026-12-18T09:00:00Z",end:"2026-12-18T09:30:00Z",location:"Room A"};
+      const event = {...before,start:"2026-12-18T10:00:00Z",end:"2026-12-18T10:30:00Z"};
+      const proposal = {account:"owner@example.org",before,event,guests:["guest@example.org"],action:"edit"};
+      window.approvals = [];
+      bridge.invoke = async (cmd,args) => {
+        if (cmd !== "meeting_calendar_review") return invoke(cmd,args);
+        window.approvals.push([args.action,args.revision]);
+        if (args.action === "decline") return {proposal,stage:"declined"};
+        if (args.action === "approve" && args.revision === "old") {
+          return {proposal:{...proposal,before:{...before,location:"Room B"},event:{...event,location:"Room B"}},stage:"stale",revision:"new"};
+        }
+        return {proposal,revision:"old",stage:args.action === "show" ? "review" : "ready"};
+      };
+      const answer = document.createElement("div");
+      answer.id = "event-answer";
+      document.querySelector("#meeting-checks").before(answer);
+      window.calendarFixture = (control,action) => {
+        proposal.action = action;
+        const source = "`brief-calendar " + control + "`";
+        if (window.RichMeetingNotes.copyText(source) !== "") throw Error("calendar control exposed");
+        answer.replaceChildren();
+        window.RichTimeline.renderMarkdownInto(answer,source);
+        window.RichMeetingNotes.decorate(answer);
+      };
+      window.calendarFixture("a".repeat(64),"edit");
+    });
+    const row = page.locator("#event-answer");
+    await row.getByText("Move event",{exact:true}).evaluate(b=>b.click());
+    assertEqual(await page.evaluate(()=>window.approvals),[["show",null]]);
+    assert((await row.innerText()).includes("Planning <draft>"),"title is plain text");
+    await row.getByText("Move event",{exact:true}).click();
+    await row.getByText("Room B",{exact:false}).first().waitFor();
+    await row.getByText("Move event",{exact:true}).click();
+    await row.getByText("Done on Google Calendar.",{exact:false}).waitFor();
+    assertEqual(await page.evaluate(()=>window.approvals),[["show",null],["approve","old"],["approve","new"]]);
+    for (const [action,no] of [["create","Don’t create"],["cancel","Keep event"]]) {
+      await page.evaluate(a=>window.calendarFixture("b".repeat(64),a),action);
+      await row.getByText(no,{exact:true}).click();
+      await row.getByText("Nothing changed.",{exact:true}).waitFor();
+      assertEqual(await row.locator("button").count(),0);
+    }
+    await page.evaluate(()=>window.calendarFixture("read-only"));
+    await row.getByText("Open RichBrief settings",{exact:true}).click();
+    await page.locator("#bp-calendar-access").waitFor();
+    await page.close();
+  });
+
   await run.check("only a current dated promise can be closed and reopened from its passage", async () => {
     const page = await open("light",{});
     await page.evaluate(() => {

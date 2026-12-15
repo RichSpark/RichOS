@@ -1280,9 +1280,167 @@
     if (!openingFinding) refreshChecks(true);
   });
 
+  function calendarWhen(event) {
+    const day = {weekday:"long",month:"long",day:"numeric"};
+    const allDay = /^\d{4}-\d\d-\d\d$/.test(event.start);
+    const start = new Date(event.start), end = new Date(event.end);
+    if (allDay) {
+      day.timeZone = "UTC";
+      end.setUTCDate(end.getUTCDate() - 1);
+    }
+    if (start.getFullYear() !== new Date().getFullYear() || start.getFullYear() !== end.getFullYear()) day.year = "numeric";
+    const date = value => value.toLocaleDateString("en-US",day);
+    const same = date(start) === date(end);
+    if (allDay) return [date(start) + (same ? "" : " to " + date(end)), "All day"];
+    const time = value => value.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",timeZoneName:"short"});
+    if (!same) return [date(start) + ", " + time(start),date(end) + ", " + time(end)];
+    const first = time(start).split(" "), last = time(end).split(" ");
+    while (first.length > 1 && first.at(-1) === last[first.length-1]) first.pop();
+    return [date(start),first.join(" ") + " to " + time(end)];
+  }
+
+  function calendarCard(code, id) {
+    const thread = window.RichBriefThread(), host = document.createElement("div");
+    host.className = "rb-cal-answer";
+    const parent = code.parentElement;
+    (parent?.tagName === "P" && parent.textContent.trim() === code.textContent ? parent : code).replaceWith(host);
+    const lead = text => part(host,"p",text,"rb-l1");
+    function button(parent,text,run,primary) {
+      const b = part(parent,"button",text,primary ? "desk-btn desk-btn--primary" : "desk-btn");
+      b.type = "button";
+      b.onclick = run;
+    }
+    function settings() {
+      button(part(host,"p","","rb-acts"),"Open RichBrief settings",returnToCalendar);
+    }
+    if (id === "read-only" || id === "disconnected") {
+      const account = st?.calendarAccounts?.[0];
+      if (id === "disconnected" || !account || st?.calendarOff) {
+        lead("I can’t do that: no calendar is connected.");
+        part(host,"p","I read and change your calendar only through RichBrief’s Calendar connection.");
+      } else {
+        lead("I can’t do that: I can only read " + account + ".");
+        const help = part(host,"p","To let me change events, choose ");
+        part(help,"b","Read and manage events");
+        help.append(" under Change access in RichBrief’s settings. I would still ask you before each change.");
+      }
+      settings();
+      return;
+    }
+    let pending = false;
+    async function review(action, revision) {
+      if (pending || thread !== window.RichBriefThread()) return;
+      pending = true;
+      for (const b of host.querySelectorAll("button")) b.disabled = true;
+      try {
+        const answer = await bridge.invoke("meeting_calendar_review",{thread,id,action,revision});
+        if (thread !== window.RichBriefThread()) return;
+        host.replaceChildren();
+        paint(answer);
+      } catch {
+        host.replaceChildren();
+        lead(action === "approve" ? "I can’t confirm this change. Check Google Calendar before you ask me again."
+          : "Ask Rich to check the calendar again.");
+      } finally {
+        pending = false;
+      }
+      if (action !== "show") {
+        host.firstChild.tabIndex = -1;
+        host.firstChild.focus();
+      }
+    }
+
+    function paint({proposal,revision,stage,account:other}) {
+      const {before,event,account,action,guests} = proposal;
+      const create = action === "create", cancel = action === "cancel";
+      const rename = before && before.title !== event.title, relocate = before && before.location !== event.location;
+      const moving = before && (before.start !== event.start || before.end !== event.end);
+      const move = moving && !rename && !relocate;
+      const title = (before || event).title || "Untitled event";
+      const [verb,yes,no,what] = create ? ["Create","Create event","Don’t create","created"] :
+        cancel ? ["Cancel","Cancel event","Keep event","canceled"] :
+        move ? ["Move","Move event","Don’t move","moved"] : ["Change","Save changes","Don’t change","saved"];
+      const question = rename && !moving ? "Rename " + title + (relocate ? " and change where it is" : "") : verb + " " + title;
+      const when = calendarWhen(event).join(", ");
+      const notify = guests.join(", "), nobody = "Google wasn’t asked to notify anyone.";
+      const done = create ? "Created. " + title + " is on " + when + "." :
+        cancel ? "Canceled. " + title + " is off your calendar." :
+        move ? "Moved. " + title + " is now " + when + "." :
+        "Saved. The event is now " + (event.title || title) + (event.location ? ", in " + event.location : "") + ".";
+      const ask = stage === "review" || stage === "stale";
+      let state, recover = false;
+      if (stage === "review") lead(question + "? Nothing changes until you approve.");
+      else if (stage === "stale") {
+        lead("Not " + what + ": " + title + " was edited in Google Calendar after you approved.");
+        part(host,"p","Nothing was changed. " + nobody + " This is the event now. Nothing changes until you approve again.");
+      } else if (stage === "ready") {
+        lead(done);
+        state = "Done on Google Calendar." + (notify ? " Google was asked to notify " + notify + "." : "");
+      } else if (stage === "declined") {
+        lead("Nothing changed.");
+        state = "Not " + what + ". " + nobody;
+      } else if (stage === "otheracct") {
+        lead("Not " + what + ": RichBrief now uses " + other + " and this was for " + account + ".");
+        state = "Nothing changed. " + nobody + " Ask me again to change " + other + "’s calendar.";
+      } else if (["inactive","read-only","denied","refused"].includes(stage)) {
+        lead("Not " + what + ": I can no longer change events on " + account + ".");
+        state = "Nothing changed. " + nobody;
+        recover = true;
+      } else if (["changed","unsupported","unavailable"].includes(stage)) {
+        lead("Not " + what + ". Ask me to check the event again.");
+        state = "Nothing changed. " + nobody;
+      } else {
+        lead("I can’t tell whether " + title + " was " + what + ".");
+        part(host,"p","Google didn’t confirm the change in time. Check Google Calendar before you ask me again" +
+          (create ? ", so it isn’t created twice." : "."));
+        state = "Not confirmed." + (notify ? " If the change went through, Google was asked to notify " + notify + "." : "");
+      }
+      const card = part(host,"div","","rb-change rb-calx");
+      card.setAttribute("role","group");
+      card.setAttribute("aria-label","Calendar change");
+      part(card,"span",title + " · primary calendar of " + account,"rb-change-h");
+      function column(label,lines) {
+        const box = part(card,"div","",label === "After" ? "is-now" : "");
+        part(box,"b",label);
+        const content = part(box,"span","");
+        lines.forEach((line,i) => {
+          if (i) content.append(document.createElement("br"));
+          content.append(line);
+        });
+      }
+      function lines(e) {
+        const list = [];
+        if (rename || relocate) list.push(e.title || "Untitled event");
+        if (relocate || e.location) list.push(e.location || "No location");
+        if (create || cancel || moving) list.push(...calendarWhen(e));
+        return list.length ? list : [e.title || title];
+      }
+      column("Before",create ? ["Not on your calendar"] : lines(before));
+      part(card,"i","→").setAttribute("aria-hidden","true");
+      column("After",cancel ? ["Canceled","Off your calendar"] : lines(event));
+      if (!create && !cancel && !moving) part(card,"p",when + ", unchanged.");
+      if (ask) {
+        part(card,"p",notify ? "Google will be asked to notify " + notify + "." : "There are no guests to notify.");
+        const actions = part(card,"p","","rb-acts");
+        const choose = action => e => {
+          if (e.isTrusted && host.isConnected) review(action,revision);
+        };
+        button(actions,yes,choose("approve"),true);
+        button(actions,no,choose("decline"),false);
+      } else {
+        const line = part(card,"p","",stage === "ready" ? "rb-state is-closed" : "rb-state");
+        if (stage === "ready") calendarIcon(line,"check");
+        if (stage === "uncertain") line.append($("bp-calendar-warning").content.cloneNode(true));
+        part(line,"span",state);
+        if (recover) settings();
+      }
+    }
+    review("show",null);
+  }
+
   function copyText(text) {
     if (!text.includes("`brief-")) return text;
-    return text.replace(/`brief-(?:quote|watch|event|job|coverage)\b[^`]*(?:`|$)/g, "")
+    return text.replace(/`brief-(?:quote|watch|event|job|calendar|coverage)\b[^`]*(?:`|$)/g, "")
       .replace(/`brief-source (\S+) \d+ (\S+)`/g, "$1 · $2")
       .replace(/`brief-live ([^`]+)`/g, "$1 (provisional)")
       .replace(/\n{3,}/g, "\n\n").trim();
@@ -1293,7 +1451,8 @@
     const sources = [], intervals = [], checks = [];
     for (const code of body.querySelectorAll("code.tl-md-code")) {
       const text = code.textContent;
-      if (text.startsWith("brief-quote ")) quote(code,text.slice(12));
+      if (text.startsWith("brief-calendar ")) calendarCard(code,text.slice(15));
+      else if (text.startsWith("brief-quote ")) quote(code,text.slice(12));
       else if (text === "brief-job") { code.className = "rb-job"; code.hidden = true; }
       else if (text.startsWith("brief-watch ")) proposal(code, "draft", text.slice(12));
       else if (text === "brief-event") proposal(code, "event", "");

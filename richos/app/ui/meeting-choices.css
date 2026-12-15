@@ -119,3 +119,18 @@ button.rb-choice:hover .rb-link { color: var(--gold-text); }
 @media (max-width: 960px) {
   .rb-cal, .rb-cal > .rb-cal-btns, .rb-cal #bp-calendar-l { flex-wrap: wrap; }
 }
+
+.rb-cal-answer { overflow-wrap: anywhere; }
+.rb-cal-answer .rb-ico { flex: none; width: 16px; height: 16px; }
+.rb-cal-answer > p { margin: 0 0 .7rem; }
+.rb-cal-answer .rb-l1 { font-size: 1.125rem; font-weight: 650; line-height: 1.5; color: var(--ink); }
+.rb-cal-answer .rb-state { background: none !important; padding: 0 !important; border: 0 !important; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 0 !important; font-size: 1rem; color: var(--ink-soft); }
+.rb-cal-answer .rb-state.is-closed .rb-ico { color: var(--gold-text); }
+.rb-cal-answer .rb-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: .2rem 0 .4rem !important; font-size: 1rem; }
+/* round 151: the calendar change Rich asks you to approve, in the existing before-and-after group (.rb-change) */
+.rb-calx .rb-change-h { overflow-wrap: anywhere; }
+.rb-calx > div span { text-decoration: none; }   /* nothing has changed yet, so Before is not struck through */
+.rb-calx > .rb-acts { margin: 12px 0 2px !important; }
+.rb-calx > .rb-state { grid-column: 1 / -1; margin-top: 12px !important; }
+.rb-calx > .rb-state { flex-wrap: nowrap; align-items: flex-start; } .rb-calx > .rb-state > span { flex: 1; min-width: 0; } .rb-calx > .rb-state > .rb-ico { margin-top: 4px; }
+.rb-cal-answer .rb-l1[tabindex="-1"]:focus { outline: none; }

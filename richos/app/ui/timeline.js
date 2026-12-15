@@ -3423,7 +3423,7 @@
   function renderRichProse(node, text, links, closed) {
     // Wait for the complete reply before offering actions. In particular,
     // never flash a partially streamed quote payload in the conversation.
-    const shown = closed ? text : text.replace(/`brief-(?:quote|source|coverage|watch|event|live|job)\b[^`]*(?:`|$)/g, "");
+    const shown = closed ? text : text.replace(/`brief-(?:quote|source|coverage|watch|event|live|job|calendar)\b[^`]*(?:`|$)/g, "");
     renderMarkdownInto(node, said(shown), links);
     if (closed) window.RichMeetingNotes?.decorate?.(node);
   }
