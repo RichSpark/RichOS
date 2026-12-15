@@ -124,6 +124,21 @@ PASS=0; FAIL=0
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n         %s\n' "$1" "${2:-}"; FAIL=$((FAIL + 1)); }
 
+# Exercise the release resource writer with synthetic data only.
+sed -n '/^python3 .*PYCALENDAR/,/^PYCALENDAR$/p' "$SCRIPT" | sed '1d;$d' > "$TMP/calendar.py"
+calendar_fixture() {
+  RICHBRIEF_GOOGLE_DESKTOP_CLIENT="$1" RICHBRIEF_GOOGLE_VERIFIED_CLIENT_ID="$2" python3 "$TMP/calendar.py" "$TMP"
+}
+printf '%s' '{"installed":{"client_id":"123-demo.apps.googleusercontent.com","client_secret":"synthetic","private":"omit"}}' > "$TMP/desktop.json"
+if calendar_fixture "$TMP/desktop.json" "123-demo.apps.googleusercontent.com" &&
+   grep -q synthetic "$TMP/RichBriefGoogle.json" && ! grep -q omit "$TMP/RichBriefGoogle.json" &&
+   ! calendar_fixture "$TMP/desktop.json" "wrong" 2>"$TMP/refusal" && ! grep -q synthetic "$TMP/refusal" &&
+   [ ! -f "$TMP/RichBriefGoogle.json" ] && calendar_fixture "" "" && [ ! -f "$TMP/RichBriefGoogle.json" ]; then
+  ok "RichBrief packages only the approved Desktop client fields and clears stale registrations"
+else
+  bad "RichBrief Google Desktop registration"
+fi
+
 # Execute the actual allocation expressions with trailing/nontrailing slashes
 # and spaces. Bare BSD mktemp ignores TMPDIR on macOS; no bulk file is created.
 # Ten seconds is only a hang guard; path containment determines correctness.
