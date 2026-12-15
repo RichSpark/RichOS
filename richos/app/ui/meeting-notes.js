@@ -214,14 +214,8 @@
     }
     const key = JSON.stringify([lead, text, busy, warning, main, other]);
     if (row.calendarKey !== key) {
-      // The example above the row changes height after the first successful
-      // check. Keep the confirmation visible after that layout has settled.
-      if (focused || row.classList.contains("is-back") || row.calendarBusy) {
-        requestAnimationFrame(() => {
-          if (!page.hidden && !$("cc-preferences").hidden && row.calendarKey === key)
-            row.scrollIntoView({block:"nearest"});
-        });
-      }
+      if (focused || row.classList.contains("is-back") || row.calendarBusy)
+        row.revealCalendar = true;
       row.calendarBusy = busy;
       row.calendarKey = key;
       status.replaceChildren();
@@ -286,11 +280,22 @@
   function paintPage() {
     if (!page) return;
     paintCalendar();
-    window.RichBriefChoices($("bp-choices"), st?.helpChoice, async level => {
+    const row = $("bp-calendar-row"), choices = $("bp-choices");
+    const previous = choices.dataset.choice;
+    window.RichBriefChoices(choices, st?.helpChoice, async level => {
       const result = await bridge.invoke("meeting_set_help", {level});
       apply(result);
       return result;
     });
+    // A first sync can replace the example twice, once with an empty
+    // calendar and again when the invitation arrives from call history.
+    if (row.revealCalendar || (choices.dataset.choice !== previous &&
+        (row.contains(document.activeElement) || row.classList.contains("is-back")))) {
+      row.revealCalendar = false;
+      requestAnimationFrame(() => {
+        if (!page.hidden && !$("cc-preferences").hidden) row.scrollIntoView({block:"center"});
+      });
+    }
     const recording = !!st?.recording;
     icon.hidden = !st?.available;
     // The dot also says a held call's company question is waiting (round 146).
