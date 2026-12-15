@@ -115,6 +115,23 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
     sent = true;
     const res = await request(url+'?sendUpdates=all', {method,headers:payload,
       ...(cancel ? {} : {body:JSON.stringify(body)})});
+    // A retry after a lost POST response reuses the same ID. Only report
+    // success if the event Google already has matches the approved request.
+    if (creating && res.status === 409) {
+      if (!stillActive()) return {stage:'uncertain'};
+      const existing = await request(events+'/'+body.id, {headers});
+      if (!existing.ok) return {stage:'uncertain'};
+      const found = await existing.json();
+      if (!stillActive()) return {stage:'uncertain'};
+      const sameGuests = e => (e.attendees || []).map(a => a.email.toLowerCase()).sort();
+      const matches = found.id === body.id && found.status === 'confirmed' &&
+        found.organizer?.self && !found.recurrence && !found.attendeesOmitted &&
+        found.summary === body.summary && (found.location || '') === (body.location || '') &&
+        Date.parse(found.start?.dateTime) === Date.parse(body.start.dateTime) &&
+        Date.parse(found.end?.dateTime) === Date.parse(body.end.dateTime) &&
+        JSON.stringify(sameGuests(found)) === JSON.stringify(sameGuests(body));
+      return matches ? {stage:'ready',action:r.action,event:summary(found)} : {stage:'changed'};
+    }
     if (res.status === 412 || res.status === 409) return {stage:'changed'};
     if (res.status === 401) return {stage:'denied'};
     if (!res.ok) return {stage:res.status >= 500 ? 'uncertain' : 'refused'};
