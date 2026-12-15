@@ -121,7 +121,7 @@ try {
   fs.writeFileSync(marker,selected);
   const env = { RICHOS_APP_SCOPE:path.join(root,'scope.json'), RICHOS_APP_STATE:path.join(root,'engine-state'),
     RICHOS_CALENDAR_CORPUS:corpus };
-  const scope = {version:1, binding:{audience:'ceo',turn_id:'one',thread_id:'chat',entity_id:'company'},actions_allowed:true,user_instruction:{sha256:'abc'}};
+  const scope = {version:1, binding:{audience:'ceo',turn_id:'one',thread_id:'chat',entity_id:'company'},actions_allowed:true,user_instruction:{sha256:'abc',ledger_ref:'ledger:chat:one'}};
   const save = s => fs.writeFileSync(env.RICHOS_APP_SCOPE,JSON.stringify(s));
   save(scope);
   const time = {start:'2027-03-01T10:00:00Z',end:'2027-03-01T11:00:00Z'};
@@ -222,6 +222,8 @@ try {
     save({...scope,seat});
     assert.equal((await prepareCalendarEvent(edit,opts)).stage,'inactive');
   }
+  save({...scope,binding:{...scope.binding,turn_id:'delegated'}});
+  assert.equal((await prepareCalendarEvent(edit,opts)).stage,'inactive');
   save({...scope,seat:'ceo-thread:chat'});
   const prepared = await prepareCalendarEvent(edit, opts);
   assert.equal(prepared.stage,'review');
