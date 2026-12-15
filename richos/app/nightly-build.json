@@ -1,0 +1,20 @@
+{
+  "build": true,
+  "version": "1.3.15",
+  "tag": "v1.3.15",
+  "source_commit": "59e5dbaa63b39fcdb9aa5445df1f5fe92b37d46d",
+  "created_at": "2026-12-15T07:54:23.912324+00:00",
+  "run_id": "20261215T075409Z-03b48222",
+  "run_attempt": "1",
+  "channel": "stable",
+  "platform": "darwin-aarch64",
+  "endpoint": "https://github.com/RichSpark/RichOS/releases/latest/download/latest.json",
+  "promoted_from": "v1.3.15-nightly.20261215.160",
+  "promoted_from_version": "1.3.15-nightly.20261215.160",
+  "promotion_decided_on": "2026-12-15",
+  "promotion_words": "OK, promote the nightly to stable.",
+  "reservation_ref": "refs/candidates/stable/v1.3.15",
+  "reservation_base": "",
+  "new_user_walk_required": true,
+  "live_services_required": true
+}
