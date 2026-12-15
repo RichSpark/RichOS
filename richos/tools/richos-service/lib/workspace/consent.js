@@ -86,6 +86,7 @@ export function awaitAuthorizationCode(opts) {
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let late = null;
     let timer = null;
 
     const server = http.createServer((req, res) => {
@@ -106,6 +107,22 @@ export function awaitAuthorizationCode(opts) {
       const code = requested.searchParams.get('code');
       const state = requested.searchParams.get('state');
 
+      // Desktop callbacks contain no provider text or credentials on the return page.
+      // A stale tab must not terminate a different attempt, even if a port is reused.
+      if (opts.desktopPage) {
+        if (state !== opts.state || req.method !== 'GET') {
+          respond(res, 400, opts.desktopPage('stale'));
+          return;
+        }
+        if (late) {
+          respond(res, 410, opts.desktopPage(late), close);
+          return;
+        }
+        const denied = err || !code;
+        respond(res, denied ? 400 : 200, opts.desktopPage(denied ? 'denied' : 'allowed'),
+          () => finish(denied ? Object.assign(new Error('Access denied'), { stage: 'denied' }) : null, { code }));
+        return;
+      }
       if (err) {
         respond(res, 400, renderConsentPage({
           ok: false,
@@ -144,13 +161,15 @@ export function awaitAuthorizationCode(opts) {
     // promise and safe to tear the connection down without truncating what the browser is showing.
     function respond(res, status, body, onFlushed) {
       if (onFlushed) res.once('finish', onFlushed);
-      res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+        'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'" });
       res.end(body);
     }
 
     function finish(err, value) {
       if (settled) return;
       settled = true;
+      opts.signal?.removeEventListener('abort', abort);
       if (timer) clearTimeout(timer);
       // The ceremony is DONE the moment the code is in hand and the confirmation page has been
       // flushed to the browser — never when `server.close()`'s callback fires. That callback waits
@@ -161,6 +180,16 @@ export function awaitAuthorizationCode(opts) {
       // that socket stayed open, well past the point the CEO had already seen "connected" fly by.
       // Settle first; tear the server down after, without ever making the result wait on it.
       if (err) reject(err); else resolve(value);
+      // Once settled the listener can only return a static explanation to
+      // the original tab. No late code reaches the token exchange.
+      if (opts.desktopPage && opts.lateMs && ['timeout', 'canceled'].includes(err?.stage)) {
+        late = err.stage;
+        timer = setTimeout(close, opts.lateMs);
+      } else close();
+    }
+
+    function close() {
+      if (timer) clearTimeout(timer);
       server.closeAllConnections();
       server.close();
     }
@@ -183,14 +212,18 @@ export function awaitAuthorizationCode(opts) {
       finish(err);
     });
 
+    const abort = () => finish(opts.signal.reason === 'canceled'
+      ? Object.assign(new Error('Canceled'), { stage: 'canceled' })
+      : new Error('Browser unavailable'));
+    opts.signal?.addEventListener('abort', abort, { once: true });
     server.listen(port, host, () => {
       const actual = server.address();
       const actualPort = actual && typeof actual === 'object' ? actual.port : port;
       timer = setTimeout(() => {
-        finish(new Error(
+        finish(Object.assign(new Error(
           `no consent came back within ${Math.round(timeoutMs / 1000)}s. Nothing was stored. ` +
             'Run the connect command again and complete the Google screen in the browser it opens.',
-        ));
+        ), { stage: 'timeout' }));
       }, timeoutMs);
       if (timer.unref) timer.unref();
       if (opts.onListening) {

@@ -110,6 +110,8 @@ class LocalTests(unittest.TestCase):
                    "RICHOS_NOTARY_KEY_ID": "FIXTURE000", "RICHOS_NOTARY_ISSUER": "fixture-issuer",
                    "RICHOS_NOTARY_PROFILE": "fixture-profile", "RICHOS_NOTARIZE": "1",
                    "RICHOS_SIGNING_IDENTITY": "Developer ID Application: Fixture (FIXTURE000)",
+                   "RICHBRIEF_GOOGLE_DESKTOP_CLIENT": "/fixture/desktop.json",
+                   "RICHBRIEF_GOOGLE_VERIFIED_CLIENT_ID": "123-demo.apps.googleusercontent.com",
                    "TAURI_SIGNING_PRIVATE_KEY_PATH": "/fixture/richos-updater.key",
                    "TAURI_SIGNING_PRIVATE_KEY_PASSWORD": "fixture-password",
                    "APPLE_ID": "fixture@example.invalid", "APPLE_PASSWORD": "fixt-fixt-fixt-fixt",

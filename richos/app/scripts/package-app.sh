@@ -1608,6 +1608,32 @@ if [ -z "$app_bundle" ]; then
   warn "report success for a bundle that is not there."
   exit 1
 fi
+# Optional public Google Desktop registration. Both values must come from
+# release configuration after verification. Never discover developer clients
+# on the build machine. Every byte in this signed resource is public.
+install -m 644 "$here/../ui/assets/app-icons/richbrief-128.png" "$app_bundle/Contents/Resources/RichBrief.png" || exit 1
+python3 - "$app_bundle/Contents/Resources" <<'PYCALENDAR' || exit 1
+import json, os, re, sys
+from pathlib import Path
+
+target = Path(sys.argv[1]) / "RichBriefGoogle.json"
+target.unlink(missing_ok=True)
+source = os.environ.get("RICHBRIEF_GOOGLE_DESKTOP_CLIENT")
+approved = os.environ.get("RICHBRIEF_GOOGLE_VERIFIED_CLIENT_ID")
+if source or approved:
+    try:
+        client = json.loads(Path(source).read_text())["installed"]
+        cid, secret = client["client_id"], client["client_secret"]
+        if (cid != approved or not re.fullmatch(r"[0-9]+-[a-zA-Z0-9_-]+[.]apps[.]googleusercontent[.]com", cid)
+                or not isinstance(secret, str) or not secret.strip()):
+            raise ValueError()
+    except (KeyError, ValueError, OSError, TypeError):
+        sys.exit("RichBrief requires a Google Desktop client matching the approved release ID.")
+    target.write_text(json.dumps({"installed": {"client_id": cid, "client_secret": secret}}))
+else:
+    print("RichBrief: no Google Desktop registration supplied. New calendar connections unavailable.")
+PYCALENDAR
+
 search_bundle="$app_bundle/Contents/Resources/RichFinder"
 if [ ! -x "$search_bundle/llama-server" ] || [ ! -s "$search_bundle/bge-small-en-v1.5-q8_0.gguf" ]; then
   warn "the packaged app is missing the RichFinder model or its helper."

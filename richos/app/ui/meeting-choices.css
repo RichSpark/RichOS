@@ -59,3 +59,24 @@
 #fl.is-compare .rb-cmp { margin-top: .6rem; }
 #fl.is-compare .rb-cmp tbody th, #fl.is-compare .rb-cmp tbody td { padding-top: 6px; padding-bottom: 6px; }
 #fl.is-compare .rb-cmp-p { margin-top: .7rem; line-height: 1.45; }
+
+.rb-cal .rb-cal-chg { display: inline; padding: 0; border: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; cursor: pointer; }
+.rb-cal { outline: none; }
+.rb-cal:focus-visible { outline: 2px solid var(--gold); outline-offset: 4px; }
+.rb-cal > div { min-width: 0; }
+.rb-cal .desk-btn { flex: none; }
+.rb-cal #bp-calendar-status { overflow-wrap: anywhere; }
+.rb-cal strong { font-weight: 600; color: var(--ink); }
+.rb-cal > .rb-cal-btns { display: flex; flex: none; align-items: center; gap: 16px; }
+.rb-cal:has(> .rb-cal-btns) { gap: 16px; }
+.rb-cal-btns .desk-btn + .desk-btn { margin-left: -6px; }
+.rb-cal .rb-cal-chg { flex: none; padding: 4px 0; white-space: nowrap; }
+.rb-opt .rb-cal-pulse { display: inline-block; margin: 0 9px 0 1px; vertical-align: 1px; }
+.rb-cal-warn { width: 17px; height: 17px; margin: 0 7px 0 0; vertical-align: -3px; color: var(--danger); }
+.rb-cal.is-back { animation: rbCalBack 2.4s ease-out both; }
+@keyframes rbCalBack { 0%, 40% { outline: 2px solid var(--gold); outline-offset: 6px; } 100% { outline: 2px solid transparent; outline-offset: 6px; } }
+.rb-cal [hidden], #bp-calendar-error:empty { display: none; }
+.rb-cal .rb-cal-chg:focus-visible { outline: 2px solid var(--gold); outline-offset: 4px; }
+@media (prefers-reduced-motion: reduce) {
+  .rb-cal.is-back { animation: none; }
+}

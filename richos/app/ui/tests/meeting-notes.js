@@ -228,24 +228,55 @@ async function main() {
     });
   }
 
-  await run.check("no first-time connect, local disconnect leaves recording and the account alone", async () => {
+  await run.check("first-time connect and cancel, local disconnect leaves recording and the account alone", async () => {
     const page = await open("dark", {});
     await page.click("#nr-brief");
     await page.click("#cc-settings");
-    assert(await page.locator("#bp-calendar").isHidden());
+    const primary = page.locator("#bp-calendar");
+    assertEqual(await primary.innerText(),"Connect calendar");
+    await primary.click();
+    assertEqual(await primary.innerText(),"Cancel");
+    assert((await page.locator("#bp-calendar-status").innerText()).includes("Finish in your browser."));
+    await primary.click({clickCount:1});
+    assertEqual(await primary.innerText(),"Connect calendar");
     await page.locator(".rb-next-demo .fl-earlier").filter({hasText:"not prepared"}).waitFor();
     await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({calendarAccounts:["me@example.test"],recording:true,startedAt:Date.now()}));
     const control = page.locator("#bp-calendar");
     await page.getByRole("button",{name:"Disconnect",exact:true}).waitFor();
     await control.click();
-    assertEqual(await control.innerText(),"Reconnect");
+    assertEqual(await control.innerText(),"Connect calendar");
     await control.click();
     assertEqual(await control.innerText(),"Disconnect");
     await page.click("#cc-return");
     await page.locator("#bp-stop").waitFor();
     assertEqual((await calls(page)).filter(c=>c.cmd!=="meeting_state"),[
+      {cmd:"meeting_connect_calendar",action:"connect"},{cmd:"meeting_connect_calendar",action:"cancel"},
       {cmd:"meeting_use_calendar",enabled:false},{cmd:"meeting_use_calendar",enabled:true}
     ]);
+    await page.close();
+  });
+
+  await run.check("Change keeps the first calendar until the second one is checked", async () => {
+    const page = await open("light", {calendarAccounts:["a@example.test"],calendarManaged:true});
+    await page.click("#nr-brief");
+    await page.click("#cc-settings");
+    await page.click("#bp-calendar-other");
+    const status = page.locator("#bp-calendar-status");
+    assert((await status.innerText()).includes("keeps using a@example.test"));
+    const stage = value => page.evaluate(stage => window.__RICHOS_MOCK__.meetingSet({
+      calendarConnect:{stage,changing:true,account:"b@example.test"}
+    }), value);
+    await stage("checking");
+    assert(await page.locator("#bp-calendar").isHidden());
+    await stage("failed");
+    assert((await status.innerText()).includes("Connected: a@example.test"));
+    assertEqual(await page.locator("#bp-calendar").innerText(),"Try again");
+    assertEqual(await page.locator("#bp-calendar-other").innerText(),"Disconnect");
+    await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({
+      calendarConnect:{stage:"expired"}, calendarAccounts:["b@example.test"]
+    }));
+    assertEqual(await page.locator("#bp-calendar").innerText(),"Reconnect");
+    assert(!(await status.innerText()).includes("a@example.test"));
     await page.close();
   });
 

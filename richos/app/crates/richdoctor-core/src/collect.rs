@@ -473,6 +473,15 @@ fn richbrief_prompt_log(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item 
                 records.extend(read.text.lines().filter_map(|line| {
                     let (stamp, rest) = line.split_once(" RichOS ")?;
                     let at = crate::util::parse_utc_stamp(stamp)?;
+                    if let Some((_, event)) = rest.split_once(" [richos] RichBrief calendar: ") {
+                        let fields: serde_json::Value = serde_json::from_str(event).ok()?;
+                        let stage = fields["stage"].as_str()?;
+                        if !matches!(stage, "idle" | "opening" | "waiting" | "checking" | "denied" |
+                            "timeout" | "nobrowser" | "failed" | "expired" | "unavailable" | "ready") { return None; }
+                        let safe = serde_json::json!({"calendar":stage, "attempt":fields["attempt"].as_u64()?,
+                            "change":fields["change"].as_bool()?, "elapsedMs":fields["elapsedMs"].as_u64()?});
+                        return Some((at, format!("{stamp} {safe}")));
+                    }
                     let (_, event) = rest.split_once(" [richos] RichBrief prompt: ")?;
                     let fields: serde_json::Value = serde_json::from_str(event).ok()?;
                     let app: String = fields["app"].as_str().unwrap_or("unknown").chars().take(120).collect();
@@ -1323,12 +1332,14 @@ mod tests {
         ));
         write(&root.join("launch.log"), &format!(
             "{when} RichOS 1.3.13 pid 11 [richos] RichBrief prompt: {{\"outcome\":\"skipped\",\"reason\":\"screen_recording\",\"app\":\"Screen Recording\",\"pid\":45,\"title\":\"Private title\"}}\n\
+             {when} RichOS 1.3.16 pid 11 [richos] RichBrief calendar: {{\"stage\":\"checking\",\"change\":true,\"attempt\":6,\"elapsedMs\":987,\"account\":\"Not for logs\"}}\n\
              {when} RichOS 1.3.13 pid 11 [richos] RichBrief prompt: {{\"outcome\":\"shown\",\"reason\":\"app_input_with_playback\",\"app\":\"Zoom\",\"pid\":63}}\n"
         ));
         let items = collect(Category::Configuration, &scope(&h.0, Window::around(T)), &Context::default(), 0);
         let prompts = items.iter().find(|item| item.source == "RichBrief prompt decisions").expect("prompt evidence");
         assert_eq!(prompts.coverage, Coverage::InWindow);
         assert!(prompts.text.contains("screen_recording") && prompts.text.contains("\"pid\":45"));
+        assert!(prompts.text.contains("\"elapsedMs\":987") && !prompts.text.contains("Not for logs"));
         assert!(prompts.text.contains("Zoom") && prompts.text.contains("app_input_with_playback"));
         assert!(!prompts.text.contains("Old app") && !prompts.text.contains("Private title"));
     }

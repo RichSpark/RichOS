@@ -1,0 +1,503 @@
+//! RichBrief owns a single selection, independently of Workspace mail and file accounts.
+//! A candidate has its own Keychain namespace and evidence. Only a verified, synced
+//! candidate can replace the selected slot in the same atomic preferences write as On.
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Stage {
+    #[default]
+    Idle,
+    Opening,
+    Waiting,
+    Checking,
+    Denied,
+    Timeout,
+    Nobrowser,
+    Failed,
+    Expired,
+    Unavailable,
+    Ready,
+    Staged,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Connection {
+    stage: Stage,
+    changing: bool,
+    account: Option<String>,
+    #[serde(skip)]
+    slot: u64,
+    #[serde(skip)]
+    staged: bool,
+    #[serde(skip)]
+    attempt: u64,
+    #[serde(skip)]
+    started: Option<Instant>,
+}
+
+impl Connection {
+    fn busy(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Opening | Stage::Waiting | Stage::Checking
+        )
+    }
+    fn cancelable(&self) -> bool {
+        matches!(self.stage, Stage::Opening | Stage::Waiting)
+    }
+    fn live(&self, id: u64) -> bool {
+        self.attempt == id && self.busy()
+    }
+}
+
+pub(super) fn diagnostic(c: &Connection) {
+    let event = serde_json::json!({"attempt": c.attempt, "stage": c.stage, "change": c.changing,
+        "elapsedMs": c.started.map(|t| t.elapsed().as_millis())});
+    crate::launch_timing::keep(&format!("[richos] RichBrief calendar: {event}"));
+}
+
+fn zone_for(root: &Path, slot: u64) -> PathBuf {
+    if slot == 0 {
+        meeting_calendar::workspace_zone(root)
+    } else {
+        root.join("ceo/evidence/unfiled/richbrief-calendar")
+            .join(slot.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+struct Update {
+    stage: Stage,
+    account: Option<String>,
+}
+
+pub(super) fn available(service: &Path) -> bool {
+    service
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(|p| p.join("lib/workspace/richbrief.js").is_file())
+}
+
+impl Meetings {
+    pub(super) fn selected_zone(&self) -> (u64, PathBuf) {
+        let slot = self.inner.lock().unwrap().help.calendar_slot;
+        (slot, zone_for(&self.corpus_root(), slot))
+    }
+
+    pub(super) fn select_service(command: &mut Command, slot: u64, zone: &Path) {
+        if slot != 0 {
+            command
+                .arg("--richbrief")
+                .env("RICHOS_WORKSPACE_ZONE", zone)
+                .env_remove("RICHOS_WORKSPACE_CLIENT_CONFIG");
+        }
+    }
+
+    // A process holds no app lock while waiting for a browser or network. Cancel
+    // invalidates the generation before returning to the UI. A late result loses.
+    fn connect_worker(&self, id: u64, slot: u64, consent: bool) {
+        let zone = zone_for(&self.corpus_root(), slot);
+        let stage = self
+            .run_connection(id, slot, &zone, consent)
+            .unwrap_or(Stage::Failed);
+        let _gate = self.calendar_commit.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
+        if !inner.connect.live(id) {
+            return;
+        }
+        // Connect after Disconnect checks the saved permission once. If it
+        // expired, continue the same click in the browser. A failed replacement
+        // must instead leave the working account selected and offer Reconnect.
+        if stage == Stage::Expired
+            && !consent
+            && inner.help.calendar_off
+            && inner.help.calendar_slot == slot
+        {
+            if let Ok(next) = fresh_slot() {
+                inner.connect = Connection {
+                    stage: Stage::Opening,
+                    slot: next,
+                    attempt: id,
+                    started: Some(Instant::now()),
+                    ..Default::default()
+                };
+                diagnostic(&inner.connect);
+                drop(inner);
+                drop(_gate);
+                self.publish_state();
+                return self.connect_worker(id, next, true);
+            }
+        }
+        let mut outcome = stage;
+        if stage == Stage::Ready {
+            let accounts = meeting_calendar::calendar_accounts(&zone);
+            let help = Help {
+                calendar_off: false,
+                calendar_slot: slot,
+                ..inner.help
+            };
+            if accounts.len() != 1
+                || inner.connect.account.as_ref() != accounts.first()
+                || save_preferences(
+                    &self.marker,
+                    inner.system_audio_seen,
+                    inner.monitor.paused(),
+                    help,
+                )
+                .is_err()
+            {
+                outcome = Stage::Failed;
+            } else {
+                inner.help = help;
+                inner.calendar_accounts = accounts;
+                inner.calendar_recovery.clear();
+                inner.calendar_reconnect_failed = None;
+            }
+        }
+        let mut actions = Vec::new();
+        if outcome == Stage::Ready || (outcome == Stage::Expired && !inner.connect.changing) {
+            inner.calendar.clear();
+            actions = inner.monitor.disconnect_calendar();
+        }
+        inner.connect.stage = outcome;
+        diagnostic(&inner.connect);
+        if outcome == Stage::Ready {
+            inner.connect = Connection::default();
+        }
+        drop(inner);
+        self.apply(actions);
+        if outcome == Stage::Ready {
+            // Publish the first pull immediately, even if the prior account is still polling.
+            let rows = meeting_calendar::cached_meetings(&zone, &["google"], &BTreeMap::new());
+            if let Some(filing) = crate::call_filing_host::get(&self.app) {
+                filing.refresh(&zone);
+            }
+            {
+                let mut inner = self.inner.lock().unwrap();
+                if !inner.help.calendar_off && inner.help.calendar_slot == slot {
+                    inner.calendar = rows;
+                }
+            }
+            let _wake = self.calendar_requests.send(None);
+        }
+        drop(_gate);
+        self.invalidate_invites();
+        self.publish_state();
+        drop(self.app.emit("meeting-agenda-changed", ()));
+        if outcome == Stage::Denied {
+            return_to_settings(&self.app);
+        }
+    }
+
+    fn run_connection(&self, id: u64, slot: u64, zone: &Path, consent: bool) -> Option<Stage> {
+        let service = service_cli()?;
+        // Never send new flags to a previous engine which would ignore them.
+        if !available(&service) {
+            return Some(Stage::Unavailable);
+        }
+        let mut command = self.calendar_command(&service);
+        command.args([
+            "workspace",
+            if consent { "connect" } else { "sync" },
+            "google",
+            "--source",
+            "calendar",
+            "--desktop-calendar",
+            "--check",
+        ]);
+        Self::select_service(&mut command, slot, zone);
+        if consent {
+            if self.inner.lock().unwrap().connect.changing {
+                command.arg("--changing");
+            }
+            let resources = self.app.path().resource_dir().ok()?;
+            let mut client = resources.join("RichBriefGoogle.json");
+            if cfg!(debug_assertions) {
+                if let Some(path) = std::env::var_os("RICHBRIEF_TEST_CLIENT") {
+                    client = path.into();
+                }
+            }
+            if !client.is_file() {
+                return Some(Stage::Unavailable);
+            }
+            command
+                .arg("--client-file")
+                .arg(client)
+                .env("RICHBRIEF_ICON", resources.join("RichBrief.png"));
+        }
+        if !self.inner.lock().unwrap().connect.live(id) {
+            return None;
+        }
+        let mut child = command
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .ok()?;
+        let pipe = child.stdout.take()?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe.take(16 * 1024)).lines().take(8) {
+                let Some(update) = line
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Update>(&s).ok())
+                else {
+                    break;
+                };
+                if tx.send(update).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut limit = Instant::now()
+            + if consent {
+                CALENDAR_RECONNECT_DEADLINE
+            } else {
+                CALENDAR_SYNC_DEADLINE
+            };
+        let mut terminal = None;
+        let mut returned = false;
+        let mut exited = None;
+        let mut waiting = false;
+        loop {
+            if waiting && !self.inner.lock().unwrap().connect.live(id) {
+                // The browser tab can still redirect after Cancel. Disable the grant
+                // immediately and let the child answer only that stale tab.
+                if unsafe { libc::kill(child.id() as i32, libc::SIGUSR2) } == 0 {
+                    reap_late_page(child);
+                    return None;
+                }
+            }
+            if !self.inner.lock().unwrap().connect.live(id) || Instant::now() >= limit {
+                break;
+            }
+            match rx.recv_timeout(Duration::from_millis(150)) {
+                Ok(update) => {
+                    let mut inner = self.inner.lock().unwrap();
+                    let c = &mut inner.connect;
+                    if !c.live(id) {
+                        waiting = update.stage == Stage::Waiting;
+                        continue;
+                    }
+                    if let Some(a) = update.account {
+                        c.account = Some(a);
+                    }
+                    waiting = update.stage == Stage::Waiting;
+                    match update.stage {
+                        Stage::Timeout => {
+                            drop(inner);
+                            reap_late_page(child);
+                            return Some(Stage::Timeout);
+                        }
+                        Stage::Waiting if c.stage == Stage::Opening => c.stage = Stage::Waiting,
+                        Stage::Checking => {
+                            if c.cancelable() {
+                                limit = Instant::now() + CALENDAR_SYNC_DEADLINE;
+                            }
+                            c.stage = Stage::Checking;
+                        }
+                        Stage::Staged => {
+                            c.staged = true;
+                            continue;
+                        }
+                        Stage::Waiting => continue,
+                        Stage::Opening | Stage::Idle => break,
+                        stage => {
+                            terminal = Some(stage);
+                            continue;
+                        }
+                    }
+                    let bring_back = consent && !returned && c.stage == Stage::Checking;
+                    diagnostic(c);
+                    drop(inner);
+                    self.publish_state();
+                    if bring_back {
+                        returned = true;
+                        return_to_settings(&self.app);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => match child.try_wait() {
+                    Ok(Some(status)) => {
+                        exited = Some(status);
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+                    Err(_) => break,
+                },
+            }
+        }
+        if exited.is_none() {
+            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+            logged("reaping calendar connection", child.wait());
+            return None;
+        }
+        if terminal == Some(Stage::Ready) && !exited?.success() {
+            return None;
+        }
+        terminal
+    }
+}
+
+// The child only serves a static page for up to five minutes. Keep its
+// ownership pipe open until exit. App shutdown closes it immediately.
+fn reap_late_page(mut child: Child) {
+    std::thread::spawn(move || {
+        let _owner = child.stdin.take();
+        logged("closing the calendar return page", child.wait());
+    });
+}
+
+pub(super) fn return_to_settings(app: &AppHandle) {
+    logged(
+        "returning to RichBrief",
+        open_call_window(
+            app.clone(),
+            "richbrief-calendar-return",
+            serde_json::Value::Null,
+        ),
+    );
+}
+
+pub(super) fn busy(inner: &Inner) -> bool {
+    inner.connect.busy()
+}
+pub(super) fn expired(inner: &Inner) -> bool {
+    inner.connect.stage == Stage::Expired && !inner.connect.changing
+}
+pub(super) fn sync_health(inner: &mut Inner, expired: bool) {
+    if !inner.connect.busy() && expired {
+        inner.connect = Connection {
+            stage: Stage::Expired,
+            account: inner.calendar_accounts.first().cloned(),
+            ..Default::default()
+        };
+    }
+}
+
+fn fresh_slot() -> Result<u64, String> {
+    let name = richos_core::util::new_id("calendar");
+    u64::from_str_radix(&name[9..25], 16)
+        .map(|value| value.max(1))
+        .map_err(|_| "Couldn’t start the connection.".into())
+}
+
+pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, String> {
+    let mut inner = m.inner.lock().unwrap();
+    let c = &mut inner.connect;
+    if action == "cancel" {
+        if c.cancelable() {
+            c.stage = Stage::Idle;
+            diagnostic(c);
+            *c = Connection::default();
+        }
+        drop(inner);
+        m.publish_state();
+        return Ok(m.state());
+    }
+    if c.busy() || inner.calendar_reconnecting.is_some() {
+        return Err("Finish signing in first.".into());
+    }
+    let change = !inner.help.calendar_off
+        && !inner.calendar_accounts.is_empty()
+        && !expired(&inner)
+        && !inner.calendar_recovery.values().any(|v| !v.is_empty());
+    let consent = match action {
+        "change" if change => true,
+        "connect" if !change => !inner.help.calendar_off || inner.help.calendar_slot == 0,
+        "retry" if inner.connect.stage == Stage::Failed => {
+            inner.connect.account.is_none() && !inner.connect.staged
+        }
+        "reconnect" if !change || inner.connect.changing => true,
+        _ => return Err("The calendar changed. Try again.".into()),
+    };
+    let slot = if consent {
+        fresh_slot()?
+    } else if action == "retry" {
+        inner.connect.slot
+    } else {
+        inner.help.calendar_slot
+    };
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    inner.connect = Connection {
+        stage: if consent {
+            Stage::Opening
+        } else {
+            Stage::Checking
+        },
+        changing: change,
+        staged: !consent,
+        account: if consent {
+            None
+        } else {
+            inner.connect.account.clone()
+        },
+        slot,
+        attempt: id,
+        started: Some(Instant::now()),
+    };
+    diagnostic(&inner.connect);
+    drop(inner);
+    m.publish_state();
+    let worker = m.clone();
+    std::thread::spawn(move || worker.connect_worker(id, slot, consent));
+    Ok(m.state())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_browser_can_be_canceled_but_an_old_reply_cannot_change_the_next_attempt() {
+        let mut c = Connection {
+            attempt: 8,
+            stage: Stage::Opening,
+            ..Default::default()
+        };
+        assert!(c.cancelable() && c.live(8));
+        c.stage = Stage::Waiting;
+        assert!(c.cancelable());
+        c.stage = Stage::Idle;
+        assert!(!c.live(8));
+        c.attempt = 9;
+        c.stage = Stage::Checking;
+        assert!(c.live(9) && !c.live(8) && !c.cancelable());
+        c.stage = Stage::Expired;
+        assert!(!c.live(9));
+        assert_eq!(serde_json::to_value(c).unwrap()["stage"], "expired");
+    }
+
+    #[test]
+    fn selection_is_private_persistent_and_isolated_from_workspace() {
+        let next = fresh_slot().unwrap();
+        assert_ne!(next, 0);
+        assert_ne!(fresh_slot().unwrap(), next);
+        let corpus = Path::new("/example");
+        let help = Help {
+            calendar_slot: 123,
+            choice: Some(HelpLevel::OnDemand),
+            ..Default::default()
+        };
+        let read: Help = serde_json::from_value(serde_json::to_value(help).unwrap()).unwrap();
+        assert_eq!(read, help);
+        assert_eq!(
+            zone_for(corpus, 0),
+            meeting_calendar::workspace_zone(corpus)
+        );
+        assert!(!zone_for(corpus, 123).starts_with(zone_for(corpus, 0)));
+        assert_ne!(zone_for(corpus, 123), zone_for(corpus, 124));
+        let c = Connection {
+            slot: 123,
+            attempt: 9,
+            stage: Stage::Waiting,
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(c).unwrap(),
+            serde_json::json!({"stage":"waiting","changing":false,"account":null})
+        );
+    }
+}

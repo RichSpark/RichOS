@@ -131,24 +131,171 @@
     }
   }
 
+  // Keep the account already in use visible until the new calendar's first
+  // successful sync. Only native state can declare the connection ready.
+  function paintCalendar() {
+    const c = st?.calendarConnect || {};
+    const row = $("bp-calendar-row"), status = $("bp-calendar-status");
+    const primary = $("bp-calendar"), secondary = $("bp-calendar-other");
+    const recovery = st?.calendarRecovery || [];
+    const managed = st?.calendarManaged;
+    const addresses = st?.calendarAccounts || [];
+    const current = addresses.join(", ");
+    const connected = !!current && !st.calendarOff && !recovery.length &&
+      (c.changing || c.stage !== "expired");
+    const change = c.changing && connected;
+    const address = c.account || (change ? "" : current);
+    const on = "Connected: " + current + ". Rich prepares from your invitations.";
+    const off = "Not connected. Take Notes still works on any call. Rich cannot prepare and a prompt carries no title.";
+    const keep = " Rich keeps using " + current + " and only its invitations.";
+    let main = connected ? ["Disconnect", "disconnect"] : ["Connect calendar", "connect"];
+    let other = connected ? ["Change account", "change"] : null;
+    let lead = "", text = connected ? on : off, busy = false, warning = false;
+    const focused = row.contains(document.activeElement);
+    const retry = (action, label = "Try again") => {
+      main = [label, action];
+      other = change ? ["Disconnect", "disconnect"] : null;
+      warning = true;
+    };
+    switch (c.stage) {
+      case "opening":
+      case "waiting":
+        busy = true;
+        main = ["Cancel", "cancel"];
+        other = null;
+        if (c.stage === "opening") text = "Opening your browser…" +
+          (change ? " Until the new account is checked," + keep : "");
+        else {
+          lead = "Finish in your browser.";
+          text = change
+            ? "Choose the account Rich should use. Google then asks for permission to read all calendars on it: no changes to events, no email, no files. Until the new account is checked," + keep
+            : "Google asks which account to use, then for permission to read all calendars on it: no changes to events, no email, no files. Rich needs to read your invitations to prepare for your calls.";
+        }
+        break;
+      case "checking":
+        busy = true;
+        main = other = null;
+        text = change ? (c.account ? "Checking the calendar for " + address + "…" : "Checking your calendar…") +
+          " Until it is checked," + keep : "Checking your calendar…";
+        break;
+      case "denied":
+        lead = change ? "Google access" + (c.account ? " for " + c.account : "") + " was not allowed, so the account didn’t change." : "Google access was not allowed.";
+        break;
+      case "timeout":
+        lead = change ? "The browser step timed out, so the account didn’t change." : "The browser step timed out.";
+        break;
+      case "nobrowser":
+        lead = change ? "Your browser didn’t open, so the account didn’t change." : "Your browser didn’t open.";
+        text = change ? on : "RichBrief couldn’t open your default browser, so nothing was connected.";
+        retry(change ? "change" : "connect");
+        break;
+      case "unavailable":
+        lead = "Google Calendar setup isn’t available in this build.";
+        if (change) text = on;
+        break;
+      case "failed":
+        lead = change ? "We couldn’t check the calendar" + (c.account ? " for " + c.account : "") +
+          ", so the account didn’t change." : "We couldn’t check your calendar.";
+        text = change ? on : c.account ? "Google allowed access for " + address + ", but reading the calendar failed. Not connected yet." : "Not connected yet.";
+        retry("retry");
+        break;
+      case "expired":
+        lead = "Access" + (address ? " for " + address : "") + " has expired" +
+          (change ? ", so the account didn’t change." : ".");
+        text = change ? on : "Rich can’t prepare your calls until you reconnect. Take Notes still works.";
+        retry(change ? "change" : "reconnect", "Reconnect");
+        break;
+      default:
+        if (recovery.length && !st.calendarOff) {
+          lead = "Access for " + recovery[0].account + " has expired.";
+          text = "Rich can’t prepare your calls until you reconnect. Take Notes still works.";
+          retry(managed ? "reconnect" : "workspace", "Reconnect");
+        }
+    }
+    const key = JSON.stringify([lead, text, busy, warning, main, other]);
+    if (row.calendarKey !== key) {
+      if (focused || row.classList.contains("is-back") || row.calendarBusy)
+        row.revealCalendar = true;
+      row.calendarBusy = busy;
+      row.calendarKey = key;
+      status.replaceChildren();
+      if (busy) part(status, "span", "", "cc-pulse rb-cal-pulse").setAttribute("aria-hidden", "true");
+      if (warning) status.append($("bp-calendar-warning").content.cloneNode(true));
+      if (lead) part(status, "strong", lead + " ");
+      status.append(document.createTextNode(text));
+      for (const [button, spec] of [[primary, main], [secondary, other]]) {
+        button.hidden = !spec;
+        button.textContent = spec?.[0] || "";
+        button.dataset.action = spec?.[1] || "";
+      }
+      secondary.className = other?.[1] === "change" ? "rb-cal-chg" : "desk-btn";
+      const group = $("bp-calendar-actions");
+      group.hidden = !main;
+      group.classList.toggle("rb-cal-btns", !!other);
+      // Put the retry action before Disconnect. The normal row leads with Change account.
+      group.append(...(other?.[1] === "change" ? [secondary, primary] : [primary, secondary]));
+      if (focused) (main ? primary : row).focus({preventScroll:true});
+    }
+    primary.disabled = secondary.disabled = changingCalendar || recovery.some(n => n.reconnecting);
+    $("bp-choices").dataset.calendar = connected ? "on" : "off";
+  }
+
+  async function calendarAction(e) {
+    const action = e.target.closest("button")?.dataset.action;
+    if (!action || changingCalendar || e.detail > 1) return;
+    changingCalendar = true;
+    const error = $("bp-calendar-error");
+    error.textContent = "";
+    try {
+      if (action === "disconnect" || (action === "connect" && st?.calendarOff && !st.calendarManaged && st.calendarAccounts?.length)) {
+        apply(await bridge.invoke("meeting_use_calendar", { enabled: action !== "disconnect" }));
+      } else if (action === "workspace") {
+        const { vendor, account } = st.calendarRecovery[0];
+        apply(await bridge.invoke("meeting_reconnect_calendar", {vendor, account}));
+      } else {
+        await bridge.invoke("meeting_connect_calendar", {action});
+        await read();
+      }
+    } catch (err) {
+      error.textContent = String(err);
+    } finally {
+      changingCalendar = false;
+      paintPage();
+    }
+  }
+
+  function returnToCalendar() {
+    if (page.hidden) window.RichNavRail.showPage("brief");
+    if ($("cc-preferences").hidden) $("cc-settings").click();
+    const row = $("bp-calendar-row");
+    row.scrollIntoView({block:"center"});
+    row.classList.add("is-back");
+    row.onanimationend = e => {
+      if (e.target === row) row.classList.remove("is-back");
+    };
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) row.classList.remove("is-back");
+    ($("bp-calendar").hidden ? row : $("bp-calendar")).focus({preventScroll:true});
+  }
+
   function paintPage() {
     if (!page) return;
-    const calendar = $("bp-calendar");
-    const configured = !!st?.calendarAccounts?.length;
-    const connected = configured && !st?.calendarOff;
-    const recovery = st?.calendarRecovery || [];
-    calendar.hidden = !configured;
-    calendar.disabled = changingCalendar || recovery.some(n => n.reconnecting);
-    calendar.textContent = connected ? "Disconnect" : "Reconnect";
-    $("bp-calendar-status").textContent = connected
-      ? recovery.length ? "A calendar needs attention. Use Reconnect on Your calls." : "Connected: " + st.calendarAccounts.join(", ") + ". Rich prepares from your invitations."
-      : "Not connected. Take Notes still works on any call. Rich cannot prepare and a prompt carries no title.";
-    $("bp-choices").dataset.calendar = connected ? "on" : "off";
-    window.RichBriefChoices($("bp-choices"), st?.helpChoice, async level => {
+    paintCalendar();
+    const row = $("bp-calendar-row"), choices = $("bp-choices");
+    const previous = choices.dataset.choice;
+    window.RichBriefChoices(choices, st?.helpChoice, async level => {
       const result = await bridge.invoke("meeting_set_help", {level});
       apply(result);
       return result;
     });
+    // A first sync can replace the example twice, once with an empty
+    // calendar and again when the invitation arrives from call history.
+    if (row.revealCalendar || (choices.dataset.choice !== previous &&
+        (row.contains(document.activeElement) || row.classList.contains("is-back")))) {
+      row.revealCalendar = false;
+      requestAnimationFrame(() => {
+        if (!page.hidden && !$("cc-preferences").hidden) row.scrollIntoView({block:"center"});
+      });
+    }
     const recording = !!st?.recording;
     icon.hidden = !st?.available;
     // The dot also says a held call's company question is waiting (round 146).
@@ -326,21 +473,8 @@
     // the same press repeating and starts nothing; a click of its own does (reviews
     // rv-20261214T091902Z-04c957d8-279a #2, rv-20261214T101934Z-21e9fad8-04bf #2). A repeated
     // key cannot reach Start: after Finish the focus goes to the page's title (paintPage).
-    $("bp-calendar").addEventListener("click", async () => {
-      if (changingCalendar || !st?.calendarAccounts?.length) return;
-      changingCalendar = true;
-      const error = $("bp-calendar-error");
-      error.textContent = "";
-      $("bp-calendar").disabled = true;
-      try {
-        apply(await bridge.invoke("meeting_use_calendar", { enabled: !!st.calendarOff }));
-      } catch (e) {
-        error.textContent = String(e);
-      } finally {
-        changingCalendar = false;
-        paintPage();
-      }
-    });
+    $("bp-calendar-actions").addEventListener("click", calendarAction);
+    if (bridge.listen) bridge.listen("richbrief-calendar-return", returnToCalendar);
     $("cc-preferences").addEventListener("richbrief-preferences", paintPage);
     $("bp-start").addEventListener("click", e => {
       if (e.detail > 1) return;

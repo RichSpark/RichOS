@@ -4916,6 +4916,7 @@ fn main() {
             meetings::retry::meeting_retry_call,
             meetings::saved::meeting_open_saved,
             meetings::meeting_use_calendar,
+            meetings::meeting_connect_calendar,
             meetings::meeting_reconnect_calendar,
             meetings::meeting_call_company,
             meetings::meeting_question_done,
@@ -5050,6 +5051,14 @@ fn main() {
         // launch is read as a crash-restart — an undercount by one, no splash once — which
         // is not worth refusing to close the app over.
         .run(move |handle, event| {
+            // The browser can only bring the settings row forward. No credential
+            // or authorization decision is ever accepted from a custom URL.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                if urls.iter().any(|url| url.as_str() == "richos-calendar://return") {
+                    meetings::return_to_calendar(handle);
+                }
+            }
             if matches!(&event, tauri::RunEvent::Exit) {save_held_lease_choice(handle, false);richpass_host::shutdown(handle);}
             // =========================================================================
             // ROW 5 — "You close the window. The work keeps going. Quit ends it."

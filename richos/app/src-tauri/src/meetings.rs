@@ -25,6 +25,7 @@
 //! [`Meetings::recording_closed`]'s job.
 
 mod beside;
+mod calendar;
 pub mod gaps;
 pub mod retry;
 pub mod saved;
@@ -156,6 +157,7 @@ struct Help {
     choice: Option<HelpLevel>,
     comparison_seen: bool,
     calendar_off: bool,
+    calendar_slot: u64,
     count_after: u64,
     count_shown: Option<u64>,
 }
@@ -198,6 +200,10 @@ pub struct MeetingState {
     pub calendar_accounts: Vec<String>,
     #[serde(rename = "calendarOff")]
     pub calendar_off: bool,
+    #[serde(rename = "calendarConnect")]
+    pub calendar_connect: calendar::Connection,
+    #[serde(rename = "calendarManaged")]
+    pub calendar_managed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -482,6 +488,7 @@ struct Inner {
     level: Option<LevelRun>,
     /// The synced calendar's meetings that may prompt, as of the last refresh.
     calendar: Vec<CalendarMeeting>,
+    connect: calendar::Connection,
     calendar_accounts: Vec<String>,
     calendar_recovery: BTreeMap<String, Vec<String>>,
     calendar_reconnecting: Option<CalendarAccount>,
@@ -517,6 +524,7 @@ pub struct Meetings {
     companion: PathBuf,
     /// `<app data>/meeting-notes.json`: what this Mac has shown about meeting notes (the grant).
     marker: PathBuf,
+    calendar_commit: Mutex<()>,
     calendar_requests: mpsc::Sender<Option<CalendarAccount>>,
     ask: Mutex<Option<(u64, u64)>>,
     checks: Mutex<Option<checks::Book>>,
@@ -564,6 +572,7 @@ pub fn start(app: &AppHandle) {
         review: Mutex::new(None),
         marker,
         calendar_requests,
+        calendar_commit: Mutex::new(()),
         ask: Mutex::new(None),
         inner: Mutex::new(Inner {
             monitor,
@@ -580,6 +589,7 @@ pub fn start(app: &AppHandle) {
             system_audio_seen,
             level: None,
             calendar: Vec::new(),
+            connect: calendar::Connection::default(),
             calendar_accounts: vec![],
             calendar_recovery: BTreeMap::new(),
             calendar_reconnecting: None,
@@ -664,9 +674,10 @@ pub fn start(app: &AppHandle) {
         .spawn(move || {
             let mut known = BTreeMap::new();
             let mut instances = BTreeMap::new();
+            let mut last_slot = 0;
             loop {
                 let started = Instant::now();
-                calendar.refresh_calendar(&mut known, &mut instances);
+                calendar.refresh_calendar(&mut known, &mut instances, &mut last_slot);
                 match calendar_replies.recv_timeout(meeting_calendar::refresh_delay(started.elapsed())) {
                     Ok(Some(account)) => calendar.reconnect_calendar(account),
                     Ok(None) => {} // Resume invitation sync immediately.
@@ -692,13 +703,20 @@ impl Meetings {
     /// A failed sync never blocks microphone prompts or capture. The calendar cache can prompt
     /// only for the most recently confirmed eligible account instances, with cached calendars
     /// available before the first status report.
-    fn refresh_calendar(&self, known: &mut BTreeMap<String, u64>, instances: &mut BTreeMap<String, Vec<String>>) {
-        let zone = meeting_calendar::workspace_zone(&self.corpus_root());
+    fn refresh_calendar(&self, known: &mut BTreeMap<String, u64>, instances: &mut BTreeMap<String, Vec<String>>, last_slot: &mut u64) {
+        let (slot, zone) = self.selected_zone();
+        if *last_slot != slot {
+            known.clear();
+            instances.clear();
+            *last_slot = slot;
+        }
         let vendors = meeting_calendar::connected_vendors(&zone);
         let accounts = meeting_calendar::calendar_accounts(&zone);
         let (configured_changed, disabled, mut recovery) = {
             let mut inner = self.inner.lock().unwrap();
+            if slot != inner.help.calendar_slot { return; }
             let changed = inner.calendar_accounts != accounts;
+            if changed { instances.clear(); }
             inner.calendar_accounts = accounts;
             (changed, inner.help.calendar_off, inner.calendar_recovery.clone())
         };
@@ -712,6 +730,8 @@ impl Meetings {
                 let mut command = self.calendar_command(&service);
                 command.args(["workspace", "sync", vendor, "--once", "--source", "calendar", "--desktop-calendar"])
                     .stdout(Stdio::piped());
+                if slot != 0 && !calendar::available(&service) { return; }
+                Self::select_service(&mut command, slot, &zone);
                 match run_bounded_line(command, CALENDAR_SYNC_DEADLINE, |_| {}) {
                     Ok((status, output)) => {
                         let report = serde_json::from_slice::<CalendarSyncStatus>(&output);
@@ -737,7 +757,11 @@ impl Meetings {
         } else if !vendors.is_empty() {
             eprintln!("[richos] meeting notes: no calendar sync in this build; keeping the last known calendar status");
         }
-        if self.inner.lock().unwrap().help.calendar_off { return; }
+        let guard = self.calendar_commit.lock().unwrap();
+        {
+            let inner = self.inner.lock().unwrap();
+            if inner.help.calendar_off || inner.help.calendar_slot != slot { return; }
+        }
         let invitations_changed = crate::call_filing_host::get(&self.app).is_some_and(|filing| filing.refresh(&zone));
         let current = meeting_calendar::cached_meetings(&zone, &vendors, instances);
         let gone = meeting_calendar::withdrawn(known, &current);
@@ -753,11 +777,13 @@ impl Meetings {
             {
                 inner.calendar_reconnect_failed = None;
             }
+            if slot != 0 { calendar::sync_health(&mut inner, recovery.values().any(|r| !r.is_empty())); }
             inner.calendar_recovery = recovery;
             let actions = gone.iter().flat_map(|id| inner.monitor.withdraw(id)).collect::<Vec<_>>();
             log_prompt_actions(&inner.monitor, &actions);
             (actions, recovery_changed, changed)
         };
+        drop(guard);
         self.apply(actions);
         self.invalidate_invites();
         if recovery_changed { self.publish_state(); }
@@ -1017,6 +1043,8 @@ impl Meetings {
             retry_turns: inner.retry_turns.keys().cloned().collect(),
             calendar_accounts: inner.calendar_accounts.clone(),
             calendar_off: inner.help.calendar_off,
+            calendar_connect: inner.connect.clone(),
+            calendar_managed: inner.help.calendar_slot != 0,
             calendar_recovery: inner.calendar_recovery.iter().flat_map(|(vendor, accounts)| {
                 accounts.iter().map(|account| {
                     let account = CalendarAccount { vendor: vendor.clone(), account: account.clone() };
@@ -2850,13 +2878,26 @@ pub fn meeting_retry_saved(app: AppHandle, turn_id: String) -> Result<(), String
     meetings(&app)?.retry_saved(turn_id)
 }
 
+#[richos_command::command]
+pub fn meeting_connect_calendar(app: AppHandle, action: String) -> Result<MeetingState, String> {
+    calendar::start(meetings(&app)?, &action)
+}
+
+pub fn return_to_calendar(app: &AppHandle) {
+    calendar::return_to_settings(app);
+}
+
 /// The workspace grant may also serve mail and files. Change only
 /// RichBrief's use of invitations, never the account or its scopes.
 #[richos_command::command]
 pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingState, String> {
     let m = meetings(&app)?;
+    if enabled && m.inner.lock().unwrap().help.calendar_slot != 0 {
+        return calendar::start(m, "connect");
+    }
     let actions = {
         let mut inner = m.inner.lock().unwrap();
+        if calendar::busy(&inner) { return Err("Finish signing in first.".into()); }
         if inner.calendar_accounts.is_empty() { return Err("No calendar is connected.".into()); }
         if inner.calendar_reconnecting.is_some() { return Err("Finish signing in first.".into()); }
         let help = Help { calendar_off: !enabled, ..inner.help };
@@ -2871,6 +2912,7 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
             let _wake = m.calendar_requests.send(None);
             vec![]
         } else {
+            inner.connect = calendar::Connection::default();
             inner.calendar.clear();
             inner.calendar_recovery.clear();
             inner.calendar_reconnect_failed = None;
@@ -2888,10 +2930,13 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
 #[richos_command::command]
 pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: String) -> Result<MeetingState, String> {
     let m = meetings(&app)?;
+    if m.inner.lock().unwrap().help.calendar_slot != 0 {
+        return calendar::start(m, "reconnect");
+    }
     let account = CalendarAccount { vendor, account };
     {
         let mut inner = m.inner.lock().unwrap();
-        if inner.calendar_reconnecting.is_some() {
+        if calendar::busy(&inner) || inner.calendar_reconnecting.is_some() {
             return Err("Finish signing in to the other calendar first.".into());
         }
         if !inner.calendar_recovery.get(&account.vendor).is_some_and(|accounts| accounts.contains(&account.account)) {
@@ -2911,7 +2956,7 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
 pub fn meeting_state(app: AppHandle) -> MeetingState {
     match meetings(&app) {
         Ok(m) => m.state(),
-        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_off: false },
+        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_off: false, calendar_connect: calendar::Connection::default(), calendar_managed: false },
     }
 }
 
