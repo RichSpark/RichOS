@@ -97,6 +97,9 @@ export async function desktopCalendarCommand({
       const requested = manageEvents ? [...scopes, eventScope] : scopes;
       const tokens = await authorize(client, { requested, openBrowser, emit, http: request, timeoutMs, icon, changing, lateMs, controller });
       const granted = parseGrantedScopes(tokens.scope);
+      if (manageEvents && granted.includes(eventScope) && !granted.includes(scopes[0])) {
+        return { stage: 'noread' };
+      }
       if (!tokens.refresh_token || !tokens.access_token || !granted.includes(scopes[0]) || granted.some(scope => !requested.includes(scope))) {
         return { stage: 'denied' };
       }

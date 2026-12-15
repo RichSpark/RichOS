@@ -96,7 +96,7 @@ try {
   await run('a', true, 'browser', 'nobrowser');
   await run('a', true, 'idle', 'timeout');
   await run('a', true, 'denied', 'denied');
-  await run('only', true, 'write-only', 'denied');
+  await run('only', true, 'write-only', 'noread');
   await run('extra', true, 'extra', 'denied');
   await run('a', true, 'unknown', 'failed');
   assert(!fs.existsSync(path.join(root, 'a', '_oauth_client.json')));
