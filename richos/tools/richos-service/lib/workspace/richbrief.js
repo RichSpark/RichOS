@@ -96,7 +96,7 @@ body { margin: 0; background: var(--ground); display: flex; flex-direction: colu
 .rbr-in > :nth-child(2) { animation-delay: .06s; } .rbr-in > :nth-child(3) { animation-delay: .1s; } .rbr-in > :nth-child(4) { animation-delay: .14s; } .rbr-in > :nth-child(5) { animation-delay: .2s; }
 @keyframes rbrUp { from { opacity: 0; transform: translateY(10px); } }
 @keyframes rbrIcon { from { opacity: 0; transform: translateY(6px) scale(.94); } }
-@media (prefers-reduced-motion: reduce) { .rbr-in > * { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .rbr-in > *, .rbr-in > .rbr-icon { animation: none; } }
 @media (max-width: 640px) {
   .rbr { padding: 40px 24px 20px; }
   .rbr-icon { width: 96px; height: 96px; margin-bottom: 22px; }
