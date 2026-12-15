@@ -157,7 +157,7 @@ function resolveBackend(d) {
 }
 
 /** Open a URL in the CEO's default browser. Best-effort: failing to open is never failing the flow. */
-function openInBrowser(url) {
+export function openInBrowser(url) {
   return new Promise((resolve_) => {
     const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
     const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
