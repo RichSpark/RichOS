@@ -6,19 +6,19 @@ What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, new
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.15-nightly.20261215.160)
 
-- Added Your calls in RichBrief so you can browse meetings by day, filter by company and see which calls still need notes
+- Added a day-by-day history to Your calls in RichBrief with company filters, calls missing notes, the current recording and upcoming calls from your calendar
 - Added call results to RichOS search and a search box in RichBrief for names, dates and words in your notes
-- Added a call page where you can read the notes, check the transcript and play the recording when available
+- Added a call page where you can read the notes, check the transcript and play short audio clips from transcript timestamps when available
 - Added Ask Rich to call search so you can ask about one company’s meetings and see how many transcripts were available, incomplete or missing
 - Added dated passages you can open from Rich’s answers, including a comparison when Rich cites the original and revised terms
 - Added the option to correct meeting notes yourself or through Rich and undo changes without altering the recording
 - Added Done and Undo for your dated commitments in meeting notes
-- Added Earlier calls to the meeting prompt so you can review related calls when RichBrief finds a calendar match
+- Added Earlier calls to meeting prompts in Quietly proactive and Proactive so you can review related calls when RichBrief finds a calendar match
 - Added controls to disconnect an existing calendar from RichBrief and reconnect it later
 - Added answers in the recording bar so you can ask Rich about calls without leaving your meeting
 - Added a first-recording reminder explaining what stays on your Mac and what text goes to your AI provider
-- Added a count of calls with outside guests where you left the recording prompt unanswered and an On purpose button to mark calls you meant to skip
-- Added alerts in Needs you when Rich finds a decision that replaces an earlier one, with both passages to check
+- Added a count in Quietly proactive and Proactive for calls with outside guests where you left the recording prompt unanswered, with an On purpose button for calls you meant to skip
+- Added alerts between calls in Proactive when a decision replaces an earlier one, with both passages to check in Needs you
 - Added a comparison of how Rich helps with meetings so you can keep the default Proactive setting or choose Quietly proactive or On demand
 - Changed Stop to Finish meeting so you can finish one recording and start another while staying on the same call
 - Changed RichBrief to show when the recording is saved and when the notes are ready without starting a new chat for each call
