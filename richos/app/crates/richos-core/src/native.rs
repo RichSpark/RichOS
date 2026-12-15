@@ -4626,6 +4626,8 @@ impl NativeTurnScope {
         };
         crate::ecs::write_scope(path, &crate::ecs::ToolScope {  version:1, actions_allowed:false, bridge:bridge.clone(), binding:scope.clone(),
             user_instruction:user_instruction.clone(),
+            replay_of: (turn != original_turn && matches!(source, crate::ledger::Source::Text | crate::ledger::Source::Jam))
+                .then(|| original_turn.to_owned()),
             background_work_allowed: false,
             closed: crate::ecs::GrantClosed::now(crate::ecs::closed_by::NOT_STARTED),
             seat: seat.clone() })
@@ -4924,7 +4926,7 @@ impl NativeCognition {
                 // write is never reopened (Tom's review of 6e9a03c3).
                 let _stop=operation.lock().unwrap();
                 crate::ecs::write_next_scope(&path,crate::ecs::ToolScope {version:1,actions_allowed:false,
-                    bridge:bridge.clone(),binding:bound.clone(),user_instruction:None,
+                    bridge:bridge.clone(),binding:bound.clone(),replay_of: None, user_instruction:None,
                     seat:Some(seat.clone()),background_work_allowed:true,closed:None}).map_err(|e|CognitionError::Io(e.to_string()))?;
             }
             if let Some((state,status))=&status {
@@ -5258,7 +5260,7 @@ impl Cognition for NativeCognition {
             // The words too (second review, slice 4): `work_host.rs` read them from the
             // conversation ledger and checked them against this same hash before it asked for
             // this lease, so a reviewer this assignment prepares is briefed with them verbatim.
-            user_instruction: Some(crate::ecs::UserInstruction::with_text(
+            replay_of: None, user_instruction: Some(crate::ecs::UserInstruction::with_text(
                 work.instruction_ledger_ref.clone(),
                 work.instruction_sha256.clone(),
                 work.instruction_text.as_deref(),
@@ -7285,7 +7287,7 @@ exec /bin/sleep 1000
                 audience: "ceo".into(),
                 revision: 1,
             },
-            user_instruction: None,
+            replay_of: None, user_instruction: None,
             seat: Some("ceo-thread:thr_one".into()),
             background_work_allowed: false,
             closed: None,
@@ -7309,7 +7311,7 @@ exec /bin/sleep 1000
                 audience: "worker".into(),
                 revision: 1,
             },
-            user_instruction: None,
+            replay_of: None, user_instruction: None,
             seat: Some("work-seat:ob-1".into()),
             // The state `start_work_lease` leaves behind: nothing is granted until
             // `bind_work_assignment` writes the standing grant for one assignment.

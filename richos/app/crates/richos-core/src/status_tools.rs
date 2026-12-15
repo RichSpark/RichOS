@@ -504,7 +504,7 @@ mod tests {
         let mut scope = crate::ecs::ToolScope {
             version:1, actions_allowed:false, background_work_allowed:false, closed:None,
             bridge:crate::ecs::EcsBridge { python:root.join("python"), component:root.join("component"), state_root:root.clone() },
-            binding, seat:None, user_instruction:Some(crate::ecs::UserInstruction::with_text("ledger:thread-one:turn-one".into(), "a".repeat(64), None)),
+            binding, seat:None, replay_of: None, user_instruction:Some(crate::ecs::UserInstruction::with_text("ledger:thread-one:turn-one".into(), "a".repeat(64), None)),
         };
         crate::ecs::write_scope(&app_scope, &scope).unwrap();
         assert_eq!(live_meeting_call(&status, json!({}), refused).unwrap(), unavailable);

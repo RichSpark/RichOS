@@ -30,7 +30,7 @@ function active(env, review) {
   const config = loadClientConfig(path.join(zone, '_oauth_client.json'));
   const account = config?.accounts?.[0]?.accountId;
   if (!account || !config.clientId || config.accounts.length !== 1) return null;
-  return { zone, account, canEdit: help.calendarCanEdit === true, clientId: config.clientId, binding, ledger:scope.user_instruction.ledger_ref, instruction: scope.user_instruction.sha256 };
+  return { zone, account, canEdit: help.calendarCanEdit === true, clientId: config.clientId, binding, replayOf:scope.replay_of, ledger:scope.user_instruction.ledger_ref, instruction: scope.user_instruction.sha256 };
 }
 
 const instant = t => typeof t === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:\d\d)$/.test(t)
@@ -158,11 +158,11 @@ export async function prepareCalendarEvent(request, options = {}) {
   let record;
   const result = await calendarEvent(request, { ...options, review:undefined,
     approve: (proposal, selected) => {
-      const {binding, instruction, ledger, zone, clientId} = selected;
+      const {binding, instruction, ledger, replayOf, zone, clientId} = selected;
       // A delegated continuation has the original instruction, but no
       // matching CEO message in this turn to confirm against.
       if (binding.thread_id && binding.entity_id &&
-          ledger === 'ledger:'+binding.thread_id+':'+binding.turn_id) {
+          ledger === 'ledger:'+binding.thread_id+':'+(replayOf ?? binding.turn_id)) {
         record = JSON.stringify({binding, instruction, zone, clientId, request, proposal});
       }
       return false;

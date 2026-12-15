@@ -224,6 +224,18 @@ try {
   }
   save({...scope,binding:{...scope.binding,turn_id:'delegated'}});
   assert.equal((await prepareCalendarEvent(edit,opts)).stage,'inactive');
+  const retry = {...scope,seat:'ceo-thread:chat',binding:{...scope.binding,turn_id:'retry'},replay_of:'one'};
+  save(retry);
+  const replayed = await prepareCalendarEvent(edit,opts);
+  assert.equal(replayed.stage,'review');
+  const retryId = replayed.control.split(' ')[1].slice(0,-1);
+  const retryRecord = JSON.parse(fs.readFileSync(path.join(env.RICHOS_APP_STATE,'calendar-reviews',retryId+'.json')));
+  assert.equal(retryRecord.binding.turn_id,'retry');
+  assert.equal(retryRecord.instruction,scope.user_instruction.sha256);
+  save({...retry,replay_of:'unrelated'});
+  assert.equal((await prepareCalendarEvent(edit,opts)).stage,'inactive');
+  save({...retry,binding:{...retry.binding,thread_id:'other'},seat:'ceo-thread:other'});
+  assert.equal((await prepareCalendarEvent(edit,opts)).stage,'inactive');
   save({...scope,seat:'ceo-thread:chat'});
   const prepared = await prepareCalendarEvent(edit, opts);
   assert.equal(prepared.stage,'review');
