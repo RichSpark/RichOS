@@ -15,6 +15,7 @@ import { buildAuthUrl, exchangeCode, pkcePair } from './oauth.js';
 import { parseGrantedScopes } from './registry.js';
 import { TokenManager } from './token-manager.js';
 
+export const eventScope = 'https://www.googleapis.com/auth/calendar.events.owned';
 const scopes = [GOOGLE_SCOPES.calendar];
 const redirect = 'http://127.0.0.1:0/callback';
 const pending = 'pending-calendar';
@@ -40,7 +41,8 @@ a:focus-visible{outline:2px solid currentColor;outline-offset:3px}
 RichBrief<h1>${heading}</h1><p>${detail}</p><a href="richos-calendar://return">Back to RichBrief</a></main></html>`;
 }
 
-async function authorize(client, { openBrowser, emit, http, timeoutMs, icon, changing, lateMs, controller }) {
+async function authorize(client, { openBrowser, emit, http, timeoutMs, icon, changing, lateMs, controller,
+  requested }) {
   const state = consentState();
   const { verifier, challenge } = pkcePair();
   let redirectUri;
@@ -50,7 +52,7 @@ async function authorize(client, { openBrowser, emit, http, timeoutMs, icon, cha
     lateMs, desktopPage: kind => completion(kind, icon, changing),
     onListening({ url }) {
       redirectUri = url;
-      const auth = new URL(buildAuthUrl({ ...client, scopes, redirectUri }, { state, challenge }));
+      const auth = new URL(buildAuthUrl({ ...client, scopes: requested, redirectUri }, { state, challenge }));
       auth.searchParams.set('prompt', 'select_account consent');
       Promise.resolve().then(() => openBrowser(auth.href)).then(ok => {
         if (completed) return;
@@ -65,12 +67,16 @@ async function authorize(client, { openBrowser, emit, http, timeoutMs, icon, cha
   return exchangeCode({ ...client, redirectUri, scopes }, { code, verifier }, http);
 }
 
+export function calendarService(zone) {
+  return 'com.richos.richbrief.' + createHash('sha256').update(zone).digest('hex');
+}
+
 export async function desktopCalendarCommand({
-  connect, clientFile, verifyEvent, emit = () => {}, openBrowser = openInBrowser, timeoutMs,
+  connect, manageEvents = false, clientFile, verifyEvent, emit = () => {}, openBrowser = openInBrowser, timeoutMs,
   changing = false, lateMs = 0, controller = new AbortController(),
   zone = workspaceZone(), backend = defaultSecretBackend(), http = globalThis.fetch, iconFile = process.env.RICHBRIEF_ICON,
 }) {
-  const keychainService = 'com.richos.richbrief.' + createHash('sha256').update(zone).digest('hex');
+  const keychainService = calendarService(zone);
   const file = path.join(zone, '_oauth_client.json');
   let config = loadClientConfig(file);
   let account = config?.accounts?.[0]?.accountId;
@@ -88,9 +94,10 @@ export async function desktopCalendarCommand({
       if (!clientFile) return { stage: 'unavailable' };
       const client = readInstalledClientFile(clientFile);
       const icon = iconFile && fs.existsSync(iconFile) ? fs.readFileSync(iconFile).toString('base64') : '';
-      const tokens = await authorize(client, { openBrowser, emit, http: request, timeoutMs, icon, changing, lateMs, controller });
+      const requested = manageEvents ? [...scopes, eventScope] : scopes;
+      const tokens = await authorize(client, { requested, openBrowser, emit, http: request, timeoutMs, icon, changing, lateMs, controller });
       const granted = parseGrantedScopes(tokens.scope);
-      if (!tokens.refresh_token || !tokens.access_token || granted.length !== 1 || granted[0] !== scopes[0]) {
+      if (!tokens.refresh_token || !tokens.access_token || !granted.includes(scopes[0]) || granted.some(scope => !requested.includes(scope))) {
         return { stage: 'denied' };
       }
       // Until Google names the account only this staging key can read the grant.
@@ -115,7 +122,8 @@ export async function desktopCalendarCommand({
       backend.remove(keychainService, 'pending-client');
     }
     if (!account || config.accounts.length !== 1) return { stage: 'failed' };
-    if (!verifyEvent) emit({ stage: 'checking', account });
+    const canEdit = parseGrantedScopes(manager(account, config.clientId).load()?.scope).includes(eventScope);
+    if (!verifyEvent) emit({ stage: 'checking', account, canEdit });
     const result = await sync({ zone, clientConfigFile: file, backend, keychainService, http: request, out: () => {},
       vendor: 'google', only: ['calendar'], promote: false, verifyEvent });
     if (verifyEvent) return { stage: result.exitCode ? 'failed' : 'ready', revision: result.verifiedRevision || null };
@@ -124,7 +132,7 @@ export async function desktopCalendarCommand({
       return { stage: 'expired', account, calendarRecovery: [account], calendarInstances: [] };
     }
     const ok = !result.exitCode && result.polled && result.results?.[0]?.summary?.polled && calendarInstances?.length === 1;
-    return ok ? { stage: 'ready', account, calendarRecovery: [], calendarInstances } : { stage: 'failed', account };
+    return ok ? { stage: 'ready', account, canEdit, calendarRecovery: [], calendarInstances } : { stage: 'failed', account };
   } catch (err) {
     const stage = unauthorized || err.needsReauth ? 'expired' : err.stage || 'failed';
     return { stage, account };

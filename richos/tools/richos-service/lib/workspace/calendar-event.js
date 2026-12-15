@@ -1,0 +1,128 @@
+// RichBrief actions from a live CEO conversation. The app selects the account,
+// corpus and turn. A missed write approval never replaces the sync credential.
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { GOOGLE_SCOPES } from '../config.js';
+import { loadClientConfig } from './client-config.js';
+import { defaultSecretBackend } from './keychain.js';
+import { parseGrantedScopes } from './registry.js';
+import { calendarService, eventScope } from './richbrief.js';
+import { TokenManager } from './token-manager.js';
+
+const scopes = [GOOGLE_SCOPES.calendar, eventScope];
+const primary = 'https://www.googleapis.com/calendar/v3/calendars/primary';
+const read = file => fs.readFileSync(file, 'utf8');
+function active(env) {
+  const scope = JSON.parse(read(env.RICHOS_APP_SCOPE));
+  const binding = scope.binding;
+  if (scope.version !== 1 || scope.actions_allowed !== true || scope.seat != null ||
+      binding?.audience !== 'ceo' || !binding.turn_id || !scope.user_instruction?.sha256) return null;
+  // Slot identifiers are unsigned 64-bit numbers. Never round one into a different account.
+  const { help } = JSON.parse(read(path.resolve(env.RICHOS_APP_STATE, '..', 'meeting-notes.json')),
+    (key, value, context) => key === 'calendarSlot' ? context.source : value);
+  if (help?.calendarOff !== false || !/^[1-9][0-9]{0,19}$/.test(help.calendarSlot)) return null;
+  const zone = path.join(env.RICHOS_CALENDAR_CORPUS, 'ceo/evidence/unfiled/richbrief-calendar', help.calendarSlot);
+  const config = loadClientConfig(path.join(zone, '_oauth_client.json'));
+  const account = config?.accounts?.[0]?.accountId;
+  if (!account || !config.clientId || config.accounts.length !== 1) return null;
+  return { zone, account, canEdit: help.calendarCanEdit === true, clientId: config.clientId, binding, instruction: scope.user_instruction.sha256 };
+}
+
+const instant = t => typeof t === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:\d\d)$/.test(t)
+  && Number.isFinite(Date.parse(t)) && new Date(t.slice(0,10)).toISOString().startsWith(t.slice(0,10));
+const clean = s => typeof s === 'string' && s.trim() && s.length <= 220 && !/[\p{Cc}\p{Cf}]/u.test(s);
+function valid(r) {
+  const timed = instant(r.start) && instant(r.end) && Date.parse(r.start) < Date.parse(r.end);
+  const fields = {
+    list: ['start','end'], create: ['title','start','end','location','guests'],
+    edit: ['id','etag','title','start','end','location'], cancel: ['id','etag'],
+  };
+  if (!Object.hasOwn(fields,r.action) || Object.keys(r).some(k => k !== 'action' && !fields[r.action].includes(k))) return false;
+  if (r.action === 'list') return timed && Date.parse(r.end)-Date.parse(r.start) <= 31*86400000;
+  if (r.title !== undefined && !clean(r.title)) return false;
+  if (r.location !== undefined && !clean(r.location)) return false;
+  if (r.guests !== undefined && !(Array.isArray(r.guests) && r.guests.length <= 20 &&
+    r.guests.every(email => clean(email) && /^[^\s<>,@]+@[^\s<>,@]+\.[^\s<>,@]+$/.test(email)))) return false;
+  if (r.action === 'create') return timed && !!r.title;
+  return /^[A-Za-z0-9_-]{1,512}$/.test(r.id) && /^"[-a-zA-Z0-9_]+"$/.test(r.etag)
+    && (r.action === 'cancel' || ((timed || (r.start === undefined && r.end === undefined)) &&
+      !!(r.title || r.location || timed)));
+}
+
+function summary(e) {
+  return { id: e.id, etag: e.etag, title: e.summary, start: e.start?.dateTime ?? e.start?.date,
+    end: e.end?.dateTime ?? e.end?.date, location: e.location,
+    guests: (e.attendees || []).map(p => p.email), organizer: e.organizer?.email };
+}
+
+// Only a trusted caller can supply the approval callback. A request cannot
+// approve itself. A missing, dismissed or ambiguous response refuses the write.
+export async function calendarEvent(r, { env = process.env, backend = defaultSecretBackend(),
+  http = globalThis.fetch, approve } = {}) {
+  let sent = false;
+  try {
+    if (!r || !valid(r)) return {stage:'invalid'};
+    const selected = active(env);
+    if (!selected) return {stage:'inactive'};
+    const stillActive = () => JSON.stringify(active(env)) === JSON.stringify(selected);
+    const { zone, account, clientId } = selected;
+    const service = calendarService(zone);
+    const request = (url, init) => http(url, {...init, redirect:'error', signal: AbortSignal.timeout(20000)});
+    const opts = { backend, service, accountId:account, config:{clientId, scopes}, http:request };
+    const reader = new TokenManager(opts);
+    const grants = parseGrantedScopes(reader.load()?.scope);
+    if (!grants.includes(GOOGLE_SCOPES.calendar)) return {stage:'inactive'};
+    if (r.action !== 'list' && (!selected.canEdit ||
+        !grants.includes(eventScope))) return {stage:'read-only'};
+    const headers = {authorization:'Bearer ' + await reader.getAccessToken()};
+    const events = primary + '/events';
+    if (r.action === 'list') {
+      const query = new URLSearchParams({timeMin:r.start,timeMax:r.end,singleEvents:'true',
+        orderBy:'startTime', maxResults:'100'});
+      const res = await request(events+'?'+query, {headers});
+      if (!res.ok || !stillActive()) return {stage:'unavailable'};
+      const page = await res.json();
+      return {stage:'ready',account,events:(page.items || []).map(summary),more:!!page.nextPageToken};
+    }
+    const creating = r.action === 'create', cancel = r.action === 'cancel';
+    const url = creating ? events : events+'/'+r.id;
+    let before;
+    if (!creating) {
+      const res = await request(url,{headers});
+      if (!res.ok) return {stage:'unavailable'};
+      before = await res.json();
+      if (before.etag !== r.etag || before.id !== r.id || before.status === 'cancelled') return {stage:'changed'};
+      if (!before.organizer?.self || before.recurrence || before.attendeesOmitted ||
+          (before.eventType && before.eventType !== 'default')) return {stage:'unsupported'};
+    }
+    const body = {};
+    if (r.title) body.summary = r.title.trim();
+    if (r.location) body.location = r.location.trim();
+    if (r.start) { body.start = {dateTime:r.start}; body.end = {dateTime:r.end}; }
+    if (r.guests?.length) body.attendees = r.guests.map(email => ({email}));
+    if (creating) body.id = createHash('sha256').update(JSON.stringify([account,selected.binding.turn_id,
+      body.summary,body.start,body.end])).digest('hex');
+    const event = summary({...before,...body});
+    const guests = event.guests.filter(g => g && g !== account);
+    const proposal = {account, action:r.action, before:before && summary(before), event, guests};
+    if (!stillActive()) return {stage:'inactive'};
+    if (typeof approve !== 'function' || await approve(proposal) !== true) return {stage:'declined'};
+    if (!stillActive()) return {stage:'inactive'};
+    const method = creating ? 'POST' : cancel ? 'DELETE' : 'PATCH';
+    const payload = {...headers,'content-type':'application/json'};
+    if (!creating) payload['If-Match'] = r.etag;
+    sent = true;
+    const res = await request(url+'?sendUpdates=all', {method,headers:payload,
+      ...(cancel ? {} : {body:JSON.stringify(body)})});
+    if (res.status === 412 || res.status === 409) return {stage:'changed'};
+    if (res.status === 401) return {stage:'denied'};
+    if (!res.ok) return {stage:res.status >= 500 ? 'uncertain' : 'refused'};
+    if (cancel) return {stage:'ready',action:r.action,id:r.id};
+    const saved = await res.json();
+    if (saved.id !== (creating ? body.id : r.id)) return {stage:'uncertain'};
+    return {stage:'ready',action:r.action,event:summary(saved)};
+  } catch (e) {
+    return {stage:sent ? 'uncertain' : ['denied','timeout','canceled','nobrowser'].includes(e.stage) ? e.stage : 'unavailable'};
+  }
+}
