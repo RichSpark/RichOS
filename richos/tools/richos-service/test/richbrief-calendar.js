@@ -206,6 +206,11 @@ try {
   mode='duplicate';
   stored={...original,...writes[4].body,status:'confirmed',start:{dateTime:'2027-03-01T11:00:00+01:00'}};
   assert.equal((await exercise(create,'ready')).event.id,stored.id);
+  stored.attendees.unshift({email:account.toUpperCase(),self:true,organizer:true});
+  assert.equal((await exercise(create,'ready')).event.id,stored.id);
+  stored.attendees.push({email:'extra@example.test',organizer:true});
+  await exercise(create,'changed');
+  stored.attendees.pop();
   await exercise({...create,guests:['other@example.test']},'changed');
   await exercise({...create,location:'Other room'},'changed');
   stored.status='cancelled';
