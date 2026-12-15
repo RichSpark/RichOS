@@ -235,6 +235,16 @@ async function main() {
     const primary = page.locator("#bp-calendar");
     assertEqual(await primary.innerText(),"Connect calendar");
     await primary.click();
+    const ask = page.locator(".rb-cal-ask");
+    assert((await ask.innerText()).includes("Choose one to continue"));
+    assertEqual(await ask.locator("button.rb-choice").count(),2);
+    assertEqual(await ask.locator("[aria-current]").count(),0);
+    assertEqual((await calls(page)).filter(c=>c.cmd==="meeting_connect_calendar"),[]);
+    await page.keyboard.press("Escape");
+    assert(await ask.isHidden());
+    assert(await primary.evaluate(el=>el === document.activeElement));
+    await primary.click();
+    await page.click(".rb-choice[data-access=read]");
     assertEqual(await primary.innerText(),"Cancel");
     assert((await page.locator("#bp-calendar-status").innerText()).includes("Finish in your browser."));
     await primary.click({clickCount:1});
@@ -250,7 +260,7 @@ async function main() {
     await page.click("#cc-return");
     await page.locator("#bp-stop").waitFor();
     assertEqual((await calls(page)).filter(c=>c.cmd!=="meeting_state"),[
-      {cmd:"meeting_connect_calendar",action:"connect"},{cmd:"meeting_connect_calendar",action:"cancel"},
+      {cmd:"meeting_connect_calendar",action:"connect-read"},{cmd:"meeting_connect_calendar",action:"cancel"},
       {cmd:"meeting_use_calendar",enabled:false},{cmd:"meeting_use_calendar",enabled:true}
     ]);
     await page.close();
@@ -261,8 +271,12 @@ async function main() {
     await page.click("#nr-brief");
     await page.click("#cc-settings");
     await page.click("#bp-calendar-other");
+    assertEqual(await page.locator(".rb-choice[aria-current=true] strong").innerText(),"Read only");
+    await page.click(".rb-choice[data-access=manage]");
     const status = page.locator("#bp-calendar-status");
     assert((await status.innerText()).includes("keeps using a@example.test"));
+    assert((await status.innerText()).includes("Google Calendars that you own"));
+    assertEqual(await page.locator(".rb-cal-acc").innerText(),"Read only");
     const stage = value => page.evaluate(stage => window.__RICHOS_MOCK__.meetingSet({
       calendarConnect:{stage,changing:true,account:"b@example.test"}
     }), value);
@@ -277,6 +291,29 @@ async function main() {
     }));
     assertEqual(await page.locator("#bp-calendar").innerText(),"Reconnect");
     assert(!(await status.innerText()).includes("a@example.test"));
+    await page.close();
+  });
+
+  await run.check("Calendar choice distinguishes granted permission, access in use and a pending change", async () => {
+    const page = await open("dark",{calendarAccounts:["m@example.test"],calendarManaged:true,calendarCanEdit:true});
+    await page.click("#nr-brief");
+    await page.click("#cc-settings");
+    await page.click("#bp-calendar-access");
+    assertEqual(await page.locator(".rb-choice.is-current").evaluate(n=>n.tagName),"DIV");
+    assertEqual(await page.locator("button.rb-choice .rb-link").innerText(),"Switch now");
+    await page.click("button.rb-choice");
+    await page.locator(".rb-cal-acc").filter({hasText:"Read only"}).waitFor();
+    await page.click("#bp-calendar-access");
+    assertEqual(await page.locator("button.rb-choice .rb-link").innerText(),"Switch now");
+    await page.click("button.rb-choice");
+    await page.locator(".rb-cal-acc").filter({hasText:"Read and manage events"}).waitFor();
+    await page.click("#bp-calendar");
+    await page.click("#bp-calendar");
+    assertEqual(await page.locator("button.rb-choice .rb-link").allTextContents(),["Check and reconnect","Check and reconnect"]);
+    await page.click("button.rb-choice[data-access=manage]");
+    await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({calendarConnect:{stage:"idle"},calendarOff:false,calendarCanEdit:false,calendarEditGranted:false}));
+    assert((await page.locator("#bp-calendar-status").innerText()).includes("Google allowed reading only"));
+    assertEqual(await page.locator(".rb-cal-acc").innerText(),"Read only");
     await page.close();
   });
 
@@ -1499,6 +1536,71 @@ async function main() {
     });
     await page.locator(".cc-sheet .tl-prose").filter({hasText:"Verified note"}).waitFor();
     assert(await page.evaluate(() => window.firstOption === document.activeElement), "option kept after a successful read");
+    await page.close();
+  });
+
+  await run.check("only an explicit current Calendar approval can change an event", async () => {
+    const page = await open("light", {calendarAccounts:["owner@example.org"],calendarCanEdit:true,calendarManaged:true});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const before = {title:"Planning <draft>",start:"2026-12-18T09:00:00Z",end:"2026-12-18T09:30:00Z",location:"Room A"};
+      const event = {...before,start:"2026-12-18T10:00:00Z",end:"2026-12-18T10:30:00Z"};
+      const proposal = {account:"owner@example.org",before,event,guests:["guest@example.org"],action:"edit"};
+      window.approvals = [];
+      bridge.invoke = async (cmd,args) => {
+        if (cmd !== "meeting_calendar_review") return invoke(cmd,args);
+        window.approvals.push([args.action,args.revision]);
+        if (args.action === "decline") return {proposal,stage:"declined"};
+        if (args.action === "approve" && args.revision === "old") {
+          return {proposal:{...proposal,before:{...before,location:"Room B"},event:{...event,location:"Room B"}},stage:"stale",revision:"new"};
+        }
+        return {proposal,revision:"old",stage:args.action === "show" ? "review" : "ready"};
+      };
+      const answer = document.createElement("div");
+      answer.id = "event-answer";
+      document.querySelector("#meeting-checks").before(answer);
+      window.calendarFixture = (control,action) => {
+        proposal.action = action;
+        const source = "`brief-calendar " + control + "`";
+        if (window.RichMeetingNotes.copyText(source) !== "") throw Error("calendar control exposed");
+        answer.replaceChildren();
+        window.RichTimeline.renderMarkdownInto(answer,source);
+        window.RichMeetingNotes.decorate(answer);
+      };
+      window.calendarFixture("a".repeat(64),"edit");
+    });
+    const row = page.locator("#event-answer");
+    for (const theme of ["dark","light"]) {
+      await page.evaluate(t=>document.documentElement.setAttribute("data-theme",t),theme);
+      assert(await row.locator(".desk-btn--primary").evaluate(b=>{
+        const ref = document.createElement("span");
+        ref.style.backgroundColor = "var(--gold)";
+        ref.style.color = "var(--on-gold)";
+        b.parentElement.append(ref);
+        const style = getComputedStyle(b), expected = getComputedStyle(ref);
+        const matches = style.backgroundColor === expected.backgroundColor && style.color === expected.color &&
+          style.backgroundColor !== getComputedStyle(b.nextElementSibling).backgroundColor;
+        ref.remove();
+        return matches;
+      }),theme + " approval uses the primary action colors");
+    }
+    await row.getByText("Move event",{exact:true}).evaluate(b=>b.click());
+    assertEqual(await page.evaluate(()=>window.approvals),[["show",null]]);
+    assert((await row.innerText()).includes("Planning <draft>"),"title is plain text");
+    await row.getByText("Move event",{exact:true}).click();
+    await row.getByText("Room B",{exact:false}).first().waitFor();
+    await row.getByText("Move event",{exact:true}).click();
+    await row.getByText("Done on Google Calendar.",{exact:false}).waitFor();
+    assertEqual(await page.evaluate(()=>window.approvals),[["show",null],["approve","old"],["approve","new"]]);
+    for (const [action,no] of [["create","Don’t create"],["cancel","Keep event"]]) {
+      await page.evaluate(a=>window.calendarFixture("b".repeat(64),a),action);
+      await row.getByText(no,{exact:true}).click();
+      await row.getByText("Nothing changed.",{exact:true}).waitFor();
+      assertEqual(await row.locator("button").count(),0);
+    }
+    await page.evaluate(()=>window.calendarFixture("read-only"));
+    await row.getByText("Open RichBrief settings",{exact:true}).click();
+    await page.locator("#bp-calendar-access").waitFor();
     await page.close();
   });
 

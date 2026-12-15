@@ -29,7 +29,7 @@ fn submit(m: &Meetings, bytes: &[u8], state: &Path) -> Option<Value> {
         import {pathToFileURL} from 'node:url';
         const {submitCalendarReview} = await import(pathToFileURL(process.argv[1]));
         const result = await submitCalendarReview(JSON.parse(fs.readFileSync(0,'utf8')));
-        process.stdout.write(JSON.stringify({stage:result.stage}));
+        process.stdout.write(JSON.stringify({stage:result.stage,refresh:result.refresh}));
     "#,
         ])
         .arg(module)
@@ -46,7 +46,13 @@ fn submit(m: &Meetings, bytes: &[u8], state: &Path) -> Option<Value> {
     serde_json::from_slice(&output.stdout).ok()
 }
 
-fn review(m: &Meetings, thread: &str, id: &str, action: &str) -> Result<Value, String> {
+fn review(
+    m: &Meetings,
+    thread: &str,
+    id: &str,
+    action: &str,
+    revision: Option<&str>,
+) -> Result<Value, String> {
     if id.len() != 64
         || !id.bytes().all(|c| c.is_ascii_hexdigit())
         || !matches!(action, "show" | "approve" | "decline")
@@ -86,33 +92,91 @@ fn review(m: &Meetings, thread: &str, id: &str, action: &str) -> Result<Value, S
     if !in_conversation(&messages, turn, id, &record["instruction"]) {
         return Err(CLOSED.into());
     }
-    let result = dir.join(format!("{id}.result"));
-    let mut response = json!({"proposal":record["proposal"],"stage":"review"});
-    if result.exists() {
-        response["stage"] = fs::read_to_string(result)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .map(|v| v["stage"].clone())
-            .unwrap_or(json!("uncertain"));
-    } else if action != "show" {
-        // Never retry an ambiguous write. An incomplete receipt is uncertain.
-        let mut receipt = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(result)
-            .map_err(|_| CLOSED)?;
-        let outcome = if action == "decline" {
-            json!({"stage":"declined"})
-        } else if source::bound(m, thread).is_err() {
-            json!({"stage":"inactive"})
+    let mut key = id.to_owned();
+    let mut current = record.clone();
+    let mut attempted = false;
+    loop {
+        let result = dir.join(format!("{key}.result"));
+        let mut response = json!({"proposal":current["proposal"],"revision":key,
+            "stage":if key == id { "review" } else { "stale" }});
+        let outcome = if result.exists() {
+            fs::read_to_string(result)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .unwrap_or(json!({"stage":"uncertain"}))
         } else {
-            submit(m, &bytes, &state).unwrap_or(json!({"stage":"uncertain"}))
+            // A delayed click on the old card must never approve the new one.
+            if attempted || action == "show" || revision.unwrap_or(id) != key {
+                return Ok(response);
+            }
+            attempted = true;
+            let mut receipt = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(result)
+                .map_err(|_| CLOSED)?;
+            receipt.sync_all().map_err(|_| CLOSED)?;
+            let outcome = if action == "decline" {
+                json!({"stage":"declined"})
+            } else if source::bound(m, thread).is_err() {
+                json!({"stage":"inactive"})
+            } else {
+                approve(m, &current["proposal"], &bytes, &state)
+            };
+            receipt
+                .write_all(outcome.to_string().as_bytes())
+                .map_err(|_| CLOSED)?;
+            outcome
         };
-        response["stage"] = outcome["stage"].clone();
-        let _ = receipt.write_all(outcome.to_string().as_bytes());
+        if outcome["stage"] != "stale" {
+            response["stage"] = outcome["stage"].clone();
+            response["account"] = outcome["account"].clone();
+            return Ok(response);
+        }
+        // Only the trusted service can return a refresh. Keep its exact bytes
+        // for revalidation and bind the next receipt to this chain of versions.
+        bytes = outcome["refresh"]
+            .as_str()
+            .ok_or(CLOSED)?
+            .as_bytes()
+            .to_vec();
+        current = serde_json::from_slice(&bytes).map_err(|_| CLOSED)?;
+        if current["binding"] != *binding
+            || current["instruction"] != record["instruction"]
+            || current["zone"] != record["zone"]
+            || current["clientId"] != record["clientId"]
+            || current["proposal"]["account"] != record["proposal"]["account"]
+            || current["request"]["id"] != record["request"]["id"]
+            || current["request"]["action"] != record["request"]["action"]
+        {
+            return Err(CLOSED.into());
+        }
+        key = format!(
+            "{:x}",
+            Sha256::new()
+                .chain_update(key)
+                .chain_update(&bytes)
+                .finalize()
+        );
     }
-    Ok(response)
+}
+
+fn approve(m: &Meetings, proposal: &Value, bytes: &[u8], state: &Path) -> Value {
+    {
+        let inner = m.inner.lock().unwrap();
+        if inner.help.calendar_off || inner.calendar_accounts.is_empty() {
+            return json!({"stage":"inactive"});
+        }
+        let account = &inner.calendar_accounts[0];
+        if proposal["account"].as_str() != Some(account.as_str()) {
+            return json!({"stage":"otheracct","account":account});
+        }
+        if !inner.help.calendar_can_edit {
+            return json!({"stage":"read-only"});
+        }
+    }
+    submit(m, bytes, state).unwrap_or(json!({"stage":"uncertain"}))
 }
 
 #[richos_command::command]
@@ -122,14 +186,17 @@ pub async fn meeting_calendar_review(
     thread: String,
     id: String,
     action: String,
+    revision: Option<String>,
 ) -> Result<Value, String> {
     if window.label() != "main" {
         return Err(CLOSED.into());
     }
     let m = meetings(&app)?;
-    tauri::async_runtime::spawn_blocking(move || review(&m, &thread, &id, &action))
-        .await
-        .map_err(|_| CLOSED.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        review(&m, &thread, &id, &action, revision.as_deref())
+    })
+    .await
+    .map_err(|_| CLOSED.to_string())?
 }
 
 fn in_conversation(

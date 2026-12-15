@@ -12,6 +12,7 @@ enum Stage {
     Waiting,
     Checking,
     Denied,
+    Noread,
     Wrongaccount,
     Timeout,
     Nobrowser,
@@ -33,6 +34,8 @@ pub struct Connection {
     // accounts. Keep this constraint on retry, even after a failed first pull.
     #[serde(skip)]
     expected: Option<String>,
+    #[serde(skip)]
+    granted: bool,
     #[serde(skip)]
     slot: u64,
     #[serde(skip)]
@@ -132,7 +135,7 @@ impl Meetings {
                 inner.connect = Connection {
                     stage: Stage::Opening,
                     slot: next,
-                    manage: inner.help.calendar_can_edit,
+                    manage: inner.connect.manage,
                     attempt: id,
                     started: Some(Instant::now()),
                     ..Default::default()
@@ -150,7 +153,8 @@ impl Meetings {
             let help = Help {
                 calendar_off: false,
                 calendar_slot: slot,
-                calendar_can_edit: inner.connect.manage,
+                calendar_can_edit: inner.connect.manage && inner.connect.granted,
+                calendar_edit_granted: inner.connect.granted,
                 ..inner.help
             };
             if !inner.connect.accepts(&accounts) {
@@ -205,7 +209,7 @@ impl Meetings {
         self.invalidate_invites();
         self.publish_state();
         drop(self.app.emit("meeting-agenda-changed", ()));
-        if outcome == Stage::Denied {
+        if matches!(outcome, Stage::Denied | Stage::Noread) {
             return_to_settings(&self.app);
         }
     }
@@ -303,7 +307,7 @@ impl Meetings {
                         continue;
                     }
                     if update.stage == Stage::Ready {
-                        c.manage &= update.can_edit.unwrap_or(false);
+                        c.granted = update.can_edit.unwrap_or(false);
                     }
                     if let Some(a) = update.account {
                         c.account = Some(a);
@@ -408,10 +412,15 @@ fn fresh_slot() -> Result<u64, String> {
         .map_err(|_| "Couldn’t start the connection.".into())
 }
 
-// Reuse a disconnected grant only for the same access. Switching either
-// direction gets a fresh grant, leaving the selected account intact on failure.
+// Google may allow more than the CEO currently wants Rich to use.
+// A local switch never expands the underlying grant. Writes also verify
+// the current Keychain token on every request.
+fn covers(help: Help, manage: bool) -> bool {
+    help.calendar_slot != 0 && (!manage || help.calendar_edit_granted || help.calendar_can_edit)
+}
+
 fn needs_consent(help: Help, manage: bool) -> bool {
-    !help.calendar_off || help.calendar_slot == 0 || manage != help.calendar_can_edit
+    !help.calendar_off || !covers(help, manage)
 }
 
 pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, String> {
@@ -464,6 +473,25 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         "reconnect" if !change || inner.connect.changing => true,
         _ => return Err("The calendar changed. Try again.".into()),
     };
+    if action == "access" && covers(inner.help, manage) {
+        let help = Help {
+            calendar_can_edit: manage,
+            calendar_edit_granted: inner.help.calendar_edit_granted || inner.help.calendar_can_edit,
+            ..inner.help
+        };
+        save_preferences(
+            &m.marker,
+            inner.system_audio_seen,
+            inner.monitor.paused(),
+            help,
+        )
+        .map_err(|_| "The setting couldn’t be saved. Try again.".to_string())?;
+        inner.help = help;
+        inner.connect = Connection::default();
+        drop(inner);
+        m.publish_state();
+        return Ok(m.state());
+    }
     let slot = if consent {
         fresh_slot()?
     } else if action == "retry" {
@@ -480,6 +508,7 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
             Stage::Checking
         },
         changing: change,
+        granted: false,
         expected: match action {
             "access" => inner.calendar_accounts.first().cloned(),
             "retry" => inner.connect.expected.clone(),
@@ -509,7 +538,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_saved_connection_is_reused_only_for_matching_access() {
+    fn a_saved_connection_is_reused_only_when_it_covers_the_choice() {
         assert!(needs_consent(Help::default(), false));
         for edit in [false, true] {
             let help = Help {
@@ -519,7 +548,14 @@ mod tests {
                 ..Default::default()
             };
             assert!(!needs_consent(help, edit));
-            assert!(needs_consent(help, !edit));
+            assert_eq!(needs_consent(help, !edit), !edit);
+            let narrowed = Help {
+                calendar_can_edit: false,
+                calendar_edit_granted: true,
+                ..help
+            };
+            assert!(!needs_consent(narrowed, false));
+            assert!(!needs_consent(narrowed, true));
             assert!(needs_consent(
                 Help {
                     calendar_slot: 0,

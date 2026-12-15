@@ -160,6 +160,7 @@ struct Help {
     calendar_off: bool,
     calendar_slot: u64,
     calendar_can_edit: bool,
+    calendar_edit_granted: bool,
     count_after: u64,
     count_shown: Option<u64>,
 }
@@ -208,6 +209,8 @@ pub struct MeetingState {
     pub calendar_managed: bool,
     #[serde(rename = "calendarCanEdit")]
     pub calendar_can_edit: bool,
+    #[serde(rename = "calendarEditGranted")]
+    pub calendar_edit_granted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1050,6 +1053,7 @@ impl Meetings {
             calendar_connect: inner.connect.clone(),
             calendar_managed: inner.help.calendar_slot != 0,
             calendar_can_edit: inner.help.calendar_can_edit,
+            calendar_edit_granted: inner.help.calendar_edit_granted || inner.help.calendar_can_edit,
             calendar_recovery: inner.calendar_recovery.iter().flat_map(|(vendor, accounts)| {
                 accounts.iter().map(|account| {
                     let account = CalendarAccount { vendor: vendor.clone(), account: account.clone() };
@@ -2961,7 +2965,7 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
 pub fn meeting_state(app: AppHandle) -> MeetingState {
     match meetings(&app) {
         Ok(m) => m.state(),
-        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_off: false, calendar_connect: calendar::Connection::default(), calendar_managed: false, calendar_can_edit: false },
+        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_off: false, calendar_connect: calendar::Connection::default(), calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
     }
 }
 
