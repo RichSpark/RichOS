@@ -90,6 +90,7 @@ window.RichMeetingPanel = (function () {
       w: fl.offsetWidth + PAD.left + PAD.right,
       h: fl.offsetHeight + PAD.top + PAD.bottom,
       aside: aside,
+      number: state.number || null,
     });
   }
   fl.addEventListener("transitionend", function (e) { if (e.target === fl) report(); });
@@ -146,11 +147,156 @@ window.RichMeetingPanel = (function () {
         : '<span class="fl-rec-label">' + (starting ? "Starting…" : "Recording meeting") + "</span>") + "</span>" +
       '<button type="button" class="desk-btn fl-stop" data-act="finish">Finish meeting</button>' +
       (starting ? "" : '<span class="fl-rec-time" id="flTime">0:00</span>' +
-        '<button type="button" class="desk-btn desk-btn--primary fl-ask" data-act="ask">Ask Rich</button>') + '</div>' +
+        '<button type="button" class="desk-btn desk-btn--primary fl-ask" data-act="ask" aria-expanded="false">Ask Rich</button>') + '</div>' +
       (f && picking ? pickList(f) : note && !starting ? '<div class="fl-note-fold"><div><p class="fl-note">' + esc(note) + "</p></div></div>" : "") +
       (first ? '<div class="fl-first"><p>Recording and transcription happen on this Mac. To write your notes, RichOS sends the text of the transcript to your AI provider. It does the same with the passages Rich reads when you ask him about a call.</p><button type="button" class="desk-btn" data-act="first-ok">OK</button></div>' : "") +
       '<p class="fl-error" role="status" hidden></p>',
       starting ? "RichBrief: starting meeting notes" : "RichBrief: recording meeting" + (f ? ", " + f.button : ""));
+  }
+
+  function savedPanel() {
+    const actions = [{label:state.ready ? "Open the notes" : "Open the call", act:"open-saved", primary:state.ready}];
+    if (state.failed) actions.unshift({label:"Try again", act:"retry-saved", primary:true});
+    actions.push({label:"Take Notes", act:"take-manual"});
+    card("Recording saved", state.failed ? "The notes could not be finished." :
+      state.ready ? "Notes ready." : "Notes being written…", actions, false);
+    if (!state.ready && !state.failed) {
+      const dot = document.createElement("span");
+      dot.className = "cc-pulse";
+      dot.setAttribute("aria-hidden", "true");
+      fl.querySelector(".fl-sub").prepend(dot);
+    }
+  }
+
+  function failurePanel() {
+    const stopped = new Date(state.stoppedAt).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"});
+    const seconds = Math.max(0, Math.floor((state.stoppedAt - state.startedAt) / 1000));
+    const kept = !state.saved ? "No saved audio could be verified." : seconds < 1 ? "Less than a second was saved." :
+      "The first " + fmt(seconds) + " of audio was saved.";
+    panel("is-rec is-failed has-under",
+      '<div class="fl-rec"><span class="fl-rec-dot" aria-hidden="true"></span>' +
+      '<span class="fl-rec-fold"><span class="fl-rec-label">Not recording</span></span>' +
+      '<button type="button" class="desk-btn fl-stop" data-act="finish">Finish meeting</button>' +
+      '<span class="fl-rec-time">' + fmt(state.saved ? seconds : 0) + '</span>' +
+      '<button type="button" class="desk-btn desk-btn--primary fl-ask" data-act="ask">Ask Rich</button></div>' +
+      '<div class="fl-fail" role="alert"><svg class="rb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>' +
+      '<div><b>Not recording.</b> Stopped at ' + esc(stopped) + ". " + esc(kept) + ' Nothing since then is being kept.</div>' +
+      '<button type="button" class="desk-btn desk-btn--primary" data-act="retry">Try again</button></div>' +
+      '<p class="fl-error" role="status" hidden></p>', "RichBrief: not recording");
+  }
+
+  // Only the CEO's press opens a keyboard-capable panel. The call and
+  // company own the form, including any reply still being read.
+  let question = null, recordingLabel = [];
+  function hideQuestion() {
+    if (!question) return;
+    invoke("meeting_question_focus", {startedAt:question.startedAt, open:false});
+    fl.querySelector(".fl-rec-fold")?.replaceChildren(...recordingLabel);
+    question = null;
+    fl.querySelector(".fl-askbox")?.remove();
+    fl.classList.remove("has-question");
+    fl.querySelector(".fl-ask")?.setAttribute("aria-expanded", "false");
+    armFold(5000);
+    report();
+  }
+
+  function transcriptCounts(c) {
+    if (!c) return "Transcript counts unavailable. Number actually searched unknown.";
+    const date = t => new Date(t).toLocaleDateString("en-US", {month:"short",day:"numeric",year:"numeric"});
+    const dates = c.last ? (c.first === c.last ? date(c.last) : date(c.first) + " to " + date(c.last)) : "";
+    return [c.company, dates, c.full.toLocaleString("en-US") + " transcripts available",
+      c.partial + " partial or flagged", c.missing + " missing", c.incomplete && "List incomplete",
+      "Number actually searched unknown", "Calls with no recording are not counted here."].filter(Boolean).join(" · ");
+  }
+
+  function showQuestion() {
+    if (question) return hideQuestion();
+    const current = question = { startedAt:state.startedAt, company:state.company };
+    const fold = fl.querySelector(".fl-rec-fold");
+    recordingLabel = [...fold.childNodes];
+    fold.innerHTML = '<span class="fl-rec-label">Recording meeting</span>';
+    openFold();
+    fl.classList.add("has-question");
+    fl.querySelector(".fl-ask").setAttribute("aria-expanded", "true");
+    const box = document.createElement("div");
+    box.className = "fl-askbox";
+    box.innerHTML = '<form id="fl-askform"><input id="fl-q" type="text" autocomplete="off" placeholder="Ask Rich about your calls" aria-label="Ask Rich"><button type="submit" class="desk-btn desk-btn--primary">Ask</button></form>';
+    fl.querySelector(".fl-error").before(box);
+    const input = box.querySelector("input");
+    input.focus();
+    report();
+    invoke("meeting_question_focus", {startedAt:current.startedAt, open:true}).then(() => {
+      if (question === current) input.focus();
+    });
+    const submit = box.querySelector("button");
+    box.querySelector("form").onsubmit = async event => {
+      event.preventDefault();
+      const text = input.value.trim();
+      if (question !== current || !text || submit.disabled) return;
+      if (!current.company) return panelError("Pick where this call goes first, then ask Rich.");
+      fl.querySelector(".fl-error").hidden = true;
+      box.querySelector(".fl-answer")?.remove();
+      const result = document.createElement("div");
+      result.className = "fl-answer tl-prose";
+      result.innerHTML = '<p class="fl-wait" role="status"><span class="cc-pulse" aria-hidden="true"></span>One moment</p>';
+      box.append(result);
+      submit.disabled = true;
+      input.value = "";
+      const chat = '<button type="button" class="desk-btn" data-act="conversation">Open chat</button>';
+      const slow = setTimeout(() => {
+        if (question === current && result.querySelector(".fl-wait")) {
+          result.insertAdjacentHTML("beforeend", chat);
+        }
+      }, 20000);
+      try {
+        const response = await tauri.core.invoke("meeting_question_send", {...current,text});
+        if (question !== current) return;
+        clearTimeout(slow);
+        const { answer, thread } = response;
+        const plain = (answer || "").replace(/`(?:brief|meeting)-[^`]*(?:`|$)/g, "").replace(/\*\*/g, "").trim();
+        const [lead,...rest] = plain.split(/\n\s*\n/);
+        result.innerHTML = '<p class="rb-l1">' + esc(lead || "Open the chat to check Rich’s reply.") + '</p>' +
+          '<p class="rb-cov">' + esc(transcriptCounts(response.coverage)) + '</p>' +
+          '<details class="rb-more"><summary>More</summary><div>' + (rest.length ? '<p>' + esc(rest.join("\n\n")) + '</p>' : "") + chat + '</div></details>';
+        const more = result.querySelector("details");
+        more.ontoggle = report;
+        report();
+        const sources = Array.from((answer || "").matchAll(/`(?:brief|meeting)-source ([a-zA-Z0-9._:-]{1,160}) ([1-9]\d{0,6}) ((?:\d{1,2}:)?\d{2}:\d{2})`/g)).slice(0, 6);
+        const passages = await Promise.all(sources.map(async ([,session,line,stamp]) => {
+          const ref = {...current,thread,citation:{session,line:Number(line),stamp}};
+          try {
+            const row = await tauri.core.invoke("meeting_question_passage", {...ref,open:false});
+            return {ref,row};
+          } catch { return null; }
+        }));
+        if (question !== current) return;
+        for (const [i,{ref,row}] of passages.filter(Boolean).sort((a,b) => b.row.startsAt - a.row.startsAt).entries()) {
+          const card = document.createElement("div");
+          card.className = "rb-pass";
+          const date = new Date(row.startsAt).toLocaleDateString("en-US",{month:"short",day:"numeric"});
+          const label = [row.title,row.speaker,ref.citation.stamp].filter(Boolean).join(" · ");
+          card.innerHTML = '<button type="button" class="rb-src"><b>' + esc(date) + " ·</b><span>" + esc(label) +
+            '</span><svg class="rb-go" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>' +
+            '<blockquote>“' + esc(row.words) + '”</blockquote>';
+          if (row.partial) card.append("The meeting record is incomplete.");
+          card.querySelector("button").onclick = () => {
+            if (current === question) tauri.core.invoke("meeting_question_passage", {...ref,open:true}).catch(panelError);
+          };
+          if (!i) result.insertBefore(card, result.querySelector(".rb-cov"));
+          else more.querySelector("div").insertBefore(card, more.querySelector("button[data-act]"));
+        }
+        if (passages.includes(null)) panelError("Rich could not verify one or more sources for this answer.");
+      } catch (error) {
+        if (question !== current) return;
+        if (!input.value) input.value = text;
+        result.remove();
+        panelError(error);
+      } finally {
+        clearTimeout(slow);
+        submit.disabled = false;
+        report();
+      }
+    };
   }
 
   // ---- the recording's clock and fold ----
@@ -165,7 +311,7 @@ window.RichMeetingPanel = (function () {
     stopFold(); if (state.view !== "recording") return;
     foldTimer = setTimeout(function () {
       foldTimer = null;
-      if (picking || fl.classList.contains("has-first") || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
+      if (question || picking || fl.classList.contains("has-first") || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
       fl.classList.add("is-compact"); report();
     }, ms);
   }
@@ -309,17 +455,35 @@ window.RichMeetingPanel = (function () {
       level => tauri.core.invoke("meeting_set_help", {level}));
     report();
   }
+  let countOpen = false;
+  function missed() {
+    const n = state.starts.length;
+    const actions = [{act:"close-count",label:"Close"}];
+    if (!countOpen) actions.unshift({act:"show-count",label:"Show",primary:true});
+    const clock = new Intl.DateTimeFormat("en-US",{hour:"numeric",minute:"2-digit"});
+    const extra = !countOpen ? "" : '<div class="fl-gaps">' + state.starts.map(start =>
+      '<p><span>' + esc(clock.format(start)) + '</span><button type="button" class="desk-btn" data-purpose="' + start +
+      '">On purpose</button></p>').join("") + '</div>';
+    card(n + (n === 1 ? " call today has no notes." : " calls today have no notes."), null, actions, false, extra);
+  }
+
   function render(next) {
     var prev = state; state = next || { view: "hidden" };
+    if (question && (state.view !== "recording" || state.startedAt !== prev.startedAt ||
+        prev.company !== state.company || !same(prev.filing, state.filing))) hideQuestion();
     if (state.view !== "recording") stopClock();
     if (prev.view !== state.view) picking = false;
     if (state.view !== "ask") clearTimeout(doneTimer);
+    if (state.view !== "missed" || prev.number !== state.number) countOpen = false;
     switch (state.view) {
+      case "missed":
+        missed();
+        break;
       case "comparison":
         comparison();
         break;
       case "prompt":
-        if (prev.view === "prompt" && prev.title === state.title && prev.startsAt === state.startsAt && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
+        if (prev.view === "prompt" && prev.number === state.number && prev.title === state.title && prev.startsAt === state.startsAt && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
           // A completed local lookup must not take focus or unfold a set-aside prompt.
           const earlier = fl.querySelector(".fl-earlier");
           if (earlier) earlier.textContent = earlierLabel();
@@ -342,9 +506,29 @@ window.RichMeetingPanel = (function () {
         recPanel(true, null);
         break;
       case "recording":
-        if (prev.view !== "recording" || prev.note !== state.note || prev.startedAt !== state.startedAt || !same(prev.filing, state.filing)) { picking = false; recPanel(false, state.note); armFold(5000); }
+        if (question && prev.note !== state.note) {
+          fl.querySelector(".fl-note-fold")?.remove();
+          if (state.note) fl.querySelector(".fl-askbox").insertAdjacentHTML("beforebegin",
+            '<div class="fl-note-fold"><div><p class="fl-note">' + esc(state.note) + '</p></div></div>');
+        } else if (prev.view !== "recording" || prev.note !== state.note || prev.startedAt !== state.startedAt || !same(prev.filing, state.filing)) {
+          picking = false; recPanel(false, state.note); armFold(5000);
+        }
         if (prev.finding !== state.finding || (!!state.finding !== !!fl.querySelector(".fl-finding"))) findingLine();
         startClock(state.startedAt);
+        break;
+      case "retained": {
+        const when = new Date(state.stoppedAt).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"});
+        const seconds = Math.floor((state.stoppedAt - state.startedAt) / 1000);
+        const length = seconds % 60 ? fmt(seconds) : seconds / 60 + (seconds === 60 ? " minute" : " minutes");
+        card("Recording failed at " + when, (seconds ? "Saved: the first " + length + "." : "Saved less than a second.") + " Nothing after that.",
+          [{label:"Open what was saved", act:"open-saved",primary:true},{label:"Take Notes",act:"take-manual"}],false);
+        break;
+      }
+      case "saved":
+        if (prev.view !== "saved" || !same(prev,state)) savedPanel();
+        break;
+      case "failed":
+        failurePanel();
         break;
       case "problem":
         card(state.title, state.sub, state.actions || [], false);
@@ -363,6 +547,16 @@ window.RichMeetingPanel = (function () {
     var current = fl.querySelector('.fl-pick-o[aria-selected="true"]'); if (current) current.focus();
   }
   fl.addEventListener("click", function (e) {
+    const purpose = e.target.closest("[data-purpose]");
+    if (purpose && state.view === "missed") {
+      const number = state.number;
+      purpose.disabled = true;
+      return tauri.core.invoke("meeting_gap_private", {start:Number(purpose.dataset.purpose)}).catch(why => {
+        if (state.view !== "missed" || state.number !== number) return;
+        purpose.disabled = false;
+        panelError(why);
+      });
+    }
     var pick = e.target.closest("[data-pick]");
     if (pick) {
       var f = state.filing; picking = false;
@@ -389,10 +583,25 @@ window.RichMeetingPanel = (function () {
       armFold(5000);
       return;
     }
-    if (act === "pick") { picking = !picking; openFold(); redraw(); return; }
+    if (act === "ask" && state.view === "recording") return showQuestion();
+    if (act === "conversation") return tauri.core.invoke("meeting_answer",
+      {answer:"ask", startedAt:state.startedAt}).catch(panelError);
+    if (act === "pick") { hideQuestion(); picking = !picking; openFold(); redraw(); return; }
+    if (act === "show-count") { countOpen = true; return missed(); }
+    if (act === "close-count") return invoke("meeting_close_count", {number:state.number});
     if (act === "later" || act === "done") { clearTimeout(doneTimer); return invoke("meeting_question_done"); }
     if (act === "earlier") {
       return tauri?.core.invoke("meeting_earlier", {prompt:state.prompt}).catch(panelError);
+    }
+    if ((state.view === "saved" || state.view === "retained") && ["open-saved","retry-saved","take-manual"].includes(act)) {
+      const receipt = state;
+      const [cmd,args] = act === "open-saved" ? ["meeting_open_saved",{call:state.call}] :
+        act === "retry-saved" ? ["meeting_retry_call",{call:state.call,company:state.company}] :
+        ["meeting_start_or_stop",{intent:"start"}];
+      b.disabled = true;
+      return tauri?.core.invoke(cmd,args).catch(why => {
+        if (receipt === state) panelError(why);
+      }).finally(() => { b.disabled = false; });
     }
     if (act === "open-call") {
       clearTimeout(doneTimer);
@@ -402,7 +611,7 @@ window.RichMeetingPanel = (function () {
     if (act === "review" || act === "dismiss") {
       return tauri?.core.invoke("meeting_finding", {id:state.finding, dismiss:act === "dismiss"}).catch(panelError);
     }
-    if (act === "finish" || act === "ask") {
+    if (act === "finish" || act === "ask" || act === "retry" && state.view === "failed") {
       var error = fl.querySelector(".fl-error");
       error.hidden = true;
       // Finish names the recording on the panel: a repeated or late press is ignored by Rust
@@ -424,6 +633,7 @@ window.RichMeetingPanel = (function () {
     if (picking && !e.target.closest(".fl-pick") && !e.target.closest("[data-act='pick']")) { picking = false; redraw(); }
   });
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && question) { hideQuestion(); return; }
     if (e.key === "Escape" && state.view === "comparison") return invoke("meeting_close_comparison");
     if (e.key === "Escape" && picking) { picking = false; redraw(); return; }
     // Escape does what Not this one does (round 25.1): the bar, never a dismissal.

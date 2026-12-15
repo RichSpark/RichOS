@@ -1054,7 +1054,7 @@ pub fn unfinished_filing(corpus: &Path) -> Vec<(PathBuf, bool)> {
         }
         let id = first.file_name()?.to_string_lossy().into_owned();
         let open = calls.get(&id).is_none_or(|c| c.held() && c.question.is_none());
-        open.then(|| (first, !states.iter().any(|s| s.delivered)))
+        open.then(|| (first, !states.iter().any(|s| s.delivered || s.filed)))
     }).collect()
 }
 
@@ -1639,7 +1639,7 @@ mod tests {
         let delivered = BriefState { delivered: true, ..Default::default() };
         let failed = BriefState { failure_said: true, ..Default::default() };
         // Notes made, RichOS closed before the call reached the record or before its question.
-        let unrecorded = recording("2026-12-11T09-00-00Z--a", Filing::held(None, None), delivered.clone());
+        let unrecorded = recording("2026-12-11T09-00-00Z--a", Filing::held(None, None), BriefState {filed:true,..Default::default()});
         let unasked = recording("2026-12-11T10-00-00Z--b", Filing::held(Some(("lumen".into(), "northwind".into())), None), delivered.clone());
         let no_notes = recording("2026-12-11T11-00-00Z--c", Filing::held(None, None), failed);
         // Asked already; filed already; notes still to make; filed under a company from the start.

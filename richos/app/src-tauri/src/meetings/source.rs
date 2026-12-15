@@ -24,7 +24,7 @@ pub(super) fn seconds(stamp: &str) -> Option<u64> {
     }
 }
 
-fn passage(text: &str, line: usize, stamp: &str) -> Option<(String, String, u64)> {
+pub(super) fn passage(text: &str, line: usize, stamp: &str) -> Option<(String, String, u64)> {
     passage_line(text.lines().nth(line.checked_sub(1)?)?, stamp)
 }
 
@@ -205,33 +205,21 @@ pub fn meeting_passage(
     stamp: String,
     play: bool,
 ) -> Result<Value, String> {
-    let missing = "The source is unavailable. Check the original meeting record.";
     let m = meetings(&app)?;
     let (entity, zone) = bound(&m, &thread)?;
-    if !valid_name(&session) {
-        return Err(missing.into());
+    let mut value = verified(&app, &entity, &zone, &session, line, &stamp)?;
+    if !play && value["partial"] == false {
+        if let Some(action) = crate::call_filing_host::get(&app).and_then(|calls| {
+            calls.sourced_action(&entity, value["call"].as_str()?,
+                &format!("`meeting-source {session} {line} {stamp}`"))
+        }) {
+            value["action"] = action;
+        }
     }
-    let dir = zone.join(&session);
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-        return Err(missing.into());
-    }
-    let facts = meeting_notes::read_facts(&dir)
-        .filter(|f| f.entity.as_ref() == Some(&entity))
-        .ok_or(missing)?;
-    let text = transcript(&dir).map_err(|_| missing)?;
-    let (speaker, words, second) = passage(&text, line, &stamp).ok_or(missing)?;
-    let measured = measured_clip(&dir, &text, line, second);
-    let (start, end) = measured.unwrap_or((second, second + 30_000));
-    let audio = FileVersion::capture_recording(&meeting_notes::recording_file(&dir)).ok();
-    // Use the recording facts, never a model-supplied date or company.
-    // Opening the transcript will check the current list and home again.
     bound(&m, &thread)?;
-    let mut value = json!({"title":facts.title.unwrap_or_else(|| "Meeting".into()), "date":facts.date_line,
-        "call":facts.continues.as_deref().unwrap_or(&session),"companyId":entity,"startsAt":facts.started_at,
-        "speaker":speaker,"words":words,"startMs":start,"endMs":end,"approximate":measured.is_none(),"partial":!facts.warnings.is_empty(),
-        "available":audio.is_some(),"recording":capturing(&app)});
     if play {
-        let (path, version) = audio.ok_or("Recording unavailable. The quote is still here.")?;
+        let (path, version) = FileVersion::capture_recording(&meeting_notes::recording_file(&zone.join(&session)))
+            .ok().ok_or("Recording unavailable. The quote is still here.")?;
         bound(&m, &thread)?;
         let inner = m.inner.lock().unwrap();
         if inner.audio_busy() {
@@ -244,9 +232,37 @@ pub fn meeting_passage(
     Ok(value)
 }
 
+// Caller verifies the conversation before and after reading. A live question
+// is scoped to the recording even when a different document stays in front.
+pub(super) fn verified(app: &AppHandle, entity: &str, zone: &Path, session: &str, line: usize, stamp: &str) -> Result<Value, String> {
+    let missing = "The source is unavailable. Check the original meeting record.";
+    if !valid_name(session) {
+        return Err(missing.into());
+    }
+    let dir = zone.join(session);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return Err(missing.into());
+    }
+    let facts = meeting_notes::read_facts(&dir)
+        .filter(|f| f.entity.as_deref() == Some(entity))
+        .ok_or(missing)?;
+    let text = transcript(&dir).map_err(|_| missing)?;
+    let (speaker, words, second) = passage(&text, line, stamp).ok_or(missing)?;
+    let measured = measured_clip(&dir, &text, line, second);
+    let (start, end) = measured.unwrap_or((second, second + 30_000));
+    let audio = FileVersion::capture_recording(&meeting_notes::recording_file(&dir)).ok();
+    // Use the recording facts, never a model-supplied date or company.
+    // Opening the transcript will check the current list and home again.
+    let value = json!({"title":facts.title.unwrap_or_else(|| "Meeting".into()), "date":facts.date_line,
+        "call":facts.continues.as_deref().unwrap_or(session),"companyId":entity,"startsAt":facts.started_at,
+        "speaker":speaker,"words":words,"startMs":start,"endMs":end,"approximate":measured.is_none(),"partial":!facts.warnings.is_empty(),
+        "available":audio.is_some(),"recording":capturing(app)});
+    Ok(value)
+}
+
 const SOURCE_MISSING: &str = "This passage is no longer available. Reopen the call.";
 
-fn transcript(dir: &Path) -> Result<String, String> {
+pub(super) fn transcript(dir: &Path) -> Result<String, String> {
     let path = dir.join(meeting_notes::TRANSCRIPT_FILE);
     if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 16_000_000) {
         return Err(SOURCE_MISSING.into());
@@ -318,7 +334,7 @@ pub fn call_history_play(
                 let (_, _, second) = passage(&text, line, &stamp).ok_or(SOURCE_MISSING)?;
                 let (path, version) =
                     FileVersion::capture_recording(&meeting_notes::recording_file(&dir))
-                        .map_err(|_| "Recording unavailable. The quote is still here.")?;
+                        .ok().ok_or("Recording unavailable. The quote is still here.")?;
                 Ok((
                     path,
                     version,

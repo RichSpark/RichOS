@@ -20,6 +20,8 @@ pub struct RecordedCall {
     pub notes_ready: bool,
     pub counts: Option<(usize, usize)>,
     pub interrupted: bool,
+    /// End of each prematurely stopped recording and the next actual start.
+    pub breaks: Vec<(u64, Option<u64>)>,
     pub failed: bool,
 }
 
@@ -229,9 +231,13 @@ impl History {
                     .or(preview)
                     .unwrap_or_else(|| "Call".into());
                 let notes_ready = regular(&folder.join(notes::BRIEF_FILE));
-                let failed = !notes_ready
-                    && regular(&folder.join(notes::STATE_FILE))
-                    && notes::read_state(&folder).failure_said;
+                // A failed rejoin still needs Retry even with an older brief.
+                let failed = parts.iter().any(|part| {
+                    let dir = dir.join(&part.id);
+                    (!notes_ready || part.facts.continues.is_some() || !part.transcript)
+                        && regular(&dir.join(notes::STATE_FILE))
+                        && notes::read_state(&dir).failure_said
+                });
                 history.calls.push(RecordedCall {
                     id,
                     company: company.map(str::to_owned),
@@ -243,6 +249,11 @@ impl History {
                     notes_ready,
                     counts,
                     failed,
+                    breaks: parts.iter().enumerate().filter_map(|(i, part)| {
+                        let facts = &part.facts;
+                        (facts.ended_at != 0 && facts.warnings.iter().any(|w| w == notes::ENDED_BY_ITSELF_WARNING))
+                            .then(|| (facts.ended_at, parts.get(i+1).map(|next| next.facts.started_at)))
+                    }).collect(),
                     interrupted: parts
                         .iter()
                         .any(|p| p.facts.stopped_early || !p.facts.warnings.is_empty()),
@@ -321,6 +332,29 @@ impl RecordedCall {
         upcoming: &Meeting,
         mine: &BTreeSet<String>,
     ) -> bool {
+        self.matches_invitation(company, event, upcoming, mine, true)
+    }
+
+    // A distinctive title can narrow a list. Only a series, the same
+    // invitation or a known address can carry evidence into a review.
+    pub fn linked_to(
+        &self,
+        company: &str,
+        event: &str,
+        upcoming: &Meeting,
+        mine: &BTreeSet<String>,
+    ) -> bool {
+        self.matches_invitation(company, event, upcoming, mine, false)
+    }
+
+    fn matches_invitation(
+        &self,
+        company: &str,
+        event: &str,
+        upcoming: &Meeting,
+        mine: &BTreeSet<String>,
+        allow_title: bool,
+    ) -> bool {
         if company.is_empty()
             || self.company.as_deref() != Some(company)
             || !matches_home(&self.facts, Some(company))
@@ -331,7 +365,7 @@ impl RecordedCall {
         }
         let Some(past) = self.facts.filing.as_ref().and_then(|f| f.meeting.as_ref()) else {
             return (!event.trim().is_empty() && self.facts.event_id.as_deref() == Some(event))
-                || (self.facts.title.as_deref() == Some(&upcoming.title)
+                || (allow_title && self.facts.title.as_deref() == Some(&upcoming.title)
                     && distinctive(&upcoming.title));
         };
         if upcoming
@@ -344,7 +378,7 @@ impl RecordedCall {
         let invited = upcoming.others(mine);
         past.others(mine)
             .iter()
-            .any(|p| invited.iter().any(|q| q.email == p.email))
+            .any(|p| invited.iter().any(|q| p.email.contains('@') && q.email == p.email))
     }
 
     /// Only attach conversation, invitation and filing data from this same home.
@@ -506,6 +540,7 @@ mod tests {
         assert!(!matches(&row, &next)); // display name alone
         row.facts.title = Some(next.title.clone());
         assert!(matches(&row, &next));
+        assert!(!row.linked_to("a", "event", &next, &BTreeSet::new()));
         assert!(!row.earlier_for("b", "event", &next, &BTreeSet::new()));
         assert!(!row.earlier_for(
             "a",
@@ -532,6 +567,7 @@ mod tests {
         }
         row.facts.event_id = Some("event".into());
         assert!(matches(&row, &next));
+        assert!(row.linked_to("a", "event", &next, &BTreeSet::new()));
         let me = Person::new("me@example.org", "Me");
         next.attendees = vec![me.clone(), Person::new("lee@new.example", "Lee")];
         next.series = Some("next".into());
@@ -546,6 +582,7 @@ mod tests {
         assert!(!matches(&row, &next)); // names, self and old event id cannot override different guests
         next.series = past.series.take();
         assert!(matches(&row, &next));
+        assert!(row.linked_to("a", "event", &next, &BTreeSet::new()));
         next.series = None;
         next.attendees[1] = Person::new("lee@old.example", "L");
         assert!(matches(&row, &next));
@@ -575,6 +612,21 @@ mod tests {
         f.add(Some("a"), "later", 2, Some("first"));
         fs::rename(&first, first.with_file_name("moved")).unwrap();
         assert!(source("later").is_err());
+    }
+
+    #[test]
+    fn stopped_audio_keeps_the_actual_gap_across_retry() {
+        let f = Fixture::new();
+        let first = f.add(Some("a"), "first", 100, None);
+        let mut facts = notes::read_facts(&first).unwrap();
+        facts.warnings.push(notes::ENDED_BY_ITSELF_WARNING.into());
+        notes::write_facts(&first, &facts).unwrap();
+        assert_eq!(f.read().calls[0].breaks, [(105, None)]);
+        f.add(Some("a"), "next", 500, Some("first"));
+        let h = f.read();
+        assert_eq!(h.calls.len(), 1);
+        assert!(h.calls[0].interrupted);
+        assert_eq!(h.calls[0].breaks, [(105, Some(500))]);
     }
 
     #[test]

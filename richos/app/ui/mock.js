@@ -4142,6 +4142,7 @@
           return structuredClone(codexReviews);
         // MEETING NOTES (meetings.rs): the main window's view, the manual start/stop and the pause.
         case "call_history_rendered": return null;
+        case "meeting_gap_private": throw new Error("No matching call.");
         case "call_history_search":
         case "call_history_rows": return { rows: [], unavailable: 0 };
         case "meeting_state":
@@ -5928,6 +5929,7 @@
 
   // --- dev-only test hooks, exercised by a headless check, never by real users ----------
   window.__RICHOS_MOCK__ = {
+    raiseNotice() { emit("meeting-notice-changed",null); },
     callFiled(id) { emit("call-filing", id); },
     callNotesChanged(call) { emit("call-notes-changed", {call, source:"callPage"}); },
     richpassChanged(view) { emit("rich://richpass", view); },

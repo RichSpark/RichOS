@@ -86,18 +86,14 @@ async function main() {
     await page.close();
   });
 
-  await run.check("while notes are prepared, the quiet status sits at the foot of the conversation, and goes", async () => {
+  await run.check("normal processing belongs to RichBrief and leaves the open conversation alone", async () => {
     const page = await open("dark", {});
-    assert(await page.locator("#mn-status").isHidden(), "no status before a recording ends");
-    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({ processing: "preparing" }));
-    await page.waitForSelector("#mn-status:not([hidden])");
-    assertEqual(await text(page, "#mn-status"), "Preparing your meeting notes…");
-    const after = await page.evaluate(() => document.getElementById("mn-status").previousElementSibling.id);
-    assertEqual(after, "messages", "it follows the conversation's messages");
-    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({ processing: "waiting-model" }));
-    assertEqual(await text(page, "#mn-status"), "Recording saved. Finishing setup for your notes…");
-    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({ processing: null }));
-    await page.waitForSelector("#mn-status[hidden]", { state: "attached" });
+    const before = await text(page, "#messages");
+    for (const processing of ["preparing", "waiting-model", null]) {
+      await page.evaluate(value => window.__RICHOS_MOCK__.meetingSet({processing:value}), processing);
+      assertEqual(await text(page, "#messages"),before);
+      assertEqual(await page.locator("#mn-status").count(),0);
+    }
     await page.close();
   });
 
@@ -202,7 +198,7 @@ async function main() {
             for (const p of chain) { const c = parse(getComputedStyle(p).backgroundColor); if (!c) failures.push({ unparsed: getComputedStyle(p).backgroundColor }); else bg = C.compositeOver(c, bg); } return bg; };
           const ratio = (paint, on) => { const bg = ground(on), c = parse(paint); if (!c) { failures.push({ unparsed: paint }); return 0; } return C.round2(C.contrastRatio(C.compositeOver(c, bg), bg)); };
           let worstText = 99, nodes = 0;
-          const roots = ["set-meeting", "mn-paused-chip", "mn-status"].map(id => document.getElementById(id)).filter(e => e && !e.hidden);
+          const roots = ["set-meeting", "mn-paused-chip"].map(id => document.getElementById(id)).filter(e => e && !e.hidden);
           for (const root of roots) {
             for (const e of [root, ...root.querySelectorAll("*")]) {
               if (!e.getClientRects().length || e.closest("[hidden]")) continue;
@@ -218,8 +214,6 @@ async function main() {
           ind.switch = sw.getAttribute("aria-checked") === "true" ? ratio(sst.backgroundColor, sw.parentElement) : ratio(sst.borderTopColor, sw.parentElement);
           const chip = document.getElementById("mn-paused-chip");
           if (!chip.hidden) ind.chipDot = ratio(getComputedStyle(chip.querySelector(".dot")).backgroundColor, chip);
-          const status = document.getElementById("mn-status");
-          if (!status.hidden) ind.workingDot = ratio(getComputedStyle(status.querySelector(".working-dot")).backgroundColor, status);
           const glyph = document.querySelector("#mn-start svg");
           ind.glyph = ratio(getComputedStyle(glyph).color, glyph.parentElement);
           for (const [k, v] of Object.entries(ind)) if (v < 3) failures.push({ indicator: k, ratio: v });
@@ -274,6 +268,9 @@ async function main() {
     const matrix = await table.locator("tbody tr").evaluateAll(rows=>rows.map(r=>Array.from(r.querySelectorAll("td"),c=>c.textContent)));
     assertEqual(matrix.slice(0,3), Array(3).fill(["Yes","Yes","Yes"]));
     assertEqual(matrix[3],["No","Yes","Yes"]);
+    assertEqual(matrix[5],["No","Yes","Yes"]);
+    assertEqual(matrix[6],["No","No","Yes"]);
+    assertEqual(await table.locator("tbody tr").last().locator("th").textContent(),"Flag conflicting decisions proactively");
     await page.evaluate(()=>{
       const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
       bridge.invoke=(cmd,args)=>cmd==="meeting_set_help" ? Promise.reject(Error()) : invoke(cmd,args);
@@ -850,6 +847,33 @@ async function main() {
     await page.close();
   });
 
+  await run.check("older notes keep their links and editable items even with missing or mismatched sections", async () => {
+    const page = await open("light", {});
+    for (const partial of [false,true]) {
+      await page.evaluate(async partial => {
+        const host = document.createElement("div");
+        host.id = "old-record";
+        const first = '<p><strong>Decisions:</strong> Agreed. <button class="cc-source">Source 02:04</button></p>';
+        const other = partial ? '<p><strong>Your actions:</strong></p><ul><li>Send both</li></ul>' : '<p>Send both</p>';
+        host.innerHTML = '<div class="tl-prose">' + first + other + '</div><div class="actions"></div>';
+        document.body.append(host);
+        const actions = host.querySelector(".actions");
+        const notes = "**Decisions:** Agreed. Source 02:04\n\n**Your actions:**\n- Send by May 4.\n- Send the rest.";
+        await window.RichCallActions.notes(actions, {id:"old",companyId:"west",title:"Review"}, notes);
+      },partial);
+      const host = page.locator("#old-record");
+      assertEqual(await host.locator(".cc-source").count(),1);
+      assertEqual(await host.getByRole("button",{name:"Correct",exact:true}).count(),3);
+      assertEqual(await host.getByRole("button",{name:"Done",exact:true}).count(),1);
+      const dated = host.locator(".ca-line").filter({hasText:"Send by May 4."});
+      assertEqual(await dated.getByText("Done",{exact:true}).count(),1);
+      await dated.getByText("Correct",{exact:true}).click();
+      assertEqual(await host.getByLabel("Correct this line").inputValue(),"Send by May 4.");
+      await host.evaluate(n=>n.remove());
+    }
+    await page.close();
+  });
+
   await run.check("search separates similar invitation names without mixing companies", async () => {
     const page = await open("dark", {});
     await page.evaluate(() => {
@@ -899,6 +923,112 @@ async function main() {
     assertEqual(await page.locator("button.cc-call").count(),1);
     await page.getByRole("button",{name:"Without full notes"}).click();
     assertEqual(await page.locator(".cc-call").count(),0);
+    await page.close();
+  });
+
+  await run.check("an interrupted recording shows one receipt with only the material actually saved", async () => {
+    for (const missing of [0, 1]) {
+      const page = await open(missing ? "light" : "dark", {});
+      await page.evaluate(missing => {
+        const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+        const at = new Date().setHours(10,0,0,0);
+        bridge.invoke = async (cmd,args) => {
+          if (cmd === "call_history_rows") return {rows:[{id:"first",title:"Planning",companyId:"a",
+            companyName:"West",startsAt:at,endsAt:at+720000,ready:false,recordings:1,missing,
+            failed:true,interrupted:true,breaks:[[at+720000,null]]}]};
+          if (cmd === "meeting_retry_call") return;
+          return invoke(cmd,args);
+        };
+      },missing);
+      await page.click("#nr-brief");
+      await page.click(".cc-call");
+      const receipt = page.locator(".cc-sheet .cc-box");
+      await receipt.waitFor();
+      assertEqual(await receipt.count(),1);
+      assertEqual(await page.locator(".cc-sheet .cc-notes-heading").count(),0);
+      assertEqual(await page.locator(".cc-sheet .cc-transcript").count(),missing ? 0 : 1);
+      const text = await receipt.innerText();
+      assert(text.includes("10:00:00") && text.includes("Not saved: anything after 10:12:00"),text);
+      assertEqual(text.includes("Saved: audio and transcript"),!missing);
+      await receipt.getByRole("button",{name:"Try again"}).click();
+      await receipt.getByText("Writing your notes…").waitFor();
+      assert((await receipt.innerText()).includes("The recording failed at"),"the receipt remains during retry");
+      await page.close();
+    }
+  });
+
+  await run.check("a resumed call still identifies the recording break on its page", async () => {
+    const page = await open("light", {});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const at = new Date().setHours(10,0,0,0);
+      bridge.invoke = async (cmd,args) => {
+        if (cmd === "call_history_rows") return {rows:[{id:"first",title:"Planning",companyId:"a",
+          companyName:"West",startsAt:at,endsAt:at+600000,ready:true,recordings:2,missing:0,
+          interrupted:true,breaks:[[at+61000,at+184000]]}]};
+        if (cmd === "call_history_notes") return "A saved note.";
+        return invoke(cmd,args);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.getByRole("button",{name:"Without full notes"}).click();
+    await page.waitForSelector(".cc-call .is-part");
+    assert((await page.locator(".cc-call-st").innerText()).includes("partial"),"unresolved break");
+    await page.click(".cc-call");
+    await page.waitForSelector(".cc-sheet .cc-box.is-bad");
+    const text = await page.locator(".cc-box.is-bad").innerText();
+    assert(text.includes("10:01:01") && text.includes("10:03:04"),"both observed boundaries");
+    await page.close();
+  });
+
+  await run.check("unrecorded calls stay out of companies and On purpose removes the invitation", async () => {
+    const page = await open("dark", {});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const at = new Date().setHours(10,0,0,0);
+      let tries = 0;
+      const gaps = ["private","unknown","unanswered","failed"].map((gap,i) =>
+        ({gap,startsAt:at+i*600000,endsAt:at+i*600000+300000}));
+      Object.assign(gaps[2],{app:"Zoom",calendarTitle:"Review <draft>"});
+      bridge.invoke = async (cmd,args) => {
+        if (cmd === "call_history_rows") return {
+          gaps:structuredClone(gaps),
+          rows:[{id:"original",title:"Planning",companyId:"a",companyName:"West",startsAt:at-60000,endsAt:at,ready:true,recordings:1,missing:0}]
+        };
+        if (cmd === "meeting_gap_private" && args.start === gaps[2].startsAt) {
+          if (++tries === 1) throw Error();
+          gaps[2] = {gap:"private", startsAt:args.start,endsAt:gaps[2].endsAt};
+          return;
+        }
+        return invoke(cmd,args);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.waitForSelector(".cc-call.is-unanswered");
+    await page.getByRole("button",{name:"West",exact:true}).click();
+    assertEqual(await page.locator(".cc-call-h b").allTextContents(),["Planning"]);
+    await page.getByRole("button",{name:"Without full notes"}).click();
+    assertEqual(await page.locator(".cc-call-h b").allTextContents(),["Private","Call","Call in Zoom","Call"]);
+    assertEqual(await page.locator(".cc-call-co svg").count(),0);
+    for (const kind of ["private","unknown","failed"]) {
+      await page.click(".cc-call.is-"+kind);
+      await page.waitForSelector(".cc-sheet .cc-box");
+      assertEqual(await page.locator(".cc-box button").count(),0);
+      assertEqual(await page.locator(".cc-sheet .cc-record").count(),0);
+      await page.click(".cc-sheet [data-cc-back]");
+    }
+    await page.click(".cc-call.is-unanswered");
+    await page.waitForSelector(".cc-box");
+    assert((await page.locator(".cc-box").textContent()).includes("Review <draft>"));
+    await page.click(".cc-box button");
+    await page.waitForSelector('.cc-box [role="alert"]');
+    await page.click(".cc-box button");
+    await page.waitForSelector(".cc-sheet h2:text-is('Private')");
+    assertEqual(await page.locator(".cc-box button").count(),0);
+    assertEqual(await page.locator(".cc-sheet").textContent().then(t => /Zoom|Review/.test(t)),false);
+    await page.click(".cc-sheet [data-cc-back]");
+    assertEqual(await page.locator(".cc-call.is-private").count(),2);
+    assertEqual(await page.locator(".cc-call.is-unanswered").count(),0);
     await page.close();
   });
 
@@ -1067,6 +1197,142 @@ async function main() {
     await page.close();
   });
 
+  await run.check("Taking notes on a first meeting keeps the reason and a way to find calls", async () => {
+    const page = await open("light", {});
+    await page.evaluate(() => {
+      const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
+      bridge.invoke=async (cmd,args)=>{
+        if (cmd==="call_history_rows") return {
+          companies:[{id:"a",name:"Able"},{id:"b",name:"Baker"}],
+          rows:["a","b"].map(id=>({id,companyId:id,title:"Other",startsAt:10,endsAt:20,ready:true,recordings:1})),
+          earlier:window.started ? {expired:true,company:null,ids:[],reason:"Changed"} :
+            {company:"b",ids:[],reason:"No reliable match."}};
+        if (cmd==="call_history_rendered") return;
+        return invoke(cmd,args);
+      };
+      window.RichCallFiling.openEarlier("",[],7);
+    });
+    const question=page.getByRole("button",{name:"What might blindside me?"});
+    await question.waitFor();
+    await page.evaluate(()=>{
+      window.started=true;
+      window.__RICHOS_MOCK__.meetingSet({recording:true,startedAt:Date.now()});
+    });
+    await question.waitFor({state:"detached"});
+    await page.evaluate(()=>window.RichCallFiling.loadHistory());
+    assertEqual(await page.locator(".cc-call").count(),0);
+    assertEqual(await page.locator(".cc-earlier-options [role=status]").textContent(),"No reliable match.");
+    await page.getByRole("button",{name:"Find earlier calls"}).click();
+    await page.waitForSelector("#cc-query:focus");
+    assertEqual(await page.locator(".cc-call").count(),1);
+    assertEqual(await page.locator(".cc-call").getAttribute("data-cc-row"),"b");
+    assertEqual(await page.locator(".cc-earlier-options").count(),0);
+    await page.close();
+  });
+
+  await run.check("a quiet count waits on the shelf with no names until explicitly opened",async () => {
+    const page = await open("dark",{});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke=bridge.invoke.bind(bridge);
+      bridge.invoke=async (cmd,args) => {
+        if(cmd==="meeting_show_count") {window.openedCount=true;return;}
+        return invoke(cmd,args);
+      };
+      window.__RICHOS_MOCK__.meetingSet({unansweredCount:2});
+    });
+    const row=page.locator("#rail-nav .cc-needs-row button").filter({hasText:"2 calls today have no notes."});
+    await row.waitFor();
+    await row.click();
+    assert(await page.evaluate(()=>window.openedCount));
+    await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({recording:true,unansweredCount:0}));
+    await row.waitFor({state:"detached"});
+    await page.close();
+  });
+
+  await run.check("Retry stays on the saved call with or without a conversation", async () => {
+    for (const companyId of [null, "co"]) {
+      const page = await open("dark", {});
+      await page.evaluate(companyId => {
+        const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+        window.retries = [];
+        const at = Date.now()-60000;
+        bridge.invoke = async (cmd,args) => {
+          if (cmd === "call_history_rows") return {
+            rows:[{id:"one",title:"Workshop",startsAt:at,endsAt:at+1000,companyId,recordings:1,missing:0,failed:true}]
+          };
+          if (cmd === "call_history_notes") return null;
+          if (cmd === "meeting_retry_call") {
+            window.retries.push(args);
+            if (window.retries.length === 1) throw Error();
+            return;
+          }
+          return invoke(cmd,args);
+        };
+      },companyId);
+      await page.click("#nr-brief");
+      await page.click(".cc-call");
+      const request = page.locator(".cc-sheet .cc-box.is-bad button");
+      await request.click();
+      await page.getByText(/Could not restart these notes/).waitFor();
+      await request.click();
+      await page.locator(".cc-sheet .cc-box.is-bad").getByText(/Writing your notes/).waitFor();
+      const attempt = {call:"one",company:companyId};
+      assertEqual(await page.evaluate(()=>window.retries),[attempt,attempt]);
+      assertEqual(await request.count(),0);
+      await page.close();
+    }
+  });
+
+
+  await run.check("a decision opens from Needs you over a previous search without taking the memo", async () => {
+    const page = await open("light",{});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      let raised = false;
+      const rows = [2,1].map(i => ({id:"c"+i, title:"Change "+i, companyId:"acme",companyName:"Acme",
+        startsAt:Date.UTC(2026,5,i),endsAt:Date.UTC(2026,5,i)+30000,recordings:1,ready:true}));
+      window.raiseChange = () => {raised = true; window.__RICHOS_MOCK__.raiseNotice();};
+      bridge.invoke = async (cmd,args) => {
+        if (cmd==="meeting_notice") {
+          if (!raised) return null;
+          if (!args.key) return {key:"pair"};
+          if (args.dismiss) {raised=false; return {dismissed:true};}
+          return {key:"pair",points:rows.map((row,i)=>({...row,at:row.startsAt,words:i?"Prior schedule":"Changed schedule",
+            passage:{line:1,stamp:"00:03",session:row.id}}))};
+        }
+        if (cmd==="call_history_rows") return {rows,companies:[{id:"acme",name:"Acme"}]};
+        if (cmd==="call_history_search") return {rows:[]};
+        if (cmd==="call_history_notes") return "Call";
+        if (cmd==="call_history_transcript") return [{session:args.call,lines:[{line:1,stamp:"00:03",words:"Actual wording"}]}];
+        return invoke(cmd,args);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.fill("#cc-query","Unrelated");
+    await page.getByText(/No calls match/).waitFor();
+    await page.evaluate(()=>window.RichNavRail.showPage("chats"));
+    await page.fill("#input","Pricing memo");
+    await page.evaluate(()=>window.raiseChange());
+    const route = page.locator("#rail-nav .cc-needs-row button").filter({hasText:"From Rich today"});
+    await route.waitFor();
+    assert(await page.evaluate(()=>document.activeElement.id==="input"));
+    assertEqual(await page.inputValue("#input"),"Pricing memo");
+    assert(!(await page.innerText("body")).includes("Changed schedule"));
+    await route.click();
+    await page.locator(".cc-brief").waitFor();
+    const note=await page.innerText(".cc-brief");
+    assert(note.includes("Changed schedule") && note.indexOf("Changed schedule")<note.indexOf("Prior schedule"), note);
+    await page.locator(".cc-brief-src").first().click();
+    await page.locator(".cc-sheet").getByText("Actual wording").waitFor();
+    await page.locator(".cc-sheet .cc-back").click();
+    await page.locator(".cc-brief").getByText("Got it").click();
+    await route.waitFor({state:"detached"});
+    assertEqual(await page.inputValue("#cc-query"),"Unrelated");
+    await page.evaluate(()=>window.RichNavRail.showPage("chats"));
+    assertEqual(await page.inputValue("#input"),"Pricing memo");
+    await page.close();
+  });
+
   await run.check("Ask Rich fixes the company before sending, including for an empty search", async () => {
     const page = await open("light", {});
     await page.evaluate(() => {
@@ -1079,7 +1345,13 @@ async function main() {
       const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
       window.sentQuestions=[];
       bridge.invoke=async (cmd,args)=>{
-        if (cmd==="call_history_rows") return {companies,rows};
+        if (cmd==="call_history_rows") return {companies,rows,gaps:[
+          {gap:"private",startsAt:Date.UTC(2026,9,9,11),calendarTitle:"Not for a chat"},
+          {gap:"unknown",startsAt:Date.UTC(2026,9,9,12)},
+          {gap:"unanswered",startsAt:Date.UTC(2026,9,9,13),calendarTitle:"Another company"},
+          {gap:"failed",startsAt:Date.UTC(2026,9,9,14)},
+          {gap:"private",startsAt:Date.UTC(2026,8,1)}
+        ]};
         if (cmd==="call_history_search") return {rows:[]};
         if (cmd==="call_history_rendered") return;
         if (cmd==="send_message") {
@@ -1116,18 +1388,41 @@ async function main() {
     await page.waitForFunction(()=>window.sentQuestions.length);
     assertEqual(await page.evaluate(()=>window.sentQuestions[0].text),"Did we agree?");
     assertEqual(await page.evaluate(()=>window.RichBriefCompany(window.sentQuestions[0].threadId)),"Lumen Labs");
-    assert((await page.textContent("#cc-coverage")).includes("2 available · 0 partial or flagged · 1 missing"));
-    assert((await page.textContent("#cc-coverage")).includes("actually searched unknown"));
+    await page.waitForSelector(".cc-pending .tl-duration-label");
+    assertEqual(await text(page,".cc-pending .tl-duration-label"),"Asking Rich about calls at Lumen Labs");
+    assertEqual(await page.locator(".cc-coverage").count(),0);
+    const counted = await page.evaluate(()=>currentCallQuestion().coverage.full);
+    assert(counted.includes("2 available · 0 partial or flagged · 1 missing"));
+    assert(counted.includes("actually searched unknown"));
+    assert(counted.includes("company unknown: 1 private, 1 reason unknown, 1 prompt unanswered, 1 recording failed"), counted);
+    assert(!/Not for a chat|Another company|Oct 9|11:00/.test(counted), counted);
     await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({recording:true,audioBusy:true}));
-    await page.waitForFunction(()=>!document.querySelector("#cc-coverage").textContent.includes("Lumen Labs"));
-    assert((await page.textContent("#cc-coverage")).includes("1 missing"), "keep neutral counts during recording");
+    await page.waitForFunction(()=>!document.querySelector(".cc-pending .tl-duration-label")?.textContent.includes("Lumen Labs"));
     await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({recording:false,audioBusy:false}));
-    await page.waitForFunction(()=>document.querySelector("#cc-coverage").textContent.includes("Lumen Labs"));
     await page.evaluate(()=> {
       const q = currentCallQuestion();
       q.started=Date.now()-20001;
       renderWaitBand();
     });
+    await page.waitForSelector(".cc-open-related");
+    const where = await page.evaluate(() => {
+      const q = currentCallQuestion();
+      const host = document.createElement("div");
+      host.innerHTML = ["first", "later"].map(id => '<section class="tl-turn" data-turn-id="' + id + '"><article class="tl-rich"><div class="tl-prose"><div class="rb-dated"><details class="rb-more"></details></div></div></article></section>').join("");
+      document.querySelector("#messages").append(host);
+      q.answered = true;
+      q.turn = "first";
+      paintCallCoverage();
+      paintCallCoverage();
+      const line = host.querySelector(".cc-coverage");
+      const result = [host.querySelectorAll(".cc-coverage").length, line.closest(".tl-turn").dataset.turnId,
+        line.nextElementSibling.className, line.textContent];
+      host.remove();
+      delete q.answered;
+      delete q.turn;
+      return result;
+    });
+    assertEqual(where, [1,"first","rb-more",counted]);
     await page.click(".cc-open-related");
     await page.waitForSelector('.cc-filters [aria-pressed="true"]');
     assertEqual(await page.textContent('.cc-filters [aria-pressed="true"]'),"Lumen Labs");
@@ -1136,7 +1431,7 @@ async function main() {
     await openThread(page,"acme");
     assertEqual(await page.inputValue("#input"),"Draft for Northwind");
     await page.evaluate(()=>window.acceptQuestion());
-    assert(await page.locator("#cc-coverage").isHidden());
+    assertEqual(await page.locator(".cc-coverage").count(),0);
     assertEqual(await page.evaluate(()=>window.sentQuestions.length),1);
     await page.close();
   });
@@ -1176,6 +1471,48 @@ async function main() {
     await page.close();
   });
 
+  await run.check("only a current dated promise can be closed and reopened from its passage", async () => {
+    const page = await open("light",{});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      window.writes = [];
+      window.words = "Send the draft by May 14.";
+      let closed;
+      bridge.invoke = async (cmd, a) => {
+        if (cmd === "meeting_passage") {
+          const item = window.words + " `meeting-source part 7 02:15`";
+          return {title:"Review",date:"April 4",companyId:"northwind",call:"first",startsAt:20,
+            speaker:"Speaker not identified",words:"I will send it.",available:false,action:{item,closed}};
+        }
+        if (cmd === "call_notes_change") {
+          window.writes.push(a);
+          closed = a.change.action === "done" ? {change:"c3",at:1800000000000} : null;
+          return {status:"saved"};
+        }
+        return invoke(cmd,a);
+      };
+      const answer = document.createElement("div");
+      answer.id = "promised";
+      document.querySelector("#meeting-checks").before(answer);
+      window.RichTimeline.renderMarkdownInto(answer,"On the record.\n\n`brief-source part 7 02:15`");
+      window.RichMeetingNotes.decorate(answer);
+    });
+    const row = page.locator("#promised .rb-state");
+    await row.getByText("Done",{exact:true}).click();
+    await row.getByText("Closed on your word",{exact:false}).waitFor();
+    await row.getByText("Undo",{exact:true}).click();
+    await row.getByText("Done",{exact:true}).waitFor();
+    await page.evaluate(()=>window.words="Read the draft.");
+    await row.getByText("Done",{exact:true}).click();
+    await row.waitFor({state:"detached"});
+    await page.locator("#promised .rb-open-transcript").waitFor();
+    assertEqual(await page.evaluate(()=>window.writes),[
+      {call:"first",company:"northwind",change:{action:"done",item:"Send the draft by May 14. `meeting-source part 7 02:15`"}},
+      {call:"first",company:"northwind",change:{action:"undo",change:"c3"}}
+    ]);
+    await page.close();
+  });
+
   await run.check("meeting answers lead with the newer verified passage and open the exact rejoin", async () => {
     const page = await open("light", {});
     await page.fill("#input", "Keep this draft");
@@ -1204,7 +1541,7 @@ async function main() {
       answer.id = "test-terms";
       document.querySelector("#meeting-checks").before(answer);
       window.RichTimeline.renderMarkdownInto(answer,
-        "The term changed.\n\nOriginal `brief-source prior 8 00:08`\n\nRevised `brief-source rejoin 2 00:05`");
+        "The term changed.\n\nOriginal terms `brief-source prior 8 00:08`\n\nRevised terms `brief-source rejoin 2 00:05`\n\nMore information here.\n\n- One\n- Two");
       window.RichMeetingNotes.decorate(answer);
     });
     const cards = page.locator("#test-terms .rb-dated .rb-source");
@@ -1212,7 +1549,41 @@ async function main() {
     assertEqual(await cards.count(),2);
     assert((await cards.first().innerText()).includes("Revised offer"), "newer record first");
     assertEqual(await page.locator("#test-terms > .tl-md-p").allTextContents(), ["The term changed."]);
-    assertEqual(await cards.evaluateAll(nodes=>nodes.map(n=>n.previousSibling.textContent.trim())), ["Revised","Original"]);
+    assertEqual(await cards.evaluateAll(nodes=>nodes.map(n=>n.previousSibling.textContent.trim())), ["Revised terms","Original terms"]);
+    const change = page.locator("#test-terms .rb-change");
+    assertEqual(await change.locator("div span").allTextContents(),["Prior.","Changed."]);
+    assertEqual(await change.locator(".is-now span").innerText(),"Changed.");
+    // A real answer can include other passages from both conversations.
+    for (const ambiguous of [false,true]) {
+      const id = ambiguous ? "two-originals" : "extra-passages";
+      await page.evaluate(({ambiguous,id}) => {
+        const answer = document.createElement("div");
+        answer.id = id;
+        document.querySelector("#meeting-checks").before(answer);
+        window.RichTimeline.renderMarkdownInto(answer,[
+          "The term changed.",
+          "Revised terms\n`brief-source rejoin 2 00:05`",
+          "`brief-source rejoin 3 00:09`",
+          "`brief-source rejoin 4 00:15`",
+          (ambiguous ? "Original terms\n" : "") + "`brief-source prior 5 00:01`",
+          "Original terms\n`brief-source prior 8 00:08`",
+          "`brief-source prior 9 00:14`"
+        ].join("\n\n"));
+        window.RichMeetingNotes.decorate(answer);
+      },{ambiguous,id});
+      const answer = page.locator("#"+id);
+      await answer.locator(".rb-dated").waitFor();
+      assertEqual(await answer.locator(".rb-change").count(),ambiguous ? 0 : 1);
+      assertEqual(await answer.locator(".rb-source").count(),6);
+      assertEqual(await answer.locator(".rb-more .rb-source").count(),3);
+      await answer.evaluate(el => el.remove());
+    }
+    const details = page.locator("#test-terms .rb-more");
+    assertEqual(await details.evaluate(el => el.open), false);
+    await details.locator("summary").click();
+    assert((await details.innerText()).includes("More information here."), "extra context can be read");
+    assertEqual(await details.locator("li").count(),2);
+    await details.locator("summary").click();
     await cards.first().locator(".rb-open-transcript").click();
     await page.waitForSelector(".cc-passages p:focus");
     assert((await page.textContent(".cc-passages p:focus")).includes("Changed."), "precise passage");

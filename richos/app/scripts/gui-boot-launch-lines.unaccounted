@@ -365,7 +365,6 @@
 [richos] loro lane: this corpus has partitions ({}) but {} {} bound to none of them — every slice for {} will be REFUSED by the cross-entity guard. Give the company a partition of its own name, or set RICHOS_LORO_LANES.
 [richos] loro lane: {}
 [richos] machinery journal write failed (turn continues): {}
-[richos] meeting notes: Rich said the notes in the conversation ({})
 [richos] meeting notes: a rejoin continues the notes of {} ({} recordings)
 [richos] meeting notes: a stopped recorder ({}) reported {} while finishing: {}
 [richos] meeting notes: brief attempt {} failed: {}
@@ -377,7 +376,7 @@
 [richos] meeting notes: calendar sync ({}) did not complete: {}
 [richos] meeting notes: capture alarm: {}
 [richos] meeting notes: capture {} ended (exit {}, {}), session {}
-[richos] meeting notes: capture {}: {}
+[richos] meeting notes: capture {}
 [richos] meeting notes: capture: {}
 [richos] meeting notes: claiming the saved retry failed: {}
 [richos] meeting notes: finishing the notes a previous launch left unfinished ({})
@@ -393,10 +392,9 @@
 [richos] meeting notes: reading the transcript failed: {}
 [richos] meeting notes: recorded {} ({}, company {}, partial: {}) into {}
 [richos] meeting notes: retrying a saved recording
-[richos] meeting notes: saving retry state failed: {}
-[richos] meeting notes: saying the failure failed: {}
+[richos] meeting notes: recorder could not start: {}
+[richos] meeting notes: saving the end of the recording failed: {}
 [richos] meeting notes: starting saved retry failed: {}
-[richos] meeting notes: the brief is written but Rich could not say it: {}
 [richos] meeting notes: the panel stays a plain window: {}
 [richos] meeting notes: the previous launch's transcription (pid {}) ended after {} s
 [richos] meeting notes: the previous launch's transcription (pid {}) is still running; waiting for it
@@ -661,7 +659,6 @@
 [richos] call filing: the move did not finish, the call is where it was: {}
 [richos] call filing: the whole call moved ({})
 [richos] call filing: {} failed: {}
-[richos] meeting notes: the meeting's conversation could not be made: {}
 [richos] meeting notes: the recording stays where it started: {}
 [richos] meeting notes: the recording went to the company he chose during the call
 [richos] call filing: taking up a held call a previous launch left unfiled

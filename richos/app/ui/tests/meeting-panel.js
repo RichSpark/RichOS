@@ -196,6 +196,12 @@ async function main() {
     const table = page.locator("#fl .rb-cmp");
     assertEqual(await table.locator('[aria-pressed="true"]').getAttribute("data-level"),"proactive");
     assert(await page.locator("#fl").evaluate(el=>el.offsetHeight<650 && el.scrollWidth<=el.clientWidth), "comparison fits the panel");
+    const alignment = await table.locator(".rb-cmp-pick").evaluateAll(buttons => buttons.map(b => {
+      const dot = b.querySelector(".rb-radio").getBoundingClientRect();
+      const label = b.querySelector("b").getBoundingClientRect();
+      return dot.right <= label.left && Math.abs(dot.top + dot.height/2 - label.top - label.height/2) < 2;
+    }));
+    assertEqual(alignment,[true,true,true],"each indicator sits beside its heading");
     await page.click(".rb-close");
     assertEqual(await calls(page, "meeting_close_comparison"),[{}]);
     await say(page, "meeting-panel", SCHEDULED);
@@ -225,24 +231,78 @@ async function main() {
     await page.close();
   });
 
+  for (const theme of ["dark","light"]) {
+    await run.check("saved recording, notes, retry and next call in " + theme, async () => {
+      const page = await open(browser,theme);
+      const saved = {view:"saved",call:"first",company:null,ready:false,failed:false};
+      await say(page,"meeting-panel",saved);
+      assertEqual(await text(page,".fl-title"),"Recording saved");
+      assertEqual(await text(page,".fl-sub"),"Notes being written…");
+      assertEqual(await page.locator(".cc-pulse").count(),1);
+      await page.click('[data-act="open-saved"]');
+      assertEqual(await calls(page,"meeting_open_saved"),[{call:"first"}]);
+      await say(page,"meeting-panel",{...saved,view:"retained",startedAt:1000,stoppedAt:18000});
+      assertEqual(await text(page,".fl-sub"),"Saved: the first 0:17. Nothing after that.");
+      await page.getByRole("button",{name:"Open what was saved"}).click();
+      assertEqual((await calls(page,"meeting_open_saved")).length,2);
+      await say(page,"meeting-panel",{...saved,failed:true});
+      await page.click('[data-act="retry-saved"]');
+      assertEqual(await calls(page,"meeting_retry_call"),[{call:"first",company:null}]);
+      await say(page,"meeting-panel",{...saved,ready:true});
+      assertEqual(await text(page,'[data-act="open-saved"]'),"Open the notes");
+      await page.click('[data-act="take-manual"]');
+      assertEqual(await calls(page,"meeting_start_or_stop"),[{intent:"start"}]);
+      await page.close();
+    });
+
+    await run.check("a stopped recording shows the saved interval and safe actions in " + theme, async () => {
+      const page = await open(browser,theme);
+      const startedAt = Date.now() - 125000;
+      await say(page, "meeting-panel", {view:"recording",startedAt});
+      await say(page, "meeting-panel", {view:"failed",startedAt,stoppedAt:startedAt+100000,saved:true});
+      assertEqual(await text(page, ".fl-rec-label"), "Not recording");
+      assertEqual(await text(page, ".fl-rec-time"), "1:40");
+      assert((await text(page,'[role=alert]')).includes("1:40 of audio was saved."), "verified duration only");
+      const fits = await page.evaluate(() => {
+        const panel = document.querySelector("#fl").getBoundingClientRect();
+        return Array.from(document.querySelectorAll("#fl button")).every(el=>{
+          const r = el.getBoundingClientRect();
+          return r.x >= panel.x && r.right <= panel.right && r.bottom <= panel.bottom;
+        });
+      });
+      assert(fits,"Finish meeting, Ask Rich and Try again fit the panel");
+      await page.locator('[data-act=retry]').click();
+      assertEqual((await calls(page,"meeting_answer")).pop(),{answer:"retry",startedAt});
+      await say(page, "meeting-panel", {view:"failed",startedAt,stoppedAt:startedAt+2000,saved:false});
+      assert((await text(page,'[role=alert]')).includes("No saved audio could be verified."), "no fabricated duration");
+      await page.locator('[data-act=finish]').click();
+      assertEqual((await calls(page,"meeting_answer")).pop(),{answer:"finish",startedAt});
+      await page.close();
+    });
+  }
+
   await run.check("the answers reach Rust, and Not this one or Escape puts the prompt aside, never away", async () => {
     const page = await open(browser);
     await say(page, "meeting-panel", SCHEDULED);
     await page.locator("button", { hasText: "Take Notes" }).click();
     assertEqual(JSON.stringify(await calls(page, "meeting_answer")), JSON.stringify([{ answer: "take" }]), "Take Notes");
     await say(page, "meeting-panel", { view: "hidden" });
-    await say(page, "meeting-panel", UNSCHEDULED);
+    await say(page, "meeting-panel", {...UNSCHEDULED, number: 42});
     await page.locator("button", { hasText: "Not this one" }).click();
     await settle(page, 700);
     assert(await page.locator("#fl.is-bar").count() === 1, "Not this one made the voice bar");
     assertEqual((await calls(page, "meeting_answer")).length, 1, "putting it aside tells Rust nothing but the window");
     const aside = (await calls(page, "meeting_panel_laid_out")).pop();
+    assertEqual(aside.number, 42, "only the prompt actually set aside is private");
     assertEqual(aside.aside, true, "the bar's window says it is the bar");
     // Pointing at the bar's main part for 200 ms brings the card back.
     await page.locator(".fl-vb-main").hover();
     await settle(page, 900);
     assertEqual(await page.locator("#fl.is-bar").count(), 0, "the card came back");
     assertEqual(await text(page, "#fl .fl-title"), "Call detected in Zoom.", "the same prompt");
+    // Leave the hover target before the keyboard test. Otherwise Escape can
+    // put the bar right under the pointer and trigger another 200 ms reopen.
+    await page.mouse.move(5, 250);
     // Escape with the card focused does what Not this one does.
     await page.locator("button", { hasText: "Take Notes" }).focus();
     await page.keyboard.press("Escape");
@@ -256,7 +316,11 @@ async function main() {
     const before = await stop.boundingBox(), right = await ask.boundingBox();
     assert(right.x - before.x - before.width >= 60, "clock separates the actions");
     await ask.click();
-    assertEqual((await calls(page, "meeting_answer")).at(-1).answer, "ask", "Ask still works");
+    assertEqual(await page.locator(".fl-askbox input").count(), 1, "Ask opens here");
+    assertEqual((await calls(page, "meeting_question_focus")).at(-1).open, true);
+    await page.keyboard.press("Escape");
+    assertEqual(await page.locator(".fl-askbox").count(), 0, "Escape closes the question");
+    assertEqual((await calls(page, "meeting_question_focus")).at(-1).open, false);
     await say(page,"meeting-panel",{view:"recording",startedAt:Date.now(),note:null,finding:"opaque"});
     assert((await page.locator(".fl-finding").innerText()).includes("RichBrief has a finding."),"only generic copy");
     await page.locator(".fl-finding [data-act=dismiss]").click();
@@ -273,6 +337,85 @@ async function main() {
     assertEqual(page.__errors.length, 0, page.__errors.join(" | "));
     await page.close();
     return "take, the bar (hover back, Escape), the × as the decline, one-press Finish meeting";
+  });
+
+  await run.check("the inline question stays on its recording, shows verified words and discards stale answers", async () => {
+    const page = await open(browser, "light");
+    await page.setViewportSize({width:1000, height:720});
+    await page.evaluate(() => {
+      const original = window.__TAURI__.core.invoke;
+      window.__TAURI__.core.invoke = async (name,args) => {
+        await original(name,args);
+        if (name === "meeting_question_send") return new Promise(resolve => {window.replyToQuestion = resolve;});
+        if (name === "meeting_question_passage" && args.citation.session === "gone") throw Error("stale");
+        if (name === "meeting_question_passage" && args.citation.session === "old") return {startsAt:Date.UTC(2026,4,1,12),title:"May",words:"Earlier terms."};
+        if (name === "meeting_question_passage") return {startsAt:Date.UTC(2026,9,6,12), title:"Company review",speaker:"Speaker not identified",words:"Only if they sign."};
+      };
+    });
+    const at = Date.now();
+    const call = {view:"recording",startedAt:at,company:"first",note:null};
+    await say(page,"meeting-panel",call);
+    await page.click(".fl-ask");
+    assertEqual((await calls(page,"meeting_answer")).length,0);
+    assertEqual(await page.evaluate(() => document.activeElement.id),"fl-q");
+    const input = page.locator("#fl-q");
+    await input.fill("Was that an offer?");
+    await input.press("Enter");
+    await page.waitForSelector(".fl-wait");
+    assertEqual((await calls(page,"meeting_question_send"))[0], {startedAt:at,company:"first",text:"Was that an offer?"});
+    await page.evaluate(() => window.replyToQuestion({thread:"one",coverage:{company:"First",full:1183,partial:0,missing:16},answer:"Conditional. `brief-source old 3 00:02` `brief-source abc 7 00:14`"}));
+    await page.waitForSelector(".fl-answer > .rb-pass");
+    assert((await text(page,".rb-cov")).includes("First · 1,183 transcripts available · 0 partial or flagged · 16 missing · Number actually searched unknown"));
+    assertEqual(await page.locator(".fl-answer > .rb-pass").count(),1);
+    assertEqual(await page.locator(".rb-more .rb-pass").count(),1);
+    assertEqual(await page.locator(".rb-more .rb-pass").isVisible(),false);
+    assertEqual(await text(page, ".fl-answer > .rb-pass blockquote"), "“Only if they sign.”");
+    assert((await text(page,".fl-answer > .rb-pass .rb-src")).includes("Company review · Speaker not identified · 00:14"));
+    assertEqual(await text(page,".fl-rec-label"),"Recording meeting");
+    await page.click(".rb-src");
+    const opened = (await calls(page,"meeting_question_passage")).at(-1);
+    assertEqual(opened.open,true);
+    assertEqual(opened.citation,{session:"abc",line:7,stamp:"00:14"});
+    await input.fill("Where is that recorded?");
+    await input.press("Enter");
+    await page.waitForSelector(".fl-wait");
+    await page.evaluate(() => window.replyToQuestion({thread:"one",answer:"Conditional. `brief-source gone 1 00:14`"}));
+    await page.waitForSelector(".fl-error:visible");
+    assertEqual(await text(page,".fl-error"),"Rich could not verify one or more sources for this answer.");
+    assertEqual(await page.locator(".rb-pass").count(),0);
+    await input.fill("And now?");
+    await input.press("Enter");
+    await page.waitForSelector(".fl-wait");
+    await say(page,"meeting-panel",{...call,company:"second"});
+    await page.evaluate(() => window.replyToQuestion({thread:"one",answer:"Never show this."}));
+    assertEqual(await page.locator(".fl-askbox").count(),0);
+    assert(!(await text(page, "#fl")).includes("Never show this."));
+    assertEqual((await calls(page, "meeting_question_focus")).at(-1).open, false);
+  });
+
+  await run.check("one discreet count and only times on request", async () => {
+    const page = await open(browser,"dark");
+    await page.setViewportSize({width:800,height:620});
+    const at = Date.now();
+    await say(page,"meeting-panel",{view:"missed",number:81,starts:[at,at+60000]});
+    assertEqual(await text(page,".fl-title"),"2 calls today have no notes.");
+    assertEqual(await page.locator(".fl-gaps").count(),0);
+    const width = async () => Math.round((await page.locator("#fl").boundingBox()).width);
+    await settle(page, 500);
+    assertEqual(await width(),420);
+    await page.click('[data-act="show-count"]');
+    await settle(page, 500);
+    assertEqual(await width(),500);
+    assertEqual(await page.locator("[data-purpose]").count(),2);
+    await page.locator("[data-purpose]").first().click();
+    assertEqual((await calls(page,"meeting_gap_private")).at(-1).start,at);
+    await say(page,"meeting-panel",{view:"missed",number:81,starts:[at+60000]});
+    assertEqual(await text(page,".fl-title"),"1 call today has no notes.");
+    assertEqual(await page.locator("[data-purpose]").count(),1);
+    await page.click('[data-act="close-count"]');
+    assertEqual((await calls(page,"meeting_close_count")).at(-1).number,81);
+    assertEqual(page.__errors,[]);
+    await page.close();
   });
 
   await run.check("a window never yet on screen still asks to be shown: the size goes out in the same turn, no animation frame", async () => {
@@ -311,7 +454,7 @@ async function main() {
 
   await run.check("the bar rests with no level and moves with the call's sound", async () => {
     const page = await open(browser);
-    await say(page, "meeting-panel", UNSCHEDULED);
+    await say(page, "meeting-panel", {...UNSCHEDULED, number: 42});
     await page.locator("button", { hasText: "Not this one" }).click();
     await settle(page, 700);
     const rest = await page.evaluate(() => document.querySelector(".fl-vb-lvl").style.height || getComputedStyle(document.querySelector(".fl-vb-lvl")).height);

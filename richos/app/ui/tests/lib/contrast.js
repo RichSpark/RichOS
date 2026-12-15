@@ -741,7 +741,7 @@ function probeBody(options) {
       if (gs.display === "none" || gs.visibility !== "visible" || !(opacity > 0.001)) {
         file(out.generated.hidden, path, {
           path: path,
-          text: snippet,
+          text: text,
           why:
             gs.display === "none"
               ? "display: none"
@@ -806,9 +806,11 @@ function probeBody(options) {
         : NORMAL;
       const ratio = round2(contrastRatio(fg, bg));
       out.generated.checked++;
+      // Compare the complete generated string with the stylesheet. A
+      // leading space is significant, including before a disclosure arrow.
       out.generated.measured.push({
         path: path,
-        text: snippet,
+        text: text,
         ratio: ratio,
         threshold: threshold,
         fg: hex(fg),

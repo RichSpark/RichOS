@@ -222,7 +222,7 @@
   const localDay = new Intl.DateTimeFormat("en-US", { weekday:"long", month:"long", day:"numeric" });
   function rowTime(c) {
     const start = timeFormat.format(c.startsAt);
-    if (!(c.endsAt > c.startsAt)) return start;
+    if (c.gap === "private" || !(c.endsAt > c.startsAt)) return start;
     const end = timeFormat.format(c.endsAt);
     return (start.slice(-2) === end.slice(-2) ? start.slice(0, -3) : start) + "-" + end;
   }
@@ -236,9 +236,30 @@
     return c.ready ? "Notes ready" : c.failed ? "Notes failed" : "Notes pending";
   }
 
+  function gapRow(c) {
+    const row = { ...c, id: "unrecorded:" + c.startsAt, title: "Call" };
+    if (c.gap === "private") row.title = "Private";
+    if (c.gap === "unanswered") {
+      row.title = c.app ? "Call in " + c.app : "Call";
+      row.detail = "Not recorded. " + (c.calendarTitle ? "On your calendar then: " + c.calendarTitle + "." : "No matching calendar entry available.");
+    }
+    if (c.gap === "unknown") row.detail = "Nothing says why. A calendar entry alone proves nothing.";
+    if (c.gap === "failed") row.detail = "No saved audio could be verified.";
+    return row;
+  }
+
   function rowState(c) {
+    if (c.gap === "private") return ["gap", "no notes, your choice"];
+    if (c.gap === "unanswered") return ["gap", "prompt not answered"];
+    if (c.gap === "unknown") return ["gap", "no notes, reason not known"];
+    if (c.gap === "failed") return ["bad", "recording failed at " + timeFormat.format(c.endsAt)];
     if (c.onCalendar) return ["sched", "on your calendar"];
     if (c.live) return ["live", "recording now"];
+    if (c.breaks?.length) {
+      const [end, resumed] = c.breaks.at(-1);
+      return resumed ? ["part", "partial · stopped at " + timeFormat.format(end)] :
+        ["bad", "recording failed at " + timeFormat.format(end)];
+    }
     if (!c.endsAt) return ["gap", "recording started"];
     if (c.writing && !c.interrupted) return ["live", "notes being written"];
     if (c.missing && c.missing === c.recordings) return ["bad", "saved · no transcript"];
@@ -263,7 +284,7 @@
 
   let filter = "", term = "", results = null, searching = false, searchFailure = false;
   let queryTicket = 0, queryTimer, unmatched = false;
-  let earlier = null, promptNumber = null;
+  let earlier = null, promptNumber = null, earlierReason = null;
   const matchesFilter = c => !filter || (filter === "!gaps" ? !c.ready || c.interrupted || c.missing > 0 : c.companyId === filter);
   const resultKey = c => JSON.stringify([c.companyId, c.id]);
   function visibleRows() {
@@ -276,6 +297,8 @@
         if (matchesFilter(c) && words.every(w => text.includes(w))) rows.push(c);
       }
     }
+    // Unrecorded intervals have no company. Never infer one from an invitation.
+    if (!earlier && !term.trim() && (!filter || filter === "!gaps")) rows.push(...history.gaps);
     // Newest day first, with each day's meetings in the order they happen.
     // The history itself stays newest first for preparation and coverage.
     const days = new Map(rows.map(c => [c, new Date(c.startsAt).setHours(0,0,0,0)]));
@@ -327,9 +350,25 @@
     const label = history.companies.find(c => c.id === company).name;
     const date = t => new Date(t).toLocaleDateString(undefined, { month:"short", day:"numeric", year:"numeric" });
     const period = rows.length ? date(rows.at(-1).startsAt) + " to " + date(rows[0].startsAt) : "";
+    // These intervals have no reliable company. Count across the displayed
+    // period only and never expose a private timestamp, title or person.
+    const gaps = rows.length ? history.gaps.filter(g =>
+      g.startsAt >= new Date(rows.at(-1).startsAt).setHours(0,0,0,0) &&
+      g.startsAt <= new Date(rows[0].startsAt).setHours(23,59,59,999)) : [];
+    const unknown = history.gapStatusUnavailable || !rows.length;
+    const other = [];
+    if (!unknown && gaps.length) {
+      for (const [kind,label] of [["private","private"], ["unknown","reason unknown"],
+        ["unanswered","prompt unanswered"], ["failed","recording failed"]]) {
+        const n = gaps.filter(g => g.gap === kind).length;
+        if (n) other.push(n + " " + label);
+      }
+    }
+    const limit = other.length ? "Unrecorded calls in this period, company unknown: " + other.join(", ") :
+      "Calls with no recording are not counted here.";
     const counts = ["Transcripts at the time of your question", full + " available",
       partial + " partial or flagged", missing + " missing", history.unavailable && "List incomplete",
-      "Number actually searched unknown"].filter(Boolean).join(" · ");
+      "Number actually searched unknown", limit].filter(Boolean).join(" · ");
     return { counts, full: [label, period, counts].filter(Boolean).join(" · ") };
   }
 
@@ -549,7 +588,7 @@
           editor.querySelector(".cc-question select")?.focus();
           return;
         }
-        earlier = promptNumber = null;
+        earlier = promptNumber = earlierReason = null;
         changeSearch(term, id, true);
         page.querySelector('.cc-filters [aria-pressed="true"]')?.focus({preventScroll:true});
       };
@@ -583,7 +622,7 @@
         "</b> for “" + esc(term.trim()) + "”" + (!filter && companies.size > 1 ? ", across your companies" : "") + ".";
       parent.append(status);
       peopleForSearch(parent, rows);
-    } else if (!count && !(promptNumber && !term.trim())) {
+    } else if (!count && !((promptNumber || earlierReason) && !term.trim())) {
       const empty = document.createElement("section");
       empty.setAttribute("role", "status");
       empty.className = "cc-empty";
@@ -600,7 +639,7 @@
           reset.className = "bp-btn bp-btn-gold";
           reset.textContent = term.trim() ? "Clear search" : "Show all calls";
           reset.onclick = () => {
-            if (!term.trim()) earlier = promptNumber = null;
+            if (!term.trim()) earlier = promptNumber = earlierReason = null;
             changeSearch("", term.trim() ? filter : "");
             input.focus();
           };
@@ -612,6 +651,7 @@
     drawAsk();
   }
 
+  let askSaved = false;
   let paletteHit = null, returnFromPalette = null, returnLabel = "";
   // A prompt supplies logical call IDs. Read the current company and
   // order from history even when the list is already open. An empty
@@ -631,9 +671,8 @@
   }
 
   function earlierOptions(parent, count) {
-    if (!promptNumber) return;
-    const match = history.earlier;
-    const reason = match.reason || (!earlier.size || (!count && !term.trim()) ? "The earlier calls are no longer available." : "");
+    if (!promptNumber && !earlierReason) return;
+    const reason = earlierReason || (!earlier.size || (!count && !term.trim()) ? "The earlier calls are no longer available." : "");
     const options = document.createElement("div");
     options.className = "cc-earlier-options";
     if (reason) {
@@ -647,7 +686,7 @@
       find.textContent = "Find earlier calls";
       find.onclick = () => {
         if (editor.querySelector(".cc-asking")) return $("cc-question-text")?.focus();
-        earlier = promptNumber = null;
+        earlier = promptNumber = earlierReason = null;
         changeSearch("", filter, true);
         $("cc-query").focus();
       };
@@ -657,12 +696,12 @@
       const line = document.createElement("p");
       const last = history.rows.find(r => r.companyId === filter && earlier.has(r.id) && !r.personal);
       const title = document.createElement("b");
-      title.textContent = match.title || last?.companyName || "";
+      title.textContent = history.earlier?.title || last?.companyName || "";
       line.append(title, (title.textContent ? " · " : "") + count +
         (count === 1 ? " earlier recording" : " earlier recordings") + (last ? ", last " + localDay.format(last.startsAt) : "") + ".");
       options.append(line);
     }
-    if (history.companies?.length) {
+    if (promptNumber && history.companies?.length) {
       const question = document.createElement("button");
       question.type = "button";
       question.className = "desk-btn";
@@ -729,8 +768,10 @@
       const next = await bridge.invoke("call_history_rows", {prompt});
       if (request !== listRequest) return;
       if (!next?.rows) throw Error();
-      if (prompt && prompt === promptNumber && next.earlier?.expired && history?.earlier && filter &&
-          next.companies?.some(c => c.id === filter)) {
+      next.gaps = (next.gaps || []).map(gapRow);
+      if (askSaved && !next.companies?.some(c => c.id === filter)) filter = "";
+      if (prompt && prompt === promptNumber && next.earlier?.expired && history?.earlier &&
+          (!filter || next.companies?.some(c => c.id === filter))) {
         // The CEO may be reading a passage when Take Notes retires the
         // prompt. Keep the existing company filter and selection, but drop
         // the pre-call action. Recheck each row against its current home.
@@ -749,7 +790,8 @@
           if (selected) closeSheet();
         }
         filter = destination;
-        earlier = new Set(filter && !match.reason ? match.ids : []);
+        earlierReason = match.reason || null;
+        earlier = new Set(filter && !earlierReason ? match.ids : []);
       }
       history = next;
       if (!settings.hidden) settings.dispatchEvent(new Event("richbrief-preferences"));
@@ -773,7 +815,7 @@
         }
       }
       if (selected) {
-        const current = history.rows.find(c => c.id === selected.id && c.companyId === selected.companyId);
+        const current = (selected.gap ? history.gaps : history.rows).find(c => c.id === selected.id && c.companyId === selected.companyId);
         if (!current) closeSheet();
         else if (JSON.stringify(current) !== JSON.stringify(selected)) {
           selected = current;
@@ -828,12 +870,17 @@
     $("cc-calls-h").firstChild.textContent = earlier ? "Earlier calls" : "Your calls";
     $("cc-calls-h").querySelector("span").textContent = String(rows.length);
     drawSearch(calls, rows);
+    if (askSaved) {
+      askSaved = false;
+      calls.querySelector(".cc-ask")?.click();
+    }
     if (chip) {
       Array.from(choices.querySelectorAll("button")).find(b => b.textContent === chip)?.focus({preventScroll:true});
     }
     if (history.unavailable) {
       showReadProblem(calls, "Some calls could not be read.");
     }
+    if (history.gapStatusUnavailable) showReadProblem(calls, "Could not read the status of unrecorded calls.");
     earlierOptions(calls, rows.length);
     if (!rows.length) {
       list = null;
@@ -918,23 +965,26 @@
             node.dataset.index = index;
           }
           const record = c.filed && call(c.id);
-          const company = record?.question ? "Which company?" : homeLabel(c);
+          const company = c.gap ? "" : record?.question ? "Which company?" : homeLabel(c);
           const invited = !c.onCalendar && c.invited ? c.invited + " (invited)" : "";
-          const sub = c.onCalendar ? (c.invited ? c.invited + " (invited)" : "") :
+          const sub = c.gap ? c.detail || "" : c.onCalendar ? (c.invited ? c.invited + " (invited)" : "") :
             c.live ? "Take Notes was pressed at " + timeFormat.format(c.startsAt) + "." :
+            c.breaks?.length ? "Saved audio through " + timeFormat.format(c.breaks.at(-1)[0]) +
+              (c.breaks.at(-1)[1] ? ". Recording resumed at " + timeFormat.format(c.breaks.at(-1)[1]) + "." : ". Nothing after that.") :
             c.writing && !c.interrupted ? "Recording saved." :
             c.counts && !c.missing && !c.interrupted ? "Decisions " + c.counts[0] + " · Your actions " + c.counts[1] :
             results?.get(resultKey(c))?.detail || (c.scheduled ? "Scheduled " + timeFormat.format(c.scheduled) : record?.reason || "");
           const [marker, state] = rowState(c);
-          node.title = [day, timeRange(c), c.title, invited, sub, company, state].filter(Boolean).join(" · ");
+          node.title = [day, c.gap === "private" ? rowTime(c) : timeRange(c), c.title, invited, sub, company, state].filter(Boolean).join(" · ");
           node.setAttribute("aria-label", node.title);
           const prefix = (term.trim() ? "<b>" + esc(shortDay.format(c.startsAt)) + "</b> · " : "") + (c.live ? "from " : "");
           node.innerHTML = '<span class="cc-call-t">' + prefix + esc(rowTime(c)) +
             '</span><span class="cc-call-m"><span class="cc-call-h"><b>' + esc(c.title) + '</b>' +
             (invited ? '<span>' + esc(invited) + '</span>' : '') + '</span><span class="cc-call-s">' + esc(sub) +
-            '</span></span><span class="cc-call-co">' + (c.personal ? I.none : I.co) + '<span>' + esc(company) +
+            '</span></span><span class="cc-call-co">' + (c.gap ? "" : c.personal ? I.none : I.co) + '<span>' + esc(company) +
             '</span></span><span class="cc-call-st is-' + marker + '" data-company="' + esc(company) +
             '"><i aria-hidden="true"></i><span>' + esc(state) + '</span></span>';
+          if (c.gap) node.classList.add("is-" + c.gap);
           if (record?.question) node.classList.add("is-held");
         }
         space.insertBefore(node, before);
@@ -1164,12 +1214,48 @@
         body.replaceChildren();
         window.RichTimeline.renderMarkdownInto(body, notes, { meetingSource }, {});
         window.RichCallActions?.notes?.(actions, c, notes, {meetingSource});
-      } else body.textContent = statusOf(c);
+      } else if (c.writing) {
+        body.innerHTML = '<div class="cc-box"><p><b>Recording saved.</b> The notes are being written and will appear here. Nothing else needs you.</p></div>';
+      } else if (c.failed) body.replaceChildren();
+      else body.textContent = statusOf(c);
     } catch (_) {
       if (request !== detailRequest || !body.isConnected) return;
       body.replaceChildren();
       showReadProblem(body, "These notes could not be opened.", true);
     }
+  }
+
+  function gapDetails(row) {
+    const box = document.createElement("div");
+    box.className = "cc-box";
+    if (row.gap === "private") {
+      box.innerHTML = "<p><b>No notes, your choice.</b> Nothing was recorded. No title, names or invitation were kept with this call.</p><p>Rich never raises this call or asks about it.</p>";
+    } else if (row.gap === "unknown") {
+      box.innerHTML = "<p><b>No notes. Reason not known.</b> Rich treats this as a call you may have skipped on purpose and never raises it.</p><p>A calendar entry alone does not show that the call happened or that you were on it.</p>";
+    } else if (row.gap === "failed") {
+      box.classList.add("is-bad");
+      box.innerHTML = "<p><b>Recording failed.</b> No saved audio could be verified.</p>";
+    } else {
+      box.innerHTML = "<p><b>Not recorded. The prompt was not answered.</b> " + esc(row.title) + " from " + esc(timeRange(row)) + ".</p><p>" +
+        (row.calendarTitle ? "On your calendar then: " + esc(row.calendarTitle) + ". The title is read from your calendar when you look here. It is not copied into the record." : "No matching calendar entry available.") +
+        '</p><p><button type="button" class="desk-btn">That was on purpose</button> turns this into a private line and removes the title.</p>';
+      const button = box.querySelector("button");
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await bridge.invoke("meeting_gap_private", {start:row.startsAt});
+          if (selected === row) await loadHistory();
+        } catch {
+          button.disabled = false;
+          if (box.querySelector('[role="alert"]')) return;
+          const error = document.createElement("p");
+          error.setAttribute("role", "alert");
+          error.textContent = "Could not mark this call private. Try again.";
+          box.append(error);
+        }
+      };
+    }
+    return box;
   }
 
   function paintSheet() {
@@ -1217,10 +1303,38 @@
       const [marker, state] = rowState(row);
       meta.innerHTML = esc(dayFormat.format(row.startsAt)) + " · " + esc(rowTime(row)) +
         ' · <span class="cc-call-st is-' + marker + '"><i aria-hidden="true"></i>' + esc(state) +
-        '</span> · <span class="cc-call-co">' + (row.personal ? I.none : I.co) + esc(homeLabel(row)) + "</span>";
+        '</span>' + (row.gap ? "" : ' · <span class="cc-call-co">' + (row.personal ? I.none : I.co) + esc(homeLabel(row)) + "</span>");
     } else meta.textContent = when(c.startsAt);
     sheet.insertBefore(meta, saved);
-    if (row?.invited) {
+    if (row?.gap) {
+      sheet.append(gapDetails(row));
+      return;
+    }
+    let failure;
+    for (const [end, resumed] of row?.breaks || []) {
+      const box = document.createElement("div");
+      box.className = "cc-box is-bad";
+      const precise = ms => new Date(ms).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit",second:"2-digit"});
+      const stop = esc(precise(end));
+      if (!resumed && row.recordings === 1 && end > row.startsAt) {
+        const range = esc(precise(row.startsAt)) + " to " + stop;
+        const kept = row.missing === 0 ? "audio and transcript" : "audio";
+        box.innerHTML = "<p><b>The recording failed at " + stop + ".</b></p><p><b>Saved:</b> " + kept +
+          " from " + range + ". <b>Not saved:</b> anything after " + stop + ".</p>";
+        if (!row.ready && !row.writing) {
+          failure = box;
+          const status = document.createElement("p");
+          status.setAttribute("role", "status");
+          status.textContent = row.missing ? "No transcript or notes are available." : "No notes are available.";
+          box.append(status);
+        }
+      } else box.innerHTML = resumed ?
+        "<p><b>Partial.</b> The recording stopped at " + stop + " and started again at " + esc(precise(resumed)) +
+        ". That time is missing from the recording.</p>" :
+        "<p><b>The recording failed at " + stop + ".</b></p><p><b>Saved:</b> audio through " + stop + ". Nothing after that.</p>";
+      sheet.append(box);
+    }
+    if (row?.invited && !failure) {
       const people = document.createElement("p");
       people.className = "cc-sheet-meta";
       people.textContent = row.invited + " (invited). The invitation does not establish who spoke.";
@@ -1241,12 +1355,45 @@
       const heading = document.createElement("h3");
       heading.className = "cc-notes-heading";
       heading.textContent = "Notes";
-      body.before(heading, actions);
-      window.RichCallActions?.mount?.(actions, row);
+      if (!failure) {
+        body.before(heading, actions);
+        window.RichCallActions?.mount?.(actions, row);
+      }
+      if (row.failed) {
+        const line = failure || document.createElement("div");
+        if (!failure) {
+          line.className = "cc-box is-bad";
+          line.innerHTML = '<p role="status">The notes could not be finished.</p>';
+          actions.after(line);
+        }
+        const status = line.querySelector('[role="status"]');
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "desk-btn desk-btn--primary";
+        retry.dataset.ccRetry = "";
+        retry.textContent = "Try again";
+        line.append(retry);
+        retry.onclick = async () => {
+          if (retry.disabled) return;
+          retry.disabled = true;
+          try {
+            await bridge.invoke("meeting_retry_call",{call:row.id,company:row.companyId || null});
+            if (line.isConnected) {
+              status.textContent = "Writing your notes…";
+              retry.remove();
+            }
+          } catch {
+            status.textContent = "Could not restart these notes. Check that the recording or transcript is still available.";
+            retry.disabled = false;
+          }
+        };
+      }
+      if (failure && row.missing) return;
       const transcript = document.createElement("div");
       transcript.className = "cc-record";
       sheet.append(transcript);
-      readNotes(row, body, actions, transcriptFor(row, transcript));
+      const source = transcriptFor(row, transcript);
+      if (!failure) readNotes(row, body, actions, source);
     }
     else if (history || historyFailed) showReadProblem(body, "These notes could not be opened.", true);
     else body.textContent = "Loading notes…";
@@ -1311,10 +1458,102 @@
     li.querySelector("button").addEventListener("click", onClick);
     return li;
   }
+  let missedCount = 0;
+  function counts(state) {
+    const n = state?.recording || state?.paused || state?.helpLevel === "on-demand" ? 0 : state?.unansweredCount || 0;
+    if (missedCount === n) return;
+    missedCount = n;
+    railChanged();
+  }
+
+  // A single neutral route in Needs you. Only an explicit click reads the
+  // passages. Leave the editor, draft and current company alone on arrival.
+  let noticeKey = "", noticeRequest = 0, lastSearch = null, notice = null;
+  const checkNotice = async () => {
+    const ticket = ++noticeRequest;
+    const active = await bridge.invoke("meeting_notice",{}).catch(() => null);
+    if (ticket !== noticeRequest) return;
+    const key = typeof active?.key === "string" ? active.key : "";
+    if (key === noticeKey) return;
+    noticeKey = key;
+    if (notice?.key !== key) closeNotice();
+    railChanged();
+  };
+  function closeNotice() {
+    if (!notice) return;
+    notice = null;
+    page.querySelector(".cc-brief")?.remove();
+    page.classList.remove("cc-reading-notice");
+    if (!page.hidden) $("cc-query")?.focus({preventScroll:true});
+  }
+  async function openNotice(key) {
+    const result = await bridge.invoke("meeting_notice",{key}).catch(() => null);
+    if (!key || key !== noticeKey || key !== result?.key || result.points?.length !== 2) return checkNotice();
+    if (page.hidden) {
+      if (lastSearch) {
+        filter = lastSearch.filter;
+        term = lastSearch.term;
+      }
+      window.RichNavRail.showPage("brief");
+    }
+    if (!settings.hidden) showSettings(false);
+    if (sheetCall) {returnFromPalette = null; closeSheet();}
+    closeNotice();
+    notice = result;
+    const card = document.createElement("section");
+    card.className = "cc-brief";
+    card.setAttribute("aria-label","From Rich today");
+    card.innerHTML = '<button class="cc-back" type="button">Back to your calls</button><h2 tabindex="-1">From Rich today</h2>';
+    card.querySelector("button").onclick = closeNotice;
+    const item = document.createElement("div");
+    item.className = "cc-brief-i";
+    const text = document.createElement("p");
+    const heading = document.createElement("b");
+    heading.textContent = "Two calls disagree. ";
+    text.append(heading);
+    const links = document.createElement("p");
+    links.className = "cc-brief-s";
+    for (const point of result.points) {
+      const date = localDay.format(point.at);
+      text.append(date + " · “" + point.words + "” ");
+      const source = document.createElement("button");
+      source.type = "button";
+      source.className = "cc-brief-src";
+      const when = document.createElement("b");
+      when.textContent = date;
+      source.append(when," · " + point.title + " · " + point.passage.stamp + " ›");
+      source.onclick = () => {
+        if (notice?.key !== key) return;
+        openSearchHit(point,() => card.querySelector("h2")?.focus(),"From Rich today");
+      };
+      links.append(source);
+    }
+    text.append("I have not checked any document for the old decision.");
+    const done = document.createElement("button");
+    done.className = "desk-btn";
+    done.textContent = "Got it";
+    done.type = "button";
+    done.onclick = async () => {
+      done.disabled = true;
+      const value = await bridge.invoke("meeting_notice",{key,dismiss:true}).catch(() => null);
+      if (value?.dismissed) {closeNotice(); checkNotice();}
+      else done.disabled = false;
+    };
+    links.append(done);
+    item.append(text,links);
+    card.append(item);
+    page.classList.add("cc-reading-notice");
+    page.append(card);
+    card.querySelector("h2").focus();
+  }
   function needsRows() {
-    if (!view.multi) return [];
-    return view.calls.filter((c) => c.state === "held" && c.question)
-      .map((c) => railRow(c.title, "RichBrief · Which company?", () => openSheet(c.id), sheetCall === c.id && !page?.hidden));
+    const rows = view.multi ? view.calls.filter((c) => c.state === "held" && c.question)
+      .map((c) => railRow(c.title, "RichBrief · Which company?", () => openSheet(c.id), sheetCall === c.id && !page?.hidden)) : [];
+    const key = noticeKey;
+    if (key) rows.unshift(railRow("RichBrief", "From Rich today", () => openNotice(key), !!notice));
+    else if (missedCount) rows.unshift(railRow("RichBrief", missedCount + (missedCount === 1 ?
+      " call today has no notes." : " calls today have no notes."), () => bridge.invoke("meeting_show_count").catch(()=>{}),false));
+    return rows;
   }
   function linkRows(entity) {
     if (!view.multi) return [];
@@ -1402,7 +1641,9 @@
     if (menus.size && !e.target.closest(".cc-filed")) { menus.clear(); paintAll(); }
   });
   if (bridge.listen) {
-    bridge.listen("meeting-capture-starting", stopPlayback);
+    bridge.listen("meeting-capture-starting", () => {stopPlayback(); closeNotice();});
+    bridge.listen("meeting-notice-changed", checkNotice);
+    checkNotice();
     bridge.listen("call-notes-changed", event => {
       const changed = event?.payload ?? event;
       if (changed?.source !== "callPage") return;
@@ -1432,13 +1673,25 @@
     let captureState;
     bridge.listen("meeting-state", event => {
       const s = event?.payload || event;
+      counts(s);
       if (s?.recording || s?.audioBusy) stopPlayback();
       const key = JSON.stringify([s?.recording, s?.startedAt, s?.processing]);
       if (key !== captureState && !page?.hidden) loadHistory();
       captureState = key;
     });
     bridge.listen("meeting-agenda-changed", () => { if (!page?.hidden) loadHistory(); });
+    bridge.listen("saved-call", event => openSearchHit(event.payload ?? event, null));
+    bridge.listen("ask-saved-calls", event => {
+      const company = event?.payload ?? event;
+      if (editor?.querySelector(".cc-question")) return $("cc-question-text")?.focus();
+      leaveHistory();
+      filter = typeof company === "string" ? company : "";
+      askSaved = true;
+      if (page.hidden) window.RichNavRail.showPage("brief");
+      else loadHistory();
+    });
     bridge.listen("earlier-calls", event => openEarlier("", [], event.payload ?? event));
+    bridge.listen("recording-passage", event => openSearchHit(event.payload ?? event, null));
     bridge.listen("call-filing-open", (event) => {
       const id = event && event.payload !== undefined ? event.payload : event;
       refresh().then(() => openWhereItLives(id));
@@ -1448,10 +1701,13 @@
   refresh();
 
   function leaveHistory() {
+    if ((!page?.hidden || history) && !earlier) lastSearch = {filter,term};
+    closeNotice();
+    askSaved = false;
     clearTimeout(nextAgenda);
     queryTicket++;
     clearTimeout(queryTimer);
-    earlier = promptNumber = null;
+    earlier = promptNumber = earlierReason = null;
     filter = term = "";
     searching = unmatched = searchFailure = false;
     results = paletteHit = returnFromPalette = null;

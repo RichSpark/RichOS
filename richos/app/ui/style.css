@@ -14916,13 +14916,9 @@ body.bug-dock-open .sp-title { display: none; }   /* the eyebrow names the scree
 .mn-paused:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .mn-paused .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--sw-off); }
 .mn-paused u { color: var(--ink); text-decoration-color: var(--gold); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
-.mn-status { display: flex; align-items: center; gap: 10px; margin: 26px 0 6px; font-size: 1rem; color: var(--ink-soft); flex-wrap: wrap; }
-.mn-status[hidden] { display: none; }
-.mn-status .working-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--gold); flex: none; animation: spbreathe 1.4s ease-in-out infinite; }
 #mn-start.is-rec svg { color: var(--gold-text); }
 #mn-start.is-rec .set-row-state { color: var(--gold-text); font-weight: 600; }
 #mn-start.is-rec:hover .set-row-state { color: inherit; }
-@media (prefers-reduced-motion: reduce) { .mn-status .working-dot { animation: none; } }
 /* One folder, two companies (round 36, plan item 11, CEO 2026-10-21): the notice before connecting
    a folder another company has, and the "Also in ..." line on the folder's row. Gold edge and tint
    as the mockup; every text pair is --ink / --ink-soft on --tint-gold-weak or the panel. */

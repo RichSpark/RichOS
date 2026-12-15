@@ -23,9 +23,9 @@
 
 use crate::AppState;
 use richos_core::read_view::SpineView;
+pub(super) mod linked;
 use richos_core::brief_changes as bc;
 use richos_core::call_filing::{self as cf, Call, CallState, Calls, Company, Decision, Filing, Home, Meeting, Rung};
-use richos_core::ledger::AttentionTier;
 use richos_core::call_history::{brief_title, History};
 use richos_core::meeting_notes::{self, MeetingFacts};
 use richos_core::questions::{self, OptionInput, QuestionInput};
@@ -51,9 +51,34 @@ pub struct CallFiling {
     upcoming: Mutex<Upcoming>,
     /// Calls being moved now, and where to: the line says "Moving..." from the press on.
     moving: Mutex<BTreeMap<String, Home>>,
+    retrying: Mutex<BTreeSet<String>>,
     /// The call whose question is being answered on RichBrief's panel now: its own card says
     /// where it went. An answer anywhere else takes the panel's card away.
     panel_answering: Mutex<Option<String>>,
+}
+
+pub(crate) struct Retrying<'a>(&'a CallFiling,String);
+impl Drop for Retrying<'_> {
+    fn drop(&mut self) {
+        self.0.retrying.lock().unwrap().remove(&self.1);
+    }
+}
+impl CallFiling {
+    // A failure can be retried before the first visit to Your calls.
+    pub(crate) fn retry_history(&self) -> Result<(), String> {
+        if self.history.lock().unwrap().is_none() {
+            self.history_rows()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reserve_retry(&self, id:&str) -> Result<Retrying<'_>,String> {
+        let mut current = self.retrying.lock().unwrap();
+        if self.moving.lock().unwrap().contains_key(id) || !current.insert(id.to_owned()) {
+            return Err(HISTORY_ERROR.into());
+        }
+        Ok(Retrying(self,id.to_owned()))
+    }
 }
 
 #[derive(Default)]
@@ -172,6 +197,7 @@ pub fn start(app: &AppHandle) {
         search: Mutex::new(BTreeMap::new()),
         upcoming: Mutex::new(Upcoming::default()),
         moving: Mutex::new(BTreeMap::new()),
+        retrying: Mutex::new(BTreeSet::new()),
         panel_answering: Mutex::new(None),
     });
     if INSTANCE.set(filing.clone()).is_ok() {
@@ -267,6 +293,15 @@ impl CallFiling {
         upcoming.meetings = meetings;
         upcoming.decided = decided;
         changed
+    }
+
+    pub(crate) fn external(&self, event: &str, start:u64, companies:&[Company]) -> bool {
+        let up = self.upcoming.lock().unwrap();
+        let Some(invite) = up.meetings.get(event).filter(|i| i.starts_at == start) else { return false; };
+        let own = |domain:&str| companies.iter().flat_map(|c| &c.domains)
+            .any(|d| d == domain || domain.ends_with(&format!(".{d}")))
+            || up.mine.iter().filter_map(|e| cf::domain_of(e)).any(|d| d == domain && cf::company_domain(&d));
+        invite.others(&up.mine).iter().filter_map(|p| cf::domain_of(&p.email)).any(|d| !own(&d))
     }
 
     fn multi(&self) -> bool {
@@ -369,7 +404,7 @@ impl CallFiling {
         Ok((next, note))
     }
 
-    // ---- where the notes are said ---------------------------------------------------------------
+    // ---- the conversation for an explicit question ----
 
     /// The meeting's own conversation in `company`: the series' conversation when it has one,
     /// else a new one named after the meeting (the CEO's decision 2).
@@ -403,33 +438,18 @@ impl CallFiling {
         Ok(thread)
     }
 
-    /// Say the notes in `thread`: Rich's visible message, with the brief and the transcripts as
-    /// the turn's files.
-    fn say(&self, thread: &str, text: &str, files: &[PathBuf]) -> Result<String, String> {
-        let state = self.app.state::<AppState>();
-        let mut spine = state.spine.lock().map_err(|_| "the conversation is unavailable".to_string())?;
-        let turn = spine.raise_proactive(Some(thread), AttentionTier::Digest, text).map_err(|e| e.to_string())?;
-        if !files.is_empty() {
-            spine.witness_app_files(thread, &turn, files).map_err(|e| e.to_string())?;
-        }
-        Ok(turn)
-    }
-
     // ---- after the call -------------------------------------------------------------------------
 
-    /// A filed call's notes were said: it is recorded with where it is and why.
-    pub fn filed(&self, first: &Path, facts: &MeetingFacts, turn: &str) {
+    /// Keep explicit conversations and legacy links. Routine notes live on the call.
+    pub fn filed(&self, first: &Path, facts: &MeetingFacts, failed: bool) {
         let Some(filing) = facts.filing.clone() else { return };
         let Some(home) = filing.home.clone() else { return };
         let rung = filing.rung.clone().unwrap_or(Rung::Chose);
         self.record(first, facts, |call| {
             call.state = CallState::Filed { home: home.clone(), rung: rung.clone() };
-            call.thread = facts.thread.clone();
-            call.turn = Some(turn.to_string());
-            if !call.turns.iter().any(|t| t == turn) {
-                call.turns.push(turn.to_string());
-            }
-            call.notes_ready = true;
+            if facts.thread.is_some() && call.thread.is_none() {call.thread = facts.thread.clone();}
+            call.notes_ready = !failed;
+            call.failure_pending = failed;
         });
         if cf::teaches(&rung) {
             self.teach(&filing, &home, None);
@@ -592,7 +612,7 @@ impl CallFiling {
     // ---- moving the whole call ------------------------------------------------------------------
 
     /// **Move the whole call** to `to`, because of `rung` (his move, his answer, Rich's guess). All
-    /// or none: the recordings move, the notes are said where the call goes, they are withdrawn
+    /// or none: the recordings and brief move, old automatic messages are withdrawn
     /// from where it was; a failed step puts back every step before it, and the line says so.
     pub fn move_call(&self, id: &str, to: Home, rung: Rung) -> Result<(), String> {
         let corpus = self.corpus();
@@ -601,7 +621,11 @@ impl CallFiling {
         if from.as_ref() == Some(&to) && !matches!(rung, Rung::Answered { .. }) {
             return Ok(());
         }
-        self.moving.lock().unwrap().insert(id.to_string(), to.clone());
+        {
+            let retrying = self.retrying.lock().unwrap();
+            if retrying.contains(id) {return Err("The call is still being processed. Try again when its notes are ready.".into());}
+            self.moving.lock().unwrap().insert(id.to_string(), to.clone());
+        }
         self.changed(id);
         let result = self.move_now(&call, &to, &rung);
         self.moving.lock().unwrap().remove(id);
@@ -632,24 +656,7 @@ impl CallFiling {
             why
         };
         let new_first = new_zone.join(&call.id);
-        // Said where it goes (a company's meeting conversation), before anything leaves where it was.
-        let mut said: Option<(String, String)> = None;
-        if let Home::Company(company) = to {
-            let thread = self.meeting_thread(company, &call.title, call.meeting.as_ref().and_then(|m| m.series.as_deref()))
-                .map_err(&undo)?;
-            let facts = meeting_notes::read_facts(&new_first).unwrap_or_default();
-            let brief = std::fs::read_to_string(new_first.join(meeting_notes::BRIEF_FILE)).unwrap_or_default();
-            let text = if call.failure_pending || brief.trim().is_empty() {
-                meeting_notes::notes_failed_text("")
-            } else {
-                meeting_notes::message_text(&brief, &facts)
-            };
-            let mut files = vec![new_first.join(meeting_notes::BRIEF_FILE)];
-            files.extend(moved.iter().map(|s| s.join(meeting_notes::TRANSCRIPT_FILE)).filter(|t| t.is_file()));
-            files.retain(|f| f.is_file());
-            let turn = self.say(&thread, &text, &files).map_err(&undo)?;
-            said = Some((thread, turn));
-        }
+        // A move updates the same record. Never start a chat at the destination.
         // Then it leaves where it was: every turn the call was said in.
         if let (Some(old), false) = (&call.thread, call.turns.is_empty()) {
             let state = self.app.state::<AppState>();
@@ -658,11 +665,6 @@ impl CallFiling {
                 spine.withdraw_messages(old, &call.turns, true).or_else(|_| spine.withdraw_messages(old, &call.turns, false))
             };
             if let Err(e) = withdrawn {
-                if let Some((thread, turn)) = &said {
-                    if let Ok(mut spine) = state.spine.lock() {
-                        logged("withdrawing the notes said again", spine.withdraw_messages(thread, std::slice::from_ref(turn), false));
-                    }
-                }
                 return Err(undo(e.to_string()));
             }
             drop(self.app.emit("rich://chat-list-changed", ()));
@@ -672,7 +674,7 @@ impl CallFiling {
         for session in &moved {
             if let Some(mut facts) = meeting_notes::read_facts(session) {
                 facts.entity = to.company().map(str::to_string);
-                facts.thread = said.as_ref().map(|(t, _)| t.clone());
+                facts.thread = None;
                 let mut filing = facts.filing.clone().unwrap_or_default();
                 filing.home = Some(to.clone());
                 filing.rung = Some(rung.clone());
@@ -698,18 +700,17 @@ impl CallFiling {
         self.record_call(&call.id, |c| {
             c.zone = new_zone.clone();
             c.state = CallState::Filed { home: to.clone(), rung: rung.clone() };
-            c.thread = said.as_ref().map(|(t, _)| t.clone());
-            c.turn = said.as_ref().map(|(_, t)| t.clone());
-            c.turns = said.as_ref().map(|(_, t)| vec![t.clone()]).unwrap_or_default();
+            c.thread = None;
+            c.turn = None;
+            c.turns = Vec::new();
             c.learned = learned.clone();
             c.link = link.clone();
             c.question = None;
             c.move_failed = None;
-            c.failure_pending = c.failure_pending && said.is_none();
         });
         // A rejoin of this meeting later in the launch continues it where it is now.
         #[cfg(target_os = "macos")]
-        crate::meetings::call_moved(&self.app, &first, &new_first, to.company(), said.as_ref().map(|(t, _)| t.as_str()), rung);
+        crate::meetings::call_moved(&self.app, &first, &new_first, to.company(), None, rung);
         if question.is_some() {
             let store = crate::question_host::store(&self.app.state::<AppState>());
             logged("closing the company question", store.app_settled(&call.id, "The call was filed"));
@@ -891,8 +892,10 @@ impl CallFiling {
         }
     }
 
-    fn changed(&self, id: &str) {
+    pub(crate) fn changed(&self, id: &str) {
         self.history.lock().unwrap().take();
+        crate::meetings::refresh_earlier(&self.app);
+        crate::meetings::notices::invalidate(&self.app,id);
         drop(self.app.emit(EVENT, id));
         // The phone's list holds each held call whose question is open (phone/bridge.rs).
         crate::tell_the_phone_the_threads(&self.app);
@@ -902,10 +905,18 @@ impl CallFiling {
 
     // Read once per visit or filing change. The rail never triggers a folder
     // scan. Keep the app's copy for lookups, without trusting a path from JS.
+    // Snapshot the same logical calls as Your calls. Only company totals
+    // leave the host. No invitation, private time or other company's name.
+    pub(crate) fn panel_counts(&self, company: &str) -> Option<Value> {
+        let list = self.history_rows().ok()?;
+        panel_counts(&list, company)
+    }
+
     fn history_rows(&self) -> Result<Value, String> {
         // Snapshot capture before taking the history lock. The monitor
         // never needs to wait for a history scan under its own lock.
         let (events, live, writing) = crate::meetings::agenda(&self.app);
+        let gaps = crate::meetings::gaps::list(&self.app);
         let mut cached = self.history.lock().unwrap();
         *cached = None;
         let corpus = self.corpus();
@@ -934,7 +945,7 @@ impl CallFiling {
                 "id": row.id, "companyId": row.company, "companyName": company_name,
                 "title": title, "startsAt": row.facts.started_at, "endsAt": row.ended_at,
                 "scheduled": row.facts.filing.as_ref().and_then(|f| f.meeting.as_ref()).map(|m| m.starts_at),
-                "counts": row.counts,
+                "counts": row.counts, "breaks":row.breaks,
                 "writing": writing.as_ref().is_some_and(|id| row.recordings.contains(id)),
                 "people": record.map(|c| c.people.iter().filter(|p| !p.name.trim().is_empty())
                     .map(|p| &p.name).collect::<Vec<_>>()),
@@ -960,7 +971,7 @@ impl CallFiling {
         }
         *cached = Some(Arc::new(history));
         let choices: Vec<_> = companies.iter().map(|c| json!({"id":c.id, "name":c.name})).collect();
-        Ok(json!({"rows": rows, "agenda": agenda, "unavailable": unavailable, "companies": choices}))
+        Ok(json!({"rows": rows, "agenda": agenda, "gapStatusUnavailable":gaps.is_err(), "gaps":gaps.unwrap_or_default(), "unavailable": unavailable, "companies": choices}))
     }
 
     // A prompt can arrive while the window is showing a different company.
@@ -982,8 +993,18 @@ impl CallFiling {
     }
 
     pub(crate) fn prepared_list(&self, prompt: u64) -> bool {
-        measured_history("RichBrief earlier calls", || self.earlier(prompt))
-            .is_ok_and(|v| v["reason"].is_null())
+        measured_history("RichBrief earlier calls", || {
+            let event = crate::meetings::earlier_event(&self.app, prompt).flatten().ok_or(HISTORY_ERROR)?;
+            let companies = self.companies();
+            let target = self.upcoming.lock().unwrap().earlier(Some(&event), &companies);
+            let company = target.company.as_deref().ok_or(HISTORY_ERROR)?;
+            let start = target.meeting.as_ref().ok_or(HISTORY_ERROR)?.starts_at;
+            // Preparation and an explicit review use the same full, corrected notes.
+            // Never send them to the floating window. A click reselects the list.
+            let linked = self.linked_for(&event,start,company)?;
+            Ok(!linked.notes.is_empty() && crate::meetings::earlier_event(&self.app,prompt)
+                .flatten().as_deref() == Some(event.as_str()))
+        }).unwrap_or(false)
     }
 
     // Reuse the list from the page. A palette opened in a conversation
@@ -1186,6 +1207,44 @@ pub fn call_history_rendered(rows: u32, elapsed_ms: u32, search: Option<bool>) {
     } else {
         eprintln!("[richos] RichBrief list: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
     }
+}
+
+fn panel_counts(list: &Value, company: &str) -> Option<Value> {
+    let name = list["companies"].as_array()?.iter().find(|c| c["id"] == company)?["name"].as_str()?;
+    let (mut full, mut partial, mut missing) = (0, 0, 0);
+    let (mut first, mut last) = (u64::MAX, 0);
+    for row in list["rows"].as_array()? {
+        if row["companyId"] != company || row["personal"] != false || row["endsAt"].as_u64()? == 0 {
+            continue;
+        }
+        let at = row["startsAt"].as_u64()?;
+        first = first.min(at);
+        last = last.max(at);
+        if row["missing"] == row["recordings"] {
+            missing += 1;
+        } else if row["missing"] != 0 || row["interrupted"] == true {
+            partial += 1;
+        } else {
+            full += 1;
+        }
+    }
+    Some(json!({"company":name, "first":first.min(last), "last":last,
+        "full":full, "partial":partial, "missing":missing, "incomplete":list["unavailable"] != 0}))
+}
+
+#[test]
+fn panel_counts_exclude_private_live_and_other_companies_and_count_a_rejoin_once() {
+    let row = |company: &str, personal: bool, end: u64, missing: usize| json!({
+        "companyId":company, "personal":personal, "startsAt":120, "endsAt":end,
+        "recordings":2, "missing":missing, "interrupted":false
+    });
+    let list = json!({"companies":[{"id":"a","name":"A"}], "unavailable":1, "rows":[
+        row("b",false,150,0), row("a",true,160,0), row("a",false,0,0),
+        row("a",false,190,1), row("a",false,195,2), row("a",false,200,0)
+    ]});
+    assert!(panel_counts(&list, "b").is_none());
+    assert_eq!(panel_counts(&list, "a").unwrap(), json!({"company":"A","first":120,"last":120,
+        "full":1,"partial":1,"missing":1,"incomplete":true}));
 }
 
 #[richos_command::command]
@@ -1393,6 +1452,8 @@ impl CallFiling {
                     self.changed(&id);
                 } else {
                     self.history.lock().unwrap().take();
+                    crate::meetings::refresh_earlier(&self.app);
+                    crate::meetings::notices::invalidate(&self.app,&id);
                 }
                 drop(self.app.emit(NOTES_EVENT, json!({"call":id, "source":source})));
             }
@@ -1417,10 +1478,63 @@ impl CallFiling {
     }
 
     /// The call page's Undo list: the meeting's confirmed changes, any interrupted save finished.
+    // A transcript button must work even on a restored conversation before
+    // Your calls has ever been opened. Reuse the edit path's home checks.
+    pub(crate) fn sourced_action(&self, company: &str, call: &str, marker: &str) -> Option<Value> {
+        let first = self.notes_folder(Some(company), call).ok()?;
+        let history = bc::recover(&first).ok()?;
+        let file = first.join(meeting_notes::BRIEF_FILE);
+        if !file.symlink_metadata().ok()?.is_file() { return None; }
+        let notes = std::fs::read_to_string(file).ok()?;
+        if self.notes_folder(Some(company), call).ok()? != first { return None; }
+        action_at(&notes, marker, &history)
+    }
+
     pub fn notes_changes(&self, company: Option<&str>, recording: &str) -> Result<Vec<bc::Change>, bc::Refused> {
         let first = self.notes_folder(company, recording)?;
         bc::recover(&first).map(|h| h.changes).map_err(|e| bc::Refused::Failed(e.to_string()))
     }
+}
+
+// The reader cannot choose an action, a completion date or a change id.
+// Only an exact transcript reference in the saved personal action qualifies.
+fn action_at(notes: &str, marker: &str, history: &bc::History) -> Option<Value> {
+    let mut own = false;
+    let mut hit = None;
+    for (i, line) in notes.lines().enumerate() {
+        let text = line.trim();
+        let item = if let Some(rest) = text.strip_prefix("**Your actions:**") {
+            own = true;
+            rest.trim()
+        } else if !own || text.is_empty() {
+            continue;
+        } else if let Some(rest) = text.strip_prefix("- ").or_else(|| text.strip_prefix("* ")) {
+            rest.trim()
+        } else {
+            own = false;
+            continue;
+        };
+        if !item.contains(marker) { continue; }
+        if hit.is_some() { return None; }
+        let closed = history.active().find(|change| change.kind == bc::Kind::Done
+            && change.line_index == Some(i) && change.line == line);
+        if closed.is_none() && item.contains(" (Done ") { return None; }
+        hit = Some(json!({"item":item, "closed":closed.map(|c| json!({"change":c.id,"at":c.at}))}));
+    }
+    hit
+}
+
+#[test]
+fn action_buttons_require_one_exact_personal_source_in_current_notes() {
+    let marker = "`meeting-source rejoin 7 02:15`";
+    let action = format!("Send by May 14. {marker}");
+    let text = format!("**Decisions:** Same time. {marker}\n**Your actions:**\n- {action}\n**Other commitments:**\n- Pay tomorrow. {marker}");
+    let history = bc::History::default();
+    assert_eq!(action_at(&text,marker,&history).unwrap()["item"],action);
+    assert!(action_at(&text,"`meeting-source first 7 02:15`",&history).is_none());
+    assert!(action_at(&text,"`meeting-source rejoin 6 02:15`",&history).is_none());
+    assert!(action_at(&format!("{text}\n**Your actions:** Another item. {marker}"),marker,&history).is_none());
+    assert!(action_at(&format!("**Your actions:** {action} (Done Jan 3.)"),marker,&history).is_none());
 }
 
 /// "14 December 2026", his local day, the way the notes date a meeting.

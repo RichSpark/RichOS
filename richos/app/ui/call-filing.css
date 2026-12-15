@@ -250,11 +250,16 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 .cc-question select { max-width: 100%; padding: .45rem; font: inherit; color: var(--ink); background: var(--surface); }
 .cc-question p { flex-basis: 100%; }
 .cc-question p:empty { display: none; }
-.turn-wait .cc-open-related { grid-column: 2 / 4; justify-self: start; margin-top: .3rem; }
-.cc-coverage { padding: .6rem 1rem; color: var(--ink-soft); line-height: 1.4; }
+/* The ordinary wait band still owns recovery, elapsed waits and real progress. */
+.turn-wait.cc-pending { display: block; }
+.turn-wait.cc-pending > span { display: none; }
+.turn-wait .rb-late { grid-column: 1 / -1; margin: 6px 0 0; font-size: 1rem; color: var(--ink); }
+.turn-wait .rb-link:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.turn-wait .rb-link { display: inline; padding: 0; border: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; cursor: pointer; }
+.turn-wait .rb-link:hover { color: var(--gold-text); }
+.tl-prose .rb-cov { margin: .9rem 0 .4rem !important; padding-top: .6rem; border-top: 1px solid var(--line-strong); font-size: 1rem; line-height: 1.5; color: var(--ink-soft); }
 
 .rb-dated { margin-block: 1rem; font-size: 1rem; }
-.rb-dated summary { cursor: pointer; color: var(--gold-text); }
 /* Keep questions with a verified passage in the conversation's normal reading column. */
 .rb-answer:has(.rb-verified) > .tl-md-p:first-child { font: inherit; font-size: 1.125rem; font-weight: 650; line-height: 1.5; color: var(--ink); }
 .rb-answer .rb-source.rb-verified { margin: .2rem 0 .9rem; padding: 2px 0 2px 14px; border: 0; border-left: 2px solid var(--line-control); border-radius: 0; background: none; }
@@ -263,8 +268,12 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 .rb-verified .rb-open-transcript:hover { color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; }
 .rb-verified .rb-open-transcript:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .rb-verified .rb-words { margin-top: 2px; font-size: 1.125rem; line-height: 1.5; color: var(--ink); }
+.rb-verified .rb-done { color: var(--ink) !important; font-weight: 600; }
+.rb-verified .rb-state { background: none !important; padding: 0 !important; border: 0 !important; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 0 !important; font-size: 1rem; color: var(--ink-soft); }
+.rb-verified .rb-state .desk-btn { padding: 3px 12px; }
+.rb-verified .rb-state.is-closed { color: var(--ink); }
+.rb-verified .rb-state.is-closed .rb-ico { color: var(--gold-text); }
 .rb-verified .desk-btn { margin-top: .4rem; }
-.rb-dated summary { display: inline-block; color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; }
 
 .cc-earlier-options { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .5rem; }
 .cc-earlier-options p { flex-basis: 100%; color: var(--ink-soft); line-height: 1.5; }
@@ -272,3 +281,42 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 #brief-page .desk-btn { color: var(--ink); white-space: nowrap; }
 #brief-page .desk-btn:hover { border-color: var(--gold); background: var(--gold-soft); }
 #brief-page .desk-btn--primary, #brief-page .desk-btn--primary:hover { color: var(--on-gold); background: var(--gold); }
+
+.cc-call.is-private .cc-call-h b, .cc-call.is-unanswered .cc-call-h b, .cc-call.is-unknown .cc-call-h b { font-weight: 500; }
+.cc-box { margin: 1.1rem 0 0; padding: 12px 16px; border: 1px solid var(--line-control); border-left: 3px solid var(--line-control); border-radius: 10px; background: var(--surface-raised); font-size: 1.0625rem; line-height: 1.5; color: var(--ink); }
+.cc-box p { margin: 0 0 .5rem; } .cc-box p:last-child { margin: 0; }
+.cc-box.is-bad { border-left-color: var(--attention); }
+.rb-dated .rb-more { font-size: 1rem; color: var(--ink-soft); }
+.rb-dated .rb-more summary { display: inline-block; cursor: pointer; color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; list-style: none; }
+.rb-dated .rb-more summary::-webkit-details-marker { display: none; }
+.rb-dated .rb-more summary::after { content: " ›"; }
+.rb-dated .rb-more[open] summary::after { content: " ‹"; }
+.rb-dated .rb-more > div { margin-top: .5rem; font-size: 1.125rem; line-height: 1.55; color: var(--ink); }
+.rb-dated .rb-more p { margin: 0 0 .5rem; }
+
+.rb-change { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; gap: 0 12px; max-width: 38rem; margin: .2rem 0 1rem; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-raised); font-size: 1rem; line-height: 1.4; color: var(--ink-soft); }
+.rb-change-h { grid-column: 1 / -1; margin-bottom: 8px; font-weight: 600; color: var(--ink-soft); }
+.rb-change > div { padding: 8px 12px; border: 1px solid var(--line-soft); border-radius: 8px; }
+.rb-change > div b { display: block; font-weight: 650; color: var(--ink-soft); }
+.rb-change > div span { color: var(--ink-soft); text-decoration: line-through; text-decoration-color: var(--line-control); }
+.rb-change > div.is-now { border-color: var(--gold); }
+.rb-change > div.is-now b { color: var(--gold-text); }
+.rb-change > div.is-now span { color: var(--ink); font-weight: 600; text-decoration: none; }
+.rb-change > i { align-self: center; font-style: normal; font-size: 1.25rem; color: var(--ink-soft); }
+.rb-change > p { grid-column: 1 / -1; margin: 9px 0 0; color: var(--ink); }
+.rb-change > div { min-width: 0; overflow-wrap: anywhere; }
+
+#brief-page.cc-reading-notice .bp-col,
+#brief-page.cc-on-sheet .cc-brief { display: none; }
+.cc-brief { max-width: 60rem; overflow-wrap: anywhere; }
+.cc-brief-src:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.cc-brief { margin: .8rem 0 .2rem; padding: 10px 14px 4px; border: 1px solid var(--line-strong); border-left: 2px solid var(--gold); border-radius: 10px; background: var(--surface-raised); }
+.cc-brief h2 { margin: 0 0 4px; font-size: 1rem; font-weight: 600; color: var(--ink-soft); }
+.cc-brief-i { padding: 4px 0 8px; } .cc-brief-i + .cc-brief-i { border-top: 1px solid var(--line-soft); padding-top: 10px; }
+.cc-brief-i p { margin: 0; font-size: 1.0625rem; line-height: 1.5; color: var(--ink); }
+.cc-brief-i b { font-weight: 650; }
+.cc-brief-s { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; margin-top: 4px !important; }
+.cc-brief-s .desk-btn { margin-left: auto; padding: 3px 12px; }
+.cc-brief-src { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px 2px 0; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 1rem; color: var(--ink-soft); cursor: pointer; text-align: left; }
+.cc-brief-src b { font-weight: 650; color: var(--gold-text); white-space: nowrap; }
+.cc-brief-src:hover { color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; }

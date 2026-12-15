@@ -384,12 +384,32 @@ impl Phase {
     }
 }
 
+/// Only the interval comes from the microphone. The invitation is a
+/// possible match for the host to check against the latest calendar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unrecorded {
+    Private,
+    Unknown,
+    Unanswered { app: String, invitation: Option<(String, u64)> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallInterval {
+    pub start: u64,
+    pub end: u64,
+    pub outcome: Unrecorded,
+}
+
 /// The one prompt/capture state. Feed it watcher lines ([`MeetingMonitor::watch`]), the CEO's
 /// input ([`MeetingMonitor::input`]), calendar prompts ([`MeetingMonitor::scheduled`]) and a
 /// clock tick at least once a second ([`MeetingMonitor::tick`]); act on what each returns.
 #[derive(Debug, Clone, Default)]
 pub struct MeetingMonitor {
     phase: Phase,
+    // A request to show a panel is insufficient. Wait for its window.
+    prompt_visible: bool,
+    set_aside: bool,
+    unrecorded: Vec<CallInterval>,
     excluded: BTreeSet<i32>,
     paused: bool,
     /// Microphone use by other apps while the state follows one call (or a manual recording):
@@ -442,6 +462,41 @@ impl MeetingMonitor {
         }
     }
 
+    /// The host acknowledges only the current prompt, after placing the window.
+    /// Folding it away is a deliberate skip even if the user never presses Close.
+    pub fn prompt_visible(&mut self, aside: bool) {
+        if self.is_prompting() {
+            self.prompt_visible = true;
+            self.set_aside |= aside;
+        }
+    }
+
+    pub fn take_unrecorded(&mut self) -> Vec<CallInterval> {
+        std::mem::take(&mut self.unrecorded)
+    }
+
+    fn skipped(&mut self, now: u64, private: bool) {
+        let Phase::Prompting { call: Some(c), scheduled } = &self.phase else { return };
+        let end = c.quiet_since.unwrap_or(now);
+        if end <= c.since { return }
+        let outcome = if private || self.set_aside {
+            Unrecorded::Private
+        } else if !self.prompt_visible {
+            Unrecorded::Unknown
+        } else {
+            let invitation = scheduled.as_ref()
+                .filter(|s| s.starts_at < end && s.covers(c))
+                .map(|s| (s.event_id.clone(), s.starts_at));
+            Unrecorded::Unanswered { app: c.app.clone().unwrap_or_else(|| c.family.clone()), invitation }
+        };
+        self.unrecorded.push(CallInterval { start: c.since, end, outcome });
+    }
+
+    fn new_prompt(&mut self) {
+        self.prompt_visible = false;
+        self.set_aside = false;
+    }
+
     /// A decline or a manual finish leaves the call app running. Keep
     /// non-urgent meeting notices out of the way until that call ends too.
     pub fn between_calls(&self) -> bool {
@@ -454,6 +509,9 @@ impl MeetingMonitor {
         self.answered.get(event).is_some_and(|s| s.starts_at == starts_at)
     }
 
+    pub fn capture_failed(&self) -> bool {
+        matches!(self.phase, Phase::Failed { .. })
+    }
     pub fn is_recording(&self) -> bool {
         matches!(self.phase, Phase::Recording { .. })
     }
@@ -474,6 +532,7 @@ impl MeetingMonitor {
     pub fn set_paused(&mut self, paused: bool) -> Vec<Action> {
         self.paused = paused;
         if paused {
+            self.skipped(self.now, true);
             if let Phase::Prompting { call, .. } = &self.phase {
                 self.phase = Phase::done(call);
                 return vec![Action::HidePrompt];
@@ -628,6 +687,7 @@ impl MeetingMonitor {
                 vec![]
             }
             Phase::Idle => {
+                self.new_prompt();
                 let kind = PromptKind::Unscheduled { app: call.app.clone().unwrap_or_else(|| call.family.clone()) };
                 self.phase = Phase::Prompting { call: Some(call), scheduled: None };
                 vec![Action::ShowPrompt(kind)]
@@ -681,6 +741,7 @@ impl MeetingMonitor {
     /// The followed call is over: its grace ran out ([`MeetingMonitor::tick`]), or its app came
     /// back as the next call ([`MeetingMonitor::watch`]).
     fn end_call(&mut self, now: u64) -> Vec<Action> {
+        self.skipped(now, false);
         let mut out = vec![];
         if let Some(c) = self.phase.call() {
             // A meeting this call began close enough to be WAS this call if the call was still on
@@ -720,8 +781,8 @@ impl MeetingMonitor {
                 (None, false)
             }
             Phase::Recording { .. } => (Some(Action::StopCapture(EndReason::CallEnded)), true),
-            // A failed recording's call ended: nothing is left to retry against. The problem
-            // card stays until answered; "Try again" is then a manual start.
+            // Retire the retry with its call. A delayed click must not start a new one.
+            Phase::Failed { .. } => (Some(Action::HidePrompt), true),
             _ => (None, true),
         };
         if idle {
@@ -837,6 +898,7 @@ impl MeetingMonitor {
                 vec![Action::ShowPrompt(kind)]
             }
             Offer::Show => {
+                self.new_prompt();
                 self.prompted_events.insert(meeting.event_id.clone());
                 self.phase = Phase::Prompting { call: None, scheduled: Some(meeting) };
                 vec![Action::ShowPrompt(kind)]
@@ -926,6 +988,7 @@ impl MeetingMonitor {
     }
 
     fn answer(&mut self, input: Input) -> Vec<Action> {
+        if matches!(input, Input::NotThisOne) { self.skipped(self.now, true); }
         match (input, &self.phase) {
             (Input::TakeNotes | Input::ManualStart, Phase::Prompting { call, scheduled }) => {
                 // Starting from Settings while a prompt (or its bar) is up starts THAT recording
@@ -1055,6 +1118,46 @@ mod tests {
     const ZOOM: &str = "us.zoom.xos";
     fn zoom_prompt() -> Vec<Action> {
         vec![Action::ShowPrompt(PromptKind::Unscheduled { app: "zoom.us".into() })]
+    }
+
+    #[test]
+    fn unanswered_requires_a_visible_prompt_and_a_real_interval() {
+        let mut m = MeetingMonitor::new();
+        let event = Scheduled { event_id:"slot".into(), title:"Sensitive".into(),
+            starts_at:60_000, ends_at:200_000, app:Some(MeetingApp::Zoom) };
+        m.scheduled(event.clone());
+        m.prompt_visible(false);
+        m.retire("slot");
+        assert!(m.take_unrecorded().is_empty(), "an invitation alone is silent");
+        m.watch(&started(1, ZOOM, "zoom.us"), 20_000);
+        m.watch(&stopped(1, ZOOM), 40_000);
+        m.tick(40_000 + END_GRACE_MS);
+        assert_eq!(m.take_unrecorded(), [CallInterval { start:20_000, end:40_000, outcome:Unrecorded::Unknown }]);
+        m.scheduled(Scheduled { event_id:"next".into(), ..event });
+        m.prompt_visible(false);
+        m.watch(&started(2, ZOOM, "zoom.us"), 60_000);
+        m.watch(&stopped(2, ZOOM), 90_000);
+        m.tick(90_000 + END_GRACE_MS);
+        assert_eq!(m.take_unrecorded(), [CallInterval { start:60_000, end:90_000,
+            outcome:Unrecorded::Unanswered { app:"zoom.us".into(), invitation:Some(("next".into(), 60_000)) } }]);
+        assert!(m.take_unrecorded().is_empty());
+    }
+
+    #[test]
+    fn a_skip_discards_identity_and_taking_notes_replaces_a_folded_prompt() {
+        for (aside, take) in [(false,false), (true,false), (true,true)] {
+            let mut m = MeetingMonitor::new();
+            m.watch(&started(1, ZOOM, "zoom.us"), 1);
+            m.prompt_visible(aside);
+            m.tick(10);
+            if take { m.input(Input::TakeNotes); }
+            else if !aside { m.input(Input::NotThisOne); }
+            m.watch(&stopped(1, ZOOM), 90);
+            m.tick(90 + END_GRACE_MS);
+            let gaps = m.take_unrecorded();
+            if take { assert!(gaps.is_empty()); }
+            else { assert_eq!(gaps.len(), 1); assert_eq!(gaps[0].outcome, Unrecorded::Private); }
+        }
     }
 
     #[test]
@@ -1246,6 +1349,18 @@ mod tests {
         assert_eq!(p.input(Input::ManualStart), vec![Action::HidePrompt, Action::StartCapture { title: None, event_id: None, manual: false }]);
         p.watch(&stopped(10, ZOOM), 1_000);
         assert_eq!(p.tick(1_000 + END_GRACE_MS), vec![Action::StopCapture(EndReason::CallEnded)]);
+    }
+
+    #[test]
+    fn a_failed_captures_retry_retires_with_its_call() {
+        let mut m = MeetingMonitor::new();
+        m.watch(&started(10, ZOOM, "zoom.us"), 100);
+        m.input(Input::TakeNotes);
+        m.input(Input::CaptureEnded);
+        m.watch(&stopped(10, ZOOM), 60_000);
+        assert_eq!(m.tick(60_000 + END_GRACE_MS), [Action::HidePrompt]);
+        assert!(m.take_unrecorded().is_empty());
+        assert!(m.nothing_up());
     }
 
     #[test]
@@ -1708,7 +1823,7 @@ mod tests {
                 (60, Do(Retry), &["hide", "start"], "recording on Zoom"),
                 (70, Do(CaptureEnded), &[], "failed on Zoom"),
                 (100, Off(1, ZOOM), &[], "failed on Zoom"),
-                (108, Wait, &["prompt Teams"], "prompting on Teams"),
+                (108, Wait, &["hide", "prompt Teams"], "prompting on Teams"),
             ]),
             ("a pre-call capture fails, then the call starts (rv-20261013T120455Z #2)", &[
                 (0, Cal("Standup", 60, 960), &["prompt 'Standup'"], "prompting 'Standup'"),

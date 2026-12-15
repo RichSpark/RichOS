@@ -9,9 +9,7 @@
 //   running recording.
 // - THE PAUSED CHIP in the stage header, "Meeting prompts paused · Resume", wherever the user is,
 //   until Resume or the switch.
-// - THE QUIET STATUS at the foot of the conversation while the notes are prepared: the working
-//   dot and "Preparing your meeting notes…", nothing else moves; the composer still works. The
-//   notes themselves, and any failure, arrive as Rich's own message.
+// - Processing belongs to RichBrief. Leave the conversation in place.
 //
 // Every word is the round's; every fact is the app's (`meeting_state`, the `meeting-state`
 // event, src-tauri/src/meetings.rs). A build without meeting notes answers available: false and
@@ -312,14 +310,6 @@
     for (const slot of document.querySelectorAll("[data-meeting-retry]")) fillRetry(slot);
     const chip = document.getElementById("mn-paused-chip");
     if (chip) chip.hidden = !(st && st.available && st.paused);
-    const status = document.getElementById("mn-status");
-    if (status) {
-      const waiting = st?.processing === "waiting-model";
-      status.hidden = !waiting && st?.processing !== "preparing";
-      status.lastElementChild.textContent = waiting
-        ? "Recording saved. Finishing setup for your notes…"
-        : "Preparing your meeting notes…";
-    }
     // The row's time moves only while a recording runs.
     if (st && st.recording && !ticker) ticker = setInterval(paintClock, 1000);
     if (!(st && st.recording) && ticker) { clearInterval(ticker); ticker = null; }
@@ -388,6 +378,13 @@
     return child;
   }
 
+  if (bridge.listen) bridge.listen("call-notes-changed", event => {
+    const changed = event?.payload ?? event;
+    for (const card of document.querySelectorAll(".rb-source[data-call-id]")) {
+      if (card.dataset.callId === changed?.call) card.refresh?.();
+    }
+  });
+
   function sourceCard(code, source) {
     const card = document.createElement("span");
     card.className = "rb-source";
@@ -397,6 +394,8 @@
     card.refresh = async () => {
       const ticket = ++revision;
       const args = { ...source, thread };
+      card.closest(".rb-dated")?.querySelector(".rb-change")?.remove();
+      delete card.terms;
       delete card.dataset.recorded;
       card.classList.remove("rb-verified");
       card.textContent = source.stamp + " · Checking the source…";
@@ -454,6 +453,12 @@
             }, window.RichBriefThreadTitle(thread));
           };
           card.dataset.recorded = String(data.startsAt);
+          card.dataset.callId = data.call;
+          if (!data.partial && data.action) window.RichCallActions?.promise(card, data, args,
+            () => ticket === revision && thread === window.RichBriefThread());
+          if (!data.partial && data.words && data.words.length <= 320) {
+            card.terms = {date, words:data.words, company:data.companyId, call:data.call};
+          }
         }
         card.appendChild(status);
       } catch (error) {
@@ -477,11 +482,30 @@
     records.className = "rb-dated";
     records.setAttribute("aria-label", "Meeting passages · newest first");
     const extra = document.createElement("details");
-    const summary = part(extra, "summary", "More");
-    const arrow = part(summary, "span", " ›");
-    arrow.setAttribute("aria-hidden", "true");
-    extra.ontoggle = () => { arrow.textContent = extra.open ? " ‹" : " ›"; };
+    part(extra, "summary", "More");
     cards.sort((a,b) => Number(b.dataset.recorded) - Number(a.dataset.recorded));
+    // Supporting passages can accompany the two terms. Require one
+    // explicit pair in chronological order, never guess from timestamps.
+    const label = card => card.previousSibling?.textContent.trim().replace(/:$/, "");
+    const original = cards.filter(card => label(card) === "Original terms");
+    const revised = cards.filter(card => label(card) === "Revised terms");
+    if (original.length === 1 && revised.length === 1) {
+      const [earlier] = original, [later] = revised;
+      const a = earlier.terms, b = later.terms;
+      if (a && b && a.company === b.company && a.call !== b.call && a.words !== b.words &&
+          Number(earlier.dataset.recorded) < Number(later.dataset.recorded)) {
+        const change = part(records,"div","","rb-change");
+        change.setAttribute("role","group");
+        change.setAttribute("aria-label","How the terms changed");
+        part(change,"span","How the terms changed","rb-change-h");
+        for (const term of [a,b]) {
+          if (term === b) part(change,"i","→").setAttribute("aria-hidden","true");
+          const cell = part(change,"div","",term === b ? "is-now" : "");
+          part(cell,"b",term.date);
+          part(cell,"span",term.words);
+        }
+      }
+    }
     for (const [index, card] of cards.entries()) {
       const parent = card.parentElement;
       const target = index < 3 ? records : extra;
@@ -496,7 +520,18 @@
       target.append(card);
       if (parent !== body && !parent.textContent.trim() && !parent.children.length) parent.remove();
     }
-    if (cards.length > 3) records.append(extra);
+    // The lead and the verified passages stay in view. Preserve the rest of
+    // the original markdown in order without duplicating controls or text.
+    extra.className = "rb-more";
+    const prose = document.createElement("div");
+    for (const node of [...body.children]) {
+      if (node !== lead && node.matches(".tl-md-p,ul,ol,h1,h2,h3,h4,h5,h6,pre,blockquote,table") &&
+          !node.querySelector("button,input,textarea,select,[role=alert]")) prose.append(node);
+    }
+    const coverage = body.querySelector(":scope > .cc-coverage");
+    if (coverage) records.append(coverage);
+    if (prose.childElementCount) extra.append(prose);
+    if (extra.childElementCount > 1) records.append(extra);
     lead.after(records);
   }
 
@@ -878,7 +913,16 @@
     part(host, "strong", data.summary);
     const proof = part(host, "code", data.evidence.source + " · “" + data.evidence.words + "”", "rb-source");
     const source = window.RichTimeline.meetingSource(data.evidence.source.replace("brief-source ", "meeting-source "));
-    if (source) sourceCard(proof, source);
+    if (data.evidence.call && data.evidence.companyId) {
+      proof.textContent = "“" + data.evidence.words + "”";
+      const date = new Date(data.evidence.at).toLocaleDateString(undefined,{month:"short", day:"numeric", year:"numeric"});
+      button(host, date + " · " + data.evidence.meeting, async () => {
+        const current = await check(thread, "review", {id});
+        if (!host.isConnected || revealedThread !== thread || current.version !== data.version) return;
+        window.RichCallFiling.openSearchHit({id:current.evidence.call,companyId:current.evidence.companyId},
+          () => window.RichNavRail.showPage("chats"), window.RichBriefThreadTitle(thread));
+      });
+    } else if (source) sourceCard(proof, source);
     else proof.textContent = data.evidence.source.replace(/^brief-live /, "") + " · “" + data.evidence.words + "” · Live text can still change.";
     if (data.old) {
       const dates = part(host,"p","","rb-dates");
@@ -902,7 +946,7 @@
         window.RichBriefPrepare(thread,
           "Draft a quote for my review before “" + current.invite.title + "”. Check the recipient, terms, approved prices, tax and arithmetic. Ask about any missing details before preparing a draft. When verified, show the RichBrief quote review control here with the sources. Leave sending to me.\n\n" +
           "The invitation lists " + current.invite.people.join(", ") + ". The meeting record says “" + current.evidence.words +
-          "” (" + current.evidence.meeting + ", " + current.evidence.source.split(" ").pop() + ").");
+          "” (" + current.evidence.meeting + ", " + (current.evidence.call ? new Date(current.evidence.at).toLocaleDateString() : current.evidence.source.split(" ").pop()) + ").");
       }, true);
     }
     button(host, "Close finding", () => { revealedThread = null; return refreshChecks(true); });
