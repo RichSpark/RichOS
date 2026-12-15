@@ -817,8 +817,13 @@
               <h2 tabindex="-1">How should Rich handle your meetings?</h2>
               <div class="rb-comparison" id="bp-choices"></div>
               <section class="rb-opts" aria-label="RichBrief settings">
-                <div class="rb-opt"><div><b id="bp-calendar-l"><svg class="rb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></svg>Calendar</b><span id="bp-calendar-status"></span></div>
-                  <button class="desk-btn" type="button" id="bp-calendar" aria-describedby="bp-calendar-status" hidden>Reconnect</button></div>
+                <div class="rb-opt rb-cal" id="bp-calendar-row" tabindex="-1" aria-labelledby="bp-calendar-l"><div><b id="bp-calendar-l"><svg class="rb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></svg>Calendar</b><span id="bp-calendar-status" role="status"></span></div>
+                  <div id="bp-calendar-actions">
+                    <button type="button" id="bp-calendar-other" aria-describedby="bp-calendar-status" hidden></button>
+                    <button class="desk-btn" type="button" id="bp-calendar" aria-describedby="bp-calendar-status">Connect calendar</button>
+                  </div>
+                </div>
+                <template id="bp-calendar-warning"><svg class="rb-cal-warn" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg></template>
                 <p id="bp-calendar-error" role="status"></p>
                 <div class="rb-opt"><div><b id="bp-pause-l">Pause meeting prompts</b><span>RichBrief stops asking when a call starts. A recording that is already running keeps going.</span></div>
                   <button type="button" class="rp-sw" id="bp-pause" role="switch" aria-checked="false" aria-labelledby="bp-pause-l"></button></div>

@@ -4148,6 +4148,12 @@
         case "meeting_state":
           meetingCalls.push({ cmd });
           return structuredClone(meetingNotes);
+        case "meeting_connect_calendar":
+          meetingCalls.push({ cmd, action: args.action });
+          meetingNotes.calendarConnect = args.action === "cancel" ? {stage:"idle"} :
+            { stage:"waiting", changing:args.action === "change" };
+          emit("meeting-state", structuredClone(meetingNotes));
+          return structuredClone(meetingNotes);
         case "meeting_use_calendar":
           meetingCalls.push({ cmd, enabled: args.enabled });
           meetingNotes.calendarOff = !args.enabled;
