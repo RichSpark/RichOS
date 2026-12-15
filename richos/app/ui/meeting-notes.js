@@ -144,7 +144,7 @@
     const connected = !!current && !st.calendarOff && !recovery.length &&
       (c.changing || c.stage !== "expired");
     const change = c.changing && connected;
-    const address = c.account || current;
+    const address = c.account || (change ? "" : current);
     const on = "Connected: " + current + ". Rich prepares from your invitations.";
     const off = "Not connected. Take Notes still works on any call. Rich cannot prepare and a prompt carries no title.";
     const keep = " Rich keeps using " + current + " and only its invitations.";
@@ -214,6 +214,15 @@
     }
     const key = JSON.stringify([lead, text, busy, warning, main, other]);
     if (row.calendarKey !== key) {
+      // The example above the row changes height after the first successful
+      // check. Keep the confirmation visible after that layout has settled.
+      if (focused || row.classList.contains("is-back") || row.calendarBusy) {
+        requestAnimationFrame(() => {
+          if (!page.hidden && !$("cc-preferences").hidden && row.calendarKey === key)
+            row.scrollIntoView({block:"nearest"});
+        });
+      }
+      row.calendarBusy = busy;
       row.calendarKey = key;
       status.replaceChildren();
       if (busy) part(status, "span", "", "cc-pulse rb-cal-pulse").setAttribute("aria-hidden", "true");
@@ -267,7 +276,10 @@
     const row = $("bp-calendar-row");
     row.scrollIntoView({block:"center"});
     row.classList.add("is-back");
-    row.onanimationend = () => row.classList.remove("is-back");
+    row.onanimationend = e => {
+      if (e.target === row) row.classList.remove("is-back");
+    };
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) row.classList.remove("is-back");
     ($("bp-calendar").hidden ? row : $("bp-calendar")).focus({preventScroll:true});
   }
 

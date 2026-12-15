@@ -107,6 +107,29 @@ impl Meetings {
         if !inner.connect.live(id) {
             return;
         }
+        // Connect after Disconnect checks the saved permission once. If it
+        // expired, continue the same click in the browser. A failed replacement
+        // must instead leave the working account selected and offer Reconnect.
+        if stage == Stage::Expired
+            && !consent
+            && inner.help.calendar_off
+            && inner.help.calendar_slot == slot
+        {
+            if let Ok(next) = fresh_slot() {
+                inner.connect = Connection {
+                    stage: Stage::Opening,
+                    slot: next,
+                    attempt: id,
+                    started: Some(Instant::now()),
+                    ..Default::default()
+                };
+                diagnostic(&inner.connect);
+                drop(inner);
+                drop(_gate);
+                self.publish_state();
+                return self.connect_worker(id, next, true);
+            }
+        }
         let mut outcome = stage;
         if stage == Stage::Ready {
             let accounts = meeting_calendar::calendar_accounts(&zone);
@@ -325,6 +348,13 @@ pub(super) fn sync_health(inner: &mut Inner, expired: bool) {
     }
 }
 
+fn fresh_slot() -> Result<u64, String> {
+    let name = richos_core::util::new_id("calendar");
+    u64::from_str_radix(&name[9..25], 16)
+        .map(|value| value.max(1))
+        .map_err(|_| "Couldn’t start the connection.".into())
+}
+
 pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, String> {
     let mut inner = m.inner.lock().unwrap();
     let c = &mut inner.connect;
@@ -355,10 +385,7 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         _ => return Err("The calendar changed. Try again.".into()),
     };
     let slot = if consent {
-        let name = richos_core::util::new_id("calendar");
-        u64::from_str_radix(&name[9..25], 16)
-            .map_err(|_| "Couldn’t start the connection.")?
-            .max(1)
+        fresh_slot()?
     } else if action == "retry" {
         inner.connect.slot
     } else {
@@ -417,6 +444,9 @@ mod tests {
 
     #[test]
     fn selection_is_private_persistent_and_isolated_from_workspace() {
+        let next = fresh_slot().unwrap();
+        assert_ne!(next, 0);
+        assert_ne!(fresh_slot().unwrap(), next);
         let corpus = Path::new("/example");
         let help = Help {
             calendar_slot: 123,
