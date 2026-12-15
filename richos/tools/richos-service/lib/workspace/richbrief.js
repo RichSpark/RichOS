@@ -7,7 +7,7 @@ import { GOOGLE_SCOPES, workspaceZone } from '../config.js';
 import { loadClientConfig, saveClientConfig } from './client-config.js';
 import { readInstalledClientFile } from './client-secret.js';
 import { openInBrowser, sync } from './commands.js';
-import { awaitAuthorizationCode, consentState } from './consent.js';
+import { awaitAuthorizationCode, cleanReturnAddress, consentState } from './consent.js';
 import { GoogleClient } from './google-client.js';
 import { GOOGLE_IDENTITY_PROBES } from './identity.js';
 import { defaultSecretBackend } from './keychain.js';
@@ -20,28 +20,136 @@ const scopes = [GOOGLE_SCOPES.calendar];
 const redirect = 'http://127.0.0.1:0/callback';
 const pending = 'pending-calendar';
 
-function completion(kind, icon, changing) {
-  const nothing = changing ? "The account didn’t change." : "Nothing was connected.";
-  const [heading, detail] = kind === 'allowed'
-    ? ['You’re done here', 'Return to RichBrief to see your connection status. You can close this tab.']
-    : kind === 'denied' ? ['Access not allowed', nothing + ' You can close this tab.']
-      : kind === 'timeout' ? ['This request timed out', 'RichBrief stopped waiting for it. ' + nothing + ' You can close this tab.']
-      : kind === 'canceled' ? ['This request was canceled', 'It was canceled in RichBrief. ' + nothing + ' You can close this tab.']
-      : ['This request is no longer active', 'Return to RichBrief to try again.'];
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>RichBrief</title><style>
-:root{color-scheme:light dark;--bg:#f6f3ed;--ink:#142039;--gold:#9d7833;--on:#151515}
-@media(prefers-color-scheme:dark){:root{--bg:#0a1020;--ink:#eff1f6;--gold:#d4b46a}}
-body{margin:0;display:grid;min-height:100vh;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui}
-main{max-width:27rem;padding:26px}img{display:block;border-radius:10px;margin-bottom:12px}
-h1{font:400 1.625rem/1.2 Georgia,serif;margin:6px 0}p{margin:0 0 16px}
-a{display:inline-block;text-decoration:none;font-weight:600;color:var(--on);background:#d4b46a;border-radius:6px;padding:7px 16px}
-a:focus-visible{outline:2px solid currentColor;outline-offset:3px}
-</style><main>${icon ? '<img width="44" height="44" alt="" src="data:image/png;base64,' + icon + '">' : ''}
-RichBrief<h1>${heading}</h1><p>${detail}</p><a href="richos-calendar://return">Back to RichBrief</a></main></html>`;
+// RichBrief owns the whole tab once Google returns. Every resource is local.
+// The account and sync result are still unknown here.
+function returnAssets(iconFile) {
+  if (!iconFile || !fs.existsSync(iconFile)) return {};
+  const image = 'data:image/png;base64,' + fs.readFileSync(iconFile, 'base64');
+  const fonts = [];
+  for (const [family, file, weight] of [['Inter','Inter-Variable','100 900'], ['Newsreader','Newsreader-Regular','400']]) {
+    const font = path.join(path.dirname(iconFile), file + '.woff2');
+    if (fs.existsSync(font)) {
+      fonts.push(`@font-face{font-family:${family};font-weight:${weight};src:url(data:font/woff2;base64,${fs.readFileSync(font, 'base64')}) format("woff2")}`);
+    }
+  }
+  return { image, fonts: fonts.join('\n') };
 }
 
-async function authorize(client, { openBrowser, emit, http, timeoutMs, icon, changing, lateMs, controller,
+const RB_PAGE = {
+  allowed: { h: "Go back to RichBrief to finish", p: "Google sent its answer. RichBrief is checking the connection and shows you the result there.", note: "Then you can close this tab." },
+  denied: { h: "Access not allowed", p: "Google didn’t give RichBrief access. You can try again whenever you like." },
+  canceled: { h: "This request was canceled", p: "It was canceled in RichBrief before Google answered, so this answer wasn’t used." },
+  timeout: { h: "This request timed out", p: "RichBrief stopped waiting after 5 minutes, so this answer wasn’t used." },
+  stale: { h: "This request is no longer active", p: "RichBrief isn’t waiting for it anymore, so this answer wasn’t used." },
+};
+
+function completion(kind, { image, fonts = '' }, changing, changeAccess) {
+  const { h, p, note } = RB_PAGE[kind];
+  const allowed = kind === 'allowed';
+  const status = allowed ? 'Google step done' : kind === 'stale' ? 'Nothing changed' :
+    changeAccess ? 'Access didn’t change' : changing ? 'The account didn’t change' : 'Nothing was connected';
+  const svg = (contents, cls = '') => `<svg class="rb-ico ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${contents}</svg>`;
+  const mark = svg(allowed ? '<path d="M20 6 9 17l-5-5"/>' : '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>');
+  const arrow = svg('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>', 'rbr-arrow');
+  const lock = svg('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<script>${cleanReturnAddress}</script><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RichBrief</title>${image ? '<link rel="icon" href="' + image + '">' : ''}
+<style>
+${fonts}
+:root { color-scheme: light dark; --ground: #0c1322; --ink: #dfe4ee; --ink-soft: rgba(223,228,238,.64);
+  --chrome-edge: #6b7ea8; --gold: #c2a35c; --gold-text: #c2a35c; --gold-soft: rgba(194,163,92,.13); --on-gold: #0c1322;
+  --font: Inter, system-ui, sans-serif; --font-serif: Newsreader, Georgia, serif; }
+@media (prefers-color-scheme: light) {
+  :root { --ground: #eae6dd; --ink: #0c1322; --ink-soft: rgba(12,19,34,.68); --chrome-edge: #454b58;
+    --gold: #9c7c34; --gold-text: #715715; --gold-soft: rgba(156,124,52,.12); }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); display: flex; flex-direction: column; min-height: 100vh; }
+.rb-ico { flex: none; }
+.rb-pill { padding: 0 9px; border: 1px solid var(--chrome-edge); border-radius: 999px; font-size: 1rem; color: var(--ink-soft); white-space: nowrap; }
+.rb-pill.is-tint { border-color: var(--gold-text); background: var(--gold-soft); color: var(--ink); font-weight: 600; }
+.rbr { position: relative; isolation: isolate; flex: 1 0 auto; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; padding: 56px 40px 22px; overflow: hidden;
+  background: var(--ground); color: var(--ink); font-family: var(--font); font-size: 1rem; line-height: 1.5; text-align: center; }
+.rbr::before { content: ""; position: absolute; z-index: -1; left: 50%; top: -260px; width: 980px; height: 760px; transform: translateX(-50%); pointer-events: none;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--gold) 15%, transparent), color-mix(in srgb, var(--gold) 5%, transparent) 55%, transparent); }
+.rbr-in { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; max-width: 42rem; }
+.rbr-icon { display: block; width: 128px; height: 128px; margin: 0 0 30px; filter: drop-shadow(0 22px 30px rgba(3, 7, 16, .55)) drop-shadow(0 2px 4px rgba(3, 7, 16, .4)); }
+@media (prefers-color-scheme: light) { .rbr-icon { filter: drop-shadow(0 20px 28px rgba(12, 19, 34, .26)) drop-shadow(0 2px 4px rgba(12, 19, 34, .18)); } }
+.rbr-pill { display: inline-flex; align-items: center; margin: 0 0 18px; padding: 3px 14px 3px 11px; line-height: 1.5; }
+.rbr-pill .rb-ico { width: 17px; height: 17px; margin-right: 7px; vertical-align: 0; }
+.rbr-pill.is-rest .rb-ico { color: var(--ink-soft); }
+.rbr-h { margin: 0; font-family: var(--font-serif); font-weight: 400; font-size: 3rem; line-height: 1.1; letter-spacing: -0.01em; color: var(--ink); text-wrap: balance; }
+.rbr-p { max-width: 34rem; margin: 18px 0 0; font-size: 1.25rem; line-height: 1.5; color: var(--ink-soft); text-wrap: pretty; }
+.rbr-go { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 38px; }
+.rbr-btn { background: var(--gold); border: 1px solid var(--gold); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-height: 58px; margin: 0; padding: 0 30px 0 34px; border-radius: 12px; font: inherit; font-size: 1.1875rem; font-weight: 600;
+  color: var(--on-gold); cursor: pointer; box-shadow: 0 16px 30px -16px color-mix(in srgb, var(--gold) 85%, transparent); transition: filter .15s ease, box-shadow .2s ease; }
+.rbr-btn:hover { color: var(--on-gold); background: var(--gold); filter: brightness(1.06); box-shadow: 0 18px 34px -14px color-mix(in srgb, var(--gold) 95%, transparent); }
+.rbr-btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.rbr-btn .rbr-arrow { width: 21px; height: 21px; transition: transform .2s cubic-bezier(.22, .61, .36, 1); }
+.rbr-btn:hover .rbr-arrow { transform: translateX(4px); }
+.rbr-note { margin: 0; color: var(--ink-soft); }
+.rbr-foot { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 36px 0 0; color: var(--ink-soft); }
+.rbr-foot .rb-ico { width: 17px; height: 17px; color: var(--ink-soft); }
+.rbr-in > * { animation: rbrUp .5s cubic-bezier(.22, .61, .36, 1) both; }
+.rbr-in > .rbr-icon { animation-name: rbrIcon; animation-duration: .6s; }
+.rbr-in > :nth-child(2) { animation-delay: .06s; } .rbr-in > :nth-child(3) { animation-delay: .1s; } .rbr-in > :nth-child(4) { animation-delay: .14s; } .rbr-in > :nth-child(5) { animation-delay: .2s; }
+@keyframes rbrUp { from { opacity: 0; transform: translateY(10px); } }
+@keyframes rbrIcon { from { opacity: 0; transform: translateY(6px) scale(.94); } }
+@media (prefers-reduced-motion: reduce) { .rbr-in > * { animation: none; } }
+@media (max-width: 640px) {
+  .rbr { padding: 40px 24px 20px; }
+  .rbr-icon { width: 96px; height: 96px; margin-bottom: 22px; }
+  .rbr-h { font-size: 2.25rem; }
+  .rbr-p { font-size: 1.125rem; }
+  .rbr-go { align-self: stretch; margin-top: 30px; }
+  .rbr-btn { width: 100%; }
+  .rbr-foot { align-items: flex-start; text-align: left; }
+  .rbr-foot .rb-ico { margin-top: 3px; }
+}
+@media (max-width: 400px) {
+  .rbr { padding: 24px 20px 16px; }
+  .rbr-icon { width: 72px; height: 72px; margin-bottom: 16px; }
+  .rbr-pill { margin-bottom: 12px; }
+  .rbr-h { font-size: 1.75rem; }
+  .rbr-p { margin-top: 10px; font-size: 1rem; }
+  .rbr-go { margin-top: 22px; }
+  .rbr-btn { min-height: 48px; font-size: 1.0625rem; }
+  .rbr-foot { margin-top: 22px; }
+}
+@media (max-height: 620px) {
+  .rbr { padding-top: 32px; }
+  .rbr-icon { width: 104px; height: 104px; margin-bottom: 22px; }
+  .rbr-go { margin-top: 28px; }
+  .rbr-foot { margin-top: 24px; }
+}
+@media (max-height: 520px) {
+  .rbr { padding-top: 20px; padding-bottom: 14px; }
+  .rbr-icon { width: 72px; height: 72px; margin-bottom: 14px; }
+  .rbr-pill { margin-bottom: 10px; }
+  .rbr-h { font-size: 2.25rem; }
+  .rbr-p { margin-top: 10px; font-size: 1.125rem; }
+  .rbr-go { gap: 8px; margin-top: 20px; }
+  .rbr-btn { min-height: 50px; }
+  .rbr-foot { margin-top: 14px; }
+}
+.rb-pill .rb-ico { width: 15px; height: 15px; margin-right: 4px; vertical-align: -2px; color: var(--gold-text); }
+@media (prefers-reduced-motion: reduce) {
+  .rbr-btn, .rbr-btn .rbr-arrow { transition: none; }
+  .rbr-btn:hover .rbr-arrow { transform: none; }
+}
+</style></head><body>
+<main class="rbr" aria-labelledby="rbr-h"><div class="rbr-in">
+${image ? '<img class="rbr-icon" src="' + image + '" width="128" height="128" alt="RichBrief">' : ''}
+<p class="rb-pill rbr-pill ${allowed ? 'is-tint' : 'is-rest'}">${mark}${status}</p>
+<h1 class="rbr-h" id="rbr-h">${h}</h1><p class="rbr-p">${p}</p>
+<div class="rbr-go"><a class="rbr-btn" href="richos-calendar://return" tabindex="0" autofocus>Back to RichBrief${arrow}</a>
+<p class="rbr-note">${note || 'You can close this tab.'}</p></div></div>
+<p class="rbr-foot">${lock}<span>This page comes from RichBrief on your Mac and shows nothing from your account.</span></p>
+</main></body></html>`;
+}
+
+async function authorize(client, { openBrowser, emit, http, timeoutMs, icon, changing, changeAccess, lateMs, controller,
   requested }) {
   const state = consentState();
   const { verifier, challenge } = pkcePair();
@@ -49,7 +157,7 @@ async function authorize(client, { openBrowser, emit, http, timeoutMs, icon, cha
   let completed = false;
   const { code } = await awaitAuthorizationCode({
     redirectUri: redirect, state, timeoutMs, signal: controller.signal,
-    lateMs, desktopPage: kind => completion(kind, icon, changing),
+    lateMs, desktopPage: kind => completion(kind, icon, changing, changeAccess),
     onListening({ url }) {
       redirectUri = url;
       const auth = new URL(buildAuthUrl({ ...client, scopes: requested, redirectUri }, { state, challenge }));
@@ -73,7 +181,7 @@ export function calendarService(zone) {
 
 export async function desktopCalendarCommand({
   connect, manageEvents = false, clientFile, verifyEvent, emit = () => {}, openBrowser = openInBrowser, timeoutMs,
-  changing = false, lateMs = 0, controller = new AbortController(),
+  changing = false, changeAccess = false, lateMs = 0, controller = new AbortController(),
   zone = workspaceZone(), backend = defaultSecretBackend(), http = globalThis.fetch, iconFile = process.env.RICHBRIEF_ICON,
 }) {
   const keychainService = calendarService(zone);
@@ -93,9 +201,9 @@ export async function desktopCalendarCommand({
       if (config) return { stage: 'failed' }; // never overwrite an active connection
       if (!clientFile) return { stage: 'unavailable' };
       const client = readInstalledClientFile(clientFile);
-      const icon = iconFile && fs.existsSync(iconFile) ? fs.readFileSync(iconFile).toString('base64') : '';
+      const icon = returnAssets(iconFile);
       const requested = manageEvents ? [...scopes, eventScope] : scopes;
-      const tokens = await authorize(client, { requested, openBrowser, emit, http: request, timeoutMs, icon, changing, lateMs, controller });
+      const tokens = await authorize(client, { requested, openBrowser, emit, http: request, timeoutMs, icon, changing, changeAccess, lateMs, controller });
       const granted = parseGrantedScopes(tokens.scope);
       if (manageEvents && granted.includes(eventScope) && !granted.includes(scopes[0])) {
         return { stage: 'noread' };

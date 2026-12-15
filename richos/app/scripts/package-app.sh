@@ -1612,6 +1612,7 @@ fi
 # release configuration after verification. Never discover developer clients
 # on the build machine. Every byte in this signed resource is public.
 install -m 644 "$here/../ui/assets/app-icons/richbrief-128.png" "$app_bundle/Contents/Resources/RichBrief.png" || exit 1
+install -m 644 "$here/../ui/fonts/Inter-Variable.woff2" "$here/../ui/fonts/Newsreader-Regular.woff2" "$app_bundle/Contents/Resources/" || exit 1
 python3 - "$app_bundle/Contents/Resources" <<'PYCALENDAR' || exit 1
 import json, os, re, sys
 from pathlib import Path

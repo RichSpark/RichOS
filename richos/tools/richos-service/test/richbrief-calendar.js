@@ -1,5 +1,6 @@
 import { calendarEvent, prepareCalendarEvent, submitCalendarReview } from '../lib/workspace/calendar-event.js';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,18 +45,32 @@ const openBrowser = url => {
   callback = (async () => {
     const stale = await fetch(target + '?error=access_denied&state=old');
     assert.equal(stale.status, 400);
-    reply = await (await fetch(target + '?state=' + q.get('state') +
-      (failure === 'denied' ? '&error=access_denied' : '&code=fixture-code'))).text();
+    const expired = await stale.text();
+    assert.match(expired, /This request is no longer active/);
+    assert.match(expired, /Nothing changed/);
+    const response = await fetch(target + '?state=' + q.get('state') +
+      (failure === 'denied' ? '&error=access_denied' : '&code=fixture-code'));
+    reply = await response.text();
+    assert.match(reply, /href="richos-calendar:\/\/return"/);
     assert.match(reply, /Back to RichBrief/);
+    assert.match(reply, failure === 'denied' ? /Access not allowed/ : /Go back to RichBrief to finish/);
+    assert(!reply.includes(account) && !reply.includes(q.get('state')));
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    const cleanup = 'history.replaceState(null,"",location.pathname)';
+    const hash = createHash('sha256').update(cleanup).digest('base64');
+    assert(reply.includes(`<script>${cleanup}</script>`));
+    assert.equal(response.headers.get('content-security-policy').split('; ').find(s => s.startsWith('script-src')),
+      `script-src 'sha256-${hash}'`);
     assert(!/fixture-|terminal|is connected/.test(reply));
   })().catch(err => { rejected = err; });
   return true;
 };
-async function run(slot, connect, fault, expected) {
+async function run(slot, connect, fault, expected, options = {}) {
   requested = [];
   events.length = 0;
   failure = fault;
-  const result = await desktopCalendarCommand({ zone: path.join(root, slot), connect, clientFile, manageEvents: ['both','partial','write-only','extra'].includes(fault),
+  const result = await desktopCalendarCommand({ zone: path.join(root, slot), connect, clientFile, ...options, manageEvents: ['both','partial','write-only','extra'].includes(fault),
     backend, emit: event => events.push(event), openBrowser, http: api, timeoutMs: fault === 'idle' ? 30 : 5000 });
   await callback;
   if (rejected) throw rejected;
@@ -96,6 +111,11 @@ try {
   await run('a', true, 'browser', 'nobrowser');
   await run('a', true, 'idle', 'timeout');
   await run('a', true, 'denied', 'denied');
+  assert.match(reply, /Nothing was connected/);
+  await run('a', true, 'denied', 'denied', { changing: true });
+  assert.match(reply, /The account didn’t change/);
+  await run('a', true, 'denied', 'denied', { changing: true, changeAccess: true });
+  assert.match(reply, /Access didn’t change/);
   await run('only', true, 'write-only', 'noread');
   await run('extra', true, 'extra', 'denied');
   await run('a', true, 'unknown', 'failed');
