@@ -784,7 +784,10 @@ def notary_environment(path):
 
 
 CREDENTIAL_PREFIXES = ("RICHOS_NOTARY_", "TAURI_SIGNING_", "APPLE_")
-CREDENTIAL_NAMES = ("RICHOS_NOTARIZE", "RICHOS_SIGNING_IDENTITY")
+# Carry the operator-selected desktop registration to package-app.sh
+# in nightly and stable builds. Test gates use their own synthetic files.
+CREDENTIAL_NAMES = ("RICHOS_NOTARIZE", "RICHOS_SIGNING_IDENTITY",
+                    "RICHBRIEF_GOOGLE_DESKTOP_CLIENT", "RICHBRIEF_GOOGLE_VERIFIED_CLIENT_ID")
 
 
 def is_credential(name):
@@ -792,7 +795,7 @@ def is_credential(name):
 
 
 def split_credentials(env):
-    """Remove the signing and notarization variables from `env` and return them.
+    """Remove release credentials from `env` and return them.
 
     Only the steps that actually sign or notarize are given them back. The gates --
     cargo test, the twelve script suites, the privacy sweep -- run without them, and
