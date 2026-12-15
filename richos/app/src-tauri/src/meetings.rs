@@ -26,6 +26,7 @@
 
 mod beside;
 mod calendar;
+pub mod calendar_review;
 pub mod gaps;
 pub mod retry;
 pub mod saved;

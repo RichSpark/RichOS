@@ -4917,6 +4917,7 @@ fn main() {
             meetings::saved::meeting_open_saved,
             meetings::meeting_use_calendar,
             meetings::meeting_connect_calendar,
+            meetings::calendar_review::meeting_calendar_review,
             meetings::meeting_reconnect_calendar,
             meetings::meeting_call_company,
             meetings::meeting_question_done,
