@@ -2,6 +2,36 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.15-nightly.20261215.160
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.15-nightly.20261215.160)
+
+- Added a day-by-day history to Your calls in RichBrief with company filters, calls missing notes, the current recording and upcoming calls from your calendar
+- Added call results to RichOS search and a search box in RichBrief for names, dates and words in your notes
+- Added a call page where you can read the notes, check the transcript and play short audio clips from transcript timestamps when available
+- Added Ask Rich to call search so you can ask about one company’s meetings and see how many transcripts were available, incomplete or missing
+- Added dated passages you can open from Rich’s answers, including a comparison when Rich cites the original and revised terms
+- Added the option to correct meeting notes yourself or through Rich and undo changes without altering the recording
+- Added Done and Undo for your dated commitments in meeting notes
+- Added Earlier calls to meeting prompts in Quietly proactive and Proactive so you can review related calls when RichBrief finds a calendar match
+- Added controls to disconnect an existing calendar from RichBrief and reconnect it later
+- Added answers in the recording bar so you can ask Rich about calls without leaving your meeting
+- Added a first-recording reminder explaining what stays on your Mac and what text goes to your AI provider
+- Added a count in Quietly proactive and Proactive for calls with outside guests where you left the recording prompt unanswered, with an On purpose button for calls you meant to skip
+- Added alerts between calls in Proactive when a decision replaces an earlier one, with both passages to check in Needs you
+- Added a comparison of how Rich helps with meetings so you can keep the default Proactive setting or choose Quietly proactive or On demand
+- Changed Stop to Finish meeting so you can finish one recording and start another while staying on the same call
+- Changed RichBrief to show when the recording is saved and when the notes are ready without starting a new chat for each call
+- Changed RichConnect update reminders to stay available as the service renews them and remember when you chose Later
+- Changed required RichConnect updates so they can block the app for at most a day after the download was last checked
+- Improved disk use by keeping smaller audio files after transcription, including for older recordings
+- Improved recording failure warnings to show when recording stopped, how much audio was saved and how to try again
+- Improved recovery when notes fail so you can try again from the saved call
+- Improved conversation titles to keep distinctive names and numbers and leave your question in place if Rich returns an unusable title
+- Fixed the company question covering a conversation or tool you opened at startup
+- Fixed the company picker showing different conversation counts from the sidebar
+- [technical] Added RichBrief loading times to Bust a bug reports without including call text in those timings
+
 ## 1.3.15-nightly.20261213.159
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.15-nightly.20261213.159)
