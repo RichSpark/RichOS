@@ -7,8 +7,16 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 HERE = Path(os.environ.get('G8_ROOT', Path(__file__).resolve().parents[5])) / 'richos/app/scripts/testvm'
+
+def stage_branch_resources(scripts):
+    shutil.copy2(HERE.parent / 'chat-sounds.py', scripts / 'chat-sounds.py')
+    icon = Path('ui/assets/app-icons/richbrief-128.png')
+    (scripts.parent / icon.parent).mkdir(parents=True)
+    shutil.copy2(HERE.parents[1] / icon, scripts.parent / icon)
+
 
 class BundleOutput(unittest.TestCase):
     def test_both_helpers_preserve_output(self):
@@ -33,7 +41,7 @@ class BundleOutput(unittest.TestCase):
                     out = Path('deliverables/result.zip') if relative else root / 'absolute/result.zip'
                     args = ['--out', str(out)]
                     if helper == 'branch-bundle.sh':
-                        shutil.copy2(HERE.parent / 'chat-sounds.py', scripts / 'chat-sounds.py')
+                        stage_branch_resources(scripts)
                         args += ['--engine-version', '1', '--engine-url', 'fixture', '--engine-sha256', 'fixture']
                     else:
                         for name in ('RichOS', 'RichDoctor'):
@@ -45,6 +53,10 @@ class BundleOutput(unittest.TestCase):
                                           env={**os.environ, 'PATH':str(bin_dir) + ':' + os.environ['PATH'], 'RICHOS_CHAT_SOUNDS': ''}, capture_output=True, text=True, timeout=30)
                     self.assertEqual(done.returncode, 0, done.stderr)
                     self.assertTrue((root / out).is_file(), done.stdout)
+                    if helper == 'branch-bundle.sh':
+                        with zipfile.ZipFile(root / out) as bundle:
+                            self.assertEqual(bundle.read('RichOS.app/Contents/Resources/RichBrief.png'),
+                                             (HERE.parents[1] / 'ui/assets/app-icons/richbrief-128.png').read_bytes())
 
     def test_release_builds_optimized_and_says_so(self):
         """--release reaches cargo, and the bundle line names the profile (a launch-speed walk
@@ -57,7 +69,7 @@ class BundleOutput(unittest.TestCase):
                 (scripts / 'lib').mkdir()
                 (root / 'app/src-tauri').mkdir()
                 shutil.copy2(HERE / 'branch-bundle.sh', scripts / 'testvm' / 'branch-bundle.sh')
-                shutil.copy2(HERE.parent / 'chat-sounds.py', scripts / 'chat-sounds.py')
+                stage_branch_resources(scripts)
                 bin_dir = root / 'bin'; bin_dir.mkdir()
                 exe = root / 'richos-tauri'; exe.write_text('fixture'); exe.chmod(0o755)
                 seen = root / 'cargo-args'

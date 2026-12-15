@@ -93,6 +93,7 @@ gui_bundle "$STAGE/RichOS.app" "$EXE" "$IDENTIFIER" "$VERSION"
 if [ -f "$APP_DIR/src-tauri/Info.plist" ] && [ -f "$STAGE/RichOS.app/Contents/Info.plist" ]; then
   /usr/libexec/PlistBuddy -c "Merge $APP_DIR/src-tauri/Info.plist" "$STAGE/RichOS.app/Contents/Info.plist" >/dev/null
 fi
+mkdir -p "$STAGE/RichOS.app/Contents/Resources"
 python3 "$APP_DIR/scripts/chat-sounds.py" --copy "$STAGE/RichOS.app/Contents/Resources"
 install -m 644 "$APP_DIR/ui/assets/app-icons/richbrief-128.png" "$STAGE/RichOS.app/Contents/Resources/RichBrief.png"
 if [ "$RICHFILES" -eq 1 ]; then
