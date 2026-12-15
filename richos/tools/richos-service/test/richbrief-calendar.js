@@ -84,7 +84,7 @@ try {
   await run('a', false, 'empty', 'ready');
   assert.equal(fs.readFileSync(path.join(root, 'a', '_oauth_client.json'), 'utf8'), saved);
   await run('c', true, 'empty', 'ready');
-  assert.deepEqual(events.map(e => e.stage), ['waiting', 'checking', 'checking']);
+  assert.deepEqual(events.map(e => e.stage), ['waiting', 'checking', 'staged', 'checking']);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }

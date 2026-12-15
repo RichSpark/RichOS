@@ -698,8 +698,12 @@ fn invite_current(
 }
 
 fn invitations(m: &Meetings) -> Vec<meeting_calendar::Invite> {
-    if m.inner.lock().unwrap().help.calendar_off { return vec![]; }
-    meeting_calendar::invitations(&meeting_calendar::workspace_zone(&m.corpus_root()))
+    let (slot, zone) = m.selected_zone();
+    {
+        let inner = m.inner.lock().unwrap();
+        if inner.help.calendar_off || inner.help.calendar_slot != slot || super::calendar::expired(&inner) { return vec![]; }
+    }
+    meeting_calendar::invitations(&zone)
 }
 
 #[richos_command::command]
@@ -1262,6 +1266,9 @@ impl Meetings {
                 &invite.id,
             ])
             .stdout(Stdio::piped());
+        let (slot, zone) = self.selected_zone();
+        if slot != 0 && !super::calendar::available(&service) { return false; }
+        Meetings::select_service(&mut command, slot, &zone);
         let Ok((status, output)) = run_bounded_line(command, CALENDAR_SYNC_DEADLINE, |_| {}) else {
             return false;
         };

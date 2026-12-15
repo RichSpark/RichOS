@@ -96,6 +96,7 @@ export async function desktopCalendarCommand({
       tm.saveClientSecret(client.clientSecret);
       tm.onAuthorized(tokens, { appMode: 'external-production' });
       backend.set(keychainService, 'pending-client', client.clientId);
+      emit({ stage: 'staged' });
     }
     if (!config) {
       const clientId = backend.get(keychainService, 'pending-client');
