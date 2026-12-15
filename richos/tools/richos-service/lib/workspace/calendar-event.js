@@ -25,7 +25,7 @@ function active(env, review) {
   // Slot identifiers are unsigned 64-bit numbers. Never round one into a different account.
   const { help } = JSON.parse(read(path.resolve(env.RICHOS_APP_STATE, '..', 'meeting-notes.json')),
     (key, value, context) => key === 'calendarSlot' ? context.source : value);
-  if (help?.calendarOff !== false || !/^[1-9][0-9]{0,19}$/.test(help.calendarSlot)) return null;
+  if (help?.calendarOff !== false || !/^[1-9][0-9]{0,19}$/.test(help.calendarSlot)) return { disconnected:true };
   const zone = path.join(env.RICHOS_CALENDAR_CORPUS, 'ceo/evidence/unfiled/richbrief-calendar', help.calendarSlot);
   const config = loadClientConfig(path.join(zone, '_oauth_client.json'));
   const account = config?.accounts?.[0]?.accountId;
@@ -69,6 +69,7 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
     if (!r || !valid(r)) return {stage:'invalid'};
     const selected = active(env, review);
     if (!selected) return {stage:'inactive'};
+    if (selected.disconnected) return {stage:'inactive', disconnected:true};
     const stillActive = () => JSON.stringify(active(env, review)) === JSON.stringify(selected);
     const { zone, account, clientId } = selected;
     const service = calendarService(zone);
@@ -96,7 +97,7 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
       const res = await request(url,{headers});
       if (!res.ok) return {stage:'unavailable'};
       before = await res.json();
-      if (before.etag !== r.etag || before.id !== r.id || before.status === 'cancelled') return {stage:'changed'};
+      if ((!review && before.etag !== r.etag) || before.id !== r.id || before.status === 'cancelled') return {stage:'changed'};
       if (!before.organizer?.self || before.recurrence || before.attendeesOmitted ||
           (before.eventType && before.eventType !== 'default')) return {stage:'unsupported'};
     }
@@ -111,6 +112,8 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
     const guests = event.guests.filter(g => g && g !== account);
     const proposal = {account, action:r.action, before:before && summary(before), event, guests};
     if (!stillActive()) return {stage:'inactive'};
+    // A different Google version can only be shown for another approval.
+    if (before && before.etag !== r.etag) return {stage:'changed', current:proposal, selected};
     if (typeof approve !== 'function' || await approve(proposal, selected) !== true) return {stage:'declined'};
     if (!stillActive()) return {stage:'inactive'};
     const method = creating ? 'POST' : cancel ? 'DELETE' : 'PATCH';
@@ -168,6 +171,7 @@ export async function prepareCalendarEvent(request, options = {}) {
       return false;
     }
   });
+  if (result.disconnected) return {stage:'inactive',control:'`brief-calendar disconnected`'};
   if (result.stage === 'read-only') return {...result,control:'`brief-calendar read-only`'};
   if (result.stage !== 'declined') return result;
   if (!record) return {stage:'inactive'};
@@ -188,9 +192,22 @@ export async function prepareCalendarEvent(request, options = {}) {
 export async function submitCalendarReview(record, options = {}) {
   const {binding,instruction,zone,clientId,request,proposal} = record;
   const review = {version:1,actions_allowed:true,binding,user_instruction:{sha256:instruction}};
-  const result = await calendarEvent(request, { ...options, review,
-    approve: (current,selected) => selected.zone === zone && selected.clientId === clientId &&
+  const check = approve => calendarEvent(request, { ...options, review, approve });
+  let result = await check(
+    (current,selected) => selected.zone === zone && selected.clientId === clientId &&
       JSON.stringify(current) === JSON.stringify(proposal)
-  });
+  );
+  // A 412 can also arrive between the GET and PATCH. Fetch once, with
+  // approval disabled, so the CEO sees the new version before any retry.
+  if (result.stage === 'changed' && !result.current && request.action !== 'create') {
+    result = await check(() => false);
+  }
+  if (result.current) {
+    const {current,selected} = result;
+    const updated = {...request,etag:current.before.etag};
+    if (selected.zone !== zone || selected.clientId !== clientId ||
+        current.account !== proposal.account || !valid(updated)) return {stage:'changed'};
+    return {stage:'stale',refresh:JSON.stringify({...record,request:updated,proposal:current})};
+  }
   return result.stage === 'declined' ? {stage:'changed'} : result;
 }
