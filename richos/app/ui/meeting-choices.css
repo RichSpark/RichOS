@@ -134,3 +134,9 @@ button.rb-choice:hover .rb-link { color: var(--gold-text); }
 .rb-calx > .rb-state { grid-column: 1 / -1; margin-top: 12px !important; }
 .rb-calx > .rb-state { flex-wrap: nowrap; align-items: flex-start; } .rb-calx > .rb-state > span { flex: 1; min-width: 0; } .rb-calx > .rb-state > .rb-ico { margin-top: 4px; }
 .rb-cal-answer .rb-l1[tabindex="-1"]:focus { outline: none; }
+/* The main conversation and the floating meeting panel load separate stylesheets. */
+.rb-cal-answer .desk-btn { color: var(--ink); white-space: nowrap; }
+.rb-cal-answer .desk-btn--primary, .rb-cal-answer .desk-btn--primary:hover {
+  border-color: var(--gold); background: var(--gold); color: var(--on-gold); font-weight: 600;
+}
+.rb-cal-answer .desk-btn--primary:focus-visible { outline-color: var(--ink); }

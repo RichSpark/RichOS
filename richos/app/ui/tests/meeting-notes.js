@@ -1570,6 +1570,20 @@ async function main() {
       window.calendarFixture("a".repeat(64),"edit");
     });
     const row = page.locator("#event-answer");
+    for (const theme of ["dark","light"]) {
+      await page.evaluate(t=>document.documentElement.setAttribute("data-theme",t),theme);
+      assert(await row.locator(".desk-btn--primary").evaluate(b=>{
+        const ref = document.createElement("span");
+        ref.style.backgroundColor = "var(--gold)";
+        ref.style.color = "var(--on-gold)";
+        b.parentElement.append(ref);
+        const style = getComputedStyle(b), expected = getComputedStyle(ref);
+        const matches = style.backgroundColor === expected.backgroundColor && style.color === expected.color &&
+          style.backgroundColor !== getComputedStyle(b.nextElementSibling).backgroundColor;
+        ref.remove();
+        return matches;
+      }),theme + " approval uses the primary action colors");
+    }
     await row.getByText("Move event",{exact:true}).evaluate(b=>b.click());
     assertEqual(await page.evaluate(()=>window.approvals),[["show",null]]);
     assert((await row.innerText()).includes("Planning <draft>"),"title is plain text");
