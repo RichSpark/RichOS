@@ -19,10 +19,13 @@ const scopes = [GOOGLE_SCOPES.calendar];
 const redirect = 'http://127.0.0.1:0/callback';
 const pending = 'pending-calendar';
 
-function completion(kind, icon) {
+function completion(kind, icon, changing) {
+  const nothing = changing ? "The account didn’t change." : "Nothing was connected.";
   const [heading, detail] = kind === 'allowed'
     ? ['You’re done here', 'Return to RichBrief to see your connection status. You can close this tab.']
-    : kind === 'denied' ? ['Access not allowed', 'Nothing changed. You can close this tab.']
+    : kind === 'denied' ? ['Access not allowed', nothing + ' You can close this tab.']
+      : kind === 'timeout' ? ['This request timed out', 'RichBrief stopped waiting for it. ' + nothing + ' You can close this tab.']
+      : kind === 'canceled' ? ['This request was canceled', 'It was canceled in RichBrief. ' + nothing + ' You can close this tab.']
       : ['This request is no longer active', 'Return to RichBrief to try again.'];
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>RichBrief</title><style>
@@ -37,15 +40,14 @@ a:focus-visible{outline:2px solid currentColor;outline-offset:3px}
 RichBrief<h1>${heading}</h1><p>${detail}</p><a href="richos-calendar://return">Back to RichBrief</a></main></html>`;
 }
 
-async function authorize(client, { openBrowser, emit, http, timeoutMs, icon }) {
+async function authorize(client, { openBrowser, emit, http, timeoutMs, icon, changing, lateMs, controller }) {
   const state = consentState();
   const { verifier, challenge } = pkcePair();
-  const controller = new AbortController();
   let redirectUri;
   let completed = false;
   const { code } = await awaitAuthorizationCode({
     redirectUri: redirect, state, timeoutMs, signal: controller.signal,
-    desktopPage: kind => completion(kind, icon),
+    lateMs, desktopPage: kind => completion(kind, icon, changing),
     onListening({ url }) {
       redirectUri = url;
       const auth = new URL(buildAuthUrl({ ...client, scopes, redirectUri }, { state, challenge }));
@@ -65,6 +67,7 @@ async function authorize(client, { openBrowser, emit, http, timeoutMs, icon }) {
 
 export async function desktopCalendarCommand({
   connect, clientFile, verifyEvent, emit = () => {}, openBrowser = openInBrowser, timeoutMs,
+  changing = false, lateMs = 0, controller = new AbortController(),
   zone = workspaceZone(), backend = defaultSecretBackend(), http = globalThis.fetch, iconFile = process.env.RICHBRIEF_ICON,
 }) {
   const keychainService = 'com.richos.richbrief.' + createHash('sha256').update(zone).digest('hex');
@@ -85,7 +88,7 @@ export async function desktopCalendarCommand({
       if (!clientFile) return { stage: 'unavailable' };
       const client = readInstalledClientFile(clientFile);
       const icon = iconFile && fs.existsSync(iconFile) ? fs.readFileSync(iconFile).toString('base64') : '';
-      const tokens = await authorize(client, { openBrowser, emit, http: request, timeoutMs, icon });
+      const tokens = await authorize(client, { openBrowser, emit, http: request, timeoutMs, icon, changing, lateMs, controller });
       const granted = parseGrantedScopes(tokens.scope);
       if (!tokens.refresh_token || !tokens.access_token || granted.length !== 1 || granted[0] !== scopes[0]) {
         return { stage: 'denied' };

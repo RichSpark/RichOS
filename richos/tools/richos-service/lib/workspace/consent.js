@@ -86,6 +86,7 @@ export function awaitAuthorizationCode(opts) {
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let late = null;
     let timer = null;
 
     const server = http.createServer((req, res) => {
@@ -111,6 +112,10 @@ export function awaitAuthorizationCode(opts) {
       if (opts.desktopPage) {
         if (state !== opts.state || req.method !== 'GET') {
           respond(res, 400, opts.desktopPage('stale'));
+          return;
+        }
+        if (late) {
+          respond(res, 410, opts.desktopPage(late), close);
           return;
         }
         const denied = err || !code;
@@ -175,6 +180,16 @@ export function awaitAuthorizationCode(opts) {
       // that socket stayed open, well past the point the CEO had already seen "connected" fly by.
       // Settle first; tear the server down after, without ever making the result wait on it.
       if (err) reject(err); else resolve(value);
+      // Once settled the listener can only return a static explanation to
+      // the original tab. No late code reaches the token exchange.
+      if (opts.desktopPage && opts.lateMs && ['timeout', 'canceled'].includes(err?.stage)) {
+        late = err.stage;
+        timer = setTimeout(close, opts.lateMs);
+      } else close();
+    }
+
+    function close() {
+      if (timer) clearTimeout(timer);
       server.closeAllConnections();
       server.close();
     }
@@ -197,7 +212,9 @@ export function awaitAuthorizationCode(opts) {
       finish(err);
     });
 
-    const abort = () => finish(new Error('Browser unavailable'));
+    const abort = () => finish(opts.signal.reason === 'canceled'
+      ? Object.assign(new Error('Canceled'), { stage: 'canceled' })
+      : new Error('Browser unavailable'));
     opts.signal?.addEventListener('abort', abort, { once: true });
     server.listen(port, host, () => {
       const actual = server.address();

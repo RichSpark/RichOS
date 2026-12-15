@@ -209,6 +209,9 @@ impl Meetings {
         ]);
         Self::select_service(&mut command, slot, zone);
         if consent {
+            if self.inner.lock().unwrap().connect.changing {
+                command.arg("--changing");
+            }
             let resources = self.app.path().resource_dir().ok()?;
             let mut client = resources.join("RichBriefGoogle.json");
             if cfg!(debug_assertions) {
@@ -256,7 +259,16 @@ impl Meetings {
         let mut terminal = None;
         let mut returned = false;
         let mut exited = None;
+        let mut waiting = false;
         loop {
+            if waiting && !self.inner.lock().unwrap().connect.live(id) {
+                // The browser tab can still redirect after Cancel. Disable the grant
+                // immediately and let the child answer only that stale tab.
+                if unsafe { libc::kill(child.id() as i32, libc::SIGUSR2) } == 0 {
+                    reap_late_page(child);
+                    return None;
+                }
+            }
             if !self.inner.lock().unwrap().connect.live(id) || Instant::now() >= limit {
                 break;
             }
@@ -265,12 +277,19 @@ impl Meetings {
                     let mut inner = self.inner.lock().unwrap();
                     let c = &mut inner.connect;
                     if !c.live(id) {
-                        break;
+                        waiting = update.stage == Stage::Waiting;
+                        continue;
                     }
                     if let Some(a) = update.account {
                         c.account = Some(a);
                     }
+                    waiting = update.stage == Stage::Waiting;
                     match update.stage {
+                        Stage::Timeout => {
+                            drop(inner);
+                            reap_late_page(child);
+                            return Some(Stage::Timeout);
+                        }
                         Stage::Waiting if c.stage == Stage::Opening => c.stage = Stage::Waiting,
                         Stage::Checking => {
                             if c.cancelable() {
@@ -319,6 +338,15 @@ impl Meetings {
         }
         terminal
     }
+}
+
+// The child only serves a static page for up to five minutes. Keep its
+// ownership pipe open until exit. App shutdown closes it immediately.
+fn reap_late_page(mut child: Child) {
+    std::thread::spawn(move || {
+        let _owner = child.stdin.take();
+        logged("closing the calendar return page", child.wait());
+    });
 }
 
 pub(super) fn return_to_settings(app: &AppHandle) {

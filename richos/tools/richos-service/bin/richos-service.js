@@ -681,12 +681,21 @@ function main() {
         const send = (event) => {
           if (sub === 'connect' || flag('check')) process.stdout.write(JSON.stringify(event) + '\n');
         };
+        const controller = new AbortController();
+        const lateMs = 5 * 60_000;
+        if (sub === 'connect') process.once('SIGUSR2', () => controller.abort('canceled'));
         import('../lib/workspace/richbrief.js').then(({ desktopCalendarCommand }) =>
           desktopCalendarCommand({ connect: sub === 'connect', clientFile: flag('client-file'),
+            changing: flag('changing') === true, controller, lateMs,
             verifyEvent: flag('verify-event'), emit: send }))
           .catch(() => ({ stage: 'failed' }))
-          .then(result => process.stdout.write(JSON.stringify(result) + '\n',
-            () => process.exit(result.stage === 'ready' ? 0 : 1)));
+          .then(result => process.stdout.write(JSON.stringify(result) + '\n', () => {
+            if (result.stage === 'timeout' || result.stage === 'canceled') {
+              // Keep only the inert callback page alive, bounded by the listener's timer.
+              process.stdin.unref();
+              process.exitCode = 1;
+            } else process.exit(result.stage === 'ready' ? 0 : 1);
+          }));
         break;
       }
       runWorkspace({

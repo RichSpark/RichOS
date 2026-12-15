@@ -68,6 +68,28 @@ async function run(slot, connect, fault, expected) {
 }
 try {
   fs.writeFileSync(clientFile, JSON.stringify({ installed: { client_id: 'fixture-client', client_secret: 'fixture-secret' } }));
+  for (const reason of ['timeout', 'canceled']) {
+    let target;
+    const controller = new AbortController();
+    const result = await desktopCalendarCommand({
+      connect: true, zone: path.join(root, 'late'), clientFile, backend, controller,
+      timeoutMs: 100, lateMs: 2000, http: api,
+      openBrowser(url) {
+        const q = new URL(url).searchParams;
+        target = q.get('redirect_uri') + '?state=' + q.get('state') + '&code=too-late';
+        if (reason === 'canceled') controller.abort('canceled');
+        return true;
+      },
+    });
+    assert.equal(result.stage, reason);
+    const late = await fetch(target);
+    assert.equal(late.status, 410);
+    const html = await late.text();
+    assert(html.includes(reason === 'timeout' ? 'This request timed out' : 'This request was canceled'));
+    assert(!html.includes('too-late'));
+    assert.equal(backend._map.size, 0);
+    console.log('PASS late reply', reason);
+  }
   await run('a', true, 'browser', 'nobrowser');
   await run('a', true, 'idle', 'timeout');
   await run('a', true, 'denied', 'denied');
