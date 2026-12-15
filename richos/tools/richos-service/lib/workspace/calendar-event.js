@@ -13,8 +13,8 @@ import { TokenManager } from './token-manager.js';
 const scopes = [GOOGLE_SCOPES.calendar, eventScope];
 const primary = 'https://www.googleapis.com/calendar/v3/calendars/primary';
 const read = file => fs.readFileSync(file, 'utf8');
-function active(env) {
-  const scope = JSON.parse(read(env.RICHOS_APP_SCOPE));
+function active(env, review) {
+  const scope = review ?? JSON.parse(read(env.RICHOS_APP_SCOPE));
   const binding = scope.binding;
   if (scope.version !== 1 || scope.actions_allowed !== true || scope.seat != null ||
       binding?.audience !== 'ceo' || !binding.turn_id || !scope.user_instruction?.sha256) return null;
@@ -59,13 +59,13 @@ function summary(e) {
 // Only a trusted caller can supply the approval callback. A request cannot
 // approve itself. A missing, dismissed or ambiguous response refuses the write.
 export async function calendarEvent(r, { env = process.env, backend = defaultSecretBackend(),
-  http = globalThis.fetch, approve } = {}) {
+  http = globalThis.fetch, approve, review } = {}) {
   let sent = false;
   try {
     if (!r || !valid(r)) return {stage:'invalid'};
-    const selected = active(env);
+    const selected = active(env, review);
     if (!selected) return {stage:'inactive'};
-    const stillActive = () => JSON.stringify(active(env)) === JSON.stringify(selected);
+    const stillActive = () => JSON.stringify(active(env, review)) === JSON.stringify(selected);
     const { zone, account, clientId } = selected;
     const service = calendarService(zone);
     const request = (url, init) => http(url, {...init, redirect:'error', signal: AbortSignal.timeout(20000)});
@@ -107,7 +107,7 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
     const guests = event.guests.filter(g => g && g !== account);
     const proposal = {account, action:r.action, before:before && summary(before), event, guests};
     if (!stillActive()) return {stage:'inactive'};
-    if (typeof approve !== 'function' || await approve(proposal) !== true) return {stage:'declined'};
+    if (typeof approve !== 'function' || await approve(proposal, selected) !== true) return {stage:'declined'};
     if (!stillActive()) return {stage:'inactive'};
     const method = creating ? 'POST' : cancel ? 'DELETE' : 'PATCH';
     const payload = {...headers,'content-type':'application/json'};
@@ -145,4 +145,44 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
   } catch (e) {
     return {stage:sent ? 'uncertain' : ['denied','timeout','canceled','nobrowser'].includes(e.stage) ? e.stage : 'unavailable'};
   }
+}
+
+// A conversation can prepare a review, never submit one. The content address
+// binds the native button to the precise details shown, even across a reload.
+export async function prepareCalendarEvent(request, options = {}) {
+  const env = options.env ?? process.env;
+  let record;
+  const result = await calendarEvent(request, { ...options, review:undefined,
+    approve: (proposal, selected) => {
+      const {binding, instruction, zone, clientId} = selected;
+      if (binding.thread_id && binding.entity_id) {
+        record = JSON.stringify({binding, instruction, zone, clientId, request, proposal});
+      }
+      return false;
+    }
+  });
+  if (result.stage === 'read-only') return {...result,control:'`brief-calendar read-only`'};
+  if (result.stage !== 'declined' || !record) return result;
+  const id = createHash('sha256').update(record).digest('hex');
+  const directory = path.join(env.RICHOS_APP_STATE,'calendar-reviews');
+  const file = path.join(directory, id+'.json');
+  fs.mkdirSync(directory,{recursive:true,mode:0o700});
+  try { fs.writeFileSync(file,record,{flag:'wx',mode:0o600}); }
+  catch (error) {
+    if (error.code !== 'EEXIST' || read(file) !== record) throw error;
+  }
+  return {stage:'review',control:'`brief-calendar '+id+'`'};
+}
+
+// The originating turn has closed. The app checked the signed-in conversation
+// and claimed the exact record once. Re-read Google and the current selection
+// before submitting, including the guest list and the original event version.
+export async function submitCalendarReview(record, options = {}) {
+  const {binding,instruction,zone,clientId,request,proposal} = record;
+  const review = {version:1,actions_allowed:true,binding,user_instruction:{sha256:instruction}};
+  const result = await calendarEvent(request, { ...options, review,
+    approve: (current,selected) => selected.zone === zone && selected.clientId === clientId &&
+      JSON.stringify(current) === JSON.stringify(proposal)
+  });
+  return result.stage === 'declined' ? {stage:'changed'} : result;
 }
