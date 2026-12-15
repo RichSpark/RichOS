@@ -7,7 +7,7 @@ What changed in each stable version of RichOS, newest first; nightly builds are 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.15)
 
 - Added a day-by-day history to Your calls in RichBrief, with filters for each company and for calls without full notes, plus the call being recorded and today's upcoming calls from your calendar
-- Added searching your calls by person, company, word or date, in RichBrief and in RichOS search, with Ask Rich to put the question to Rich about one company's calls
+- Added searching your calls by person, company, word or date, in RichBrief and in RichOS search, with Ask Rich to put the question to Rich about one company's calls; under his answer you see how many of that company's transcripts were available, partial or missing
 - Added a page for each call with its notes and transcript, where you can play a passage from the recording when its audio is available
 - Added links in Rich's answers about your calls that open each dated passage he quotes, with the original and revised terms side by side when a term changed
 - Added correcting a line in a call's notes yourself or by telling Rich and marking your own dated actions Done, each with Undo; the recording and transcript never change
@@ -19,14 +19,14 @@ What changed in each stable version of RichOS, newest first; nightly builds are 
 - Added a note on your first recording saying that recording and transcription happen on your Mac and which text goes to your AI provider
 - Changed Stop on the recording panel to Finish meeting, which ends the recording in one press and leaves your call running, so Take Notes can start a new recording on the same call
 - Changed a call's notes to stay in RichBrief instead of arriving in a new conversation for each call: the recording panel says Recording saved, then Notes ready with a button to open them
-- Changed Ask Rich on the recording panel to take your question right there and show Rich's answer with the passages it rests on, without leaving your meeting
+- Changed Ask Rich on the recording panel to take your question right there and show Rich's answer with the passages it rests on, without leaving your meeting; it answers once the call has a company and until then asks you to pick where the call goes first
 - Changed RichConnect so one internet connection can set up at most 10 new Macs a day; past that, RichOS says how long until this Mac can be set up instead of asking you to try again shortly
 - Changed Bust a bug, Request a feature and RichDoctor so one internet connection sends at most 10 reports and ideas a day; the rest stay saved on your Mac and go out by themselves after midnight UTC
 - Improved RichBrief's disk use: once a call is transcribed, its audio is kept as one compressed copy, older recordings included
 - Improved what happens when a recording or its notes fail: the panel says when recording stopped and how much was saved, Take Notes records again and Try again finishes the notes from the saved call
-- Improved the names Rich gives new conversations so they keep the names, numbers and conditions that make them easy to find later
+- Improved the names Rich gives new conversations so they keep the names, numbers and conditions that make them easy to find later; when Rich can't come up with a usable name, the conversation keeps the one taken from your first message
 - Improved reports and ideas that waited on your Mac while you were offline: they now all go out as soon as you are back online instead of some waiting a few more minutes
-- Improved Control-Option-S in RichDesktop: compact icons go straight into place, you get your windows as soon as they are in place and the zoom keeps moving when apps are slow
+- Improved Control-Option-S in RichDesktop: you get your windows as soon as they are in place, the zoom keeps moving when apps are slow and when every window you sweep is a compact icon on the same display they go straight into place instead of first opening at their old size
 - Fixed a window RichDesktop had tucked against the edge of your screen staying stuck there when it had no icon; opening or switching to its app now brings it to the middle of the screen
 - Fixed RichDesktop's compact icons disappearing when you locked or unlocked your Mac and staying hidden after an update until you showed the Desktop
 - Fixed Stop sometimes saying it couldn't interrupt Rich's work and that it may finish on its own when Rich had in fact already stopped
