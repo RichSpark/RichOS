@@ -131,13 +131,20 @@ try {
   const reference = {id:original.id,etag:original.etag};
   const edit = {action:'edit',...reference,title:'Planning update'};
   const cancel = {action:'cancel',...reference};
-  let mode;
+  let mode, stored;
   const writes=[];
   const opts = {env,backend, approve:async()=>true,
     http:async (url,init) => {
       assert.equal(init.redirect,'error');
       const u=new URL(url);
       assert.equal(u.hostname,'www.googleapis.com');
+      if (mode === 'duplicate') {
+        assert.equal(init.headers.authorization,'Bearer fixture-access');
+        if (init.method === 'POST') return new Response(null,{status:409});
+        assert.equal(init.method,undefined);
+        assert.equal(u.pathname,'/calendar/v3/calendars/primary/events/'+stored.id);
+        return stored.missing ? new Response(null,{status:404}) : Response.json(stored);
+      }
       if (!init.method) return Response.json(u.pathname.endsWith('/events') ? {items:[original]} : original);
       writes.push({method:init.method,body:init.body && JSON.parse(init.body),headers:init.headers,url});
       if (mode==='lost') throw Error('offline');
@@ -196,6 +203,16 @@ try {
   await exercise(create,'uncertain');
   assert.equal(writes.length,5);
   assert.equal(writes[4].body.id,writes[0].body.id);
+  mode='duplicate';
+  stored={...original,...writes[4].body,status:'confirmed',start:{dateTime:'2027-03-01T11:00:00+01:00'}};
+  assert.equal((await exercise(create,'ready')).event.id,stored.id);
+  await exercise({...create,guests:['other@example.test']},'changed');
+  await exercise({...create,location:'Other room'},'changed');
+  stored.status='cancelled';
+  await exercise(create,'changed');
+  stored.missing=true;
+  await exercise(create,'uncertain');
+  console.log('PASS lost response with matching, changed, cancelled and unreadable existing events');
   console.log('PASS calendar list, create, edit, cancel, stopped grant, read-only, partial consent, approval, conflict and uncertain outcome');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
