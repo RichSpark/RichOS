@@ -670,6 +670,14 @@ function main() {
       const sub = process.argv[3];
       const vendorArg = process.argv[4] && !process.argv[4].startsWith('--') ? process.argv[4] : null;
       const sources = flags('source');
+      if (sub === 'calendar-event') {
+        const input = readStdin();
+        import('../lib/workspace/calendar-event.js')
+          .then(({ prepareCalendarEvent }) => prepareCalendarEvent(JSON.parse(input)))
+          .catch(() => ({ stage: 'invalid' }))
+          .then(result => process.stdout.write(JSON.stringify(result) + '\n'));
+        break;
+      }
       const desktopCalendar = flag('desktop-calendar') === true && ['sync', 'connect'].includes(sub);
       if (desktopCalendar) {
         // The app holds this pipe while it owns the sync or consent window.

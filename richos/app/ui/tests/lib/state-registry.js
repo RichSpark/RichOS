@@ -7036,6 +7036,7 @@ module.exports = [
   {"s": "No verified upcoming invitations. Ask Rich to check the meeting record directly.", "c": "ACTIONABLE", "why": "The company composer remains available to ask directly or clarify the evidence.", "control": "#input", "fixture": null},
   {"s": "Open RichOS and try again.", "c": "ACTIONABLE", "why": "Ask Rich stays on the recording panel for retry after arranging the call or reopening the company chat.", "control": "[data-act=\"ask\"]", "fixture": null},
   {"s": "Open saved copy", "c": "CONTROL", "why": "Label or accessible name of a selection, disclosure or Output review control. The meeting suites exercise these surfaces."},
+  {"s": "Ask Rich to check the calendar again.", "c": "ACTIONABLE", "why": "If the review no longer matches this conversation the composer is available to request a fresh check.", "control": "#input", "fixture": null},
   {"s": "Open the original company conversation to review this.", "c": "ACTIONABLE", "why": "Use Chats to return to the conversation that owns this source.", "control": "#nr-chats", "fixture": null},
   {"s": "Open the original conversation first.", "c": "ACTIONABLE", "why": "Use Chats to return to the conversation that owns this source.", "control": "#nr-chats", "fixture": null},
   {"s": "Playback available after recording.", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},

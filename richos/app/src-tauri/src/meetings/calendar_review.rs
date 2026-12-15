@@ -1,0 +1,171 @@
+//! A model can propose a change. Only a click in the original conversation
+//! can claim it, and only once, even after a crash or another window opening.
+use super::*;
+use richos_core::read_view::SpineView;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+
+const CLOSED: &str = "Ask Rich to check the calendar again.";
+
+fn submit(m: &Meetings, bytes: &[u8], state: &Path) -> Option<Value> {
+    // Fixed entry point in the delivered engine. No event data in arguments,
+    // no model-facing command or approval flag. Pass the checked bytes by pipe.
+    let service = service_cli()?;
+    let module = service
+        .parent()?
+        .parent()?
+        .join("lib/workspace/calendar-event.js");
+    let mut cmd = Command::new(node_bin());
+    installed_paths(&mut cmd);
+    let mut child = cmd
+        .args([
+            "--input-type=module",
+            "-e",
+            r#"
+        import fs from 'node:fs';
+        import {pathToFileURL} from 'node:url';
+        const {submitCalendarReview} = await import(pathToFileURL(process.argv[1]));
+        const result = await submitCalendarReview(JSON.parse(fs.readFileSync(0,'utf8')));
+        process.stdout.write(JSON.stringify({stage:result.stage}));
+    "#,
+        ])
+        .arg(module)
+        .env("RICHOS_APP_STATE", state)
+        .env("RICHOS_CALENDAR_CORPUS", m.corpus_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let sent = child.stdin.take()?.write_all(bytes);
+    let output = child.wait_with_output().ok()?;
+    sent.ok()?;
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+fn review(m: &Meetings, thread: &str, id: &str, action: &str) -> Result<Value, String> {
+    if id.len() != 64
+        || !id.bytes().all(|c| c.is_ascii_hexdigit())
+        || !matches!(action, "show" | "approve" | "decline")
+    {
+        return Err(CLOSED.into());
+    }
+    let (entity, _) = source::bound(m, thread)?;
+    let state = m.marker.parent().ok_or(CLOSED)?.join("engine-state");
+    let dir = state.join("calendar-reviews");
+    let bytes = fs::read(dir.join(format!("{id}.json"))).map_err(|_| CLOSED)?;
+    if format!("{:x}", Sha256::digest(&bytes)) != id {
+        return Err(CLOSED.into());
+    }
+    let record: Value = serde_json::from_slice(&bytes).map_err(|_| CLOSED)?;
+    let binding = &record["binding"];
+    if binding["entity_id"] != entity
+        || binding["thread_id"] != thread
+        || binding["audience"] != "ceo"
+    {
+        return Err(CLOSED.into());
+    }
+    let turn = binding["turn_id"].as_str().ok_or(CLOSED)?;
+    let messages = m
+        .app
+        .state::<crate::AppState>()
+        .reader
+        .snapshot()
+        .ledger()
+        .messages(thread)
+        .map_err(|_| CLOSED)?;
+    if !in_conversation(&messages, turn, id, &record["instruction"]) {
+        return Err(CLOSED.into());
+    }
+    let result = dir.join(format!("{id}.result"));
+    let mut response = json!({"proposal":record["proposal"],"stage":"review"});
+    if result.exists() {
+        response["stage"] = fs::read_to_string(result)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .map(|v| v["stage"].clone())
+            .unwrap_or(json!("uncertain"));
+    } else if action != "show" {
+        // Never retry an ambiguous write. An incomplete receipt is uncertain.
+        let mut receipt = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(result)
+            .map_err(|_| CLOSED)?;
+        let outcome = if action == "decline" {
+            json!({"stage":"declined"})
+        } else if source::bound(m, thread).is_err() {
+            json!({"stage":"inactive"})
+        } else {
+            submit(m, &bytes, &state).unwrap_or(json!({"stage":"uncertain"}))
+        };
+        response["stage"] = outcome["stage"].clone();
+        let _ = receipt.write_all(outcome.to_string().as_bytes());
+    }
+    Ok(response)
+}
+
+#[richos_command::command]
+pub async fn meeting_calendar_review(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    thread: String,
+    id: String,
+    action: String,
+) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err(CLOSED.into());
+    }
+    let m = meetings(&app)?;
+    tauri::async_runtime::spawn_blocking(move || review(&m, &thread, &id, &action))
+        .await
+        .map_err(|_| CLOSED.to_string())?
+}
+
+fn in_conversation(
+    messages: &[richos_core::ledger::Message],
+    turn: &str,
+    id: &str,
+    digest: &Value,
+) -> bool {
+    let token = format!("`brief-calendar {id}`");
+    messages
+        .iter()
+        .any(|r| r.turn_id == turn && r.role == "assistant" && r.text.contains(&token))
+        && messages.iter().any(|r| {
+            r.turn_id == turn
+                && r.role == "user"
+                && *digest == format!("{:x}", Sha256::digest(r.text.as_bytes()))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use richos_core::ledger::Message;
+
+    #[test]
+    fn calendar_review_needs_the_original_request_and_its_completed_reply() {
+        let row = |role: &str, text: &str| Message {
+            at: 1,
+            turn_id: "t".into(),
+            role: role.into(),
+            text: text.into(),
+        };
+        let digest = json!(format!("{:x}", Sha256::digest("move the meeting")));
+        let mut messages = vec![row("user", "move the meeting")];
+        assert!(!in_conversation(&messages, "t", "id", &digest));
+        messages.push(row("assistant", "`brief-calendar id`"));
+        assert!(in_conversation(&messages, "t", "id", &digest));
+        assert!(!in_conversation(&messages, "t", "other", &digest));
+        messages[0].text = "do something else".into();
+        assert!(!in_conversation(&messages, "t", "id", &digest));
+        messages[0].text = "move the meeting".into();
+        messages[1].turn_id = "other".into();
+        assert!(!in_conversation(&messages, "t", "id", &digest));
+    }
+}

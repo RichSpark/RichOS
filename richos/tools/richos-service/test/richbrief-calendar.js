@@ -1,4 +1,4 @@
-import { calendarEvent } from '../lib/workspace/calendar-event.js';
+import { calendarEvent, prepareCalendarEvent, submitCalendarReview } from '../lib/workspace/calendar-event.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -121,7 +121,7 @@ try {
   fs.writeFileSync(marker,selected);
   const env = { RICHOS_APP_SCOPE:path.join(root,'scope.json'), RICHOS_APP_STATE:path.join(root,'engine-state'),
     RICHOS_CALENDAR_CORPUS:corpus };
-  const scope = {version:1, binding:{audience:'ceo',turn_id:'one'},actions_allowed:true,user_instruction:{sha256:'abc'}};
+  const scope = {version:1, binding:{audience:'ceo',turn_id:'one',thread_id:'chat',entity_id:'company'},actions_allowed:true,user_instruction:{sha256:'abc'}};
   const save = s => fs.writeFileSync(env.RICHOS_APP_SCOPE,JSON.stringify(s));
   save(scope);
   const time = {start:'2027-03-01T10:00:00Z',end:'2027-03-01T11:00:00Z'};
@@ -217,6 +217,31 @@ try {
   await exercise(create,'changed');
   stored.missing=true;
   await exercise(create,'uncertain');
+  mode = undefined;
+  for (const seat of ['ceo-thread:another','stu-thread:chat','worker']) {
+    save({...scope,seat});
+    assert.equal((await prepareCalendarEvent(edit,opts)).stage,'inactive');
+  }
+  save({...scope,seat:'ceo-thread:chat'});
+  const prepared = await prepareCalendarEvent(edit, opts);
+  assert.equal(prepared.stage,'review');
+  const id = prepared.control.match(/^`brief-calendar ([0-9a-f]{64})`$/)[1];
+  const record = JSON.parse(fs.readFileSync(path.join(env.RICHOS_APP_STATE,'calendar-reviews',id+'.json')));
+  assert.equal(record.proposal.before.title, 'Planning');
+  assert.equal(record.proposal.event.title, edit.title);
+  assert.equal((await prepareCalendarEvent({...edit,approved:true},opts)).stage,'invalid');
+  save({...scope,actions_allowed:false});
+  assert.equal((await prepareCalendarEvent(edit,opts)).stage,'inactive');
+  assert.equal((await submitCalendarReview({...record,zone:'other'},opts)).stage,'changed');
+  assert.equal((await submitCalendarReview({...record,request:cancel},opts)).stage,'changed');
+  fs.writeFileSync(marker,selected.replace('true','false'));
+  assert.equal((await submitCalendarReview(record,opts)).stage,'read-only');
+  assert.equal(writes.length,5);
+  fs.writeFileSync(marker,selected);
+  assert.equal((await submitCalendarReview(record,opts)).stage,'ready');
+  assert.equal(writes.length,6);
+  assert.equal(writes.at(-1).method,'PATCH');
+  console.log('PASS prepare-only conversation, closed turn, changed account, proposal and permission');
   console.log('PASS lost response with matching, changed, cancelled and unreadable existing events');
   console.log('PASS calendar list, create, edit, cancel, stopped grant, read-only, partial consent, approval, conflict and uncertain outcome');
 } finally {
