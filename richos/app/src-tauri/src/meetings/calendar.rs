@@ -26,6 +26,7 @@ enum Stage {
 pub struct Connection {
     stage: Stage,
     changing: bool,
+    manage: bool,
     account: Option<String>,
     #[serde(skip)]
     slot: u64,
@@ -69,6 +70,8 @@ fn zone_for(root: &Path, slot: u64) -> PathBuf {
 
 #[derive(Deserialize)]
 struct Update {
+    #[serde(rename = "canEdit")]
+    can_edit: Option<bool>,
     stage: Stage,
     account: Option<String>,
 }
@@ -119,6 +122,7 @@ impl Meetings {
                 inner.connect = Connection {
                     stage: Stage::Opening,
                     slot: next,
+                    manage: inner.help.calendar_can_edit,
                     attempt: id,
                     started: Some(Instant::now()),
                     ..Default::default()
@@ -136,6 +140,7 @@ impl Meetings {
             let help = Help {
                 calendar_off: false,
                 calendar_slot: slot,
+                calendar_can_edit: inner.connect.manage,
                 ..inner.help
             };
             if accounts.len() != 1
@@ -209,6 +214,9 @@ impl Meetings {
         ]);
         Self::select_service(&mut command, slot, zone);
         if consent {
+            if self.inner.lock().unwrap().connect.manage {
+                command.arg("--manage-events");
+            }
             if self.inner.lock().unwrap().connect.changing {
                 command.arg("--changing");
             }
@@ -279,6 +287,9 @@ impl Meetings {
                     if !c.live(id) {
                         waiting = update.stage == Stage::Waiting;
                         continue;
+                    }
+                    if update.stage == Stage::Ready {
+                        c.manage &= update.can_edit.unwrap_or(false);
                     }
                     if let Some(a) = update.account {
                         c.account = Some(a);
@@ -403,9 +414,21 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         && !inner.calendar_accounts.is_empty()
         && !expired(&inner)
         && !inner.calendar_recovery.values().any(|v| !v.is_empty());
+    let (action, explicit) = match action {
+        "connect-manage" => ("connect", Some(true)),
+        "change-manage" => ("change", Some(true)),
+        "connect-read" => ("connect", Some(false)),
+        "change-read" => ("change", Some(false)),
+        _ => (action, None),
+    };
+    let manage = explicit.unwrap_or(if action == "retry" {
+        inner.connect.manage
+    } else {
+        inner.help.calendar_can_edit
+    });
     let consent = match action {
         "change" if change => true,
-        "connect" if !change => !inner.help.calendar_off || inner.help.calendar_slot == 0,
+        "connect" if !change => explicit.is_some() || !inner.help.calendar_off || inner.help.calendar_slot == 0,
         "retry" if inner.connect.stage == Stage::Failed => {
             inner.connect.account.is_none() && !inner.connect.staged
         }
@@ -428,6 +451,7 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
             Stage::Checking
         },
         changing: change,
+        manage,
         staged: !consent,
         account: if consent {
             None
@@ -478,11 +502,15 @@ mod tests {
         let corpus = Path::new("/example");
         let help = Help {
             calendar_slot: 123,
+            calendar_can_edit: true,
             choice: Some(HelpLevel::OnDemand),
             ..Default::default()
         };
         let read: Help = serde_json::from_value(serde_json::to_value(help).unwrap()).unwrap();
         assert_eq!(read, help);
+        let legacy: Help = serde_json::from_str(r#"{"calendarSlot":123}"#).unwrap();
+        assert!(!legacy.calendar_can_edit);
+        assert_eq!(serde_json::to_value(read).unwrap()["calendarCanEdit"], true);
         assert_eq!(
             zone_for(corpus, 0),
             meeting_calendar::workspace_zone(corpus)
@@ -497,7 +525,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(c).unwrap(),
-            serde_json::json!({"stage":"waiting","changing":false,"account":null})
+            serde_json::json!({"stage":"waiting","changing":false,"manage":false,"account":null})
         );
     }
 }

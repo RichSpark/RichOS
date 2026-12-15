@@ -1,3 +1,4 @@
+import { calendarEvent } from '../lib/workspace/calendar-event.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,6 +12,7 @@ const clientFile = path.join(root, 'fixture.json');
 const backend = memorySecretBackend();
 const account = 'morgan@northstar.example';
 const events = [];
+const granted = GOOGLE_SCOPES.calendar+' https://www.googleapis.com/auth/calendar.events.owned';
 let callback, failure, reply, rejected, requested;
 const api = async (url, opts) => {
   const u = new URL(url);
@@ -19,7 +21,7 @@ const api = async (url, opts) => {
     const body = new URLSearchParams(opts.body);
     assert(body.get('code_verifier'));
     assert.equal(body.get('code'), 'fixture-code');
-    return Response.json({ access_token: 'fixture-access', refresh_token: 'fixture-refresh', scope: GOOGLE_SCOPES.calendar });
+    return Response.json({ access_token: 'fixture-access', refresh_token: 'fixture-refresh', scope: failure === 'both' ? granted : failure === 'write-only' ? granted.split(' ')[1] : failure === 'extra' ? granted+' unexpected' : GOOGLE_SCOPES.calendar });
   }
   assert.equal(opts.headers.authorization, 'Bearer fixture-access');
   if (u.pathname.endsWith('/calendars/primary')) return Response.json({ id: failure === 'unknown' ? null : account });
@@ -31,7 +33,7 @@ const api = async (url, opts) => {
 };
 const openBrowser = url => {
   const q = new URL(url).searchParams;
-  assert.equal(q.get('scope'), GOOGLE_SCOPES.calendar);
+  assert.equal(q.get('scope'), ['both','partial','write-only','extra'].includes(failure) ? granted : GOOGLE_SCOPES.calendar);
   assert.equal(q.get('code_challenge_method'), 'S256');
   assert.match(q.get('prompt'), /select_account/);
   assert(!url.includes('fixture-secret'));
@@ -53,10 +55,11 @@ async function run(slot, connect, fault, expected) {
   requested = [];
   events.length = 0;
   failure = fault;
-  const result = await desktopCalendarCommand({ zone: path.join(root, slot), connect, clientFile,
+  const result = await desktopCalendarCommand({ zone: path.join(root, slot), connect, clientFile, manageEvents: ['both','partial','write-only','extra'].includes(fault),
     backend, emit: event => events.push(event), openBrowser, http: api, timeoutMs: fault === 'idle' ? 30 : 5000 });
   await callback;
   if (rejected) throw rejected;
+  if (expected === 'ready') assert.equal(result.canEdit, fault === 'both');
   assert.equal(result.stage, expected, JSON.stringify({ result, requested, events }));
   assert(!JSON.stringify([events, result]).includes('fixture-'));
   if (expected === 'ready') {
@@ -93,7 +96,8 @@ try {
   await run('a', true, 'browser', 'nobrowser');
   await run('a', true, 'idle', 'timeout');
   await run('a', true, 'denied', 'denied');
-  assert.equal(backend._map.size, 0);
+  await run('only', true, 'write-only', 'denied');
+  await run('extra', true, 'extra', 'denied');
   await run('a', true, 'unknown', 'failed');
   assert(!fs.existsSync(path.join(root, 'a', '_oauth_client.json')));
   await run('a', false, 'offline', 'failed');
@@ -107,6 +111,92 @@ try {
   assert.equal(fs.readFileSync(path.join(root, 'a', '_oauth_client.json'), 'utf8'), saved);
   await run('c', true, 'empty', 'ready');
   assert.deepEqual(events.map(e => e.stage), ['waiting', 'checking', 'staged', 'checking']);
+  // Exercise the delivered action with the same isolated credentials as Calendar Connect.
+  const slot = '18446744073709551610';
+  const corpus = path.join(root, 'corpus');
+  const zone = path.join(corpus, 'ceo/evidence/unfiled/richbrief-calendar', slot);
+  await run(path.relative(root, zone), true, 'both', 'ready');
+  const marker = path.join(root,'meeting-notes.json');
+  const selected = '{"help":{"calendarOff":false,"calendarCanEdit":true,"calendarSlot":'+slot+'}}';
+  fs.writeFileSync(marker,selected);
+  const env = { RICHOS_APP_SCOPE:path.join(root,'scope.json'), RICHOS_APP_STATE:path.join(root,'engine-state'),
+    RICHOS_CALENDAR_CORPUS:corpus };
+  const scope = {version:1, binding:{audience:'ceo',turn_id:'one'},actions_allowed:true,user_instruction:{sha256:'abc'}};
+  const save = s => fs.writeFileSync(env.RICHOS_APP_SCOPE,JSON.stringify(s));
+  save(scope);
+  const time = {start:'2027-03-01T10:00:00Z',end:'2027-03-01T11:00:00Z'};
+  const create = {action:'create',title:'Board meeting',...time,guests:['dana@example.test']};
+  const original = {id:'abc123',etag:'"123"',start:{dateTime:time.start},end:{dateTime:time.end},
+    summary:'Planning',organizer:{self:true,email:account}};
+  const reference = {id:original.id,etag:original.etag};
+  const edit = {action:'edit',...reference,title:'Planning update'};
+  const cancel = {action:'cancel',...reference};
+  let mode;
+  const writes=[];
+  const opts = {env,backend, approve:async()=>true,
+    http:async (url,init) => {
+      assert.equal(init.redirect,'error');
+      const u=new URL(url);
+      assert.equal(u.hostname,'www.googleapis.com');
+      if (!init.method) return Response.json(u.pathname.endsWith('/events') ? {items:[original]} : original);
+      writes.push({method:init.method,body:init.body && JSON.parse(init.body),headers:init.headers,url});
+      if (mode==='lost') throw Error('offline');
+      if (mode==='stale') return new Response(null,{status:412});
+      if (init.method==='DELETE') return new Response(null,{status:204});
+      return Response.json({...original,...JSON.parse(init.body)});
+    }};
+  const exercise = async (request,stage,override={})=>{
+    const result=await calendarEvent(request,{...opts,...override});
+    assert.equal(result.stage,stage,JSON.stringify(result));
+    return result;
+  };
+  assert.equal((await exercise({action:'list',...time},'ready')).events[0].title,'Planning');
+  await exercise({...edit,id:'../primary'},'invalid');
+  await exercise({...create,end:time.start},'invalid');
+  await exercise({...create,extra:true},'invalid');
+  await exercise({...edit,etag:'"987"'},'changed');
+  await exercise(create,'declined',{approve:undefined});
+  await exercise(edit,'declined',{approve:async()=>({approved:true})});
+  await exercise(create,'declined',{approve:async proposal=>{
+    assert.equal(proposal.account,account);
+    assert.equal(proposal.event.title,create.title);
+    assert.deepEqual(proposal.guests,create.guests);
+    return false;
+  }});
+  save({...scope,actions_allowed:false});
+  await exercise(create,'inactive');
+  save({...scope,seat:'worker'});
+  await exercise(create,'inactive');
+  save(scope);
+  await exercise(create,'inactive',{approve:async()=>{fs.writeFileSync(marker,selected.replace('false','true'));return true;}});
+  fs.writeFileSync(marker,selected);
+  const partial = slot.replace('610','611');
+  await run(path.relative(root,zone.replace(slot,partial)),true,'partial','ready');
+  fs.writeFileSync(marker,selected.replace(slot,partial));
+  for (const action of [create, edit, cancel]) await exercise(action,'read-only');
+  fs.writeFileSync(marker,selected.replace('true','false'));
+  for (const action of [create, edit, cancel]) await exercise(action,'read-only');
+  fs.writeFileSync(marker,selected);
+  assert.equal(writes.length,0);
+  assert.equal((await exercise({action:'list',...time},'ready')).account,account);
+  mode='';
+  const result=await exercise(create,'ready');
+  assert.match(result.event.id,/^[a-f0-9]{64}$/);
+  await exercise(edit,'ready');
+  await exercise(cancel,'ready');
+  assert.deepEqual(writes.map(x=>x.method),['POST','PATCH','DELETE']);
+  assert.deepEqual(writes[0].body.attendees,[{email:create.guests[0]}]);
+  assert.deepEqual(writes[1].body,{summary:edit.title});
+  assert.equal(writes[1].headers['If-Match'],edit.etag);
+  assert.equal(writes[2].headers['If-Match'],edit.etag);
+  assert(writes.every(w=>w.headers.authorization==='Bearer fixture-access' && w.url.endsWith('?sendUpdates=all')));
+  mode='stale';
+  await exercise(edit,'changed');
+  mode='lost';
+  await exercise(create,'uncertain');
+  assert.equal(writes.length,5);
+  assert.equal(writes[4].body.id,writes[0].body.id);
+  console.log('PASS calendar list, create, edit, cancel, stopped grant, read-only, partial consent, approval, conflict and uncertain outcome');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
