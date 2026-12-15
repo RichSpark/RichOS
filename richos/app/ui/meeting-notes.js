@@ -131,132 +131,260 @@
     }
   }
 
-  // Keep the account already in use visible until the new calendar's first
-  // successful sync. Only native state can declare the connection ready.
+  let calendarPick, calendarAttempt, calendarNotice, calendarExpired;
+  function calendarIcon(parent, kind) {
+    const svg = $("bp-calendar-l").firstElementChild.cloneNode(false);
+    const paths = {
+      read:["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"],
+      manage:["M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z","m15 5 4 4"],
+      check:["M20 6 9 17l-5-5"], go:["m9 18 6-6-6-6"]
+    };
+    for (const d of paths[kind]) {
+      const path = document.createElementNS(svg.namespaceURI,"path");
+      path.setAttribute("d",d);
+      svg.append(path);
+    }
+    if (kind === "read") {
+      const eye = document.createElementNS(svg.namespaceURI,"circle");
+      for (const [k,v] of Object.entries({cx:12,cy:12,r:3})) eye.setAttribute(k,v);
+      svg.append(eye);
+    }
+    if (kind === "go") svg.classList.add("rb-go");
+    parent.append(svg);
+  }
+  const accessLabel = edit => edit ? "Read and manage events" : "Read only";
+
+  function askCalendar(parent, kind, current, connected, granted) {
+    const access = kind === "access", saved = kind === "connect" && st.calendarOff && st.calendarManaged && current;
+    const ask = part(parent,"div","","rb-cal-ask");
+    ask.tabIndex = -1;
+    ask.setAttribute("role","group");
+    ask.setAttribute("aria-labelledby","rb-cal-q");
+    ask.setAttribute("aria-describedby","rb-cal-need");
+    const head = part(ask,"p","","rb-cal-qrow");
+    part(head,"b",access ? "Change what Rich can do with " + current : "What can Rich do with your calendar?").id = "rb-cal-q";
+    part(head,"small",access ? "Choose to change it" : "Choose one to continue","rb-pill is-tint").id = "rb-cal-need";
+    const picks = part(ask,"div","","rb-cal-picks");
+    for (const level of ["read","manage"]) {
+      const edit = level === "manage", active = connected && !!st.calendarCanEdit === edit;
+      const note = access && active;
+      const card = part(picks,note ? "div" : "button","","rb-choice rb-cal-pick" + (active ? " is-current" : ""));
+      if (!note) {
+        card.type = "button";
+        card.dataset.action = kind + "-" + level;
+        card.dataset.access = level;
+      }
+      const h = part(card,"span","","rb-choice-h");
+      calendarIcon(h,level);
+      part(h,"strong",accessLabel(edit));
+      if (active) {
+        card.setAttribute("aria-current","true");
+        const mark = part(h,"small","","rb-pill is-yours rb-cal-cur");
+        calendarIcon(mark,"check");
+        mark.append("Current");
+      }
+      part(card,"span",edit
+        ? "Rich prepares for your calls. He can also create, move, edit or cancel events on your primary calendar. He asks you to approve each change first."
+        : "Rich prepares for your calls. Your calendar never changes.","rb-choice-p");
+      const go = part(card,"span","","rb-choice-go rb-cal-pick-go" + (note ? " is-note" : ""));
+      if (note) {
+        calendarIcon(go,"check");
+        go.append("Rich uses this now");
+      } else {
+        const covered = !edit || granted;
+        part(go,"span",saved && covered ? "Check and reconnect" : access && covered ? "Switch now" : "Continue in Google","rb-link");
+        calendarIcon(go,"go");
+      }
+    }
+    const footer = part(ask,"p","","rb-cal-foot"), line = part(footer,"span","");
+    part(line,"strong",kind === "connect" ? "Nothing is connected until you choose." : "Nothing changes until you choose.");
+    line.append(" " + (saved ? "A saved permission for " + current + " that matches your choice is checked here, without Google. Otherwise Google opens once in your browser."
+      : access ? granted ? "Google already allows both, so the switch takes effect at once, without Google." : "Google opens once in your browser for " + current + ". The account doesn’t change."
+      : kind === "change" ? "Google opens once in your browser, where you choose the account." : "Google opens once in your browser."));
+    const back = part(footer,"button","Back","desk-btn");
+    back.type = "button";
+    back.dataset.action = "back";
+    back.setAttribute("aria-keyshortcuts","Escape");
+    ask.focus({preventScroll:true});
+  }
+
   function paintCalendar() {
-    const c = st?.calendarConnect || {};
+    const c = st?.calendarConnect || {}, stage = c.stage || "idle";
     const row = $("bp-calendar-row"), status = $("bp-calendar-status");
     const primary = $("bp-calendar"), secondary = $("bp-calendar-other");
     const recovery = st?.calendarRecovery || [];
-    const managed = st?.calendarManaged;
-    const addresses = st?.calendarAccounts || [];
-    const current = addresses.join(", ");
-    const connected = !!current && !st.calendarOff && !recovery.length &&
-      (c.changing || c.stage !== "expired");
-    const change = c.changing && connected;
-    const address = c.account || (change ? "" : current);
+    const current = (st?.calendarAccounts || []).join(", ");
+    if (stage === "idle" && current && !st.calendarOff && calendarAttempt && !changingCalendar) calendarExpired = false;
+    const connected = !!current && !st.calendarOff && !recovery.length && (c.changing || stage !== "expired") && !calendarExpired;
+    const managed = !!st?.calendarManaged, granted = st?.calendarEditGranted || st?.calendarCanEdit;
+    const access = calendarAttempt?.kind === "access", change = c.changing && connected;
+    const busy = ["opening","waiting","checking"].includes(stage);
+    if (busy) calendarPick = null;
+    if (stage === "idle" && calendarAttempt && !changingCalendar && !st?.calendarOff && current) {
+      calendarExpired = false;
+      calendarNotice = calendarAttempt.edit && !st.calendarCanEdit ? "partial" :
+        access ? (st.calendarCanEdit ? "widened" : "narrowed") : "";
+      if (calendarNotice === "narrowed") window.RichSettings?.toast?.("Rich no longer changes events. Google still lists the editing permission until you remove it in your Google Account.");
+      calendarAttempt = null;
+    }
+    const kind = calendarPick?.kind;
+    const key = JSON.stringify([current,connected,managed,granted,st?.calendarCanEdit,c,kind,calendarNotice,calendarExpired,recovery]);
+    if (row.calendarKey === key) return;
+    const focused = row.contains(document.activeElement);
+    row.revealCalendar = focused || row.classList.contains("is-back") || row.calendarBusy || !!kind;
+    row.calendarBusy = busy;
+    row.calendarKey = key;
+    $("bp-choices").dataset.calendar = connected ? "on" : "off";
+    const group = $("bp-calendar-actions");
+    let changeAccess = $("bp-calendar-access");
+    if (!changeAccess) {
+      changeAccess = part(group,"button","Change access","rb-cal-chg");
+      changeAccess.type = "button";
+      changeAccess.id = "bp-calendar-access";
+      changeAccess.dataset.action = "access";
+    }
+    row.querySelector(".rb-cal-ask")?.remove();
+    row.querySelector(".rb-cal-acc")?.remove();
+    row.classList.toggle("is-choose",!!kind);
+    if (connected) {
+      const pill = part($("bp-calendar-l"),"small","","rb-pill is-tint rb-cal-acc");
+      calendarIcon(pill,st.calendarCanEdit ? "manage" : "read");
+      pill.append(accessLabel(st.calendarCanEdit));
+    }
     const on = "Connected: " + current + ". Rich prepares from your invitations.";
     const off = "Not connected. Take Notes still works on any call. Rich cannot prepare and a prompt carries no title.";
-    const keep = " Rich keeps using " + current + " and only its invitations.";
-    let main = connected ? ["Disconnect", "disconnect"] : ["Connect calendar", "connect"];
-    let other = connected ? ["Change account", "change"] : null;
-    let lead = "", text = connected ? on : off, busy = false, warning = false;
-    const focused = row.contains(document.activeElement);
+    status.replaceChildren();
+    if (kind) {
+      group.hidden = true;
+      status.textContent = kind === "change" ? on + " Rich keeps using it until a new account is checked." :
+        kind === "access" ? on + " Rich keeps the current permission until the new one is checked." :
+        kind === "reconnect" ? "Access for " + current + " has expired." : "Not connected.";
+      askCalendar(status.parentElement,kind,current,connected,granted);
+      return;
+    }
+    let main = connected ? ["Disconnect","disconnect"] : ["Connect calendar","connect"];
+    let other = connected ? ["Change account","change"] : null;
+    let lead = "", text = connected ? on : off, warning = false;
+    const same = access ? "access didn’t change." : "the account didn’t change.";
+    const keep = !change ? "" : access ? " Until then Rich keeps " + accessLabel(st.calendarCanEdit) + "." :
+      " Until the new account is checked, Rich keeps using " + current + " and only its invitations.";
+    const account = c.account ? " for " + c.account : "";
+    const expired = calendarExpired || (stage === "expired" && !change) || (!st?.calendarOff && recovery.length);
     const retry = (action, label = "Try again") => {
-      main = [label, action];
-      other = change ? ["Disconnect", "disconnect"] : null;
+      main = [label,action];
+      other = change ? ["Disconnect","disconnect"] : null;
       warning = true;
     };
-    switch (c.stage) {
-      case "opening":
-      case "waiting":
-        busy = true;
-        main = ["Cancel", "cancel"];
-        other = null;
-        if (c.stage === "opening") text = "Opening your browser…" +
-          (change ? " Until the new account is checked," + keep : "");
-        else {
-          lead = "Finish in your browser.";
-          text = change
-            ? "Choose the account Rich should use. Google then asks for permission to read all calendars on it: no changes to events, no email, no files. Until the new account is checked," + keep
-            : "Google asks which account to use, then for permission to read all calendars on it: no changes to events, no email, no files. Rich needs to read your invitations to prepare for your calls.";
-        }
-        break;
-      case "checking":
-        busy = true;
-        main = other = null;
-        text = change ? (c.account ? "Checking the calendar for " + address + "…" : "Checking your calendar…") +
-          " Until it is checked," + keep : "Checking your calendar…";
-        break;
-      case "denied":
-        lead = change ? "Google access" + (c.account ? " for " + c.account : "") + " was not allowed, so the account didn’t change." : "Google access was not allowed.";
-        break;
-      case "timeout":
-        lead = change ? "The browser step timed out, so the account didn’t change." : "The browser step timed out.";
-        break;
+    if (busy) {
+      main = stage === "checking" ? null : ["Cancel","cancel"];
+      other = null;
+      if (stage === "opening") text = "Opening your browser…" + keep;
+      else if (stage === "checking") text = access ? "Checking the new permission for " + current + "…" + keep :
+        change ? (account ? "Checking the calendar" + account + "…" : "Checking your calendar…") + keep.replace("the new account is checked","it is checked") : "Checking your calendar…";
+      else {
+        lead = "Finish in your browser.";
+        const asks = c.manage ? "for permission to read all calendars on it and to “See, create, change and delete events on Google Calendars that you own”: no email, no files. Rich changes events only on your primary calendar, after you approve." :
+          "for permission to read all calendars on it: no changes to events, no email, no files.";
+        text = (access ? "If Google asks for an account, choose " + current + ". Google then asks " :
+          change ? "Choose the account Rich should use. Google then asks " : "Google asks which account to use, then ") +
+          asks + keep + (change || c.manage ? "" : " Rich needs to read your invitations to prepare for your calls.");
+      }
+    } else if (expired) {
+      const address = current || recovery[0]?.account || c.account;
+      const reason = {denied:"Google access was not allowed",noread:"Google didn’t allow reading your calendars",timeout:"The browser step timed out",nobrowser:"Your browser didn’t open"}[stage];
+      lead = reason ? reason + ", so access for " + address + " is still expired." : "Access for " + address + " has expired.";
+      text = "Rich can’t prepare your calls until you reconnect. Take Notes still works.";
+      if (stage === "nobrowser") retry("again");
+      else retry(managed ? "reconnect" : "workspace","Reconnect");
+    } else switch (stage) {
+      case "denied": lead = "Google access" + account + " was not allowed" + (change ? ", so " + same : "."); break;
+      case "noread": lead = "Google didn’t allow reading your calendars" + (change ? ", so " + same : ", so nothing was connected."); break;
+      case "timeout": lead = "The browser step timed out" + (change ? ", so " + same : "."); break;
       case "nobrowser":
-        lead = change ? "Your browser didn’t open, so the account didn’t change." : "Your browser didn’t open.";
+        lead = "Your browser didn’t open" + (change ? ", so " + same : ".");
         text = change ? on : "RichBrief couldn’t open your default browser, so nothing was connected.";
-        retry(change ? "change" : "connect");
+        retry("again");
         break;
-      case "unavailable":
-        lead = "Google Calendar setup isn’t available in this build.";
-        if (change) text = on;
-        break;
+      case "unavailable": lead = "Google Calendar setup isn’t available in this build."; break;
       case "failed":
-        lead = change ? "We couldn’t check the calendar" + (c.account ? " for " + c.account : "") +
-          ", so the account didn’t change." : "We couldn’t check your calendar.";
-        text = change ? on : c.account ? "Google allowed access for " + address + ", but reading the calendar failed. Not connected yet." : "Not connected yet.";
+        lead = change ? "We couldn’t check the calendar" + account + ", so " + same : "We couldn’t check your calendar.";
+        text = change ? on : account ? "Google allowed access" + account + ", but reading the calendar failed. Not connected yet." : "Not connected yet.";
         retry("retry");
         break;
       case "expired":
-        lead = "Access" + (address ? " for " + address : "") + " has expired" +
-          (change ? ", so the account didn’t change." : ".");
-        text = change ? on : "Rich can’t prepare your calls until you reconnect. Take Notes still works.";
-        retry(change ? "change" : "reconnect", "Reconnect");
+        lead = "Access" + account + " has expired, so " + same;
+        retry(access ? "access" : "change","Reconnect");
+        break;
+      case "wrongaccount":
+        lead = "Google returned " + c.account + ", not " + current + ", so nothing changed.";
+        text = "To use another account, choose Change account. " + on;
         break;
       default:
-        if (recovery.length && !st.calendarOff) {
-          lead = "Access for " + recovery[0].account + " has expired.";
-          text = "Rich can’t prepare your calls until you reconnect. Take Notes still works.";
-          retry(managed ? "reconnect" : "workspace", "Reconnect");
-        }
+        if (connected) lead = {partial:"Google allowed reading only, so Rich can’t change events.",narrowed:"Rich no longer changes events.",widened:"Rich can change events again, each only after you approve it."}[calendarNotice] || "";
     }
-    const key = JSON.stringify([lead, text, busy, warning, main, other]);
-    if (row.calendarKey !== key) {
-      if (focused || row.classList.contains("is-back") || row.calendarBusy)
-        row.revealCalendar = true;
-      row.calendarBusy = busy;
-      row.calendarKey = key;
-      status.replaceChildren();
-      if (busy) part(status, "span", "", "cc-pulse rb-cal-pulse").setAttribute("aria-hidden", "true");
-      if (warning) status.append($("bp-calendar-warning").content.cloneNode(true));
-      if (lead) part(status, "strong", lead + " ");
-      status.append(document.createTextNode(text));
-      for (const [button, spec] of [[primary, main], [secondary, other]]) {
-        button.hidden = !spec;
-        button.textContent = spec?.[0] || "";
-        button.dataset.action = spec?.[1] || "";
-      }
-      secondary.className = other?.[1] === "change" ? "rb-cal-chg" : "desk-btn";
-      const group = $("bp-calendar-actions");
-      group.hidden = !main;
-      group.classList.toggle("rb-cal-btns", !!other);
-      // Put the retry action before Disconnect. The normal row leads with Change account.
-      group.append(...(other?.[1] === "change" ? [secondary, primary] : [primary, secondary]));
-      if (focused) (main ? primary : row).focus({preventScroll:true});
+    if (busy) part(status,"span","","cc-pulse rb-cal-pulse").setAttribute("aria-hidden","true");
+    if (warning) status.append($("bp-calendar-warning").content.cloneNode(true));
+    if (lead) part(status,"strong",lead + " ");
+    status.append(document.createTextNode(text));
+    for (const [button,spec] of [[primary,main],[secondary,other]]) {
+      button.hidden = !spec;
+      button.textContent = spec?.[0] || "";
+      button.dataset.action = spec?.[1] || "";
+      button.disabled = recovery.some(n => n.reconnecting);
     }
-    primary.disabled = secondary.disabled = changingCalendar || recovery.some(n => n.reconnecting);
-    $("bp-choices").dataset.calendar = connected ? "on" : "off";
+    const normal = other?.[1] === "change";
+    changeAccess.hidden = !normal || !managed;
+    secondary.className = normal ? "rb-cal-chg" : "desk-btn";
+    group.hidden = !main;
+    group.classList.toggle("rb-cal-btns",!!other);
+    group.append(...(normal ? [changeAccess,secondary,primary] : [primary,secondary,changeAccess]));
+    if (focused) (main ? primary : row).focus({preventScroll:true});
+  }
+
+  function calendarBack() {
+    const opener = calendarPick?.opener;
+    calendarPick = null;
+    paintPage();
+    opener?.focus({preventScroll:true});
   }
 
   async function calendarAction(e) {
-    const action = e.target.closest("button")?.dataset.action;
+    const opener = e.target.closest("button");
+    let action = opener?.dataset.action;
     if (!action || changingCalendar || e.detail > 1) return;
+    if (action === "back") return calendarBack();
+    const workspace = action === "connect" && st?.calendarOff && !st.calendarManaged && st.calendarAccounts?.length;
+    if (["connect","reconnect","change","access"].includes(action) && !workspace) {
+      calendarPick = {kind:action,opener};
+      paintPage();
+      return;
+    }
     changingCalendar = true;
     const error = $("bp-calendar-error");
     error.textContent = "";
     try {
-      if (action === "disconnect" || (action === "connect" && st?.calendarOff && !st.calendarManaged && st.calendarAccounts?.length)) {
-        apply(await bridge.invoke("meeting_use_calendar", { enabled: action !== "disconnect" }));
+      if (action === "disconnect" || workspace) {
+        calendarNotice = calendarAttempt = calendarExpired = null;
+        apply(await bridge.invoke("meeting_use_calendar",{enabled:!!workspace}));
       } else if (action === "workspace") {
-        const { vendor, account } = st.calendarRecovery[0];
-        apply(await bridge.invoke("meeting_reconnect_calendar", {vendor, account}));
+        const {vendor,account} = st.calendarRecovery[0];
+        apply(await bridge.invoke("meeting_reconnect_calendar",{vendor,account}));
       } else {
-        await bridge.invoke("meeting_connect_calendar", {action});
+        if (action === "again") action = calendarAttempt?.action || "connect-read";
+        if (action === "cancel") calendarAttempt = null;
+        else if (action !== "retry") {
+          const kind = action.split("-")[0];
+          calendarAttempt = {kind,action,edit:action.endsWith("-manage")};
+          calendarExpired = kind === "reconnect";
+          calendarNotice = "";
+        }
+        calendarPick = null;
+        await bridge.invoke("meeting_connect_calendar",{action});
         await read();
+        if (st?.calendarConnect?.stage === "idle" && !st.calendarOff && st.calendarAccounts?.length) calendarExpired = false;
       }
     } catch (err) {
+      calendarAttempt = null;
       error.textContent = String(err);
     } finally {
       changingCalendar = false;
@@ -274,7 +402,7 @@
       if (e.target === row) row.classList.remove("is-back");
     };
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) row.classList.remove("is-back");
-    ($("bp-calendar").hidden ? row : $("bp-calendar")).focus({preventScroll:true});
+    (calendarPick ? row.querySelector(".rb-choice:not(:disabled)") || row : $("bp-calendar").hidden ? row : $("bp-calendar")).focus({preventScroll:true});
   }
 
   function paintPage() {
@@ -473,7 +601,14 @@
     // the same press repeating and starts nothing; a click of its own does (reviews
     // rv-20261214T091902Z-04c957d8-279a #2, rv-20261214T101934Z-21e9fad8-04bf #2). A repeated
     // key cannot reach Start: after Finish the focus goes to the page's title (paintPage).
-    $("bp-calendar-actions").addEventListener("click", calendarAction);
+    $("bp-calendar-row").addEventListener("click",calendarAction);
+    $("bp-calendar-row").addEventListener("keydown",e => {
+      if (e.key === "Escape" && calendarPick) {
+        e.stopPropagation();
+        e.preventDefault();
+        calendarBack();
+      }
+    });
     if (bridge.listen) bridge.listen("richbrief-calendar-return", returnToCalendar);
     $("cc-preferences").addEventListener("richbrief-preferences", paintPage);
     $("bp-start").addEventListener("click", e => {

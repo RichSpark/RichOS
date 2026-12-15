@@ -80,3 +80,42 @@
 @media (prefers-reduced-motion: reduce) {
   .rb-cal.is-back { animation: none; }
 }
+
+.rb-pill.is-tint { border-color: var(--gold-text); background: var(--gold-soft); color: var(--ink); font-weight: 600; }
+.rb-pill .rb-ico { width: 15px; height: 15px; margin-right: 4px; vertical-align: -2px; color: var(--gold-text); }
+.rb-choice { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 14px 16px 12px; border: 1px solid var(--line-control); border-radius: 12px; background: var(--surface-raised); font: inherit; line-height: 1.45; text-align: left; color: var(--ink); }
+button.rb-choice { cursor: pointer; }
+button.rb-choice:hover { border-color: var(--gold); }
+.rb-choice:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.rb-choice.is-current { border-color: var(--gold); background: var(--gold-soft); }
+.rb-opt .rb-choice span { margin: 0; }
+.rb-opt .rb-choice .rb-choice-h { display: flex; align-items: center; gap: 10px; color: var(--ink); }
+.rb-choice-h > .rb-ico { width: 22px; height: 22px; color: var(--gold-text); }
+.rb-choice-h strong { font-size: 1.0625rem; font-weight: 650; color: var(--ink); }
+.rb-choice-h .rb-pill { margin-left: auto; }
+.rb-opt .rb-choice .rb-choice-p { color: var(--ink-soft); }
+.rb-opt .rb-choice .rb-choice-go { display: flex; align-items: center; gap: 2px; margin-top: auto; padding-top: 4px; font-weight: 600; color: var(--ink); }
+.rb-choice-go .rb-link { font-weight: 600; }
+.rb-choice-go.is-note .rb-ico { margin-right: 4px; color: var(--gold-text); }
+button.rb-choice:hover .rb-link { color: var(--gold-text); }
+
+/* round 151: the access choice in the Calendar row, laid out from the pieces above (layout only) */
+.rb-cal.is-choose { display: block; }
+.rb-cal-ask { margin-top: 12px; outline: none; }
+.rb-cal-ask:focus-visible { outline: 2px solid var(--gold); outline-offset: 4px; }
+.rb-opt .rb-cal-qrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; }
+.rb-opt .rb-cal-qrow b { flex-wrap: wrap; font-size: 1.125rem; font-weight: 650; }
+.rb-cal-picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 12px; }
+.rb-opt .rb-cal-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 12px 0 0; }
+.rb-cal-foot .desk-btn { flex: none; }
+.rb-cal-acc { margin-left: 4px; }
+
+.rb-cal .rb-link { display: inline; color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; }
+.rb-cal .rb-link:hover, .rb-cal .rb-cal-chg:hover { color: var(--gold-text); }
+.rb-cal .rb-go { width: 14px; height: 14px; margin-left: 2px; }
+.rb-cal .rb-choice { min-width: 0; }
+.rb-cal .rb-choice-h { flex-wrap: wrap; }
+.rb-cal .rb-cal-qrow b { overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 960px) {
+  .rb-cal, .rb-cal > .rb-cal-btns, .rb-cal #bp-calendar-l { flex-wrap: wrap; }
+}

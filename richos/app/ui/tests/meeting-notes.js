@@ -235,6 +235,16 @@ async function main() {
     const primary = page.locator("#bp-calendar");
     assertEqual(await primary.innerText(),"Connect calendar");
     await primary.click();
+    const ask = page.locator(".rb-cal-ask");
+    assert((await ask.innerText()).includes("Choose one to continue"));
+    assertEqual(await ask.locator("button.rb-choice").count(),2);
+    assertEqual(await ask.locator("[aria-current]").count(),0);
+    assertEqual((await calls(page)).filter(c=>c.cmd==="meeting_connect_calendar"),[]);
+    await page.keyboard.press("Escape");
+    assert(await ask.isHidden());
+    assert(await primary.evaluate(el=>el === document.activeElement));
+    await primary.click();
+    await page.click(".rb-choice[data-access=read]");
     assertEqual(await primary.innerText(),"Cancel");
     assert((await page.locator("#bp-calendar-status").innerText()).includes("Finish in your browser."));
     await primary.click({clickCount:1});
@@ -250,7 +260,7 @@ async function main() {
     await page.click("#cc-return");
     await page.locator("#bp-stop").waitFor();
     assertEqual((await calls(page)).filter(c=>c.cmd!=="meeting_state"),[
-      {cmd:"meeting_connect_calendar",action:"connect"},{cmd:"meeting_connect_calendar",action:"cancel"},
+      {cmd:"meeting_connect_calendar",action:"connect-read"},{cmd:"meeting_connect_calendar",action:"cancel"},
       {cmd:"meeting_use_calendar",enabled:false},{cmd:"meeting_use_calendar",enabled:true}
     ]);
     await page.close();
@@ -261,8 +271,12 @@ async function main() {
     await page.click("#nr-brief");
     await page.click("#cc-settings");
     await page.click("#bp-calendar-other");
+    assertEqual(await page.locator(".rb-choice[aria-current=true] strong").innerText(),"Read only");
+    await page.click(".rb-choice[data-access=manage]");
     const status = page.locator("#bp-calendar-status");
     assert((await status.innerText()).includes("keeps using a@example.test"));
+    assert((await status.innerText()).includes("Google Calendars that you own"));
+    assertEqual(await page.locator(".rb-cal-acc").innerText(),"Read only");
     const stage = value => page.evaluate(stage => window.__RICHOS_MOCK__.meetingSet({
       calendarConnect:{stage,changing:true,account:"b@example.test"}
     }), value);
@@ -277,6 +291,29 @@ async function main() {
     }));
     assertEqual(await page.locator("#bp-calendar").innerText(),"Reconnect");
     assert(!(await status.innerText()).includes("a@example.test"));
+    await page.close();
+  });
+
+  await run.check("Calendar choice distinguishes granted permission, access in use and a pending change", async () => {
+    const page = await open("dark",{calendarAccounts:["m@example.test"],calendarManaged:true,calendarCanEdit:true});
+    await page.click("#nr-brief");
+    await page.click("#cc-settings");
+    await page.click("#bp-calendar-access");
+    assertEqual(await page.locator(".rb-choice.is-current").evaluate(n=>n.tagName),"DIV");
+    assertEqual(await page.locator("button.rb-choice .rb-link").innerText(),"Switch now");
+    await page.click("button.rb-choice");
+    await page.locator(".rb-cal-acc").filter({hasText:"Read only"}).waitFor();
+    await page.click("#bp-calendar-access");
+    assertEqual(await page.locator("button.rb-choice .rb-link").innerText(),"Switch now");
+    await page.click("button.rb-choice");
+    await page.locator(".rb-cal-acc").filter({hasText:"Read and manage events"}).waitFor();
+    await page.click("#bp-calendar");
+    await page.click("#bp-calendar");
+    assertEqual(await page.locator("button.rb-choice .rb-link").allTextContents(),["Check and reconnect","Check and reconnect"]);
+    await page.click("button.rb-choice[data-access=manage]");
+    await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({calendarConnect:{stage:"idle"},calendarOff:false,calendarCanEdit:false,calendarEditGranted:false}));
+    assert((await page.locator("#bp-calendar-status").innerText()).includes("Google allowed reading only"));
+    assertEqual(await page.locator(".rb-cal-acc").innerText(),"Read only");
     await page.close();
   });
 

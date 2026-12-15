@@ -209,6 +209,7 @@ pub struct MeetingState {
     pub calendar_managed: bool,
     #[serde(rename = "calendarCanEdit")]
     pub calendar_can_edit: bool,
+    #[serde(rename = "calendarEditGranted")]
     pub calendar_edit_granted: bool,
 }
 

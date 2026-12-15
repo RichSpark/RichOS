@@ -4150,8 +4150,14 @@
           return structuredClone(meetingNotes);
         case "meeting_connect_calendar":
           meetingCalls.push({ cmd, action: args.action });
-          meetingNotes.calendarConnect = args.action === "cancel" ? {stage:"idle"} :
-            { stage:"waiting", changing:args.action === "change" };
+          if (args.action.startsWith("access-") && (meetingNotes.calendarCanEdit || meetingNotes.calendarEditGranted)) {
+            meetingNotes.calendarCanEdit = args.action === "access-manage";
+            meetingNotes.calendarEditGranted = true;
+            meetingNotes.calendarConnect = {stage:"idle"};
+          } else {
+            meetingNotes.calendarConnect = args.action === "cancel" ? {stage:"idle"} :
+              {stage:"waiting",changing:/^(change|access)-/.test(args.action),manage:args.action.endsWith("-manage")};
+          }
           emit("meeting-state", structuredClone(meetingNotes));
           return structuredClone(meetingNotes);
         case "meeting_use_calendar":
