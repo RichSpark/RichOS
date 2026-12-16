@@ -20,14 +20,15 @@ export function calendarPermission(scope) {
   const grants = new Set(String(scope || '').split(/\s+/).filter(Boolean)
     .map(s => normalizeGraphScope(s).toLowerCase())
     .filter(s => !['offline_access','openid','profile','email'].includes(s)));
-  if (grants.size !== 1) return null;
-  return [outlookRead, outlookManage].find(s => grants.has(s.toLowerCase())) ?? null;
+  // Entra may return permissions from an earlier consent. A broader
+  // grant covers reading. The selected RichBrief mode still gates writes.
+  return [outlookManage, outlookRead].find(s => grants.has(s.toLowerCase())) ?? null;
 }
 
 export function outlookManager({ backend, service, account, clientId, http, redirectUri }) {
   const config = { clientId, tenant: 'common', redirectUri, scopes: [outlookRead] };
   const tm = new MicrosoftTokenManager({ backend, service, account: microsoftTokenAccount(account), config, http });
-  if (calendarPermission(tm.load()?.scope) === outlookManage) config.scopes = [outlookManage];
+  if (tm.load()?.richbriefPermission === outlookManage && calendarPermission(tm.load()?.scope) === outlookManage) config.scopes = [outlookManage];
   return tm;
 }
 
@@ -57,7 +58,7 @@ export async function outlookEvent(r, {selected, backend, service, request, appr
   const {account, clientId} = selected;
   const tm = outlookManager({backend,service,account,clientId,http:request});
   const permission = () => calendarPermission(tm.load()?.scope);
-  const writable = () => selected.canEdit && permission() === outlookManage;
+  const writable = () => selected.canEdit && tm.load()?.richbriefPermission === outlookManage && permission() === outlookManage;
   if (!permission()) return {stage:'inactive'};
   if (r.action !== 'list' && !writable()) return {stage:'read-only'};
   const headers = {authorization:'Bearer '+await tm.getAccessToken(), Prefer:'outlook.timezone="UTC"'};

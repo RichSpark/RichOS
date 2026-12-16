@@ -221,7 +221,8 @@ export async function desktopCalendarCommand({
       if (!microsoft && manageEvents && granted.includes(eventScope) && !granted.includes(scopes[0])) {
         return { stage: 'noread' };
       }
-      const accepted = microsoft ? calendarPermission(tokens.scope) === requested[0]
+      const accepted = microsoft ? !!calendarPermission(tokens.scope) &&
+        (!manageEvents || calendarPermission(tokens.scope) === outlookManage)
         : granted.includes(scopes[0]) && granted.every(scope => requested.includes(scope));
       if (!tokens.refresh_token || !tokens.access_token || !accepted) {
         return { stage: 'denied' };
@@ -231,6 +232,7 @@ export async function desktopCalendarCommand({
       const tm = manager(pending, client.clientId);
       if (!microsoft) tm.saveClientSecret(client.clientSecret);
       tm.onAuthorized(tokens, { appMode: 'external-production' });
+      if (microsoft) tm.save({...tm.load(), richbriefPermission:requested[0]});
       backend.set(keychainService, stagingKey, client.clientId);
       emit({ stage: 'staged' });
     }
@@ -249,8 +251,9 @@ export async function desktopCalendarCommand({
       backend.remove(keychainService, stagingKey);
     }
     if (!account || config.accounts.length !== 1) return { stage: 'failed' };
-    const grant = () => manager(account, config.clientId).load()?.scope;
-    const writable = () => microsoft ? calendarPermission(grant()) === outlookManage : parseGrantedScopes(grant()).includes(eventScope);
+    const record = () => manager(account, config.clientId).load();
+    const grant = () => record()?.scope;
+    const writable = () => microsoft ? record()?.richbriefPermission === outlookManage && calendarPermission(grant()) === outlookManage : parseGrantedScopes(grant()).includes(eventScope);
     if (microsoft && (config.tenant !== 'common' || !calendarPermission(grant()))) return { stage: 'expired', account };
     const canEdit = writable();
     if (!verifyEvent) emit({ stage: 'checking', account, canEdit });

@@ -12,10 +12,10 @@ const clientId = '11111111-1111-4111-8111-111111111111';
 fs.writeFileSync(clientFile, JSON.stringify({ clientId }));
 const account = 'alex@example.org';
 try {
-  for (const mode of ['read','manage','excess','missing','denied']) {
+  for (const mode of ['read','manage','excess','insufficient','unrelated','missing','denied']) {
     const zone = path.join(root, mode, 'ceo/evidence/unfiled/richbrief-calendar/1');
     const backend = memorySecretBackend();
-    const manageEvents = mode === 'manage';
+    const manageEvents = mode === 'manage' || mode === 'insufficient';
     const permission = manageEvents ? 'Calendars.ReadWrite' : 'Calendars.Read';
     let callback, consent, refresh, calls = [];
     const openBrowser = async url => {
@@ -37,7 +37,8 @@ try {
         calls.push(form.get('scope'));
         assert.equal(form.has('client_secret'),false);
         return Response.json({access_token:'access',refresh_token:'refresh',expires_in:3600,
-          scope:mode === 'excess' ? 'Calendars.ReadWrite' : 'https://graph.microsoft.com/' + permission});
+          scope:mode === 'excess' ? 'Calendars.Read Calendars.ReadWrite' :
+            mode === 'insufficient' ? 'Calendars.Read' : mode === 'unrelated' ? 'Mail.Read' : 'https://graph.microsoft.com/' + permission});
       }
       assert.equal(u.hostname,'graph.microsoft.com');
       assert.equal(new Headers(init.headers).get('authorization'),'Bearer access');
@@ -56,7 +57,7 @@ try {
     const page = await callback;
     assert.match(page,/Microsoft/);
     assert.doesNotMatch(page,/Google/);
-    if (mode === 'excess' || mode === 'denied' || mode === 'missing') {
+    if (mode === 'insufficient' || mode === 'unrelated' || mode === 'denied' || mode === 'missing') {
       assert.equal(result.stage,mode === 'missing' ? 'failed' : 'denied');
       assert.equal(fs.existsSync(path.join(zone,'_oauth_client_microsoft.json')),false);
       continue;
@@ -107,7 +108,7 @@ async function exerciseEvents(mode, backend) {
   const list = await calendarEvent({action:'list',...time},opts);
   assert.equal(list.events[0].start,'2027-02-02T09:00:00.000Z');
   assert.equal((await calendarEvent({...edit,id:'../events'},opts)).stage,'invalid');
-  if (mode === 'read') {
+  if (mode === 'read' || mode === 'excess') {
     assert.equal((await calendarEvent(create,{...opts,approve:()=>true})).stage,'read-only');
     assert.equal(writes.length,0);
     return;

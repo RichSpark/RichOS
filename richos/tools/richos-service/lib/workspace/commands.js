@@ -942,7 +942,7 @@ export async function sync(deps = {}) {
       const { calendarPermission } = await import('./richbrief-microsoft.js');
       const permission = calendarPermission(record.scope);
       if (!permission) return { exitCode: 1 };
-      tm.config.scopes = [permission];
+      tm.config.scopes = [record.richbriefPermission === 'Calendars.ReadWrite' ? permission : 'Calendars.Read'];
     }
     if (!record) {
       if (account.sources.includes('calendar')) reconnectAccounts.add(account.accountId);
