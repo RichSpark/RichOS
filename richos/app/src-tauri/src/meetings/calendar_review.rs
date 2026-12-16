@@ -176,6 +176,9 @@ fn approve(m: &Meetings, proposal: &Value, bytes: &[u8], state: &Path) -> Value 
             return json!({"stage":"read-only"});
         }
     }
+    if proposal["vendor"] == "apple" {
+        return super::apple::apply(m, bytes).unwrap_or(json!({"stage":"inactive"}));
+    }
     submit(m, bytes, state).unwrap_or(json!({"stage":"uncertain"}))
 }
 

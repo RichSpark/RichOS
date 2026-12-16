@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {prepareCalendarEvent,submitCalendarReview} from '../lib/workspace/calendar-event.js';
+import {memorySecretBackend} from '../lib/workspace/keychain.js';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(),'apple-'));
+try {
+  const env = {RICHOS_APP_SCOPE:path.join(root,'scope.json'),RICHOS_APP_STATE:path.join(root,'state'),RICHOS_CALENDAR_CORPUS:root};
+  const zone = path.join(root,'ceo/evidence/unfiled/richbrief-calendar/1');
+  fs.mkdirSync(zone,{recursive:true});
+  fs.writeFileSync(env.RICHOS_APP_SCOPE,JSON.stringify({version:1,actions_allowed:true,binding:{
+    audience:'ceo',thread_id:'chat',turn_id:'one',entity_id:'co'},user_instruction:{sha256:'abc',ledger_ref:'ledger:chat:one'}}));
+  const access = edit => fs.writeFileSync(path.join(root,'meeting-notes.json'),
+    JSON.stringify({help:{calendarSlot:1,calendarOff:false,calendarCanEdit:edit}}));
+  const now = Date.now();
+  const ref = {id:'a'.repeat(64),etag:'b'.repeat(64)};
+  const row = {...ref,title:'Board',location:'Room',start:now+60000,end:now+120000,attendees:[],author:{},editable:true,onTarget:true};
+  const save = extra => fs.writeFileSync(path.join(zone,'_apple_calendar.json'),JSON.stringify({
+    stage:'ready',accountId:'On My Mac · Work',target:'abc',writable:true,fetchedAt:now,events:[row],...extra}));
+  const opts = {env,backend:memorySecretBackend()};
+  const run = r=>prepareCalendarEvent(r,opts);
+  const interval = {start:new Date(now).toISOString().slice(0,19)+'Z',end:new Date(now+3600000).toISOString().slice(0,19)+'Z'};
+  const create = {action:'create',title:'Appointment',...interval};
+  save({});
+  access(false);
+  assert.equal((await run({action:'list',...interval})).events[0].id,ref.id);
+  assert.equal((await run(create)).stage,'read-only');
+  access(true);
+  assert.equal((await run({...create,guests:['guest@example.org']})).reason,'apple-guests');
+  assert.equal((await run(create)).stage,'review');
+  const edit = await run({action:'edit',title:'New title',...ref});
+  assert.equal(edit.stage,'review');
+  const file = path.join(env.RICHOS_APP_STATE,'calendar-reviews',edit.control.split(' ')[1].slice(0,-1)+'.json');
+  const record = JSON.parse(fs.readFileSync(file));
+  assert.equal(record.proposal.vendor,'apple');
+  assert.equal(record.proposal.event.location,row.location);
+  assert.equal((await submitCalendarReview(record,opts)).stage,'changed');
+  assert.equal((await run({action:'cancel',...ref})).stage,'review');
+  save({events:[{...row,editable:false}]});
+  assert.equal((await run({action:'cancel',...ref})).stage,'unsupported');
+  save({stage:'expired'});
+  assert.equal((await run(create)).stage,'unavailable');
+  console.log('Apple Calendar snapshot, guest restrictions, review-only service and revoked access passed');
+} finally { fs.rmSync(root,{recursive:true,force:true}); }

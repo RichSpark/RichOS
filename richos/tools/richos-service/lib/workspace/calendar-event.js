@@ -1,3 +1,4 @@
+import { appleEvent } from './richbrief-apple.js';
 import { outlookEvent } from './richbrief-microsoft.js';
 // RichBrief actions from a live CEO conversation. The app selects the account,
 // corpus and turn. A missed write approval never replaces the sync credential.
@@ -30,6 +31,12 @@ function active(env, review) {
   const zone = path.join(env.RICHOS_CALENDAR_CORPUS, 'ceo/evidence/unfiled/richbrief-calendar', help.calendarSlot);
   const google = loadClientConfig(path.join(zone, '_oauth_client.json'));
   const microsoft = loadClientConfig(path.join(zone, '_oauth_client_microsoft.json'));
+  const apple = loadClientConfig(path.join(zone, '_apple_calendar.json'));
+  if (apple) {
+    if (google || microsoft || !apple.accountId) return null;
+    return {zone,vendor:'apple',account:apple.accountId,clientId:apple.target,canEdit:help.calendarCanEdit === true,
+      binding,replayOf:scope.replay_of,ledger:scope.user_instruction.ledger_ref,instruction:scope.user_instruction.sha256};
+  }
   if (microsoft && (google || microsoft.tenant !== 'common')) return null;
   const config = microsoft || google;
   const account = config?.accounts?.[0]?.accountId;
@@ -53,7 +60,9 @@ function valid(r, vendor) {
   if (r.guests !== undefined && !(Array.isArray(r.guests) && r.guests.length <= 20 &&
     r.guests.every(email => clean(email) && /^[^\s<>,@]+@[^\s<>,@]+\.[^\s<>,@]+$/.test(email)))) return false;
   if (r.action === 'create') return timed && !!r.title;
-  const reference = vendor === 'microsoft'
+  const reference = vendor === 'apple'
+    ? /^[a-f0-9]{64}$/.test(r.id) && /^[a-f0-9]{64}$/.test(r.etag)
+    : vendor === 'microsoft'
     ? /^[A-Za-z0-9_+\/-]{1,1024}={0,2}$/.test(r.id) && /^(?:W\/)?"[a-zA-Z0-9_+\/=-]{1,512}"$/.test(r.etag)
     : /^[A-Za-z0-9_-]{1,512}$/.test(r.id) && /^"[-a-zA-Z0-9_]+"$/.test(r.etag);
   return typeof r.id === 'string' && typeof r.etag === 'string' && reference
@@ -81,6 +90,8 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
     const { zone, account, clientId } = selected;
     const service = calendarService(zone);
     const request = (url, init) => http(url, {...init, redirect:'error', signal: AbortSignal.timeout(20000)});
+    if (selected.vendor === 'apple') return await appleEvent(r, {selected,approve,stillActive,
+      snapshot:loadClientConfig(path.join(zone,'_apple_calendar.json'))});
     if (selected.vendor === 'microsoft') return await outlookEvent(r,
       {selected,backend,service,request,approve,review,stillActive});
     const opts = { backend, service, accountId:account, config:{clientId, scopes}, http:request };

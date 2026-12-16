@@ -59,7 +59,12 @@ fn main() {
             .file("../native/notifications/chat.m")
             .flag("-fobjc-arc")
             .compile("richos_chat_notifications");
-        for framework in ["UserNotifications", "AppKit", "AudioToolbox", "AVFoundation", "CoreAudio", "CoreMedia", "CoreVideo", "ImageIO", "QuartzCore", "VideoToolbox"] {
+        println!("cargo::rerun-if-changed=../native/calendar/events.m");
+        cc::Build::new()
+            .file("../native/calendar/events.m")
+            .flag("-fobjc-arc")
+            .compile("richbrief_calendar");
+        for framework in ["EventKit", "UserNotifications", "AppKit", "AudioToolbox", "AVFoundation", "CoreAudio", "CoreMedia", "CoreVideo", "ImageIO", "QuartzCore", "VideoToolbox"] {
             println!("cargo::rustc-link-lib=framework={framework}");
         }
     }

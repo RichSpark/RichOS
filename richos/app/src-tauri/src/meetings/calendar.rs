@@ -13,6 +13,8 @@ enum Stage {
     Checking,
     Denied,
     Noread,
+    Empty,
+    Readonly,
     Wrongaccount,
     Timeout,
     Nobrowser,
@@ -26,6 +28,8 @@ enum Stage {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Connection {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    vendor: String,
     stage: Stage,
     changing: bool,
     manage: bool,
@@ -67,7 +71,7 @@ impl Connection {
 }
 
 pub(super) fn diagnostic(c: &Connection) {
-    let event = serde_json::json!({"attempt": c.attempt, "stage": c.stage, "change": c.changing,
+    let event = serde_json::json!({"attempt": c.attempt, "stage": c.stage, "change": c.changing, "vendor": c.vendor,
         "elapsedMs": c.started.map(|t| t.elapsed().as_millis())});
     crate::launch_timing::keep(&format!("[richos] RichBrief calendar: {event}"));
 }
@@ -134,6 +138,7 @@ impl Meetings {
             if let Ok(next) = fresh_slot() {
                 inner.connect = Connection {
                     stage: Stage::Opening,
+                    vendor: inner.connect.vendor.clone(),
                     slot: next,
                     manage: inner.connect.manage,
                     attempt: id,
@@ -175,6 +180,7 @@ impl Meetings {
             } else {
                 inner.help = help;
                 inner.calendar_accounts = accounts;
+                inner.calendar_vendor = Some(inner.connect.vendor.clone());
                 inner.calendar_recovery.clear();
                 inner.calendar_reconnect_failed = None;
             }
@@ -193,7 +199,7 @@ impl Meetings {
         self.apply(actions);
         if outcome == Stage::Ready {
             // Publish the first pull immediately, even if the prior account is still polling.
-            let rows = meeting_calendar::cached_meetings(&zone, &["google"], &BTreeMap::new());
+            let rows = meeting_calendar::cached_meetings(&zone, &meeting_calendar::connected_vendors(&zone), &BTreeMap::new());
             if let Some(filing) = crate::call_filing_host::get(&self.app) {
                 filing.refresh(&zone);
             }
@@ -215,7 +221,23 @@ impl Meetings {
     }
 
     fn run_connection(&self, id: u64, slot: u64, zone: &Path, consent: bool) -> Option<Stage> {
+        let (vendor, manage) = {
+            let inner = self.inner.lock().unwrap();
+            if !inner.connect.live(id) { return None; }
+            (inner.connect.vendor.clone(), inner.connect.manage)
+        };
+        if vendor == "apple" {
+            let result = super::apple::refresh(zone, consent, manage);
+            let mut inner = self.inner.lock().unwrap();
+            if !inner.connect.live(id) { return None; }
+            inner.connect.account = result["accountId"].as_str().map(str::to_owned);
+            inner.connect.granted = manage && result["writable"].as_bool().unwrap_or(false);
+            return serde_json::from_value(result["stage"].clone()).ok();
+        }
         let service = service_cli()?;
+        if vendor == "microsoft" && !service.parent()?.parent()?.join("lib/workspace/richbrief-microsoft.js").is_file() {
+            return Some(Stage::Unavailable);
+        }
         // Never send new flags to a previous engine which would ignore them.
         if !available(&service) {
             return Some(Stage::Unavailable);
@@ -224,7 +246,7 @@ impl Meetings {
         command.args([
             "workspace",
             if consent { "connect" } else { "sync" },
-            "google",
+            &vendor,
             "--source",
             "calendar",
             "--desktop-calendar",
@@ -245,7 +267,7 @@ impl Meetings {
                 }
             }
             let resources = self.app.path().resource_dir().ok()?;
-            let mut client = resources.join("RichBriefGoogle.json");
+            let mut client = resources.join(if vendor == "microsoft" { "RichBriefMicrosoft.json" } else { "RichBriefGoogle.json" });
             if cfg!(debug_assertions) {
                 if let Some(path) = std::env::var_os("RICHBRIEF_TEST_CLIENT") {
                     client = path.into();
@@ -429,6 +451,13 @@ fn needs_consent(help: Help, manage: bool) -> bool {
     !help.calendar_off || !covers(help, manage)
 }
 
+fn split_vendor(action: &str) -> (Option<&str>, &str) {
+    match action.split_once(':') {
+        Some((vendor @ ("google" | "microsoft" | "apple"), action)) => (Some(vendor), action),
+        _ => (None, action),
+    }
+}
+
 pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, String> {
     let mut inner = m.inner.lock().unwrap();
     let c = &mut inner.connect;
@@ -449,6 +478,7 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         && !inner.calendar_accounts.is_empty()
         && !expired(&inner)
         && !inner.calendar_recovery.values().any(|v| !v.is_empty());
+    let (requested, action) = split_vendor(action);
     let (action, explicit) = match action {
         "access-manage" => ("access", Some(true)),
         "access-read" => ("access", Some(false)),
@@ -459,6 +489,15 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         "connect-read" => ("connect", Some(false)),
         "change-read" => ("change", Some(false)),
         _ => (action, None),
+    };
+    let selected = inner.calendar_vendor.as_deref().unwrap_or("google");
+    if requested.is_some() && (!matches!(action, "connect" | "change") || explicit.is_none()) {
+        return Err("Choose a calendar and access level.".into());
+    }
+    let vendor = if action == "retry" || (action == "reconnect" && inner.connect.changing) {
+        inner.connect.vendor.clone()
+    } else {
+        requested.unwrap_or(selected).to_owned()
     };
     let manage = explicit.unwrap_or(if action == "retry" {
         inner.connect.manage
@@ -472,7 +511,7 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
             true
         }
         "change" if change => true,
-        "connect" if !change => needs_consent(inner.help, manage),
+        "connect" if !change => vendor != selected || needs_consent(inner.help, manage),
         "retry" if inner.connect.stage == Stage::Failed => {
             inner.connect.account.is_none() && !inner.connect.staged
         }
@@ -508,6 +547,7 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     inner.connect = Connection {
+        vendor,
         stage: if consent {
             Stage::Opening
         } else {
@@ -542,6 +582,14 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_calendar_provider_only_accepts_known_sources() {
+        assert_eq!(split_vendor("microsoft:change-read"), (Some("microsoft"), "change-read"));
+        assert_eq!(split_vendor("apple:connect-manage"), (Some("apple"), "connect-manage"));
+        assert_eq!(split_vendor("connect-read"), (None, "connect-read"));
+        assert_eq!(split_vendor("other:connect-read"), (None, "other:connect-read"));
+    }
 
     #[test]
     fn a_saved_connection_is_reused_only_when_it_covers_the_choice() {
