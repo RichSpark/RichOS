@@ -4150,6 +4150,7 @@
           return structuredClone(meetingNotes);
         case "meeting_connect_calendar":
           meetingCalls.push({ cmd, action: args.action });
+          if (args.action === "apple-privacy") return structuredClone(meetingNotes);
           if (args.action.startsWith("access-") && (meetingNotes.calendarCanEdit || meetingNotes.calendarEditGranted)) {
             meetingNotes.calendarCanEdit = args.action === "access-manage";
             meetingNotes.calendarEditGranted = true;

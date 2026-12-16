@@ -69,6 +69,11 @@
 .rb-cal strong { font-weight: 600; color: var(--ink); }
 .rb-cal > .rb-cal-btns { display: flex; flex: none; align-items: center; gap: 16px; }
 .rb-cal:has(> .rb-cal-btns) { gap: 16px; }
+.rb-opt.rb-cal.is-stack { flex-direction: column; align-items: stretch; gap: 12px; }
+.rb-opt.rb-cal.is-stack > .rb-cal-btns { justify-content: flex-start; flex-wrap: wrap; }
+@media (max-width: 1080px) {
+  .rb-opt.rb-cal.is-stack > .rb-cal-btns { gap: 10px; }
+}
 .rb-cal-btns .desk-btn + .desk-btn { margin-left: -6px; }
 .rb-cal .rb-cal-chg { flex: none; padding: 4px 0; white-space: nowrap; }
 .rb-opt .rb-cal-pulse { display: inline-block; margin: 0 9px 0 1px; vertical-align: 1px; }

@@ -83,7 +83,19 @@
     const changed = audioBusy(st) !== audioBusy(v);
     if (v.appleCalendarPermission) applePermission = v.appleCalendarPermission;
     else if (v.calendarVendor === "apple" && !v.calendarOff && !v.calendarRecovery?.length && v.calendarConnect?.stage === "idle") applePermission = "full";
+    if (v.calendarConnect?.reopened && !st?.calendarConnect?.reopened) privacyStep = null;
     st = v;
+    if (v.returnToCalendar && page) {
+      // Let the shell restore its last thread before navigating back to
+      // the permission handoff. Never hold up ordinary launches.
+      const show = async () => {
+        await initialized;
+        if (window.RichHome?.isOpen()) window.RichHome.hide("calendar");
+        returnToCalendar();
+      };
+      if (document.readyState === "loading") window.addEventListener("DOMContentLoaded",show,{once:true});
+      else show();
+    }
     if (v.review) openFinding(v.review);
     else refreshChecks();
     if (v.recording) window.RichOutput?.stopMeetingClip?.();
@@ -133,7 +145,7 @@
     }
   }
 
-  let calendarPick, calendarAttempt, calendarNotice, calendarExpired, applePermission, awaitingPrivacy;
+  let calendarPick, calendarAttempt, calendarNotice, calendarExpired, applePermission, privacyStep;
   function calendarIcon(parent, kind) {
     const svg = $("bp-calendar-l").firstElementChild.cloneNode(false);
     const paths = {
@@ -323,7 +335,7 @@
       const words = part(os,"span","");
       part(words,"strong",mac === "full" ? "macOS already gives RichOS full access to your calendars." :
         mac === "notyet" ? "macOS asks to give RichOS full access to your calendars, whichever you choose." :
-        "Calendar access for RichOS is " + (mac === "addonly" ? "set to Add Only" : "off") + " in macOS. macOS asks only once. Choosing shows you where to turn on Full Access, which macOS needs even for reading.");
+        "Calendar access for RichOS is " + (mac === "addonly" ? "set to Add Only" : "off") + " in macOS. macOS asks only once. Choosing shows you where to turn on Full Access, which macOS needs even for reading. Then you quit and reopen RichOS.");
       words.append(" macOS has no read-only option for apps. With Read only, RichOS itself keeps Rich from adding, changing or deleting events.");
     }
     choiceFooter(ask,kind,apple ? (access ? "The switch takes effect at once." : mac === "full" ? "macOS already allows it, so nothing else opens." :
@@ -362,7 +374,7 @@
       calendarAttempt = null;
     }
     const kind = calendarPick?.kind;
-    const key = JSON.stringify([current,connected,managed,granted,calendarPick?.source,applePermission,st?.calendarVendor,st?.calendarCanEdit,c,kind,calendarNotice,calendarExpired,recovery]);
+    const key = JSON.stringify([current,connected,managed,granted,calendarPick?.source,applePermission,privacyStep,st?.calendarVendor,st?.calendarCanEdit,c,kind,calendarNotice,calendarExpired,recovery]);
     if (row.calendarKey === key) return;
     const focused = row.contains(document.activeElement);
     row.revealCalendar = focused || row.classList.contains("is-back") || row.calendarBusy || !!kind;
@@ -380,6 +392,7 @@
     for (const node of row.querySelectorAll(".rb-cal-ask,.rb-cal-foot")) node.remove();
     row.querySelector(".rb-cal-acc")?.remove();
     row.classList.toggle("is-choose",!!kind);
+    row.classList.remove("is-stack");
     const label = $("bp-calendar-l");
     label.replaceChildren(label.firstElementChild, current && !st.calendarOff ? sources[activeSource()].name : "Calendar");
     if (connected) {
@@ -405,6 +418,8 @@
     const keep = !change ? "" : access ? " Until then Rich keeps " + accessLabel(st.calendarCanEdit) + "." :
       " Until the new account is checked, Rich keeps using " + current + " and only its invitations.";
     const account = c.account ? " for " + c.account : "";
+    const wanted = accessLabel(c.manage ?? calendarAttempt?.edit);
+    const revoked = apple && !change && !st?.calendarOff && !!current && activeSource() === "apple";
     const expired = calendarExpired || (stage === "expired" && !change) || (!st?.calendarOff && recovery.length);
     const retry = (action, label = "Try again") => {
       main = [label,action];
@@ -416,7 +431,11 @@
       other = null;
       if (apple) {
         main = null;
-        text = stage === "checking" ? "Checking your calendar…" : "Allow Full Access in the macOS window.";
+        if (c.reopened) {
+          lead = "RichOS reopened. " + (revoked ? "Reading Calendar on this Mac again…" :
+            (c.changing ? "Switching to" : "Connecting") + " Apple Calendar with " + wanted + ", as you chose.");
+          text = revoked ? "" : "Reading the calendars in Calendar on this Mac…" + keep.replace("new account","new calendar");
+        } else text = stage === "checking" ? "Checking your calendar…" : "Allow Full Access in the macOS window.";
       } else if (stage === "opening") text = "Opening your browser…" + keep;
       else if (stage === "checking") text = access ? "Checking the new permission for " + current + "…" + keep :
         change ? (account ? "Checking the calendar" + account + "…" : "Checking your calendar…") + keep.replace("the new account is checked","it is checked") : "Checking your calendar…";
@@ -439,12 +458,47 @@
       }
     } else if (apple && (stage === "denied" || (expired && ["off","addonly"].includes(applePermission)))) {
       const add = applePermission === "addonly";
-      lead = expired ? (add ? "macOS now lets RichOS add events only, so Rich can’t read your calendars." : "Calendar access for RichOS is off in macOS.") :
-        "Calendar access for RichOS is " + (add ? "set to Add Only" : "off") + " in macOS, so " + (change ? same : "nothing was connected.");
-      text = expired ? "Rich can’t prepare your calls until Full Access is back. Take Notes still works." :
-        "Turn on Full Access for RichOS in System Settings, under Privacy & Security, then Calendars. RichBrief continues by itself." + (change ? " " + on : "");
+      const offText = add ? "set to Add Only" : "off";
+      const still = "Rich can’t prepare your calls until Full Access is back. Take Notes still works.";
+      const switchFailed = "the calendar didn’t change.";
       retry("privacy","Open Privacy settings");
-      other = expired || connected ? ["Disconnect","disconnect"] : ["Choose another calendar","connect"];
+      other = revoked ? ["Disconnect","disconnect"] : change ? ["Change calendar","change"] : ["Choose another calendar","connect"];
+      warning = !privacyStep && (!change || c.reopened);
+      if (privacyStep === "settings") {
+        lead = "Finish in System Settings.";
+        text = (revoked ? "Turn RichOS back on" : "Turn on RichOS") + " under Calendars. macOS then asks to quit RichOS: choose Quit & Reopen. " +
+          (revoked ? "RichBrief reads Calendar on this Mac again when RichOS opens." : "RichBrief keeps your choice (Apple Calendar with " + wanted +
+            (change ? ") and switches once RichOS opens again and has read it. " + on : ") and finishes connecting when RichOS opens again."));
+      } else if (privacyStep === "reopen") {
+        lead = "Quit and reopen RichOS to " + (revoked ? "read Calendar again." : change ? "switch to Apple Calendar." : "finish connecting Apple Calendar.");
+        text = "macOS gives RichOS calendar access only after RichOS is quit and opened again. If you turned " +
+          (revoked ? "Full Access back on" : "on Full Access") + ", press Command-Q, then open RichOS. " +
+          (revoked ? "Until then Rich can’t prepare your calls. Take Notes still works." :
+            "RichBrief then " + (change ? "switches to" : "connects") + " Apple Calendar with " + wanted + " by itself. " +
+            (change ? on : "If you haven’t yet, open Privacy settings first."));
+      } else if (c.reopened) {
+        lead = revoked ? "RichOS reopened, but calendar access for RichOS is still off in macOS." :
+          "RichOS reopened, but macOS still doesn’t give it calendar access, so " + (change ? switchFailed : "nothing was connected.");
+        text = revoked ? still : change ? "Turn on Full Access for RichOS in System Settings, then quit and reopen RichOS once more. " + on :
+          "Calendar access for RichOS is " + offText + " in System Settings. Turn on Full Access under Privacy & Security, then Calendars, then quit and reopen RichOS once more.";
+      } else if (revoked) {
+        lead = add ? "macOS now lets RichOS add events only, so Rich can’t read your calendars." : "Calendar access for RichOS was turned off in macOS.";
+        text = add ? still : "Rich can’t prepare your calls until it’s back on. Take Notes still works.";
+      } else {
+        const refused = calendarAttempt?.asked;
+        lead = refused ? (change ? "macOS didn’t allow calendar access, so " + switchFailed : "macOS calendar access wasn’t allowed, so nothing was connected.") :
+          add && !change ? "macOS lets RichOS add events only, so it can’t read your calendars and nothing was connected." :
+          "Calendar access for RichOS is " + offText + " in macOS, so " + (change ? switchFailed : "nothing was connected.");
+        text = (change ? "To switch anyway, turn" : add ? "Turn" : "macOS asks only once. Turn") +
+          " on Full Access for RichOS in System Settings, under Privacy & Security, then Calendars. macOS then asks to quit and reopen RichOS: choose Quit & Reopen. " +
+          (change ? "RichBrief then switches by itself. " + on : "After it opens, RichBrief finishes connecting with your choice.");
+      }
+    } else if (apple && stage === "failed" && c.reopened && !revoked && applePermission === "full") {
+      lead = change ? "We couldn’t read Calendar on this Mac, so the calendar didn’t change." :
+        "RichOS reopened, but reading Calendar on this Mac failed, so nothing was connected.";
+      text = "macOS gave RichOS access. " + (change ? "Try again switches to Apple Calendar with " + wanted + " once it is read. " + on : "Try again keeps your choice, Apple Calendar with " + wanted + ".");
+      retry("retry");
+      if (!change) other = ["Choose another calendar","connect"];
     } else if (apple && ["empty","readonly"].includes(stage)) {
       lead = stage === "empty" ? "Calendar on this Mac has no calendars, so " + (change ? same : "nothing was connected.") :
         "Rich can’t create events: Calendar has no writable default calendar.";
@@ -494,7 +548,7 @@
       default:
         if (connected) lead = {partial:"Google allowed reading only, so Rich can’t change events.",narrowed:"Rich no longer changes events.",widened:"Rich can change events again, each only after you approve it."}[calendarNotice] || "";
     }
-    if (busy) part(status,"span","","cc-pulse rb-cal-pulse").setAttribute("aria-hidden","true");
+    if (busy || (main?.[1] === "privacy" && privacyStep === "settings")) part(status,"span","","cc-pulse rb-cal-pulse").setAttribute("aria-hidden","true");
     if (warning) status.append($("bp-calendar-warning").content.cloneNode(true));
     if (lead) part(status,"strong",lead + " ");
     status.append(document.createTextNode(text));
@@ -509,7 +563,19 @@
     secondary.className = normal ? "rb-cal-chg" : "desk-btn";
     group.hidden = !main;
     group.classList.toggle("rb-cal-btns",!!other);
-    group.append(...(normal ? [changeAccess,secondary,primary] : [primary,secondary,changeAccess]));
+    const switching = normal && main?.[1] === "privacy";
+    row.classList.toggle("is-stack",apple && ((main?.[1] === "privacy" && (!revoked || !!privacyStep || c.reopened)) ||
+      (c.reopened && ["checking","failed"].includes(stage))));
+    let disconnect = $("bp-calendar-disconnect");
+    if (switching && !disconnect) {
+      disconnect = part(group,"button","Disconnect","desk-btn");
+      disconnect.id = "bp-calendar-disconnect";
+      disconnect.type = "button";
+      disconnect.dataset.action = "disconnect";
+      disconnect.setAttribute("aria-describedby","bp-calendar-status");
+    }
+    if (disconnect) disconnect.hidden = !switching;
+    group.append(...(switching ? [primary,changeAccess,secondary,disconnect] : normal ? [changeAccess,secondary,primary] : [primary,secondary,changeAccess]));
     if (focused) (main ? primary : row).focus({preventScroll:true});
   }
 
@@ -524,7 +590,6 @@
     const opener = e.target.closest("button");
     let action = retryAction || opener?.dataset.action;
     if (!action || changingCalendar || e.detail > 1) return;
-    awaitingPrivacy = false;
     if (action === "back") return calendarBack();
     if (action === "source" && calendarPick) {
       if (opener.dataset.src === "apple") {
@@ -547,21 +612,26 @@
     error.textContent = "";
     try {
       if (action === "privacy") {
-        awaitingPrivacy = true;
+        privacyStep = "settings";
+        paintPage();
         await bridge.invoke("meeting_connect_calendar",{action:"apple-privacy"});
       } else if (action === "disconnect" || workspace) {
-        calendarNotice = calendarAttempt = calendarExpired = null;
+        privacyStep = calendarNotice = calendarAttempt = calendarExpired = null;
         apply(await bridge.invoke("meeting_use_calendar",{enabled:!!workspace}));
       } else if (action === "workspace") {
         const {vendor,account} = st.calendarRecovery[0];
         apply(await bridge.invoke("meeting_reconnect_calendar",{vendor,account}));
       } else {
-        if (action === "again") action = calendarAttempt?.action || "connect-read";
+        if (action === "again") {
+          const c = st.calendarConnect;
+          action = calendarAttempt?.action || (c?.changing ? "change-" : "connect-") + (c?.manage ? "manage" : "read");
+        }
         if (action === "cancel") calendarAttempt = null;
         else if (action !== "retry") {
           const kind = action.split("-")[0];
-          const vendor = calendarPick ? (calendarPick.source || activeSource()) : (calendarAttempt?.vendor || activeSource());
-          calendarAttempt = {kind,action,vendor,edit:action.endsWith("-manage")};
+          const vendor = calendarPick ? (calendarPick.source || activeSource()) : (calendarAttempt?.vendor || st.calendarConnect?.vendor || activeSource());
+          if (vendor !== "apple" || applePermission === "full") privacyStep = null;
+          calendarAttempt = {kind,action,vendor,edit:action.endsWith("-manage"),asked:vendor === "apple" && applePermission === "notyet"};
           if ((kind === "connect" || kind === "change") && (vendor !== "google" || activeSource() !== "google")) action = vendor + ":" + action;
           calendarExpired = kind === "reconnect";
           calendarNotice = "";
@@ -572,7 +642,7 @@
         if (st?.calendarConnect?.stage === "idle" && !st.calendarOff && st.calendarAccounts?.length) calendarExpired = false;
       }
     } catch (err) {
-      awaitingPrivacy = false;
+      privacyStep = null;
       calendarAttempt = null;
       error.textContent = String(err);
     } finally {
@@ -693,7 +763,7 @@
   function paintCalendarRecovery(host, onPage = false) {
     if (!host) return;
     const notices = st?.calendarRecovery || [];
-    const key = JSON.stringify([notices,applePermission]);
+    const key = JSON.stringify([notices,applePermission,privacyStep]);
     if (calendarSnapshots.get(host) === key) return;
     calendarSnapshots.set(host, key);
     host.replaceChildren();
@@ -721,7 +791,11 @@
       button.className = onPage ? "bp-btn bp-btn-gold" : "desk-btn desk-btn--primary";
       // Its disabled label carries the current sign-in status.
       button.style.opacity = notice.reconnecting ? "1" : "";
-      if (privacy) text.textContent = "Calendar access for RichOS is off in macOS";
+      if (privacy) text.textContent = privacyStep === "reopen" ?
+        "Quit and reopen RichOS to read Calendar again" : "Calendar access for RichOS is off in macOS";
+      if (privacy) why.textContent = privacyStep === "reopen" ?
+        "macOS gives RichOS calendar access only after RichOS is quit and opened again. Until then meetings won’t prompt from the calendar." :
+        "Rich can’t read Calendar on this Mac, so meetings won’t prompt from the calendar.";
       button.textContent = privacy ? "Open Privacy settings" : notice.reconnecting ? "Finish signing in in your browser…" : "Reconnect " + name;
       button.setAttribute("aria-label", button.textContent + " (" + notice.account + ")");
       button.disabled = signingIn;
@@ -804,14 +878,15 @@
     // rv-20261214T091902Z-04c957d8-279a #2, rv-20261214T101934Z-21e9fad8-04bf #2). A repeated
     // key cannot reach Start: after Finish the focus goes to the page's title (paintPage).
     window.addEventListener("focus", async () => {
-      if (!awaitingPrivacy && !calendarPick && st?.calendarConnect?.stage !== "denied" && !st?.calendarRecovery?.some(n => n.vendor === "apple")) return;
+      if (!privacyStep && !calendarPick && st?.calendarConnect?.stage !== "denied" && !st?.calendarRecovery?.some(n => n.vendor === "apple")) return;
+      if (privacyStep === "settings") privacyStep = "reopen";
       await read();
       if (applePermission !== "full" || changingCalendar) return;
       if (st?.calendarRecovery?.some(n => n.vendor === "apple")) {
         await call("meeting_connect_calendar",{action:"apple-resume"});
       }
-      if (!awaitingPrivacy) return;
-      awaitingPrivacy = false;
+      if (!privacyStep) return;
+      privacyStep = null;
       if (calendarAttempt?.vendor === "apple" && st.calendarConnect?.stage === "denied" && !calendarPick) {
         await calendarAction({target:$("bp-calendar"), detail:1}, "again");
       }
