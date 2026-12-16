@@ -2,6 +2,17 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.16-nightly.20261216.164
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261216.164)
+
+- Added Microsoft Outlook and Apple Calendar to RichBrief so Rich can prepare for calls and remind you when they start (Apple Calendar requires macOS 14 or later)
+- Added a choice between Read only and Read and manage events for both calendars, with a separate approval for each event Rich creates, changes or cancels
+- Added the option to invite guests through Outlook or open a newly saved Apple Calendar event to finish inviting them yourself
+- Added a way to finish connecting Apple Calendar when RichOS reopens after you change calendar access in System Settings
+- Improved Outlook meeting reminders by finding call links that appear only in the invitation’s online meeting details
+- Fixed the update notice so it brings Download update into view in Settings and the button stays readable when you point to it
+
 ## 1.3.16-nightly.20261216.163
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261216.163)
