@@ -94,13 +94,13 @@ export const DEFAULT_FULL_SYNC_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 export const DEFAULT_FORWARD_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 
 /**
- * The event fields RichOS reads, pinned rather than accepting Graph's default projection. A vendor
- * adding a field should never silently change what lands in the CEO's evidence zone.
+ * Only keep these fields from delta. Graph does not support $select on calendarView/delta.
+ * Apply the projection locally, including the tombstone marker for deleted events.
  */
 export const EVENT_SELECT = [
   'id', 'iCalUId', 'subject', 'body', 'bodyPreview', 'start', 'end', 'location', 'organizer', 'attendees',
   'isCancelled', 'isAllDay', 'isOrganizer', 'seriesMasterId', 'type', 'webLink', 'changeKey',
-  'lastModifiedDateTime', 'createdDateTime', 'sensitivity', 'showAs', 'categories',
+  'lastModifiedDateTime', 'createdDateTime', 'sensitivity', 'showAs', 'categories', 'onlineMeeting', '@removed',
 ];
 
 export class MicrosoftCalendarAdapter {
@@ -259,7 +259,9 @@ export class MicrosoftCalendarAdapter {
       // and re-runs a bounded full sync, deduped by the ingest ledger so nothing double-lands.
       // eslint-disable-next-line no-await-in-loop
       const page = await this.client.getJson(url, { prefer: this.preferHeaders() });
-      for (const ev of page.value || []) items.push(ev);
+      for (const ev of page.value || []) {
+        items.push(Object.fromEntries(EVENT_SELECT.filter(key => Object.hasOwn(ev, key)).map(key => [key, ev[key]])));
+      }
       if (page['@odata.nextLink']) {
         url = page['@odata.nextLink'];
         continue;
@@ -288,7 +290,6 @@ export class MicrosoftCalendarAdapter {
     const u = new URL(base);
     u.searchParams.set('startDateTime', new Date(this.now() - this.fullSyncWindowMs).toISOString());
     u.searchParams.set('endDateTime', new Date(this.now() + this.forwardWindowMs).toISOString());
-    u.searchParams.set('$select', EVENT_SELECT.join(','));
     return u.toString();
   }
 
@@ -522,11 +523,13 @@ export function eventBodyText(raw) {
  */
 export function bodyLinkTargets(raw) {
   const body = raw && raw.body && typeof raw.body === 'object' ? raw.body : null;
-  if (!body || typeof body.content !== 'string' || !/html/i.test(String(body.contentType || ''))) return [];
+  const join = raw?.onlineMeeting?.joinUrl;
+  const direct = typeof join === 'string' && /^https:\/\//i.test(join) ? [join] : [];
+  if (!body || typeof body.content !== 'string' || !/html/i.test(String(body.contentType || ''))) return direct;
   const links = [...body.content.matchAll(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)]
     .map((m) => (m[1] ?? m[2]).trim().replace(/&amp;/gi, '&'))
     .filter((u) => /^https?:\/\//i.test(u));
-  return [...new Set(links)];
+  return [...new Set([...direct, ...links])];
 }
 
 /** Tags out, entities decoded, whitespace tidied. Script and style CONTENT is dropped, not unwrapped. */
