@@ -116,7 +116,12 @@ export async function check(profile, { token, fetch: fetchImpl = fetch } = {}) {
       const live = await content(name);
       for (const file of service.files || []) {
         const local = sha256(readFileSync(join(service.source, file), 'utf8'));
-        const match = [...live.entries()].find(([n]) => n === file || n.endsWith('-' + file));
+        // Strip only Wrangler's module prefix. A sibling like calendar-privacy.html
+        // must never satisfy the check for privacy.html.
+        const match = [...live.entries()].find(([n]) => {
+          const name = n.replace(/^\.\//, '');
+          return name === file || name.replace(/^(?:[a-f0-9]{8}|[a-f0-9]{40})-/, '') === file;
+        });
         if (!match) why.push(`${file} is not deployed`);
         else if (match[1] !== local) why.push(`${file} is ${match[1].slice(0, 16)}, the source's is ${local.slice(0, 16)}`);
       }
