@@ -922,5 +922,16 @@
     "previous_tag": "v1.3.16-nightly.20261215.161",
     "previous_source": "53056c6797a56c420af77b3d3c47907d105bf846",
     "entry": "- Added a privacy notice in RichBrief settings so you can see what Rich reads, keeps on your Mac and shares before you choose Google Calendar access\n- Changed Reconnect Google Calendar in RichBrief and chat so you choose what Rich can do before Google opens\n- Improved the page you see after Google responds with a larger RichBrief icon, clearer next steps and a prominent Back to RichBrief button\n- Fixed the browser address bar showing Google\u2019s one-time code after you return from Google Calendar"
+  },
+  "v1.3.16-nightly.20261216.164": {
+    "schema": 1,
+    "tag": "v1.3.16-nightly.20261216.164",
+    "version": "1.3.16-nightly.20261216.164",
+    "channel": "nightly",
+    "source_commit": "0691b418c50ea7487f18e13887af11034039821e",
+    "build_commit": "ad4fa594583d381a35b68ff01cae384a752ee8dd",
+    "previous_tag": "v1.3.16-nightly.20261216.163",
+    "previous_source": "2b94fc0b21a52fea3ec8bf20200b38e963f8428e",
+    "entry": "- Added Microsoft Outlook and Apple Calendar to RichBrief so Rich can prepare for calls and remind you when they start (Apple Calendar requires macOS 14 or later)\n- Added a choice between Read only and Read and manage events for both calendars, with a separate approval for each event Rich creates, changes or cancels\n- Added the option to invite guests through Outlook or open a newly saved Apple Calendar event to finish inviting them yourself\n- Added a way to finish connecting Apple Calendar when RichOS reopens after you change calendar access in System Settings\n- Improved Outlook meeting reminders by finding call links that appear only in the invitation\u2019s online meeting details\n- Fixed the update notice so it brings Download update into view in Settings and the button stays readable when you point to it"
   }
 }
