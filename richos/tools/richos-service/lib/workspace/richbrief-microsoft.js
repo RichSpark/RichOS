@@ -65,7 +65,7 @@ export async function outlookEvent(r, {selected, backend, service, request, appr
   if (r.action === 'list') {
     const query = new URLSearchParams({startDateTime:r.start,endDateTime:r.end,'$top':'100',
       '$select':'id,subject,start,end,location,organizer,attendees,isCancelled', '$orderby':'start/dateTime'});
-    const res = await request(graph+'View?'+query,{headers});
+    const res = await request(graph+'/calendarView?'+query,{headers});
     if (!res.ok || !stillActive()) return {stage:'unavailable'};
     const page = await res.json();
     return {stage:'ready',account,events:page.value.filter(e=>!e.isCancelled).map(details),more:!!page['@odata.nextLink']};

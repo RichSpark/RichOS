@@ -44,7 +44,7 @@ try {
       const id = 'primary-id';
       if (u.pathname === '/v1.0/me/calendar') return Response.json({ id, owner: mode === 'missing' ? {} : { address: account } });
       if (u.pathname === '/v1.0/me/calendars') return Response.json({value:[{id,isDefaultCalendar:true}]});
-      if (u.pathname.endsWith('/calendarView/delta')) return Response.json({value:[],
+      if (u.pathname === '/v1.0/me/calendarView/delta') return Response.json({value:[],
         '@odata.deltaLink': 'https://graph.microsoft.com'+u.pathname+'?$deltatoken=abc'});
       throw Error(u.pathname);
     };
@@ -170,4 +170,30 @@ import { MicrosoftCalendarAdapter } from '../lib/workspace/adapters/microsoft-ca
   const end = url=>Date.parse(new URL(url).searchParams.get('endDateTime'));
   assert.equal(end(urls[2])-end(urls[0]),31*86400000);
   console.log('Outlook advances the fixed Graph date range before the end of the quarter');
+}
+
+{
+  const base = 'https://graph.microsoft.com/v1.0/me/';
+  const delta = base+'calendarView/delta?$deltatoken=opaque';
+  let poll = 0;
+  const adapter = new MicrosoftCalendarAdapter({accountId:account,client:{getJson:async url=>{
+    const path = new URL(url).pathname;
+    if (path.endsWith('/me/calendars')) return {value:[{id:'A',isDefaultCalendar:true},{id:'B'}]};
+    if (path.endsWith('/me/calendarView/delta')) return {value:poll?[]:[{id:'first'}],'@odata.deltaLink':delta};
+    assert.equal(path,'/v1.0/me/calendars/B/calendarView');
+    if (poll===2) return {};
+    if (poll) return {value:[]};
+    if (url.endsWith('skip=2')) return {value:[{id:'third'}]};
+    return {value:[{id:'second'}],'@odata.nextLink':base+'calendars/B/calendarView?skip=2'};
+  }}});
+  adapter.rollingWindow = true;
+  const first = await adapter.listChanges(null);
+  assert.deepEqual(first.items.map(x=>x.id),['first','second','third']);
+  poll++;
+  const next = await adapter.listChanges(first.nextSyncState);
+  assert.deepEqual(next.items.map(x=>x.id),['second','third']);
+  assert.ok(next.items.every(x=>x['@removed']));
+  poll++;
+  await assert.rejects(adapter.listChanges(next.nextSyncState),/Incomplete calendar view/);
+  console.log('Outlook secondary calendars, pagination, withdrawals and incomplete response passed');
 }
