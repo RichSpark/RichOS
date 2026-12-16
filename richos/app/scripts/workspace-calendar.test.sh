@@ -21,7 +21,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
   cat > "$test_dir/types.m" <<'OBJC'
 #import <Foundation/Foundation.h>
 #import <EventKit/EventKit.h>
-extern NSString *richbrief_calendar_access_result(EKEventStore *, EKAuthorizationStatus, BOOL) API_AVAILABLE(macos(14.0));
+extern NSString *richbrief_calendar_access_result(EKEventStore *, BOOL, EKAuthorizationStatus (^)(void)) API_AVAILABLE(macos(14.0));
 // Simulate first consent while the original status is still not determined.
 // No access to the machine's calendars.
 @interface PermissionReply : NSObject
@@ -41,17 +41,21 @@ int main(void) {
     if (@available(macOS 14.0, *)) {
       PermissionReply *reply = [PermissionReply new];
       EKEventStore *store = (id)reply;
-      if (richbrief_calendar_access_result(store, EKAuthorizationStatusFullAccess, NO)) return 1;
-      if (![richbrief_calendar_access_result(store, EKAuthorizationStatusNotDetermined, NO) isEqual:@"denied"]) return 1;
-      if (![richbrief_calendar_access_result(store, EKAuthorizationStatusDenied, YES) isEqual:@"denied"]) return 1;
-      if (![richbrief_calendar_access_result(store, EKAuthorizationStatusWriteOnly, YES) isEqual:@"denied"]) return 1;
+      if (richbrief_calendar_access_result(store, NO, ^EKAuthorizationStatus{ return EKAuthorizationStatusFullAccess; })) return 1;
+      if (![richbrief_calendar_access_result(store, NO, ^EKAuthorizationStatus{ return EKAuthorizationStatusNotDetermined; }) isEqual:@"denied"]) return 1;
+      if (![richbrief_calendar_access_result(store, YES, ^EKAuthorizationStatus{ return EKAuthorizationStatusDenied; }) isEqual:@"denied"]) return 1;
+      if (![richbrief_calendar_access_result(store, YES, ^EKAuthorizationStatus{ return EKAuthorizationStatusWriteOnly; }) isEqual:@"denied"]) return 1;
       if (reply.calls) return 1;
       reply.grant = YES;
-      if (richbrief_calendar_access_result(store, EKAuthorizationStatusNotDetermined, YES)) return 1;
+      __block int reads = 0;
+      if (richbrief_calendar_access_result(store, YES, ^EKAuthorizationStatus{
+        return ++reads < 3 ? EKAuthorizationStatusNotDetermined : EKAuthorizationStatusFullAccess;
+      })) return 1;
+      if (reads != 3 || reply.calls != 1) return 1;
       reply.grant = NO;
-      if (![richbrief_calendar_access_result(store, EKAuthorizationStatusNotDetermined, YES) isEqual:@"denied"]) return 1;
+      if (![richbrief_calendar_access_result(store, YES, ^EKAuthorizationStatus{ return EKAuthorizationStatusNotDetermined; }) isEqual:@"denied"]) return 1;
       reply.fail = YES;
-      if (![richbrief_calendar_access_result(store, EKAuthorizationStatusNotDetermined, YES) isEqual:@"failed"]) return 1;
+      if (![richbrief_calendar_access_result(store, YES, ^EKAuthorizationStatus{ return EKAuthorizationStatusNotDetermined; }) isEqual:@"failed"]) return 1;
       if (reply.calls != 3) return 1;
     }
     for (NSNumber *allowed in @[@YES, @NO]) {
