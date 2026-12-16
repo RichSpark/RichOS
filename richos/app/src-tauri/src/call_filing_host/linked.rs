@@ -66,6 +66,30 @@ impl Earlier {
 }
 
 impl CallFiling {
+    pub(crate) fn briefing_scope(
+        &self,
+        event: &richos_core::meeting_calendar::CalendarMeeting,
+    ) -> Option<(String, String, Vec<String>)> {
+        let companies = self.companies();
+        if !self.external(&event.event_id, event.starts_at, &companies) {
+            return None;
+        }
+        let target = self
+            .upcoming
+            .lock()
+            .ok()?
+            .earlier(Some(&event.event_id), &companies);
+        let company = target.company?;
+        let label = companies.iter().find(|c| c.id == company)?.name.clone();
+        let people = target
+            .meeting?
+            .others(&target.mine)
+            .iter()
+            .map(|p| p.said())
+            .collect();
+        Some((company, label, people))
+    }
+
     pub(crate) fn linked_for(
         &self,
         event: &str,

@@ -32,6 +32,7 @@ pub mod gaps;
 pub mod retry;
 pub mod saved;
 pub mod notices;
+mod briefing;
 mod prefix;
 pub mod checks;
 pub mod source;
@@ -547,6 +548,7 @@ pub struct Meetings {
     ask: Mutex<Option<(u64, u64)>>,
     checks: Mutex<Option<checks::Book>>,
     notices: Mutex<Option<notices::Notices>>,
+    briefing: Mutex<briefing::Briefing>,
     review: Mutex<Option<serde_json::Value>>,
     inner: Mutex<Inner>,
     gaps: Mutex<gaps::Gaps>,
@@ -586,6 +588,7 @@ pub fn start(app: &AppHandle) {
         companion,
         checks: Mutex::new(checks::load(&marker)),
         notices: Mutex::new(notices::Notices::load(&marker)),
+        briefing: Default::default(),
         gaps: Mutex::new(gaps::Gaps::load(&marker)),
         review: Mutex::new(None),
         marker,
@@ -679,6 +682,7 @@ pub fn start(app: &AppHandle) {
                 clock.offer_comparison();
                 clock.offer_count(now);
                 clock.offer_notice();
+                if briefing::RELEASED { clock.check_briefing(); }
                 let current = clock.finding();
                 if current != finding {
                     finding = current;
@@ -829,7 +833,8 @@ impl Meetings {
         self.apply(actions);
         self.invalidate_invites();
         if recovery_changed { self.publish_state(); }
-        if changed || invitations_changed {
+        if changed || invitations_changed || recovery_changed {
+            self.reset_briefing();
             refresh_earlier(&self.app);
             drop(self.app.emit("meeting-agenda-changed", ()));
         }
@@ -2886,7 +2891,7 @@ pub fn meeting_set_help(app: AppHandle, level: HelpLevel) -> Result<MeetingState
         }
         inner.comparison_pending = false;
     }
-    if !level.briefs() {m.cancel_notices();}
+    if !level.briefs() {m.cancel_notices();m.reset_briefing();}
     crate::chat_list::record("RichBrief preference", "saved", None);
     m.publish_state();
     if m.inner.lock().unwrap().view == PanelView::Comparison {
@@ -2971,6 +2976,8 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
     };
     m.apply(actions);
     m.invalidate_invites();
+    m.reset_briefing();
+    refresh_earlier(&app);
     m.publish_state();
     drop(app.emit("meeting-agenda-changed", ()));
     Ok(m.state())

@@ -247,6 +247,8 @@ impl Meetings {
         }
         drop(_gate);
         self.invalidate_invites();
+        self.reset_briefing();
+        refresh_earlier(&self.app);
         self.publish_state();
         drop(self.app.emit("meeting-agenda-changed", ()));
         if !reopened && matches!(outcome, Stage::Denied | Stage::Admin | Stage::Nomailbox | Stage::Noread) {

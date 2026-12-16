@@ -1479,6 +1479,38 @@ async function main() {
   });
 
 
+  await run.check("the daily briefing stays behind one shelf item and names each company separately", async () => {
+    const page = await open("dark",{});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const briefing = ["A","B","C"].map((company,i)=>({company,at:Date.UTC(2026,7,2,13+i),title:"Meeting "+i,
+        line:"Earlier note "+i,points:[{id:"r"+i,companyId:company,at:Date.UTC(2026,7,1),title:"Original "+i}]}));
+      let shown = true;
+      bridge.invoke = async (cmd,args) => {
+        if (cmd!=="meeting_notice") return invoke(cmd,args);
+        if (!shown) return null;
+        if (!args.key) return {key:"day-1"};
+        if (args.dismiss) {shown=false;return {dismissed:true};}
+        return {key:"day-1",briefing};
+      };
+      window.__RICHOS_MOCK__.raiseNotice();
+    });
+    const route=page.locator("#rail-nav .cc-needs-row button").filter({hasText:"From Rich today"});
+    await route.waitFor();
+    assert(!(await page.innerText("body")).includes("Earlier note"));
+    await route.click();
+    const entries=page.locator(".cc-brief-i");
+    await entries.first().waitFor();
+    assertEqual(await entries.count(),3);
+    for (let i=0;i<3;i++) {
+      const text=await entries.nth(i).innerText();
+      assert(text.startsWith("ABC"[i]+" · ") && text.includes("Earlier note "+i) && text.includes("Original "+i),text);
+    }
+    await page.locator(".cc-brief").getByText("Got it").click();
+    await route.waitFor({state:"detached"});
+    await page.close();
+  });
+
   await run.check("a decision opens from Needs you over a previous search without taking the memo", async () => {
     const page = await open("light",{});
     await page.evaluate(() => {

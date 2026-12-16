@@ -135,7 +135,7 @@ fn review(m: &Meetings, linked: &Linked, data: &[Evidence]) -> Option<[usize; 2]
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct Notice {
+pub(super) struct Notice {
     company: String,
     version: String,
     pair: [Citation; 2],
@@ -158,7 +158,11 @@ impl Notice {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Notices {
-    pending: Vec<Notice>,
+    pub(super) pending: Vec<Notice>,
+    #[serde(default)]
+    pub(super) briefed: Option<String>,
+    #[serde(default)]
+    covered: std::collections::BTreeSet<String>,
     seen: std::collections::BTreeSet<String>,
     #[serde(skip)]
     pub(super) shown: Option<String>,
@@ -169,7 +173,27 @@ pub(super) struct Notices {
 }
 
 impl Notices {
+    pub(super) fn claim_day(&mut self, day: &str, leads: &[briefing::Lead]) -> bool {
+        if leads.is_empty()
+            || self.briefed.as_deref() == Some(day)
+            || !self.pending.is_empty()
+            || self.shown.is_some()
+        {
+            return false;
+        }
+        self.briefed = Some(day.into());
+        self.covered.extend(leads.iter().map(|l| l.key.clone()));
+        true
+    }
     fn offer(&mut self, item: Notice) -> bool {
+        let sources = item.pair.each_ref().map(|s| &s.call);
+        if self.covered.contains(&format!(
+            "{:x}",
+            Sha256::digest(json!([item.company, sources]).to_string())
+        )) {
+            return false;
+        }
+
         let key = item.key();
         if self.seen.contains(&key) || self.pending.iter().any(|p| p.key() == key) {
             return false;
@@ -213,7 +237,7 @@ fn today(when: u64, now: u64) -> bool {
 }
 
 impl Meetings {
-    fn can_offer(&self) -> bool {
+    pub(super) fn can_offer(&self) -> bool {
         let inner = self.inner.lock().unwrap();
         inner.help.choice.unwrap_or_default().briefs()
             && inner.monitor.between_calls()
@@ -222,7 +246,7 @@ impl Meetings {
             && inner.between_prompts()
     }
 
-    fn edit_notices(&self, edit: impl FnOnce(&mut Notices)) -> Option<()> {
+    pub(super) fn edit_notices(&self, edit: impl FnOnce(&mut Notices)) -> Option<()> {
         let mut guard = self.notices.lock().ok()?;
         let store = guard.as_mut()?;
         let mut next = store.clone();
@@ -380,6 +404,7 @@ impl Meetings {
 
 pub(crate) fn invalidate(app: &AppHandle, call: &str) {
     let Ok(m) = meetings(app) else { return };
+    m.reset_briefing();
     {
         let mut guard = m.notices.lock().unwrap();
         let Some(store) = guard.as_mut() else { return };
@@ -400,6 +425,11 @@ pub fn meeting_notice(app: AppHandle, key: Option<String>, dismiss: Option<bool>
     let m = meetings(&app).ok()?;
     if !m.can_offer() {
         return None;
+    }
+    if key.as_deref().is_some_and(|k| k.starts_with("day-"))
+        || (key.is_none() && m.briefing.lock().ok()?.visible().is_some())
+    {
+        return m.daily(key.as_deref(), dismiss == Some(true));
     }
     let (id, item) = {
         let guard = m.notices.lock().ok()?;
