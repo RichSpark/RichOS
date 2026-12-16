@@ -1712,6 +1712,11 @@ async function main() {
       bridge.invoke = async (cmd,args) => {
         if (cmd !== "meeting_calendar_review") return invoke(cmd,args);
         window.reads.push(args.action);
+        if (window.pauseRead && args.action === "show") {
+          window.pauseRead = false;
+          await new Promise(resolve=>{window.releaseRead = resolve;});
+          return {proposal,revision:"current",stage:"ready",guestStatus:{listed:[],hasGuests:false}};
+        }
         return {proposal,revision:"current",stage:"ready",
           guestStatus:window.listed && {listed:window.listed,hasGuests:!!window.listed.length}};
       };
@@ -1729,6 +1734,16 @@ async function main() {
     await row.getByRole("button",{name:"Open in Calendar to invite lee@example.org",exact:true}).waitFor();
     assert((await row.innerText()).includes("Calendar shows dana@example.org as a guest"));
     assert(!(await row.innerText()).includes("without guests"));
+    // With no read access the CEO can still open the saved item. Keep the
+    // last missing person, without asserting anything about the current list.
+    await update(null);
+    const check = row.getByRole("button",{name:"Open in Calendar to check lee@example.org",exact:true});
+    await check.waitFor();
+    assert((await row.innerText()).includes("I can’t check the guest list in Calendar."));
+    assert(!/invited yet|without|Calendar shows/.test(await row.innerText()));
+    assert((await page.evaluate(()=>window.reads)).every(action=>action==="show"));
+    await check.click();
+    await page.waitForFunction(()=>window.reads.includes("calendar"));
     await update(["dana@example.org","lee@example.org"]);
     await row.locator(".rb-state.is-closed").filter({hasText:"as guests and sends the invitations when it syncs to iCloud."}).waitFor();
     assertEqual(await row.locator("button").count(),0);
@@ -1738,7 +1753,15 @@ async function main() {
     assert(!/as guests|invited yet/.test(await row.innerText()));
     await update([]);
     await row.getByRole("button",{name:"Open in Calendar to invite dana@example.org, lee@example.org"}).waitFor();
-    assert((await page.evaluate(()=>window.reads)).every(action=>action==="show"));
+    // A click that also activates RichOS must win over a slow focus read.
+    await page.evaluate(()=>{window.reads=[]; window.pauseRead=true;});
+    await update(["dana@example.org"]);
+    await page.waitForFunction(()=>!!window.releaseRead);
+    await row.getByRole("button",{name:"Open in Calendar to invite dana@example.org, lee@example.org"}).click();
+    await page.waitForFunction(()=>window.reads.includes("calendar"));
+    await page.evaluate(async ()=>{window.releaseRead(); await new Promise(requestAnimationFrame);});
+    assertEqual(await page.evaluate(()=>window.reads),["show","calendar"]);
+    await row.getByRole("button",{name:"Open in Calendar to invite lee@example.org",exact:true}).waitFor();
     await page.close();
   });
 

@@ -152,7 +152,9 @@ fn review(
                 crate::launch_timing::keep(&format!("[richos] RichBrief Apple guests: {state}"));
                 response["guestStatus"] = json!(status);
                 if (!recorded && action == "approve") || (action == "calendar"
-                    && revision == Some(key.as_str()) && matches!(state, "pending" | "partial"))
+                    // Even if access changed, a deliberate click can still
+                    // open the local item from the original receipt.
+                    && revision == Some(key.as_str()) && state != "listed")
                 {
                     response["opened"] = json!(super::apple::show_item(&outcome));
                 }

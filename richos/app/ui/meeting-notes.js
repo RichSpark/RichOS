@@ -1620,21 +1620,25 @@
       settings();
       return;
     }
-    let pending = false, receipt, reviewSource = activeSource();
+    let pending, receipt, reviewSource = activeSource();
     async function review(action, revision) {
-      if (pending || thread !== window.RichBriefThread()) return;
-      pending = true;
-      const refresh = receipt && action === "show";
+      // A first click from Calendar can focus this window and start a read
+      // before the click arrives. The explicit open supersedes that read.
+      if (thread !== window.RichBriefThread()) return;
+      if (pending && !(pending.refresh && action === "calendar")) return;
+      const refresh = !!receipt && action === "show";
+      const request = {refresh};
+      pending = request;
       if (!refresh) for (const b of host.querySelectorAll("button")) b.disabled = true;
       try {
         const answer = await bridge.invoke("meeting_calendar_review",{thread,id,action,revision});
-        if (thread !== window.RichBriefThread()) return;
+        if (pending !== request || thread !== window.RichBriefThread()) return;
         if (receipt && answer.stage !== "ready") throw new Error();
         if (refresh && JSON.stringify(answer.guestStatus) === JSON.stringify(receipt.guestStatus)) return;
         host.replaceChildren();
         paint(answer);
       } catch {
-        if (thread !== window.RichBriefThread()) return;
+        if (pending !== request || thread !== window.RichBriefThread()) return;
         if (receipt) {
           host.replaceChildren();
           paint({...receipt,guestStatus:null});
@@ -1644,7 +1648,7 @@
         lead(action === "approve" ? "I can’t confirm this change. Check " + sources[reviewSource].name + " before you ask me again."
           : "Ask Rich to check the calendar again.");
       } finally {
-        pending = false;
+        if (pending === request) pending = null;
       }
       if (action !== "show") {
         host.firstChild.tabIndex = -1;
@@ -1661,6 +1665,8 @@
       const listed = guestStatus?.listed;
       const missing = invite && listed ? proposal.inviteInCalendar.filter(g => !listed.includes(g)) : [];
       const pendingGuests = missing.join(", ");
+      // Losing permission is no evidence that the missing guests were added.
+      const lastPending = listed ? pendingGuests : receipt?.lastPending ?? invite;
       const app = apple ? "Calendar" : outlook ? "Outlook" : "Google Calendar";
       const [service,...names] = apple ? account.split(" · ") : [];
       const target = names.length ? names.join(" · ") + " (" + service + ")" : account;
@@ -1688,7 +1694,7 @@
       } else if (stage === "ready") {
         lead(apple ? "Saved on this Mac" + (pendingGuests ? ", without " + pendingGuests : "") + ". " + done.slice(done.indexOf(". ") + 2) : done);
         if (invite) {
-          receipt = {proposal,revision,stage,guestStatus};
+          receipt = {proposal,revision,stage,guestStatus,lastPending};
           host.checkGuests = () => review("show",null);
           const cloud = service === "iCloud";
           state = "Saved on this Mac.";
@@ -1770,8 +1776,10 @@
         if (complete) calendarIcon(line,"check");
         if (stage === "uncertain") line.append($("bp-calendar-warning").content.cloneNode(true));
         part(line,"span",state);
-        if (pendingGuests && stage === "ready") {
-          button(part(card,"p","","rb-acts"),"Open in Calendar to invite " + pendingGuests, e => {
+        if (invite && !complete && stage === "ready") {
+          const label = pendingGuests ? "Open in Calendar to invite " + pendingGuests :
+            "Open in Calendar to check " + (lastPending || invite);
+          button(part(card,"p","","rb-acts"),label, e => {
             if (e.isTrusted && host.isConnected) review("calendar",revision);
           },true);
         }
