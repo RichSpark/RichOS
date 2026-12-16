@@ -178,3 +178,4 @@ button.rb-cal-source:hover .rb-cal-dot { border-color: var(--gold); }
 .rb-cal-chip .rb-ico { width: 16px; height: 16px; stroke-width: 2.5; }
 .rb-cal-chip.is-cur { cursor: default; border-color: var(--gold-text); background: var(--gold-soft); font-weight: 600; }
 .rb-cal-src.is-folded + .rb-cal-ask { margin-top: 16px; padding-top: 16px; }
+.rb-calx > .rb-calx-note { padding: 10px 12px; border: 1px solid var(--line-soft); border-left: 2px solid var(--gold); border-radius: 8px; }

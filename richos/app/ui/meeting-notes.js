@@ -1495,7 +1495,7 @@
       settings();
       return;
     }
-    let pending = false;
+    let pending = false, reviewSource = activeSource();
     async function review(action, revision) {
       if (pending || thread !== window.RichBriefThread()) return;
       pending = true;
@@ -1507,7 +1507,7 @@
         paint(answer);
       } catch {
         host.replaceChildren();
-        lead(action === "approve" ? "I can’t confirm this change. Check Google Calendar before you ask me again."
+        lead(action === "approve" ? "I can’t confirm this change. Check " + sources[reviewSource].name + " before you ask me again."
           : "Ask Rich to check the calendar again.");
       } finally {
         pending = false;
@@ -1520,6 +1520,13 @@
 
     function paint({proposal,revision,stage,account:other}) {
       const {before,event,account,action,guests} = proposal;
+      reviewSource = proposal.vendor || "google";
+      const apple = reviewSource === "apple", outlook = reviewSource === "microsoft";
+      const who = apple ? "Calendar" : sources[reviewSource].who;
+      const invite = apple && action === "create" && proposal.inviteInCalendar?.join(", ");
+      const app = apple ? "Calendar" : outlook ? "Outlook" : "Google Calendar";
+      const [service,...names] = apple ? account.split(" · ") : [];
+      const target = names.length ? names.join(" · ") + " (" + service + ")" : account;
       const create = action === "create", cancel = action === "cancel";
       const rename = before && before.title !== event.title, relocate = before && before.location !== event.location;
       const moving = before && (before.start !== event.start || before.end !== event.end);
@@ -1530,7 +1537,7 @@
         move ? ["Move","Move event","Don’t move","moved"] : ["Change","Save changes","Don’t change","saved"];
       const question = rename && !moving ? "Rename " + title + (relocate ? " and change where it is" : "") : verb + " " + title;
       const when = calendarWhen(event).join(", ");
-      const notify = guests.join(", "), nobody = "Google wasn’t asked to notify anyone.";
+      const notify = guests.join(", "), nobody = who + " wasn’t asked to notify anyone.";
       const done = create ? "Created. " + title + " is on " + when + "." :
         cancel ? "Canceled. " + title + " is off your calendar." :
         move ? "Moved. " + title + " is now " + when + "." :
@@ -1539,11 +1546,13 @@
       let state, recover = false;
       if (stage === "review") lead(question + "? Nothing changes until you approve.");
       else if (stage === "stale") {
-        lead("Not " + what + ": " + title + " was edited in Google Calendar after you approved.");
+        lead("Not " + what + ": " + title + " was edited in " + app + " after you approved.");
         part(host,"p","Nothing was changed. " + nobody + " This is the event now. Nothing changes until you approve again.");
       } else if (stage === "ready") {
-        lead(done);
-        state = "Done on Google Calendar." + (notify ? " Google was asked to notify " + notify + "." : "");
+        lead(apple ? "Saved on this Mac" + (invite ? ", without " + invite : "") + ". " + done.slice(done.indexOf(". ") + 2) : done);
+        state = invite ? "Saved on this Mac, without guests. " + invite + (proposal.inviteInCalendar.length === 1 ? " isn’t" : " aren’t") + " invited yet. Calendar syncs the event to " + service + "." :
+          apple ? "Saved on this Mac. Calendar syncs the change to " + service + "." :
+          (outlook ? "Done in Outlook." : "Done on Google Calendar.") + (notify ? " " + who + " was asked to notify " + notify + "." : "");
       } else if (stage === "declined") {
         lead("Nothing changed.");
         state = "Not " + what + ". " + nobody;
@@ -1559,14 +1568,16 @@
         state = "Nothing changed. " + nobody;
       } else {
         lead("I can’t tell whether " + title + " was " + what + ".");
-        part(host,"p","Google didn’t confirm the change in time. Check Google Calendar before you ask me again" +
+        part(host,"p",who + " didn’t confirm the change in time. Check " + app + " before you ask me again" +
           (create ? ", so it isn’t created twice." : "."));
-        state = "Not confirmed." + (notify ? " If the change went through, Google was asked to notify " + notify + "." : "");
+        state = "Not confirmed." + (notify ? " If the change went through, " + who + " was asked to notify " + notify + "." : "");
       }
       const card = part(host,"div","","rb-change rb-calx");
       card.setAttribute("role","group");
       card.setAttribute("aria-label","Calendar change");
-      part(card,"span",title + " · primary calendar of " + account,"rb-change-h");
+      const destination = apple ? target + (create ? ", your default calendar" : "") + ", in Calendar on this Mac" :
+        (outlook ? "main Outlook calendar of " : "primary calendar of ") + account;
+      part(card,"span",title + " · " + destination,"rb-change-h");
       function column(label,lines) {
         const box = part(card,"div","",label === "After" ? "is-now" : "");
         part(box,"b",label);
@@ -1588,18 +1599,27 @@
       column("After",cancel ? ["Canceled","Off your calendar"] : lines(event));
       if (!create && !cancel && !moving) part(card,"p",when + ", unchanged.");
       if (ask) {
-        part(card,"p",notify ? "Google will be asked to notify " + notify + "." : "There are no guests to notify.");
+        if (invite) {
+          const note = part(card,"p","","rb-calx-note");
+          part(note,"strong",invite + " can’t be invited from RichOS.");
+          note.append(" Calendar on this Mac doesn’t let apps add guests. I create the event without guests and open it in Calendar, where you add " + invite + " and send the invitation. To have me send invitations, connect Google or Microsoft directly.");
+        } else part(card,"p",notify ? who + " will be asked to notify " + notify + "." : "There are no guests to notify.");
         const actions = part(card,"p","","rb-acts");
         const choose = action => e => {
           if (e.isTrusted && host.isConnected) review(action,revision);
         };
-        button(actions,yes,choose("approve"),true);
+        button(actions,invite ? "Create, then open in Calendar" : yes,choose("approve"),true);
         button(actions,no,choose("decline"),false);
       } else {
         const line = part(card,"p","",stage === "ready" ? "rb-state is-closed" : "rb-state");
         if (stage === "ready") calendarIcon(line,"check");
         if (stage === "uncertain") line.append($("bp-calendar-warning").content.cloneNode(true));
         part(line,"span",state);
+        if (invite && stage === "ready") {
+          button(part(card,"p","","rb-acts"),"Open in Calendar to invite " + invite, e => {
+            if (e.isTrusted && host.isConnected) review("calendar",revision);
+          },true);
+        }
         if (recover) settings();
       }
     }

@@ -20,7 +20,7 @@ export async function appleEvent(r, {selected, snapshot, approve, stillActive}) 
       more:events.length>100,asOf:new Date(snapshot.fetchedAt).toISOString()};
   }
   if (!canEdit || !snapshot.writable || !snapshot.target) return {stage:'read-only'};
-  if (r.guests?.length) return {stage:'unsupported',reason:'apple-guests'};
+
   let before;
   if (r.action !== 'create') {
     const rows = snapshot.events.filter(e=>e.id === r.id);
@@ -32,6 +32,9 @@ export async function appleEvent(r, {selected, snapshot, approve, stillActive}) 
     start:r.start ? new Date(r.start).toISOString() : before?.start,
     end:r.end ? new Date(r.end).toISOString() : before?.end,guests:[]};
   const proposal = {vendor:'apple',account,action:r.action,before,event,guests:[]};
+  // Only a separate, explicit invitation handoff may accompany a local
+  // creation. The EventKit mutation itself must contain no guests.
+  if (r.action === 'create' && r.guests?.length) proposal.inviteInCalendar = r.guests;
   if (!stillActive()) return {stage:'inactive'};
   if (approve) await approve(proposal,selected);
   return {stage:'declined'};

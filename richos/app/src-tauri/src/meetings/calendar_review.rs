@@ -55,7 +55,7 @@ fn review(
 ) -> Result<Value, String> {
     if id.len() != 64
         || !id.bytes().all(|c| c.is_ascii_hexdigit())
-        || !matches!(action, "show" | "approve" | "decline")
+        || !matches!(action, "show" | "approve" | "decline" | "calendar")
     {
         return Err(CLOSED.into());
     }
@@ -99,14 +99,15 @@ fn review(
         let result = dir.join(format!("{key}.result"));
         let mut response = json!({"proposal":current["proposal"],"revision":key,
             "stage":if key == id { "review" } else { "stale" }});
-        let outcome = if result.exists() {
+        let recorded = result.exists();
+        let outcome = if recorded {
             fs::read_to_string(result)
                 .ok()
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                 .unwrap_or(json!({"stage":"uncertain"}))
         } else {
             // A delayed click on the old card must never approve the new one.
-            if attempted || action == "show" || revision.unwrap_or(id) != key {
+            if attempted || matches!(action, "show" | "calendar") || revision.unwrap_or(id) != key {
                 return Ok(response);
             }
             attempted = true;
@@ -130,6 +131,13 @@ fn review(
             outcome
         };
         if outcome["stage"] != "stale" {
+            if outcome["stage"] == "ready"
+                && current["proposal"]["vendor"] == "apple"
+                && current["proposal"]["inviteInCalendar"].is_array()
+                && ((!recorded && action == "approve") || (action == "calendar" && revision == Some(key.as_str())))
+            {
+                response["opened"] = json!(super::apple::show_item(&outcome));
+            }
             response["stage"] = outcome["stage"].clone();
             response["account"] = outcome["account"].clone();
             return Ok(response);

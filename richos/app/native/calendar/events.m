@@ -121,6 +121,9 @@ static NSDictionary *calendarRequest(NSDictionary *request) API_AVAILABLE(macos(
     NSError *error;
     BOOL saved = cancel ? [store removeEvent:event span:EKSpanThisEvent commit:YES error:&error]
                         : [store saveEvent:event span:EKSpanThisEvent commit:YES error:&error];
+    if (saved && [action isEqual:@"create"] && [edit[@"inviteInCalendar"] boolValue]) {
+        return @{@"stage":@"ready", @"calendarItem":event.calendarItemIdentifier ?: @""};
+    }
     return stage(saved ? @"ready" : @"uncertain");
 }
 

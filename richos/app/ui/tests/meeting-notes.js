@@ -1612,6 +1612,39 @@ async function main() {
     await page.close();
   });
 
+  await run.check("The review and receipt name the actual Outlook or local Apple calendar", async () => {
+    for (const mode of ["microsoft","apple","invitation"]) {
+      const invitation = mode === "invitation";
+      const vendor = invitation ? "apple" : mode;
+      const apple = vendor === "apple";
+      const account = apple ? "iCloud · Work" : "owner@example.org";
+      const page = await open("light",{calendarAccounts:[account],calendarCanEdit:true,calendarManaged:true,calendarVendor:vendor});
+      await page.evaluate(({vendor,account,invitation})=>{
+        const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+        const event = {title:"Planning",start:"2026-12-18T09:00:00Z",end:"2026-12-18T09:30:00Z"};
+        const proposal = {vendor,account,event,guests:vendor==="apple" ? [] : ["guest@example.org"],action:"create"};
+        if (invitation) proposal.inviteInCalendar = ["guest@example.org"];
+        bridge.invoke = async (cmd,args) => cmd !== "meeting_calendar_review" ? invoke(cmd,args) :
+          {proposal,revision:"current",stage:args.action === "approve" ? "ready" : "review"};
+        const answer = document.createElement("div");
+        answer.id = "provider-review";
+        document.querySelector("#meeting-checks").before(answer);
+        window.RichTimeline.renderMarkdownInto(answer,"`brief-calendar " + "7".repeat(64) + "`");
+        window.RichMeetingNotes.decorate(answer);
+      },{vendor,account,invitation});
+      const row = page.locator("#provider-review");
+      await row.getByText(apple ? "Work (iCloud)" : "main Outlook calendar of owner@example.org",{exact:false}).waitFor();
+      if (invitation) assert((await row.innerText()).includes("connect Google or Microsoft directly"),"Show where guest invitations are supported");
+      else assert(!(await row.innerText()).includes("Google"),"The notification must name the selected provider");
+      if (invitation) assert((await row.innerText()).includes("without guests"));
+      await row.getByRole("button",{name:invitation ? "Create, then open in Calendar" : "Create event",exact:true}).click();
+      if (invitation) await row.getByRole("button",{name:"Open in Calendar to invite guest@example.org"}).waitFor();
+      await row.locator(".rb-state").filter({hasText:apple ? "Saved on this Mac" : "Done in Outlook."}).waitFor();
+      assert(!(await row.innerText()).includes("Google"));
+      await page.close();
+    }
+  });
+
   await run.check("only an explicit current Calendar approval can change an event", async () => {
     const page = await open("light", {calendarAccounts:["owner@example.org"],calendarCanEdit:true,calendarManaged:true});
     await page.evaluate(() => {
