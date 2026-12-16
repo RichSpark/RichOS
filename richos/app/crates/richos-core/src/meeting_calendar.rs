@@ -19,7 +19,8 @@ use std::time::Duration;
 
 /// The calendar vendors the service syncs, each with the client file `workspace connect` writes in
 /// the zone (`config.js` `workspaceClientConfigPath`).
-pub const VENDORS: [(&str, &str); 2] = [("google", "_oauth_client.json"), ("microsoft", "_oauth_client_microsoft.json")];
+pub const APPLE_SNAPSHOT: &str = "_apple_calendar.json";
+pub const VENDORS: [(&str, &str); 3] = [("apple", APPLE_SNAPSHOT), ("google", "_oauth_client.json"), ("microsoft", "_oauth_client_microsoft.json")];
 
 /// How long before its start a calendar meeting prompts.
 pub const PROMPT_LEAD_MS: u64 = 60_000;
@@ -51,9 +52,15 @@ pub fn connected_vendors(zone: &Path) -> Vec<&'static str> {
 /// workspace client can be installed for mail or files alone.
 pub fn calendar_accounts(zone: &Path) -> Vec<String> {
     let mut addresses = BTreeSet::new();
-    for (_, file) in VENDORS {
+    for (vendor, file) in VENDORS {
         let Ok(text) = std::fs::read_to_string(zone.join(file)) else { continue };
         let Ok(config) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        if vendor == "apple" {
+            if let Some(label) = config["accountId"].as_str().filter(|s| !s.is_empty()) {
+                addresses.insert(label.to_string());
+            }
+            continue;
+        }
         for entry in config["accounts"].as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(&config)) {
             let Some(id) = entry["accountId"].as_str().map(str::trim).filter(|id| id.contains('@')) else { continue };
             let sources = entry["sources"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -121,7 +128,18 @@ fn meetings(zone: &Path, eligible: impl Fn(&str, &str) -> bool) -> Vec<CalendarM
 
 fn revisions(zone: &Path, eligible: impl Fn(&str, &str) -> bool) -> BTreeMap<PathBuf, (u64, serde_json::Value, PathBuf)> {
     let mut latest: BTreeMap<PathBuf, (u64, serde_json::Value, PathBuf)> = BTreeMap::new();
+    // EventKit provides a complete bounded view. A single atomic replacement
+    // withdraws deletions, moved occurrences and disappeared calendars.
+    if eligible("apple", "mac") {
+        if let Some(snapshot) = apple_snapshot(zone) {
+            for item in apple_items(&snapshot) {
+                let Some(id) = item["sourceItemId"].as_str() else { continue };
+                latest.insert(PathBuf::from(id), (0, item, zone.to_owned()));
+            }
+        }
+    }
     for (vendor, _) in VENDORS {
+        if vendor == "apple" { continue; }
         let Ok(events) = std::fs::read_dir(zone.join(vendor).join("calendar")) else { continue };
         for event in events.flatten() {
             let Ok(revisions) = std::fs::read_dir(event.path()) else { continue };
@@ -139,6 +157,33 @@ fn revisions(zone: &Path, eligible: impl Fn(&str, &str) -> bool) -> BTreeMap<Pat
         }
     }
     latest
+}
+
+pub fn apple_snapshot(zone: &Path) -> Option<serde_json::Value> {
+    let bytes = std::fs::read(zone.join(APPLE_SNAPSHOT)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn replace_apple_snapshot(zone: &Path, snapshot: &serde_json::Value) -> std::io::Result<()> {
+    crate::quota::atomic_write(&zone.join(APPLE_SNAPSHOT), snapshot)
+}
+
+fn apple_items(snapshot: &serde_json::Value) -> impl Iterator<Item = serde_json::Value> + '_ {
+    snapshot["events"].as_array().into_iter().flatten().filter_map(|event| {
+        let id = event["id"].as_str()?;
+        let uid = event["uid"].as_str()?;
+        let start = event["start"].as_u64()?;
+        Some(serde_json::json!({
+            "vendor":"apple", "source":"calendar", "sourceItemId":format!("apple:calendar:mac:{id}"),
+            "identityKey":format!("apple:calendar:mac:{uid}|{start}"),
+            "provenance":{"vendorEtag":event["etag"],"fetchedAt":snapshot["fetchedAt"]},
+            "temporal":{"occurredAt":start,"validUntil":event["end"]},
+            "actors":{"author":event["author"],"attendees":event["attendees"]},
+            "content":{"title":event["title"],"text":event["notes"],"structured":{
+                "location":event["location"],"meetingLinks":[event["url"]],"isAllDay":event["isAllDay"]
+            }}
+        }))
+    })
 }
 
 /// A selection binds the account and occurrence as well as the visible invitation.
@@ -442,6 +487,30 @@ mod tests {
         assert_eq!(titles, vec![("Acme pricing review", 4_600_000), ("Partner sync", 5_000_000)]);
         // The meeting link's app, from the location or else the invite text.
         assert_eq!(found.iter().map(|m| m.app).collect::<Vec<_>>(), vec![Some(MeetingApp::Zoom), Some(MeetingApp::Teams)]);
+    }
+
+    #[test]
+    fn eventkit_snapshot_preserves_occurrences_and_withdraws_deleted_meetings() {
+        let dir = std::env::temp_dir().join(format!("apple-{}", uuid::Uuid::new_v4()));
+        let row = |id: &str, start: u64| json!({
+            "id":id,"start":start,"end":start+3600000,"uid":"weekly","etag":"original","title":"Board",
+            "author":{"email":"chair@example.org"},"attendees":[{"email":"ceo@example.org","orgRelation":"self"}],
+            "location":"https://meet.google.com/abc-defg-hij"
+        });
+        let mut snapshot = json!({"accountId":"iCloud · Work","events":[row("a",100),row("b",604800100)]});
+        replace_apple_snapshot(&dir,&snapshot).unwrap();
+        let vendors = connected_vendors(&dir);
+        assert_eq!(vendors, ["apple"]);
+        assert_eq!(calendar_accounts(&dir), ["iCloud · Work"]);
+        assert_eq!(cached_meetings(&dir,&vendors,&BTreeMap::new()).len(),2);
+        let invites = invitations(&dir);
+        assert_eq!(invites.len(),2);
+        assert_ne!(invites[0].occurrence(),invites[1].occurrence());
+        snapshot["events"] = json!([]);
+        replace_apple_snapshot(&dir,&snapshot).unwrap();
+        assert!(invitations(&dir).is_empty());
+        assert!(cached_meetings(&dir,&vendors,&BTreeMap::new()).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
