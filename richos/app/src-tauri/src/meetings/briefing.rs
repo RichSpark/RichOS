@@ -62,6 +62,36 @@ fn missing(linked: &Linked) -> Option<Candidate> {
     })
 }
 
+fn personal_action(notes: &str) -> bool {
+    let action = notes
+        .split_once("**Your actions:**")
+        .and_then(|(_, text)| text.split("**").next())
+        .unwrap_or("")
+        .trim();
+    !action.is_empty()
+        && !action.starts_with("None recorded.")
+        && !action.contains("~~")
+        && !action.contains("Done on your word")
+}
+
+// A changed term needs two readable calls. A personal promise must be in
+// the latest one. If neither is possible, no notes need to leave the Mac.
+fn needs_reader(linked: &Linked) -> bool {
+    let Some(last) = linked.notes.last() else {
+        return false;
+    };
+    if last.partial || last.text.is_none() {
+        return false;
+    }
+    last.text.as_deref().is_some_and(personal_action)
+        || linked
+            .notes
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|n| !n.partial && n.text.is_some())
+}
+
 fn validate(linked: &Linked, answer: &str) -> Result<Option<Candidate>, ()> {
     // Accept one complete JSON value, optionally fenced. Never extract a
     // fragment from prose or salvage a truncated claim.
@@ -93,20 +123,7 @@ fn validate(linked: &Linked, answer: &str) -> Result<Option<Candidate>, ()> {
             get(*earlier)?;
         }
         (Kind::Promise, [i]) if Some(*i) == linked.notes.len().checked_sub(1) => {
-            let notes = get(*i)?;
-            let own = notes
-                .split_once("**Your actions:**")
-                .ok_or(())?
-                .1
-                .split("**")
-                .next()
-                .unwrap_or("")
-                .trim();
-            if own.is_empty()
-                || own == "None recorded."
-                || own.contains("~~")
-                || own.contains("Done on your word")
-            {
+            if !personal_action(get(*i)?) {
                 return Err(());
             }
         }
@@ -151,6 +168,9 @@ fn read(
     }
     if let Some(item) = missing(linked) {
         return Ok(Some(item));
+    }
+    if !needs_reader(linked) {
+        return Ok(None);
     }
     let state = m.app.state::<crate::AppState>();
     let (bin, folder) = crate::bug_report::claude_for(&state);
@@ -467,7 +487,21 @@ impl Meetings {
                     else {
                         continue;
                     };
-                    let Ok(Some(item)) = read(&m, &event, &people, &linked) else {
+                    let started = Instant::now();
+                    let result = read(&m, &event, &people, &linked);
+                    let outcome = match &result {
+                        Err(_) => "unavailable",
+                        Ok(Some(item)) if item.kind == Kind::Unreadable => "incomplete recording",
+                        Ok(Some(_)) => "prepared",
+                        Ok(None) if !needs_reader(&linked) => "no eligible sources",
+                        Ok(None) => "quiet",
+                    };
+                    crate::chat_list::record(
+                        "RichBrief preparation",
+                        outcome,
+                        Some(started.elapsed().as_millis()),
+                    );
+                    let Ok(Some(item)) = result else {
                         continue;
                     };
                     let item = lead(&event, &company, &linked, item);
@@ -524,6 +558,36 @@ mod tests {
             version: "first".into(),
         }
     }
+    #[test]
+    fn no_provider_for_a_single_call_without_a_personal_action() {
+        let mut linked = history();
+        linked.notes.truncate(1);
+        assert!(needs_reader(&linked));
+        for action in [
+            "None recorded.",
+            "None recorded. A suggestion only.",
+            "~~Send it.~~",
+            "Done on your word",
+            "",
+        ] {
+            linked.notes[0].text = Some(format!(
+                "**Your actions:** {action}\n**Other commitments:** Send the contract."
+            ));
+            assert!(!needs_reader(&linked));
+        }
+        let mut pair = history();
+        pair.notes[2].text = Some("**Your actions:** None recorded.".into());
+        assert!(needs_reader(&pair));
+        pair.notes[1].partial = true;
+        pair.notes[0].text = None;
+        assert!(!needs_reader(&pair));
+        pair.notes[2].partial = true;
+        assert!(missing(&pair).is_some());
+        assert!(!needs_reader(&pair));
+        linked.notes.clear();
+        assert!(!needs_reader(&linked));
+    }
+
     #[test]
     fn accept_only_ordered_evidence_and_the_first_later_opportunity() {
         let mut linked = history();
