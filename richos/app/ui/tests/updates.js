@@ -1034,6 +1034,42 @@ async function main() {
     return "absent: wrapper " + empty.wrapWidth + "px = button " + empty.btnWidth + "px; present: the button's right edge never moves, and the cue is over the open conversation " + JSON.stringify(onThread.crumb);
   });
 
+  await run.check("Update notice puts Download update above the Settings footer on every press", async () => {
+    const page = await openApp(browser);
+    try {
+      await settled(page);
+      await setState(page, view({ state: "available", availableVersion: "1.3.17-nightly.20261216.163" }));
+      for (const size of [{ width: 1024, height: 700 }, { width: 1405, height: 874 }]) {
+        await page.setViewportSize(size);
+        for (let press = 1; press <= 2; press++) {
+          await page.click("#update-cue");
+          await awaitSettled(page);
+          await flushFrames(page);
+          const position = await page.locator("#update-install").evaluate((button) => {
+            const menu = button.closest("#set-menu");
+            const rect = button.getBoundingClientRect();
+            return {
+              heading: menu.querySelector(".update-title").getBoundingClientRect().top,
+              top: menu.getBoundingClientRect().top,
+              bottom: rect.bottom,
+              footer: menu.querySelector(".sm-foot").getBoundingClientRect().top,
+              focused: document.activeElement === button,
+              hit: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === button,
+            };
+          });
+          assert(position.focused && position.hit && position.heading >= position.top &&
+            position.bottom <= position.footer, JSON.stringify({ size, press, position }));
+          await page.keyboard.press("Escape");
+        }
+        await openMenu(page);
+        assertEqual(await page.locator("#set-menu").evaluate((menu) => menu.scrollTop), 0, "ordinary Settings opens at the top");
+        await page.keyboard.press("Escape");
+      }
+    } finally {
+      await page.close();
+    }
+  });
+
   // ---- 14. it LEADS to the existing flow, and decides nothing itself ---------------------
   await run.check("14. the cue opens the existing row and issues no command of its own", async () => {
     const page = await openApp(browser);
