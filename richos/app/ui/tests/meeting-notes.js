@@ -1679,7 +1679,8 @@ async function main() {
         const proposal = {vendor,account,event,guests:vendor==="apple" ? [] : ["guest@example.org"],action:"create"};
         if (invitation) proposal.inviteInCalendar = ["guest@example.org"];
         bridge.invoke = async (cmd,args) => cmd !== "meeting_calendar_review" ? invoke(cmd,args) :
-          {proposal,revision:"current",stage:args.action === "approve" ? "ready" : "review"};
+          {proposal,revision:"current",stage:args.action === "approve" ? "ready" : "review",
+            guestStatus:invitation ? {listed:[],hasGuests:false} : null};
         const answer = document.createElement("div");
         answer.id = "provider-review";
         document.querySelector("#meeting-checks").before(answer);
@@ -1697,6 +1698,48 @@ async function main() {
       assert(!(await row.innerText()).includes("Google"));
       await page.close();
     }
+  });
+
+  await run.check("Apple receipts recheck the saved appointment on return without repeating a write", async () => {
+    const page = await open("dark",{calendarVendor:"apple",calendarAccounts:["iCloud · Work"]});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const event = {title:"Planning",start:"2026-12-18T09:00:00Z",end:"2026-12-18T09:30:00Z"};
+      const proposal = {vendor:"apple",account:"iCloud · Work",event,guests:[],action:"create",
+        inviteInCalendar:["dana@example.org","lee@example.org"]};
+      window.reads = [];
+      window.listed = ["dana@example.org"];
+      bridge.invoke = async (cmd,args) => {
+        if (cmd !== "meeting_calendar_review") return invoke(cmd,args);
+        window.reads.push(args.action);
+        return {proposal,revision:"current",stage:"ready",
+          guestStatus:window.listed && {listed:window.listed,hasGuests:!!window.listed.length}};
+      };
+      const answer = document.createElement("div");
+      answer.id = "guest-receipt";
+      document.querySelector("#meeting-checks").before(answer);
+      window.RichTimeline.renderMarkdownInto(answer,"`brief-calendar " + "8".repeat(64) + "`");
+      window.RichMeetingNotes.decorate(answer);
+    });
+    const row = page.locator("#guest-receipt");
+    const update = listed => page.evaluate(value => {
+      window.listed = value;
+      window.dispatchEvent(new Event("focus"));
+    },listed);
+    await row.getByRole("button",{name:"Open in Calendar to invite lee@example.org",exact:true}).waitFor();
+    assert((await row.innerText()).includes("Calendar shows dana@example.org as a guest"));
+    assert(!(await row.innerText()).includes("without guests"));
+    await update(["dana@example.org","lee@example.org"]);
+    await row.locator(".rb-state.is-closed").filter({hasText:"as guests and sends the invitations when it syncs to iCloud."}).waitFor();
+    assertEqual(await row.locator("button").count(),0);
+    assert(!/without|received|invited yet/.test(await row.innerText()));
+    await update(null);
+    await row.getByText("I can’t check the guest list in Calendar.",{exact:false}).waitFor();
+    assert(!/as guests|invited yet/.test(await row.innerText()));
+    await update([]);
+    await row.getByRole("button",{name:"Open in Calendar to invite dana@example.org, lee@example.org"}).waitFor();
+    assert((await page.evaluate(()=>window.reads)).every(action=>action==="show"));
+    await page.close();
   });
 
   await run.check("only an explicit current Calendar approval can change an event", async () => {
