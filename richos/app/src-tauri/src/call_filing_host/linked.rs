@@ -69,11 +69,9 @@ impl CallFiling {
     pub(crate) fn briefing_scope(
         &self,
         event: &richos_core::meeting_calendar::CalendarMeeting,
-    ) -> Option<(String, String, Vec<String>)> {
+    ) -> Option<(String, String, Vec<String>, bool)> {
         let companies = self.companies();
-        if !self.external(&event.event_id, event.starts_at, &companies) {
-            return None;
-        }
+        let external = self.external(&event.event_id, event.starts_at, &companies);
         let target = self
             .upcoming
             .lock()
@@ -87,7 +85,7 @@ impl CallFiling {
             .iter()
             .map(|p| p.said())
             .collect();
-        Some((company, label, people))
+        Some((company, label, people, external))
     }
 
     pub(crate) fn linked_for(

@@ -347,6 +347,7 @@ window.RichMeetingPanel = (function () {
 
   function putAside() {
     if (fl.hidden || aside || state.view !== "prompt" && state.view !== "problem") return;
+    hideEarlier();
     var r = fl.getBoundingClientRect();
     fl.style.width = r.width + "px"; fl.style.height = r.height + "px";
     fl.classList.add("is-folding"); void fl.offsetWidth;
@@ -425,12 +426,67 @@ window.RichMeetingPanel = (function () {
     clearTimeout(doneTimer);
     doneTimer = setTimeout(function () { invoke("meeting_question_done"); }, 6000);   // it leaves by itself
   }
+  // The prompt carries only a revision. Never put the line or its sources
+  // in the panel until the user asks for the current invitation.
+  let earlierRequest = 0;
+  function hideEarlier() {
+    ++earlierRequest;
+    fl.querySelector(".fl-page")?.remove();
+    fl.querySelector(".fl-earlier")?.removeAttribute("aria-expanded");
+  }
+  function markEarlier() {
+    const button = fl.querySelector(".fl-earlier");
+    if (!button || !state.earlierMark) return;
+    const dot = document.createElement("span");
+    dot.className = "rb-mark";
+    dot.setAttribute("aria-hidden", "true");
+    button.append(dot);
+    button.setAttribute("aria-label", "Earlier calls (one line ready)");
+  }
+  async function earlierPage(button) {
+    const prompt = state.prompt, revision = state.earlierMark;
+    if (!revision) return tauri.core.invoke("meeting_earlier", {prompt}).catch(panelError);
+    const open = fl.querySelector(".fl-page");
+    hideEarlier();
+    if (open) return report();
+    const ticket = earlierRequest;
+    let page;
+    try { page = await tauri.core.invoke("meeting_earlier", {prompt, revision}); }
+    catch (e) { if (ticket === earlierRequest && button.isConnected) panelError(e); return; }
+    if (!page || aside || ticket !== earlierRequest || !button.isConnected ||
+        state.prompt !== prompt || state.earlierMark !== revision) return;
+    const date = at => new Date(at).toLocaleDateString("en-US", {month:"short",day:"numeric",year:"numeric"});
+    const group = document.createElement("div");
+    group.className = "fl-page";
+    group.setAttribute("role","group");
+    group.setAttribute("aria-label","Earlier calls");
+    group.innerHTML = '<p class="fl-pp"><b></b></p><p class="fl-lead"></p><p class="fl-srcs"></p><div class="fl-page-foot"><button type="button" class="desk-btn" data-act="find-earlier">Find earlier calls</button></div>';
+    group.querySelector("b").textContent = page.title + ". ";
+    group.querySelector(".fl-pp").append(page.count + (page.count === 1 ? " earlier recording" : " earlier recordings") + ", last " + date(page.last) + ".");
+    group.querySelector(".fl-lead").textContent = page.line;
+    for (const point of page.points) {
+      const source = document.createElement("button");
+      source.type = "button";
+      source.className = "rb-src";
+      source.innerHTML = "<b></b>";
+      source.firstChild.textContent = date(point.at);
+      source.append(" · " + point.title + " ›");
+      source.onclick = () => {
+        if (ticket === earlierRequest) invoke("meeting_open_call", {call:point.id});
+      };
+      group.querySelector(".fl-srcs").append(source);
+    }
+    button.setAttribute("aria-expanded","true");
+    fl.querySelector(".fl-text").append(group);
+    report();
+  }
   function promptCard() {
     const actions = [{ label: "Take Notes", act: "take", primary: true }, { label: "Not this one", act: "aside" }];
     if (state.prompt) actions.push({ label: "Earlier calls", act: "earlier" });
     const time = state.startsAt && new Date(state.startsAt).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"});
     const title = time ? time + " · " + state.title : state.title;
     card(title, state.sub, actions, true, companyLine(state.filing));
+    markEarlier();
   }
   function comparison() {
     if (!fl.classList.contains("is-compare")) {
@@ -482,6 +538,14 @@ window.RichMeetingPanel = (function () {
       case "prompt":
         if (prev.view === "prompt" && prev.number === state.number && prev.title === state.title && prev.startsAt === state.startsAt && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
           // A completed local lookup must not take focus or unfold a set-aside prompt.
+          if (prev.earlierMark !== state.earlierMark) {
+            hideEarlier();
+            const button = fl.querySelector(".fl-earlier");
+            button?.querySelector(".rb-mark")?.remove();
+            button?.removeAttribute("aria-label");
+            markEarlier();
+            report();
+          }
           return;
         }
         picking = false;
@@ -585,7 +649,8 @@ window.RichMeetingPanel = (function () {
     if (act === "show-count") { countOpen = true; return missed(); }
     if (act === "close-count") return invoke("meeting_close_count", {number:state.number});
     if (act === "later" || act === "done") { clearTimeout(doneTimer); return invoke("meeting_question_done"); }
-    if (act === "earlier") {
+    if (act === "earlier") return earlierPage(b);
+    if (act === "find-earlier") {
       return tauri?.core.invoke("meeting_earlier", {prompt:state.prompt}).catch(panelError);
     }
     if ((state.view === "saved" || state.view === "retained") && ["open-saved","retry-saved","take-manual"].includes(act)) {

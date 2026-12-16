@@ -6626,6 +6626,8 @@ module.exports = [
   {"s": "Notify you of unintentionally missed recordings", "c": "INFORMATIONAL", "why": "Describes meeting help in the first notes panel and RichBrief settings."},
   {"s": "Your choice couldn’t be saved. Try again.", "c": "ACTIONABLE", "control": ".rb-cmp button", "fixture": null, "why": "The prior choice stays active and the same controls allow another attempt."},
   {"s": "saving the meeting comparison", "c": "NOT-RENDERED", "why": "Log context for a failed local settings write."},
+  {"s": "<p class=\"fl-pp\"><b></b></p><p class=\"fl-lead\"></p><p class=\"fl-srcs\"></p><div class=\"fl-page-foot\"><button type=\"button\" class=\"desk-btn\" data-act=\"find-earlier\">Find earlier calls</button></div>", "c": "ACTIONABLE", "control": ".fl-page-foot button", "fixture": null, "why": "The footer opens the earlier calls behind the current meeting."},
+  {"s": "Earlier calls (one line ready)", "c": "ACTIONABLE", "control": ".fl-earlier", "fixture": null, "why": "The marked button reveals the prepared line after a press."},
   {"s": "Find earlier calls", "c": "ACTIONABLE", "control": ".cc-earlier-options button", "fixture": null, "why": "Search by hand when there is no reliable match."},
   {"s": "The earlier calls are no longer available.", "c": "ACTIONABLE", "control": ".cc-earlier-options button", "fixture": null, "why": "Find earlier calls lets the user search the current list."},
   {"s": "This meeting prompt has changed.", "c": "INFORMATIONAL", "why": "An expired prompt cannot open another invitation's matches."},

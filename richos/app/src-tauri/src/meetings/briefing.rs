@@ -206,6 +206,8 @@ pub(super) struct Briefing {
     reading: bool,
     day: Option<String>,
     offers: Vec<Lead>,
+    prepared: Vec<Lead>,
+    offered: bool,
     key: String,
     shown: bool,
 }
@@ -216,6 +218,18 @@ impl Briefing {
             return;
         }
         self.offers.push(item)
+    }
+    fn for_prompt(&self, event: &str, start: u64) -> Option<Lead> {
+        self.prepared
+            .iter()
+            .find(|l| l.event == event && l.at == start)
+            .cloned()
+    }
+    fn remember(&mut self, item: Lead, external: bool) {
+        if external {
+            self.add(item.clone());
+        }
+        self.prepared.push(item);
     }
     fn expire(&mut self, now: u64) -> bool {
         let count = self.offers.len();
@@ -242,6 +256,8 @@ impl Briefing {
         self.revision += 1;
         self.day = None;
         self.offers.clear();
+        self.prepared.clear();
+        self.offered = false;
         self.shown = false;
     }
     pub(super) fn visible(&self) -> Option<&str> {
@@ -266,8 +282,8 @@ impl Meetings {
         self.briefing.lock().unwrap().clear();
         drop(self.app.emit("meeting-notice-changed", ()));
     }
-    fn current_lead(&self, lead: &Lead, now: u64) -> Option<Value> {
-        if lead.at <= now || date_line(lead.at) != date_line(now) || at_risk(self) {
+    fn current_lead(&self, lead: &Lead, now: u64, daily: bool) -> Option<Value> {
+        if (daily && lead.at <= now) || date_line(lead.at) != date_line(now) || at_risk(self) {
             return None;
         }
         let event = self
@@ -279,8 +295,8 @@ impl Meetings {
             .find(|e| e.event_id == lead.event && e.starts_at == lead.at)?
             .clone();
         let filing = crate::call_filing_host::get(&self.app)?;
-        let (company, label, _) = filing.briefing_scope(&event)?;
-        if company != lead.company {
+        let (company, label, _, external) = filing.briefing_scope(&event)?;
+        if company != lead.company || (daily && !external) {
             return None;
         }
         let linked = filing.linked_for(&lead.event, lead.at, &company).ok()?;
@@ -296,7 +312,7 @@ impl Meetings {
             })
             .collect::<Option<_>>()?;
         Some(
-            json!({"company":label,"at":event.starts_at,"title":event.title,"line":lead.line,"points":points}),
+            json!({"company":label,"at":event.starts_at,"title":event.title,"line":lead.line,"points":points,"count":linked.notes.len(),"last":linked.notes.last()?.at}),
         )
     }
 
@@ -313,17 +329,25 @@ impl Meetings {
             return None;
         }
         if dismiss {
-            self.reset_briefing();
+            let mut current = self.briefing.lock().ok()?;
+            if current.visible() != Some(key) {
+                return None;
+            }
+            current.offers.clear();
+            current.shown = false;
+            drop(current);
+            drop(self.app.emit("meeting-notice-changed", ()));
             return Some(json!({"dismissed":true}));
         }
         let now = now_millis();
         let rows: Vec<_> = state
             .offers
             .iter()
-            .filter_map(|item| self.current_lead(item, now))
+            .filter_map(|item| self.current_lead(item, now, true))
             .collect();
         if rows.is_empty() {
             self.reset_briefing();
+            refresh_earlier(&self.app);
             return None;
         }
         if !self.can_offer() || self.briefing.lock().ok()?.visible() != Some(key) {
@@ -332,35 +356,93 @@ impl Meetings {
         Some(json!({"key":key,"briefing":rows}))
     }
 
+    // No provider work on the button path. Recheck the current invitation and
+    // the exact notes on every press. A stale page falls back to the list.
+    pub(super) fn prompt_lead(&self, number: u64) -> Option<Lead> {
+        if !RELEASED {
+            return None;
+        }
+        let (event, at) = {
+            let inner = self.inner.lock().ok()?;
+            if inner.prompt_number != number
+                || !inner.prompt_prepares
+                || !inner.help.choice.unwrap_or_default().prepares()
+                || !matches!(inner.view, PanelView::Prompt { .. })
+            {
+                return None;
+            }
+            let event = inner.prompt_event.clone().flatten()?;
+            let at = inner
+                .calendar
+                .iter()
+                .find(|e| e.event_id == event)?
+                .starts_at;
+            (event, at)
+        };
+        self.briefing.lock().ok()?.for_prompt(&event, at)
+    }
+    pub(super) fn open_preparation(&self, number: u64, revision: u64) -> Option<Value> {
+        let lead = self.prompt_lead(number)?;
+        let page = self.current_lead(&lead, now_millis(), false)?;
+        if self.prompt_lead(number)?.version != lead.version {
+            return None;
+        }
+        let inner = self.inner.lock().ok()?;
+        (inner.earlier_revision == revision && inner.earlier_mark && inner.prompt_number == number)
+            .then_some(page)
+    }
+    fn may_prepare(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.help.choice.unwrap_or_default().prepares()
+            && !inner.monitor.paused()
+            && !inner.audio_busy()
+            && inner.monitor.between_calls()
+    }
     pub(super) fn check_briefing(&self) {
         let now = now_millis();
         let day = date_line(now);
-        let eligible = self.can_offer() && !at_risk(self);
+        let prepare = self.may_prepare() && !at_risk(self);
+        let deliver = prepare && self.can_offer();
         let mut state = self.briefing.lock().unwrap();
+        let was_shown = state.shown;
         if state.day.as_ref().is_some_and(|d| d != &day) {
             state.clear();
+        }
+        let expired = state.expire(now);
+        if expired && !state.reading && !state.offers.is_empty() {
+            state.seal(&day);
+        }
+        if deliver && !state.reading && !state.offered && !state.offers.is_empty() && gaps::in_use()
+        {
+            let eligible = self
+                .notices
+                .lock()
+                .ok()
+                .and_then(|s| {
+                    s.as_ref().map(|s| {
+                        s.briefed.as_ref() != Some(&day)
+                            && s.pending.is_empty()
+                            && s.shown.is_none()
+                    })
+                })
+                .unwrap_or(false);
+            let mut accepted = false;
+            if eligible
+                && self
+                    .edit_notices(|s| accepted = s.claim_day(&day, &state.offers))
+                    .is_some()
+                && accepted
+            {
+                state.offered = true;
+            }
+        }
+        state.shown = state.offered && deliver && !state.offers.is_empty();
+        if expired || state.shown != was_shown {
             drop(state);
             drop(self.app.emit("meeting-notice-changed", ()));
             return;
         }
-        if state.expire(now) {
-            drop(state);
-            drop(self.app.emit("meeting-notice-changed", ()));
-            return;
-        }
-        if !eligible {
-            return;
-        }
-        if state.reading || state.shown || state.day.as_ref() == Some(&day) || !gaps::in_use() {
-            return;
-        }
-        let Some(store) = self.notices.lock().ok().and_then(|s| {
-            s.as_ref()
-                .map(|s| (s.briefed.clone(), s.pending.is_empty()))
-        }) else {
-            return;
-        };
-        if store.0.as_ref() == Some(&day) || !store.1 {
+        if !prepare || state.reading || state.day.as_ref() == Some(&day) {
             return;
         }
         let Ok(m) = meetings(&self.app) else { return };
@@ -368,21 +450,17 @@ impl Meetings {
         state.reading = true;
         drop(state);
         std::thread::spawn(move || {
-            let mut next = Briefing {
-                revision,
-                ..Default::default()
-            };
             let mut events = agenda(&m.app).0;
             events.sort_by_key(|e| e.starts_at);
             if let Some(filing) = crate::call_filing_host::get(&m.app) {
                 for event in events {
-                    if !m.can_offer()
+                    if !m.may_prepare()
                         || at_risk(&m)
                         || m.briefing.lock().unwrap().revision != revision
                     {
                         break;
                     }
-                    let Some((company, _, people)) = filing.briefing_scope(&event) else {
+                    let Some((company, _, people, external)) = filing.briefing_scope(&event) else {
                         continue;
                     };
                     let Ok(linked) = filing.linked_for(&event.event_id, event.starts_at, &company)
@@ -393,40 +471,27 @@ impl Meetings {
                         continue;
                     };
                     let item = lead(&event, &company, &linked, item);
-                    if m.current_lead(&item, now_millis()).is_some() {
-                        next.add(item)
+                    if m.current_lead(&item, now_millis(), false).is_none() {
+                        continue;
                     }
-                    if next.offers.len() == 3 {
+                    let mut state = m.briefing.lock().unwrap();
+                    if state.revision != revision {
                         break;
+                    }
+                    // Publish incrementally so the first call never waits on later ones.
+                    state.remember(item, external);
+                    drop(state);
+                    let active = m.inner.lock().unwrap().prompt_event.clone().flatten();
+                    if active.as_deref() == Some(event.event_id.as_str()) {
+                        refresh_earlier(&m.app);
                     }
                 }
             }
             let mut state = m.briefing.lock().unwrap();
             state.reading = false;
-            if revision != state.revision
-                || !m.can_offer()
-                || at_risk(&m)
-                || date_line(now_millis()) != day
-            {
-                return;
+            if revision == state.revision && date_line(now_millis()) == day {
+                state.seal(&day);
             }
-            next.seal(&day);
-            if !next.offers.is_empty() {
-                if !gaps::in_use() {
-                    return;
-                }
-                let mut accepted = false;
-                if m.edit_notices(|s| accepted = s.claim_day(&day, &next.offers))
-                    .is_none()
-                    || !accepted
-                {
-                    return;
-                }
-                next.shown = true;
-            }
-            *state = next;
-            drop(state);
-            drop(m.app.emit("meeting-notice-changed", ()));
         });
     }
 }
@@ -521,6 +586,15 @@ mod tests {
                 sources: vec![],
             });
         }
+        let mut private = daily.offers[0].clone();
+        private.event = "internal".into();
+        let mut quiet = Briefing::default();
+        quiet.remember(private, false);
+        assert!(quiet.offers.is_empty());
+        assert!(quiet.for_prompt("internal", 2).is_some());
+        assert!(quiet.for_prompt("internal", 3).is_none());
+        quiet.clear();
+        assert!(quiet.for_prompt("internal", 2).is_none());
         daily.seal("day");
         daily.shown = true;
         assert_eq!(

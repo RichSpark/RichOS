@@ -236,6 +236,41 @@ async function main() {
   });
 
   for (const theme of ["dark","light"]) {
+    await run.check("A prepared line stays private and only opens on the current revision in " + theme, async () => {
+      const page = await open(browser,theme);
+      await page.setViewportSize({width:800,height:760});
+      const prompt = {...SCHEDULED,prompt:12,number:12,earlierMark:4};
+      await page.evaluate(() => {
+        const invoke = window.__TAURI__.core.invoke;
+        window.__TAURI__.core.invoke = (cmd,args) => {
+          if (cmd !== "meeting_earlier" || !args.revision) return invoke(cmd,args);
+          return new Promise(resolve => { window.release = () => resolve({
+            title:"<b>Private</b>",count:2,last:1700000000000,line:"Private terms <img src=x>",
+            points:[{id:"prior",at:1700000000000,title:"Source"}]
+          }); });
+        };
+      });
+      await say(page,"meeting-panel",prompt);
+      assertEqual(await page.locator(".rb-mark").count(),1);
+      assertEqual(await page.locator(".fl-page").count(),0);
+      await page.click(".fl-earlier");
+      await say(page,"meeting-panel",{...prompt,earlierMark:null});
+      await page.evaluate(()=>window.release());
+      assertEqual(await page.locator(".fl-page,.rb-mark").count(),0);
+      await say(page,"meeting-panel",{...prompt,earlierMark:6});
+      await page.click(".fl-earlier");
+      await page.evaluate(()=>window.release());
+      assertEqual(await text(page,".fl-lead"),"Private terms <img src=x>");
+      assertEqual(await page.locator(".fl-page img").count(),0);
+      await page.click(".fl-srcs button");
+      assertEqual(await calls(page,"meeting_open_call"),[{call:"prior"}]);
+      await page.click('[data-act="find-earlier"]');
+      assertEqual(await calls(page,"meeting_earlier"),[{prompt:12}]);
+      await say(page,"meeting-panel",{...prompt,earlierMark:7});
+      assertEqual(await page.locator(".fl-page").count(),0);
+      await page.close();
+    });
+
     await run.check("saved recording, notes, retry and next call in " + theme, async () => {
       const page = await open(browser,theme);
       const saved = {view:"saved",call:"first",company:null,ready:false,failed:false};

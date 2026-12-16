@@ -1505,7 +1505,7 @@ impl Meetings {
             }
             if inner.prompt_prepares && matches!(inner.view, PanelView::Prompt { .. }) {
                 view["prompt"] = json!(inner.prompt_number);
-                view["earlierReady"] = json!(inner.earlier_ready);
+                if inner.earlier_mark { view["earlierMark"] = json!(inner.earlier_revision); }
             }
             view
         };

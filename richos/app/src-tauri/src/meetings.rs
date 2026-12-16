@@ -528,7 +528,7 @@ struct Inner {
     saved_until: Option<Instant>,
     prompt_prepares: bool,
     prompt_number: u64,
-    earlier_ready: bool,
+    earlier_mark: bool,
     earlier_revision: u64,
 }
 
@@ -629,7 +629,7 @@ pub fn start(app: &AppHandle) {
             saved_until: None,
             prompt_prepares: false,
             prompt_number: 0,
-            earlier_ready: false,
+            earlier_mark: false,
             earlier_revision: 0,
         }),
     });
@@ -1041,7 +1041,7 @@ impl Meetings {
             }
             inner.view = view;
             inner.prompt_number += 1;
-            inner.earlier_ready = false;
+            inner.earlier_mark = false;
             // A new choice takes effect on the next prompt, never mid-call.
             inner.prompt_prepares = matches!(inner.view, PanelView::Prompt { .. })
                 && inner.help.choice.unwrap_or_default().prepares();
@@ -2667,7 +2667,7 @@ pub(crate) fn refresh_earlier(app: &AppHandle) {
         let mut inner = m.inner.lock().unwrap();
         if !inner.prompt_prepares || !matches!(inner.view, PanelView::Prompt { .. }) {return;}
         inner.earlier_revision += 1;
-        let was_ready = std::mem::take(&mut inner.earlier_ready);
+        let was_ready = std::mem::take(&mut inner.earlier_mark);
         (inner.prompt_number,inner.earlier_revision,was_ready)
     };
     if was_ready {
@@ -2675,11 +2675,11 @@ pub(crate) fn refresh_earlier(app: &AppHandle) {
     }
     std::thread::spawn(move || {
         let Some(calls) = crate::call_filing_host::get(&m.app) else {return};
-        if !calls.prepared_list(number) {return;}
+        if !calls.prepared_list(number) || m.prompt_lead(number).is_none() {return;}
         let mut inner = m.inner.lock().unwrap();
         if inner.prompt_number != number || inner.earlier_revision != revision ||
             !matches!(inner.view, PanelView::Prompt { .. }) {return;}
-        inner.earlier_ready = true;
+        inner.earlier_mark = true;
         drop(inner);
         logged("earlier calls", m.app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
     });
@@ -2696,9 +2696,15 @@ pub(super) fn earlier_event(app: &AppHandle, prompt: u64) -> Option<Option<Strin
 }
 
 #[richos_command::command]
-pub fn meeting_earlier(app: AppHandle, prompt: u64) -> Result<(), String> {
+pub fn meeting_earlier(app: AppHandle, prompt: u64, revision: Option<u64>) -> Result<Option<serde_json::Value>, String> {
+    if let Some(revision) = revision {
+        if let Some(page) = meetings(&app)?.open_preparation(prompt, revision) {
+            return Ok(Some(page));
+        }
+    }
     earlier_event(&app, prompt).ok_or("This meeting prompt has changed.")?;
-    open_call_window(app, "earlier-calls", serde_json::json!(prompt))
+    open_call_window(app, "earlier-calls", serde_json::json!(prompt))?;
+    Ok(None)
 }
 
 /// Open the notes from the panel: the main window comes forward on the call where it lives.
@@ -2893,7 +2899,9 @@ pub fn meeting_set_help(app: AppHandle, level: HelpLevel) -> Result<MeetingState
         }
         inner.comparison_pending = false;
     }
-    if !level.briefs() {m.cancel_notices();m.reset_briefing();}
+    if !level.briefs() {m.cancel_notices();}
+    m.reset_briefing();
+    refresh_earlier(&app);
     crate::chat_list::record("RichBrief preference", "saved", None);
     m.publish_state();
     if matches!(m.inner.lock().unwrap().view, PanelView::Comparison { .. }) {
