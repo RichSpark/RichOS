@@ -297,7 +297,8 @@ async function main() {
     assert((await page.locator("#bp-calendar-status").innerText()).includes("Finish in your browser."));
     await primary.click({clickCount:1});
     assertEqual(await primary.innerText(),"Connect calendar");
-    await page.locator(".rb-next-demo .fl-earlier").filter({hasText:"not prepared"}).waitFor();
+    assertEqual(await page.locator(".rb-next-demo .fl-earlier").innerText(),"Earlier calls");
+    assert(!(await page.locator(".rb-next").innerText()).includes("not prepared"));
     await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({calendarAccounts:["me@example.test"],recording:true,startedAt:Date.now()}));
     const control = page.locator("#bp-calendar");
     await page.getByRole("button",{name:"Disconnect",exact:true}).waitFor();

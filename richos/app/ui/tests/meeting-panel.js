@@ -214,7 +214,11 @@ async function main() {
   await run.check("Earlier calls uses the current prompt without accepting or declining", async () => {
     const page = await open(browser);
     await say(page, "meeting-panel", {...UNSCHEDULED, prompt:7});
-    assertEqual(await text(page, ".fl-earlier"), "Earlier calls · not prepared");
+    assertEqual(await text(page, ".fl-earlier"), "Earlier calls");
+    assert(await page.locator(".fl-actions").evaluate(row => {
+      const buttons = [...row.querySelectorAll("button")];
+      return buttons.length === 3 && buttons.every(b => b.offsetTop === buttons[0].offsetTop && b.scrollWidth <= b.clientWidth);
+    }), "All three prompt actions should fit on one line");
     await page.click(".fl-earlier");
     const startsAt = new Date().setHours(9,0,0,0);
     await say(page, "meeting-panel", {...SCHEDULED, startsAt, prompt:8});

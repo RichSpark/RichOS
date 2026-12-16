@@ -107,8 +107,7 @@ window.RichBriefChoices = (() => {
         add(details, "b", meeting ? "Your next call: " : "Example without a calendar");
         if (meeting) details.append(title);
         const prepares = active !== "on-demand";
-        add(next, "p", prepares && !calendar ? "The prompt offers Take Notes and reads Earlier calls · not prepared, because no calendar is connected." :
-          prepares ? "The prompt offers Take Notes and Earlier calls. Nothing prepared shows until you press it." :
+        add(next, "p", prepares ? "The prompt offers Take Notes and Earlier calls. Nothing prepared shows until you press it." :
           "The prompt offers Take Notes and Not this one. You can ask Rich about earlier calls at any time.");
         const demo = add(next, "div");
         demo.className = "rb-next-demo";
@@ -117,7 +116,7 @@ window.RichBriefChoices = (() => {
         demo.innerHTML = '<div class="fl-body"><img src="assets/app-icons/richbrief-128.png" width="50" height="50" alt=""><div class="fl-text"><p class="fl-app-name">RichBrief</p><p class="fl-title"></p><p class="fl-sub">Starts in 1 minute.</p><div class="fl-actions"><span class="desk-btn desk-btn--primary">Take Notes</span><span class="desk-btn">Not this one</span></div></div></div>';
         demo.querySelector(".fl-title").textContent = title;
         if (!calendar) demo.querySelector(".fl-sub").textContent = "No calendar entry.";
-        if (prepares) add(demo.querySelector(".fl-actions"), "span", calendar ? "Earlier calls" : "Earlier calls · not prepared").className = "desk-btn fl-earlier";
+        if (prepares) add(demo.querySelector(".fl-actions"), "span", "Earlier calls").className = "desk-btn fl-earlier";
       }
     }
     if (prior) picks.find(b => b.dataset.level === prior)?.focus({preventScroll:true});

@@ -425,12 +425,9 @@ window.RichMeetingPanel = (function () {
     clearTimeout(doneTimer);
     doneTimer = setTimeout(function () { invoke("meeting_question_done"); }, 6000);   // it leaves by itself
   }
-  function earlierLabel() {
-    return state.earlierReady ? "Earlier calls" : "Earlier calls · not prepared";
-  }
   function promptCard() {
     const actions = [{ label: "Take Notes", act: "take", primary: true }, { label: "Not this one", act: "aside" }];
-    if (state.prompt) actions.push({ label: earlierLabel(), act: "earlier" });
+    if (state.prompt) actions.push({ label: "Earlier calls", act: "earlier" });
     const time = state.startsAt && new Date(state.startsAt).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"});
     const title = time ? time + " · " + state.title : state.title;
     card(title, state.sub, actions, true, companyLine(state.filing));
@@ -485,8 +482,6 @@ window.RichMeetingPanel = (function () {
       case "prompt":
         if (prev.view === "prompt" && prev.number === state.number && prev.title === state.title && prev.startsAt === state.startsAt && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
           // A completed local lookup must not take focus or unfold a set-aside prompt.
-          const earlier = fl.querySelector(".fl-earlier");
-          if (earlier) earlier.textContent = earlierLabel();
           return;
         }
         picking = false;
