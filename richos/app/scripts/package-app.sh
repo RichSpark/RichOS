@@ -382,6 +382,12 @@ verify_bundle() {
       if ! printf '%s' "$ents" | grep -q 'com.apple.security.device.audio-input'; then
         failures+=("com.apple.security.device.audio-input is not in the signed entitlements — under the hardened runtime the app cannot open the microphone at all")
       fi
+      if ! printf '%s' "$ents" | plutil -extract 'com\.apple\.security\.personal-information\.calendars' raw - 2>/dev/null | grep -qx true; then
+        failures+=("com.apple.security.personal-information.calendars is not enabled in the signed entitlements")
+      fi
+      if ! /usr/libexec/PlistBuddy -c 'Print :NSCalendarsFullAccessUsageDescription' "$app/Contents/Info.plist" 2>/dev/null | grep -q '[^[:space:]]'; then
+        failures+=("the signed app is missing the Calendar Full Access usage description")
+      fi
 
       # THE DESIGNATED REQUIREMENT — the only property the certificate was bought
       # for. macOS stores this expression against every permission it grants, so
