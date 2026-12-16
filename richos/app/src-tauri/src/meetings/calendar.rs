@@ -27,6 +27,15 @@ enum Stage {
     Staged,
 }
 
+// Only the choice survives, never an OS grant. A revoked calendar must still
+// match its saved target. A replacement must sync into a separate slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct AppleResume {
+    manage: bool,
+    changing: bool,
+    restore: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Connection {
@@ -34,6 +43,8 @@ pub struct Connection {
     vendor: String,
     stage: Stage,
     changing: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reopened: bool,
     manage: bool,
     account: Option<String>,
     // Changing access on the selected calendar is distinct from switching
@@ -53,6 +64,14 @@ pub struct Connection {
 }
 
 impl Connection {
+    fn pending_apple(&self) -> Option<AppleResume> {
+        (self.vendor == "apple" && self.stage == Stage::Denied).then_some(AppleResume {
+            manage: self.manage,
+            changing: self.changing,
+            restore: self.staged,
+        })
+    }
+
     fn accepts(&self, accounts: &[String]) -> bool {
         matches!(accounts, [account] if self.account.as_ref() == Some(account) &&
             self.expected.as_ref().is_none_or(|email| email.eq_ignore_ascii_case(account)))
@@ -119,7 +138,7 @@ impl Meetings {
 
     // A process holds no app lock while waiting for a browser or network. Cancel
     // invalidates the generation before returning to the UI. A late result loses.
-    fn connect_worker(&self, id: u64, slot: u64, consent: bool) {
+    pub(super) fn connect_worker(&self, id: u64, slot: u64, consent: bool) {
         let zone = zone_for(&self.corpus_root(), slot);
         let stage = self
             .run_connection(id, slot, &zone, consent)
@@ -133,6 +152,7 @@ impl Meetings {
         // expired, continue the same click in the browser. A failed replacement
         // must instead leave the working account selected and offer Reconnect.
         if stage == Stage::Expired
+            && !inner.connect.reopened
             && !consent
             && inner.help.calendar_off
             && inner.help.calendar_slot == slot
@@ -187,6 +207,13 @@ impl Meetings {
                 inner.calendar_reconnect_failed = None;
             }
         }
+        if outcome == Stage::Denied && inner.connect.vendor == "apple" && !inner.connect.reopened {
+            inner.connect.stage = outcome;
+            let pending = inner.connect.pending_apple();
+            if set_resume(self, &mut inner, pending).is_err() {
+                outcome = Stage::Failed;
+            }
+        }
         let mut actions = Vec::new();
         if outcome == Stage::Ready || (outcome == Stage::Expired && !inner.connect.changing) {
             inner.calendar.clear();
@@ -197,6 +224,7 @@ impl Meetings {
         if outcome == Stage::Ready {
             inner.connect = Connection::default();
         }
+        let reopened = inner.connect.reopened;
         drop(inner);
         self.apply(actions);
         if outcome == Stage::Ready {
@@ -217,19 +245,19 @@ impl Meetings {
         self.invalidate_invites();
         self.publish_state();
         drop(self.app.emit("meeting-agenda-changed", ()));
-        if matches!(outcome, Stage::Denied | Stage::Admin | Stage::Nomailbox | Stage::Noread) {
+        if !reopened && matches!(outcome, Stage::Denied | Stage::Admin | Stage::Nomailbox | Stage::Noread) {
             return_to_settings(&self.app);
         }
     }
 
     fn run_connection(&self, id: u64, slot: u64, zone: &Path, consent: bool) -> Option<Stage> {
-        let (vendor, manage) = {
+        let (vendor, manage, reopened) = {
             let inner = self.inner.lock().unwrap();
             if !inner.connect.live(id) { return None; }
-            (inner.connect.vendor.clone(), inner.connect.manage)
+            (inner.connect.vendor.clone(), inner.connect.manage, inner.connect.reopened)
         };
         if vendor == "apple" {
-            let result = super::apple::refresh(zone, consent, manage);
+            let result = super::apple::refresh(zone, consent, manage, !reopened);
             let mut inner = self.inner.lock().unwrap();
             if !inner.connect.live(id) { return None; }
             inner.connect.account = result["accountId"].as_str().map(str::to_owned);
@@ -426,7 +454,7 @@ pub(super) fn expired(inner: &Inner) -> bool {
     inner.connect.stage == Stage::Expired && !inner.connect.changing
 }
 pub(super) fn sync_health(inner: &mut Inner, expired: bool) {
-    if !inner.connect.busy() && expired {
+    if !inner.connect.busy() && expired && inner.connect.vendor != "apple" {
         inner.connect = Connection {
             stage: Stage::Expired,
             account: inner.calendar_accounts.first().cloned(),
@@ -460,6 +488,50 @@ fn split_vendor(action: &str) -> (Option<&str>, &str) {
     }
 }
 
+fn set_resume(m: &Meetings, inner: &mut Inner, pending: Option<AppleResume>) -> Result<(), String> {
+    if inner.help.apple_resume == pending {
+        return Ok(());
+    }
+    let help = Help { apple_resume: pending, ..inner.help };
+    save_preferences(&m.marker, inner.system_audio_seen, inner.monitor.paused(), help)
+        .map_err(|_| "The calendar setting couldn’t be saved. Try again.".to_string())?;
+    inner.help = help;
+    Ok(())
+}
+
+impl AppleResume {
+    fn connection(self, selected: u64) -> Result<Connection, String> {
+        Ok(Connection {
+            vendor: "apple".into(),
+            stage: Stage::Checking,
+            changing: self.changing,
+            reopened: true,
+            manage: self.manage,
+            staged: self.restore,
+            slot: if self.restore { selected } else { fresh_slot()? },
+            // Attempt zero is reserved for launch. Interactive attempts start at one.
+            started: Some(Instant::now()),
+            ..Default::default()
+        })
+    }
+}
+
+pub(super) fn resume_apple(m: &Meetings) -> Option<(u64, bool)> {
+    let mut inner = m.inner.lock().unwrap();
+    let pending = inner.help.apple_resume?;
+    // Consume before accessing EventKit. No later launch can silently retry a
+    // failed or declined switch, even if the app quits during the first sync.
+    inner.return_to_calendar = true;
+    let mut c = pending.connection(inner.help.calendar_slot).ok()?;
+    let slot = c.slot;
+    if set_resume(m, &mut inner, None).is_err() {
+        c.stage = Stage::Failed;
+    }
+    diagnostic(&c);
+    inner.connect = c;
+    inner.connect.busy().then_some((slot, !pending.restore))
+}
+
 pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, String> {
     if action == "apple-resume" {
         if m.inner.lock().unwrap().calendar_recovery.contains_key("apple") {
@@ -468,6 +540,20 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         return Ok(m.state());
     }
     if action == "apple-privacy" {
+        {
+            let mut inner = m.inner.lock().unwrap();
+            let pending = if let Some(choice) = inner.connect.pending_apple() {
+                choice
+            } else if inner.calendar_vendor.as_deref() == Some("apple")
+                && !inner.help.calendar_off && !inner.connect.busy()
+                && inner.calendar_recovery.contains_key("apple")
+            {
+                AppleResume { manage: inner.help.calendar_can_edit, changing: false, restore: true }
+            } else {
+                return Err("The calendar changed. Try again.".into());
+            };
+            set_resume(&m, &mut inner, Some(pending))?;
+        }
         let ok = Command::new("/usr/bin/open")
             .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
             .status().is_ok_and(|status| status.success());
@@ -475,8 +561,9 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         return Ok(m.state());
     }
     let mut inner = m.inner.lock().unwrap();
-    let c = &mut inner.connect;
     if action == "cancel" {
+        set_resume(&m, &mut inner, None)?;
+        let c = &mut inner.connect;
         if c.cancelable() {
             c.stage = Stage::Idle;
             diagnostic(c);
@@ -486,7 +573,7 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         m.publish_state();
         return Ok(m.state());
     }
-    if c.busy() || inner.calendar_reconnecting.is_some() {
+    if inner.connect.busy() || inner.calendar_reconnecting.is_some() {
         return Err("Finish signing in first.".into());
     }
     let change = !inner.help.calendar_off
@@ -533,6 +620,7 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         "reconnect" if !change || inner.connect.changing => true,
         _ => return Err("The calendar changed. Try again.".into()),
     };
+    set_resume(&m, &mut inner, None)?;
     if action == "access" && covers(inner.help, manage) {
         let help = Help {
             calendar_can_edit: manage,
@@ -569,6 +657,7 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
             Stage::Checking
         },
         changing: change,
+        reopened: false,
         granted: false,
         expected: match action {
             "access" => inner.calendar_accounts.first().cloned(),
@@ -597,6 +686,31 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_reopen_preserves_the_choice_but_never_borrows_the_selected_slot_or_grant() {
+        for manage in [false, true] {
+            for changing in [false, true] {
+                let mut c = Connection {
+                    vendor: "apple".into(), stage: Stage::Denied, manage, changing,
+                    ..Default::default()
+                };
+                let choice = c.pending_apple().unwrap();
+                let saved = Help { calendar_slot: 71, apple_resume: Some(choice), ..Default::default() };
+                let mut loaded: Help = serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
+                let check = loaded.apple_resume.take().unwrap().connection(loaded.calendar_slot).unwrap();
+                assert!(check.live(0) && check.reopened && !check.granted);
+                assert_ne!(check.slot, 71);
+                assert_eq!((check.manage, check.changing), (manage, changing));
+                assert!(serde_json::to_value(loaded).unwrap().get("appleResume").is_none());
+                c.vendor = "microsoft".into();
+                assert!(c.pending_apple().is_none());
+            }
+        }
+        let restore = AppleResume { manage: false, changing: false, restore: true };
+        let c = restore.connection(71).unwrap();
+        assert!(c.staged && c.slot == 71 && !c.manage);
+    }
 
     #[test]
     fn explicit_calendar_provider_only_accepts_known_sources() {

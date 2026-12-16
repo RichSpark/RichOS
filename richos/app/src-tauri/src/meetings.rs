@@ -162,6 +162,8 @@ struct Help {
     calendar_slot: u64,
     calendar_can_edit: bool,
     calendar_edit_granted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    apple_resume: Option<calendar::AppleResume>,
     count_after: u64,
     count_shown: Option<u64>,
 }
@@ -210,6 +212,8 @@ pub struct MeetingState {
     pub calendar_off: bool,
     #[serde(rename = "calendarConnect")]
     pub calendar_connect: calendar::Connection,
+    #[serde(rename = "returnToCalendar", skip_serializing_if = "std::ops::Not::not")]
+    pub return_to_calendar: bool,
     #[serde(rename = "calendarManaged")]
     pub calendar_managed: bool,
     #[serde(rename = "calendarCanEdit")]
@@ -501,6 +505,7 @@ struct Inner {
     /// The synced calendar's meetings that may prompt, as of the last refresh.
     calendar: Vec<CalendarMeeting>,
     connect: calendar::Connection,
+    return_to_calendar: bool,
     calendar_accounts: Vec<String>,
     calendar_vendor: Option<String>,
     calendar_recovery: BTreeMap<String, Vec<String>>,
@@ -603,6 +608,7 @@ pub fn start(app: &AppHandle) {
             level: None,
             calendar: Vec::new(),
             connect: calendar::Connection::default(),
+            return_to_calendar: false,
             calendar_accounts: vec![], calendar_vendor: None,
             calendar_recovery: BTreeMap::new(),
             calendar_reconnecting: None,
@@ -624,6 +630,7 @@ pub fn start(app: &AppHandle) {
             earlier_revision: 0,
         }),
     });
+    let apple_resume = calendar::resume_apple(&meetings);
     app.manage(meetings.clone());
     meetings.invalidate_invites();
     meetings.publish_checks();
@@ -687,6 +694,11 @@ pub fn start(app: &AppHandle) {
         .spawn(move || {
             let mut known = BTreeMap::new();
             let mut instances = BTreeMap::new();
+            // Finish an interrupted connection before the normal refresh can
+            // write the same Apple snapshot or overwrite its recovery status.
+            if let Some((slot, fresh)) = apple_resume {
+                calendar.connect_worker(0, slot, fresh);
+            }
             let mut last_slot = 0;
             loop {
                 let started = Instant::now();
@@ -740,7 +752,7 @@ impl Meetings {
         recovery.retain(|vendor, _| vendors.contains(&vendor.as_str()));
         instances.retain(|vendor, _| vendors.contains(&vendor.as_str()));
         if slot != 0 && vendors == ["apple"] {
-            let report = apple::refresh(&zone, false, false);
+            let report = apple::refresh(&zone, false, false, false);
             let failed = report["stage"] != "ready";
             let ids = if failed { vec![] } else { vec!["mac".to_owned()] };
             instances.insert("apple".into(), ids);
@@ -1077,6 +1089,7 @@ impl Meetings {
             apple_calendar_permission: None,
             calendar_off: inner.help.calendar_off,
             calendar_connect: inner.connect.clone(),
+            return_to_calendar: false,
             calendar_managed: inner.help.calendar_slot != 0,
             calendar_can_edit: inner.help.calendar_can_edit,
             calendar_edit_granted: inner.help.calendar_edit_granted || inner.help.calendar_can_edit,
@@ -2935,7 +2948,7 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
         if calendar::busy(&inner) { return Err("Finish signing in first.".into()); }
         if inner.calendar_accounts.is_empty() { return Err("No calendar is connected.".into()); }
         if inner.calendar_reconnecting.is_some() { return Err("Finish signing in first.".into()); }
-        let help = Help { calendar_off: !enabled, ..inner.help };
+        let help = Help { calendar_off: !enabled, apple_resume: None, ..inner.help };
         if help == inner.help {
             drop(inner);
             return Ok(m.state());
@@ -2993,9 +3006,10 @@ pub fn meeting_state(app: AppHandle) -> MeetingState {
         Ok(m) => {
             let mut state = m.state();
             state.apple_calendar_permission = Some(apple::permission());
+            state.return_to_calendar = std::mem::take(&mut m.inner.lock().unwrap().return_to_calendar);
             state
         }
-        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
+        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
     }
 }
 

@@ -40,7 +40,7 @@ fn selection(zone: &Path) -> Option<Value> {
     Some(json!({"target":old["target"].as_str()?, "account":old["accountId"].as_str()?}))
 }
 
-pub(super) fn refresh(zone: &Path, connect: bool, manage: bool) -> Value {
+pub(super) fn refresh(zone: &Path, connect: bool, manage: bool, prompt: bool) -> Value {
     let mut input = if connect {
         json!({})
     } else {
@@ -49,7 +49,9 @@ pub(super) fn refresh(zone: &Path, connect: bool, manage: bool) -> Value {
         };
         saved
     };
-    input["connect"] = json!(connect);
+    // A fresh selection after a restart has no existing snapshot, but must never
+    // show another permission prompt, even if the OS permission was reset.
+    input["connect"] = json!(connect && prompt);
     input["manage"] = json!(manage);
     let mut result = request(&input).unwrap_or(json!({"stage":"failed"}));
     if result["stage"] == "ready" {
@@ -162,7 +164,7 @@ mod tests {
     fn missing_selection_never_calls_eventkit_and_target_is_bound_to_saved_calendar() {
         let zone = std::env::temp_dir().join(richos_core::util::new_id("calendar"));
         assert!(selection(&zone).is_none());
-        assert_eq!(refresh(&zone, false, true)["stage"], "failed");
+        assert_eq!(refresh(&zone, false, true, false)["stage"], "failed");
         let snapshot = json!({"accountId":"iCloud · Work","target":"work-id",
             "events":[{"title":"Do not pass to EventKit"}]});
         meeting_calendar::replace_apple_snapshot(&zone, &snapshot).unwrap();
