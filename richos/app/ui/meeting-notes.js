@@ -135,6 +135,7 @@
   function calendarIcon(parent, kind) {
     const svg = $("bp-calendar-l").firstElementChild.cloneNode(false);
     const paths = {
+      lock:["M8 11V7a4 4 0 0 1 8 0v4","M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z"],
       read:["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"],
       manage:["M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z","m15 5 4 4"],
       check:["M20 6 9 17l-5-5"], go:["m9 18 6-6-6-6"]
@@ -154,15 +155,105 @@
   }
   const accessLabel = edit => edit ? "Read and manage events" : "Read only";
 
+  const CAL_SRC_LINE = {
+    google: "Gmail or Google Workspace. You sign in to Google in your browser.",
+    microsoft: "Work, school or personal, also if you use Outlook only in a browser. You sign in to Microsoft in your browser.",
+    apple: "The calendars already in Calendar on this Mac, from any account. macOS asks first. No browser.",
+  };
+  const CAL_NOTICE = {
+    google: ["your primary and shared calendars, private events included: titles, times, locations, descriptions, guests and links.", "go to Google, which can notify guests."],
+    microsoft: ["your Outlook calendars and the ones shared with you, private events included: titles, times, locations, descriptions, guests and links.", "go to Microsoft, which can notify guests."],
+    apple: ["the calendars in Calendar on this Mac, from every account set up there, private events included: titles, times, locations, descriptions, guests and links.", "are saved in Calendar on this Mac. It syncs them to each calendar’s account, which can notify guests."],
+  };
+  const sources = {
+    google:{name:"Google Calendar", who:"Google", where:"your primary calendar"},
+    microsoft:{name:"Microsoft Outlook", who:"Microsoft", where:"your main Outlook calendar"},
+    apple:{name:"Apple Calendar", who:"macOS", where:"Calendar on this Mac"},
+  };
+  const activeSource = () => st?.calendarVendor || "google";
+
+  function sourceChoices(parent, current, connected) {
+    const selected = calendarPick.source;
+    const ask = part(parent,"div","","rb-cal-ask rb-cal-src" + (selected ? " is-folded" : ""));
+    ask.tabIndex = -1;
+    ask.setAttribute("role","group");
+    ask.setAttribute("aria-labelledby","rb-cal-sq");
+    const head = part(ask,"p","","rb-cal-qrow");
+    part(head,"b","Which calendar should Rich use?").id = "rb-cal-sq";
+    if (!selected) part(head,"small","Choose one to continue","rb-pill is-tint").id = "rb-cal-need";
+    const list = selected ? part(head,"span","","rb-cal-chips") : part(ask,"div","","rb-cal-srcs");
+    for (const [key,source] of Object.entries(sources)) {
+      const cur = connected && activeSource() === key;
+      const fixed = cur && key === "apple";
+      const card = part(list,fixed ? (selected ? "span" : "div") : "button","",selected
+        ? "rb-chip rb-cal-chip" + (fixed ? " is-cur" : selected === key ? " on" : "")
+        : "rb-choice rb-cal-source" + (cur ? " is-current" : ""));
+      if (cur) card.setAttribute("aria-current","true");
+      if (!fixed) {
+        card.type = "button";
+        card.dataset.action = "source";
+        card.dataset.src = key;
+        card.setAttribute("aria-pressed",String(selected === key));
+      }
+      if (selected) {
+        if (selected === key) calendarIcon(card,"check");
+        card.append(source.name + (cur ? " · Current" : ""));
+        continue;
+      }
+      const label = part(card,"span","","rb-choice-h");
+      part(label,"strong",source.name);
+      if (cur) {
+        const mark = part(label,"small","","rb-pill is-yours rb-cal-cur");
+        calendarIcon(mark,"check");
+        mark.append("Current");
+      }
+      if (!fixed) {
+        const dot = part(label,"span","","rb-cal-dot");
+        dot.setAttribute("aria-hidden","true");
+        calendarIcon(dot,"check");
+      }
+      part(card,"span",!cur ? CAL_SRC_LINE[key] : fixed ? "In use: " + current + "." :
+        "In use: " + current + ". Choose it to use another " + source.who + " account.","rb-choice-p");
+      if (fixed) {
+        const go = part(card,"span","","rb-choice-go is-note");
+        calendarIcon(go,"check");
+        go.append("Rich uses this now");
+      }
+    }
+    if (selected) return;
+    ask.setAttribute("aria-describedby","rb-cal-also");
+    const also = part(ask,"p","","rb-cal-also");
+    also.id = "rb-cal-also";
+    part(also,"strong","Your Google or Outlook account may also be in Calendar on this Mac.");
+    also.append(" Pick one way in. Directly, Rich can invite guests and Google or Microsoft confirms each change. Through Apple Calendar, changes are saved on this Mac and Calendar syncs them. Either way, each meeting prompts you once.");
+    ask.focus({preventScroll:true});
+  }
+
+  function choiceFooter(parent, kind, text) {
+    const footer = part(parent,"p","","rb-cal-foot"), line = part(footer,"span","");
+    part(line,"strong",kind === "connect" ? "Nothing is connected until you choose." : "Nothing changes until you choose.");
+    line.append(" " + text);
+    const back = part(footer,"button","Back","desk-btn");
+    back.type = "button";
+    back.dataset.action = "back";
+    back.setAttribute("aria-keyshortcuts","Escape");
+  }
+
   function askCalendar(parent, kind, current, connected, granted) {
-    const access = kind === "access", saved = kind === "connect" && st.calendarOff && st.calendarManaged && current;
+    const access = kind === "access", choose = kind === "connect" || kind === "change";
+    const src = choose ? calendarPick.source : activeSource();
+    if (choose) sourceChoices(parent,current,connected);
+    if (!src) return choiceFooter(parent,kind,"Choose a calendar, then what Rich can do with it.");
+    const apple = src === "apple", {who,where} = sources[src];
+    const saved = kind === "connect" && !apple && st.calendarOff && st.calendarManaged && current && activeSource() === src;
+    connected = connected && activeSource() === src;
     const ask = part(parent,"div","","rb-cal-ask");
     ask.tabIndex = -1;
     ask.setAttribute("role","group");
     ask.setAttribute("aria-labelledby","rb-cal-q");
-    ask.setAttribute("aria-describedby","rb-cal-need rb-cal-notice");
+    ask.setAttribute("aria-describedby","rb-cal-need rb-cal-notice" + (apple ? " rb-cal-os" : ""));
     const head = part(ask,"p","","rb-cal-qrow");
-    part(head,"b",access ? "Change what Rich can do with " + current : "What can Rich do with your calendar?").id = "rb-cal-q";
+    part(head,"b",access ? "Change what Rich can do with " + (apple ? where : current) : "What can Rich do with your calendar?").id = "rb-cal-q";
     part(head,"small",access ? "Choose to change it" : "Choose one to continue","rb-pill is-tint").id = "rb-cal-need";
     // Both a new grant and a choice covered by an existing grant start here.
     const notice = part(ask,"div","","rb-cal-notice");
@@ -180,10 +271,10 @@
     };
     const facts = part(notice,"dl","");
     for (const [label,text] of [
-      ["Reads","your primary and shared calendars, private events included: titles, times, locations, descriptions, guests and links."],
+      ["Reads",CAL_NOTICE[src][0]],
       ["Keeps","what it reads on this Mac."],
       ["Uses","it to prepare you for calls, name meetings in call prompts and handle your calendar requests."],
-      ["Sends","relevant details to the AI provider RichOS is set up to use, when needed. With Read and manage events, changes you approve go to Google, which can notify guests."],
+      ["Sends","relevant details to the AI provider RichOS is set up to use, when needed. With Read and manage events, changes you approve " + CAL_NOTICE[src][1]],
     ]) {
       const row = part(facts,"div","");
       part(row,"dt",label);
@@ -209,27 +300,33 @@
         mark.append("Current");
       }
       part(card,"span",edit
-        ? "Rich prepares for your calls. He can also create, move, edit or cancel events on your primary calendar. He asks you to approve each change first."
+        ? "Rich prepares for your calls. He can also create, move, edit or cancel events " + (apple ? "in Calendar on this Mac, new ones on your default calendar" : "on " + where) + ". He asks you to approve each change first."
         : "Rich prepares for your calls. Your calendar never changes.","rb-choice-p");
       const go = part(card,"span","","rb-choice-go rb-cal-pick-go" + (note ? " is-note" : ""));
       if (note) {
         calendarIcon(go,"check");
         go.append("Rich uses this now");
       } else {
-        const covered = !edit || granted;
-        part(go,"span",saved && covered ? "Check and reconnect" : access && covered ? "Switch now" : "Continue in Google","rb-link");
+        const covered = apple || !edit || granted;
+        part(go,"span",saved && covered ? "Check and reconnect" : access && covered ? "Switch now" : "Continue in " + who,"rb-link");
         calendarIcon(go,"go");
       }
     }
-    const footer = part(ask,"p","","rb-cal-foot"), line = part(footer,"span","");
-    part(line,"strong",kind === "connect" ? "Nothing is connected until you choose." : "Nothing changes until you choose.");
-    line.append(" " + (saved ? "A saved permission for " + current + " that matches your choice is checked here, without Google. Otherwise Google opens once in your browser."
-      : access ? granted ? "Google already allows both, so the switch takes effect at once, without Google." : "Google opens once in your browser for " + current + ". The account doesn’t change."
-      : kind === "change" ? "Google opens once in your browser, where you choose the account." : "Google opens once in your browser."));
-    const back = part(footer,"button","Back","desk-btn");
-    back.type = "button";
-    back.dataset.action = "back";
-    back.setAttribute("aria-keyshortcuts","Escape");
+    if (apple) {
+      const os = part(ask,"p","","rb-cal-os");
+      os.id = "rb-cal-os";
+      calendarIcon(os,"lock");
+      const words = part(os,"span","");
+      part(words,"strong",access ? "macOS already gives RichOS full access to your calendars." :
+        "macOS asks to give RichOS full access to your calendars, whichever you choose.");
+      words.append(" macOS has no read-only option for apps. With Read only, RichOS itself keeps Rich from adding, changing or deleting events.");
+    }
+    choiceFooter(ask,kind,apple ? (access ? "The switch takes effect at once." : "macOS asks once, in its own window. Nothing opens in your browser.")
+      : saved ? "A saved permission for " + current + " that matches your choice is checked here, without " + who + ". Otherwise " + who + " opens once in your browser."
+      : access ? granted ? who + " already allows both, so the switch takes effect at once, without " + who + "." : who + " opens once in your browser for " + current + ". The account doesn’t change."
+      : kind === "change" ? who + " opens once in your browser, where you choose the account."
+      : src === "microsoft" && kind === "connect" ? "Microsoft opens once in your browser. A work account may need an admin’s approval there."
+      : who + " opens once in your browser.");
     ask.focus({preventScroll:true});
   }
 
@@ -243,17 +340,23 @@
     const connected = !!current && !st.calendarOff && !recovery.length && (c.changing || stage !== "expired") && !calendarExpired;
     const managed = !!st?.calendarManaged, granted = st?.calendarEditGranted || st?.calendarCanEdit;
     const access = calendarAttempt?.kind === "access", change = c.changing && connected;
+    const vendor = calendarAttempt?.vendor || (stage !== "idle" && c.vendor) || activeSource();
+    const source = sources[vendor];
+    const apple = vendor === "apple", outlook = vendor === "microsoft";
     const busy = ["opening","waiting","checking"].includes(stage);
     if (busy) calendarPick = null;
     if (stage === "idle" && calendarAttempt && !changingCalendar && !st?.calendarOff && current) {
       calendarExpired = false;
       calendarNotice = calendarAttempt.edit && !st.calendarCanEdit ? "partial" :
         access ? (st.calendarCanEdit ? "widened" : "narrowed") : "";
-      if (calendarNotice === "narrowed") window.RichSettings?.toast?.("Rich no longer changes events. Google still lists the editing permission until you remove it in your Google Account.");
+      if (calendarNotice === "narrowed") window.RichSettings?.toast?.(apple ?
+        "Rich no longer changes events. macOS still lists Full Access for RichOS; RichOS keeps Rich to reading." : outlook ?
+        "Rich no longer changes events. Microsoft still lists the permission to change them until you remove it in your Microsoft account." :
+        "Rich no longer changes events. Google still lists the editing permission until you remove it in your Google Account.");
       calendarAttempt = null;
     }
     const kind = calendarPick?.kind;
-    const key = JSON.stringify([current,connected,managed,granted,st?.calendarCanEdit,c,kind,calendarNotice,calendarExpired,recovery]);
+    const key = JSON.stringify([current,connected,managed,granted,calendarPick?.source,st?.calendarVendor,st?.calendarCanEdit,c,kind,calendarNotice,calendarExpired,recovery]);
     if (row.calendarKey === key) return;
     const focused = row.contains(document.activeElement);
     row.revealCalendar = focused || row.classList.contains("is-back") || row.calendarBusy || !!kind;
@@ -268,9 +371,11 @@
       changeAccess.id = "bp-calendar-access";
       changeAccess.dataset.action = "access";
     }
-    row.querySelector(".rb-cal-ask")?.remove();
+    for (const node of row.querySelectorAll(".rb-cal-ask,.rb-cal-foot")) node.remove();
     row.querySelector(".rb-cal-acc")?.remove();
     row.classList.toggle("is-choose",!!kind);
+    const label = $("bp-calendar-l");
+    label.replaceChildren(label.firstElementChild, current && !st.calendarOff ? sources[activeSource()].name : "Calendar");
     if (connected) {
       const pill = part($("bp-calendar-l"),"small","","rb-pill is-tint rb-cal-acc");
       calendarIcon(pill,st.calendarCanEdit ? "manage" : "read");
@@ -288,7 +393,7 @@
       return;
     }
     let main = connected ? ["Disconnect","disconnect"] : ["Connect calendar","connect"];
-    let other = connected ? ["Change account","change"] : null;
+    let other = connected ? ["Change calendar","change"] : null;
     let lead = "", text = connected ? on : off, warning = false;
     const same = access ? "access didn’t change." : "the account didn’t change.";
     const keep = !change ? "" : access ? " Until then Rich keeps " + accessLabel(st.calendarCanEdit) + "." :
@@ -303,26 +408,46 @@
     if (busy) {
       main = stage === "checking" ? null : ["Cancel","cancel"];
       other = null;
-      if (stage === "opening") text = "Opening your browser…" + keep;
+      if (apple) {
+        main = null;
+        text = stage === "checking" ? "Checking your calendar…" : "Allow Full Access in the macOS window.";
+      } else if (stage === "opening") text = "Opening your browser…" + keep;
       else if (stage === "checking") text = access ? "Checking the new permission for " + current + "…" + keep :
         change ? (account ? "Checking the calendar" + account + "…" : "Checking your calendar…") + keep.replace("the new account is checked","it is checked") : "Checking your calendar…";
       else {
         lead = "Finish in your browser.";
+        if (outlook) {
+          const asks = "you to accept that RichBrief reads your calendars and the ones shared with you" +
+            (c.manage ? " and changes them" : "") + ": no email, no files." +
+            (c.manage ? " Rich changes events only on your main Outlook calendar, after you approve." : "");
+          text = access ? "If Microsoft asks for an account, choose " + current + ". Microsoft then asks " + asks + keep :
+            change ? "Sign in with the account Rich should use. Microsoft then asks " + asks + keep :
+            "Microsoft asks you to sign in, then asks " + asks + " A work account may need an admin’s approval first.";
+        } else {
         const asks = c.manage ? "for permission to read all calendars on it and to “See, create, change and delete events on Google Calendars that you own”: no email, no files. Rich changes events only on your primary calendar, after you approve." :
           "for permission to read all calendars on it: no changes to events, no email, no files.";
         text = (access ? "If Google asks for an account, choose " + current + ". Google then asks " :
           change ? "Choose the account Rich should use. Google then asks " : "Google asks which account to use, then ") +
           asks + keep + (change || c.manage ? "" : " Rich needs to read your invitations to prepare for your calls.");
+        }
       }
+    } else if (apple && ["denied","empty","readonly"].includes(stage)) {
+      lead = stage === "empty" ? "Calendar on this Mac has no calendars, so nothing was connected." :
+        stage === "readonly" ? "Rich can’t create events: Calendar has no writable default calendar." :
+        "macOS calendar access wasn’t allowed, so nothing was connected.";
+      text = stage === "denied" ? "Turn on Full Access for RichOS in System Settings, under Privacy & Security, then Calendars." :
+        stage === "empty" ? "Add your account in System Settings, under Internet Accounts, then check again. Or choose another calendar." : "";
+      retry("again","Check again");
+      other = ["Choose another calendar",connected ? "change" : "connect"];
     } else if (expired) {
       const address = current || recovery[0]?.account || c.account;
-      const reason = {denied:"Google access was not allowed",noread:"Google didn’t allow reading your calendars",timeout:"The browser step timed out",nobrowser:"Your browser didn’t open"}[stage];
+      const reason = {denied:source.who + " access was not allowed",noread:"Google didn’t allow reading your calendars",timeout:"The browser step timed out",nobrowser:"Your browser didn’t open"}[stage];
       lead = reason ? reason + ", so access for " + address + " is still expired." : "Access for " + address + " has expired.";
       text = "Rich can’t prepare your calls until you reconnect. Take Notes still works.";
       if (stage === "nobrowser") retry("again");
       else retry(managed ? "reconnect" : "workspace","Reconnect");
     } else switch (stage) {
-      case "denied": lead = "Google access" + account + " was not allowed" + (change ? ", so " + same : "."); break;
+      case "denied": lead = source.who + " access" + account + " was not allowed" + (change ? ", so " + same : "."); break;
       case "noread": lead = "Google didn’t allow reading your calendars" + (change ? ", so " + same : ", so nothing was connected."); break;
       case "timeout": lead = "The browser step timed out" + (change ? ", so " + same : "."); break;
       case "nobrowser":
@@ -330,10 +455,10 @@
         text = change ? on : "RichBrief couldn’t open your default browser, so nothing was connected.";
         retry("again");
         break;
-      case "unavailable": lead = "Google Calendar setup isn’t available in this build."; break;
+      case "unavailable": lead = source.name + " setup isn’t available in this build."; break;
       case "failed":
         lead = change ? "We couldn’t check the calendar" + account + ", so " + same : "We couldn’t check your calendar.";
-        text = change ? on : account ? "Google allowed access" + account + ", but reading the calendar failed. Not connected yet." : "Not connected yet.";
+        text = change ? on : account ? source.who + " allowed access" + account + ", but reading the calendar failed. Not connected yet." : "Not connected yet.";
         retry("retry");
         break;
       case "expired":
@@ -341,8 +466,8 @@
         retry(access ? "access" : "change","Reconnect");
         break;
       case "wrongaccount":
-        lead = "Google returned " + c.account + ", not " + current + ", so nothing changed.";
-        text = "To use another account, choose Change account. " + on;
+        lead = source.who + " returned " + c.account + ", not " + current + ", so nothing changed.";
+        text = "To use another account, choose Change calendar. " + on;
         break;
       default:
         if (connected) lead = {partial:"Google allowed reading only, so Rich can’t change events.",narrowed:"Rich no longer changes events.",widened:"Rich can change events again, each only after you approve it."}[calendarNotice] || "";
@@ -378,6 +503,11 @@
     let action = opener?.dataset.action;
     if (!action || changingCalendar || e.detail > 1) return;
     if (action === "back") return calendarBack();
+    if (action === "source" && calendarPick) {
+      calendarPick.source = opener.dataset.src;
+      paintPage();
+      return;
+    }
     const workspace = action === "connect" && st?.calendarOff && !st.calendarManaged && st.calendarAccounts?.length;
     if (["connect","reconnect","change","access"].includes(action) && !workspace) {
       calendarPick = {kind:action,opener};
@@ -399,7 +529,9 @@
         if (action === "cancel") calendarAttempt = null;
         else if (action !== "retry") {
           const kind = action.split("-")[0];
-          calendarAttempt = {kind,action,edit:action.endsWith("-manage")};
+          const vendor = calendarPick ? (calendarPick.source || activeSource()) : (calendarAttempt?.vendor || activeSource());
+          calendarAttempt = {kind,action,vendor,edit:action.endsWith("-manage")};
+          if ((kind === "connect" || kind === "change") && (vendor !== "google" || activeSource() !== "google")) action = vendor + ":" + action;
           calendarExpired = kind === "reconnect";
           calendarNotice = "";
         }

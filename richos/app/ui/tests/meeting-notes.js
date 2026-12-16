@@ -263,7 +263,10 @@ async function main() {
     const primary = page.locator("#bp-calendar");
     assertEqual(await primary.innerText(),"Connect calendar");
     await primary.click();
-    const ask = page.locator(".rb-cal-ask");
+    assertEqual(await page.locator(".rb-cal-source strong").allTextContents(),["Google Calendar","Microsoft Outlook","Apple Calendar"]);
+    assertEqual(await page.locator(".rb-cal-pick").count(),0);
+    await page.click(".rb-cal-source[data-src=google]");
+    const ask = page.locator(".rb-cal-ask:not(.rb-cal-src)");
     assert((await ask.innerText()).includes("Choose one to continue"));
     assertEqual(await ask.locator("button.rb-choice").count(),2);
     assertEqual(await ask.locator("[aria-current]").count(),0);
@@ -288,6 +291,7 @@ async function main() {
     assert(await ask.isHidden());
     assert(await primary.evaluate(el=>el === document.activeElement));
     await primary.click();
+    await page.click(".rb-cal-source[data-src=google]");
     await page.click(".rb-choice[data-access=read]");
     assertEqual(await primary.innerText(),"Cancel");
     assert((await page.locator("#bp-calendar-status").innerText()).includes("Finish in your browser."));
@@ -310,11 +314,35 @@ async function main() {
     await page.close();
   });
 
+  await run.check("A source choice alone never requests access and each provider receives the selected permission", async () => {
+    for (const src of ["microsoft","apple"]) {
+      const page = await open(src === "apple" ? "light" : "dark",{});
+      await page.click("#nr-brief");
+      await page.click("#cc-settings");
+      await page.click("#bp-calendar");
+      await page.click(".rb-cal-source[data-src=google]");
+      await page.click(".rb-cal-chip[data-src=" + src + "]");
+      assertEqual(await page.locator(".rb-cal-chip[aria-pressed=true]").count(),1);
+      assertEqual(await page.locator(".rb-cal-pick[aria-current]").count(),0);
+      assertEqual(await page.locator(".rb-cal-pick .rb-link").allTextContents(),Array(2).fill(src === "apple" ? "Continue in macOS" : "Continue in Microsoft"));
+      assert((await page.locator("#rb-cal-notice").innerText()).includes(src === "apple" ? "Calendar on this Mac" : "Microsoft"));
+      if (src === "apple") assert((await page.locator("#rb-cal-os").innerText()).includes("no read-only option"));
+      assertEqual((await calls(page)).filter(c=>c.cmd==="meeting_connect_calendar"),[]);
+      await page.click(".rb-cal-pick[data-access=manage]");
+      assertEqual((await calls(page)).filter(c=>c.cmd==="meeting_connect_calendar"),[{cmd:"meeting_connect_calendar",action:src + ":connect-manage"}]);
+      const status = await page.locator("#bp-calendar-status").innerText();
+      assert(!status.includes("Google"));
+      assert(status.includes(src === "apple" ? "macOS" : "Microsoft"));
+      await page.close();
+    }
+  });
+
   await run.check("Change keeps the first calendar until the second one is checked", async () => {
     const page = await open("light", {calendarAccounts:["a@example.test"],calendarManaged:true});
     await page.click("#nr-brief");
     await page.click("#cc-settings");
     await page.click("#bp-calendar-other");
+    await page.click(".rb-cal-source[data-src=google]");
     assertEqual(await page.locator(".rb-choice[aria-current=true] strong").innerText(),"Read only");
     await page.click(".rb-choice[data-access=manage]");
     const status = page.locator("#bp-calendar-status");
@@ -353,6 +381,7 @@ async function main() {
     await page.locator(".rb-cal-acc").filter({hasText:"Read and manage events"}).waitFor();
     await page.click("#bp-calendar");
     await page.click("#bp-calendar");
+    await page.click(".rb-cal-source[data-src=google]");
     assertEqual(await page.locator("button.rb-choice .rb-link").allTextContents(),["Check and reconnect","Check and reconnect"]);
     await page.click("button.rb-choice[data-access=manage]");
     await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({calendarConnect:{stage:"idle"},calendarOff:false,calendarCanEdit:false,calendarEditGranted:false}));
