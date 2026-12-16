@@ -878,6 +878,9 @@
     // rv-20261214T091902Z-04c957d8-279a #2, rv-20261214T101934Z-21e9fad8-04bf #2). A repeated
     // key cannot reach Start: after Finish the focus goes to the page's title (paintPage).
     window.addEventListener("focus", async () => {
+      // Only mounted Apple invitation receipts can refresh. This never
+      // replays approval, opens Calendar or moves focus away from the CEO.
+      for (const card of document.querySelectorAll(".rb-cal-answer")) card.checkGuests?.();
       if (!privacyStep && !calendarPick && st?.calendarConnect?.stage !== "denied" && !st?.calendarRecovery?.some(n => n.vendor === "apple")) return;
       if (privacyStep === "settings") privacyStep = "reopen";
       await read();
@@ -1617,22 +1620,35 @@
       settings();
       return;
     }
-    let pending = false, reviewSource = activeSource();
+    let pending, receipt, reviewSource = activeSource();
     async function review(action, revision) {
-      if (pending || thread !== window.RichBriefThread()) return;
-      pending = true;
-      for (const b of host.querySelectorAll("button")) b.disabled = true;
+      // A first click from Calendar can focus this window and start a read
+      // before the click arrives. The explicit open supersedes that read.
+      if (thread !== window.RichBriefThread()) return;
+      if (pending && !(pending.refresh && action === "calendar")) return;
+      const refresh = !!receipt && action === "show";
+      const request = {refresh};
+      pending = request;
+      if (!refresh) for (const b of host.querySelectorAll("button")) b.disabled = true;
       try {
         const answer = await bridge.invoke("meeting_calendar_review",{thread,id,action,revision});
-        if (thread !== window.RichBriefThread()) return;
+        if (pending !== request || thread !== window.RichBriefThread()) return;
+        if (receipt && answer.stage !== "ready") throw new Error();
+        if (refresh && JSON.stringify(answer.guestStatus) === JSON.stringify(receipt.guestStatus)) return;
         host.replaceChildren();
         paint(answer);
       } catch {
+        if (pending !== request || thread !== window.RichBriefThread()) return;
+        if (receipt) {
+          host.replaceChildren();
+          paint({...receipt,guestStatus:null});
+          return;
+        }
         host.replaceChildren();
         lead(action === "approve" ? "I can’t confirm this change. Check " + sources[reviewSource].name + " before you ask me again."
           : "Ask Rich to check the calendar again.");
       } finally {
-        pending = false;
+        if (pending === request) pending = null;
       }
       if (action !== "show") {
         host.firstChild.tabIndex = -1;
@@ -1640,12 +1656,17 @@
       }
     }
 
-    function paint({proposal,revision,stage,account:other}) {
+    function paint({proposal,revision,stage,account:other,guestStatus}) {
       const {before,event,account,action,guests} = proposal;
       reviewSource = proposal.vendor || "google";
       const apple = reviewSource === "apple", outlook = reviewSource === "microsoft";
       const who = apple ? "Calendar" : sources[reviewSource].who;
       const invite = apple && action === "create" && proposal.inviteInCalendar?.join(", ");
+      const listed = guestStatus?.listed;
+      const missing = invite && listed ? proposal.inviteInCalendar.filter(g => !listed.includes(g)) : [];
+      const pendingGuests = missing.join(", ");
+      // Losing permission is no evidence that the missing guests were added.
+      const lastPending = listed ? pendingGuests : receipt?.lastPending ?? invite;
       const app = apple ? "Calendar" : outlook ? "Outlook" : "Google Calendar";
       const [service,...names] = apple ? account.split(" · ") : [];
       const target = names.length ? names.join(" · ") + " (" + service + ")" : account;
@@ -1671,9 +1692,26 @@
         lead("Not " + what + ": " + title + " was edited in " + app + " after you approved.");
         part(host,"p","Nothing was changed. " + nobody + " This is the event now. Nothing changes until you approve again.");
       } else if (stage === "ready") {
-        lead(apple ? "Saved on this Mac" + (invite ? ", without " + invite : "") + ". " + done.slice(done.indexOf(". ") + 2) : done);
-        state = invite ? "Saved on this Mac, without guests. " + invite + (proposal.inviteInCalendar.length === 1 ? " isn’t" : " aren’t") + " invited yet. Calendar syncs the event to " + service + "." :
-          apple ? "Saved on this Mac. Calendar syncs the change to " + service + "." :
+        lead(apple ? "Saved on this Mac" + (pendingGuests ? ", without " + pendingGuests : "") + ". " + done.slice(done.indexOf(". ") + 2) : done);
+        if (invite) {
+          receipt = {proposal,revision,stage,guestStatus,lastPending};
+          host.checkGuests = () => review("show",null);
+          const cloud = service === "iCloud";
+          state = "Saved on this Mac.";
+          if (!listed) state += " I can’t check the guest list in Calendar.";
+          else {
+            if (listed.length) {
+              state += " Calendar shows " + listed.join(", ") + (listed.length === 1 ? " as a guest" : " as guests");
+              if (cloud && !missing.length) state += listed.length === 1 ?
+                " and sends the invitation when it syncs to iCloud" : " and sends the invitations when it syncs to iCloud";
+              state += ".";
+            } else if (!guestStatus.hasGuests) state = "Saved on this Mac, without guests.";
+            if (pendingGuests) {
+              state += " " + pendingGuests + (missing.length === 1 ? " isn’t" : " aren’t") + " invited yet.";
+              if (cloud) state += " Calendar syncs the event to iCloud.";
+            }
+          }
+        } else state = apple ? "Saved on this Mac. Calendar syncs the change to " + service + "." :
           (outlook ? "Done in Outlook." : "Done on Google Calendar.") + (notify ? " " + who + " was asked to notify " + notify + "." : "");
       } else if (stage === "declined") {
         lead("Nothing changed.");
@@ -1733,12 +1771,15 @@
         button(actions,invite ? "Create, then open in Calendar" : yes,choose("approve"),true);
         button(actions,no,choose("decline"),false);
       } else {
-        const line = part(card,"p","",stage === "ready" ? "rb-state is-closed" : "rb-state");
-        if (stage === "ready") calendarIcon(line,"check");
+        const complete = stage === "ready" && (!invite || (listed && !missing.length));
+        const line = part(card,"p","",complete ? "rb-state is-closed" : "rb-state");
+        if (complete) calendarIcon(line,"check");
         if (stage === "uncertain") line.append($("bp-calendar-warning").content.cloneNode(true));
         part(line,"span",state);
-        if (invite && stage === "ready") {
-          button(part(card,"p","","rb-acts"),"Open in Calendar to invite " + invite, e => {
+        if (invite && !complete && stage === "ready") {
+          const label = pendingGuests ? "Open in Calendar to invite " + pendingGuests :
+            "Open in Calendar to check " + (lastPending || invite);
+          button(part(card,"p","","rb-acts"),label, e => {
             if (e.isTrusted && host.isConnected) review("calendar",revision);
           },true);
         }

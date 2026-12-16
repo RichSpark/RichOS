@@ -134,9 +134,30 @@ fn review(
             if outcome["stage"] == "ready"
                 && current["proposal"]["vendor"] == "apple"
                 && current["proposal"]["inviteInCalendar"].is_array()
-                && ((!recorded && action == "approve") || (action == "calendar" && revision == Some(key.as_str())))
             {
-                response["opened"] = json!(super::apple::show_item(&outcome));
+                // Keep the approval receipt immutable. Reopening the conversation
+                // or returning from Calendar only reads the saved appointment.
+                let status = if recorded {
+                    super::apple::check_guests(m, &current, &outcome)
+                } else {
+                    Some(json!({"listed":[],"hasGuests":false}))
+                };
+                let total = current["proposal"]["inviteInCalendar"].as_array().unwrap().len();
+                let state = match status.as_ref().and_then(|s| s["listed"].as_array()) {
+                    None => "unavailable",
+                    Some(list) if list.len() == total => "listed",
+                    Some(list) if list.is_empty() => "pending",
+                    _ => "partial",
+                };
+                crate::launch_timing::keep(&format!("[richos] RichBrief Apple guests: {state}"));
+                response["guestStatus"] = json!(status);
+                if (!recorded && action == "approve") || (action == "calendar"
+                    // Even if access changed, a deliberate click can still
+                    // open the local item from the original receipt.
+                    && revision == Some(key.as_str()) && state != "listed")
+                {
+                    response["opened"] = json!(super::apple::show_item(&outcome));
+                }
             }
             response["stage"] = outcome["stage"].clone();
             response["account"] = outcome["account"].clone();

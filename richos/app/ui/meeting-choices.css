@@ -149,6 +149,7 @@ button.rb-choice:hover .rb-link { color: var(--gold-text); }
 .rb-cal-answer .rb-l1[tabindex="-1"]:focus { outline: none; }
 /* The main conversation and the floating meeting panel load separate stylesheets. */
 .rb-cal-answer .desk-btn { color: var(--ink); white-space: nowrap; }
+.rb-cal-answer .rb-calx .rb-acts button { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
 .rb-cal-answer .desk-btn--primary, .rb-cal-answer .desk-btn--primary:hover {
   border-color: var(--gold); background: var(--gold); color: var(--on-gold); font-weight: 600;
 }

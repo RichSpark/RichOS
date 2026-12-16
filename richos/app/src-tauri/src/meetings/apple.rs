@@ -143,6 +143,39 @@ pub(super) fn apply(m: &Meetings, bytes: &[u8]) -> Option<Value> {
     Some(result)
 }
 
+// Only return addresses from the original request. An unavailable event is
+// different from an event that Calendar confirms still has no guests.
+fn guest_status(requested: &Value, event: &Value) -> Option<Value> {
+    let addresses = event["addresses"].as_array()?;
+    let found: Vec<_> = requested.as_array()?.iter().filter(|guest| {
+        guest.as_str().is_some_and(|wanted| addresses.iter().any(|a| {
+            a.as_str().is_some_and(|email| wanted.eq_ignore_ascii_case(email))
+        }))
+    }).collect();
+    Some(json!({"listed":found,"hasGuests":event["hasGuests"].as_bool()?}))
+}
+
+pub(super) fn check_guests(m: &Meetings, review: &Value, receipt: &Value) -> Option<Value> {
+    let (slot, zone) = m.selected_zone();
+    let proposal = &review["proposal"];
+    if slot == 0 || review["zone"].as_str()? != zone.to_str()? || proposal["action"] != "create" {
+        return None;
+    }
+    let active = || {
+        m.inner.lock().is_ok_and(|inner| {
+            !inner.help.calendar_off && inner.help.calendar_slot == slot
+                && inner.calendar_vendor.as_deref() == Some("apple")
+        })
+    };
+    if !active() { return None; }
+    let item = receipt["calendarItem"].as_str().filter(|id| !id.is_empty())?;
+    let input = json!({"calendarItem":item, "target":review["clientId"].as_str()?,
+        "account":proposal["account"].as_str()?});
+    let event = request(&input)?;
+    if !active() { return None; }
+    guest_status(&proposal["inviteInCalendar"], &event)
+}
+
 // The receipt contains EventKit's local identifier. Never take a URL, an
 // application or an event identifier from the conversation or webview.
 pub(super) fn show_item(receipt: &Value) -> bool {
@@ -159,6 +192,18 @@ pub(super) fn show_item(receipt: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_check_only_reports_requested_addresses_and_distinguishes_unavailable() {
+        let requested = json!(["Dana@example.test", "lee@example.test"]);
+        assert_eq!(guest_status(&requested, &json!({"addresses":["dana@EXAMPLE.test", "other@example.test"],"hasGuests":true})),
+            Some(json!({"listed":["Dana@example.test"],"hasGuests":true})));
+        assert_eq!(guest_status(&requested, &json!({"addresses":[],"hasGuests":false})),
+            Some(json!({"listed":[],"hasGuests":false})));
+        for stage in ["missing", "denied", "changed"] {
+            assert_eq!(guest_status(&requested, &json!({"stage":stage})), None);
+        }
+    }
 
     #[test]
     fn missing_selection_never_calls_eventkit_and_target_is_bound_to_saved_calendar() {

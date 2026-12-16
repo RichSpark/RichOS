@@ -87,6 +87,19 @@ static NSDictionary *calendarRequest(NSDictionary *request) API_AVAILABLE(macos(
     NSString *cid = target.calendarIdentifier ?: @"";
     NSString *label = target ? [NSString stringWithFormat:@"%@ · %@",target.source.title,target.title] : @"Apple Calendar";
     if (request[@"target"] && (![request[@"target"] isEqual:cid] || ![request[@"account"] isEqual:label])) return stage(@"changed");
+    // A saved invitation handoff is a point lookup, independent of the sync
+    // window. Never guess by subject or time if the local identifier expired.
+    if (request[@"calendarItem"]) {
+        EKCalendarItem *item = [store calendarItemWithIdentifier:request[@"calendarItem"]];
+        if (![item isKindOfClass:EKEvent.class] || ![item.calendar.calendarIdentifier isEqual:cid] ||
+            ((EKEvent *)item).status == EKEventStatusCanceled) return stage(@"missing");
+        NSMutableArray *addresses = [NSMutableArray array];
+        for (EKParticipant *person in item.attendees) {
+            NSString *address = actor(person)[@"email"];
+            if (address) [addresses addObject:address];
+        }
+        return @{@"addresses":addresses, @"hasGuests":@(item.hasAttendees)};
+    }
     NSNumber *writable = richbrief_calendar_writable(cid, target.allowsContentModifications);
     NSDictionary *edit = request[@"apply"];
     if ((edit || [request[@"manage"] boolValue]) && !writable.boolValue) return stage(@"readonly");
