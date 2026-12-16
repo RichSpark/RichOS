@@ -996,6 +996,7 @@ export async function sync(deps = {}) {
       let unavailable = null;
       try {
         // eslint-disable-next-line no-await-in-loop
+        if (deps.richbrief && d.vendor === 'microsoft' && e.source === 'calendar') e.adapter.rollingWindow = true;
         summary = await ingestOnce({
           adapter: e.adapter,
           identity,

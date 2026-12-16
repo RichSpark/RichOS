@@ -89,7 +89,7 @@ export const DEFAULT_FULL_SYNC_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
  * How far FORWARD the bounded window reaches. `calendarView` requires BOTH ends — unlike Google's
  * `timeMin`-only full sync, which is open-ended into the future — so the forward edge is a number
  * this adapter must choose rather than inherit. A quarter ahead covers the CEO's planned calendar;
- * anything later is picked up by a delta long before it happens.
+ * the desktop refreshes this fixed window before the horizon is reached.
  */
 export const DEFAULT_FORWARD_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -202,7 +202,15 @@ export class MicrosoftCalendarAdapter {
       : await this.listCalendars();
     const resolved = calendars.length ? calendars : [{ id: 'primary', label: 'Calendar' }];
 
-    const priorMap = normalizeCursorMap(syncState ? syncState.syncToken : null, resolved[0].id);
+    // Graph delta tokens are tied to the ORIGINAL dates. Following a
+    // token indefinitely stops discovering meetings after the first quarter.
+    // RichBrief rolls the window monthly, retaining opaque links unmodified.
+    const cursor = syncState?.syncToken;
+    const now = this.now();
+    const rolling = this.rollingWindow === true;
+    const reuse = rolling && Number.isFinite(cursor?.since) && now >= cursor.since &&
+      now - cursor.since < this.forwardWindowMs / 3;
+    const priorMap = normalizeCursorMap(rolling ? (reuse ? cursor.links : null) : cursor, resolved[0].id);
     const nextMap = {};
     const report = [];
     const merged = [];
@@ -240,7 +248,8 @@ export class MicrosoftCalendarAdapter {
       report.push({ id: cal.id, label: cal.label, count: landedCount, resynced });
     }
 
-    return { items: merged, nextSyncState: { syncToken: nextMap }, calendars: report };
+    const syncToken = rolling ? {since:reuse ? cursor.since : now, links:nextMap} : nextMap;
+    return { items: merged, nextSyncState: { syncToken }, calendars: report };
   }
 
   /**

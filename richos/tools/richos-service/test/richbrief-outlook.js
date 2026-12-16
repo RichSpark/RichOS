@@ -151,3 +151,23 @@ async function exerciseEvents(mode, backend) {
   assert.equal((await submitCalendarReview(cancel,opts)).stage,'unsupported');
   console.log('Outlook list, approval, create, stale edit, cancellation and uncertain response passed');
 }
+
+// A new quarter must not keep following a delta URL for a past quarter.
+import { MicrosoftCalendarAdapter } from '../lib/workspace/adapters/microsoft-calendar.js';
+{
+  let now = Date.parse('2027-01-01T00:00:00Z');
+  const urls = [];
+  const delta = 'https://graph.microsoft.com/v1.0/me/calendarView/delta?$deltatoken=opaque';
+  const adapter = new MicrosoftCalendarAdapter({accountId:account,calendarIds:['primary'],now:()=>now,
+    client:{getJson:async url => {urls.push(url);return {value:[],'@odata.deltaLink':delta};}}});
+  adapter.rollingWindow = true;
+  let result = await adapter.listChanges(null);
+  now += 29*86400000;
+  result = await adapter.listChanges(result.nextSyncState);
+  assert.equal(urls[1],delta);
+  now += 2*86400000;
+  await adapter.listChanges(result.nextSyncState);
+  const end = url=>Date.parse(new URL(url).searchParams.get('endDateTime'));
+  assert.equal(end(urls[2])-end(urls[0]),31*86400000);
+  console.log('Outlook advances the fixed Graph date range before the end of the quarter');
+}
