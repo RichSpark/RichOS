@@ -68,6 +68,25 @@ test('every live service matching this checkout passes; listed ones are shown, n
   assert(c.methods.every(m => m === 'GET'), 'the check only reads');
 });
 
+test('page checks distinguish privacy.html from calendar-privacy.html in either module order', async t => {
+  const c = await cloudflare(t);
+  const pages = c.profile.services.find(s => s.kind === 'pages');
+  const modules = c.live[pages.worker].modules;
+  for (const file of ['calendar-privacy.html', 'privacy.html']) {
+    pages.files.push(file);
+    writeFileSync(join(pages.source, file), file);
+    modules.push([`./${'a'.repeat(40)}-${file}`, file]);
+  }
+  assert.equal((await c.run()).matches, true);
+  modules.reverse();
+  assert.equal((await c.run()).matches, true);
+
+  modules.shift();
+  assert.deepEqual((await c.run()).differs, [{ name: pages.worker, why: ['privacy.html is not deployed'] }]);
+  modules.push(['privacy.html', 'privacy.html']);
+  assert.equal((await c.run()).matches, true);
+});
+
 test('a changed module, binding or schedule, a missing service and an undescribed one each refuse', async t => {
   const c = await cloudflare(t);
   const connect = c.live['richos-connect'];
