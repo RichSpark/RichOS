@@ -911,5 +911,16 @@
     "previous_tag": "v1.3.15-nightly.20261215.160",
     "previous_source": "59e5dbaa63b39fcdb9aa5445df1f5fe92b37d46d",
     "entry": "- Added Google Calendar for testing in RichBrief settings, with a choice of Read only or Read and manage events and a Google warning while access is unverified\n- Added options to switch Google accounts, change what Rich can do or disconnect your calendar in RichBrief settings\n- Added the option to ask Rich what\u2019s on your primary Google Calendar\n- Added calendar changes in chat so you can create an event or move, edit or cancel one you organize after reviewing the details and who Google will be asked to notify\n- Added a fresh approval when an event changes in Google Calendar and a warning if Google doesn\u2019t confirm a change\n- [technical] Added calendar connection status and timing to RichDoctor reports without including the account address in those entries"
+  },
+  "v1.3.16-nightly.20261216.163": {
+    "schema": 1,
+    "tag": "v1.3.16-nightly.20261216.163",
+    "version": "1.3.16-nightly.20261216.163",
+    "channel": "nightly",
+    "source_commit": "2b94fc0b21a52fea3ec8bf20200b38e963f8428e",
+    "build_commit": "ac7f39f8cf2a09c2237c4b433b1323e27a2c323d",
+    "previous_tag": "v1.3.16-nightly.20261215.161",
+    "previous_source": "53056c6797a56c420af77b3d3c47907d105bf846",
+    "entry": "- Added a privacy notice in RichBrief settings so you can see what Rich reads, keeps on your Mac and shares before you choose Google Calendar access\n- Changed Reconnect Google Calendar in RichBrief and chat so you choose what Rich can do before Google opens\n- Improved the page you see after Google responds with a larger RichBrief icon, clearer next steps and a prominent Back to RichBrief button\n- Fixed the browser address bar showing Google\u2019s one-time code after you return from Google Calendar"
   }
 }

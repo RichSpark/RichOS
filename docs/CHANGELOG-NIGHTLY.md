@@ -2,6 +2,15 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.16-nightly.20261216.163
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261216.163)
+
+- Added a privacy notice in RichBrief settings so you can see what Rich reads, keeps on your Mac and shares before you choose Google Calendar access
+- Changed Reconnect Google Calendar in RichBrief and chat so you choose what Rich can do before Google opens
+- Improved the page you see after Google responds with a larger RichBrief icon, clearer next steps and a prominent Back to RichBrief button
+- Fixed the browser address bar showing Google’s one-time code after you return from Google Calendar
+
 ## 1.3.16-nightly.20261215.161
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261215.161)
