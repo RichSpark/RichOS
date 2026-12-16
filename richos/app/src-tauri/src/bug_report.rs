@@ -317,12 +317,17 @@ fn ask_rich(app: &AppHandle, bin: &Path, folder: Option<&Path>, cwd: &Path, inpu
 
 /// Meeting notes share the verified Rich plugin and account handling with bug reports.
 pub(crate) fn ask_rich_within(app: &AppHandle, bin: &Path, folder: Option<&Path>, cwd: &Path, input: &str, deadline: Duration) -> Result<String, String> {
+    ask_rich_using(app, bin, folder, cwd, input, deadline, bug::writer_args())
+}
+
+/// Keep plugin verification, isolation and the deadline identical for readers with an explicit effort.
+pub(crate) fn ask_rich_using(app: &AppHandle, bin: &Path, folder: Option<&Path>, cwd: &Path, input: &str, deadline: Duration, args: Vec<String>) -> Result<String, String> {
     let plugin = app.state::<crate::AppState>().engine_dir.lock().unwrap().join("app");
     richos_core::skills::verify_present(&plugin)
         .map_err(|(path, why)| format!("Rich's instructions are unavailable at {}: {why}", path.display()))?;
     let mut command = std::process::Command::new(bin);
     command
-        .args(bug::writer_args())
+        .args(args)
         .arg("--plugin-dir").arg(&plugin)
         .args(["--agent", "rich-skills:rich"])
         .env_remove("CLAUDECODE")

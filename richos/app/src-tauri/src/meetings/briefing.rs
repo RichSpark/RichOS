@@ -120,6 +120,14 @@ fn input(event: &CalendarMeeting, people: &[String], linked: &Linked) -> Value {
     json!({"invitation":{"title":event.title,"start":event.starts_at,"people":people},"chronologicalNotes":rows})
 }
 
+// Automatic preparation has its own validation run. Keep its effort reproducible
+// without changing conversation settings or the other one-shot readers.
+fn preparation_args() -> Vec<String> {
+    let mut args = richos_core::bug_report::writer_args();
+    args.extend(["--effort".into(), "high".into()]);
+    args
+}
+
 fn read(
     m: &Meetings,
     event: &CalendarMeeting,
@@ -135,13 +143,14 @@ fn read(
     let state = m.app.state::<crate::AppState>();
     let (bin, folder) = crate::bug_report::claude_for(&state);
     let message = format!("{INSTRUCTION}\n{}", input(event, people, linked));
-    let answer = crate::bug_report::ask_rich_within(
+    let answer = crate::bug_report::ask_rich_using(
         &m.app,
         &bin,
         folder.as_deref(),
         m.marker.parent().ok_or(())?,
         &richos_core::bug_report::writer_input(&message, None),
         Duration::from_secs(45),
+        preparation_args(),
     )
     .map_err(|_| ())?;
     validate(linked, &answer)
@@ -414,6 +423,15 @@ impl Meetings {
 mod tests {
     use super::*;
     use crate::call_filing_host::linked::Note;
+    #[test]
+    fn preparation_pins_effort_and_keeps_the_isolated_reader() {
+        let mut args = preparation_args();
+        assert_eq!(args.pop().as_deref(), Some("high"));
+        assert_eq!(args.pop().as_deref(), Some("--effort"));
+        assert_eq!(args, richos_core::bug_report::writer_args());
+        assert!(!args.iter().any(|arg| arg == "--effort"));
+    }
+
     fn history() -> Linked {
         let notes = (1..=3)
             .map(|at| Note {
