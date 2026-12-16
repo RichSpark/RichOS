@@ -937,6 +937,13 @@ export async function sync(deps = {}) {
     const tm = tokenManagerFor(account, backendResult.backend, d,
       { adoptLegacyTokens: isFirstAccount(config, account.accountId) });
     const record = tm.load();
+    if (deps.richbrief && d.vendor === 'microsoft' && record) {
+      // Preserve the chosen permission on refresh. Workspace sync stays read-only.
+      const { calendarPermission } = await import('./richbrief-microsoft.js');
+      const permission = calendarPermission(record.scope);
+      if (!permission) return { exitCode: 1 };
+      tm.config.scopes = [permission];
+    }
     if (!record) {
       if (account.sources.includes('calendar')) reconnectAccounts.add(account.accountId);
       d.out(`NOT CONNECTED — no grant in the keychain. Run: richos-service workspace connect ${d.vendor}${many ? ` --account ${account.accountId}` : ''}`);

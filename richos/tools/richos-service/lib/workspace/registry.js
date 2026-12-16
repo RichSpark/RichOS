@@ -151,6 +151,7 @@ export const MICROSOFT_SOURCES = [
     source: 'calendar',
     label: 'Calendar',
     scope: MICROSOFT_SCOPES.calendar,
+    grants: [{ scope: MICROSOFT_SCOPES.calendar }, { scope: 'Calendars.ReadWrite' }],
     phase: 'P4',
     create: (opts) => new MicrosoftCalendarAdapter(opts),
   },
