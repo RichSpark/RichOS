@@ -761,9 +761,8 @@ impl Meetings {
             } else {
                 recovery.remove("apple");
                 let mut inner = self.inner.lock().unwrap();
-                if inner.calendar_recovery.contains_key("apple") && calendar::expired(&inner)
-                    && inner.help.calendar_slot == slot {
-                    inner.connect = calendar::Connection::default();
+                if inner.help.calendar_slot == slot && !inner.help.calendar_off {
+                    calendar::apple_refreshed(self, &mut inner);
                 }
             }
         } else if let Some(service) = service_cli() {

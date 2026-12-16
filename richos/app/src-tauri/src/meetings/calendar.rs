@@ -64,6 +64,10 @@ pub struct Connection {
 }
 
 impl Connection {
+    fn restoring_apple(&self) -> bool {
+        self.vendor == "apple" && self.staged && !self.changing && !self.busy()
+    }
+
     fn pending_apple(&self) -> Option<AppleResume> {
         (self.vendor == "apple" && self.stage == Stage::Denied).then_some(AppleResume {
             manage: self.manage,
@@ -499,6 +503,17 @@ fn set_resume(m: &Meetings, inner: &mut Inner, pending: Option<AppleResume>) -> 
     Ok(())
 }
 
+// macOS can make a restored grant effective immediately, even when its
+// alert offered Quit & Reopen. A verified read settles only that recovery.
+pub(super) fn apple_refreshed(m: &Meetings, inner: &mut Inner) {
+    if inner.help.apple_resume.is_some_and(|pending| pending.restore) {
+        logged("clearing the restored calendar choice", set_resume(m, inner, None));
+    }
+    if expired(inner) || inner.connect.restoring_apple() {
+        inner.connect = Connection::default();
+    }
+}
+
 impl AppleResume {
     fn connection(self, selected: u64) -> Result<Connection, String> {
         Ok(Connection {
@@ -710,6 +725,11 @@ mod tests {
         let restore = AppleResume { manage: false, changing: false, restore: true };
         let c = restore.connection(71).unwrap();
         assert!(c.staged && c.slot == 71 && !c.manage);
+        assert!(!c.restoring_apple(), "a poll must not interrupt an in-flight check");
+        let mut failed = Connection { stage: Stage::Expired, ..c };
+        assert!(failed.restoring_apple());
+        failed.changing = true;
+        assert!(!failed.restoring_apple(), "a refresh must not cancel a replacement");
     }
 
     #[test]
