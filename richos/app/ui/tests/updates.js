@@ -1065,15 +1065,15 @@ async function main() {
           await checkLanding("open");
           if (press === 1) {
             // An optional Settings row finishes loading above Updates.
-            const columns = page.locator("#set-menu .sm-cols");
-            await columns.evaluate(el => { el.style.paddingTop = "320px"; });
+            const optionalRow = page.locator("#set-codex");
+            await optionalRow.evaluate(el => { el.style.minHeight = "380px"; });
             await flushFrames(page);
             await checkLanding("late row");
             // Once the user scrolls away we must leave the menu alone.
-            await columns.evaluate(el => {
+            await optionalRow.evaluate(el => {
               el.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
               el.closest("#set-menu").scrollTop = 0;
-              el.style.paddingTop = "";
+              el.style.minHeight = "";
             });
             await flushFrames(page);
             assertEqual(await page.locator("#set-menu").evaluate(el => el.scrollTop), 0, "manual scroll wins");
