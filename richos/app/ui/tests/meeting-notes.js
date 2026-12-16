@@ -346,6 +346,51 @@ async function main() {
     }
   });
 
+  await run.check("Apple Calendar keeps both choices through Later, one reopen and a failed switch", async () => {
+    for (const changing of [false,true]) {
+      const page = await open(changing ? "light" : "dark", {
+        calendarAccounts:changing ? ["first@example.test"] : [],calendarOff:!changing,calendarManaged:changing,
+        calendarVendor:changing ? "google" : null,appleCalendarPermission:"off"
+      });
+      await page.setViewportSize({width:1024,height:700});
+      await page.click("#nr-brief");
+      await page.click("#cc-settings");
+      const status = page.locator("#bp-calendar-status");
+      for (const manage of [false,true]) {
+        const wanted = manage ? "Read and manage events" : "Read only";
+        const step = (stage,reopened,permission) => page.evaluate(v=>window.__RICHOS_MOCK__.meetingSet(v),{
+          appleCalendarPermission:permission,calendarConnect:{stage,reopened,vendor:"apple",changing,manage}
+        });
+        await step("denied",false,"off");
+        assert((await status.innerText()).includes("Quit & Reopen"));
+        await page.click("#bp-calendar");
+        assert((await status.innerText()).includes("Finish in System Settings"));
+        await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+        await page.waitForFunction(()=>document.querySelector("#bp-calendar-status").textContent.includes("Command-Q"));
+        assert((await status.innerText()).includes(wanted));
+        if (changing) {
+          assertEqual(await page.locator("#bp-calendar-actions button:visible").allTextContents(),
+            ["Open Privacy settings","Change access","Change calendar","Disconnect"]);
+          assert((await status.innerText()).includes("first@example.test"));
+        }
+        assert(await page.locator("#bp-calendar-row").evaluate(row=>row.scrollWidth<=row.clientWidth+1),"Calendar row fits the window");
+        assert(await page.locator("#bp-calendar-actions button:visible").evaluateAll(buttons=>{
+          const boxes = buttons.map(b=>b.getBoundingClientRect());
+          return boxes.every(b=>b.top<boxes[0].bottom && b.bottom>boxes[0].top);
+        }),"Calendar controls stay together at minimum size");
+        await step("checking",true,"full");
+        assert((await status.innerText()).includes(wanted + ", as you chose."));
+        await step("denied",true,"off");
+        assert((await status.innerText()).includes("RichOS reopened, but macOS"));
+        await step("failed",true,"full");
+        assert((await status.innerText()).includes(wanted));
+        assertEqual(await page.locator("#bp-calendar").innerText(),"Try again");
+        if (changing) assert((await status.innerText()).includes("first@example.test"));
+      }
+      await page.close();
+    }
+  });
+
   await run.check("Change keeps the first calendar until the second one is checked", async () => {
     const page = await open("light", {calendarAccounts:["a@example.test"],calendarManaged:true});
     await page.click("#nr-brief");
