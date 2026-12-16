@@ -20,9 +20,44 @@ if [[ "$(uname -s)" == Darwin ]]; then
   trap 'rm -f "$test_dir/types.m" "$test_dir/types" && rmdir "$test_dir"' EXIT
   cat > "$test_dir/types.m" <<'OBJC'
 #import <Foundation/Foundation.h>
+#import <EventKit/EventKit.h>
+extern NSString *richbrief_calendar_access_result(EKEventStore *, BOOL, EKAuthorizationStatus (^)(void)) API_AVAILABLE(macos(14.0));
+// Simulate first consent while the original status is still not determined.
+// No access to the machine's calendars.
+@interface PermissionReply : NSObject
+@property NSInteger calls;
+@property BOOL grant;
+@property BOOL fail;
+@end
+@implementation PermissionReply
+- (void)requestFullAccessToEventsWithCompletion:(EKEventStoreRequestAccessCompletionHandler)completion {
+    self.calls++;
+    completion(self.grant, self.fail ? [NSError errorWithDomain:@"test" code:1 userInfo:nil] : nil);
+}
+@end
 extern NSNumber *richbrief_calendar_writable(NSString *, BOOL);
 int main(void) {
   @autoreleasepool {
+    if (@available(macOS 14.0, *)) {
+      PermissionReply *reply = [PermissionReply new];
+      EKEventStore *store = (id)reply;
+      if (richbrief_calendar_access_result(store, NO, ^EKAuthorizationStatus{ return EKAuthorizationStatusFullAccess; })) return 1;
+      if (![richbrief_calendar_access_result(store, NO, ^EKAuthorizationStatus{ return EKAuthorizationStatusNotDetermined; }) isEqual:@"denied"]) return 1;
+      if (![richbrief_calendar_access_result(store, YES, ^EKAuthorizationStatus{ return EKAuthorizationStatusDenied; }) isEqual:@"denied"]) return 1;
+      if (![richbrief_calendar_access_result(store, YES, ^EKAuthorizationStatus{ return EKAuthorizationStatusWriteOnly; }) isEqual:@"denied"]) return 1;
+      if (reply.calls) return 1;
+      reply.grant = YES;
+      __block int reads = 0;
+      if (richbrief_calendar_access_result(store, YES, ^EKAuthorizationStatus{
+        return ++reads < 3 ? EKAuthorizationStatusNotDetermined : EKAuthorizationStatusFullAccess;
+      })) return 1;
+      if (reads != 3 || reply.calls != 1) return 1;
+      reply.grant = NO;
+      if (![richbrief_calendar_access_result(store, YES, ^EKAuthorizationStatus{ return EKAuthorizationStatusNotDetermined; }) isEqual:@"denied"]) return 1;
+      reply.fail = YES;
+      if (![richbrief_calendar_access_result(store, YES, ^EKAuthorizationStatus{ return EKAuthorizationStatusNotDetermined; }) isEqual:@"failed"]) return 1;
+      if (reply.calls != 3) return 1;
+    }
     for (NSNumber *allowed in @[@YES, @NO]) {
       NSDictionary *value = @{@"writable":richbrief_calendar_writable(@"calendar", allowed.boolValue)};
       NSData *data = [NSJSONSerialization dataWithJSONObject:value options:0 error:nil];

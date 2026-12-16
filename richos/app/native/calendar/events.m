@@ -66,21 +66,38 @@ int richbrief_calendar_access(void) {
     return 3;
 }
 
+// The completion is the decision for this request. A second class-level
+// status lookup can still reflect the state before the permission sheet.
+NSString *richbrief_calendar_access_result(EKEventStore *store, BOOL prompt,
+                                          EKAuthorizationStatus (^status)(void)) API_AVAILABLE(macos(14.0)) {
+    EKAuthorizationStatus initial = status();
+    if (initial == EKAuthorizationStatusFullAccess) return nil;
+    if (!prompt || initial != EKAuthorizationStatusNotDetermined) return @"denied";
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSString *failure = nil;
+    [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError *error) {
+        if (error) failure = @"failed";
+        else if (!granted) failure = @"denied";
+        dispatch_semaphore_signal(done);
+    }];
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 300LL*NSEC_PER_SEC))) return @"timeout";
+    if (failure) return failure;
+    // The first sync immediately opens a second store. Wait for EventKit
+    // to publish the grant before activating the account, or that sync
+    // can revoke the new snapshot. Only wait after a positive reply.
+    for (int i = 0; i < 60; i++) {
+        if (status() == EKAuthorizationStatusFullAccess) return nil;
+        [NSThread sleepForTimeInterval:0.05];
+    }
+    return @"failed";
+}
+
 static NSDictionary *calendarRequest(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
     EKEventStore *store = [EKEventStore new];
-    EKAuthorizationStatus status = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
-    if ([request[@"connect"] boolValue] &&
-        status == EKAuthorizationStatusNotDetermined) {
-        dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError *error) {
-            (void)granted;
-            (void)error;
-            dispatch_semaphore_signal(done);
-        }];
-        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 300LL*NSEC_PER_SEC))) return stage(@"timeout");
-        status = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
-    }
-    if (status != EKAuthorizationStatusFullAccess) return stage(@"denied");
+    NSString *failure = richbrief_calendar_access_result(store, [request[@"connect"] boolValue], ^{
+        return [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
+    });
+    if (failure) return stage(failure);
     NSArray *calendars = [store calendarsForEntityType:EKEntityTypeEvent];
     if (!calendars.count) return stage(@"empty");
     EKCalendar *target = store.defaultCalendarForNewEvents;
