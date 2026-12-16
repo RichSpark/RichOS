@@ -1034,6 +1034,108 @@ async function main() {
     return "absent: wrapper " + empty.wrapWidth + "px = button " + empty.btnWidth + "px; present: the button's right edge never moves, and the cue is over the open conversation " + JSON.stringify(onThread.crumb);
   });
 
+  await run.check("Update notice puts Download update above the Settings footer on every press", async () => {
+    const page = await openApp(browser);
+    try {
+      await settled(page);
+      await setState(page, view({ state: "available", availableVersion: "1.3.17-nightly.20261216.163" }));
+      for (const size of [{ width: 1024, height: 700 }, { width: 1405, height: 874 }]) {
+        await page.setViewportSize(size);
+        for (let press = 1; press <= 2; press++) {
+          await page.click("#update-cue");
+          await awaitSettled(page);
+          await flushFrames(page);
+          const position = () => page.locator("#update-install").evaluate((button) => {
+            const menu = button.closest("#set-menu");
+            const rect = button.getBoundingClientRect();
+            return {
+              heading: menu.querySelector(".update-title").getBoundingClientRect().top,
+              top: menu.getBoundingClientRect().top,
+              bottom: rect.bottom,
+              footer: menu.querySelector(".sm-foot").getBoundingClientRect().top,
+              focused: document.activeElement === button,
+              hit: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === button,
+            };
+          });
+          const checkLanding = async (stage) => {
+            const box = await position();
+            assert(box.focused && box.hit && box.heading >= box.top && box.bottom <= box.footer,
+              JSON.stringify({ size, press, stage, box }));
+          };
+          await checkLanding("open");
+          if (press === 1) {
+            // An optional Settings row finishes loading above Updates.
+            const optionalRow = page.locator("#set-codex");
+            await optionalRow.evaluate(el => { el.style.minHeight = "380px"; });
+            await flushFrames(page);
+            await checkLanding("late row");
+            // Once the user scrolls away we must leave the menu alone.
+            await optionalRow.evaluate(el => {
+              el.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+              el.closest("#set-menu").scrollTop = 0;
+              el.style.minHeight = "";
+            });
+            await flushFrames(page);
+            assertEqual(await page.locator("#set-menu").evaluate(el => el.scrollTop), 0, "manual scroll wins");
+          }
+          await page.keyboard.press("Escape");
+        }
+        await openMenu(page);
+        assertEqual(await page.locator("#set-menu").evaluate((menu) => menu.scrollTop), 0, "ordinary Settings opens at the top");
+        await page.keyboard.press("Escape");
+      }
+    } finally {
+      await page.close();
+    }
+  });
+
+  await run.check("Hovered Download update keeps its gold fill and readable label in both themes", async () => {
+    const { parseCssColor, contrastRatio, compositeOver, hex } = require("./lib/contrast");
+    const readings = [];
+    for (const theme of ["light", "dark"]) {
+      const page = await openApp(browser, theme);
+      try {
+        await settled(page);
+        await setState(page, view({ state: "available", availableVersion: "0.1.2" }));
+        await page.click("#update-cue");
+        await awaitSettled(page);
+        const button = page.locator("#update-install");
+        const read = () => button.evaluate((el) => {
+          const style = getComputedStyle(el);
+          return {
+            theme: document.documentElement.dataset.theme,
+            hover: el.matches(":hover"),
+            fill: style.backgroundColor,
+            ink: style.color,
+            gold: style.getPropertyValue("--gold").trim(),
+            ground: getComputedStyle(el.closest("#set-menu")).backgroundColor,
+            filter: style.filter,
+          };
+        });
+        const rest = await read();
+        await button.hover();
+        await awaitSettled(page);
+        const over = await read();
+        const brightness = over.filter === "none" ? 1 : Number(over.filter.match(/^brightness\(([\d.]+)\)$/)?.[1]);
+        const painted = (css) => {
+          const c = parseCssColor(css);
+          const channel = v => Math.min(255, v * brightness);
+          return { r: channel(c.r), g: channel(c.g), b: channel(c.b), a: c.a };
+        };
+        const fill = compositeOver(painted(over.fill), parseCssColor(over.ground));
+        const ratio = contrastRatio(compositeOver(painted(over.ink), fill), fill);
+        readings.push({ theme, rest, over, ratio });
+      } finally {
+        await page.close();
+      }
+    }
+    for (const { theme, rest, over, ratio } of readings) {
+      assert(over.theme === theme && !rest.hover && over.hover && over.fill === rest.fill &&
+        hex(parseCssColor(over.fill)) === over.gold && over.ink === rest.ink && ratio >= 4.5, JSON.stringify(readings));
+    }
+    return readings.map(r => r.theme + " " + r.ratio.toFixed(2) + ":1").join(", ");
+  });
+
   // ---- 14. it LEADS to the existing flow, and decides nothing itself ---------------------
   await run.check("14. the cue opens the existing row and issues no command of its own", async () => {
     const page = await openApp(browser);

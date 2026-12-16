@@ -868,10 +868,12 @@ window.RichUpdates = (function () {
   function openTheRow() {
     var s = window.RichSettings;
     if (!s || !s.openMenu) return;
-    if (view && !view.readyIsRollback && (view.state === "downloading" || isPreparing(view))) {
+    if (view && view.state !== "available") {
       s.openMenu();
-      if (nodes) nodes.line.focus({ preventScroll: true });
-      revealUpdateRow();
+      if (nodes) {
+        nodes.line.focus({ preventScroll: true });
+        revealUpdateRow(nodes.line);
+      }
       return;
     }
     focusWanted = true;
@@ -881,16 +883,60 @@ window.RichUpdates = (function () {
     handToTheControl();
   }
 
-  function revealUpdateRow() {
-    // Wait for WebKit to lay out the menu and the new update stage.
-    requestAnimationFrame(function () {
-      var menu = document.getElementById("set-menu");
-      if (!menu || menu.hidden || !nodes || document.activeElement !== nodes.line) return;
+  function revealUpdateRow(target) {
+    var start = performance.now();
+    var menu = document.getElementById("set-menu");
+    if (!menu) return;
+    var watch = new AbortController();
+    var resize = new ResizeObserver(function () { reveal(false); });
+    function stop() {
+      resize.disconnect();
+      watch.abort();
+    }
+    // Opening Settings starts several independent reads. Rows can grow after the
+    // first paint, and WebKit can finish scrolling focus behind the sticky footer.
+    // Give control back immediately on the next user input.
+    if (target === nodes.install) {
+      var options = { capture: true, passive: true, signal: watch.signal };
+      ["wheel", "pointerdown", "keydown"].forEach(function (event) {
+        document.addEventListener(event, stop, options);
+      });
+      target.addEventListener("blur", stop, options);
+      menu.addEventListener("scroll", function () { reveal(false); }, options);
+      resize.observe(menu);
+      resize.observe(nodes.container);
+      menu.querySelectorAll(".sm-cols, .sm-foot").forEach(function (el) { resize.observe(el); });
+    }
+    requestAnimationFrame(function () { reveal(true); });
 
+    function reveal(initial) {
+      if (watch.signal.aborted || menu.hidden || !nodes || document.activeElement !== target) {
+        stop();
+        return;
+      }
       var top = menu.getBoundingClientRect().top + menu.clientTop;
       var bottom = top + menu.clientHeight;
       var footer = menu.querySelector(".sm-foot");
       if (footer) bottom = Math.min(bottom, footer.getBoundingClientRect().top);
+
+      // WebKit's focus scroll counts the area behind the sticky footer as visible.
+      // Lead with Updates on every offer, even if the button already has focus.
+      // Long release notes can make the heading and action too tall to fit together.
+      if (target === nodes.install) {
+        var heading = nodes.container.getBoundingClientRect().top;
+        var action = target.getBoundingClientRect();
+        if (!initial && action.top >= top && action.bottom + 3 <= bottom) return;
+        // Leave room for the 2px focus outline and its 1px offset. WebKit rounds scrollTop.
+        menu.scrollTop += Math.max(heading - top, Math.ceil(action.bottom + 3 - bottom));
+        var landed = target.getBoundingClientRect();
+        var visible = landed.height > 0 && landed.top >= top && landed.bottom <= bottom;
+        if (window.RichBridge) {
+          window.RichBridge.invoke("update_reveal_diagnostic", {
+            visible: visible, elapsedMs: Math.round(performance.now() - start),
+          }).catch(function () {});
+        }
+        return;
+      }
 
       // The other columns can extend past Updates. Scroll just enough to show
       // this row, or its live steps if the whole row does not fit.
@@ -903,7 +949,7 @@ window.RichUpdates = (function () {
       } else if (bounds.bottom > bottom) {
         menu.scrollTop += bounds.bottom - bottom;
       }
-    });
+    }
   }
 
   /// Put the hand on the control the cue leads to — the moment that is a true thing to do.
@@ -927,7 +973,8 @@ window.RichUpdates = (function () {
     var go = document.getElementById("update-install");
     if (go && !go.hidden && !go.disabled) {
       focusWanted = false;
-      go.focus();
+      go.focus({ preventScroll: true });
+      revealUpdateRow(go);
       return;
     }
     // Nothing to press, and nothing in flight that could produce something to press: the row
@@ -1216,7 +1263,7 @@ window.RichUpdates = (function () {
     if (enteredChecking) {
       tickChecking();
       if (nodes && document.activeElement === nodes.line) {
-        revealUpdateRow();
+        revealUpdateRow(nodes.line);
       }
     }
     if (next.state === "restarting") {
