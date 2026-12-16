@@ -885,11 +885,35 @@ window.RichUpdates = (function () {
 
   function revealUpdateRow(target) {
     var start = performance.now();
-    // Wait for WebKit to lay out the menu and the new update stage.
-    requestAnimationFrame(function () {
-      var menu = document.getElementById("set-menu");
-      if (!menu || menu.hidden || !nodes || document.activeElement !== target) return;
+    var menu = document.getElementById("set-menu");
+    if (!menu) return;
+    var watch = new AbortController();
+    var resize = new ResizeObserver(function () { reveal(false); });
+    function stop() {
+      resize.disconnect();
+      watch.abort();
+    }
+    // Opening Settings starts several independent reads. Rows can grow after the
+    // first paint, and WebKit can finish scrolling focus behind the sticky footer.
+    // Give control back immediately on the next user input.
+    if (target === nodes.install) {
+      var options = { capture: true, passive: true, signal: watch.signal };
+      ["wheel", "pointerdown", "keydown"].forEach(function (event) {
+        document.addEventListener(event, stop, options);
+      });
+      target.addEventListener("blur", stop, options);
+      menu.addEventListener("scroll", function () { reveal(false); }, options);
+      resize.observe(menu);
+      resize.observe(nodes.container);
+      menu.querySelectorAll(".sm-cols, .sm-foot").forEach(function (el) { resize.observe(el); });
+    }
+    requestAnimationFrame(function () { reveal(true); });
 
+    function reveal(initial) {
+      if (watch.signal.aborted || menu.hidden || !nodes || document.activeElement !== target) {
+        stop();
+        return;
+      }
       var top = menu.getBoundingClientRect().top + menu.clientTop;
       var bottom = top + menu.clientHeight;
       var footer = menu.querySelector(".sm-foot");
@@ -901,6 +925,7 @@ window.RichUpdates = (function () {
       if (target === nodes.install) {
         var heading = nodes.container.getBoundingClientRect().top;
         var action = target.getBoundingClientRect();
+        if (!initial && action.top >= top && action.bottom + 3 <= bottom) return;
         // Leave room for the 2px focus outline and its 1px offset. WebKit rounds scrollTop.
         menu.scrollTop += Math.max(heading - top, Math.ceil(action.bottom + 3 - bottom));
         var landed = target.getBoundingClientRect();
@@ -924,7 +949,7 @@ window.RichUpdates = (function () {
       } else if (bounds.bottom > bottom) {
         menu.scrollTop += bounds.bottom - bottom;
       }
-    });
+    }
   }
 
   /// Put the hand on the control the cue leads to — the moment that is a true thing to do.

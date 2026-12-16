@@ -1045,7 +1045,7 @@ async function main() {
           await page.click("#update-cue");
           await awaitSettled(page);
           await flushFrames(page);
-          const position = await page.locator("#update-install").evaluate((button) => {
+          const position = () => page.locator("#update-install").evaluate((button) => {
             const menu = button.closest("#set-menu");
             const rect = button.getBoundingClientRect();
             return {
@@ -1057,8 +1057,27 @@ async function main() {
               hit: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === button,
             };
           });
-          assert(position.focused && position.hit && position.heading >= position.top &&
-            position.bottom <= position.footer, JSON.stringify({ size, press, position }));
+          const checkLanding = async (stage) => {
+            const box = await position();
+            assert(box.focused && box.hit && box.heading >= box.top && box.bottom <= box.footer,
+              JSON.stringify({ size, press, stage, box }));
+          };
+          await checkLanding("open");
+          if (press === 1) {
+            // An optional Settings row finishes loading above Updates.
+            const columns = page.locator("#set-menu .sm-cols");
+            await columns.evaluate(el => { el.style.paddingTop = "320px"; });
+            await flushFrames(page);
+            await checkLanding("late row");
+            // Once the user scrolls away we must leave the menu alone.
+            await columns.evaluate(el => {
+              el.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+              el.closest("#set-menu").scrollTop = 0;
+              el.style.paddingTop = "";
+            });
+            await flushFrames(page);
+            assertEqual(await page.locator("#set-menu").evaluate(el => el.scrollTop), 0, "manual scroll wins");
+          }
           await page.keyboard.press("Escape");
         }
         await openMenu(page);
