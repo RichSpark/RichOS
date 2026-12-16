@@ -684,7 +684,7 @@ function main() {
         process.stdin.resume();
         process.stdin.once('end', () => process.exit(1));
       }
-      if (desktopCalendar && flag('richbrief') === true && vendorArg === 'google') {
+      if (desktopCalendar && flag('richbrief') === true) {
         // Keep the normal workspace and its mail/file grants completely separate.
         const send = (event) => {
           if (sub === 'connect' || flag('check')) process.stdout.write(JSON.stringify(event) + '\n');
@@ -693,7 +693,7 @@ function main() {
         const lateMs = 5 * 60_000;
         if (sub === 'connect') process.once('SIGUSR2', () => controller.abort('canceled'));
         import('../lib/workspace/richbrief.js').then(({ desktopCalendarCommand }) =>
-          desktopCalendarCommand({ connect: sub === 'connect', clientFile: flag('client-file'),
+          desktopCalendarCommand({ vendor: vendorArg, connect: sub === 'connect', clientFile: flag('client-file'),
             manageEvents: flag('manage-events') === true, changing: flag('changing') === true,
             changeAccess: flag('change-access') === true, controller, lateMs,
             verifyEvent: flag('verify-event'), emit: send }))

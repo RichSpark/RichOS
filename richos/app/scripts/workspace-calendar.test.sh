@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# run-tests: inputs richos/app/scripts/workspace-calendar.test.sh richos/tools/richos-service/lib richos/tools/richos-service/bin/richos-service.js richos/tools/richos-service/test/workspace.js richos/tools/richos-service/test/calendar-seed-acceptance.mjs richos/tools/richos-service/test/richbrief-calendar.js richos/tools/richos-service/lib/workspace/richbrief.js richos/tools/richos-service/lib/workspace/consent.js richos/tools/richos-service/lib/workspace/calendar-event.js
-# run-tests: covers richos/tools/richos-service/bin/richos-service.js richos/tools/richos-service/lib/workspace/commands.js richos/tools/richos-service/lib/workspace/adapters/google-calendar.js richos/tools/richos-service/lib/workspace/adapters/microsoft-calendar.js richos/tools/richos-service/test/workspace.js richos/tools/richos-service/test/richbrief-calendar.js richos/tools/richos-service/lib/workspace/richbrief.js richos/tools/richos-service/lib/workspace/consent.js richos/tools/richos-service/lib/workspace/calendar-event.js
+# run-tests: inputs richos/app/scripts/workspace-calendar.test.sh richos/tools/richos-service/lib richos/tools/richos-service/bin/richos-service.js richos/tools/richos-service/test/workspace.js richos/tools/richos-service/test/calendar-seed-acceptance.mjs richos/tools/richos-service/test/richbrief-calendar.js richos/tools/richos-service/lib/workspace/richbrief.js richos/tools/richos-service/lib/workspace/consent.js richos/tools/richos-service/lib/workspace/calendar-event.js richos/tools/richos-service/lib/workspace/registry.js richos/tools/richos-service/lib/workspace/richbrief-microsoft.js richos/tools/richos-service/test/richbrief-outlook.js richos/app/native/calendar/events.m richos/app/src-tauri/Info.plist richos/tools/richos-service/lib/workspace/richbrief-apple.js richos/tools/richos-service/test/richbrief-apple.js
+# run-tests: covers richos/tools/richos-service/bin/richos-service.js richos/tools/richos-service/lib/workspace/commands.js richos/tools/richos-service/lib/workspace/adapters/google-calendar.js richos/tools/richos-service/lib/workspace/adapters/microsoft-calendar.js richos/tools/richos-service/test/workspace.js richos/tools/richos-service/test/richbrief-calendar.js richos/tools/richos-service/lib/workspace/richbrief.js richos/tools/richos-service/lib/workspace/consent.js richos/tools/richos-service/lib/workspace/calendar-event.js richos/tools/richos-service/lib/workspace/registry.js richos/tools/richos-service/lib/workspace/richbrief-microsoft.js richos/tools/richos-service/test/richbrief-outlook.js richos/app/native/calendar/events.m richos/app/src-tauri/Info.plist richos/tools/richos-service/lib/workspace/richbrief-apple.js richos/tools/richos-service/test/richbrief-apple.js
 #
 # The workspace service's own pure suite (`tools/richos-service/test/workspace.js`: adapters fed
 # fixtures and injected clients, no network, no account), given a seat in the proof selector for
@@ -12,3 +12,32 @@ ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$ROOT"
 node richos/tools/richos-service/test/workspace.js
 node richos/tools/richos-service/test/richbrief-calendar.js
+node richos/tools/richos-service/test/richbrief-outlook.js
+if [[ "$(uname -s)" == Darwin ]]; then
+  xcrun clang -Wall -Werror -fobjc-arc -fsyntax-only richos/app/native/calendar/events.m
+  # Check the bridge's actual NSNumber type without touching the event store.
+  test_dir="$(mktemp -d "${TMPDIR%/}/rb-calendar-types-XXXXXXXX")"
+  trap 'rm -f "$test_dir/types.m" "$test_dir/types" && rmdir "$test_dir"' EXIT
+  cat > "$test_dir/types.m" <<'OBJC'
+#import <Foundation/Foundation.h>
+extern NSNumber *richbrief_calendar_writable(NSString *, BOOL);
+int main(void) {
+  @autoreleasepool {
+    for (NSNumber *allowed in @[@YES, @NO]) {
+      NSDictionary *value = @{@"writable":richbrief_calendar_writable(@"calendar", allowed.boolValue)};
+      NSData *data = [NSJSONSerialization dataWithJSONObject:value options:0 error:nil];
+      NSDictionary *decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+      NSNumber *actual = decoded[@"writable"];
+      if (!actual || CFGetTypeID((__bridge CFTypeRef)actual) != CFBooleanGetTypeID()
+          || actual.boolValue != allowed.boolValue) return 1;
+    }
+    if (richbrief_calendar_writable(@"", YES).boolValue) return 1;
+  }
+  return 0;
+}
+OBJC
+  xcrun clang -Wall -Werror -fobjc-arc -framework Foundation -framework EventKit "$test_dir/types.m" richos/app/native/calendar/events.m -o "$test_dir/types"
+  "$test_dir/types"
+  /usr/libexec/PlistBuddy -c 'Print :NSCalendarsFullAccessUsageDescription' richos/app/src-tauri/Info.plist | grep -q RichBrief
+fi
+node richos/tools/richos-service/test/richbrief-apple.js

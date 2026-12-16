@@ -26,13 +26,17 @@
   Developer ID Application certificate has existed on this machine since
   2026-09-01.
 
-  WHY THE ONE ENTITLEMENT. `app/src-tauri/Info.plist` carries
+  WHY AUDIO INPUT. `app/src-tauri/Info.plist` carries
   NSMicrophoneUsageDescription, which is what macOS shows the user in the prompt.
   Under the hardened runtime that string is not sufficient on its own: the process
   also needs `com.apple.security.device.audio-input`, or CoreAudio hands it an
   endless stream of zeros with nothing in any log. A notarized hardened-runtime app
   needs BOTH — the requirement flagged in Info.plist's own comment and in
   richos-hq/wiki/packaging-and-signing.md, "What RichOS specifically needs" item 2.
+
+  WHY CALENDARS. RichBrief uses EventKit in the hardened desktop process.
+  Access also requires NSCalendarsFullAccessUsageDescription in Info.plist
+  and the user granting Calendar access on their Mac.
 
   WHY NOTHING ELSE. Every added entitlement widens what the app is permitted to do
   and what Apple scrutinizes at notarization, so this list stays at what is
@@ -70,6 +74,8 @@
 -->
 <plist version="1.0">
   <dict>
+    <key>com.apple.security.personal-information.calendars</key>
+    <true/>
     <key>com.apple.security.device.audio-input</key>
     <true/>
   </dict>

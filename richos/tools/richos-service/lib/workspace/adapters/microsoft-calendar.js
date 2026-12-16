@@ -89,18 +89,18 @@ export const DEFAULT_FULL_SYNC_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
  * How far FORWARD the bounded window reaches. `calendarView` requires BOTH ends — unlike Google's
  * `timeMin`-only full sync, which is open-ended into the future — so the forward edge is a number
  * this adapter must choose rather than inherit. A quarter ahead covers the CEO's planned calendar;
- * anything later is picked up by a delta long before it happens.
+ * the desktop refreshes this fixed window before the horizon is reached.
  */
 export const DEFAULT_FORWARD_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 
 /**
- * The event fields RichOS reads, pinned rather than accepting Graph's default projection. A vendor
- * adding a field should never silently change what lands in the CEO's evidence zone.
+ * Only keep these fields from delta. Graph does not support $select on calendarView/delta.
+ * Apply the projection locally, including the tombstone marker for deleted events.
  */
 export const EVENT_SELECT = [
   'id', 'iCalUId', 'subject', 'body', 'bodyPreview', 'start', 'end', 'location', 'organizer', 'attendees',
   'isCancelled', 'isAllDay', 'isOrganizer', 'seriesMasterId', 'type', 'webLink', 'changeKey',
-  'lastModifiedDateTime', 'createdDateTime', 'sensitivity', 'showAs', 'categories',
+  'lastModifiedDateTime', 'createdDateTime', 'sensitivity', 'showAs', 'categories', 'onlineMeeting', '@removed',
 ];
 
 export class MicrosoftCalendarAdapter {
@@ -169,6 +169,9 @@ export class MicrosoftCalendarAdapter {
     for (;;) {
       // eslint-disable-next-line no-await-in-loop
       const page = await this.client.getJson(url);
+      if (this.rollingWindow && (!Array.isArray(page.value) || page.value.some(c=>!c.id))) {
+        throw new Error('Incomplete calendar list');
+      }
       for (const c of page.value || []) {
         if (!c.id) continue;
         entries.push({ id: c.id, label: c.name || c.id, isDefault: c.isDefaultCalendar === true });
@@ -202,33 +205,53 @@ export class MicrosoftCalendarAdapter {
       : await this.listCalendars();
     const resolved = calendars.length ? calendars : [{ id: 'primary', label: 'Calendar' }];
 
-    const priorMap = normalizeCursorMap(syncState ? syncState.syncToken : null, resolved[0].id);
+    // Graph delta tokens are tied to the ORIGINAL dates. Following a
+    // token indefinitely stops discovering meetings after the first quarter.
+    // RichBrief rolls the window monthly, retaining opaque links unmodified.
+    const cursor = syncState?.syncToken;
+    const now = this.now();
+    const rolling = this.rollingWindow === true;
+    const reuse = rolling && Number.isFinite(cursor?.since) && now >= cursor.since &&
+      now - cursor.since < this.forwardWindowMs / 3;
+    const priorMap = normalizeCursorMap(rolling ? (reuse ? cursor.links : null) : cursor, resolved[0].id);
     const nextMap = {};
+    // Only opaque IDs are needed to withdraw missing items on full pulls.
+    const known = new Map(Object.entries(rolling ? cursor?.events || {} : {}));
+    const priorIds = new Set([...known.values()].flat());
     const report = [];
     const merged = [];
     const seen = new Set(); // cross-calendar de-dup key: iCalUId (or id) + start
 
     for (const cal of resolved) {
       const priorToken = priorMap[cal.id] ?? null;
+      const id = rolling && cal.isDefault ? 'primary' : cal.id;
+      const secondary = rolling && id !== 'primary';
       let resynced = false;
       let calResult;
       try {
         // eslint-disable-next-line no-await-in-loop
-        calResult = await this.listChangesForCalendar(cal.id, priorToken);
+        calResult = secondary ? await this.calendarView(id) : await this.listChangesForCalendar(id, priorToken);
       } catch (err) {
-        if (err instanceof GoneError) {
+        if (!secondary && err instanceof GoneError) {
           // A 410 on ONE calendar resets only that calendar's cursor — every other calendar's items
           // from this poll still land, and its own cursor is untouched.
           // eslint-disable-next-line no-await-in-loop
-          calResult = await this.listChangesForCalendar(cal.id, null);
+          calResult = await this.listChangesForCalendar(id, null);
           resynced = true;
         } else {
           throw err;
         }
       }
       nextMap[cal.id] = calResult.nextSyncState.syncToken;
+      const ids = new Set(!secondary && priorToken && !resynced ? known.get(cal.id) : []);
       let landedCount = 0;
       for (const ev of calResult.items) {
+        if (rolling && ev.id) {
+          if (ev['@removed']) {
+            ids.delete(ev.id);
+            priorIds.delete(ev.id);
+          } else ids.add(ev.id);
+        }
         const key = dedupKeyFor(ev);
         if (key) {
           if (seen.has(key)) continue; // same event, already landed from an earlier calendar this poll
@@ -237,10 +260,41 @@ export class MicrosoftCalendarAdapter {
         merged.push(ev);
         landedCount += 1;
       }
+      if (rolling) known.set(cal.id, [...ids]);
       report.push({ id: cal.id, label: cal.label, count: landedCount, resynced });
     }
 
-    return { items: merged, nextSyncState: { syncToken: nextMap }, calendars: report };
+    if (rolling) {
+      const active = new Set(resolved.map(c => c.id));
+      for (const id of known.keys()) if (!active.has(id)) known.delete(id);
+      for (const ids of known.values()) for (const id of ids) priorIds.delete(id);
+      // A successful full view can omit deleted meetings without tombstones.
+      // Never infer deletions from an incomplete or failed page.
+      const removed = [...priorIds].map(id => ({id,'@removed':{reason:'deleted'}}));
+      merged.unshift(...removed);
+    }
+    const syncToken = rolling ? {since:reuse ? cursor.since : now, links:nextMap, events:Object.fromEntries(known)} : nextMap;
+    return { items: merged, nextSyncState: { syncToken }, calendars: report };
+  }
+
+  // Graph v1.0 documents delta for the default calendar. Use the
+  // paginated named calendarView for the other calendars.
+  async calendarView(id) {
+    const first = new URL(this.buildDeltaUrl(id));
+    first.pathname = first.pathname.replace(/\/delta$/, '');
+    first.searchParams.set('$top', String(this.maxResults));
+    const items = [];
+    let url = first.href;
+    while (url) {
+      const page = await this.client.getJson(url, {prefer:this.preferHeaders()});
+      if (!Array.isArray(page.value)) throw new Error('Incomplete calendar view');
+      for (const event of page.value) {
+        if (!event.id) throw new Error('Missing calendar event id');
+        items.push(Object.fromEntries(EVENT_SELECT.filter(key => Object.hasOwn(event,key)).map(key=>[key,event[key]])));
+      }
+      url = page['@odata.nextLink'];
+    }
+    return {items,nextSyncState:{syncToken:null}};
   }
 
   /**
@@ -259,7 +313,12 @@ export class MicrosoftCalendarAdapter {
       // and re-runs a bounded full sync, deduped by the ingest ledger so nothing double-lands.
       // eslint-disable-next-line no-await-in-loop
       const page = await this.client.getJson(url, { prefer: this.preferHeaders() });
-      for (const ev of page.value || []) items.push(ev);
+      if (this.rollingWindow && (!Array.isArray(page.value) || page.value.some(e=>!e.id) || !(page['@odata.nextLink'] || page['@odata.deltaLink']))) {
+        throw new Error('Incomplete calendar delta');
+      }
+      for (const ev of page.value || []) {
+        items.push(Object.fromEntries(EVENT_SELECT.filter(key => Object.hasOwn(ev, key)).map(key => [key, ev[key]])));
+      }
       if (page['@odata.nextLink']) {
         url = page['@odata.nextLink'];
         continue;
@@ -288,7 +347,6 @@ export class MicrosoftCalendarAdapter {
     const u = new URL(base);
     u.searchParams.set('startDateTime', new Date(this.now() - this.fullSyncWindowMs).toISOString());
     u.searchParams.set('endDateTime', new Date(this.now() + this.forwardWindowMs).toISOString());
-    u.searchParams.set('$select', EVENT_SELECT.join(','));
     return u.toString();
   }
 
@@ -522,11 +580,13 @@ export function eventBodyText(raw) {
  */
 export function bodyLinkTargets(raw) {
   const body = raw && raw.body && typeof raw.body === 'object' ? raw.body : null;
-  if (!body || typeof body.content !== 'string' || !/html/i.test(String(body.contentType || ''))) return [];
+  const join = raw?.onlineMeeting?.joinUrl;
+  const direct = typeof join === 'string' && /^https:\/\//i.test(join) ? [join] : [];
+  if (!body || typeof body.content !== 'string' || !/html/i.test(String(body.contentType || ''))) return direct;
   const links = [...body.content.matchAll(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)]
     .map((m) => (m[1] ?? m[2]).trim().replace(/&amp;/gi, '&'))
     .filter((u) => /^https?:\/\//i.test(u));
-  return [...new Set(links)];
+  return [...new Set([...direct, ...links])];
 }
 
 /** Tags out, entities decoded, whitespace tidied. Script and style CONTENT is dropped, not unwrapped. */

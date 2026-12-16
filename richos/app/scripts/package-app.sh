@@ -382,6 +382,12 @@ verify_bundle() {
       if ! printf '%s' "$ents" | grep -q 'com.apple.security.device.audio-input'; then
         failures+=("com.apple.security.device.audio-input is not in the signed entitlements — under the hardened runtime the app cannot open the microphone at all")
       fi
+      if ! printf '%s' "$ents" | plutil -extract 'com\.apple\.security\.personal-information\.calendars' raw - 2>/dev/null | grep -qx true; then
+        failures+=("com.apple.security.personal-information.calendars is not enabled in the signed entitlements")
+      fi
+      if ! /usr/libexec/PlistBuddy -c 'Print :NSCalendarsFullAccessUsageDescription' "$app/Contents/Info.plist" 2>/dev/null | grep -q '[^[:space:]]'; then
+        failures+=("the signed app is missing the Calendar Full Access usage description")
+      fi
 
       # THE DESIGNATED REQUIREMENT — the only property the certificate was bought
       # for. macOS stores this expression against every permission it grants, so
@@ -1632,7 +1638,15 @@ if source or approved:
         sys.exit("RichBrief requires a Google Desktop client matching the approved release ID.")
     target.write_text(json.dumps({"installed": {"client_id": cid, "client_secret": secret}}))
 else:
-    print("RichBrief: no Google Desktop registration supplied. New calendar connections unavailable.")
+    print("RichBrief: no Google Desktop registration supplied. New Google connections unavailable.")
+# Microsoft native clients have only a public application ID.
+target = Path(sys.argv[1]) / "RichBriefMicrosoft.json"
+target.unlink(missing_ok=True)
+microsoft_id = os.environ.get("RICHBRIEF_MICROSOFT_DESKTOP_CLIENT_ID")
+if microsoft_id:
+    if not re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", microsoft_id):
+        sys.exit("RichBrief requires a Microsoft desktop application ID.")
+    target.write_text(json.dumps({"clientId": microsoft_id}))
 PYCALENDAR
 
 search_bundle="$app_bundle/Contents/Resources/RichFinder"

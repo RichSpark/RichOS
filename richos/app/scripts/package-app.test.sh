@@ -49,7 +49,7 @@
 #   C7  RICHOS_NOTARY_PROFILE alone resolves                              [shim]
 #   C8  APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID are NOT accepted        [shim]
 #   D1  a real ad-hoc bundle passes --verify-only in adhoc mode
-#   D2  ...and FAILS in developer-id mode on all EIGHT developer-id grounds —
+#   D2  ...and FAILS in developer-id mode on all TEN developer-id grounds —
 #       authority, hardened runtime, timestamp, entitlement, and the four separate
 #       clauses of the designated requirement
 #   D3  a missing shipped icon fails
@@ -137,6 +137,15 @@ if calendar_fixture "$TMP/desktop.json" "123-demo.apps.googleusercontent.com" &&
   ok "RichBrief packages only the approved Desktop client fields and clears stale registrations"
 else
   bad "RichBrief Google Desktop registration"
+fi
+
+if RICHBRIEF_MICROSOFT_DESKTOP_CLIENT_ID="12345678-1234-4234-8234-123456789abc" calendar_fixture "" "" &&
+   grep -q 12345678 "$TMP/RichBriefMicrosoft.json" &&
+   ! RICHBRIEF_MICROSOFT_DESKTOP_CLIENT_ID="invalid" calendar_fixture "" "" 2>"$TMP/refusal" &&
+   [ ! -f "$TMP/RichBriefMicrosoft.json" ]; then
+  ok "RichBrief Microsoft registration includes only an explicit public client ID"
+else
+  bad "RichBrief Microsoft registration"
 fi
 
 # Execute the actual allocation expressions with trailing/nontrailing slashes
@@ -376,6 +385,8 @@ for needle in \
   "hardened runtime is NOT enabled" \
   "no secure timestamp on the signature" \
   "com.apple.security.device.audio-input is not in the signed entitlements" \
+  "com.apple.security.personal-information.calendars is not enabled in the signed entitlements" \
+  "the signed app is missing the Calendar Full Access usage description" \
   "designated requirement is a cdhash expression" \
   "does not pin the bundle identifier 'com.richos.app'" \
   "has no 'anchor apple generic' clause" \
@@ -384,7 +395,7 @@ do
   printf '%s' "$OUT" | grep -Fq -- "$needle" || missing="$missing | $needle"
 done
 if [ "$CODE" = 1 ] && [ -z "$missing" ]; then
-  ok "D2 ...and fails in developer-id mode on all EIGHT grounds, four of them on the requirement"
+  ok "D2 ...and fails in developer-id mode on all TEN grounds, four of them on the requirement"
 else
   bad "D2 the developer-id arm did not fire completely" "exit $CODE; not reported:$missing"
 fi

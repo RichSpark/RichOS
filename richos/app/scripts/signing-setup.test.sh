@@ -53,7 +53,7 @@
 #   G10 no PKCS#12 is built at all, so no passphrase has to travel anywhere
 #   Z   the operator's real keychain inventory is unchanged by this suite
 # run-tests: inputs richos/app/scripts/signing-setup.test.sh richos/app/scripts/make-signing-csr.sh richos/app/scripts/install-signing-cert.sh richos/app/src-tauri/Entitlements.plist
-# run-tests: covers richos/app/scripts/make-signing-csr.sh richos/app/scripts/install-signing-cert.sh
+# run-tests: covers richos/app/scripts/make-signing-csr.sh richos/app/scripts/install-signing-cert.sh richos/app/src-tauri/Entitlements.plist
 set -uo pipefail
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -253,6 +253,12 @@ else
   else
     bad "G1 codesign REFUSES the entitlements file the developer-id path passes it" \
         "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-160)"
+  fi
+  if codesign -d --entitlements :- --xml "$TMP/ents-probe" 2>/dev/null |
+      plutil -extract 'com\.apple\.security\.personal-information\.calendars' raw - 2>/dev/null | grep -qx true; then
+    ok "G1c the signature enables access to Apple Calendar"
+  else
+    bad "G1c the signature lacks Calendar access" "check the calendars entitlement"
   fi
   if python3 -c 'import sys,xml.dom.minidom; xml.dom.minidom.parse(sys.argv[1])' "$ENTS" 2>/dev/null; then
     ok "G1b ...and it is well-formed XML by a strict parser, which is the underlying property"

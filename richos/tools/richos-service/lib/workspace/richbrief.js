@@ -15,6 +15,9 @@ import { buildAuthUrl, exchangeCode, pkcePair } from './oauth.js';
 import { parseGrantedScopes } from './registry.js';
 import { TokenManager } from './token-manager.js';
 
+import * as entra from './microsoft-auth.js';
+import { outlookManager, outlookRead, outlookManage, calendarPermission, desktopClient, calendarOwner } from './richbrief-microsoft.js';
+
 export const eventScope = 'https://www.googleapis.com/auth/calendar.events.owned';
 const scopes = [GOOGLE_SCOPES.calendar];
 const redirect = 'http://127.0.0.1:0/callback';
@@ -43,10 +46,11 @@ const RB_PAGE = {
   stale: { h: "This request is no longer active", p: "RichBrief isn’t waiting for it anymore, so this answer wasn’t used." },
 };
 
-function completion(kind, { image, fonts = '' }, changing, changeAccess) {
+function completion(kind, { image, fonts = '' }, changing, changeAccess, microsoft) {
   const { h, p, note } = RB_PAGE[kind];
+  const provider = microsoft ? 'Microsoft' : 'Google';
   const allowed = kind === 'allowed';
-  const status = allowed ? 'Google step done' : kind === 'stale' ? 'Nothing changed' :
+  const status = allowed ? provider + ' step done' : kind === 'stale' ? 'Nothing changed' :
     changeAccess ? 'Access didn’t change' : changing ? 'The account didn’t change' : 'Nothing was connected';
   const svg = (contents, cls = '') => `<svg class="rb-ico ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${contents}</svg>`;
   const mark = svg(allowed ? '<path d="M20 6 9 17l-5-5"/>' : '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>');
@@ -142,7 +146,7 @@ body { margin: 0; background: var(--ground); display: flex; flex-direction: colu
 <main class="rbr" aria-labelledby="rbr-h"><div class="rbr-in">
 ${image ? '<img class="rbr-icon" src="' + image + '" width="128" height="128" alt="RichBrief">' : ''}
 <p class="rb-pill rbr-pill ${allowed ? 'is-tint' : 'is-rest'}">${mark}${status}</p>
-<h1 class="rbr-h" id="rbr-h">${h}</h1><p class="rbr-p">${p}</p>
+<h1 class="rbr-h" id="rbr-h">${h}</h1><p class="rbr-p">${p.replace('Google', provider)}</p>
 <div class="rbr-go"><a class="rbr-btn" href="richos-calendar://return" tabindex="0" autofocus>Back to RichBrief${arrow}</a>
 <p class="rbr-note">${note || 'You can close this tab.'}</p></div></div>
 <p class="rbr-foot">${lock}<span>This page comes from RichBrief on your Mac and shows nothing from your account.</span></p>
@@ -150,18 +154,19 @@ ${image ? '<img class="rbr-icon" src="' + image + '" width="128" height="128" al
 }
 
 async function authorize(client, { openBrowser, emit, http, timeoutMs, icon, changing, changeAccess, lateMs, controller,
-  requested }) {
+  requested, microsoft }) {
   const state = consentState();
   const { verifier, challenge } = pkcePair();
   let redirectUri;
   let completed = false;
   const { code } = await awaitAuthorizationCode({
     redirectUri: redirect, state, timeoutMs, signal: controller.signal,
-    lateMs, desktopPage: kind => completion(kind, icon, changing, changeAccess),
+    lateMs, desktopPage: kind => completion(kind, icon, changing, changeAccess, microsoft),
     onListening({ url }) {
       redirectUri = url;
-      const auth = new URL(buildAuthUrl({ ...client, scopes: requested, redirectUri }, { state, challenge }));
-      auth.searchParams.set('prompt', 'select_account consent');
+      const build = microsoft ? entra.buildAuthUrl : buildAuthUrl;
+      const auth = new URL(build({ ...client, scopes: requested, redirectUri }, { state, challenge }));
+      auth.searchParams.set('prompt', microsoft ? 'select_account' : 'select_account consent');
       Promise.resolve().then(() => openBrowser(auth.href)).then(ok => {
         if (completed) return;
         if (!ok) return controller.abort();
@@ -172,6 +177,7 @@ async function authorize(client, { openBrowser, emit, http, timeoutMs, icon, cha
   // A fast callback may arrive before the OS opener exits.
   completed = true;
   emit({ stage: 'checking' });
+  if (microsoft) return entra.exchangeCode({ ...client, redirectUri, scopes: requested }, { code, verifier }, http);
   return exchangeCode({ ...client, redirectUri, scopes }, { code, verifier }, http);
 }
 
@@ -180,15 +186,22 @@ export function calendarService(zone) {
 }
 
 export async function desktopCalendarCommand({
-  connect, manageEvents = false, clientFile, verifyEvent, emit = () => {}, openBrowser = openInBrowser, timeoutMs,
+  vendor = 'google', connect, manageEvents = false, clientFile, verifyEvent, emit = () => {}, openBrowser = openInBrowser, timeoutMs,
   changing = false, changeAccess = false, lateMs = 0, controller = new AbortController(),
   zone = workspaceZone(), backend = defaultSecretBackend(), http = globalThis.fetch, iconFile = process.env.RICHBRIEF_ICON,
 }) {
   const keychainService = calendarService(zone);
-  const file = path.join(zone, '_oauth_client.json');
+  const microsoft = vendor === 'microsoft';
+  if (!microsoft && vendor !== 'google') return { stage: 'unavailable' };
+  const msFile = '_oauth_client_microsoft.json';
+  const file = path.join(zone, microsoft ? msFile : '_oauth_client.json');
+  if (fs.existsSync(path.join(zone, microsoft ? '_oauth_client.json' : msFile))) return { stage: 'failed' };
+  const stagingKey = microsoft ? 'pending-microsoft-client' : 'pending-client';
   let config = loadClientConfig(file);
   let account = config?.accounts?.[0]?.accountId;
-  const manager = (id, clientId) => new TokenManager({ backend, service: keychainService,
+  const manager = (id, clientId) => microsoft
+    ? outlookManager({ backend, service: keychainService, account: id, clientId, http: request, redirectUri: redirect })
+    : new TokenManager({ backend, service: keychainService,
     accountId: id, config: { clientId, scopes, redirectUri: redirect }, http });
   let unauthorized = false;
   const request = async (url, init) => {
@@ -200,50 +213,59 @@ export async function desktopCalendarCommand({
     if (connect) {
       if (config) return { stage: 'failed' }; // never overwrite an active connection
       if (!clientFile) return { stage: 'unavailable' };
-      const client = readInstalledClientFile(clientFile);
+      const client = microsoft ? desktopClient(clientFile) : readInstalledClientFile(clientFile);
       const icon = returnAssets(iconFile);
-      const requested = manageEvents ? [...scopes, eventScope] : scopes;
-      const tokens = await authorize(client, { requested, openBrowser, emit, http: request, timeoutMs, icon, changing, changeAccess, lateMs, controller });
+      const requested = microsoft ? [manageEvents ? outlookManage : outlookRead] : manageEvents ? [...scopes, eventScope] : scopes;
+      const tokens = await authorize(client, { microsoft, requested, openBrowser, emit, http: request, timeoutMs, icon, changing, changeAccess, lateMs, controller });
       const granted = parseGrantedScopes(tokens.scope);
-      if (manageEvents && granted.includes(eventScope) && !granted.includes(scopes[0])) {
+      if (!microsoft && manageEvents && granted.includes(eventScope) && !granted.includes(scopes[0])) {
         return { stage: 'noread' };
       }
-      if (!tokens.refresh_token || !tokens.access_token || !granted.includes(scopes[0]) || granted.some(scope => !requested.includes(scope))) {
+      const accepted = microsoft ? !!calendarPermission(tokens.scope) &&
+        (!manageEvents || calendarPermission(tokens.scope) === outlookManage)
+        : granted.includes(scopes[0]) && granted.every(scope => requested.includes(scope));
+      if (!tokens.refresh_token || !tokens.access_token || !accepted) {
         return { stage: 'denied' };
       }
-      // Until Google names the account only this staging key can read the grant.
+      // Until the provider names the account only this staging key can read the grant.
       // Keep it for Try again if the identity probe is temporarily unavailable.
       const tm = manager(pending, client.clientId);
-      tm.saveClientSecret(client.clientSecret);
+      if (!microsoft) tm.saveClientSecret(client.clientSecret);
       tm.onAuthorized(tokens, { appMode: 'external-production' });
-      backend.set(keychainService, 'pending-client', client.clientId);
+      if (microsoft) tm.save({...tm.load(), richbriefPermission:requested[0]});
+      backend.set(keychainService, stagingKey, client.clientId);
       emit({ stage: 'staged' });
     }
     if (!config) {
-      const clientId = backend.get(keychainService, 'pending-client');
+      const clientId = backend.get(keychainService, stagingKey);
       if (!clientId) return { stage: 'failed' };
       const tm = manager(pending, clientId);
       const probe = GOOGLE_IDENTITY_PROBES.find(p => p.scopes.includes(scopes[0]));
-      const google = new GoogleClient({ getAccessToken: () => tm.getAccessToken(), http: request });
-      account = String(probe.pick(await google.getJson(probe.url)) || '').trim().toLowerCase();
+      const identity = microsoft ? await calendarOwner(tm, request)
+        : probe.pick(await new GoogleClient({ getAccessToken: () => tm.getAccessToken(), http: request }).getJson(probe.url));
+      account = String(identity || '').trim().toLowerCase();
       if (!/^[^\s@<>]+@[^\s@<>]+$/.test(account) || account.length > 254) return { stage: 'failed' };
-      manager(account, clientId).save({ ...tm.load(), identity: { email: account, via: probe.label, verifiedAt: Date.now() } });
-      config = saveClientConfig({ clientId, accounts: [{ accountId: account, sources: ['calendar'] }] }, file);
+      manager(account, clientId).save({ ...tm.load(), identity: { email: account, via: microsoft ? 'default calendar owner' : probe.label, verifiedAt: Date.now() } });
+      config = saveClientConfig({ clientId, ...(microsoft ? {tenant:'common'} : {}), accounts: [{ accountId: account, sources: ['calendar'] }] }, file, { vendor });
       backend.remove(keychainService, tm.account);
-      backend.remove(keychainService, 'pending-client');
+      backend.remove(keychainService, stagingKey);
     }
     if (!account || config.accounts.length !== 1) return { stage: 'failed' };
-    const canEdit = parseGrantedScopes(manager(account, config.clientId).load()?.scope).includes(eventScope);
+    const record = () => manager(account, config.clientId).load();
+    const grant = () => record()?.scope;
+    const writable = () => microsoft ? record()?.richbriefPermission === outlookManage && calendarPermission(grant()) === outlookManage : parseGrantedScopes(grant()).includes(eventScope);
+    if (microsoft && (config.tenant !== 'common' || !calendarPermission(grant()))) return { stage: 'expired', account };
+    const canEdit = writable();
     if (!verifyEvent) emit({ stage: 'checking', account, canEdit });
     const result = await sync({ zone, clientConfigFile: file, backend, keychainService, http: request, out: () => {},
-      vendor: 'google', only: ['calendar'], promote: false, verifyEvent });
+      vendor, richbrief: true, only: ['calendar'], promote: false, verifyEvent });
     if (verifyEvent) return { stage: result.exitCode ? 'failed' : 'ready', revision: result.verifiedRevision || null };
     const { calendarRecovery, calendarInstances } = result;
     if (unauthorized || calendarRecovery?.length) {
       return { stage: 'expired', account, calendarRecovery: [account], calendarInstances: [] };
     }
     const ok = !result.exitCode && result.polled && result.results?.[0]?.summary?.polled && calendarInstances?.length === 1;
-    return ok ? { stage: 'ready', account, canEdit, calendarRecovery: [], calendarInstances } : { stage: 'failed', account };
+    return ok ? { stage: 'ready', account, canEdit: writable(), calendarRecovery: [], calendarInstances } : { stage: 'failed', account };
   } catch (err) {
     const stage = unauthorized || err.needsReauth ? 'expired' : err.stage || 'failed';
     return { stage, account };

@@ -1,0 +1,142 @@
+//! The signed host is the only EventKit caller. The service can read the
+//! selected snapshot and propose an edit. It cannot reach the write callback.
+use super::*;
+use serde_json::{json, Value};
+use std::ffi::{CStr, CString};
+
+fn request(value: &Value) -> Option<Value> {
+    unsafe extern "C" {
+        fn richbrief_calendar(input: *const libc::c_char) -> *mut libc::c_char;
+    }
+    let input = CString::new(value.to_string()).ok()?;
+    // SAFETY: input outlives the call. The bridge returns NULL or a newly
+    // allocated UTF-8 JSON buffer. Parse into owned data before freeing.
+    unsafe {
+        let raw = richbrief_calendar(input.as_ptr());
+        if raw.is_null() {
+            return None;
+        }
+        let result = serde_json::from_slice(CStr::from_ptr(raw).to_bytes()).ok();
+        libc::free(raw.cast());
+        result
+    }
+}
+
+fn selection(zone: &Path) -> Option<Value> {
+    let old = meeting_calendar::apple_snapshot(zone)?;
+    Some(json!({"target":old["target"].as_str()?, "account":old["accountId"].as_str()?}))
+}
+
+pub(super) fn refresh(zone: &Path, connect: bool, manage: bool) -> Value {
+    let mut input = if connect {
+        json!({})
+    } else {
+        let Some(saved) = selection(zone) else {
+            return json!({"stage":"failed"});
+        };
+        saved
+    };
+    input["connect"] = json!(connect);
+    input["manage"] = json!(manage);
+    let mut result = request(&input).unwrap_or(json!({"stage":"failed"}));
+    if result["stage"] == "ready" {
+        if meeting_calendar::replace_apple_snapshot(zone, &result).is_err() {
+            return json!({"stage":"failed"});
+        }
+    } else if !connect
+        && matches!(
+            result["stage"].as_str(),
+            Some("denied" | "changed" | "empty" | "readonly")
+        )
+    {
+        // Revoke the cached view used by preparation as well as reminders.
+        result = json!({"stage":"expired","accountId":input["account"],"target":input["target"],"events":[]});
+        if meeting_calendar::replace_apple_snapshot(zone, &result).is_err() {
+            return json!({"stage":"failed"});
+        }
+    }
+    result
+}
+
+pub(super) fn current(zone: &Path, invite: &meeting_calendar::Invite) -> bool {
+    let Some(selected) = selection(zone) else {
+        return false;
+    };
+    let Some(snapshot) = request(&selected) else {
+        return false;
+    };
+    snapshot["events"].as_array().is_some_and(|rows| {
+        rows.iter().any(|event| {
+            event["id"]
+                .as_str()
+                .is_some_and(|id| invite.id == format!("apple:calendar:mac:{id}"))
+                && event["etag"] == invite.revision
+        })
+    })
+}
+
+// Only called after the original CEO message, exact review hash and one-shot
+// receipt have been checked. Apply precisely what was shown, never an
+// independent second set of parameters supplied by the conversation.
+pub(super) fn apply(m: &Meetings, bytes: &[u8]) -> Option<Value> {
+    let review: Value = serde_json::from_slice(bytes).ok()?;
+    let (slot, zone) = m.selected_zone();
+    let mut input = selection(&zone)?;
+    let proposal = &review["proposal"];
+    if slot == 0
+        || review["zone"].as_str()? != zone.to_str()?
+        || proposal["account"] != input["account"]
+        || review["clientId"] != input["target"]
+        || proposal["vendor"] != "apple"
+        || !proposal["guests"].as_array()?.is_empty()
+    {
+        return None;
+    }
+    let mut change = json!({"action":proposal["action"]});
+    if proposal["action"] != "create" {
+        change["id"] = json!(proposal["before"]["id"].as_str()?);
+        change["etag"] = json!(proposal["before"]["etag"].as_str()?);
+    }
+    if proposal["action"] != "cancel" {
+        let event = &proposal["event"];
+        change["title"] = json!(event["title"].as_str()?);
+        change["location"] = json!(event["location"].as_str()?);
+        for field in ["start", "end"] {
+            change[field] = json!(chrono::DateTime::parse_from_rfc3339(event[field].as_str()?)
+                .ok()?
+                .timestamp_millis());
+        }
+    }
+    input["apply"] = change;
+    let inner = m.inner.lock().ok()?;
+    if inner.help.calendar_off || !inner.help.calendar_can_edit || inner.help.calendar_slot != slot
+    {
+        return None;
+    }
+    drop(inner);
+    let result = request(&input).unwrap_or(json!({"stage":"uncertain"}));
+    let _wake = m.calendar_requests.send(None);
+    Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_selection_never_calls_eventkit_and_target_is_bound_to_saved_calendar() {
+        let zone = std::env::temp_dir().join(richos_core::util::new_id("calendar"));
+        assert!(selection(&zone).is_none());
+        assert_eq!(refresh(&zone, false, true)["stage"], "failed");
+        let snapshot = json!({"accountId":"iCloud · Work","target":"work-id",
+            "events":[{"title":"Do not pass to EventKit"}]});
+        meeting_calendar::replace_apple_snapshot(&zone, &snapshot).unwrap();
+        assert_eq!(
+            selection(&zone),
+            Some(json!({"account":"iCloud · Work","target":"work-id"}))
+        );
+        meeting_calendar::replace_apple_snapshot(&zone, &json!({"accountId":"Work"})).unwrap();
+        assert!(selection(&zone).is_none());
+        std::fs::remove_dir_all(zone).unwrap();
+    }
+}

@@ -25,6 +25,7 @@
 //! [`Meetings::recording_closed`]'s job.
 
 mod beside;
+mod apple;
 mod calendar;
 pub mod calendar_review;
 pub mod gaps;
@@ -201,6 +202,8 @@ pub struct MeetingState {
     pub calendar_recovery: Vec<CalendarNotice>,
     #[serde(rename = "calendarAccounts")]
     pub calendar_accounts: Vec<String>,
+    #[serde(rename = "calendarVendor")]
+    pub calendar_vendor: Option<String>,
     #[serde(rename = "calendarOff")]
     pub calendar_off: bool,
     #[serde(rename = "calendarConnect")]
@@ -497,6 +500,7 @@ struct Inner {
     calendar: Vec<CalendarMeeting>,
     connect: calendar::Connection,
     calendar_accounts: Vec<String>,
+    calendar_vendor: Option<String>,
     calendar_recovery: BTreeMap<String, Vec<String>>,
     calendar_reconnecting: Option<CalendarAccount>,
     calendar_reconnect_failed: Option<CalendarAccount>,
@@ -597,7 +601,7 @@ pub fn start(app: &AppHandle) {
             level: None,
             calendar: Vec::new(),
             connect: calendar::Connection::default(),
-            calendar_accounts: vec![],
+            calendar_accounts: vec![], calendar_vendor: None,
             calendar_recovery: BTreeMap::new(),
             calendar_reconnecting: None,
             calendar_reconnect_failed: None,
@@ -722,7 +726,9 @@ impl Meetings {
         let (configured_changed, disabled, mut recovery) = {
             let mut inner = self.inner.lock().unwrap();
             if slot != inner.help.calendar_slot { return; }
-            let changed = inner.calendar_accounts != accounts;
+            let vendor = vendors.first().map(|s| (*s).to_string());
+            let changed = inner.calendar_accounts != accounts || inner.calendar_vendor != vendor;
+            inner.calendar_vendor = vendor;
             if changed { instances.clear(); }
             inner.calendar_accounts = accounts;
             (changed, inner.help.calendar_off, inner.calendar_recovery.clone())
@@ -731,8 +737,24 @@ impl Meetings {
         if disabled { return; }
         recovery.retain(|vendor, _| vendors.contains(&vendor.as_str()));
         instances.retain(|vendor, _| vendors.contains(&vendor.as_str()));
-        if let Some(service) = service_cli() {
+        if slot != 0 && vendors == ["apple"] {
+            let report = apple::refresh(&zone, false, false);
+            let failed = report["stage"] != "ready";
+            let ids = if failed { vec![] } else { vec!["mac".to_owned()] };
+            instances.insert("apple".into(), ids);
+            if failed {
+                recovery.insert("apple".into(), meeting_calendar::calendar_accounts(&zone));
+            } else {
+                recovery.remove("apple");
+                let mut inner = self.inner.lock().unwrap();
+                if inner.calendar_recovery.contains_key("apple") && calendar::expired(&inner)
+                    && inner.help.calendar_slot == slot {
+                    inner.connect = calendar::Connection::default();
+                }
+            }
+        } else if let Some(service) = service_cli() {
             for &vendor in &vendors {
+                if vendor == "apple" { continue; }
                 if self.inner.lock().unwrap().help.calendar_off { return; }
                 let mut command = self.calendar_command(&service);
                 command.args(["workspace", "sync", vendor, "--once", "--source", "calendar", "--desktop-calendar"])
@@ -1049,6 +1071,7 @@ impl Meetings {
             notes_ready: inner.notes_ready.clone(),
             retry_turns: inner.retry_turns.keys().cloned().collect(),
             calendar_accounts: inner.calendar_accounts.clone(),
+            calendar_vendor: inner.calendar_vendor.clone(),
             calendar_off: inner.help.calendar_off,
             calendar_connect: inner.connect.clone(),
             calendar_managed: inner.help.calendar_slot != 0,
@@ -2965,7 +2988,7 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
 pub fn meeting_state(app: AppHandle) -> MeetingState {
     match meetings(&app) {
         Ok(m) => m.state(),
-        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_off: false, calendar_connect: calendar::Connection::default(), calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
+        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_vendor: None, calendar_off: false, calendar_connect: calendar::Connection::default(), calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
     }
 }
 

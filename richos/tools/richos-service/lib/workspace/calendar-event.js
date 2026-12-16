@@ -1,3 +1,5 @@
+import { appleEvent } from './richbrief-apple.js';
+import { outlookEvent } from './richbrief-microsoft.js';
 // RichBrief actions from a live CEO conversation. The app selects the account,
 // corpus and turn. A missed write approval never replaces the sync credential.
 import fs from 'node:fs';
@@ -27,16 +29,25 @@ function active(env, review) {
     (key, value, context) => key === 'calendarSlot' ? context.source : value);
   if (help?.calendarOff !== false || !/^[1-9][0-9]{0,19}$/.test(help.calendarSlot)) return { disconnected:true };
   const zone = path.join(env.RICHOS_CALENDAR_CORPUS, 'ceo/evidence/unfiled/richbrief-calendar', help.calendarSlot);
-  const config = loadClientConfig(path.join(zone, '_oauth_client.json'));
+  const google = loadClientConfig(path.join(zone, '_oauth_client.json'));
+  const microsoft = loadClientConfig(path.join(zone, '_oauth_client_microsoft.json'));
+  const apple = loadClientConfig(path.join(zone, '_apple_calendar.json'));
+  if (apple) {
+    if (google || microsoft || !apple.accountId) return null;
+    return {zone,vendor:'apple',account:apple.accountId,clientId:apple.target,canEdit:help.calendarCanEdit === true,
+      binding,replayOf:scope.replay_of,ledger:scope.user_instruction.ledger_ref,instruction:scope.user_instruction.sha256};
+  }
+  if (microsoft && (google || microsoft.tenant !== 'common')) return null;
+  const config = microsoft || google;
   const account = config?.accounts?.[0]?.accountId;
   if (!account || !config.clientId || config.accounts.length !== 1) return null;
-  return { zone, account, canEdit: help.calendarCanEdit === true, clientId: config.clientId, binding, replayOf:scope.replay_of, ledger:scope.user_instruction.ledger_ref, instruction: scope.user_instruction.sha256 };
+  return { zone, vendor:microsoft?'microsoft':'google', account, canEdit: help.calendarCanEdit === true, clientId: config.clientId, binding, replayOf:scope.replay_of, ledger:scope.user_instruction.ledger_ref, instruction: scope.user_instruction.sha256 };
 }
 
 const instant = t => typeof t === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:\d\d)$/.test(t)
   && Number.isFinite(Date.parse(t)) && new Date(t.slice(0,10)).toISOString().startsWith(t.slice(0,10));
 const clean = s => typeof s === 'string' && s.trim() && s.length <= 220 && !/[\p{Cc}\p{Cf}]/u.test(s);
-function valid(r) {
+function valid(r, vendor) {
   const timed = instant(r.start) && instant(r.end) && Date.parse(r.start) < Date.parse(r.end);
   const fields = {
     list: ['start','end'], create: ['title','start','end','location','guests'],
@@ -49,7 +60,12 @@ function valid(r) {
   if (r.guests !== undefined && !(Array.isArray(r.guests) && r.guests.length <= 20 &&
     r.guests.every(email => clean(email) && /^[^\s<>,@]+@[^\s<>,@]+\.[^\s<>,@]+$/.test(email)))) return false;
   if (r.action === 'create') return timed && !!r.title;
-  return /^[A-Za-z0-9_-]{1,512}$/.test(r.id) && /^"[-a-zA-Z0-9_]+"$/.test(r.etag)
+  const reference = vendor === 'apple'
+    ? /^[a-f0-9]{64}$/.test(r.id) && /^[a-f0-9]{64}$/.test(r.etag)
+    : vendor === 'microsoft'
+    ? /^[A-Za-z0-9_+\/-]{1,1024}={0,2}$/.test(r.id) && /^(?:W\/)?"[a-zA-Z0-9_+\/=-]{1,512}"$/.test(r.etag)
+    : /^[A-Za-z0-9_-]{1,512}$/.test(r.id) && /^"[-a-zA-Z0-9_]+"$/.test(r.etag);
+  return typeof r.id === 'string' && typeof r.etag === 'string' && reference
     && (r.action === 'cancel' || ((timed || (r.start === undefined && r.end === undefined)) &&
       !!(r.title || r.location || timed)));
 }
@@ -66,14 +82,18 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
   http = globalThis.fetch, approve, review } = {}) {
   let sent = false;
   try {
-    if (!r || !valid(r)) return {stage:'invalid'};
     const selected = active(env, review);
+    if (!r || !valid(r, selected?.vendor)) return {stage:'invalid'};
     if (!selected) return {stage:'inactive'};
     if (selected.disconnected) return {stage:'inactive', disconnected:true};
     const stillActive = () => JSON.stringify(active(env, review)) === JSON.stringify(selected);
     const { zone, account, clientId } = selected;
     const service = calendarService(zone);
     const request = (url, init) => http(url, {...init, redirect:'error', signal: AbortSignal.timeout(20000)});
+    if (selected.vendor === 'apple') return await appleEvent(r, {selected,approve,stillActive,
+      snapshot:loadClientConfig(path.join(zone,'_apple_calendar.json'))});
+    if (selected.vendor === 'microsoft') return await outlookEvent(r,
+      {selected,backend,service,request,approve,review,stillActive});
     const opts = { backend, service, accountId:account, config:{clientId, scopes}, http:request };
     const reader = new TokenManager(opts);
     const grants = parseGrantedScopes(reader.load()?.scope);
@@ -206,7 +226,7 @@ export async function submitCalendarReview(record, options = {}) {
     const {current,selected} = result;
     const updated = {...request,etag:current.before.etag};
     if (selected.zone !== zone || selected.clientId !== clientId ||
-        current.account !== proposal.account || !valid(updated)) return {stage:'changed'};
+        current.account !== proposal.account || !valid(updated,selected.vendor)) return {stage:'changed'};
     return {stage:'stale',refresh:JSON.stringify({...record,request:updated,proposal:current})};
   }
   return result.stage === 'declined' ? {stage:'changed'} : result;

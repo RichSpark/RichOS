@@ -1249,6 +1249,10 @@ impl Meetings {
         if !invitations(self).contains(invite) {
             return false;
         }
+        if invite.vendor == "apple" {
+            let (slot, zone) = self.selected_zone();
+            return slot != 0 && super::apple::current(&zone, invite) && invitations(self).contains(invite);
+        }
         let Some(service) = service_cli() else {
             return false;
         };

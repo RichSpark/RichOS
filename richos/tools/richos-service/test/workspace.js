@@ -5347,7 +5347,7 @@ await atest('delta: a first page, a continuation, and the deltaLink that anchors
     ['$deltatoken=CURSOR1', { value: [MS_EVENT_SOLO], '@odata.deltaLink': `${DELTA_LINK}2` }],
     ['$skiptoken=PAGE2', { value: [MS_EVENT_SOLO], '@odata.deltaLink': DELTA_LINK }],
     ['calendarView/delta', {
-      value: [MS_EVENT_ORG],
+      value: [{ ...MS_EVENT_ORG, newGraphField: 'ignored', onlineMeeting: { joinUrl: 'https://teams.microsoft.com/l/meetup-join/test' } }],
       '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendarView/delta?$skiptoken=PAGE2',
     }],
   ]);
@@ -5359,7 +5359,9 @@ await atest('delta: a first page, a continuation, and the deltaLink that anchors
   const url = new URL(client.calls[0]);
   assert.ok(url.searchParams.get('startDateTime'), 'calendarView requires BOTH ends of the window');
   assert.ok(url.searchParams.get('endDateTime'), 'and Google\'s timeMin-only shape would not do');
-  assert.equal(url.searchParams.get('$select'), EVENT_SELECT.join(','), 'the projection is pinned, not inherited');
+  assert.equal(url.searchParams.has('$select'), false, 'Graph rejects projections on calendarView/delta');
+  assert.equal(first.items[0].newGraphField, undefined);
+  assert.deepEqual(a.toSourceItem(first.items[0]).content.structured.meetingLinks.slice(0, 1), ['https://teams.microsoft.com/l/meetup-join/test']);
 
   // The delta runs from the stored cursor and nothing else.
   const second = await a.listChanges({ syncToken: DELTA_LINK });

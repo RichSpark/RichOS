@@ -56,6 +56,8 @@
     <string>RichOS uses your Downloads folder for file tasks you request, including saving and protecting RichPass.html.</string>
     <key>NSRemovableVolumesUsageDescription</key>
     <string>RichOS uses removable drives for file tasks you request, including saving and protecting RichPass.html.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>RichBrief reads your calendars for meeting reminders and preparation. macOS requires Full Access to read events. RichBrief only changes events if you choose Read and manage and approve each change.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>So you can talk instead of typing. I listen only when you ask me to.</string>
     <!-- System Audio Recording for meeting notes (Granola PRD V4: "Add the installed system-audio
