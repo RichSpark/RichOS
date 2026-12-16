@@ -63,6 +63,16 @@ fn missing(linked: &Linked) -> Option<Candidate> {
 }
 
 fn validate(linked: &Linked, answer: &str) -> Result<Option<Candidate>, ()> {
+    // Accept one complete JSON value, optionally fenced. Never extract a
+    // fragment from prose or salvage a truncated claim.
+    let raw = answer.trim();
+    let fence = "```";
+    let answer = raw
+        .strip_prefix(fence)
+        .and_then(|s| s.strip_suffix(fence))
+        .and_then(|body| body.split_once('\n'))
+        .filter(|(lang, _)| matches!(lang.trim(), "" | "json"))
+        .map_or(raw, |(_, body)| body);
     let Some(item) = serde_json::from_str::<Option<Candidate>>(answer).map_err(|_| ())? else {
         return Ok(None);
     };
@@ -109,8 +119,10 @@ fn input(event: &CalendarMeeting, people: &[String], linked: &Linked) -> Value {
     let rows: Vec<_> = linked
         .notes
         .iter()
-        .map(|note| {
+        .enumerate()
+        .map(|(id, note)| {
             json!({
+                "id":id,
                 "at":note.at,"title":note.title,"date":date_line(note.at),
                 "text":note.text.as_ref().map(|s|meeting_notes::plain_brief_sources(s)),
                 "transcript":!note.partial,
@@ -466,6 +478,29 @@ mod tests {
             assert!(validate(&linked, &invalid).is_err())
         }
         assert!(validate(&linked, "null").unwrap().is_none());
+        assert!(validate(&linked, &format!("```json\n{promise}\n```"))
+            .unwrap()
+            .is_some());
+        assert!(validate(&linked, "```\nnull\n```").unwrap().is_none());
+        for invalid in [
+            "null\nnull",
+            "Explanation.\nnull",
+            "```json\nnull",
+            "```json\nnull\n``` ok",
+        ] {
+            assert!(validate(&linked, invalid).is_err());
+        }
+        assert!(validate(&linked, &review("promise", vec![2], &"x".repeat(421))).is_err());
+        let meeting = CalendarMeeting {
+            event_id: "id".into(),
+            title: "Review".into(),
+            starts_at: 4,
+            ends_at: None,
+            app: None,
+        };
+        let supplied = input(&meeting, &[], &linked);
+        assert_eq!(supplied["chronologicalNotes"][0]["id"], 0);
+        assert_eq!(supplied["chronologicalNotes"][2]["id"], 2);
         linked.notes[0].partial = true;
         assert!(missing(&linked).is_none());
         linked.notes[2].text = None;
