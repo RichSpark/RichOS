@@ -139,6 +139,15 @@ else
   bad "RichBrief Google Desktop registration"
 fi
 
+if RICHBRIEF_MICROSOFT_DESKTOP_CLIENT_ID="12345678-1234-4234-8234-123456789abc" calendar_fixture "" "" &&
+   grep -q 12345678 "$TMP/RichBriefMicrosoft.json" &&
+   ! RICHBRIEF_MICROSOFT_DESKTOP_CLIENT_ID="invalid" calendar_fixture "" "" 2>"$TMP/refusal" &&
+   [ ! -f "$TMP/RichBriefMicrosoft.json" ]; then
+  ok "RichBrief Microsoft registration includes only an explicit public client ID"
+else
+  bad "RichBrief Microsoft registration"
+fi
+
 # Execute the actual allocation expressions with trailing/nontrailing slashes
 # and spaces. Bare BSD mktemp ignores TMPDIR on macOS; no bulk file is created.
 # Ten seconds is only a hang guard; path containment determines correctness.
