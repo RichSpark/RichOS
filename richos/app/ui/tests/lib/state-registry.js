@@ -7172,6 +7172,7 @@ module.exports = [
   {"s": "Opening your browser…", "c": "ACTIONABLE", "why": "Google handles approval in the browser. Cancel in the Calendar row ends the pending attempt.", "control": "#bp-calendar"},
   {"s": "Rich can’t prepare your calls until you reconnect. Take Notes still works.", "c": "ACTIONABLE", "why": "Reconnect renews the expired calendar permission.", "control": "#bp-calendar"},
   {"s": "RichBrief couldn’t open your default browser, so nothing was connected.", "c": "ACTIONABLE", "why": "Try again retries the failed browser launch or calendar check in the same row.", "control": "#bp-calendar"},
+  {"s": "Choose a calendar and access level.", "c": "ACTIONABLE", "why": "The Calendar control opens the source and permission choices again.", "control": "#bp-calendar"},
   {"s": "The calendar changed. Try again.", "c": "ACTIONABLE", "why": "The connection did not start. The current Calendar action stays available.", "control": "#bp-calendar"},
   {"s": "We couldn’t check the calendar", "c": "FRAGMENT", "why": "Part of the change failure message around the replacement address. The original account stays in use."},
   {"s": "We couldn’t check your calendar.", "c": "ACTIONABLE", "why": "Try again retries the failed browser launch or calendar check in the same row.", "control": "#bp-calendar"},
