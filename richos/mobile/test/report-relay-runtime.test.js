@@ -71,7 +71,14 @@ test('A9 in workerd: interrupted delivery always ends in one issue or an honest 
   while (!github.held.length) await pause(20);
   assert.equal(issuesFor(restarted).length, 1, 'GitHub has created it');
   await relay.restart(); github.release(); await lost;
+  // A slow restart can outlast the 800 ms grace, so replay may already find the issue.
+  // Verify persistence first, then exercise replay inside the window with a failed listing.
+  const persisted = await relay.db.prepare('SELECT state, sent FROM reports WHERE report_id=?').bind(restarted.report_id).first();
+  assert.deepEqual(persisted, { state: 'pending', sent: 1 });
+  await relay.db.prepare('UPDATE reports SET attempt_at=? WHERE report_id=?').bind(Date.now() - 1000, restarted.report_id).run();
+  github.fault('list:500');
   assert.equal((await create(restarted)).state, 'pending');
+  assert.equal(github.faults.length, 0, 'replay tried to reconcile');
   const edited = report({ id: restarted.report_id, title: 'Edited during uncertainty' });
   assert.equal((await create({ ...edited, receipt_secret: restarted.receipt_secret })).state, 'conflict');
   answer = await until(restarted, 'delivered');
