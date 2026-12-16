@@ -12,6 +12,8 @@ enum Stage {
     Waiting,
     Checking,
     Denied,
+    Admin,
+    Nomailbox,
     Noread,
     Empty,
     Readonly,
@@ -215,7 +217,7 @@ impl Meetings {
         self.invalidate_invites();
         self.publish_state();
         drop(self.app.emit("meeting-agenda-changed", ()));
-        if matches!(outcome, Stage::Denied | Stage::Noread) {
+        if matches!(outcome, Stage::Denied | Stage::Admin | Stage::Nomailbox | Stage::Noread) {
             return_to_settings(&self.app);
         }
     }
@@ -459,6 +461,19 @@ fn split_vendor(action: &str) -> (Option<&str>, &str) {
 }
 
 pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, String> {
+    if action == "apple-resume" {
+        if m.inner.lock().unwrap().calendar_recovery.contains_key("apple") {
+            let _wake = m.calendar_requests.send(None);
+        }
+        return Ok(m.state());
+    }
+    if action == "apple-privacy" {
+        let ok = Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
+            .status().is_ok_and(|status| status.success());
+        if !ok { return Err("System Settings didn’t open.".into()); }
+        return Ok(m.state());
+    }
     let mut inner = m.inner.lock().unwrap();
     let c = &mut inner.connect;
     if action == "cancel" {

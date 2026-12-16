@@ -4156,7 +4156,8 @@
             meetingNotes.calendarConnect = {stage:"idle"};
           } else {
             meetingNotes.calendarConnect = args.action === "cancel" ? {stage:"idle"} :
-              {stage:"waiting",changing:/^(change|access)-/.test(args.action),manage:args.action.endsWith("-manage")};
+              {stage:"waiting",vendor:args.action.includes(":") ? args.action.split(":")[0] : meetingNotes.calendarVendor,
+                changing:/(^|:)(change|access)-/.test(args.action),manage:args.action.endsWith("-manage")};
           }
           emit("meeting-state", structuredClone(meetingNotes));
           return structuredClone(meetingNotes);

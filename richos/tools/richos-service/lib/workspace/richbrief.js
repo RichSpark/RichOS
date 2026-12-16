@@ -43,6 +43,7 @@ const RB_PAGE = {
   denied: { h: "Access not allowed", p: "Google didn’t give RichBrief access. You can try again whenever you like." },
   canceled: { h: "This request was canceled", p: "It was canceled in RichBrief before Google answered, so this answer wasn’t used." },
   timeout: { h: "This request timed out", p: "RichBrief stopped waiting after 5 minutes, so this answer wasn’t used." },
+  admin: { h: "Your organization needs to approve RichBrief", p: "Microsoft says an admin must allow RichBrief for your work account first. If you asked for approval, Microsoft tells you when it’s decided. Then connect again in RichBrief." },
   stale: { h: "This request is no longer active", p: "RichBrief isn’t waiting for it anymore, so this answer wasn’t used." },
 };
 
@@ -161,7 +162,7 @@ async function authorize(client, { openBrowser, emit, http, timeoutMs, icon, cha
   let completed = false;
   const { code } = await awaitAuthorizationCode({
     redirectUri: redirect, state, timeoutMs, signal: controller.signal,
-    lateMs, desktopPage: kind => completion(kind, icon, changing, changeAccess, microsoft),
+    lateMs, microsoft, desktopPage: kind => completion(kind, icon, changing, changeAccess, microsoft),
     onListening({ url }) {
       redirectUri = url;
       const build = microsoft ? entra.buildAuthUrl : buildAuthUrl;
@@ -267,6 +268,7 @@ export async function desktopCalendarCommand({
     const ok = !result.exitCode && result.polled && result.results?.[0]?.summary?.polled && calendarInstances?.length === 1;
     return ok ? { stage: 'ready', account, canEdit: writable(), calendarRecovery: [], calendarInstances } : { stage: 'failed', account };
   } catch (err) {
+    if (microsoft && !account && err.graphCode === 'MailboxNotEnabledForRESTAPI') return { stage:'nomailbox' };
     const stage = unauthorized || err.needsReauth ? 'expired' : err.stage || 'failed';
     return { stage, account };
   }

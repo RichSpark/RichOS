@@ -111,6 +111,7 @@ class LocalTests(unittest.TestCase):
                    "RICHOS_NOTARY_PROFILE": "fixture-profile", "RICHOS_NOTARIZE": "1",
                    "RICHOS_SIGNING_IDENTITY": "Developer ID Application: Fixture (FIXTURE000)",
                    "RICHBRIEF_GOOGLE_DESKTOP_CLIENT": "/fixture/desktop.json",
+                   "RICHBRIEF_MICROSOFT_DESKTOP_CLIENT_ID": "12345678-1234-4234-8234-123456789abc",
                    "RICHBRIEF_GOOGLE_VERIFIED_CLIENT_ID": "123-demo.apps.googleusercontent.com",
                    "TAURI_SIGNING_PRIVATE_KEY_PATH": "/fixture/richos-updater.key",
                    "TAURI_SIGNING_PRIVATE_KEY_PASSWORD": "fixture-password",

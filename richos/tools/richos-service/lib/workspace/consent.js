@@ -124,8 +124,11 @@ export function awaitAuthorizationCode(opts) {
           return;
         }
         const denied = err || !code;
-        respond(res, denied ? 400 : 200, opts.desktopPage(denied ? 'denied' : 'allowed'),
-          () => finish(denied ? Object.assign(new Error('Access denied'), { stage: 'denied' }) : null, { code }));
+        // Don't reflect the identity provider's free-form error in the page or logs.
+        const admin = opts.microsoft && err && /^AADSTS9009[34]\b/.test(requested.searchParams.get('error_description'));
+        const stage = admin ? 'admin' : 'denied';
+        respond(res, denied ? 400 : 200, opts.desktopPage(denied ? stage : 'allowed'),
+          () => finish(denied ? Object.assign(new Error('Access denied'), { stage }) : null, { code }));
         return;
       }
       if (err) {

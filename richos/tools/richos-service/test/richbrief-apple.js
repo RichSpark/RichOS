@@ -28,7 +28,12 @@ try {
   assert.equal((await run({action:'list',...interval})).events[0].id,ref.id);
   assert.equal((await run(create)).stage,'read-only');
   access(true);
-  assert.equal((await run({...create,guests:['guest@example.org']})).reason,'apple-guests');
+  const invite = await run({...create,guests:['guest@example.org']});
+  assert.equal(invite.stage,'review');
+  const invited = JSON.parse(fs.readFileSync(path.join(env.RICHOS_APP_STATE,'calendar-reviews',invite.control.split(' ')[1].slice(0,-1)+'.json')));
+  assert.deepEqual(invited.proposal.inviteInCalendar,['guest@example.org']);
+  assert.deepEqual(invited.proposal.guests,[]);
+  assert.deepEqual(invited.proposal.event.guests,[]);
   const short = await run({...create,start:'2027-02-02T10:00+01:00',end:'2027-02-02T11:00+01:00'});
   assert.equal(short.stage,'review');
   const raw = fs.readFileSync(path.join(env.RICHOS_APP_STATE,'calendar-reviews',short.control.split(' ')[1].slice(0,-1)+'.json'));

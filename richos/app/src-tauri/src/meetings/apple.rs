@@ -4,6 +4,19 @@ use super::*;
 use serde_json::{json, Value};
 use std::ffi::{CStr, CString};
 
+pub(super) fn permission() -> &'static str {
+    unsafe extern "C" {
+        fn richbrief_calendar_access() -> libc::c_int;
+    }
+    // SAFETY: No pointers or borrowed state. No event store is created.
+    match unsafe { richbrief_calendar_access() } {
+        0 => "notyet",
+        1 => "addonly",
+        2 => "full",
+        _ => "off",
+    }
+}
+
 fn request(value: &Value) -> Option<Value> {
     unsafe extern "C" {
         fn richbrief_calendar(input: *const libc::c_char) -> *mut libc::c_char;
@@ -93,6 +106,15 @@ pub(super) fn apply(m: &Meetings, bytes: &[u8]) -> Option<Value> {
         return None;
     }
     let mut change = json!({"action":proposal["action"]});
+    if proposal["inviteInCalendar"].is_array() {
+        if proposal["action"] != "create"
+            || review["request"]["guests"] != proposal["inviteInCalendar"]
+            || proposal["inviteInCalendar"].as_array()?.is_empty()
+        {
+            return None;
+        }
+        change["inviteInCalendar"] = json!(true);
+    }
     if proposal["action"] != "create" {
         change["id"] = json!(proposal["before"]["id"].as_str()?);
         change["etag"] = json!(proposal["before"]["etag"].as_str()?);
@@ -117,6 +139,19 @@ pub(super) fn apply(m: &Meetings, bytes: &[u8]) -> Option<Value> {
     let result = request(&input).unwrap_or(json!({"stage":"uncertain"}));
     let _wake = m.calendar_requests.send(None);
     Some(result)
+}
+
+// The receipt contains EventKit's local identifier. Never take a URL, an
+// application or an event identifier from the conversation or webview.
+pub(super) fn show_item(receipt: &Value) -> bool {
+    let Some(item) = receipt["calendarItem"].as_str() else { return false };
+    if item.is_empty() || item.len() > 1024 || !item.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+        return false;
+    }
+    Command::new("/usr/bin/open")
+        .args(["-b", "com.apple.iCal", &format!("ical://ekevent/{item}?method=show&options=more")])
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 #[cfg(test)]

@@ -787,7 +787,8 @@ CREDENTIAL_PREFIXES = ("RICHOS_NOTARY_", "TAURI_SIGNING_", "APPLE_")
 # Carry the operator-selected desktop registration to package-app.sh
 # in nightly and stable builds. Test gates use their own synthetic files.
 CREDENTIAL_NAMES = ("RICHOS_NOTARIZE", "RICHOS_SIGNING_IDENTITY",
-                    "RICHBRIEF_GOOGLE_DESKTOP_CLIENT", "RICHBRIEF_GOOGLE_VERIFIED_CLIENT_ID")
+                    "RICHBRIEF_GOOGLE_DESKTOP_CLIENT", "RICHBRIEF_GOOGLE_VERIFIED_CLIENT_ID",
+                    "RICHBRIEF_MICROSOFT_DESKTOP_CLIENT_ID")
 
 
 def is_credential(name):
