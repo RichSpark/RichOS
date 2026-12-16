@@ -2,6 +2,14 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.16-nightly.20261216.166
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261216.166)
+
+- Fixed RichBrief sometimes saying Apple Calendar access was denied after you clicked Allow Full Access
+- Fixed RichBrief asking you to invite the same people again after you added them in Apple Calendar
+- [technical] Added Apple Calendar guest list status to RichDoctor reports without including names or email addresses in those entries
+
 ## 1.3.16-nightly.20261216.164
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261216.164)
