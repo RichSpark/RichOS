@@ -901,9 +901,10 @@ window.RichUpdates = (function () {
       if (target === nodes.install) {
         var heading = nodes.container.getBoundingClientRect().top;
         var action = target.getBoundingClientRect();
-        menu.scrollTop += Math.max(heading - top, action.bottom - bottom);
+        // Leave room for the 2px focus outline and its 1px offset. WebKit rounds scrollTop.
+        menu.scrollTop += Math.max(heading - top, Math.ceil(action.bottom + 3 - bottom));
         var landed = target.getBoundingClientRect();
-        var visible = landed.height > 0 && landed.top >= top - 1 && landed.bottom <= bottom + 1;
+        var visible = landed.height > 0 && landed.top >= top && landed.bottom <= bottom;
         if (window.RichBridge) {
           window.RichBridge.invoke("update_reveal_diagnostic", {
             visible: visible, elapsedMs: Math.round(performance.now() - start),

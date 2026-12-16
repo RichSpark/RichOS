@@ -1070,6 +1070,53 @@ async function main() {
     }
   });
 
+  await run.check("Hovered Download update keeps its gold fill and readable label in both themes", async () => {
+    const { parseCssColor, contrastRatio, compositeOver, hex } = require("./lib/contrast");
+    const readings = [];
+    for (const theme of ["light", "dark"]) {
+      const page = await openApp(browser, theme);
+      try {
+        await settled(page);
+        await setState(page, view({ state: "available", availableVersion: "0.1.2" }));
+        await page.click("#update-cue");
+        await awaitSettled(page);
+        const button = page.locator("#update-install");
+        const read = () => button.evaluate((el) => {
+          const style = getComputedStyle(el);
+          return {
+            theme: document.documentElement.dataset.theme,
+            hover: el.matches(":hover"),
+            fill: style.backgroundColor,
+            ink: style.color,
+            gold: style.getPropertyValue("--gold").trim(),
+            ground: getComputedStyle(el.closest("#set-menu")).backgroundColor,
+            filter: style.filter,
+          };
+        });
+        const rest = await read();
+        await button.hover();
+        await awaitSettled(page);
+        const over = await read();
+        const brightness = over.filter === "none" ? 1 : Number(over.filter.match(/^brightness\(([\d.]+)\)$/)?.[1]);
+        const painted = (css) => {
+          const c = parseCssColor(css);
+          const channel = v => Math.min(255, v * brightness);
+          return { r: channel(c.r), g: channel(c.g), b: channel(c.b), a: c.a };
+        };
+        const fill = compositeOver(painted(over.fill), parseCssColor(over.ground));
+        const ratio = contrastRatio(compositeOver(painted(over.ink), fill), fill);
+        readings.push({ theme, rest, over, ratio });
+      } finally {
+        await page.close();
+      }
+    }
+    for (const { theme, rest, over, ratio } of readings) {
+      assert(over.theme === theme && !rest.hover && over.hover && over.fill === rest.fill &&
+        hex(parseCssColor(over.fill)) === over.gold && over.ink === rest.ink && ratio >= 4.5, JSON.stringify(readings));
+    }
+    return readings.map(r => r.theme + " " + r.ratio.toFixed(2) + ":1").join(", ");
+  });
+
   // ---- 14. it LEADS to the existing flow, and decides nothing itself ---------------------
   await run.check("14. the cue opens the existing row and issues no command of its own", async () => {
     const page = await openApp(browser);
