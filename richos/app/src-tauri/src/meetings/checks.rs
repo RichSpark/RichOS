@@ -1488,7 +1488,7 @@ impl Meetings {
             if matches!(inner.view, PanelView::Recording { .. }) {
                 view["company"] = json!(inner.capture.as_ref().and_then(|run| run.entity.as_deref()));
             }
-            if inner.view == PanelView::Comparison {
+            if matches!(inner.view, PanelView::Comparison { .. }) {
                 view["helpChoice"] = json!(inner.help.choice);
             }
             if matches!(inner.view, PanelView::Prompt { .. } | PanelView::Missed { .. }) {

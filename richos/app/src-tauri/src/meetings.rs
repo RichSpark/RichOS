@@ -97,7 +97,7 @@ const PANEL_TOP_INSET: f64 = 10.0 - 6.0;
 #[serde(tag = "view", rename_all = "kebab-case")]
 pub enum PanelView {
     Hidden,
-    Comparison,
+    Comparison { #[serde(skip)] receipt: Option<Box<PanelView>> },
     Missed { starts:Vec<u64> },
     Retained {
         call: String, company: Option<String>,
@@ -678,7 +678,6 @@ pub fn start(app: &AppHandle) {
                 };
                 clock.apply(actions);
                 clock.due(now);
-                clock.expire_saved();
                 clock.offer_comparison();
                 clock.offer_count(now);
                 clock.offer_notice();
@@ -1119,11 +1118,13 @@ impl Meetings {
     fn offer_comparison(&self) {
         {
             let mut inner = self.inner.lock().unwrap();
-            if inner.view == PanelView::Comparison && (!inner.monitor.between_calls()
+            if matches!(inner.view, PanelView::Comparison { .. }) && (!inner.monitor.between_calls()
                 || inner.comparison_until.is_some_and(|until| Instant::now() >= until)) {
-                inner.view = PanelView::Hidden;
+                let idle = inner.monitor.between_calls() && !inner.audio_busy();
+                saved::close_comparison(&mut inner.view, idle);
             } else if inner.comparison_pending && inner.monitor.between_calls()
-                && inner.view == PanelView::Hidden && !inner.audio_busy() && inner.processing.is_none() {
+                && saved::may_compare(&inner.view, inner.saved_until)
+                && !inner.audio_busy() && inner.processing.is_none() {
                 inner.comparison_pending = false;
                 inner.help.comparison_seen = true;
                 if let Err(error) = self.remember(&inner) {
@@ -1131,7 +1132,8 @@ impl Meetings {
                     logged("saving the meeting comparison", Err::<(), _>(error));
                     return;
                 }
-                inner.view = PanelView::Comparison;
+                saved::compare(&mut inner.view);
+                inner.saved_until = None;
                 inner.comparison_until = Some(Instant::now() + Duration::from_secs(60));
             } else {
                 return;
@@ -2550,7 +2552,7 @@ pub fn show_question(app: &AppHandle, question: Option<serde_json::Value>) {
     let (Ok(m), Some(question)) = (meetings(app), question) else { return };
     let free = {
         let inner = m.inner.lock().unwrap();
-        inner.capture.is_none() && matches!(inner.view, PanelView::Hidden | PanelView::Saved { .. } | PanelView::Ask { .. } | PanelView::Comparison)
+        inner.capture.is_none() && matches!(inner.view, PanelView::Hidden | PanelView::Saved { .. } | PanelView::Ask { .. } | PanelView::Comparison { .. })
     };
     if free {
         m.show(PanelView::Ask { question });
@@ -2886,7 +2888,7 @@ pub fn meeting_set_help(app: AppHandle, level: HelpLevel) -> Result<MeetingState
             return Err("Your choice couldn’t be saved. Try again.".into());
         }
         inner.help = help;
-        if inner.view == PanelView::Comparison {
+        if matches!(inner.view, PanelView::Comparison { .. }) {
             inner.comparison_until = Some(Instant::now() + Duration::from_secs(60));
         }
         inner.comparison_pending = false;
@@ -2894,7 +2896,7 @@ pub fn meeting_set_help(app: AppHandle, level: HelpLevel) -> Result<MeetingState
     if !level.briefs() {m.cancel_notices();m.reset_briefing();}
     crate::chat_list::record("RichBrief preference", "saved", None);
     m.publish_state();
-    if m.inner.lock().unwrap().view == PanelView::Comparison {
+    if matches!(m.inner.lock().unwrap().view, PanelView::Comparison { .. }) {
         logged("the meeting comparison", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
     }
     Ok(m.state())
@@ -2905,8 +2907,8 @@ pub fn meeting_close_comparison(app: AppHandle) -> Result<(), String> {
     let m = meetings(&app)?;
     {
         let mut inner = m.inner.lock().unwrap();
-        if inner.view != PanelView::Comparison { return Ok(()); }
-        inner.view = PanelView::Hidden;
+        let idle = inner.monitor.between_calls() && !inner.audio_busy();
+        if !saved::close_comparison(&mut inner.view, idle) { return Ok(()); }
     }
     logged("closing the meeting comparison", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
     Ok(())
