@@ -66,21 +66,28 @@ int richbrief_calendar_access(void) {
     return 3;
 }
 
+// The completion is the decision for this request. A second class-level
+// status lookup can still reflect the state before the permission sheet.
+NSString *richbrief_calendar_access_result(EKEventStore *store, EKAuthorizationStatus status,
+                                          BOOL prompt) API_AVAILABLE(macos(14.0)) {
+    if (status == EKAuthorizationStatusFullAccess) return nil;
+    if (!prompt || status != EKAuthorizationStatusNotDetermined) return @"denied";
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSString *failure = nil;
+    [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError *error) {
+        if (error) failure = @"failed";
+        else if (!granted) failure = @"denied";
+        dispatch_semaphore_signal(done);
+    }];
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 300LL*NSEC_PER_SEC))) return @"timeout";
+    return failure;
+}
+
 static NSDictionary *calendarRequest(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
     EKEventStore *store = [EKEventStore new];
-    EKAuthorizationStatus status = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
-    if ([request[@"connect"] boolValue] &&
-        status == EKAuthorizationStatusNotDetermined) {
-        dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError *error) {
-            (void)granted;
-            (void)error;
-            dispatch_semaphore_signal(done);
-        }];
-        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 300LL*NSEC_PER_SEC))) return stage(@"timeout");
-        status = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
-    }
-    if (status != EKAuthorizationStatusFullAccess) return stage(@"denied");
+    NSString *failure = richbrief_calendar_access_result(store,
+        [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent], [request[@"connect"] boolValue]);
+    if (failure) return stage(failure);
     NSArray *calendars = [store calendarsForEntityType:EKEntityTypeEvent];
     if (!calendars.count) return stage(@"empty");
     EKCalendar *target = store.defaultCalendarForNewEvents;
