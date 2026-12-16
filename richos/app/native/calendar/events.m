@@ -48,6 +48,11 @@ static NSDictionary *row(EKEvent *e, EKCalendar *target) {
     return r;
 }
 
+NSNumber *richbrief_calendar_writable(NSString *cid, BOOL allowed) {
+    // Boxing the logical expression directly emits a JSON number.
+    return [NSNumber numberWithBool:cid.length && allowed];
+}
+
 static NSDictionary *calendarRequest(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
     EKEventStore *store = [EKEventStore new];
     EKAuthorizationStatus status = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
@@ -69,8 +74,9 @@ static NSDictionary *calendarRequest(NSDictionary *request) API_AVAILABLE(macos(
     NSString *cid = target.calendarIdentifier ?: @"";
     NSString *label = target ? [NSString stringWithFormat:@"%@ · %@",target.source.title,target.title] : @"Apple Calendar";
     if (request[@"target"] && (![request[@"target"] isEqual:cid] || ![request[@"account"] isEqual:label])) return stage(@"changed");
+    NSNumber *writable = richbrief_calendar_writable(cid, target.allowsContentModifications);
     NSDictionary *edit = request[@"apply"];
-    if ((edit || [request[@"manage"] boolValue]) && (!cid.length || !target.allowsContentModifications)) return stage(@"readonly");
+    if ((edit || [request[@"manage"] boolValue]) && !writable.boolValue) return stage(@"readonly");
     NSDate *now = [NSDate date];
     NSPredicate *range = [store predicateForEventsWithStartDate:[now dateByAddingTimeInterval:-31*86400]
         endDate:[now dateByAddingTimeInterval:90*86400] calendars:calendars];
@@ -83,7 +89,7 @@ static NSDictionary *calendarRequest(NSDictionary *request) API_AVAILABLE(macos(
             if (item) [rows addObject:item];
         }
         return @{@"stage":@"ready", @"accountId":label, @"target":cid, @"events":rows,
-            @"writable":@(cid.length && target.allowsContentModifications), @"fetchedAt":ms(now)};
+            @"writable":writable, @"fetchedAt":ms(now)};
     }
     // EventKit cannot add guests. Never turn a meeting into a solo event
     // or change one instance of a series on behalf of the whole series.

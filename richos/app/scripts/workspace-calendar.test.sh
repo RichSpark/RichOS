@@ -15,6 +15,27 @@ node richos/tools/richos-service/test/richbrief-calendar.js
 node richos/tools/richos-service/test/richbrief-outlook.js
 if [[ "$(uname -s)" == Darwin ]]; then
   xcrun clang -Wall -Werror -fobjc-arc -fsyntax-only richos/app/native/calendar/events.m
+  # Check the bridge's actual NSNumber type without touching the event store.
+  test_dir="$(mktemp -d "${TMPDIR%/}/rb-calendar-types-XXXXXXXX")"
+  trap 'rm -f "$test_dir/types.m" "$test_dir/types" && rmdir "$test_dir"' EXIT
+  cat > "$test_dir/types.m" <<'OBJC'
+#import <Foundation/Foundation.h>
+extern NSNumber *richbrief_calendar_writable(NSString *, BOOL);
+int main(void) {
+  @autoreleasepool {
+    for (NSNumber *allowed in @[@YES, @NO]) {
+      NSDictionary *value = @{@"writable":richbrief_calendar_writable(@"calendar", allowed.boolValue)};
+      NSData *data = [NSJSONSerialization dataWithJSONObject:value options:0 error:nil];
+      NSDictionary *decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+      if (decoded[@"writable"] != allowed) return 1;
+    }
+    if (richbrief_calendar_writable(@"", YES) != @NO) return 1;
+  }
+  return 0;
+}
+OBJC
+  xcrun clang -fobjc-arc -framework Foundation -framework EventKit "$test_dir/types.m" richos/app/native/calendar/events.m -o "$test_dir/types"
+  "$test_dir/types"
   /usr/libexec/PlistBuddy -c 'Print :NSCalendarsFullAccessUsageDescription' richos/app/src-tauri/Info.plist | grep -q RichBrief
 fi
 node richos/tools/richos-service/test/richbrief-apple.js
