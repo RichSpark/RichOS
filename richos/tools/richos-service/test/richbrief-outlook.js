@@ -13,7 +13,7 @@ fs.writeFileSync(clientFile, JSON.stringify({ clientId }));
 const account = 'alex@example.org';
 try {
   for (const mode of ['read','manage','excess','missing','denied']) {
-    const zone = path.join(root, mode);
+    const zone = path.join(root, mode, 'ceo/evidence/unfiled/richbrief-calendar/1');
     const backend = memorySecretBackend();
     const manageEvents = mode === 'manage';
     const permission = manageEvents ? 'Calendars.ReadWrite' : 'Calendars.Read';
@@ -72,6 +72,82 @@ try {
     assert.equal(refresh,'refresh_token');
     assert.equal(calls.filter(x=>x===permission+' offline_access').length,2);
     assert.equal((await desktopCalendarCommand({...opts,vendor:'google'})).stage,'failed');
+    await exerciseEvents(mode, backend);
   }
   console.log('Outlook consent, permissions, calendar identity, initial sync and refresh passed');
 } finally { fs.rmSync(root,{recursive:true,force:true}); }
+
+import { calendarEvent, prepareCalendarEvent, submitCalendarReview } from '../lib/workspace/calendar-event.js';
+
+async function exerciseEvents(mode, backend) {
+  const env = { RICHOS_APP_STATE:path.join(root,'state'),RICHOS_CALENDAR_CORPUS:path.join(root,mode),
+    RICHOS_APP_SCOPE:path.join(root,'scope.json') };
+  const marker = path.join(root,'meeting-notes.json');
+  const select = enabled => fs.writeFileSync(marker, JSON.stringify({help:{calendarSlot:1,calendarOff:false,calendarCanEdit:enabled}}));
+  select(true);
+  fs.writeFileSync(env.RICHOS_APP_SCOPE, JSON.stringify({version:1,actions_allowed:true,
+    binding:{turn_id:'t',thread_id:'c',audience:'ceo',entity_id:'co'},user_instruction:{sha256:'abc',ledger_ref:'ledger:c:t'}}));
+  const time = {start:'2027-02-02T10:00:00+01:00',end:'2027-02-02T11:00:00+01:00'};
+  const ref = {id:'AAMk+/abc==',etag:'W/"k+/1="'};
+  const create = {action:'create',title:'Board',guests:['test@example.org'],...time};
+  const edit = {action:'edit',title:'New title',...ref};
+  let event = {id:ref.id,'@odata.etag':ref.etag,subject:'Agenda',type:'singleInstance',isOrganizer:true,
+    start:{dateTime:'2027-02-02T09:00:00.0000000',timeZone:'UTC'},end:{dateTime:'2027-02-02T10:00:00.0000000',timeZone:'UTC'}};
+  const writes = [];
+  let failure;
+  const http = async (url,opts) => {
+    if (url.includes('/calendarView?')) return Response.json({value:[event]});
+    if (!opts.method) return Response.json(event);
+    writes.push({url,...opts});
+    if (failure) return new Response(null,{status:failure});
+    if (opts.method === 'DELETE') return new Response(null,{status:204});
+    return Response.json({...event,...JSON.parse(opts.body)});
+  };
+  const opts = {env,backend,http};
+  const list = await calendarEvent({action:'list',...time},opts);
+  assert.equal(list.events[0].start,'2027-02-02T09:00:00.000Z');
+  assert.equal((await calendarEvent({...edit,id:'../events'},opts)).stage,'invalid');
+  if (mode === 'read') {
+    assert.equal((await calendarEvent(create,{...opts,approve:()=>true})).stage,'read-only');
+    assert.equal(writes.length,0);
+    return;
+  }
+  const prepare = async r => {
+    const result = await prepareCalendarEvent(r,opts);
+    assert.equal(result.stage,'review');
+    const id = result.control.split(' ')[1].slice(0,-1);
+    return JSON.parse(fs.readFileSync(path.join(env.RICHOS_APP_STATE,'calendar-reviews',id+'.json')));
+  };
+  const record = await prepare(create);
+  assert.equal(record.proposal.vendor,'microsoft');
+  assert.equal((await calendarEvent(create,opts)).stage,'declined');
+  select(false);
+  assert.equal((await submitCalendarReview(record,opts)).stage,'read-only');
+  select(true);
+  assert.equal(writes.length,0);
+  assert.equal((await submitCalendarReview(record,opts)).stage,'ready');
+  const body = JSON.parse(writes[0].body);
+  assert.equal(body.attendees[0].emailAddress.address,create.guests[0]);
+  assert.equal(body.start.dateTime,'2027-02-02T09:00:00.000');
+  assert.ok(body.transactionId);
+  const patch = await prepare(edit);
+  event['@odata.etag'] = 'W/"new"';
+  const stale = await submitCalendarReview(patch,opts);
+  assert.equal(stale.stage,'stale');
+  assert.equal(writes.length,1);
+  assert.equal((await submitCalendarReview(JSON.parse(stale.refresh),opts)).stage,'ready');
+  assert.equal(writes[1].headers['If-Match'],event['@odata.etag']);
+  assert.equal(writes[1].method,'PATCH');
+  assert.ok(writes[1].url.endsWith('/'+encodeURIComponent(event.id)));
+  const cancel = await prepare({action:'cancel',id:ref.id,etag:event['@odata.etag']});
+  failure = 412;
+  assert.equal((await submitCalendarReview(cancel,opts)).stage,'changed');
+  failure = 502;
+  assert.equal((await submitCalendarReview(cancel,opts)).stage,'uncertain');
+  failure = null;
+  assert.equal((await submitCalendarReview(cancel,opts)).stage,'ready');
+  assert.equal(writes.at(-1).method,'DELETE');
+  event.isOrganizer = false;
+  assert.equal((await submitCalendarReview(cancel,opts)).stage,'unsupported');
+  console.log('Outlook list, approval, create, stale edit, cancellation and uncertain response passed');
+}
