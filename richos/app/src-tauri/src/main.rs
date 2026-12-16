@@ -4779,6 +4779,7 @@ fn main() {
             //     These four are the ONLY updater surface the webview has: no
             //     `plugin:updater|*` command is granted to it (capabilities/default.json).
             updates::update_state,
+            updates::update_reveal_diagnostic,
             updates::update_check,
             updates::update_install,
             updates::update_rollback,

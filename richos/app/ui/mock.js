@@ -5076,6 +5076,8 @@
         // does NOT simulate a download: `mockUpdate.script` is a queue of views a test
         // pushes, so a suite drives the panel through downloading -> installing -> ready,
         // or straight to a refused signature, without any timing to be flaky about.
+        case "update_reveal_diagnostic":
+          return null;
         case "update_state":
           mockUpdate.calls.push("update_state");
           return { ...mockUpdate.view };

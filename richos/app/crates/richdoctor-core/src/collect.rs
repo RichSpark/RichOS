@@ -1078,8 +1078,8 @@ fn update_timing(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
         let elapsed = fields.next()?.strip_prefix("elapsed_ms=")?.parse::<u64>().ok()?;
         if fields.next().is_some()
             || build.len() > 64 || !build.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
-            || !matches!(phase, "downloading" | "installing" | "ready" | "restarting" | "restart_notice" | "publication")
-            || !matches!(outcome, "downloading" | "installing" | "ready" | "restarting" | "idle" | "available"
+            || !matches!(phase, "settings_reveal" | "downloading" | "installing" | "ready" | "restarting" | "restart_notice" | "publication")
+            || !matches!(outcome, "visible" | "clipped" | "downloading" | "installing" | "ready" | "restarting" | "idle" | "available"
                 | "signature" | "offline" | "network" | "manifest" | "install" | "busy" | "configuration"
                 | "other" | "failed" | "deferred" | "helper_failed" | "quit_requested" | "published" | "migrated" | "permission")
         {
@@ -1631,6 +1631,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         for (at, phase, outcome, ms) in [
             (T - 86_400_000, "installing", "ready", 70),
+            (T - 100, "settings_reveal", "visible", 12),
+            (T - 50, "settings_reveal", "clipped", 15),
             (T, "installing", "ready", 17_000),
             (T + 3000, "restart_notice", "quit_requested", 3000),
             (T + 4000, "publication", "migrated", 280),
@@ -1645,6 +1647,8 @@ mod tests {
         let timing = items.iter().find(|item| item.source == "RichOS update timing log").unwrap();
         assert_eq!(timing.status, Status::Collected);
         assert_eq!(timing.coverage, Coverage::InWindow);
+        assert!(timing.text.contains("phase=settings_reveal outcome=visible elapsed_ms=12"));
+        assert!(timing.text.contains("phase=settings_reveal outcome=clipped elapsed_ms=15"));
         assert!(timing.text.contains("attempt=42 phase=installing outcome=ready elapsed_ms=17000"));
         assert!(timing.text.contains("phase=restart_notice outcome=quit_requested elapsed_ms=3000"));
         assert!(timing.text.contains("phase=publication outcome=migrated elapsed_ms=280"));

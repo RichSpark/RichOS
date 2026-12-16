@@ -9546,7 +9546,7 @@ body.home-open {
   color: var(--ink);
   cursor: pointer;
 }
-.update-btn:hover:not(:disabled) {
+.update-btn:not(.update-btn--go):hover:not(:disabled) {
   background: var(--tint-soft);
 }
 .update-btn:focus-visible {

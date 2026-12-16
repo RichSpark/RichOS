@@ -1347,6 +1347,17 @@ fn relaunch_if_clear(app: &AppHandle) {
 // Commands
 // ---------------------------------------------------------------------------------------
 
+/// Focus to layout of the download button. No download attempt exists yet.
+#[richos_command::command]
+pub async fn update_reveal_diagnostic(app: AppHandle, visible: bool, elapsed_ms: u32) {
+    if let Some(state) = app.try_state::<crate::AppState>() {
+        richdoctor_core::update_timing::record(
+            &state.data_dir, now_millis(), 0, "settings_reveal",
+            if visible { "visible" } else { "clipped" }, u64::from(elapsed_ms), env!("CARGO_PKG_VERSION"),
+        );
+    }
+}
+
 /// The view, with the work gate read FRESH rather than served from the last poll.
 ///
 /// `updates.js` calls this when the settings menu is opened, which is the one moment the CEO
