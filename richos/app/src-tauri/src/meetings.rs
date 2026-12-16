@@ -1088,7 +1088,10 @@ impl Meetings {
             apple_calendar_permission: None,
             calendar_off: inner.help.calendar_off,
             calendar_connect: inner.connect.clone(),
-            return_to_calendar: false,
+            // The window can read before Meetings is installed. Its first
+            // meeting-state event must carry the same unclaimed return as
+            // the first explicit read. Opening the page reads and claims it.
+            return_to_calendar: inner.return_to_calendar,
             calendar_managed: inner.help.calendar_slot != 0,
             calendar_can_edit: inner.help.calendar_can_edit,
             calendar_edit_granted: inner.help.calendar_edit_granted || inner.help.calendar_can_edit,
@@ -3005,7 +3008,12 @@ pub fn meeting_state(app: AppHandle) -> MeetingState {
         Ok(m) => {
             let mut state = m.state();
             state.apple_calendar_permission = Some(apple::permission());
-            state.return_to_calendar = std::mem::take(&mut m.inner.lock().unwrap().return_to_calendar);
+            if state.return_to_calendar {
+                state.return_to_calendar = std::mem::take(&mut m.inner.lock().unwrap().return_to_calendar);
+                if state.return_to_calendar {
+                    crate::launch_timing::keep("[richos] RichBrief calendar: settings return claimed");
+                }
+            }
             state
         }
         Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
