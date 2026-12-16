@@ -582,6 +582,14 @@
         error.textContent = "Finish signing in to the other calendar first.";
       }
       button.addEventListener("click", async () => {
+        // Calls and chat must show the same notice and access choice as Settings.
+        // An expired connection can still have a saved editing preference.
+        if (st.calendarManaged) {
+          returnToCalendar();
+          const reconnect = $("bp-calendar");
+          if (!calendarPick && reconnect.dataset.action === "reconnect") reconnect.click();
+          return;
+        }
         button.disabled = true;
         error.hidden = true;
         try {

@@ -116,6 +116,34 @@ async function main() {
     await page.close();
   });
 
+  await run.check("both managed recovery banners show the notice before requesting calendar access", async () => {
+    for (const [banner, level] of [["#mn-calendar-recovery","read"],["#bp-cal","manage"]]) {
+      const account = "calendar@example.com";
+      const page = await open("dark", {
+        calendarManaged:true, calendarAccounts:[account], calendarCanEdit:true,
+        calendarRecovery:[{vendor:"google",account}], recording:true
+      });
+      const attempts = async () => (await calls(page)).filter(c =>
+        c.cmd === "meeting_reconnect_calendar" || c.cmd === "meeting_connect_calendar");
+      if (banner === "#bp-cal") await page.click("#nr-brief");
+      await page.click(banner + " button");
+      assertEqual(await attempts(), []);
+      assert(await page.locator("#rb-cal-notice").isVisible(), banner + " opens the data notice");
+      assertEqual(await page.locator("#bp-calendar-row .rb-choice").count(), 2);
+      await page.keyboard.press("Escape");
+      assertEqual(await attempts(), []);
+      assertEqual(await text(page, "#bp-calendar"), "Reconnect");
+      await page.click(banner === "#bp-cal" ? "#cc-return" : "#nr-chats");
+      await page.click(banner + " button");
+      assertEqual(await attempts(), []);
+      assert(await page.locator("#rb-cal-notice").isVisible());
+      await page.click('.rb-choice[data-access="' + level + '"]');
+      assertEqual(await attempts(), [{cmd:"meeting_connect_calendar",action:"reconnect-" + level}]);
+      assert(await page.locator("#nr-brief-dot").isVisible(), "recording continues");
+      await page.close();
+    }
+  });
+
   await run.check("a disconnected calendar can reconnect its saved account without changing recording", async () => {
     const notice = { vendor: "google", account: "calendar@example.com", reconnecting: false, failed: false };
     const page = await open("dark", { calendarRecovery: [notice], recording: true });
