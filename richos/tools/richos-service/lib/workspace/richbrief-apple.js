@@ -29,7 +29,8 @@ export async function appleEvent(r, {selected, snapshot, approve, stillActive}) 
     before = summary(rows[0]);
   }
   const event = {...before,title:r.title?.trim() ?? before?.title,location:r.location?.trim() ?? before?.location ?? '',
-    start:r.start ?? before?.start,end:r.end ?? before?.end,guests:[]};
+    start:r.start ? new Date(r.start).toISOString() : before?.start,
+    end:r.end ? new Date(r.end).toISOString() : before?.end,guests:[]};
   const proposal = {vendor:'apple',account,action:r.action,before,event,guests:[]};
   if (!stillActive()) return {stage:'inactive'};
   if (approve) await approve(proposal,selected);

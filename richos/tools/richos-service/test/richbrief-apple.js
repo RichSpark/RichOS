@@ -29,6 +29,12 @@ try {
   assert.equal((await run(create)).stage,'read-only');
   access(true);
   assert.equal((await run({...create,guests:['guest@example.org']})).reason,'apple-guests');
+  const short = await run({...create,start:'2027-02-02T10:00+01:00',end:'2027-02-02T11:00+01:00'});
+  assert.equal(short.stage,'review');
+  const raw = fs.readFileSync(path.join(env.RICHOS_APP_STATE,'calendar-reviews',short.control.split(' ')[1].slice(0,-1)+'.json'));
+  const reviewed = JSON.parse(raw).proposal.event;
+  assert.equal(reviewed.start,'2027-02-02T09:00:00.000Z');
+  assert.equal(reviewed.end,'2027-02-02T10:00:00.000Z');
   assert.equal((await run(create)).stage,'review');
   const edit = await run({action:'edit',title:'New title',...ref});
   assert.equal(edit.stage,'review');
