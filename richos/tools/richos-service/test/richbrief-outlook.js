@@ -12,7 +12,7 @@ const clientId = '11111111-1111-4111-8111-111111111111';
 fs.writeFileSync(clientFile, JSON.stringify({ clientId }));
 const account = 'alex@example.org';
 try {
-  for (const mode of ['read','manage','excess','insufficient','unrelated','missing','denied']) {
+  for (const mode of ['read','manage','excess','insufficient','unrelated','missing','denied','admin','nomailbox']) {
     const zone = path.join(root, mode, 'ceo/evidence/unfiled/richbrief-calendar/1');
     const backend = memorySecretBackend();
     const manageEvents = mode === 'manage' || mode === 'insufficient';
@@ -23,7 +23,10 @@ try {
       const q = consent.searchParams;
       const target = new URL(q.get('redirect_uri'));
       target.searchParams.set('state',q.get('state'));
-      if (mode === 'denied') target.searchParams.set('error','access_denied');
+      if (mode === 'admin') {
+        target.searchParams.set('error','access_denied');
+        target.searchParams.set('error_description','AADSTS90094: private-company');
+      } else if (mode === 'denied') target.searchParams.set('error','access_denied');
       else target.searchParams.set('code','test');
       callback = fetch(target).then(r => r.text());
       return true;
@@ -42,6 +45,7 @@ try {
       }
       assert.equal(u.hostname,'graph.microsoft.com');
       assert.equal(new Headers(init.headers).get('authorization'),'Bearer access');
+      if (mode === 'nomailbox') return Response.json({error:{code:'MailboxNotEnabledForRESTAPI'}},{status:404});
       const id = 'primary-id';
       if (u.pathname === '/v1.0/me/calendar') return Response.json({ id, owner: mode === 'missing' ? {} : { address: account } });
       if (u.pathname === '/v1.0/me/calendars') return Response.json({value:[{id,isDefaultCalendar:true}]});
@@ -57,6 +61,13 @@ try {
     const page = await callback;
     assert.match(page,/Microsoft/);
     assert.doesNotMatch(page,/Google/);
+    if (mode === 'admin' || mode === 'nomailbox') {
+      assert.equal(result.stage,mode);
+      if (mode === 'admin') assert.match(page,/Your organization needs to approve RichBrief/);
+      assert.doesNotMatch(page,/private-company/);
+      assert.equal(fs.existsSync(path.join(zone,'_oauth_client_microsoft.json')),false);
+      continue;
+    }
     if (mode === 'insufficient' || mode === 'unrelated' || mode === 'denied' || mode === 'missing') {
       assert.equal(result.stage,mode === 'missing' ? 'failed' : 'denied');
       assert.equal(fs.existsSync(path.join(zone,'_oauth_client_microsoft.json')),false);

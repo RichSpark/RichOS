@@ -204,6 +204,8 @@ pub struct MeetingState {
     pub calendar_accounts: Vec<String>,
     #[serde(rename = "calendarVendor")]
     pub calendar_vendor: Option<String>,
+    #[serde(rename = "appleCalendarPermission", skip_serializing_if = "Option::is_none")]
+    pub apple_calendar_permission: Option<&'static str>,
     #[serde(rename = "calendarOff")]
     pub calendar_off: bool,
     #[serde(rename = "calendarConnect")]
@@ -1072,6 +1074,7 @@ impl Meetings {
             retry_turns: inner.retry_turns.keys().cloned().collect(),
             calendar_accounts: inner.calendar_accounts.clone(),
             calendar_vendor: inner.calendar_vendor.clone(),
+            apple_calendar_permission: None,
             calendar_off: inner.help.calendar_off,
             calendar_connect: inner.connect.clone(),
             calendar_managed: inner.help.calendar_slot != 0,
@@ -2987,8 +2990,12 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
 #[richos_command::command]
 pub fn meeting_state(app: AppHandle) -> MeetingState {
     match meetings(&app) {
-        Ok(m) => m.state(),
-        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_vendor: None, calendar_off: false, calendar_connect: calendar::Connection::default(), calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
+        Ok(m) => {
+            let mut state = m.state();
+            state.apple_calendar_permission = Some(apple::permission());
+            state
+        }
+        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
     }
 }
 

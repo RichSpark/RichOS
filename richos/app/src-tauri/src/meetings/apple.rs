@@ -4,6 +4,19 @@ use super::*;
 use serde_json::{json, Value};
 use std::ffi::{CStr, CString};
 
+pub(super) fn permission() -> &'static str {
+    unsafe extern "C" {
+        fn richbrief_calendar_access() -> libc::c_int;
+    }
+    // SAFETY: No pointers or borrowed state. No event store is created.
+    match unsafe { richbrief_calendar_access() } {
+        0 => "notyet",
+        1 => "addonly",
+        2 => "full",
+        _ => "off",
+    }
+}
+
 fn request(value: &Value) -> Option<Value> {
     unsafe extern "C" {
         fn richbrief_calendar(input: *const libc::c_char) -> *mut libc::c_char;

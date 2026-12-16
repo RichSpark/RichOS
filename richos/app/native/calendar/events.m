@@ -53,11 +53,24 @@ NSNumber *richbrief_calendar_writable(NSString *cid, BOOL allowed) {
     return [NSNumber numberWithBool:cid.length && allowed];
 }
 
+// Query only the OS permission. Opening the source picker must not load events or ask for access.
+int richbrief_calendar_access(void) {
+    if (@available(macOS 14.0, *)) {
+        switch ([EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent]) {
+            case EKAuthorizationStatusNotDetermined: return 0;
+            case EKAuthorizationStatusWriteOnly: return 1;
+            case EKAuthorizationStatusFullAccess: return 2;
+            default: return 3;
+        }
+    }
+    return 3;
+}
+
 static NSDictionary *calendarRequest(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
     EKEventStore *store = [EKEventStore new];
     EKAuthorizationStatus status = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
     if ([request[@"connect"] boolValue] &&
-        (status == EKAuthorizationStatusNotDetermined || status == EKAuthorizationStatusWriteOnly)) {
+        status == EKAuthorizationStatusNotDetermined) {
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError *error) {
             (void)granted;

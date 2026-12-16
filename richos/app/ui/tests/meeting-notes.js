@@ -176,7 +176,7 @@ async function main() {
     const current = { vendor: "google", account: "first@example.com", reconnecting: true };
     const other = { vendor: "microsoft", account: "second@example.com" };
     const page = await open("dark", { calendarRecovery: [current, other] });
-    const otherButton = page.locator("#mn-calendar-recovery").getByRole("button", { name: "Reconnect Microsoft Calendar (second@example.com)", exact: true, includeHidden: true });
+    const otherButton = page.locator("#mn-calendar-recovery").getByRole("button", { name: "Reconnect Microsoft Outlook (second@example.com)", exact: true, includeHidden: true });
     assert(await otherButton.isHidden());
     assert((await text(page, "#mn-calendar-recovery")).includes("Finish signing in to the other calendar first."));
     assertEqual(await page.locator("#mn-calendar-recovery button:visible").count(), 1);
@@ -333,6 +333,15 @@ async function main() {
       const status = await page.locator("#bp-calendar-status").innerText();
       assert(!status.includes("Google"));
       assert(status.includes(src === "apple" ? "macOS" : "Microsoft"));
+      for (const [stage,message] of src === "apple" ? [
+        ["empty","no calendars"],["readonly","no writable default"],["denied","Full Access"]
+      ] : [["admin","organization must approve"],["nomailbox","Outlook calendar"]]) {
+        await page.evaluate(({stage,src})=>window.__RICHOS_MOCK__.meetingSet({
+          calendarConnect:{stage,vendor:src},appleCalendarPermission:"off"
+        }),{stage,src});
+        assert((await page.locator("#bp-calendar-status").innerText()).includes(message));
+      }
+      if (src === "apple") assertEqual(await page.locator("#bp-calendar").innerText(),"Open Privacy settings");
       await page.close();
     }
   });
