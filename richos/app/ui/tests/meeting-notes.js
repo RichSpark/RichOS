@@ -239,6 +239,22 @@ async function main() {
     assert((await ask.innerText()).includes("Choose one to continue"));
     assertEqual(await ask.locator("button.rb-choice").count(),2);
     assertEqual(await ask.locator("[aria-current]").count(),0);
+    const notice = ask.locator("#rb-cal-notice");
+    assertEqual(await ask.getAttribute("aria-describedby"),"rb-cal-need rb-cal-notice");
+    assertEqual(await notice.locator("dt").allTextContents(),["Reads","Keeps","Uses","Sends"]);
+    assert((await notice.innerText()).includes("AI provider"));
+    assertEqual(await ask.locator("#rb-cal-notice + .rb-cal-picks").count(),1);
+    await page.waitForFunction(() => {
+      const q = document.getElementById("rb-cal-q");
+      return q.getBoundingClientRect().top >= document.querySelector("#cc-preferences .cc-backbar").getBoundingClientRect().bottom;
+    });
+    const policy = notice.getByRole("link",{name:"RichBrief privacy policy"});
+    assertEqual(await policy.getAttribute("href"),"https://richos.ceo/richbrief/privacy");
+    await page.keyboard.press("Tab");
+    assert(await policy.evaluate(el=>el===document.activeElement));
+    await page.keyboard.press("Enter");
+    assertEqual(await page.evaluate(()=>window.__RICHOS_OPENED__.at(-1)),"richos.ceo/richbrief/privacy");
+    assert(await ask.isVisible());
     assertEqual((await calls(page)).filter(c=>c.cmd==="meeting_connect_calendar"),[]);
     await page.keyboard.press("Escape");
     assert(await ask.isHidden());

@@ -25,6 +25,11 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { assertLoopbackRedirect } from './privacy.js';
 
+// Allow just this fixed statement on the desktop return page. Replace this history
+// entry before rendering, without another request to the one-shot server.
+export const cleanReturnAddress = 'history.replaceState(null,"",location.pathname)';
+const returnHash = crypto.createHash('sha256').update(cleanReturnAddress).digest('base64');
+
 /** How long the ceremony waits for the CEO to finish consenting before giving the port back. */
 export const DEFAULT_CONSENT_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -162,7 +167,8 @@ export function awaitAuthorizationCode(opts) {
     function respond(res, status, body, onFlushed) {
       if (onFlushed) res.once('finish', onFlushed);
       res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-        'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'" });
+        'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'" +
+          (opts.desktopPage ? `; font-src data:; script-src 'sha256-${returnHash}'` : '') });
       res.end(body);
     }
 

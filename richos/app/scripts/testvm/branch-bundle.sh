@@ -96,6 +96,7 @@ fi
 mkdir -p "$STAGE/RichOS.app/Contents/Resources"
 python3 "$APP_DIR/scripts/chat-sounds.py" --copy "$STAGE/RichOS.app/Contents/Resources"
 install -m 644 "$APP_DIR/ui/assets/app-icons/richbrief-128.png" "$STAGE/RichOS.app/Contents/Resources/RichBrief.png"
+install -m 644 "$APP_DIR/ui/fonts/Inter-Variable.woff2" "$APP_DIR/ui/fonts/Newsreader-Regular.woff2" "$STAGE/RichOS.app/Contents/Resources/"
 if [ "$RICHFILES" -eq 1 ]; then
   echo "branch-bundle.sh: building RichFiles from this checkout" >&2
   RICHOS_SUITE_VERSION="$VERSION" bash "$APP_DIR/scripts/package-richfiles.sh" --embedded "$STAGE/richfiles"

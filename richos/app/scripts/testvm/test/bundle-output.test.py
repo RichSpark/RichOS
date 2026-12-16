@@ -11,11 +11,17 @@ import zipfile
 
 HERE = Path(os.environ.get('G8_ROOT', Path(__file__).resolve().parents[5])) / 'richos/app/scripts/testvm'
 
+RETURN_FONTS = ('Inter-Variable.woff2', 'Newsreader-Regular.woff2')
+
+
 def stage_branch_resources(scripts):
     shutil.copy2(HERE.parent / 'chat-sounds.py', scripts / 'chat-sounds.py')
     icon = Path('ui/assets/app-icons/richbrief-128.png')
     (scripts.parent / icon.parent).mkdir(parents=True)
     shutil.copy2(HERE.parents[1] / icon, scripts.parent / icon)
+    (scripts.parent / 'ui/fonts').mkdir()
+    for font in RETURN_FONTS:
+        shutil.copy2(HERE.parents[1] / 'ui/fonts' / font, scripts.parent / 'ui/fonts' / font)
 
 
 class BundleOutput(unittest.TestCase):
@@ -57,6 +63,9 @@ class BundleOutput(unittest.TestCase):
                         with zipfile.ZipFile(root / out) as bundle:
                             self.assertEqual(bundle.read('RichOS.app/Contents/Resources/RichBrief.png'),
                                              (HERE.parents[1] / 'ui/assets/app-icons/richbrief-128.png').read_bytes())
+                            for font in RETURN_FONTS:
+                                self.assertEqual(bundle.read('RichOS.app/Contents/Resources/' + font),
+                                                 (HERE.parents[1] / 'ui/fonts' / font).read_bytes())
 
     def test_release_builds_optimized_and_says_so(self):
         """--release reaches cargo, and the bundle line names the profile (a launch-speed walk

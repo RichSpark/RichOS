@@ -46,6 +46,7 @@ pub enum Target {
 /// their device cannot install from. (Only the phone one appears here; the Mac is installed from
 /// `tailscale.com/download/mac`, which is the page Tailscale's own documentation sends people to.)
 const ALLOWED: &[(&str, Target)] = &[
+    ("richos.ceo/richbrief/privacy", Target::Page("https://richos.ceo/richbrief/privacy")),
     ("www.anthropic.com/legal/privacy",Target::Page("https://www.anthropic.com/legal/privacy")),
     ("claude.ai/new#settings/usage", Target::Page("https://claude.ai/new#settings/usage")),
     // The setup sheet's "sign up there first and pick the Ultra tier" link (CEO, 2026-10-08).
@@ -261,6 +262,10 @@ mod tests {
             resolve("github.com/WebDevBooster/richos/blob/main/docs/CHANGELOG.md"),
             Some(Target::Page("https://github.com/WebDevBooster/richos/blob/main/docs/CHANGELOG.md"))
         );
+        let calendar = "richos.ceo/richbrief/privacy";
+        assert!(include_str!("../../ui/meeting-notes.js").contains(calendar));
+        assert_eq!(resolve(calendar), Some(Target::Page("https://richos.ceo/richbrief/privacy")));
+        assert_eq!(resolve("richos.ceo/richbrief/privacy?next=elsewhere"), None);
         // Writing consent discloses the fixed privacy-policy destination.
         assert_eq!(resolve("www.anthropic.com/legal/privacy"), Some(Target::Page("https://www.anthropic.com/legal/privacy")));
         let richpass = "github.com/RichSpark/RichOS/tree/main/richos/tools/richpass";
@@ -269,7 +274,7 @@ mod tests {
         assert!(richpass_page.contains(&format!("target: \"{richpass}\"")));
         assert!(html.contains(&format!("title=\"{richpass}\" data-rp=\"why\"")));
         assert_eq!(resolve(richpass), Some(Target::Page("https://github.com/RichSpark/RichOS/tree/main/richos/tools/richpass")));
-        assert_eq!(ALLOWED.len(), 11, "the allowlist grew or shrank without this test being told");
+        assert_eq!(ALLOWED.len(), 12, "the allowlist grew or shrank without this test being told");
     }
 
     /// **AN ADDRESS OUTSIDE THE LIST IS REFUSED** — the check the brief asks for, over the near

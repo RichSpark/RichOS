@@ -101,10 +101,18 @@ button.rb-choice:hover .rb-link { color: var(--gold-text); }
 
 /* round 151: the access choice in the Calendar row, laid out from the pieces above (layout only) */
 .rb-cal.is-choose { display: block; }
-.rb-cal-ask { margin-top: 12px; outline: none; }
+/* Leave the question below the sticky Settings back button at every text size. */
+.rb-cal-ask { margin-top: 12px; scroll-margin-top: calc(1.5rem + 28px); outline: none; }
 .rb-cal-ask:focus-visible { outline: 2px solid var(--gold); outline-offset: 4px; }
 .rb-opt .rb-cal-qrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; }
 .rb-opt .rb-cal-qrow b { flex-wrap: wrap; font-size: 1.125rem; font-weight: 650; }
+.rb-opt .rb-cal-notice { margin: 0 0 14px; padding: 2px 0 2px 14px; border-left: 2px solid var(--gold); }
+.rb-opt .rb-cal-notice-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; margin: 0 0 4px; }
+.rb-opt .rb-cal-notice-h b { font-weight: 600; color: var(--ink); }
+.rb-cal-notice dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 0; line-height: 1.45; }
+.rb-cal-notice dl > div { display: contents; }
+.rb-cal-notice dt { font-weight: 600; color: var(--ink); }
+.rb-cal-notice dd { margin: 0; color: var(--ink-soft); }
 .rb-cal-picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 12px; }
 .rb-opt .rb-cal-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 12px 0 0; }
 .rb-cal-foot .desk-btn { flex: none; }

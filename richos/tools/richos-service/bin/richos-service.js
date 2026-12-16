@@ -694,7 +694,8 @@ function main() {
         if (sub === 'connect') process.once('SIGUSR2', () => controller.abort('canceled'));
         import('../lib/workspace/richbrief.js').then(({ desktopCalendarCommand }) =>
           desktopCalendarCommand({ connect: sub === 'connect', clientFile: flag('client-file'),
-            manageEvents: flag('manage-events') === true, changing: flag('changing') === true, controller, lateMs,
+            manageEvents: flag('manage-events') === true, changing: flag('changing') === true,
+            changeAccess: flag('change-access') === true, controller, lateMs,
             verifyEvent: flag('verify-event'), emit: send }))
           .catch(() => ({ stage: 'failed' }))
           .then(result => process.stdout.write(JSON.stringify(result) + '\n', () => {

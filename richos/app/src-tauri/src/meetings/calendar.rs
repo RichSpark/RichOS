@@ -232,11 +232,17 @@ impl Meetings {
         ]);
         Self::select_service(&mut command, slot, zone);
         if consent {
-            if self.inner.lock().unwrap().connect.manage {
-                command.arg("--manage-events");
-            }
-            if self.inner.lock().unwrap().connect.changing {
-                command.arg("--changing");
+            {
+                let inner = self.inner.lock().unwrap();
+                if inner.connect.manage {
+                    command.arg("--manage-events");
+                }
+                if inner.connect.changing {
+                    command.arg("--changing");
+                    if inner.connect.expected.is_some() {
+                        command.arg("--change-access");
+                    }
+                }
             }
             let resources = self.app.path().resource_dir().ok()?;
             let mut client = resources.join("RichBriefGoogle.json");

@@ -160,10 +160,35 @@
     ask.tabIndex = -1;
     ask.setAttribute("role","group");
     ask.setAttribute("aria-labelledby","rb-cal-q");
-    ask.setAttribute("aria-describedby","rb-cal-need");
+    ask.setAttribute("aria-describedby","rb-cal-need rb-cal-notice");
     const head = part(ask,"p","","rb-cal-qrow");
     part(head,"b",access ? "Change what Rich can do with " + current : "What can Rich do with your calendar?").id = "rb-cal-q";
     part(head,"small",access ? "Choose to change it" : "Choose one to continue","rb-pill is-tint").id = "rb-cal-need";
+    // Both a new grant and a choice covered by an existing grant start here.
+    const notice = part(ask,"div","","rb-cal-notice");
+    notice.id = "rb-cal-notice";
+    const heading = part(notice,"p","","rb-cal-notice-h");
+    part(heading,"b","What RichBrief does with your calendar data").id = "rb-cal-notice-h";
+    const policy = part(heading,"a","RichBrief privacy policy","rb-link");
+    const target = "richos.ceo/richbrief/privacy";
+    policy.href = "https://" + target;
+    policy.title = target;
+    policy.tabIndex = 0;
+    policy.onclick = e => {
+      e.preventDefault();
+      bridge.invoke("open_external",{target}).catch(() => window.RichSettings?.toast?.("Open " + target + " in your browser."));
+    };
+    const facts = part(notice,"dl","");
+    for (const [label,text] of [
+      ["Reads","your primary and shared calendars, private events included: titles, times, locations, descriptions, guests and links."],
+      ["Keeps","what it reads on this Mac."],
+      ["Uses","it to prepare you for calls, name meetings in call prompts and handle your calendar requests."],
+      ["Sends","relevant details to the AI provider RichOS is set up to use, when needed. With Read and manage events, changes you approve go to Google, which can notify guests."],
+    ]) {
+      const row = part(facts,"div","");
+      part(row,"dt",label);
+      part(row,"dd",text);
+    }
     const picks = part(ask,"div","","rb-cal-picks");
     for (const level of ["read","manage"]) {
       const edit = level === "manage", active = connected && !!st.calendarCanEdit === edit;
@@ -402,7 +427,7 @@
       if (e.target === row) row.classList.remove("is-back");
     };
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) row.classList.remove("is-back");
-    (calendarPick ? row.querySelector(".rb-choice:not(:disabled)") || row : $("bp-calendar").hidden ? row : $("bp-calendar")).focus({preventScroll:true});
+    (calendarPick ? row.querySelector(".rb-cal-ask") || row : $("bp-calendar").hidden ? row : $("bp-calendar")).focus({preventScroll:true});
   }
 
   function paintPage() {
@@ -421,7 +446,10 @@
         (row.contains(document.activeElement) || row.classList.contains("is-back")))) {
       row.revealCalendar = false;
       requestAnimationFrame(() => {
-        if (!page.hidden && !$("cc-preferences").hidden) row.scrollIntoView({block:"center"});
+        if (!page.hidden && !$("cc-preferences").hidden) {
+          const ask = row.querySelector(".rb-cal-ask");
+          (ask || row).scrollIntoView({block:ask ? "start" : "center"});
+        }
       });
     }
     const recording = !!st?.recording;
