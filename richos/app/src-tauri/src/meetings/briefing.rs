@@ -227,6 +227,13 @@ fn lead(event: &CalendarMeeting, company: &str, linked: &Linked, item: Candidate
     }
 }
 
+#[derive(Clone, Copy)]
+enum Checked {
+    Unavailable,
+    Quiet,
+    Other,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Briefing {
     revision: u64,
@@ -234,7 +241,8 @@ pub(super) struct Briefing {
     day: Option<String>,
     offers: Vec<Lead>,
     prepared: Vec<Lead>,
-    unavailable: Vec<String>,
+    checked: BTreeMap<String, Checked>,
+    complete: bool,
     offered: bool,
     key: String,
     shown: bool,
@@ -272,7 +280,22 @@ impl Briefing {
         }
         count != self.offers.len()
     }
+    fn resume(&mut self, day: &str) -> bool {
+        if self.reading || self.complete {
+            return false;
+        }
+        self.day = Some(day.into());
+        self.reading = true;
+        true
+    }
+    fn finish(&mut self, revision: u64, day: &str, complete: bool) {
+        self.reading = false;
+        if self.revision == revision && complete {
+            self.seal(day);
+        }
+    }
     fn seal(&mut self, day: &str) {
+        self.complete = true;
         self.day = Some(day.into());
         self.key = format!(
             "day-{:x}",
@@ -290,18 +313,22 @@ impl Briefing {
         self.day = None;
         self.offers.clear();
         self.prepared.clear();
-        self.unavailable.clear();
+        self.checked.clear();
+        self.complete = false;
         self.offered = false;
         self.shown = false;
     }
     fn fallback(&self, event: &str) -> Option<&'static str> {
-        if self.unavailable.iter().any(|id| id == event) {
-            return Some(
+        match self.checked.get(event) {
+            Some(Checked::Unavailable) => Some(
                 "I couldn’t check the notes for this meeting. You can read the earlier calls here.",
-            );
+            ),
+            Some(Checked::Quiet) => Some("Nothing of the three kinds I prepare."),
+            None if self.reading => {
+                Some("I’m checking today’s calls. You can read the earlier calls here.")
+            }
+            _ => None,
         }
-        (self.reading && !self.prepared.iter().any(|l| l.event == event))
-            .then_some("I’m checking today’s calls. You can read the earlier calls here.")
     }
 
     pub(super) fn visible(&self) -> Option<&str> {
@@ -461,7 +488,7 @@ impl Meetings {
         inner.help.choice.unwrap_or_default().prepares()
             && !inner.monitor.paused()
             && !inner.audio_busy()
-            && inner.monitor.between_calls()
+            && (inner.monitor.between_calls() || inner.monitor.unjoined_calendar_prompt().is_some())
     }
     pub(super) fn check_briefing(&self) {
         let now = now_millis();
@@ -474,10 +501,10 @@ impl Meetings {
             state.clear();
         }
         let expired = state.expire(now);
-        if expired && !state.reading && !state.offers.is_empty() {
+        if expired && state.complete && !state.offers.is_empty() {
             state.seal(&day);
         }
-        if deliver && !state.reading && !state.offered && !state.offers.is_empty() && gaps::in_use()
+        if deliver && state.complete && !state.offered && !state.offers.is_empty() && gaps::in_use()
         {
             if let Ok(guard) = self.notices.lock() {
                 if let Some(store) = guard.as_ref() {
@@ -517,23 +544,34 @@ impl Meetings {
             drop(self.app.emit("meeting-notice-changed", ()));
             return;
         }
-        if !prepare || state.reading || state.day.as_ref() == Some(&day) {
+        if !prepare || !state.resume(&day) {
             return;
         }
-        let Ok(m) = meetings(&self.app) else { return };
+        let Ok(m) = meetings(&self.app) else {
+            state.reading = false;
+            return;
+        };
         let revision = state.revision;
-        state.reading = true;
         drop(state);
         std::thread::spawn(move || {
             let mut events = agenda(&m.app).0;
             events.sort_by_key(|e| e.starts_at);
+            let mut complete = false;
             if let Some(filing) = crate::call_filing_host::get(&m.app) {
+                complete = true;
                 for event in events {
-                    if !m.may_prepare()
-                        || at_risk(&m)
-                        || m.briefing.lock().unwrap().revision != revision
-                    {
+                    if !m.may_prepare() || at_risk(&m) {
+                        complete = false;
                         break;
+                    }
+                    {
+                        let state = m.briefing.lock().unwrap();
+                        if state.revision != revision {
+                            break;
+                        }
+                        if state.checked.contains_key(&event.event_id) {
+                            continue;
+                        }
                     }
                     let Some((company, _, people, external)) = filing.briefing_scope(&event) else {
                         continue;
@@ -556,15 +594,19 @@ impl Meetings {
                         outcome,
                         Some(started.elapsed().as_millis()),
                     );
-                    let Ok(Some(item)) = result else {
-                        if result.is_err() {
-                            let mut state = m.briefing.lock().unwrap();
-                            if state.revision == revision {
-                                state.unavailable.push(event.event_id.clone());
-                            }
+                    {
+                        let mut state = m.briefing.lock().unwrap();
+                        if state.revision != revision {
+                            break;
                         }
-                        continue;
-                    };
+                        let checked = match result {
+                            Err(_) => Checked::Unavailable,
+                            Ok(None) if !linked.notes.is_empty() => Checked::Quiet,
+                            _ => Checked::Other,
+                        };
+                        state.checked.insert(event.event_id.clone(), checked);
+                    }
+                    let Ok(Some(item)) = result else { continue };
                     let item = lead(&event, &company, &linked, item);
                     if m.current_lead(&item, now_millis(), false).is_none() {
                         continue;
@@ -590,12 +632,9 @@ impl Meetings {
                 }
             }
             let mut state = m.briefing.lock().unwrap();
-            state.reading = false;
-            if revision == state.revision && date_line(now_millis()) == day {
-                state.seal(&day);
-                drop(state);
-                drop(m.app.emit("meeting-agenda-changed", ()));
-            }
+            state.finish(revision, &day, complete && date_line(now_millis()) == day);
+            drop(state);
+            drop(m.app.emit("meeting-agenda-changed", ()));
         });
     }
 }
@@ -709,12 +748,44 @@ mod tests {
         assert!(validate(&linked, &promise).is_err());
     }
     #[test]
+    fn interrupted_preparation_resumes_only_unchecked_calls_and_discards_invalid_work() {
+        let mut state = Briefing::default();
+        assert!(state.resume("today"));
+        assert!(!state.resume("today"));
+        let generation = state.revision;
+        state.checked.insert("first".into(), Checked::Quiet);
+        state.finish(generation, "today", false);
+        assert!(!state.complete);
+        assert!(state.resume("today"));
+        let pending: Vec<_> = ["first", "second"]
+            .into_iter()
+            .filter(|event| !state.checked.contains_key(*event))
+            .collect();
+        assert_eq!(pending, ["second"]);
+        assert_eq!(
+            state.fallback("first"),
+            Some("Nothing of the three kinds I prepare.")
+        );
+        assert!(state.fallback("second").unwrap().contains("checking"));
+        state.finish(generation, "today", true);
+        assert!(!state.resume("today"));
+        state.clear();
+        assert!(state.checked.is_empty());
+        assert!(state.resume("tomorrow"));
+        let old = state.revision;
+        state.clear();
+        assert!(!state.resume("tomorrow"));
+        state.finish(old, "tomorrow", true);
+        assert!(state.resume("tomorrow"));
+    }
+
+    #[test]
     fn a_failed_reader_explains_only_that_meeting_and_resets_on_changes() {
         let mut state = Briefing::default();
         assert!(state.fallback("early").is_none());
         state.reading = true;
         assert!(state.fallback("early").unwrap().contains("checking"));
-        state.unavailable.push("early".into());
+        state.checked.insert("early".into(), Checked::Unavailable);
         state.reading = false;
         assert!(state.fallback("early").unwrap().contains("couldn’t check"));
         assert!(state.fallback("later").is_none());
