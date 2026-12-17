@@ -32,6 +32,8 @@ pub mod gaps;
 pub mod retry;
 pub mod saved;
 pub mod notices;
+mod briefing;
+pub(crate) use briefing::preparation_status;
 mod prefix;
 pub mod checks;
 pub mod source;
@@ -96,7 +98,7 @@ const PANEL_TOP_INSET: f64 = 10.0 - 6.0;
 #[serde(tag = "view", rename_all = "kebab-case")]
 pub enum PanelView {
     Hidden,
-    Comparison,
+    Comparison { #[serde(skip)] receipt: Option<Box<PanelView>> },
     Missed { starts:Vec<u64> },
     Retained {
         call: String, company: Option<String>,
@@ -183,6 +185,8 @@ pub struct MeetingState {
     pub help_level: HelpLevel,
     #[serde(rename = "helpChoice")]
     pub help_choice: Option<HelpLevel>,
+    #[serde(rename = "automaticPreparation")]
+    pub automatic_preparation: bool,
     #[serde(rename="unansweredCount")]
     pub unanswered_count: usize,
     pub available: bool,
@@ -527,7 +531,7 @@ struct Inner {
     saved_until: Option<Instant>,
     prompt_prepares: bool,
     prompt_number: u64,
-    earlier_ready: bool,
+    earlier_mark: bool,
     earlier_revision: u64,
 }
 
@@ -547,6 +551,7 @@ pub struct Meetings {
     ask: Mutex<Option<(u64, u64)>>,
     checks: Mutex<Option<checks::Book>>,
     notices: Mutex<Option<notices::Notices>>,
+    briefing: Mutex<briefing::Briefing>,
     review: Mutex<Option<serde_json::Value>>,
     inner: Mutex<Inner>,
     gaps: Mutex<gaps::Gaps>,
@@ -586,6 +591,7 @@ pub fn start(app: &AppHandle) {
         companion,
         checks: Mutex::new(checks::load(&marker)),
         notices: Mutex::new(notices::Notices::load(&marker)),
+        briefing: Default::default(),
         gaps: Mutex::new(gaps::Gaps::load(&marker)),
         review: Mutex::new(None),
         marker,
@@ -626,7 +632,7 @@ pub fn start(app: &AppHandle) {
             saved_until: None,
             prompt_prepares: false,
             prompt_number: 0,
-            earlier_ready: false,
+            earlier_mark: false,
             earlier_revision: 0,
         }),
     });
@@ -675,10 +681,10 @@ pub fn start(app: &AppHandle) {
                 };
                 clock.apply(actions);
                 clock.due(now);
-                clock.expire_saved();
                 clock.offer_comparison();
                 clock.offer_count(now);
                 clock.offer_notice();
+                if briefing::RELEASED { clock.check_briefing(); }
                 let current = clock.finding();
                 if current != finding {
                     finding = current;
@@ -829,7 +835,8 @@ impl Meetings {
         self.apply(actions);
         self.invalidate_invites();
         if recovery_changed { self.publish_state(); }
-        if changed || invitations_changed {
+        if changed || invitations_changed || recovery_changed {
+            self.reset_briefing();
             refresh_earlier(&self.app);
             drop(self.app.emit("meeting-agenda-changed", ()));
         }
@@ -1037,7 +1044,7 @@ impl Meetings {
             }
             inner.view = view;
             inner.prompt_number += 1;
-            inner.earlier_ready = false;
+            inner.earlier_mark = false;
             // A new choice takes effect on the next prompt, never mid-call.
             inner.prompt_prepares = matches!(inner.view, PanelView::Prompt { .. })
                 && inner.help.choice.unwrap_or_default().prepares();
@@ -1068,6 +1075,7 @@ impl Meetings {
         MeetingState {
             help_level: inner.help.choice.unwrap_or_default(),
             help_choice: inner.help.choice,
+            automatic_preparation: briefing::RELEASED,
             unanswered_count: inner.quiet_count.len(),
             available: true,
             paused: inner.monitor.paused(),
@@ -1114,11 +1122,13 @@ impl Meetings {
     fn offer_comparison(&self) {
         {
             let mut inner = self.inner.lock().unwrap();
-            if inner.view == PanelView::Comparison && (!inner.monitor.between_calls()
+            if matches!(inner.view, PanelView::Comparison { .. }) && (!inner.monitor.between_calls()
                 || inner.comparison_until.is_some_and(|until| Instant::now() >= until)) {
-                inner.view = PanelView::Hidden;
+                let idle = inner.monitor.between_calls() && !inner.audio_busy();
+                saved::close_comparison(&mut inner.view, idle);
             } else if inner.comparison_pending && inner.monitor.between_calls()
-                && inner.view == PanelView::Hidden && !inner.audio_busy() && inner.processing.is_none() {
+                && saved::may_compare(&inner.view, inner.saved_until)
+                && !inner.audio_busy() && inner.processing.is_none() {
                 inner.comparison_pending = false;
                 inner.help.comparison_seen = true;
                 if let Err(error) = self.remember(&inner) {
@@ -1126,7 +1136,8 @@ impl Meetings {
                     logged("saving the meeting comparison", Err::<(), _>(error));
                     return;
                 }
-                inner.view = PanelView::Comparison;
+                saved::compare(&mut inner.view);
+                inner.saved_until = None;
                 inner.comparison_until = Some(Instant::now() + Duration::from_secs(60));
             } else {
                 return;
@@ -2545,7 +2556,7 @@ pub fn show_question(app: &AppHandle, question: Option<serde_json::Value>) {
     let (Ok(m), Some(question)) = (meetings(app), question) else { return };
     let free = {
         let inner = m.inner.lock().unwrap();
-        inner.capture.is_none() && matches!(inner.view, PanelView::Hidden | PanelView::Saved { .. } | PanelView::Ask { .. } | PanelView::Comparison)
+        inner.capture.is_none() && matches!(inner.view, PanelView::Hidden | PanelView::Saved { .. } | PanelView::Ask { .. } | PanelView::Comparison { .. })
     };
     if free {
         m.show(PanelView::Ask { question });
@@ -2660,7 +2671,7 @@ pub(crate) fn refresh_earlier(app: &AppHandle) {
         let mut inner = m.inner.lock().unwrap();
         if !inner.prompt_prepares || !matches!(inner.view, PanelView::Prompt { .. }) {return;}
         inner.earlier_revision += 1;
-        let was_ready = std::mem::take(&mut inner.earlier_ready);
+        let was_ready = std::mem::take(&mut inner.earlier_mark);
         (inner.prompt_number,inner.earlier_revision,was_ready)
     };
     if was_ready {
@@ -2668,11 +2679,11 @@ pub(crate) fn refresh_earlier(app: &AppHandle) {
     }
     std::thread::spawn(move || {
         let Some(calls) = crate::call_filing_host::get(&m.app) else {return};
-        if !calls.prepared_list(number) {return;}
+        if !calls.prepared_list(number) || !m.mark_preparation(number) {return;}
         let mut inner = m.inner.lock().unwrap();
         if inner.prompt_number != number || inner.earlier_revision != revision ||
             !matches!(inner.view, PanelView::Prompt { .. }) {return;}
-        inner.earlier_ready = true;
+        inner.earlier_mark = true;
         drop(inner);
         logged("earlier calls", m.app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
     });
@@ -2689,9 +2700,15 @@ pub(super) fn earlier_event(app: &AppHandle, prompt: u64) -> Option<Option<Strin
 }
 
 #[richos_command::command]
-pub fn meeting_earlier(app: AppHandle, prompt: u64) -> Result<(), String> {
+pub fn meeting_earlier(app: AppHandle, prompt: u64, revision: Option<u64>) -> Result<Option<serde_json::Value>, String> {
+    if let Some(revision) = revision {
+        if let Some(page) = meetings(&app)?.open_preparation(prompt, revision) {
+            return Ok(Some(page));
+        }
+    }
     earlier_event(&app, prompt).ok_or("This meeting prompt has changed.")?;
-    open_call_window(app, "earlier-calls", serde_json::json!(prompt))
+    open_call_window(app, "earlier-calls", serde_json::json!(prompt))?;
+    Ok(None)
 }
 
 /// Open the notes from the panel: the main window comes forward on the call where it lives.
@@ -2881,15 +2898,17 @@ pub fn meeting_set_help(app: AppHandle, level: HelpLevel) -> Result<MeetingState
             return Err("Your choice couldn’t be saved. Try again.".into());
         }
         inner.help = help;
-        if inner.view == PanelView::Comparison {
+        if matches!(inner.view, PanelView::Comparison { .. }) {
             inner.comparison_until = Some(Instant::now() + Duration::from_secs(60));
         }
         inner.comparison_pending = false;
     }
     if !level.briefs() {m.cancel_notices();}
+    m.reset_briefing();
+    refresh_earlier(&app);
     crate::chat_list::record("RichBrief preference", "saved", None);
     m.publish_state();
-    if m.inner.lock().unwrap().view == PanelView::Comparison {
+    if matches!(m.inner.lock().unwrap().view, PanelView::Comparison { .. }) {
         logged("the meeting comparison", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
     }
     Ok(m.state())
@@ -2900,8 +2919,8 @@ pub fn meeting_close_comparison(app: AppHandle) -> Result<(), String> {
     let m = meetings(&app)?;
     {
         let mut inner = m.inner.lock().unwrap();
-        if inner.view != PanelView::Comparison { return Ok(()); }
-        inner.view = PanelView::Hidden;
+        let idle = inner.monitor.between_calls() && !inner.audio_busy();
+        if !saved::close_comparison(&mut inner.view, idle) { return Ok(()); }
     }
     logged("closing the meeting comparison", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
     Ok(())
@@ -2971,6 +2990,8 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
     };
     m.apply(actions);
     m.invalidate_invites();
+    m.reset_briefing();
+    refresh_earlier(&app);
     m.publish_state();
     drop(app.emit("meeting-agenda-changed", ()));
     Ok(m.state())
@@ -3016,7 +3037,7 @@ pub fn meeting_state(app: AppHandle) -> MeetingState {
             }
             state
         }
-        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
+        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, automatic_preparation: false, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
     }
 }
 

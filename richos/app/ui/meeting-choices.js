@@ -6,13 +6,17 @@ window.RichBriefChoices = (() => {
     ["quietly-proactive", "Quietly proactive"],
     ["proactive", "Proactive"]
   ];
-  const rows = [
+  const rows = automatic => [
     ["Automatically organize meetings", 0],
     ["Search meeting history", 0],
     ["Answer questions across hundreds of meetings", 0],
-    ["Prepare a list of earlier calls before a meeting", 1],
+    ...(automatic ? [
+      ["Prepare for upcoming meetings automatically", 1],
+      ["Have previous decisions and outstanding commitments ready before a call", 1]
+    ] : [["Prepare a list of earlier calls before a meeting", 1]]),
     ["Warn immediately if recording fails", 0],
     ["Notify you of unintentionally missed recordings", 1],
+    ...(automatic ? [["Give a daily briefing when something deserves attention", 2]] : []),
     ["Flag conflicting decisions proactively", 2]
   ];
   function add(parent, tag, text) {
@@ -21,12 +25,12 @@ window.RichBriefChoices = (() => {
     parent.append(el);
     return el;
   }
-  return function compare(root, choice, save) {
+  return function compare(root, choice, save, automatic = false) {
     if (!root) return;
     const active = choice || "proactive";
     const calendar = root.dataset.calendar === "on";
     const upcoming = calendar && root.id === "bp-choices" ? window.RichCallFiling?.nextMeeting?.() : null;
-    const key = JSON.stringify([choice, calendar, upcoming?.startsAt, upcoming?.title]);
+    const key = JSON.stringify([choice, calendar, automatic, upcoming?.startsAt, upcoming?.title]);
     if (root.firstChild && root.dataset.choice === key) return;
     const prior = root.contains(document.activeElement) && document.activeElement.dataset.level;
     root.dataset.choice = key;
@@ -69,7 +73,7 @@ window.RichBriefChoices = (() => {
         try {
           const result = await save(level);
           if (!result || result.helpChoice !== level) throw Error();
-          if (pick.isConnected) compare(root, result.helpChoice, save);
+          if (pick.isConnected) compare(root, result.helpChoice, save, automatic);
         } catch (_) {
           if (pick.isConnected) {
             for (const b of picks) b.disabled = false;
@@ -80,7 +84,7 @@ window.RichBriefChoices = (() => {
       };
     }
     const body = add(table, "tbody");
-    for (const [text, least] of rows) {
+    for (const [text, least] of rows(automatic)) {
       const row = add(body, "tr");
       add(row, "th", text).scope = "row";
       levels.forEach(([level], index) => {
@@ -107,8 +111,7 @@ window.RichBriefChoices = (() => {
         add(details, "b", meeting ? "Your next call: " : "Example without a calendar");
         if (meeting) details.append(title);
         const prepares = active !== "on-demand";
-        add(next, "p", prepares && !calendar ? "The prompt offers Take Notes and reads Earlier calls · not prepared, because no calendar is connected." :
-          prepares ? "The prompt offers Take Notes and Earlier calls. Nothing prepared shows until you press it." :
+        add(next, "p", prepares ? "The prompt offers Take Notes and Earlier calls. Nothing prepared shows until you press it." :
           "The prompt offers Take Notes and Not this one. You can ask Rich about earlier calls at any time.");
         const demo = add(next, "div");
         demo.className = "rb-next-demo";
@@ -117,7 +120,7 @@ window.RichBriefChoices = (() => {
         demo.innerHTML = '<div class="fl-body"><img src="assets/app-icons/richbrief-128.png" width="50" height="50" alt=""><div class="fl-text"><p class="fl-app-name">RichBrief</p><p class="fl-title"></p><p class="fl-sub">Starts in 1 minute.</p><div class="fl-actions"><span class="desk-btn desk-btn--primary">Take Notes</span><span class="desk-btn">Not this one</span></div></div></div>';
         demo.querySelector(".fl-title").textContent = title;
         if (!calendar) demo.querySelector(".fl-sub").textContent = "No calendar entry.";
-        if (prepares) add(demo.querySelector(".fl-actions"), "span", calendar ? "Earlier calls" : "Earlier calls · not prepared").className = "desk-btn fl-earlier";
+        if (prepares) add(demo.querySelector(".fl-actions"), "span", "Earlier calls").className = "desk-btn fl-earlier";
       }
     }
     if (prior) picks.find(b => b.dataset.level === prior)?.focus({preventScroll:true});

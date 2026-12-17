@@ -297,7 +297,8 @@ async function main() {
     assert((await page.locator("#bp-calendar-status").innerText()).includes("Finish in your browser."));
     await primary.click({clickCount:1});
     assertEqual(await primary.innerText(),"Connect calendar");
-    await page.locator(".rb-next-demo .fl-earlier").filter({hasText:"not prepared"}).waitFor();
+    assertEqual(await page.locator(".rb-next-demo .fl-earlier").innerText(),"Earlier calls");
+    assert(!(await page.locator(".rb-next").innerText()).includes("not prepared"));
     await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({calendarAccounts:["me@example.test"],recording:true,startedAt:Date.now()}));
     const control = page.locator("#bp-calendar");
     await page.getByRole("button",{name:"Disconnect",exact:true}).waitFor();
@@ -465,6 +466,13 @@ async function main() {
     assertEqual(matrix[3],["No","Yes","Yes"]);
     assertEqual(matrix[5],["No","Yes","Yes"]);
     assertEqual(matrix[6],["No","No","Yes"]);
+    assertEqual(matrix.length,7);
+    await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({automaticPreparation:true}));
+    await table.getByText("Prepare for upcoming meetings automatically").waitFor();
+    assertEqual(await table.getByText("Have previous decisions and outstanding commitments ready before a call").count(),1);
+    assertEqual(await table.getByText("Give a daily briefing when something deserves attention").count(),1);
+    const full = await table.locator("tbody tr").evaluateAll(rows=>rows.map(r=>Array.from(r.querySelectorAll("td"),c=>c.textContent)));
+    assertEqual(full,[...matrix.slice(0,4),matrix[3],...matrix.slice(4),matrix[6]]);
     assertEqual(await table.locator("tbody tr").last().locator("th").textContent(),"Flag conflicting decisions proactively");
     await page.evaluate(()=>{
       const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
@@ -1317,7 +1325,7 @@ async function main() {
       const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
       bridge.invoke=async (cmd,args)=>{
         if (cmd==="call_history_rows") return {rows, companies, earlier:args.prompt===7 ?
-          {company:"b",ids:["a","b"],title:"Orchid review"} : {company:null,ids:[],reason:"No invitation."}};
+          {company:"b",ids:["a","b"],title:"Orchid review",preparation:"I couldn’t check the notes for this meeting."} : {company:null,ids:[],reason:"No invitation."}};
         if (cmd==="call_history_rendered") return;
         return invoke(cmd,args);
       };
@@ -1328,6 +1336,7 @@ async function main() {
     });
     await page.waitForSelector('[data-cc-row="b"]');
     assertEqual(await page.locator(".cc-call").count(),1);
+    assertEqual(await page.locator(".cc-earlier-options [role=status]").textContent(),"I couldn’t check the notes for this meeting.");
     const blindside = page.getByRole("button",{name:"What might blindside me?"});
     await page.setViewportSize({width:1280,height:720});
     const question = await blindside.boundingBox(), list = await page.locator(".cc-scroll").boundingBox();
@@ -1478,6 +1487,38 @@ async function main() {
     }
   });
 
+
+  await run.check("the daily briefing stays behind one shelf item and names each company separately", async () => {
+    const page = await open("dark",{});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const briefing = ["A","B","C"].map((company,i)=>({company,at:Date.UTC(2026,7,2,13+i),title:"Meeting "+i,
+        line:"Earlier note "+i,points:[{id:"r"+i,companyId:company,at:Date.UTC(2026,7,1),title:"Original "+i}]}));
+      let shown = true;
+      bridge.invoke = async (cmd,args) => {
+        if (cmd!=="meeting_notice") return invoke(cmd,args);
+        if (!shown) return null;
+        if (!args.key) return {key:"day-1"};
+        if (args.dismiss) {shown=false;return {dismissed:true};}
+        return {key:"day-1",briefing};
+      };
+      window.__RICHOS_MOCK__.raiseNotice();
+    });
+    const route=page.locator("#rail-nav .cc-needs-row button").filter({hasText:"From Rich today"});
+    await route.waitFor();
+    assert(!(await page.innerText("body")).includes("Earlier note"));
+    await route.click();
+    const entries=page.locator(".cc-brief-i");
+    await entries.first().waitFor();
+    assertEqual(await entries.count(),3);
+    for (let i=0;i<3;i++) {
+      const text=await entries.nth(i).innerText();
+      assert(text.startsWith("ABC"[i]+" · ") && text.includes("Earlier note "+i) && text.includes("Original "+i),text);
+    }
+    await page.locator(".cc-brief").getByText("Got it").click();
+    await route.waitFor({state:"detached"});
+    await page.close();
+  });
 
   await run.check("a decision opens from Needs you over a previous search without taking the memo", async () => {
     const page = await open("light",{});

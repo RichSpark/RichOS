@@ -700,6 +700,12 @@
       line.append(title, (title.textContent ? " · " : "") + count +
         (count === 1 ? " earlier recording" : " earlier recordings") + (last ? ", last " + localDay.format(last.startsAt) : "") + ".");
       options.append(line);
+      if (history.earlier?.preparation) {
+        const status = document.createElement("p");
+        status.setAttribute("role","status");
+        status.textContent = history.earlier.preparation;
+        options.append(status);
+      }
     }
     if (promptNumber && history.companies?.length) {
       const question = document.createElement("button");
@@ -1488,7 +1494,9 @@
   }
   async function openNotice(key) {
     const result = await bridge.invoke("meeting_notice",{key}).catch(() => null);
-    if (!key || key !== noticeKey || key !== result?.key || result.points?.length !== 2) return checkNotice();
+    if (!key || key !== noticeKey || key !== result?.key) return checkNotice();
+    const daily = result.briefing;
+    if (daily ? !Array.isArray(daily) || !daily.length || daily.length > 3 : result.points?.length !== 2) return checkNotice();
     if (page.hidden) {
       if (lastSearch) {
         filter = lastSearch.filter;
@@ -1505,30 +1513,6 @@
     card.setAttribute("aria-label","From Rich today");
     card.innerHTML = '<button class="cc-back" type="button">Back to your calls</button><h2 tabindex="-1">From Rich today</h2>';
     card.querySelector("button").onclick = closeNotice;
-    const item = document.createElement("div");
-    item.className = "cc-brief-i";
-    const text = document.createElement("p");
-    const heading = document.createElement("b");
-    heading.textContent = "Two calls disagree. ";
-    text.append(heading);
-    const links = document.createElement("p");
-    links.className = "cc-brief-s";
-    for (const point of result.points) {
-      const date = localDay.format(point.at);
-      text.append(date + " · “" + point.words + "” ");
-      const source = document.createElement("button");
-      source.type = "button";
-      source.className = "cc-brief-src";
-      const when = document.createElement("b");
-      when.textContent = date;
-      source.append(when," · " + point.title + " · " + point.passage.stamp + " ›");
-      source.onclick = () => {
-        if (notice?.key !== key) return;
-        openSearchHit(point,() => card.querySelector("h2")?.focus(),"From Rich today");
-      };
-      links.append(source);
-    }
-    text.append("I have not checked any document for the old decision.");
     const done = document.createElement("button");
     done.className = "desk-btn";
     done.textContent = "Got it";
@@ -1539,9 +1523,37 @@
       if (value?.dismissed) {closeNotice(); checkNotice();}
       else done.disabled = false;
     };
-    links.append(done);
-    item.append(text,links);
-    card.append(item);
+    const entries = daily || [result];
+    for (const entry of entries) {
+      const item = document.createElement("div");
+      item.className = "cc-brief-i";
+      const text = document.createElement("p");
+      const heading = document.createElement("b");
+      heading.textContent = daily ? [entry.company,timeFormat.format(entry.at),entry.title].join(" · ") + ". " : "Two calls disagree. ";
+      text.append(heading);
+      const links = document.createElement("p");
+      links.className = "cc-brief-s";
+      if (daily) text.append(entry.line);
+      for (const point of entry.points) {
+        const date = localDay.format(point.at);
+        if (!daily) text.append(date + " · “" + point.words + "” ");
+        const source = document.createElement("button");
+        source.type = "button";
+        source.className = "cc-brief-src";
+        const when = document.createElement("b");
+        when.textContent = date;
+        source.append(when," · " + point.title + (daily ? "" : " · " + point.passage.stamp) + " ›");
+        source.onclick = () => {
+          if (notice?.key !== key) return;
+          openSearchHit(point,() => card.querySelector("h2")?.focus(),"From Rich today");
+        };
+        links.append(source);
+      }
+      if (!daily) text.append("I have not checked any document for the old decision.");
+      if (entry === entries.at(-1)) links.append(done);
+      item.append(text,links);
+      card.append(item);
+    }
     page.classList.add("cc-reading-notice");
     page.append(card);
     card.querySelector("h2").focus();

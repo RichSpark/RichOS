@@ -894,8 +894,8 @@ impl CallFiling {
 
     pub(crate) fn changed(&self, id: &str) {
         self.history.lock().unwrap().take();
-        crate::meetings::refresh_earlier(&self.app);
         crate::meetings::notices::invalidate(&self.app,id);
+        crate::meetings::refresh_earlier(&self.app);
         drop(self.app.emit(EVENT, id));
         // The phone's list holds each held call whose question is open (phone/bridge.rs).
         crate::tell_the_phone_the_threads(&self.app);
@@ -987,7 +987,12 @@ impl CallFiling {
             self.history_rows()?;
         }
         let history = self.history.lock().unwrap().clone().unwrap_or_default();
-        let result = scope.selection(&history);
+        let mut result = scope.selection(&history);
+        if result["reason"].is_null() {
+            if let Some(status) = crate::meetings::preparation_status(&self.app, &scope.event) {
+                result["preparation"] = json!(status);
+            }
+        }
         if current().as_ref() != Some(&scope) { return Err(HISTORY_ERROR.into()); }
         Ok(result)
     }
@@ -1452,8 +1457,8 @@ impl CallFiling {
                     self.changed(&id);
                 } else {
                     self.history.lock().unwrap().take();
-                    crate::meetings::refresh_earlier(&self.app);
                     crate::meetings::notices::invalidate(&self.app,&id);
+                    crate::meetings::refresh_earlier(&self.app);
                 }
                 drop(self.app.emit(NOTES_EVENT, json!({"call":id, "source":source})));
             }

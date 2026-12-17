@@ -64,21 +64,6 @@ impl Meetings {
         self.emit_saved();
     }
 
-    pub(super) fn expire_saved(&self) {
-        {
-            let mut inner = self.inner.lock().unwrap();
-            if !matches!(
-                inner.view,
-                PanelView::Saved { .. } | PanelView::Retained { .. }
-            ) || inner.saved_until.is_none_or(|at| Instant::now() < at)
-            {
-                return;
-            }
-            inner.view = PanelView::Hidden;
-        }
-        self.emit_saved();
-    }
-
     pub(super) fn emit_saved(&self) {
         logged(
             "saved recording",
@@ -120,6 +105,46 @@ pub fn meeting_open_saved(app: AppHandle, call: String) -> Result<(), String> {
     )
 }
 
+pub(super) fn may_compare(view: &PanelView, due: Option<Instant>) -> bool {
+    matches!(view, PanelView::Hidden)
+        || (matches!(
+            view,
+            PanelView::Saved {
+                ready: true,
+                failed: false,
+                ..
+            }
+        ) && due.is_some_and(|at| Instant::now() >= at))
+}
+
+// Keep the receipt with this one comparison. Replacing the panel with a
+// later prompt or recording drops it without leaving a second pending view.
+pub(super) fn compare(view: &mut PanelView) {
+    let prior = std::mem::replace(view, PanelView::Hidden);
+    let receipt = matches!(
+        prior,
+        PanelView::Saved {
+            ready: true,
+            failed: false,
+            ..
+        }
+    )
+    .then(|| Box::new(prior));
+    *view = PanelView::Comparison { receipt };
+}
+
+pub(super) fn close_comparison(view: &mut PanelView, idle: bool) -> bool {
+    let PanelView::Comparison { receipt } = view else {
+        return false;
+    };
+    *view = if idle {
+        receipt.take().map_or(PanelView::Hidden, |v| *v)
+    } else {
+        PanelView::Hidden
+    };
+    true
+}
+
 fn comparison_due(ready: bool, pending: bool) -> Option<Instant> {
     (ready && pending).then(|| Instant::now() + Duration::from_secs(2))
 }
@@ -151,6 +176,34 @@ mod tests {
         assert!(comparison_due(false, true).is_none());
         assert!(comparison_due(true, false).is_none());
         assert!(comparison_due(true, true).is_some());
+    }
+    #[test]
+    fn comparison_restores_only_the_same_ready_receipt_and_keeps_it_private() {
+        let saved = PanelView::Saved {
+            call: "private".into(),
+            session: "one".into(),
+            company: Some("company".into()),
+            ready: true,
+            failed: false,
+        };
+        assert!(!may_compare(&saved, None));
+        assert!(!may_compare(&saved, comparison_due(true, true)));
+        assert!(may_compare(&saved, Some(Instant::now())));
+        let mut view = saved.clone();
+        compare(&mut view);
+        assert_eq!(
+            serde_json::to_value(&view).unwrap(),
+            serde_json::json!({"view":"comparison"})
+        );
+        assert!(close_comparison(&mut view, true));
+        assert_eq!(view, saved);
+        compare(&mut view);
+        assert!(close_comparison(&mut view, false));
+        assert_eq!(view, PanelView::Hidden);
+        compare(&mut view);
+        assert!(close_comparison(&mut view, true));
+        assert_eq!(view, PanelView::Hidden);
+        assert!(!close_comparison(&mut view, true));
     }
     #[test]
     fn previous_part_cannot_flip_the_current_receipt_to_ready() {
