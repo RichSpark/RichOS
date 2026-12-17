@@ -2405,7 +2405,7 @@ impl NativeClient {
             Some((doctrine, skills)) => chat_child_args(&session_id, doctrine, skills),
             None => child_args(&session_id),
         };
-        if let Some((_, path)) = remembered {
+        if let Some((_, path)) = &remembered {
             let position = args.iter().position(|arg|arg=="--session-id").expect("native arguments carry their session identity");
             args[position] = "--resume".into();
             args[position+1] = path.to_string_lossy().into_owned();
@@ -2565,6 +2565,8 @@ impl NativeClient {
         let reader_between = Arc::clone(&between);
         let reader_state = Arc::clone(&state);
         let reader_text_deltas = Arc::clone(&text_deltas);
+        let cost_session = session_id.clone();
+        let resumed = remembered.is_some();
         let reader_handle = std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
@@ -2582,6 +2584,7 @@ impl NativeClient {
                     Err(_) => continue,
                 };
                 if let Some((service,id)) = &billing {
+                    service.observe_cost(id, &cost_session, resumed, &msg);
                     service.observe_billing_frame(id, &mut msg);
                 }
                 Self::dispatch(

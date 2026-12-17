@@ -1,7 +1,7 @@
 //! A credit route is a lease identity, never a subscription. It shares its
 //! owner's transcript directory, but has no subscription windows or probes.
 use super::{atomic_write, Reading, Service, View};
-use crate::claude_accounts::{Account, AtThreshold};
+use crate::claude_accounts::Account;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::Path, process::Command, sync::Mutex};
 use uuid::Uuid;
@@ -20,6 +20,8 @@ pub enum Failure {
 pub struct Connection {
     // Fresh UUID on replacement: a late result cannot revoke a replacement.
     pub route: String,
+    #[serde(default)]
+    pub connected_at: u64,
     pub enabled: bool,
     pub stopped: Option<Failure>,
     pub retry_at: Option<u64>,
@@ -34,17 +36,169 @@ impl Connection {
 pub struct Status {
     pub connections: BTreeMap<String, Connection>,
     pub selected: Option<String>,
+    #[serde(default)]
+    pub plans_out: bool,
+    #[serde(default)]
+    pub history: History,
 }
 
 #[derive(Default)]
 pub(super) struct Store {
+    history: Mutex<History>,
+    totals: Mutex<Vec<(String, f64)>>,
     pub(super) connections: Mutex<BTreeMap<String, Connection>>,
     changes: Mutex<()>,
+}
+const TOTALS: &str = "claude-credit-totals.json";
+const HISTORY: &str = "claude-credit-history.json";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct History {
+    pub pause_first: bool,
+    pub since: Option<u64>,
+    pub cost_usd: f64,
+    pub back_at: Option<u64>,
+    active: Option<String>,
+    pub changes: Vec<Change>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Change {
+    pub at: u64,
+    pub event: String,
+}
+impl History {
+    fn push(&mut self, event: &str, at: u64) {
+        self.changes.insert(
+            0,
+            Change {
+                at,
+                event: event.to_owned(),
+            },
+        );
+        self.changes.truncate(8);
+    }
+}
+impl Service {
+    // Claude Code reports the transcript's running total, including earlier
+    // processes and subscription turns. Track each root independently, even
+    // before the user connects. Never add a worker subtotal a second time.
+    pub(crate) fn observe_cost(
+        &self,
+        id: &str,
+        session: &str,
+        resumed: bool,
+        frame: &serde_json::Value,
+    ) {
+        use sha2::{Digest, Sha256};
+        if frame["type"] != "result" || frame["parent_tool_use_id"].is_string() {
+            return;
+        }
+        let Some(total) = frame["total_cost_usd"]
+            .as_f64()
+            .filter(|x| x.is_finite() && *x >= 0.)
+        else {
+            return;
+        };
+        let hash = format!("{:x}", Sha256::digest(session.as_bytes()));
+        let mut totals = self.credits.totals.lock().unwrap();
+        let previous = totals
+            .iter()
+            .position(|(s, _)| s == &hash)
+            .map(|i| totals.remove(i).1);
+        totals.insert(0, (hash, total));
+        totals.truncate(128);
+        if !is_api(id) && !self.credits.configured() {
+            return;
+        }
+        if atomic_write(&self.cwd.join(TOTALS), &*totals).is_err() {
+            eprintln!("[richos] API cost baseline unavailable");
+        }
+        drop(totals);
+        if !is_api(id) {
+            return;
+        }
+        // With no prior sample on an existing transcript, start measuring here.
+        let delta = match previous {
+            Some(old) if total >= old => total - old,
+            None if resumed => 0.,
+            _ => total,
+        };
+        if delta <= 0. {
+            return;
+        }
+        let mut history = self.credits.history.lock().unwrap();
+        if history.since.is_some() {
+            history.cost_usd += delta;
+            if atomic_write(&self.cwd.join(HISTORY), &*history).is_err() {
+                eprintln!("[richos] API session cost unavailable");
+            }
+        }
+    }
+    fn record_credit_change(&self, event: &str) {
+        let mut h = self.credits.history.lock().unwrap();
+        h.push(event, crate::util::now_millis());
+        if atomic_write(&self.cwd.join(HISTORY), &*h).is_err() {
+            eprintln!("[richos] API credits history unavailable");
+        }
+    }
+    pub fn credit_preferences(
+        &self,
+        pause_first: Option<bool>,
+        dismiss: Option<u64>,
+    ) -> io::Result<View> {
+        {
+            let mut history = self.credits.history.lock().unwrap();
+            let mut next = history.clone();
+            if let Some(pause) = pause_first {
+                next.pause_first = pause;
+            }
+            if next.back_at == dismiss {
+                next.back_at = None;
+            }
+            atomic_write(&self.cwd.join(HISTORY), &next)?;
+            *history = next;
+        }
+        self.publish()?;
+        Ok(self.view())
+    }
+    pub(super) fn track_credit_session(&self, status: &mut Status) -> io::Result<()> {
+        let mut h = self.credits.history.lock().unwrap();
+        let now = crate::util::now_millis();
+        let mut updated = false;
+        if let Some(plan) = &status.selected {
+            if h.active.as_ref() != Some(plan) {
+                h.active = Some(plan.clone());
+                h.since = Some(now);
+                h.back_at = None;
+                h.cost_usd = 0.;
+                h.push("started", now);
+                updated = true;
+            }
+        } else if let Some(id) = h.active.as_ref() {
+            let enabled = status.connections.get(id).is_some_and(|c| c.enabled);
+            if !enabled || !status.plans_out {
+                h.active = None;
+                if enabled {
+                    h.back_at = Some(now);
+                    h.push("back", now);
+                }
+                updated = true;
+            }
+        }
+        if updated {
+            atomic_write(&self.cwd.join(HISTORY), &*h)?;
+        }
+        status.history = h.clone();
+        Ok(())
+    }
 }
 const FILE: &str = "claude-api-credits.json";
 impl Store {
     pub(super) fn open(dir: &Path) -> Self {
         Self {
+            totals: Mutex::new(super::gate::read_json(&dir.join(TOTALS)).unwrap_or_default()),
+            history: Mutex::new(super::gate::read_json(&dir.join(HISTORY)).unwrap_or_default()),
             connections: Mutex::new(super::gate::read_json(&dir.join(FILE)).unwrap_or_default()),
             ..Self::default()
         }
@@ -127,6 +281,7 @@ impl Service {
         if let Some(enabled) = enabled {
             let entry = if let Some(route) = saved.as_ref() {
                 Connection {
+                    connected_at: crate::util::now_millis(),
                     route: route.clone(),
                     enabled,
                     stopped: None,
@@ -158,6 +313,12 @@ impl Service {
         }
         *entries = next;
         drop(entries);
+        self.record_credit_change(match enabled {
+            None => "removed",
+            Some(false) => "disabled",
+            Some(true) if saved.is_some() && old.is_some() => "replaced",
+            Some(true) => "enabled",
+        });
         let published = self.publish();
         if let Some(previous) = old.filter(|_| enabled.is_none() || saved.is_some()) {
             vault::delete(&self.cwd, &previous.route).map_err(|_| unavailable())?;
@@ -171,13 +332,15 @@ impl Service {
         let mut status = Status {
             connections,
             selected: None,
+            history: self.credits.history.lock().unwrap().clone(),
+            plans_out: false,
         };
         if status.connections.is_empty() {
             return status;
         }
         let plans = self.accounts.list();
         let policy = self.policy.lock().unwrap().clone();
-        let threshold = self.accounts.at_threshold();
+        let early = !status.history.pause_first;
         // No prediction from missing data. Require a dated window or an
         // explicit refusal on EVERY plan, including the single-account case.
         let unavailable = |a: &Account| {
@@ -191,15 +354,18 @@ impl Service {
                 w.resets_at.is_some_and(|t| t > now)
                     && (w.id == "seven_day"
                         && (w.used_percent >= 100.
-                            || ((policy.enabled || plans.len() > 1) && r.reaches_weekly(w)))
+                            || (early
+                                && (policy.enabled || plans.len() > 1)
+                                && r.reaches_weekly(w)))
                         || w.id == "five_hour"
                             && (w.used_percent >= 100.
-                                || (threshold == AtThreshold::Switch
+                                || (early
                                     && policy.enabled
                                     && r.reaches(w, policy.pause_percent.into()))))
             })
         };
         if plans.iter().all(unavailable) {
+            status.plans_out = true;
             let current = self.accounts.in_use();
             status.selected = std::iter::once(&current)
                 .chain(plans.iter())
@@ -252,6 +418,12 @@ impl Service {
             eprintln!("[richos] Claude API fallback stop could not be saved");
         }
         drop(entries);
+        self.record_credit_change(match why {
+            Failure::Keychain => "keychain",
+            Failure::InvalidKey => "invalidKey",
+            Failure::RateLimit => "rateLimit",
+            Failure::Balance => "balance",
+        });
         if self.publish().is_err() {
             eprintln!("[richos] API credit failure could not be published");
         }
@@ -306,7 +478,7 @@ impl Service {
         Ok(Some(key))
     }
 }
-fn valid(key: &str) -> bool {
+pub fn valid(key: &str) -> bool {
     key.starts_with("sk-ant-")
         && (24..=512).contains(&key.len())
         && key
@@ -422,6 +594,7 @@ pub(crate) fn fixture(service: &Service, id: &str) -> String {
     service.credits.connections.lock().unwrap().insert(
         id.into(),
         Connection {
+            connected_at: crate::util::now_millis(),
             route: route.clone(),
             enabled: true,
             stopped: None,
@@ -469,6 +642,73 @@ mod tests {
         assert_eq!(s.before_turn("1", Some((week(1.), now + 3))), "1");
         assert_eq!(s.before_turn(&key, None), "1");
     }
+    #[test]
+    fn api_credits_early_hold_choice_and_cost() {
+        let root = Scratch::new();
+        let s = Service::open(root.path()).unwrap();
+        let key = fixture(&s, "1");
+        let now = now_millis();
+        let five = |used| {
+            vec![Window {
+                id: "five_hour".into(),
+                label: "Five".into(),
+                used_percent: used,
+                resets_at: Some(now + 3600000),
+                duration_ms: 18000000,
+            }]
+        };
+        s.credit_preferences(Some(true), None).unwrap();
+        assert_eq!(s.before_turn("1", Some((five(95.), now))), "1");
+        assert_eq!(
+            s.credit_preferences(Some(false), None)
+                .unwrap()
+                .api_credits
+                .selected
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(s.before_turn("1", None), key);
+        s.credit_preferences(Some(true), None).unwrap();
+        assert_eq!(s.before_turn("1", Some((five(100.), now + 1))), key);
+        assert_eq!(s.view().api_credits.history.cost_usd, 0.);
+        let see = |id: &str, session: &str, total: f64| {
+            s.observe_cost(
+                id,
+                session,
+                false,
+                &json!({"type":"result","total_cost_usd":total}),
+            )
+        };
+        see("1", "rich", 50.);
+        see(&key, "rich", 58.);
+        see(&key, "rich", 60.);
+        see(&key, "rich", 60.);
+        see(&key, "stu", 4.);
+        s.observe_cost(
+            &key,
+            "stu",
+            false,
+            &json!({"type":"result","parent_tool_use_id":"abc","total_cost_usd":4.}),
+        );
+        s.observe_cost(
+            &key,
+            "old",
+            true,
+            &json!({"type":"result","total_cost_usd":411.}),
+        );
+        assert_eq!(s.view().api_credits.history.cost_usd, 14.);
+        assert_eq!(s.before_turn("1", Some((five(1.), now + 2))), "1");
+        let back = s.view().api_credits.history.back_at;
+        assert!(back.is_some());
+        assert!(s
+            .credit_preferences(None, back)
+            .unwrap()
+            .api_credits
+            .history
+            .back_at
+            .is_none());
+    }
+
     #[test]
     fn api_credits_single_plan_errors_and_key_replacement() {
         let root = Scratch::new();

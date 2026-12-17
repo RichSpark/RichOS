@@ -4634,6 +4634,7 @@ fn main() {
             claude_account_sign_in_poll,
             claude_account_remove,
             set_claude_api_credits,
+            claude_credit_preferences,
             claude_account_use_first,
             claude_account_discard,
             claude_account_email,
@@ -7371,7 +7372,29 @@ fn claude_account_nudge_answer(state: State<AppState>, answer: String) -> Result
 #[richos_command::command]
 fn set_claude_api_credits(state: State<AppState>, id: String, enabled: Option<bool>, key: Option<String>)
     -> Result<richos_core::quota::View, String> {
+    if let Some(value) = key.as_deref() {
+        if !richos_core::quota::credits::valid(value) { return Err("invalidKey".into()); }
+        // Read-only check. No inference, redirects, response body or caller-selected endpoint.
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(15)).build().map_err(|_| "unavailable")?;
+        let mut header = reqwest::header::HeaderValue::from_str(value).map_err(|_| "invalidKey")?;
+        header.set_sensitive(true);
+        let check = client.get("https://api.anthropic.com/v1/models?limit=1")
+            .header("x-api-key", header).header("anthropic-version", "2023-06-01").send();
+        let response = tokio::runtime::Handle::current().block_on(check).map_err(|_| "unavailable")?;
+        match response.status().as_u16() {
+            200 => (),
+            401 | 403 => return Err("invalidKey".into()),
+            _ => return Err("unavailable".into()),
+        }
+    }
     state.quota.set_api_credits(&id, enabled, key.as_deref()).map_err(|e| e.to_string())
+}
+
+#[richos_command::command]
+fn claude_credit_preferences(state: State<AppState>, pause_first: Option<bool>, dismiss: Option<u64>)
+    -> Result<richos_core::quota::View, String> {
+    state.quota.credit_preferences(pause_first, dismiss).map_err(|e| e.to_string())
 }
 
 /// **Remove** an added account: its folder signed out with the stock `claude auth logout`,

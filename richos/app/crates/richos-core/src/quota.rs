@@ -1317,7 +1317,8 @@ impl Service {
     }
     fn publish(&self) -> io::Result<()> {
         let _serial = self.publication.lock().unwrap();
-        let view = self.view();
+        let mut view = self.view();
+        self.track_credit_session(&mut view.api_credits)?;
         atomic_write(&self.cwd.join("engine-state/claude-quota.json"), &view)?;
         *self.published_reset_view.lock().unwrap() = Some(view.resets);
         Ok(())
