@@ -195,6 +195,7 @@ fn read(
 
 #[derive(Clone)]
 pub(super) struct Lead {
+    pub promise: bool,
     pub event: String,
     pub at: u64,
     pub company: String,
@@ -215,6 +216,7 @@ fn lead(event: &CalendarMeeting, company: &str, linked: &Linked, item: Candidate
         Sha256::digest(json!([company, sources]).to_string())
     );
     Lead {
+        promise: item.kind == Kind::Promise,
         event: event.event_id.clone(),
         at: event.starts_at,
         company: company.into(),
@@ -251,6 +253,11 @@ impl Briefing {
             .cloned()
     }
     fn remember(&mut self, item: Lead, external: bool) {
+        // The agenda is chronological. Keep an unchanged promise on the first
+        // eligible invitation even if later invitations have different titles.
+        if item.promise && self.prepared.iter().any(|p| p.promise && p.key == item.key) {
+            return;
+        }
         if external {
             self.add(item.clone());
         }
@@ -406,6 +413,20 @@ impl Meetings {
         };
         self.briefing.lock().ok()?.for_prompt(&event, at)
     }
+    // Reserve the promise when marking a prompt, even if it is never opened.
+    pub(super) fn mark_preparation(&self, number: u64) -> bool {
+        let Some(lead) = self.prompt_lead(number) else {
+            return false;
+        };
+        if !lead.promise {
+            return true;
+        }
+        let mut allowed = false;
+        self.edit_notices(|s| allowed = s.claim_promise(&lead))
+            .is_some()
+            && allowed
+    }
+
     pub(super) fn open_preparation(&self, number: u64, revision: u64) -> Option<Value> {
         let lead = self.prompt_lead(number)?;
         let page = self.current_lead(&lead, now_millis(), false)?;
@@ -439,18 +460,28 @@ impl Meetings {
         }
         if deliver && !state.reading && !state.offered && !state.offers.is_empty() && gaps::in_use()
         {
-            let eligible = self
-                .notices
-                .lock()
-                .ok()
-                .and_then(|s| {
-                    s.as_ref().map(|s| {
-                        s.briefed.as_ref() != Some(&day)
-                            && s.pending.is_empty()
-                            && s.shown.is_none()
+            if let Ok(guard) = self.notices.lock() {
+                if let Some(store) = guard.as_ref() {
+                    let old_len = state.offers.len();
+                    state.offers.retain(|lead| store.new_item(lead));
+                    if state.offers.len() != old_len {
+                        state.seal(&day);
+                    }
+                }
+            }
+            let eligible = !state.offers.is_empty()
+                && self
+                    .notices
+                    .lock()
+                    .ok()
+                    .and_then(|s| {
+                        s.as_ref().map(|s| {
+                            s.briefed.as_ref() != Some(&day)
+                                && s.pending.is_empty()
+                                && s.shown.is_none()
+                        })
                     })
-                })
-                .unwrap_or(false);
+                    .unwrap_or(false);
             let mut accepted = false;
             if eligible
                 && self
@@ -516,6 +547,13 @@ impl Meetings {
                     let mut state = m.briefing.lock().unwrap();
                     if state.revision != revision {
                         break;
+                    }
+                    if item.promise
+                        && !m.notices.lock().ok().is_some_and(|s| {
+                            s.as_ref().is_some_and(|store| store.first_meeting(&item))
+                        })
+                    {
+                        continue;
                     }
                     // Publish incrementally so the first call never waits on later ones.
                     state.remember(item, external);
@@ -644,10 +682,47 @@ mod tests {
         assert!(validate(&linked, &promise).is_err());
     }
     #[test]
+    fn an_ignored_promise_stays_with_its_first_meeting_across_rebuilds_and_restart() {
+        let mut day = Briefing::default();
+        let first = Lead {
+            promise: true,
+            event: "private invitation".into(),
+            company: "one".into(),
+            version: "first".into(),
+            key: "source digest".into(),
+            at: 1,
+            line: "private line".into(),
+            sources: vec![],
+        };
+        let mut later = first.clone();
+        later.event = "next invitation".into();
+        later.at = 2;
+        day.remember(first.clone(), true);
+        day.remember(later.clone(), true);
+        assert!(day.for_prompt(&first.event, 1).is_some());
+        assert!(day.for_prompt(&later.event, 2).is_none());
+        let mut store = notices::Notices::default();
+        assert!(store.claim_promise(&first));
+        let bytes = serde_json::to_string(&store).unwrap();
+        assert!(!bytes.contains("private"));
+        let mut store: notices::Notices = serde_json::from_str(&bytes).unwrap();
+        assert!(store.claim_promise(&first));
+        assert!(!store.claim_promise(&later));
+        assert!(!store.new_item(&later));
+        later.key = "another source".into();
+        assert!(store.new_item(&later));
+        let mut daily = notices::Notices::default();
+        assert!(daily.claim_day("today", &day.offers));
+        assert!(daily.claim_promise(&first));
+        assert!(!daily.new_item(&first));
+    }
+
+    #[test]
     fn group_at_most_three_disjoint_leads_and_revoke_on_change() {
         let mut daily = Briefing::default();
         for key in ["a", "a", "b", "c", "d"] {
             daily.add(Lead {
+                promise: false,
                 event: key.into(),
                 company: key.into(),
                 version: key.into(),
@@ -683,7 +758,7 @@ mod tests {
         let mut loaded: notices::Notices =
             serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
         assert!(!loaded.claim_day("today", &daily.offers));
-        assert!(loaded.claim_day("tomorrow", &daily.offers));
+        assert!(!loaded.claim_day("tomorrow", &daily.offers));
         daily.offers[0].at = 1;
         assert!(daily.expire(1));
         assert_eq!(daily.offers.len(), 2);

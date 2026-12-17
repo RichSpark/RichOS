@@ -2675,7 +2675,7 @@ pub(crate) fn refresh_earlier(app: &AppHandle) {
     }
     std::thread::spawn(move || {
         let Some(calls) = crate::call_filing_host::get(&m.app) else {return};
-        if !calls.prepared_list(number) || m.prompt_lead(number).is_none() {return;}
+        if !calls.prepared_list(number) || !m.mark_preparation(number) {return;}
         let mut inner = m.inner.lock().unwrap();
         if inner.prompt_number != number || inner.earlier_revision != revision ||
             !matches!(inner.view, PanelView::Prompt { .. }) {return;}

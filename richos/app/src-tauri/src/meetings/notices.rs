@@ -163,6 +163,8 @@ pub(super) struct Notices {
     pub(super) briefed: Option<String>,
     #[serde(default)]
     covered: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    promises: std::collections::BTreeMap<String, String>,
     seen: std::collections::BTreeSet<String>,
     #[serde(skip)]
     pub(super) shown: Option<String>,
@@ -173,8 +175,31 @@ pub(super) struct Notices {
 }
 
 impl Notices {
+    fn occurrence(lead: &briefing::Lead) -> String {
+        format!(
+            "{:x}",
+            Sha256::digest(json!([lead.event, lead.at]).to_string())
+        )
+    }
+    pub(super) fn first_meeting(&self, lead: &briefing::Lead) -> bool {
+        self.promises
+            .get(&lead.key)
+            .is_none_or(|id| id == &Self::occurrence(lead))
+    }
+    pub(super) fn claim_promise(&mut self, lead: &briefing::Lead) -> bool {
+        if !lead.promise || !self.first_meeting(lead) {
+            return false;
+        }
+        self.promises
+            .insert(lead.key.clone(), Self::occurrence(lead));
+        true
+    }
+    pub(super) fn new_item(&self, lead: &briefing::Lead) -> bool {
+        !self.covered.contains(&lead.key) && (!lead.promise || self.first_meeting(lead))
+    }
     pub(super) fn claim_day(&mut self, day: &str, leads: &[briefing::Lead]) -> bool {
         if leads.is_empty()
+            || !leads.iter().all(|item| self.new_item(item))
             || self.briefed.as_deref() == Some(day)
             || !self.pending.is_empty()
             || self.shown.is_some()
@@ -182,7 +207,10 @@ impl Notices {
             return false;
         }
         self.briefed = Some(day.into());
-        self.covered.extend(leads.iter().map(|l| l.key.clone()));
+        for lead in leads {
+            self.claim_promise(lead);
+            self.covered.insert(lead.key.clone());
+        }
         true
     }
     fn offer(&mut self, item: Notice) -> bool {
