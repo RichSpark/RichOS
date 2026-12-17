@@ -186,6 +186,16 @@
   };
   const activeSource = () => st?.calendarVendor || "google";
 
+  // A saved grant may keep syncing or be narrowed locally even when this
+  // build cannot request new consent. Workspace has its own reconnect flow.
+  const canAuthorize = key => key === "apple" || st?.calendarSetup?.[key] === true;
+  const testingGoogle = key => key === "google" && st?.calendarSetup?.googleTesting;
+  const savedSource = key => st?.calendarManaged && st.calendarOff && st.calendarAccounts?.length &&
+    activeSource() === key && st.calendarConnect?.stage !== "expired" && !st.calendarRecovery?.length;
+  const unavailableSource = key => key === "google" ?
+    "Direct connection is unavailable. If your Google account is in Calendar on this Mac, choose Apple Calendar." :
+    "Direct connection is unavailable. If your Outlook account is in Calendar on this Mac, choose Apple Calendar.";
+
   function sourceChoices(parent, current, connected) {
     const selected = calendarPick.source;
     const ask = part(parent,"div","","rb-cal-ask rb-cal-src" + (selected ? " is-folded" : ""));
@@ -198,11 +208,18 @@
     const list = selected ? part(head,"span","","rb-cal-chips") : part(ask,"div","","rb-cal-srcs");
     for (const [key,source] of Object.entries(sources)) {
       const cur = connected && activeSource() === key;
-      const fixed = cur && key === "apple";
+      const saved = savedSource(key) && !canAuthorize(key);
+      const unavailable = !canAuthorize(key) && !saved;
+      const fixed = (cur && key === "apple") || unavailable;
+      if (selected && unavailable && !cur) continue;
       const card = part(list,fixed ? (selected ? "span" : "div") : "button","",selected
         ? "rb-chip rb-cal-chip" + (fixed ? " is-cur" : selected === key ? " on" : "")
         : "rb-choice rb-cal-source" + (cur ? " is-current" : ""));
       if (cur) card.setAttribute("aria-current","true");
+      if (unavailable && !cur) {
+        card.setAttribute("role","group");
+        card.setAttribute("aria-disabled","true");
+      }
       if (!fixed) {
         card.type = "button";
         card.dataset.action = "source";
@@ -221,6 +238,14 @@
         calendarIcon(mark,"check");
         mark.append("Current");
       }
+      if (unavailable || saved) {
+        part(card,"span",cur ? "Connected. New sign-ins aren’t available in this version." :
+          saved ? "Use your saved permission for " + current + ". New sign-ins aren’t available in this version." :
+          unavailableSource(key),"rb-choice-p");
+        if (cur) part(card,"span","Rich uses this now","rb-choice-go is-note");
+        continue;
+      }
+      if (testingGoogle(key)) part(label,"small","Testing","rb-pill is-tint");
       if (!fixed) {
         const dot = part(label,"span","","rb-cal-dot");
         dot.setAttribute("aria-hidden","true");
@@ -238,6 +263,13 @@
     ask.setAttribute("aria-describedby","rb-cal-also");
     const also = part(ask,"p","","rb-cal-also");
     also.id = "rb-cal-also";
+    if (!canAuthorize("google") || !canAuthorize("microsoft")) {
+      if (canAuthorize("microsoft")) part(also,"strong","With Outlook, Rich can invite guests directly. ");
+      if (canAuthorize("google")) part(also,"strong","With Google Calendar, Rich can invite guests directly. ");
+      also.append("With Apple Calendar, you finish inviting guests in Calendar on this Mac.");
+      ask.focus({preventScroll:true});
+      return;
+    }
     part(also,"strong","Your Google or Outlook account may also be in Calendar on this Mac.");
     also.append(" Pick one way in. Directly, Rich can invite guests and Google or Microsoft confirms each change. Through Apple Calendar, changes are saved on this Mac and Calendar syncs them. Either way, each meeting prompts you once.");
     ask.focus({preventScroll:true});
@@ -284,6 +316,9 @@
       e.preventDefault();
       bridge.invoke("open_external",{target}).catch(() => window.RichSettings?.toast?.("Open " + target + " in your browser."));
     };
+    if (testingGoogle(src) && !(access && granted)) {
+      part(notice,"p","Google Calendar is available for testing. Google may show an unverified app warning.","rb-cal-also");
+    }
     const facts = part(notice,"dl","");
     for (const [label,text] of [
       ["Reads",CAL_NOTICE[src][0]],
@@ -298,6 +333,7 @@
     const picks = part(ask,"div","","rb-cal-picks");
     for (const level of ["read","manage"]) {
       const edit = level === "manage", active = connected && !!st.calendarCanEdit === edit;
+      if (edit && !granted && !canAuthorize(src)) continue;
       const note = access && active;
       const card = part(picks,note ? "div" : "button","","rb-choice rb-cal-pick" + (active ? " is-current" : ""));
       if (!note) {
@@ -340,6 +376,7 @@
     }
     choiceFooter(ask,kind,apple ? (access ? "The switch takes effect at once." : mac === "full" ? "macOS already allows it, so nothing else opens." :
       mac === "notyet" ? "macOS asks once, in its own window. Nothing opens in your browser." : "Nothing opens in your browser.")
+      : saved && !canAuthorize(src) ? "Rich checks the saved permission on this Mac."
       : saved ? "A saved permission for " + current + " that matches your choice is checked here, without " + who + ". Otherwise " + who + " opens once in your browser."
       : access ? granted ? who + " already allows both, so the switch takes effect at once, without " + who + "." : who + " opens once in your browser for " + current + ". The account doesn’t change."
       : kind === "change" ? who + " opens once in your browser, where you choose the account."
@@ -374,7 +411,7 @@
       calendarAttempt = null;
     }
     const kind = calendarPick?.kind;
-    const key = JSON.stringify([current,connected,managed,granted,calendarPick?.source,applePermission,privacyStep,st?.calendarVendor,st?.calendarCanEdit,c,kind,calendarNotice,calendarExpired,recovery]);
+    const key = JSON.stringify([current,connected,managed,granted,st?.calendarSetup,calendarPick?.source,applePermission,privacyStep,st?.calendarVendor,st?.calendarCanEdit,c,kind,calendarNotice,calendarExpired,recovery]);
     if (row.calendarKey === key) return;
     const focused = row.contains(document.activeElement);
     row.revealCalendar = focused || row.classList.contains("is-back") || row.calendarBusy || !!kind;
@@ -507,6 +544,10 @@
       if (change) text += " " + on;
       retry("again","Check again");
       other = ["Choose another calendar",connected ? "change" : "connect"];
+    } else if (expired && managed && !canAuthorize(activeSource())) {
+      lead = "Access to " + sources[activeSource()].name + " has expired.";
+      text = unavailableSource(activeSource());
+      retry("connect","Choose another calendar");
     } else if (expired) {
       const address = current || recovery[0]?.account || c.account;
       const reason = {admin:"Your organization must approve RichBrief first",denied:source.who + " access was not allowed",noread:"Google didn’t allow reading your calendars",timeout:"The browser step timed out",nobrowser:"Your browser didn’t open"}[stage];
@@ -559,7 +600,7 @@
       button.disabled = recovery.some(n => n.reconnecting);
     }
     const normal = other?.[1] === "change";
-    changeAccess.hidden = !normal || !managed;
+    changeAccess.hidden = !normal || !managed || (!canAuthorize(activeSource()) && !granted);
     secondary.className = normal ? "rb-cal-chg" : "desk-btn";
     group.hidden = !main;
     group.classList.toggle("rb-cal-btns",!!other);
@@ -592,6 +633,7 @@
     if (!action || changingCalendar || e.detail > 1) return;
     if (action === "back") return calendarBack();
     if (action === "source" && calendarPick) {
+      if (!canAuthorize(opener.dataset.src) && !savedSource(opener.dataset.src)) return;
       if (opener.dataset.src === "apple") {
         const pick = calendarPick;
         await read();
@@ -763,7 +805,7 @@
   function paintCalendarRecovery(host, onPage = false) {
     if (!host) return;
     const notices = st?.calendarRecovery || [];
-    const key = JSON.stringify([notices,applePermission,privacyStep]);
+    const key = JSON.stringify([notices,applePermission,privacyStep,st?.calendarSetup,st?.calendarManaged]);
     if (calendarSnapshots.get(host) === key) return;
     calendarSnapshots.set(host, key);
     host.replaceChildren();
@@ -796,7 +838,9 @@
       if (privacy) why.textContent = privacyStep === "reopen" ?
         "macOS gives RichOS calendar access only after RichOS is quit and opened again. Until then meetings won’t prompt from the calendar." :
         "Rich can’t read Calendar on this Mac, so meetings won’t prompt from the calendar.";
-      button.textContent = privacy ? "Open Privacy settings" : notice.reconnecting ? "Finish signing in in your browser…" : "Reconnect " + name;
+      const replace = st.calendarManaged && !canAuthorize(notice.vendor);
+      if (replace) why.textContent = unavailableSource(notice.vendor);
+      button.textContent = replace ? "Choose another calendar" : privacy ? "Open Privacy settings" : notice.reconnecting ? "Finish signing in in your browser…" : "Reconnect " + name;
       button.setAttribute("aria-label", button.textContent + " (" + notice.account + ")");
       button.disabled = signingIn;
       const waitingForOther = signingIn && !notice.reconnecting;
@@ -827,7 +871,8 @@
         if (st.calendarManaged) {
           returnToCalendar();
           const reconnect = $("bp-calendar");
-          if (!calendarPick && ["reconnect","privacy"].includes(reconnect.dataset.action)) reconnect.click();
+          if (!calendarPick && (replace ? reconnect.dataset.action === "connect" :
+              ["reconnect","privacy"].includes(reconnect.dataset.action))) reconnect.click();
           return;
         }
         button.disabled = true;

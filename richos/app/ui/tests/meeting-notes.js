@@ -256,6 +256,68 @@ async function main() {
     });
   }
 
+  await run.check("stable offers Outlook and Apple before any sign-in and explains the Google route", async () => {
+    for (const theme of ["light","dark"]) {
+      const page = await open(theme,{calendarSetup:{google:false,microsoft:true}});
+      await page.click("#nr-brief");
+      await page.click("#cc-settings");
+      await page.click("#bp-calendar");
+      const blocked = page.locator(".rb-cal-source[aria-disabled=true]");
+      assert((await blocked.innerText()).includes("choose Apple Calendar"));
+      assertEqual(await blocked.evaluate(n=>n.tagName),"DIV");
+      assertEqual(await page.locator("button.rb-cal-source strong").allTextContents(),["Microsoft Outlook","Apple Calendar"]);
+      assert(!(await page.locator("#rb-cal-also").innerText()).includes("Google or Microsoft"));
+      await page.click(".rb-cal-source[data-src=microsoft]");
+      assertEqual(await page.locator(".rb-cal-chip[data-src=google]").count(),0);
+      await page.click(".rb-cal-pick[data-access=read]");
+      assertEqual((await calls(page)).filter(c=>c.cmd==="meeting_connect_calendar"),
+        [{cmd:"meeting_connect_calendar",action:"microsoft:connect-read"}]);
+      await page.close();
+    }
+  });
+
+  await run.check("nightly Google testing is visible before either permission choice", async () => {
+    const page = await open("dark",{calendarSetup:{google:true,googleTesting:true,microsoft:true}});
+    await page.click("#nr-brief");
+    await page.click("#cc-settings");
+    await page.click("#bp-calendar");
+    const google = page.locator(".rb-cal-source[data-src=google]");
+    assert((await google.innerText()).includes("Testing"));
+    await google.click();
+    assert((await page.locator(".rb-cal-ask:not(.rb-cal-src)").innerText()).includes("unverified app"));
+    assertEqual(await page.locator("button.rb-cal-pick").count(),2);
+    await page.close();
+  });
+
+  await run.check("saved Google permission can be narrowed but unavailable browser consent is never offered", async () => {
+    const account = "saved@example.test";
+    const page = await open("light",{calendarSetup:{google:false,microsoft:true},calendarManaged:true,
+      calendarVendor:"google",calendarAccounts:[account],calendarCanEdit:true});
+    await page.click("#nr-brief");
+    await page.click("#cc-settings");
+    await page.click("#bp-calendar-access");
+    await page.click(".rb-cal-pick[data-access=read]");
+    await page.locator(".rb-cal-acc").filter({hasText:"Read only"}).waitFor();
+    await page.click("#bp-calendar-other");
+    assertEqual(await page.locator("[data-src=google]").count(),0);
+    await page.keyboard.press("Escape");
+    await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({calendarEditGranted:false}));
+    assert(await page.locator("#bp-calendar-access").isHidden());
+    await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({calendarOff:true}));
+    await page.click("#bp-calendar");
+    await page.click("[data-src=google]");
+    assertEqual(await page.locator("button.rb-cal-pick .rb-link").allTextContents(),["Check and reconnect"]);
+    await page.keyboard.press("Escape");
+    await page.evaluate(account=>window.__RICHOS_MOCK__.meetingSet({calendarOff:false,
+      calendarRecovery:[{vendor:"google",account}],calendarConnect:{stage:"expired"}}),account);
+    assertEqual(await text(page,"#bp-calendar"),"Choose another calendar");
+    await page.click("#bp-calendar");
+    assertEqual(await page.locator("button.rb-cal-source strong").allTextContents(),["Microsoft Outlook","Apple Calendar"]);
+    assertEqual((await calls(page)).filter(c=>c.cmd==="meeting_connect_calendar"),
+      [{cmd:"meeting_connect_calendar",action:"access-read"}]);
+    await page.close();
+  });
+
   await run.check("first-time connect and cancel, local disconnect leaves recording and the account alone", async () => {
     const page = await open("dark", {});
     await page.click("#nr-brief");

@@ -208,6 +208,8 @@ pub struct MeetingState {
     pub calendar_recovery: Vec<CalendarNotice>,
     #[serde(rename = "calendarAccounts")]
     pub calendar_accounts: Vec<String>,
+    #[serde(rename = "calendarSetup")]
+    pub calendar_setup: calendar::Setup,
     #[serde(rename = "calendarVendor")]
     pub calendar_vendor: Option<String>,
     #[serde(rename = "appleCalendarPermission", skip_serializing_if = "Option::is_none")]
@@ -546,6 +548,7 @@ pub struct Meetings {
     companion: PathBuf,
     /// `<app data>/meeting-notes.json`: what this Mac has shown about meeting notes (the grant).
     marker: PathBuf,
+    calendar_setup: calendar::Setup,
     calendar_commit: Mutex<()>,
     calendar_requests: mpsc::Sender<Option<CalendarAccount>>,
     ask: Mutex<Option<(u64, u64)>>,
@@ -596,6 +599,7 @@ pub fn start(app: &AppHandle) {
         review: Mutex::new(None),
         marker,
         calendar_requests,
+        calendar_setup: calendar::Setup::load(app),
         calendar_commit: Mutex::new(()),
         ask: Mutex::new(None),
         inner: Mutex::new(Inner {
@@ -1096,6 +1100,7 @@ impl Meetings {
             notes_ready: inner.notes_ready.clone(),
             retry_turns: inner.retry_turns.keys().cloned().collect(),
             calendar_accounts: inner.calendar_accounts.clone(),
+            calendar_setup: self.calendar_setup,
             calendar_vendor: inner.calendar_vendor.clone(),
             apple_calendar_permission: None,
             calendar_off: inner.help.calendar_off,
@@ -3048,7 +3053,7 @@ pub fn meeting_state(app: AppHandle) -> MeetingState {
             }
             state
         }
-        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, automatic_preparation: false, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
+        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, automatic_preparation: false, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_setup: calendar::Setup::default(), calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
     }
 }
 

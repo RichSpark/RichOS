@@ -477,6 +477,12 @@ fn richbrief_prompt_log(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item 
                         if !matches!(state, "unavailable" | "pending" | "partial" | "listed") { return None; }
                         return Some((at, format!("{stamp} Apple guests: {state}")));
                     }
+                    if let Some((_, raw)) = rest.split_once(" [richos] RichBrief calendar setup: ") {
+                        let fields: serde_json::Value = serde_json::from_str(raw).ok()?;
+                        let (google, testing, microsoft) = (fields["google"].as_bool()?,
+                            fields["googleTesting"].as_bool()?, fields["microsoft"].as_bool()?);
+                        return Some((at, format!("{stamp} Calendar setup: Google={google} testing={testing} Outlook={microsoft}")));
+                    }
                     if let Some((_, event)) = rest.split_once(" [richos] RichBrief calendar: ") {
                         let fields: serde_json::Value = serde_json::from_str(event).ok()?;
                         let stage = fields["stage"].as_str()?;
@@ -1338,6 +1344,7 @@ mod tests {
             "{when} RichOS 1.3.13 pid 11 [richos] RichBrief prompt: {{\"outcome\":\"skipped\",\"reason\":\"screen_recording\",\"app\":\"Screen Recording\",\"pid\":45,\"title\":\"Private title\"}}\n\
              {when} RichOS 1.3.16 pid 11 [richos] RichBrief Apple guests: partial\n\
              {when} RichOS 1.3.16 pid 11 [richos] RichBrief Apple guests: private@example.test\n\
+             {when} RichOS 1.3.16 pid 11 [richos] RichBrief calendar setup: {{\"google\":true,\"googleTesting\":true,\"microsoft\":true,\"secret\":\"Not for logs\"}}\n\
              {when} RichOS 1.3.16 pid 11 [richos] RichBrief calendar: {{\"stage\":\"checking\",\"change\":true,\"attempt\":6,\"elapsedMs\":987,\"account\":\"Not for logs\"}}\n\
              {when} RichOS 1.3.13 pid 11 [richos] RichBrief prompt: {{\"outcome\":\"shown\",\"reason\":\"app_input_with_playback\",\"app\":\"Zoom\",\"pid\":63}}\n"
         ));
@@ -1346,6 +1353,7 @@ mod tests {
         assert_eq!(prompts.coverage, Coverage::InWindow);
         assert!(prompts.text.contains("screen_recording") && prompts.text.contains("\"pid\":45"));
         assert!(prompts.text.contains("\"elapsedMs\":987") && !prompts.text.contains("Not for logs"));
+        assert!(prompts.text.contains("Calendar setup: Google=true testing=true Outlook=true"));
         assert!(prompts.text.contains("Apple guests: partial") && !prompts.text.contains("private@example.test"));
         assert!(prompts.text.contains("Zoom") && prompts.text.contains("app_input_with_playback"));
         assert!(!prompts.text.contains("Old app") && !prompts.text.contains("Private title"));

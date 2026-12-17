@@ -3,6 +3,56 @@
 //! candidate can replace the selected slot in the same atomic preferences write as On.
 use super::*;
 
+// Only new browser consent needs a bundled registration. Keep saved grants,
+// local permission reductions and Apple Calendar independent of these flags.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Setup {
+    google: bool,
+    google_testing: bool,
+    microsoft: bool,
+}
+
+fn client_path(resources: &Path, vendor: &str) -> PathBuf {
+    if cfg!(debug_assertions) {
+        if let Some(path) = std::env::var_os("RICHBRIEF_TEST_CLIENT") {
+            return path.into();
+        }
+    }
+    resources.join(if vendor == "microsoft" { "RichBriefMicrosoft.json" } else { "RichBriefGoogle.json" })
+}
+
+impl Setup {
+    pub(super) fn load(app: &AppHandle) -> Self {
+        let setup = app.path().resource_dir().map(|root| Self::read(
+            &client_path(&root, "google"), &client_path(&root, "microsoft")
+        )).unwrap_or_default();
+        crate::launch_timing::keep(&format!("[richos] RichBrief calendar setup: {}", serde_json::json!(setup)));
+        setup
+    }
+
+    fn read(google: &Path, microsoft: &Path) -> Self {
+        fn json(file: &Path) -> serde_json::Value {
+            std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        }
+        let registration = json(google);
+        let client = &registration["installed"];
+        let google = client["client_id"].as_str().is_some_and(|id| id.ends_with(".apps.googleusercontent.com"))
+            && client["client_secret"].as_str().is_some_and(|secret| !secret.trim().is_empty());
+        let microsoft = json(microsoft)["clientId"].as_str().is_some_and(|id| !id.trim().is_empty());
+        Self { google, google_testing: google && registration["testing"] == true, microsoft }
+    }
+
+    fn available(self, vendor: &str) -> bool {
+        match vendor {
+            "google" => self.google,
+            "microsoft" => self.microsoft,
+            "apple" => true,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Stage {
@@ -157,6 +207,7 @@ impl Meetings {
         // must instead leave the working account selected and offer Reconnect.
         if stage == Stage::Expired
             && !inner.connect.reopened
+            && self.calendar_setup.available(&inner.connect.vendor)
             && !consent
             && inner.help.calendar_off
             && inner.help.calendar_slot == slot
@@ -303,12 +354,7 @@ impl Meetings {
                 }
             }
             let resources = self.app.path().resource_dir().ok()?;
-            let mut client = resources.join(if vendor == "microsoft" { "RichBriefMicrosoft.json" } else { "RichBriefGoogle.json" });
-            if cfg!(debug_assertions) {
-                if let Some(path) = std::env::var_os("RICHBRIEF_TEST_CLIENT") {
-                    client = path.into();
-                }
-            }
+            let client = client_path(&resources, &vendor);
             if !client.is_file() {
                 return Some(Stage::Unavailable);
             }
@@ -637,8 +683,12 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         "reconnect" if !change || inner.connect.changing => true,
         _ => return Err("The calendar changed. Try again.".into()),
     };
+    let local_change = action == "access" && covers(inner.help, manage);
+    if consent && !local_change && !m.calendar_setup.available(&vendor) {
+        return Err("Choose another calendar in RichBrief settings.".into());
+    }
     set_resume(&m, &mut inner, None)?;
-    if action == "access" && covers(inner.help, manage) {
+    if local_change {
         let help = Help {
             calendar_can_edit: manage,
             calendar_edit_granted: inner.help.calendar_edit_granted || inner.help.calendar_can_edit,
@@ -703,6 +753,22 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_advertises_only_bundled_clients_and_never_serializes_credentials() {
+        let temp = tempfile::tempdir().unwrap();
+        let g = temp.path().join("google");
+        let m = temp.path().join("microsoft");
+        let empty = Setup::read(&g, &m);
+        assert!(empty.available("apple") && !empty.google && !empty.microsoft);
+        std::fs::write(&m, r#"{"clientId":"12345678-1234-4234-8234-123456789abc"}"#).unwrap();
+        std::fs::write(&g, r#"{"installed":{},"testing":true}"#).unwrap();
+        let stable = Setup::read(&g, &m);
+        assert!(stable.available("microsoft") && !stable.google && !stable.google_testing);
+        std::fs::write(&g, r#"{"installed":{"client_id":"123-x.apps.googleusercontent.com","client_secret":"fixture"},"testing":true}"#).unwrap();
+        assert_eq!(serde_json::json!(Setup::read(&g, &m)),
+            serde_json::json!({"google":true, "googleTesting":true, "microsoft":true}));
+    }
 
     #[test]
     fn apple_reopen_preserves_the_choice_but_never_borrows_the_selected_slot_or_grant() {
