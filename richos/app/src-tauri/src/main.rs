@@ -1091,7 +1091,8 @@ impl LeaseFactory for EngineLeaseFactory {
         profile.install_git_name_wait(&executable).map_err(|e| CognitionError::Io(e.to_string()))?;
 
         // Fill-first: the work lease runs under the Claude account in use now.
-        let account = self.quota.lease_account();
+        let account = self.quota.billing_account();
+        profile.billing = Some(Arc::downgrade(&self.quota));
         (profile.lease_models, profile.lease_efforts) = self.effective_model_choices(&account.id);
         profile.claude_account = Some(account);
         profile.token_sink = Some(self.quota.token_sink()); // what the lease spends, counted on that account
@@ -1194,7 +1195,8 @@ impl EngineLeaseFactory {
             profile.set_live_meeting_reader(move |binding, at| meetings::live_context(&app, binding, at));
         }
         // Fill-first: the conversation lease runs under the Claude account in use now.
-        let account = self.quota.lease_account();
+        let account = self.quota.billing_account();
+        profile.billing = Some(Arc::downgrade(&self.quota));
         (profile.lease_models, profile.lease_efforts) = self.effective_model_choices(&account.id);
         profile.claude_account = Some(account);
         profile.token_sink = Some(self.quota.token_sink()); // what the lease spends, counted on that account
@@ -4631,6 +4633,7 @@ fn main() {
             claude_account_sign_in,
             claude_account_sign_in_poll,
             claude_account_remove,
+            set_claude_api_credits,
             claude_account_use_first,
             claude_account_discard,
             claude_account_email,
@@ -7361,6 +7364,14 @@ fn claude_account_email(state: State<AppState>, id: String) -> Result<richos_cor
 fn claude_account_nudge_answer(state: State<AppState>, answer: String) -> Result<richos_core::quota::View, String> {
     state.quota.accounts.answer_nudge(&answer).map_err(|e| e.to_string())?;
     Ok(state.quota.view())
+}
+
+/// No key is returned to the webview or included in errors. Keychain can
+/// require user interaction, so do the write outside the UI thread.
+#[richos_command::command]
+fn set_claude_api_credits(state: State<AppState>, id: String, enabled: Option<bool>, key: Option<String>)
+    -> Result<richos_core::quota::View, String> {
+    state.quota.set_api_credits(&id, enabled, key.as_deref()).map_err(|e| e.to_string())
 }
 
 /// **Remove** an added account: its folder signed out with the stock `claude auth logout`,

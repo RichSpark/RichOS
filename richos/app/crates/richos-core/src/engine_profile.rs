@@ -167,6 +167,7 @@ pub struct EngineProfile {
     /// the provider as `CLAUDE_CONFIG_DIR` in [`Self::configure`]; Account 1 has no folder and
     /// inherits the app's environment exactly as before. `None` everywhere else.
     pub claude_account: Option<crate::claude_accounts::Account>,
+    pub billing: Option<std::sync::Weak<crate::quota::Service>>,
     /// **Where this lease's token use goes** (`quota::Service::token_sink`), counted under
     /// `claude_account`. Set by the shell beside it; `None` everywhere else.
     pub token_sink: Option<std::sync::Arc<crate::quota::tokens::Sink>>,
@@ -764,7 +765,7 @@ impl EngineProfile {
         write(&plugin.join("spawn-preflight.json"),
               &json!({"hooks":{"PreToolUse":[{"matcher":"Agent","hooks":preflight}]}}).to_string())?;
         let profile = Self { engine, coordination, plugin, state, runtime, engine_archive_digest, work_scope: None, search_binding: None, codex_root:crate::codex_bridge::root(),
-                  claude_account: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None,
+                  claude_account: None, billing: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None,
                   lease_models: crate::config::lease_models_from_config(&data),
                   lease_efforts: crate::config::lease_efforts_from_config(&data), machine_settings, user };
         write(&profile.plugin.join(COMMANDS_ENV), &profile.commands_env())?;

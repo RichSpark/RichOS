@@ -23,26 +23,16 @@
 //!   control_request{interrupt}           -> control_response, then a result
 //! ```
 //!
-//! Auth = the customer's own `claude` login. No `ANTHROPIC_API_KEY`: every spike run had it
-//! removed from the environment (`env -u`) and the binary reported `apiKeySource: "none"`
-//! and completed real turns on subscription OAuth.
+//! ## Provider authentication
 //!
-//! ## THE LICENCE CONDITION THIS FILE IS BUILT AROUND
-//! **RichOS may never collect, store, or intermediate Claude credentials or session
-//! tokens.** The customer signs in to the unmodified binary with their own subscription and
-//! Anthropic bills them directly. This is a condition of the licence that permits RichOS to
-//! exist in this shape (`docs/research/claude-code-redistribution-2026-08-31.md`;
-//! `ceo-decisions.md` §16).
+//! The subscription sign-in stays with Claude Code. No Claude.ai credentials
+//! or session tokens are read or saved by this client. The initialize response
+//! is checked for liveness only. The original spike ran on subscription OAuth.
 //!
-//! Concretely, and these are design decisions rather than good intentions:
-//!
-//! - Nothing here reads the keychain, and nothing here sets or forwards an API key.
-//! - The `initialize` handshake's reply carries an `account` object (email, organization,
-//!   `subscriptionType`). [`NativeClient::handshake`] reads it for **liveness only** — it
-//!   checks that a `success` came back and keeps NOTHING. It is not normalized into
-//!   machinery, not logged, and not returned to any caller.
-//! - So there is no login-status indicator, because the obvious way to build one would
-//!   breach the condition. That is a named absence, not an oversight.
+//! An opted-in customer can also supply their own Console API key, billed
+//! directly to its owner. Only a selected API lease retrieves that key from
+//! Keychain (quota::credits). No key belongs in settings or a monitor.
+//! https://code.claude.com/docs/en/legal-and-compliance
 //!
 //! ## THE UNDOCUMENTED FLAG, AND WHY THIS FILE CANNOT DEGRADE QUIETLY
 //! `--permission-prompt-tool stdio` is what arms the `can_use_tool` channel, and it **does
@@ -2467,6 +2457,15 @@ impl NativeClient {
             let scope = continuity.ok_or_else(|| NativeError::Protocol("desktop engine needs a scoped continuity bridge".into()))?.1;
             profile.configure(&mut command,bin,&session_id,scope);
         }
+        let billing = profile.and_then(|p| Some((p.billing.as_ref()?.upgrade()?, p.claude_account.as_ref()?.id.clone())));
+        if profile.and_then(|p| p.claude_account.as_ref()).is_some_and(|a|
+            crate::quota::credits::is_api(&a.id)) && billing.is_none() {
+            return Err(NativeError::Protocol("Claude API billing is unavailable.".into()));
+        }
+        let secret = match &billing {
+            Some((service, id)) => service.configure_billing(id, &mut command).map_err(NativeError::Io)?,
+            None => None,
+        };
         let mut child = command
             .args(args)
             .current_dir(cwd)
@@ -2489,6 +2488,9 @@ impl NativeClient {
                 _ => NativeError::Io(e),
             })?;
 
+        // The work monitor copies this command's environment after spawn.
+        // Only the provider may inherit the selected credential.
+        command.env_remove("ANTHROPIC_API_KEY");
         let lease_pid=child.id();
         let stdin = Arc::new(Mutex::new(child.stdin.take().ok_or(NativeError::Closed)?));
         let stdout = child.stdout.take().ok_or(NativeError::Closed)?;
@@ -2534,9 +2536,11 @@ impl NativeClient {
         // wait (bounded) for the last lines the child wrote on its way out (`child_exit_said`).
         let stderr_done = Arc::new(AtomicBool::new(false));
         let stderr_done_flag = Arc::clone(&stderr_done);
+        let stderr_secret = secret.clone();
         let stderr_handle = std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
+                let line = crate::quota::credits::redact(line, stderr_secret.as_deref());
                 if std::env::var("RICHOS_CLAUDE_DEBUG").is_ok() {
                     eprintln!("[claude-stderr] {line}");
                 }
@@ -2568,10 +2572,18 @@ impl NativeClient {
                 if line.is_empty() {
                     continue;
                 }
-                let msg: Value = match serde_json::from_str(line) {
+                let cleaned;
+                let line = if let Some(key) = secret.as_ref() {
+                    cleaned = line.replace(key, "[redacted]");
+                    cleaned.as_str()
+                } else { line };
+                let mut msg: Value = match serde_json::from_str(line) {
                     Ok(v) => v,
                     Err(_) => continue,
                 };
+                if let Some((service,id)) = &billing {
+                    service.observe_billing_frame(id, &mut msg);
+                }
                 Self::dispatch(
                     msg,
                     &reader_stdin,
@@ -6641,7 +6653,7 @@ while True:
             codex_root: root.join("codex-coordination"),
             user: Default::default(),
 
-            claude_account: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default(),
+            claude_account: None, billing: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default(),
         }
     }
 
@@ -10147,7 +10159,7 @@ read -r keep_alive
                 engine: root.clone(), coordination: root.clone(), plugin: root.clone(), state: root.clone(), user: Default::default(),
                 runtime: crate::runtime::EngineRuntime {root: root.clone(), python:"/usr/bin/python3".into(), node:"/usr/bin/false".into(), git:"/usr/bin/git".into(),versions:BTreeMap::new()},
                 engine_archive_digest: None,
-                codex_root:root.join("codex-coordination"), work_scope:None, search_binding: None, claude_account: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default()
+                codex_root:root.join("codex-coordination"), work_scope:None, search_binding: None, claude_account: None, billing: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default()
             });
             let result = cognition.prompt("Synthetic audit turn", &mut |_| {});
             let provider_alive = cognition.client.child.try_wait().unwrap().is_none();

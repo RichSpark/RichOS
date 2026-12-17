@@ -945,6 +945,11 @@ def read_app(state, now):
     # Work session told the lead to freeze work on Work. Its own row of `accounts`, as the gate
     # judges its calls (gate::decide); the top level only when there is no row for it.
     want = (os.environ.get("RICHOS_CLAUDE_ACCOUNT") or "").strip()
+    if want.startswith("api-"):
+        # Key-backed sessions share history with a plan, never its windows.
+        r.update(account={"id": want, "label": "Claude API credits"}, windows=[],
+                 age=0, source="the app (Claude API credits)")
+        return no_five_hour(r, now)
     row = next((x for x in data.get("accounts") or [] if isinstance(x, dict) and want
                 and str(x.get("id")) == want), None) if want else None
     src = row if row is not None else data

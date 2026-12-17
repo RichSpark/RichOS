@@ -283,6 +283,12 @@ class AppReading(unittest.TestCase):
              patch.object(watcher,'read_get_usage',side_effect=AssertionError('probed in the app')), \
              patch.object(watcher,'read_reading',side_effect=AssertionError('read the status line in the app')):
             return watcher.read_source(a,NOW)
+    def test_api_credits_do_not_inherit_the_plans_hold(self):
+        self.publish(NOW-30, five=100, week=100)
+        r=self.read("api-fixture")
+        self.assertEqual((r["state"],r["windows"],r["account"]["id"]),("ok",[],"api-fixture"))
+        self.assertFalse(weekly.held(r,NOW))
+        self.assertEqual(watcher.classify(r,93,300)[0],"below")
     def test_the_in_use_account_is_read_and_named(self):
         self.publish(NOW-30)
         r=self.read()

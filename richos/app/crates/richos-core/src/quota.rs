@@ -11,6 +11,7 @@ use std::{
 
 pub mod fable;
 pub mod gate;
+pub mod credits;
 pub mod holds;
 pub mod probe;
 pub mod resets;
@@ -331,6 +332,8 @@ impl Admission {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
+    #[serde(default)]
+    pub api_credits: credits::Status,
     #[serde(default)]
     pub resets: resets::View,
     #[serde(default)]
@@ -1089,6 +1092,7 @@ impl Snapshot {
             }
         };
         View {
+            api_credits: credits::Status::default(),
             resets: resets::View::default(),
             fable_switch: fable::View::default(),
             state,
@@ -1135,6 +1139,7 @@ impl Snapshot {
 /// Probe I/O and published state have separate locks: a slow control reply cannot
 /// freeze a scheduler, a settings paint or shutdown. Concurrent refreshes coalesce.
 pub struct Service {
+    credits: credits::Store,
     pub resets: resets::Service,
     last_reset_marker: Mutex<Option<String>>,
     published_reset_view: Mutex<Option<resets::View>>,
@@ -1274,6 +1279,7 @@ impl Service {
             token_tracks.entry(id).or_default().fable.entries = episodes;
         }
         let service = Self {
+            credits: credits::Store::open(data_dir),
             resets: resets::Service::new(data_dir),
             last_reset_marker: Mutex::new(None),
             published_reset_view: Mutex::new(None),
@@ -1493,6 +1499,12 @@ impl Service {
         if self.accounts.count() == 1 && in_use.label != "Account 1" {
             view.first_label = Some(in_use.label);
         }
+        view.api_credits = self.credit_status(&readings, now);
+        if view.api_credits.selected.is_some() {
+            view.held_until = None;
+            view.admission = Admission::Ready;
+            view.release = None;
+        }
         view
     }
 
@@ -1527,7 +1539,7 @@ impl Service {
     /// is in use now. The caller rotates its lease when that is not `account`; this is a turn
     /// boundary, so rotating is legal.
     pub fn before_turn(&self, account: &str, streamed: Option<StreamedReading>) -> String {
-        if let Some((windows, observed)) = streamed {
+        if let Some((windows, observed)) = streamed.filter(|_| !credits::is_api(account)) {
             self.record_reading(account, "streamed", Ok(&windows), observed);
             if account == crate::claude_accounts::ACCOUNT_ONE {
                 self.snapshot.lock().unwrap().observe(&windows, observed);
@@ -1540,7 +1552,7 @@ impl Service {
         self.note_held();
         self.note_accounts();
         let _best_effort = self.publish();
-        self.accounts.in_use().id
+        self.billing_account().id
     }
 
     /// [`Self::before_turn`] with `windows` read on `account` at `at`, for an added account too:
@@ -1655,7 +1667,8 @@ impl Service {
     fn note_held(&self) {
         let pause = self.policy.lock().unwrap().line();
         let now = crate::util::now_millis();
-        let held = self.accounts.held(&self.readings(), pause, now);
+        let held = self.accounts.held(&self.readings(), pause, now)
+            .filter(|_| !credits::is_api(&self.billing_account().id));
         let was = self.was_held.swap(held.is_some(), std::sync::atomic::Ordering::SeqCst);
         let Some((label, why, until)) = held else { return };
         if was { return; }
@@ -1917,7 +1930,7 @@ impl Service {
     pub fn fable_limit_reached(
         &self, account: &str, model: Option<crate::config::ModelChoice>, limit: crate::claude_accounts::UsageLimit,
     ) -> bool {
-        if model != Some(crate::config::ModelChoice::Fable) {
+        if credits::is_api(account) || model != Some(crate::config::ModelChoice::Fable) {
             return false;
         }
         let now = crate::util::now_millis();
@@ -1998,11 +2011,14 @@ impl Service {
     pub fn limit_reached(&self, account: &str, resets_at: Option<u64>) -> crate::claude_accounts::AfterLimit {
         let pause = self.policy.lock().unwrap().line();
         self.request_refresh();
+        if credits::is_api(account) { return crate::claude_accounts::AfterLimit::NoRoom; }
         let outcome = self.accounts.limit_reached_before_move(account, resets_at, &self.readings(), pause,
             crate::util::now_millis(), |to| self.request_account_refresh(to))
             .unwrap_or(crate::claude_accounts::AfterLimit::NoRoom);
         if let Err(error) = self.publish() { eprintln!("[richos] quota snapshot: {error}"); }
-        outcome
+        if credits::is_api(&self.billing_account().id) {
+            crate::claude_accounts::AfterLimit::Continue
+        } else { outcome }
     }
 
     /// The folder a lease on the account in use runs under, and that account's id.
@@ -2169,6 +2185,9 @@ impl Service {
             Snapshot::default())
     }
     pub fn remove_account(&self, id: &str) -> io::Result<View> {
+        if self.credits.connections.lock().unwrap().contains_key(id) && self.accounts.folder(id).is_some() {
+            self.set_api_credits(id, None, None)?;
+        }
         self.accounts.remove(id)?;
         self.extra.lock().unwrap().remove(id);
         self.usage_stores.lock().unwrap().remove(id);
