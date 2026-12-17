@@ -2,6 +2,18 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.16-nightly.20261217.169
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261217.169)
+
+- Added API credits in Settings, Claude accounts: connect a Claude Console key so Rich and your team keep working on your plan’s monthly API credits instead of pausing when your plan runs out, then go back to the plan once it is fresh again
+- Added a choice of whether your team moves to API credits as soon as Rich would pause it or pauses first and uses them only once your plan is used up
+- Added a note in Settings, Claude accounts showing about how much the work has spent from API credits and why they stopped, such as a key Anthropic turned down or no credits left
+- Added a Testing label to Google Calendar in RichBrief settings and a note before Google opens that it may show an unverified app warning
+- Fixed connecting or reconnecting Google Calendar and Outlook in RichBrief stopping with “setup isn’t available in this build”
+- [technical] Added whether API credits are on or stopped to RichDoctor reports, without keys or account details
+- [technical] Added which calendar connections the build offers to RichDoctor reports
+
 ## 1.3.16-nightly.20261217.168
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261217.168)
