@@ -2,6 +2,33 @@
 
 What changed in each stable version of RichOS, newest first; nightly builds are in the [nightly changelog](CHANGELOG-NIGHTLY.md).
 
+## 1.3.16
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16)
+
+- Added connecting Microsoft Outlook or Apple Calendar in RichBrief's settings so meeting prompts, Earlier calls and reminders come from it; Apple Calendar needs macOS 14 or later and Google Calendar can't be connected directly in this version, but a Google account already in Calendar on your Mac works through Apple Calendar
+- Added a choice between Read only and Read and manage events when you connect a calendar, with a note on what Rich reads, keeps on your Mac and sends, a link to RichBrief's privacy policy and Change calendar, Change access and Disconnect once it is connected
+- Added asking Rich in chat what's on the calendar you connected in RichBrief's settings and, with Read and manage events, having him create an event or move, edit or cancel one once you approve a card showing the change and who will be notified
+- Added a fresh approval when an event changes in your calendar before Rich makes your change and a warning when he can't tell whether a change went through
+- Added inviting guests directly through Outlook or saving a new Apple Calendar event and opening it in Calendar to invite them yourself, after which RichBrief shows who still hasn't been invited
+- Added a way to finish connecting Apple Calendar when RichOS reopens after you allow calendar access in System Settings
+- Added automatic meeting preparation in Proactive and Quietly proactive: a dot on Earlier calls means Rich found a term that changed between calls, a dated commitment you made or an incomplete recording, with links to the calls it came from
+- Added "What might blindside me?" to Earlier calls so you can ask Rich about a matched meeting and read the answer right in the meeting prompt
+- Added a daily briefing under Needs you in Proactive that flags up to three of today's meetings with people outside your companies that are worth a look
+- Added API credits in Settings, Claude accounts: connect a Claude Console key so Rich and your team keep working on your plan's monthly API credits instead of pausing when your plan runs out, then go back to the plan once it is fresh again
+- Added a choice of whether your team moves to API credits as soon as Rich would pause it or pauses first and uses them only once your plan is used up
+- Added a note in Settings, Claude accounts showing about how much the work has spent from API credits and why they stopped, such as a key Anthropic turned down or no credits left
+- Changed Earlier calls to open right in the meeting prompt with your past recordings of that meeting or the reason Rich couldn't match the invitation, instead of taking you away from your work
+- Improved How Rich helps so you can compare all nine behaviors and choose whether Rich prepares for meetings or gives you a daily briefing
+- Improved recording warnings to show how much audio was saved and stay visible while you check what survived
+- Improved call search by showing which company Rich is searching and the call page by showing the full transcript without an extra button
+- Improved Outlook meeting reminders by finding call links that appear only in the invitation's online meeting details
+- Fixed the saved recording disappearing from the panel after you closed the first comparison of meeting settings
+- Fixed Undo covering the back button after you corrected a meeting note
+- Fixed the update notice so it brings Download update into view in Settings and the button stays readable when you point to it
+- [technical] Added automatic meeting preparation with Claude Fable 5.2 at low effort without changing your chat settings
+- [technical] Added to RichDoctor's reports calendar connection status and timing, which calendar connections the build offers, Apple Calendar guest list status, whether API credits are on or stopped and whether Download update was in view, without account details, names or keys
+
 ## 1.3.15
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.15)
