@@ -645,6 +645,15 @@ else
   bad "L2 missing turn gate for a new shell file or a nested module at merge"
 fi
 
+for source in richos/app/crates/richos-core/src/spine.rs richos/engine/ecs/adapters/app.py; do
+  run_pf "$WORK/l3.out" --gate --paths "$source"
+  if grep -qF -- "$TURN_CHECK" "$WORK/l3.out"; then
+    ok "L3 $source selects the core turn gate"
+  else
+    bad "L3 missing turn gate for $source"
+  fi
+done
+
 # -----------------------------------------------------------------------------------------
 # M. THE MERGE GATE'S SELECTION (--gate, 2026-09-30). The land of zach-opus-lander1 (88943d1b)
 #    changed three mega-lander files and its merge ran make-engine-asset (packaging), gui-boot

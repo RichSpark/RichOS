@@ -701,12 +701,17 @@ while IFS= read -r p; do
       done < "$RUST_INCLUDES" ;;
   esac
 
-  # turn_gate_callers walks the app shell for roads to a model send. This
-  # cross-crate check adds a dependency, never coverage for an untested module.
+  # turn_gate_callers walks the shell and core for roads to a model send,
+  # and engine Python for inbox writers. Add a dependency without claiming
+  # behavioral coverage for otherwise untested modules.
   case "$p" in
-    "$APP_REL"/src-tauri/src/*)
-      printf '%s\t%s\t--test turn_gate_callers\n' "richos-core" "integration" >> "$WORK/rust"
-      note "shell source scanned by turn_gate_callers.rs" ;;
+    "$APP_REL"/src-tauri/src/*|"$APP_REL"/crates/richos-core/src/*|richos/engine/*.py)
+      case "$p:$BASE_NAME" in
+        richos/engine/*:*test*|richos/engine/*:fake*) ;;  # skipped by python_files
+        *)
+          printf '%s\t%s\t--test turn_gate_callers\n' "richos-core" "integration" >> "$WORK/rust"
+          note "source scanned by turn_gate_callers.rs" ;;
+      esac ;;
   esac
 
   # ---- Rust ----
