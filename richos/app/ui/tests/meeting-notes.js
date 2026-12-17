@@ -466,6 +466,13 @@ async function main() {
     assertEqual(matrix[3],["No","Yes","Yes"]);
     assertEqual(matrix[5],["No","Yes","Yes"]);
     assertEqual(matrix[6],["No","No","Yes"]);
+    assertEqual(matrix.length,7);
+    await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({automaticPreparation:true}));
+    await table.getByText("Prepare for upcoming meetings automatically").waitFor();
+    assertEqual(await table.getByText("Have previous decisions and outstanding commitments ready before a call").count(),1);
+    assertEqual(await table.getByText("Give a daily briefing when something deserves attention").count(),1);
+    const full = await table.locator("tbody tr").evaluateAll(rows=>rows.map(r=>Array.from(r.querySelectorAll("td"),c=>c.textContent)));
+    assertEqual(full,[...matrix.slice(0,4),matrix[3],...matrix.slice(4),matrix[6]]);
     assertEqual(await table.locator("tbody tr").last().locator("th").textContent(),"Flag conflicting decisions proactively");
     await page.evaluate(()=>{
       const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);

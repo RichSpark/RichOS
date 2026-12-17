@@ -505,7 +505,7 @@ window.RichMeetingPanel = (function () {
     const current = {"on-demand":"On demand", "quietly-proactive":"Quietly proactive"}[state.helpChoice] || "Proactive";
     fl.querySelector(".fl-sub").textContent = "Nothing to decide. " + current + " is in use. This is also in RichBrief’s settings.";
     window.RichBriefChoices(fl.querySelector(".rb-comparison"), state.helpChoice,
-      level => tauri.core.invoke("meeting_set_help", {level}));
+      level => tauri.core.invoke("meeting_set_help", {level}), state.automaticPreparation);
     report();
   }
   let countOpen = false;

@@ -673,7 +673,7 @@
       const result = await bridge.invoke("meeting_set_help", {level});
       apply(result);
       return result;
-    });
+    }, st?.automaticPreparation);
     // A first sync can replace the example twice, once with an empty
     // calendar and again when the invitation arrives from call history.
     if (row.revealCalendar || (choices.dataset.choice !== previous &&

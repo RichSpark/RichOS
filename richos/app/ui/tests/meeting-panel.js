@@ -194,6 +194,9 @@ async function main() {
     await page.setViewportSize({width:1280,height:720});
     await say(page, "meeting-panel", {view:"comparison",helpChoice:null});
     const table = page.locator("#fl .rb-cmp");
+    assertEqual(await table.locator("tbody tr").count(),7);
+    await say(page, "meeting-panel", {view:"comparison",helpChoice:null,automaticPreparation:true});
+    assertEqual(await table.locator("tbody tr").count(),9);
     assertEqual(await table.locator('[aria-pressed="true"]').getAttribute("data-level"),"proactive");
     assert(await page.locator("#fl").evaluate(el=>el.offsetHeight<650 && el.scrollWidth<=el.clientWidth), "comparison fits the panel");
     const alignment = await table.locator(".rb-cmp-pick").evaluateAll(buttons => buttons.map(b => {

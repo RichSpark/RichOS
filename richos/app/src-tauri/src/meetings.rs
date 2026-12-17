@@ -184,6 +184,8 @@ pub struct MeetingState {
     pub help_level: HelpLevel,
     #[serde(rename = "helpChoice")]
     pub help_choice: Option<HelpLevel>,
+    #[serde(rename = "automaticPreparation")]
+    pub automatic_preparation: bool,
     #[serde(rename="unansweredCount")]
     pub unanswered_count: usize,
     pub available: bool,
@@ -1072,6 +1074,7 @@ impl Meetings {
         MeetingState {
             help_level: inner.help.choice.unwrap_or_default(),
             help_choice: inner.help.choice,
+            automatic_preparation: briefing::RELEASED,
             unanswered_count: inner.quiet_count.len(),
             available: true,
             paused: inner.monitor.paused(),
@@ -3033,7 +3036,7 @@ pub fn meeting_state(app: AppHandle) -> MeetingState {
             }
             state
         }
-        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
+        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, automatic_preparation: false, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
     }
 }
 

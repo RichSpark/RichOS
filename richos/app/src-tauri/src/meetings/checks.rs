@@ -1490,6 +1490,7 @@ impl Meetings {
             }
             if matches!(inner.view, PanelView::Comparison { .. }) {
                 view["helpChoice"] = json!(inner.help.choice);
+                view["automaticPreparation"] = json!(briefing::RELEASED);
             }
             if matches!(inner.view, PanelView::Prompt { .. } | PanelView::Missed { .. }) {
                 view["number"] = json!(inner.prompt_number);
