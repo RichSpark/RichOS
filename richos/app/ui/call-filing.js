@@ -1098,7 +1098,10 @@
     content.id = "cc-transcript-content";
     toggle.setAttribute("aria-controls", content.id);
     const heading = document.createElement("h3");
-    heading.append("Transcript", toggle);
+    const automatic = row.ready && row.missing === 0;
+    heading.textContent = "Transcript";
+    if (automatic) heading.tabIndex = -1;
+    else heading.append(toggle);
     box.append(heading, content);
     const expand = open => {
       content.hidden = !open;
@@ -1181,7 +1184,7 @@
       if (source) {
         const target = lines.get(address(source));
         if (!target) status.textContent = "That passage is unavailable. The transcript is below.";
-        const anchor = target || toggle;
+        const anchor = target || (automatic ? heading : toggle);
         anchor.focus({ preventScroll: true });
         anchor.scrollIntoView({ block: "center" });
       }
@@ -1189,8 +1192,8 @@
     box.openPassage = open;
     toggle.onclick = () => content.hidden ? open(null) : expand(false);
     // Read long transcripts only when the reader reaches the transcript
-    // or follows a source. A collapsed transcript stays collapsed.
-    if (row.ready && row.missing === 0) {
+    // or follows a source. Partial records keep the explicit toggle.
+    if (automatic) {
       const nearby = new IntersectionObserver(entries => {
         if (!entries.some(e => e.isIntersecting)) return;
         nearby.disconnect();
@@ -1198,7 +1201,6 @@
       }, {root:page});
       nearby.observe(box);
       box.disconnect = () => nearby.disconnect();
-      toggle.addEventListener("click", box.disconnect, {once:true});
     }
     return source => {
       const link = document.createElement("button");
@@ -1323,7 +1325,9 @@
       const precise = ms => new Date(ms).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit",second:"2-digit"});
       const stop = esc(precise(end));
       if (!resumed && row.recordings === 1 && end > row.startsAt) {
-        const range = esc(precise(row.startsAt)) + " to " + stop;
+        const minutes = (end - row.startsAt) / 60000;
+        const duration = Number.isInteger(minutes) ? ", " + minutes + (minutes === 1 ? " minute" : " minutes") : "";
+        const range = esc(precise(row.startsAt)) + " to " + stop + duration;
         const kept = row.missing === 0 ? "audio and transcript" : "audio";
         box.innerHTML = "<p><b>The recording failed at " + stop + ".</b></p><p><b>Saved:</b> " + kept +
           " from " + range + ". <b>Not saved:</b> anything after " + stop + ".</p>";

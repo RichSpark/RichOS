@@ -1032,6 +1032,9 @@ async function main() {
     assertEqual(await page.locator(".ca-section h4").allTextContents(),["Decisions","Your actions","Other commitments","Open questions"]);
     assertEqual(await page.locator(".ca-line").count(),5);
     assertEqual(await page.locator(".ca-line .cc-source").count(),1);
+    assertEqual(await page.locator(".cc-record .cc-transcript").count(),0);
+    await page.locator(".cc-record").scrollIntoViewIfNeeded();
+    await page.locator(".cc-passages").waitFor();
     assertEqual(await page.getByRole("button",{name:"Done",exact:true}).count(),1);
     await page.getByRole("button",{name:"Done",exact:true}).click();
     const notice = page.locator(".ca-said");
@@ -1164,6 +1167,7 @@ async function main() {
       const text = await receipt.innerText();
       assert(text.includes("10:00:00") && text.includes("Not saved: anything after 10:12:00"),text);
       assertEqual(text.includes("Saved: audio and transcript"),!missing);
+      assert(text.includes("12 minutes"),text);
       await receipt.getByRole("button",{name:"Try again"}).click();
       await receipt.getByText("Writing your notes…").waitFor();
       assert((await receipt.innerText()).includes("The recording failed at"),"the receipt remains during retry");

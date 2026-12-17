@@ -366,6 +366,8 @@ async function main() {
       assert(fits,"Finish meeting, Ask Rich and Try again fit the panel");
       await page.locator('[data-act=retry]').click();
       assertEqual((await calls(page,"meeting_answer")).pop(),{answer:"retry",startedAt});
+      await say(page, "meeting-panel", {view:"failed",startedAt,stoppedAt:startedAt+120000,saved:true});
+      assert((await text(page,'[role=alert]')).includes("The first 2 minutes were saved."));
       await say(page, "meeting-panel", {view:"failed",startedAt,stoppedAt:startedAt+2000,saved:false});
       assert((await text(page,'[role=alert]')).includes("No saved audio could be verified."), "no fabricated duration");
       await page.locator('[data-act=finish]').click();

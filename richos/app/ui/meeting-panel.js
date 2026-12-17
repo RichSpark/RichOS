@@ -172,7 +172,8 @@ window.RichMeetingPanel = (function () {
     const stopped = new Date(state.stoppedAt).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"});
     const seconds = Math.max(0, Math.floor((state.stoppedAt - state.startedAt) / 1000));
     const kept = !state.saved ? "No saved audio could be verified." : seconds < 1 ? "Less than a second was saved." :
-      "The first " + fmt(seconds) + " of audio was saved.";
+      seconds % 60 ? "The first " + fmt(seconds) + " of audio was saved." :
+      seconds === 60 ? "The first minute was saved." : "The first " + seconds / 60 + " minutes were saved.";
     panel("is-rec is-failed has-under",
       '<div class="fl-rec"><span class="fl-rec-dot" aria-hidden="true"></span>' +
       '<span class="fl-rec-fold"><span class="fl-rec-label">Not recording</span></span>' +

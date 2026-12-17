@@ -94,7 +94,10 @@ pub fn meeting_open_saved(app: AppHandle, call: String) -> Result<(), String> {
             return Ok(());
         }
         let company = company.clone();
-        inner.view = PanelView::Hidden;
+        // A partial recording keeps its warning while the saved part is open.
+        if matches!(inner.view, PanelView::Saved { .. }) {
+            inner.view = PanelView::Hidden;
+        }
         company
     };
     m.emit_saved();
