@@ -17,7 +17,7 @@ enum Kind {
     Unreadable,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Candidate {
     kind: Kind,
@@ -245,13 +245,53 @@ pub(super) struct Briefing {
     offers: Vec<Lead>,
     prepared: Vec<Lead>,
     checked: BTreeMap<String, Checked>,
+    // linked.version covers the company, invitation and every linked note.
+    // Keep only this day's results, never the note text or a disk copy.
+    readings: BTreeMap<String, Reading>,
     complete: bool,
     offered: bool,
     key: String,
     shown: bool,
 }
 
+#[derive(Clone)]
+struct Reading {
+    version: String,
+    calls: Vec<String>,
+    result: Result<Option<Candidate>, ()>,
+}
+
 impl Briefing {
+    fn filing_changed(&mut self, call: &str) {
+        let day = self.day.take();
+        let mut readings = std::mem::take(&mut self.readings);
+        readings.retain(|_, r| !r.calls.iter().any(|id| id == call));
+        self.clear();
+        self.day = day;
+        self.readings = readings;
+    }
+
+    fn previous(&self, event: &str, version: &str) -> Option<Result<Option<Candidate>, ()>> {
+        let reading = self.readings.get(event)?;
+        (reading.version == version).then(|| reading.result.clone())
+    }
+
+    fn save_reading(
+        &mut self,
+        event: &str,
+        linked: &Linked,
+        result: &Result<Option<Candidate>, ()>,
+    ) {
+        self.readings.insert(
+            event.into(),
+            Reading {
+                version: linked.version.clone(),
+                calls: linked.notes.iter().map(|n| n.id.clone()).collect(),
+                result: result.clone(),
+            },
+        );
+    }
+
     fn add(&mut self, item: Lead) {
         if self.offers.len() >= 3 || self.offers.iter().any(|old| old.key == item.key) {
             return;
@@ -317,6 +357,7 @@ impl Briefing {
         self.offers.clear();
         self.prepared.clear();
         self.checked.clear();
+        self.readings.clear();
         self.complete = false;
         self.offered = false;
         self.shown = false;
@@ -356,6 +397,13 @@ pub(crate) fn preparation_status(app: &AppHandle, event: &str) -> Option<&'stati
 }
 
 impl Meetings {
+    pub(super) fn filing_changed(&self, call: &str) {
+        if RELEASED {
+            self.briefing.lock().unwrap().filing_changed(call);
+            drop(self.app.emit("meeting-notice-changed", ()));
+        }
+    }
+
     pub(super) fn reset_briefing(&self) {
         if !RELEASED {
             return;
@@ -584,8 +632,17 @@ impl Meetings {
                         continue;
                     };
                     let started = Instant::now();
-                    let result = read(&m, &event, &people, &linked);
+                    let previous = {
+                        let state = m.briefing.lock().unwrap();
+                        if state.revision != revision {
+                            break;
+                        }
+                        state.previous(&event.event_id, &linked.version)
+                    };
+                    let reused = previous.is_some();
+                    let result = previous.unwrap_or_else(|| read(&m, &event, &people, &linked));
                     let outcome = match &result {
+                        _ if reused => "unchanged sources",
                         Err(_) => "unavailable",
                         Ok(Some(item)) if item.kind == Kind::Unreadable => "incomplete recording",
                         Ok(Some(_)) => "prepared",
@@ -601,6 +658,9 @@ impl Meetings {
                         let mut state = m.briefing.lock().unwrap();
                         if state.revision != revision {
                             break;
+                        }
+                        if !reused {
+                            state.save_reading(&event.event_id, &linked, &result);
                         }
                         let checked = match result {
                             Err(_) => Checked::Unavailable,
@@ -770,6 +830,39 @@ mod tests {
         assert_eq!(missing(&linked).unwrap().sources, [2]);
         assert!(validate(&linked, &promise).is_err());
     }
+    #[test]
+    fn filing_an_unrelated_call_does_not_repeat_the_days_reads() {
+        let mut state = Briefing::default();
+        let mut notes = history();
+        let mut reads = 0;
+        let check = |state: &mut Briefing, count: &mut usize, event: &str, data: &Linked| {
+            if state.previous(event, &data.version).is_none() {
+                *count += 1;
+                state.save_reading(event, data, &Ok(None));
+            }
+        };
+        assert!(state.resume("today"));
+        for id in ["first", "second"] {
+            check(&mut state, &mut reads, id, &notes);
+        }
+        state.finish(0, "today", false);
+        state.filing_changed("unrelated");
+        assert!(state.resume("today"));
+        for id in ["first", "second", "third", "fourth"] {
+            check(&mut state, &mut reads, id, &notes);
+        }
+        assert_eq!(reads, 4);
+        notes.version = "new linked call".into();
+        check(&mut state, &mut reads, "first", &notes);
+        assert_eq!(reads, 5);
+        state.filing_changed(&notes.notes[0].id);
+        assert!(state.readings.is_empty());
+        check(&mut state, &mut reads, "second", &notes);
+        assert_eq!(reads, 6);
+        state.clear();
+        assert!(state.previous("second", &notes.version).is_none());
+    }
+
     #[test]
     fn interrupted_preparation_resumes_only_unchecked_calls_and_discards_invalid_work() {
         let mut state = Briefing::default();

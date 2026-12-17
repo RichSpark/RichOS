@@ -432,7 +432,7 @@ impl Meetings {
 
 pub(crate) fn invalidate(app: &AppHandle, call: &str) {
     let Ok(m) = meetings(app) else { return };
-    m.reset_briefing();
+    m.filing_changed(call);
     {
         let mut guard = m.notices.lock().unwrap();
         let Some(store) = guard.as_mut() else { return };
