@@ -557,6 +557,56 @@ impl Meetings {
         (inner.earlier_revision == revision && inner.earlier_mark && inner.prompt_number == number)
             .then_some(page)
     }
+    pub(super) fn same_prompt(&self, number: u64, revision: u64) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.prompt_number == number
+            && inner.earlier_revision == revision
+            && inner.prompt_prepares
+            && inner.help.choice.unwrap_or_default().prepares()
+            && matches!(inner.view, PanelView::Prompt { .. })
+    }
+
+    pub(super) fn prompt_history(&self, number: u64) -> Option<(String, String, Linked)> {
+        if at_risk(self) {
+            return None;
+        }
+        let event = earlier_event(&self.app, number)??;
+        let start = self
+            .inner
+            .lock()
+            .ok()?
+            .calendar
+            .iter()
+            .find(|e| e.event_id == event)?
+            .starts_at;
+        let filing = crate::call_filing_host::get(&self.app)?;
+        let company = filing.prompt_company(number)?;
+        let linked = filing.linked_for(&event, start, &company).ok()?;
+        (!linked.notes.is_empty()).then_some((event, company, linked))
+    }
+
+    pub(super) fn unmarked_page(&self, number: u64) -> Value {
+        let Some((event, _, linked)) = self.prompt_history(number) else {
+            let reason = if earlier_event(&self.app, number).flatten().is_none() {
+                "There’s no calendar invitation for this call."
+            } else if at_risk(self) {
+                "I couldn’t check the calendar for this meeting."
+            } else {
+                "I couldn’t reliably match this invitation to an earlier call."
+            };
+            return json!({"reason":reason});
+        };
+        let gaps: Vec<_> = linked
+            .notes
+            .iter()
+            .filter(|n| n.partial || n.text.is_none())
+            .map(|n| n.at)
+            .collect();
+        let status = preparation_status(&self.app, &event);
+        json!({"count":linked.notes.len(), "last":linked.notes.last().map(|n| n.at),
+            "line":status, "gaps":gaps, "points":[]})
+    }
+
     fn may_prepare(&self) -> bool {
         let inner = self.inner.lock().unwrap();
         inner.help.choice.unwrap_or_default().prepares()

@@ -7333,6 +7333,8 @@ module.exports = [
   {"s":"is in use. This is also in RichBrief’s settings.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
   {"s":"Calls with no recording are not counted here.","c":"INFORMATIONAL","why":"Explains a limit on the coverage totals."},
   {"s":"Unrecorded calls in this period, company unknown:","c":"INFORMATIONAL","why":"Anonymous gap totals lack a verified company."},
+  {"s":"Rich couldn’t answer this question. Try again.","c":"ACTIONABLE","control":".fl-page-foot button","fixture":null,"why":"The same question can be asked again in the current prompt."},
+  {"s":"The invitation or earlier calls changed. Open Earlier calls again.","c":"ACTIONABLE","control":".fl-earlier","fixture":null,"why":"The user can recheck the current meeting without using an old answer."},
   {"s":"Rich could not verify one or more sources for this answer.","c":"INFORMATIONAL","why":"A recording source failed a new verification."},
   {"s":"Open the chat to check Rich’s reply.","c":"ACTIONABLE","control":"[data-act=conversation]","fixture":null,"why":"The chat contains the full result and any requested controls."},
   {"s":"This recording or its company changed. Ask again on the current call.","c":"ACTIONABLE","control":".fl-ask","fixture":null,"why":"A stale response cannot be shown over another company."},

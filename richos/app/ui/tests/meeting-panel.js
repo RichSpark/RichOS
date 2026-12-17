@@ -239,6 +239,57 @@ async function main() {
   });
 
   for (const theme of ["dark","light"]) {
+    await run.check("An unmarked prompt explains the match in place and discards a stale answer in " + theme, async () => {
+      const page = await open(browser,theme);
+      const prompt = {...SCHEDULED, prompt:13, number:13, earlierRevision:1};
+      await page.evaluate(() => {
+        const invoke = window.__TAURI__.core.invoke;
+        window.requests = [];
+        window.__TAURI__.core.invoke = (cmd,args) => {
+          if (cmd === "meeting_earlier" && args.revision != null) {
+            window.requests.push(args);
+            if (args.revision === 1) return {reason:"No reliable match."};
+            return {count:2,last:1700000000000,gaps:[1690000000000],line:"Nothing of the three kinds I prepare."};
+          }
+          if (cmd === "meeting_question_passage") {
+            window.cited = args;
+            return {startsAt:1700000000000,title:"Terms",words:"Subject to approval."};
+          }
+          if (cmd === "meeting_blindside") {
+            window.requests.push(args);
+            return new Promise(resolve => { window.reply = () => resolve({
+              company:"north", thread:"rich",answer:"Check the latest terms <img src=x> `meeting-source old 2 00:45`"
+            }); });
+          }
+          return invoke(cmd,args);
+        };
+      });
+      await say(page,"meeting-panel",prompt);
+      await page.click(".fl-earlier");
+      assertEqual(await text(page,".fl-lead"),"No reliable match.");
+      assertEqual(await page.locator(".fl-pp").count(),0);
+      await page.getByRole("button",{name:"Ask Rich",exact:true}).click();
+      assertEqual(await page.evaluate(()=>window.requests),[{prompt:13,revision:1},{prompt:13,revision:1,ask:true}]);
+      for (const earlierRevision of [2,3]) {
+        await say(page,"meeting-panel",{...prompt,earlierRevision});
+        assertEqual(await page.locator(".fl-page").count(),0);
+        await page.click(".fl-earlier");
+        assert((await text(page,".fl-pp")).includes("2 earlier recordings"));
+        assert((await text(page,".fl-pp")).includes("Incomplete records"));
+        await page.getByRole("button",{name:"What might blindside me?"}).click();
+        assertEqual(await page.evaluate(()=>window.requests.at(-1)),{prompt:13,revision:earlierRevision});
+        if (earlierRevision === 2) await say(page,"meeting-panel",{...prompt,earlierRevision:3});
+        await page.evaluate(()=>window.reply());
+        if (earlierRevision === 2) assertEqual(await page.locator(".fl-answer").count(),0);
+        else assertEqual(await text(page,".fl-answer .rb-l1"),"Check the latest terms <img src=x>");
+      }
+      assertEqual(await page.locator(".fl-page img").count(),0);
+      await page.click(".fl-answer .rb-src");
+      assertEqual(await page.evaluate(()=>window.cited),{page:{prompt:13,revision:3},company:"north",thread:"rich",
+        citation:{session:"old",line:2,stamp:"00:45"},open:true});
+      assertEqual(await calls(page,"meeting_answer"),[]);
+      await page.close();
+    });
     await run.check("A prepared line stays private and only opens on the current revision in " + theme, async () => {
       const page = await open(browser,theme);
       await page.setViewportSize({width:800,height:760});

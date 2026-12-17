@@ -209,6 +209,44 @@ window.RichMeetingPanel = (function () {
       "Number actually searched unknown", "Calls with no recording are not counted here."].filter(Boolean).join(" · ");
   }
 
+  async function showReply(response, scope, result, chat, active) {
+    const { answer, thread } = response;
+    const plain = (answer || "").replace(/`(?:brief|meeting)-[^`]*(?:`|$)/g, "").replace(/\*\*/g, "").trim();
+    const [lead,...rest] = plain.split(/\n\s*\n/);
+    result.innerHTML = '<p class="rb-l1">' + esc(lead || "Open the chat to check Rich’s reply.") + '</p>' +
+      '<p class="rb-cov">' + esc(transcriptCounts(response.coverage)) + '</p>' +
+      '<details class="rb-more"><summary>More</summary><div>' + (rest.length ? '<p>' + esc(rest.join("\n\n")) + '</p>' : "") + chat + '</div></details>';
+    const more = result.querySelector("details");
+    more.ontoggle = report;
+    report();
+    const sources = Array.from((answer || "").matchAll(/`(?:brief|meeting)-source ([a-zA-Z0-9._:-]{1,160}) ([1-9]\d{0,6}) ((?:\d{1,2}:)?\d{2}:\d{2})`/g)).slice(0, 6);
+    const passages = await Promise.all(sources.map(async ([,session,line,stamp]) => {
+      const ref = {...scope,thread,citation:{session,line:Number(line),stamp}};
+      try {
+        const row = await tauri.core.invoke("meeting_question_passage", {...ref,open:false});
+        return {ref,row};
+      } catch { return null; }
+    }));
+    if (!active()) return;
+    for (const [i,{ref,row}] of passages.filter(Boolean).sort((a,b) => b.row.startsAt - a.row.startsAt).entries()) {
+      const card = document.createElement("div");
+      card.className = "rb-pass";
+      const date = new Date(row.startsAt).toLocaleDateString("en-US",{month:"short",day:"numeric"});
+      const label = [row.title,row.speaker,ref.citation.stamp].filter(Boolean).join(" · ");
+      card.innerHTML = '<button type="button" class="rb-src"><b>' + esc(date) + " ·</b><span>" + esc(label) +
+        '</span><svg class="rb-go" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>' +
+        '<blockquote>“' + esc(row.words) + '”</blockquote>';
+      if (row.partial) card.append("The meeting record is incomplete.");
+      card.querySelector("button").onclick = () => {
+        if (active()) tauri.core.invoke("meeting_question_passage", {...ref,open:true}).catch(panelError);
+      };
+      if (!i) result.insertBefore(card, result.querySelector(".rb-cov"));
+      else more.querySelector("div").insertBefore(card, more.querySelector("button[data-act]"));
+    }
+    if (!rest.length && !chat && passages.filter(Boolean).length <= 1) more.remove();
+    if (passages.includes(null)) panelError("Rich could not verify one or more sources for this answer.");
+  }
+
   function showQuestion() {
     if (question) return hideQuestion();
     const current = question = { startedAt:state.startedAt, company:state.company };
@@ -252,40 +290,7 @@ window.RichMeetingPanel = (function () {
         const response = await tauri.core.invoke("meeting_question_send", {...current,text});
         if (question !== current) return;
         clearTimeout(slow);
-        const { answer, thread } = response;
-        const plain = (answer || "").replace(/`(?:brief|meeting)-[^`]*(?:`|$)/g, "").replace(/\*\*/g, "").trim();
-        const [lead,...rest] = plain.split(/\n\s*\n/);
-        result.innerHTML = '<p class="rb-l1">' + esc(lead || "Open the chat to check Rich’s reply.") + '</p>' +
-          '<p class="rb-cov">' + esc(transcriptCounts(response.coverage)) + '</p>' +
-          '<details class="rb-more"><summary>More</summary><div>' + (rest.length ? '<p>' + esc(rest.join("\n\n")) + '</p>' : "") + chat + '</div></details>';
-        const more = result.querySelector("details");
-        more.ontoggle = report;
-        report();
-        const sources = Array.from((answer || "").matchAll(/`(?:brief|meeting)-source ([a-zA-Z0-9._:-]{1,160}) ([1-9]\d{0,6}) ((?:\d{1,2}:)?\d{2}:\d{2})`/g)).slice(0, 6);
-        const passages = await Promise.all(sources.map(async ([,session,line,stamp]) => {
-          const ref = {...current,thread,citation:{session,line:Number(line),stamp}};
-          try {
-            const row = await tauri.core.invoke("meeting_question_passage", {...ref,open:false});
-            return {ref,row};
-          } catch { return null; }
-        }));
-        if (question !== current) return;
-        for (const [i,{ref,row}] of passages.filter(Boolean).sort((a,b) => b.row.startsAt - a.row.startsAt).entries()) {
-          const card = document.createElement("div");
-          card.className = "rb-pass";
-          const date = new Date(row.startsAt).toLocaleDateString("en-US",{month:"short",day:"numeric"});
-          const label = [row.title,row.speaker,ref.citation.stamp].filter(Boolean).join(" · ");
-          card.innerHTML = '<button type="button" class="rb-src"><b>' + esc(date) + " ·</b><span>" + esc(label) +
-            '</span><svg class="rb-go" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>' +
-            '<blockquote>“' + esc(row.words) + '”</blockquote>';
-          if (row.partial) card.append("The meeting record is incomplete.");
-          card.querySelector("button").onclick = () => {
-            if (current === question) tauri.core.invoke("meeting_question_passage", {...ref,open:true}).catch(panelError);
-          };
-          if (!i) result.insertBefore(card, result.querySelector(".rb-cov"));
-          else more.querySelector("div").insertBefore(card, more.querySelector("button[data-act]"));
-        }
-        if (passages.includes(null)) panelError("Rich could not verify one or more sources for this answer.");
+        await showReply(response, current, result, chat, () => question === current);
       } catch (error) {
         if (question !== current) return;
         if (!input.value) input.value = text;
@@ -444,8 +449,8 @@ window.RichMeetingPanel = (function () {
     button.setAttribute("aria-label", "Earlier calls (one line ready)");
   }
   async function earlierPage(button) {
-    const prompt = state.prompt, revision = state.earlierMark;
-    if (!revision) return tauri.core.invoke("meeting_earlier", {prompt}).catch(panelError);
+    const prompt = state.prompt, revision = state.earlierRevision ?? state.earlierMark;
+    if (revision == null) return tauri.core.invoke("meeting_earlier", {prompt}).catch(panelError);
     const open = fl.querySelector(".fl-page");
     hideEarlier();
     if (open) return report();
@@ -454,17 +459,58 @@ window.RichMeetingPanel = (function () {
     try { page = await tauri.core.invoke("meeting_earlier", {prompt, revision}); }
     catch (e) { if (ticket === earlierRequest && button.isConnected) panelError(e); return; }
     if (!page || aside || ticket !== earlierRequest || !button.isConnected ||
-        state.prompt !== prompt || state.earlierMark !== revision) return;
+        state.prompt !== prompt || (state.earlierRevision ?? state.earlierMark) !== revision) return;
     const date = at => new Date(at).toLocaleDateString("en-US", {month:"short",day:"numeric",year:"numeric"});
     const group = document.createElement("div");
     group.className = "fl-page";
     group.setAttribute("role","group");
     group.setAttribute("aria-label","Earlier calls");
     group.innerHTML = '<p class="fl-pp"><b></b></p><p class="fl-lead"></p><p class="fl-srcs"></p><div class="fl-page-foot"><button type="button" class="desk-btn" data-act="find-earlier">Find earlier calls</button></div>';
-    group.querySelector("b").textContent = page.title + ". ";
-    group.querySelector(".fl-pp").append(page.count + (page.count === 1 ? " earlier recording" : " earlier recordings") + ", last " + date(page.last) + ".");
-    group.querySelector(".fl-lead").textContent = page.line;
-    for (const point of page.points) {
+    const foot = group.querySelector(".fl-page-foot");
+    const action = document.createElement("button");
+    action.type = "button";
+    action.className = "desk-btn";
+    foot.prepend(action);
+    const current = () => ticket === earlierRequest && group.isConnected && !aside;
+    const intro = group.querySelector(".fl-pp");
+    if (page.reason) {
+      intro.remove();
+      group.querySelector(".fl-srcs").remove();
+      group.querySelector(".fl-lead").textContent = page.reason;
+      action.textContent = "Ask Rich";
+      foot.append(action);
+      action.onclick = () => {
+        if (current()) tauri.core.invoke("meeting_earlier", {prompt, revision, ask:true}).catch(panelError);
+      };
+    } else {
+      intro.querySelector("b").textContent = (page.title || state.title) + ". ";
+      intro.append(page.count + (page.count === 1 ? " earlier recording" : " earlier recordings") + ", last " + date(page.last) + ".");
+      if (page.gaps?.length) intro.append(" Incomplete records: " + page.gaps.map(date).join(", ") + ".");
+      group.querySelector(".fl-lead").textContent = page.line || "";
+      if (!page.points?.length) group.querySelector(".fl-srcs").remove();
+      action.textContent = "What might blindside me?";
+      action.onclick = async () => {
+        if (!current() || action.disabled) return;
+        action.disabled = true;
+        const result = document.createElement("div");
+        result.className = "fl-answer tl-prose";
+        result.innerHTML = '<p class="fl-wait" role="status"><span class="cc-pulse" aria-hidden="true"></span>One moment</p>';
+        group.insertBefore(result, foot);
+        report();
+        try {
+          const answer = await tauri.core.invoke("meeting_blindside", {prompt,revision});
+          if (!current()) return;
+          await showReply(answer,{page:{prompt,revision},company:answer.company},result,"",current);
+          if (current()) action.remove();
+        } catch (error) {
+          if (!current()) return;
+          result.remove();
+          action.disabled = false;
+          panelError(error);
+        } finally { if (current()) report(); }
+      };
+    }
+    for (const point of page.points || []) {
       const source = document.createElement("button");
       source.type = "button";
       source.className = "rb-src";
@@ -538,7 +584,7 @@ window.RichMeetingPanel = (function () {
       case "prompt":
         if (prev.view === "prompt" && prev.number === state.number && prev.title === state.title && prev.startsAt === state.startsAt && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
           // A completed local lookup must not take focus or unfold a set-aside prompt.
-          if (prev.earlierMark !== state.earlierMark) {
+          if (prev.earlierMark !== state.earlierMark || prev.earlierRevision !== state.earlierRevision) {
             hideEarlier();
             const button = fl.querySelector(".fl-earlier");
             button?.querySelector(".rb-mark")?.remove();

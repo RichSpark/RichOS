@@ -43,7 +43,12 @@ pub fn meeting_question_focus(app: AppHandle, started_at: u64, open: bool) -> Re
 }
 
 // Main thread only. Recheck the recording here after the dispatch delay.
-fn question_focus_on_main(m: &Meetings, window: &tauri::WebviewWindow, started_at: u64, open: bool) {
+fn question_focus_on_main(
+    m: &Meetings,
+    window: &tauri::WebviewWindow,
+    started_at: u64,
+    open: bool,
+) {
     if open && live(&m.inner.lock().unwrap(), started_at).is_err() {
         return;
     }
@@ -122,6 +127,89 @@ pub fn meeting_question_send(
     Ok(serde_json::json!({"answer":answer, "thread":thread, "coverage":coverage}))
 }
 
+const PROMPT_CHANGED: &str = "The invitation or earlier calls changed. Open Earlier calls again.";
+
+fn question_for(dates: impl Iterator<Item = u64>) -> String {
+    // Invitation titles and the names in the calendar are untrusted.
+    let dates = dates.take(3).map(date_line).collect::<Vec<_>>().join(", ");
+    format!("What might blindside me in my next meeting? Start with our earlier calls on {dates}. Check later decisions across this company too.")
+}
+
+#[richos_command::command]
+pub fn meeting_blindside(
+    app: AppHandle,
+    prompt: u64,
+    revision: u64,
+) -> Result<serde_json::Value, String> {
+    let m = meetings(&app)?;
+    if !m.same_prompt(prompt, revision) {
+        return Err(PROMPT_CHANGED.into());
+    }
+    let (_, company, linked) = m.prompt_history(prompt).ok_or(PROMPT_CHANGED)?;
+    let calls = crate::call_filing_host::get(&app).ok_or(PROMPT_CHANGED)?;
+    let text = question_for(linked.notes.iter().rev().map(|n| n.at));
+    let coverage = calls.panel_counts(&company);
+    if !m.same_prompt(prompt, revision) {
+        return Err(PROMPT_CHANGED.into());
+    }
+    let thread = calls.meeting_thread(&company, "RichBrief", None)?;
+    let state = app.state::<crate::AppState>();
+    let check = || -> Result<(), String> {
+        let view = state.reader.snapshot();
+        let binding = view
+            .ledger()
+            .thread_binding(&thread)
+            .map_err(|_| PROMPT_CHANGED)?;
+        if binding.entity_id().as_str() != company
+            || !m.same_prompt(prompt, revision)
+            || !m
+                .prompt_history(prompt)
+                .is_some_and(|(_, c, h)| c == company && h.version == linked.version)
+            || !m.same_prompt(prompt, revision)
+        {
+            return Err(PROMPT_CHANGED.into());
+        }
+        Ok(())
+    };
+    check()?;
+    let rows = crate::send_message(
+        app.clone(),
+        app.state(),
+        app.state(),
+        text.clone(),
+        thread.clone(),
+        Some(true),
+        None,
+    )?;
+    check()?;
+    // A button press has no user row. Only accept the reply to the exact
+    // pressed turn in this new company thread, even if the phone also sent.
+    let snapshot = state.reader.snapshot();
+    let mut matching = snapshot
+        .ledger()
+        .thread_turns(&thread)
+        .map_err(|_| PROMPT_CHANGED)?
+        .into_iter()
+        .filter(|t| t.pressed && t.user_text == text);
+    let turn = matching.next().ok_or(PROMPT_CHANGED)?;
+    if matching.next().is_some() {
+        return Err(PROMPT_CHANGED.into());
+    }
+    let answer = rows
+        .iter()
+        .find(|r| r.role == "assistant" && r.turn_id == turn.id && !r.text.trim().is_empty())
+        .ok_or("Rich couldn’t answer this question. Try again.")?;
+    Ok(
+        serde_json::json!({"answer":answer.text,"company":company,"thread":thread,"coverage":coverage}),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct PromptPage {
+    prompt: u64,
+    revision: u64,
+}
+
 #[derive(Deserialize)]
 pub struct Citation {
     session: String,
@@ -132,14 +220,38 @@ pub struct Citation {
 #[richos_command::command]
 pub fn meeting_question_passage(
     app: AppHandle,
-    started_at: u64,
+    started_at: Option<u64>,
+    page: Option<PromptPage>,
     company: String,
     thread: String,
     citation: Citation,
     open: bool,
 ) -> Result<serde_json::Value, String> {
     let m = meetings(&app)?;
-    check(&m, started_at, &company, &thread)?;
+    let current = || -> Result<(), String> {
+        if let Some(at) = started_at {
+            return check(&m, at, &company, &thread);
+        }
+        let PromptPage { prompt, revision } = *page.as_ref().ok_or(PROMPT_CHANGED)?;
+        let state = app.state::<crate::AppState>();
+        let snapshot = state.reader.snapshot();
+        let binding = snapshot
+            .ledger()
+            .thread_binding(&thread)
+            .map_err(|_| PROMPT_CHANGED)?;
+        if binding.entity_id().as_str() != company
+            || !m.same_prompt(prompt, revision)
+            || crate::call_filing_host::get(&app)
+                .and_then(|calls| calls.prompt_company(prompt))
+                .as_deref()
+                != Some(company.as_str())
+            || !m.same_prompt(prompt, revision)
+        {
+            return Err(PROMPT_CHANGED.into());
+        }
+        Ok(())
+    };
+    current()?;
     let Citation {
         session,
         line,
@@ -147,7 +259,7 @@ pub fn meeting_question_passage(
     } = citation;
     let zone = meeting_zone(&m.corpus_root(), Some(&company));
     let value = source::verified(&app, &company, &zone, &session, line, &stamp)?;
-    check(&m, started_at, &company, &thread)?;
+    current()?;
     if open {
         open_call_window(
             app,
@@ -163,6 +275,16 @@ pub fn meeting_question_passage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn button_question_uses_only_three_dates() {
+        let dates = [400000000, 300000000, 200000000, 100000000];
+        let question = question_for(dates.into_iter());
+        for at in &dates[..3] {
+            assert!(question.contains(&date_line(*at)));
+        }
+        assert!(!question.contains(&date_line(dates[3])));
+    }
 
     #[test]
     fn only_the_new_question_can_supply_the_inline_reply() {
