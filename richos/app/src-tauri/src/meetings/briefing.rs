@@ -282,6 +282,12 @@ impl Briefing {
         linked: &Linked,
         result: &Result<Option<Candidate>, ()>,
     ) {
+        // A failure belongs to this pass only. Retry it on the next real
+        // invalidation, without polling or repeating successful reads.
+        if result.is_err() {
+            self.readings.remove(event);
+            return;
+        }
         self.readings.insert(
             event.into(),
             Reading {
@@ -830,6 +836,23 @@ mod tests {
         assert_eq!(missing(&linked).unwrap().sources, [2]);
         assert!(validate(&linked, &promise).is_err());
     }
+    #[test]
+    fn a_filing_refresh_retries_only_failed_or_changed_reads() {
+        let mut state = Briefing::default();
+        let notes = history();
+        state.save_reading("quiet", &notes, &Ok(None));
+        state.save_reading("missing", &notes, &Err(()));
+        state.checked.insert("missing".into(), Checked::Unavailable);
+        assert!(state
+            .fallback("missing")
+            .unwrap()
+            .contains("couldn’t check"));
+        state.filing_changed("unrelated");
+        assert!(state.previous("quiet", &notes.version).is_some());
+        assert!(state.previous("missing", &notes.version).is_none());
+        assert!(state.fallback("missing").is_none());
+    }
+
     #[test]
     fn filing_an_unrelated_call_does_not_repeat_the_days_reads() {
         let mut state = Briefing::default();
