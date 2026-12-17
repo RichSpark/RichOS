@@ -2,6 +2,16 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.16-nightly.20261217.167
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261217.167)
+
+- Added automatic preparation for meetings on your calendar so you can click Earlier calls when a dot appears to see what changed or what you promised and open the source calls
+- Added a daily briefing under Needs you that flags up to three upcoming meetings worth a look when RichBrief is set to Proactive
+- Improved How Rich helps so you can compare all nine behaviors and choose whether Rich prepares for meetings or gives you a daily briefing
+- Fixed the saved recording disappearing from the panel after you closed the first comparison of meeting settings
+- [technical] Added automatic meeting preparation with Claude Fable 5.2 at low effort without changing your chat settings
+
 ## 1.3.16-nightly.20261216.166
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261216.166)
