@@ -10320,7 +10320,7 @@ function offerCallList(band, now) {
       band.prepend(status);
     }
     const company = !window.RichMeetingNotes?.recording?.() && entityLabel(q.company);
-    status.querySelector(".tl-duration-label").textContent = company ? "Asking Rich about calls at " + company :
+    status.querySelector(".tl-duration-label").textContent = company ? "Searching " + company + "’s calls" :
       "Rich is working on your meeting question";
   } else status?.remove();
   const prior = band.querySelector(".rb-late");

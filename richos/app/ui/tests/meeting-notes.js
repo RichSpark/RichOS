@@ -457,6 +457,10 @@ async function main() {
     for (const level of ["on-demand","quietly-proactive","proactive"]) {
       await table.locator('[data-level="'+level+'"]').click();
       assertEqual(await active.getAttribute("data-level"),level);
+      if (level === "on-demand") {
+        assert((await page.locator(".rb-next").innerText()).includes("nothing else. What was said before stays one question away"));
+        assertEqual(await page.locator(".rb-next-demo .fl-earlier").count(),0);
+      }
       assertEqual(await table.locator("th.is-on").getByText("Your choice").count(),1);
       assertEqual(await table.locator("thead th").last().getByText("Default").count(),1);
       assertEqual(await table.getByText("In use").count(),1);
@@ -1039,9 +1043,15 @@ async function main() {
     await page.locator(".ca-line").first().getByText("Correct").click();
     const field = page.getByLabel("Correct this line");
     assertEqual(await field.inputValue(),"Offer only.");
+    assert(await field.evaluate(el => el.selectionStart === 0 && el.selectionEnd === el.value.length));
     await field.fill("Offer pending review.");
     await field.press("Enter");
     await page.locator(".ca-tagline").filter({hasText:"Corrected by you"}).waitFor();
+    assert(await notice.evaluate(el => {
+      const back = el.parentElement.querySelector("[data-cc-back]")?.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return back && (box.left >= back.right || box.top >= back.bottom);
+    }), "Undo leaves the return link visible");
     await notice.getByText("Undo").click();
     await notice.getByText("Put back as it was.").waitFor();
     assertEqual(await page.locator(".ca-line .cc-source").count(),1);
@@ -1094,6 +1104,7 @@ async function main() {
     await page.click("#nr-brief");
     await page.fill("#cc-query","Master");
     await page.waitForSelector(".cc-person");
+    assertEqual(await page.locator(".cc-res .cc-ask").count(),0);
     assertEqual(await page.locator(".cc-person b").allTextContents(), ["Lee Masters","Lee Masterson"]);
     await page.locator(".cc-person").last().click();
     await page.waitForSelector(".cc-person");
@@ -1625,7 +1636,7 @@ async function main() {
     assertEqual(await page.evaluate(()=>window.sentQuestions[0].text),"Did we agree?");
     assertEqual(await page.evaluate(()=>window.RichBriefCompany(window.sentQuestions[0].threadId)),"Lumen Labs");
     await page.waitForSelector(".cc-pending .tl-duration-label");
-    assertEqual(await text(page,".cc-pending .tl-duration-label"),"Asking Rich about calls at Lumen Labs");
+    assertEqual(await page.locator(".cc-pending .tl-duration-label").textContent(),"Searching Lumen Labs’s calls");
     assertEqual(await page.locator(".cc-coverage").count(),0);
     const counted = await page.evaluate(()=>currentCallQuestion().coverage.full);
     assert(counted.includes("2 available · 0 partial or flagged · 1 missing"));

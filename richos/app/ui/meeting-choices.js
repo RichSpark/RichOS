@@ -111,8 +111,9 @@ window.RichBriefChoices = (() => {
         add(details, "b", meeting ? "Your next call: " : "Example without a calendar");
         if (meeting) details.append(title);
         const prepares = active !== "on-demand";
-        add(next, "p", prepares ? "The prompt offers Take Notes and Earlier calls. Nothing prepared shows until you press it." :
-          "The prompt offers Take Notes and Not this one. You can ask Rich about earlier calls at any time.");
+        const prompt = add(next, "p", prepares ? "The prompt offers Take Notes and Earlier calls. Nothing prepared shows until you press it." :
+          "The prompt offers Take Notes and Not this one, nothing else. What was said before stays one question away: ask Rich.");
+        if (meeting && active === "proactive") prompt.append(" After a call, Rich may also point out a decision that replaces an earlier one.");
         const demo = add(next, "div");
         demo.className = "rb-next-demo";
         demo.setAttribute("aria-hidden", "true");

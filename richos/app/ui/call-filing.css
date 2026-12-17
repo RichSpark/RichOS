@@ -117,7 +117,6 @@
 .cc-calls > .cc-ask { order: 1; }
 .cc-calls .cc-empty { flex: none; overflow-wrap: anywhere; }
 .cc-calls > .cc-res { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem; }
-.cc-res .cc-ask { margin-left: auto; border: 0; padding: 0; text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; }
 .cc-scroll { flex: 1; min-height: 10rem; overflow-y: auto; position: relative; scrollbar-width: thin; }
 .cc-scroll > div { position: relative; }
 .cc-call { position: absolute; left: 0; right: 0; }

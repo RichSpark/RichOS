@@ -495,7 +495,7 @@
     if (asking) return;
     const actions = calls.querySelector(".cc-empty div");
     ask.textContent = actions && term.trim() ? "Ask Rich instead" : "Ask Rich";
-    const result = calls.querySelector(".cc-earlier-options, .cc-res");
+    const result = calls.querySelector(".cc-earlier-options");
     if (actions) actions.append(ask);
     else if (result) result.append(ask);
     else ask.hidden = true;
