@@ -263,9 +263,19 @@ struct Reading {
 
 impl Briefing {
     fn filing_changed(&mut self, call: &str) {
+        self.recheck(|_, r| !r.calls.iter().any(|id| id == call));
+    }
+
+    fn calendar_changed(&mut self, current: &BTreeMap<String, u64>) {
+        self.recheck(|event, _| current.contains_key(event));
+    }
+
+    // Revoke visible items immediately. Rebuild from current links and
+    // reuse only successful reads with the same invitation and sources.
+    fn recheck(&mut self, keep: impl FnMut(&String, &mut Reading) -> bool) {
         let day = self.day.take();
         let mut readings = std::mem::take(&mut self.readings);
-        readings.retain(|_, r| !r.calls.iter().any(|id| id == call));
+        readings.retain(keep);
         self.clear();
         self.day = day;
         self.readings = readings;
@@ -406,6 +416,13 @@ impl Meetings {
     pub(super) fn filing_changed(&self, call: &str) {
         if RELEASED {
             self.briefing.lock().unwrap().filing_changed(call);
+            drop(self.app.emit("meeting-notice-changed", ()));
+        }
+    }
+
+    pub(super) fn calendar_changed(&self, current: &BTreeMap<String, u64>) {
+        if RELEASED {
+            self.briefing.lock().unwrap().calendar_changed(current);
             drop(self.app.emit("meeting-notice-changed", ()));
         }
     }
@@ -851,6 +868,31 @@ mod tests {
         assert!(state.previous("quiet", &notes.version).is_some());
         assert!(state.previous("missing", &notes.version).is_none());
         assert!(state.fallback("missing").is_none());
+    }
+
+    #[test]
+    fn sync_reuses_only_current_unchanged_reads_and_revokes_visible_items() {
+        let mut state = Briefing::default();
+        let notes = history();
+        assert!(state.resume("today"));
+        for event in ["unchanged", "moved", "removed"] {
+            state.save_reading(event, &notes, &Ok(None));
+            state.checked.insert(event.into(), Checked::Quiet);
+        }
+        state.finish(0, "today", true);
+        state.calendar_changed(&BTreeMap::from([
+            ("unchanged".into(), 10),
+            ("moved".into(), 30),
+        ]));
+        assert_eq!(state.revision, 1);
+        assert_eq!(state.day.as_deref(), Some("today"));
+        assert!(state.checked.is_empty());
+        assert!(state.resume("today"));
+        assert!(state.previous("unchanged", &notes.version).is_some());
+        assert!(state.previous("moved", "changed invitation").is_none());
+        assert!(state.previous("removed", &notes.version).is_none());
+        state.clear();
+        assert!(state.previous("unchanged", &notes.version).is_none());
     }
 
     #[test]

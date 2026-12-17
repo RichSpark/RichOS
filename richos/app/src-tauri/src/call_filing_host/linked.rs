@@ -56,7 +56,10 @@ impl Earlier {
                 partial: row.interrupted || row.missing_transcripts > 0,
             });
         }
-        let bytes = serde_json::to_vec(&(company, &self.event, meeting, &notes))
+        // A change of calendar identity can change who counts as a guest
+        // even when the invitation and the notes themselves are unchanged.
+        let guests = meeting.others(&self.mine);
+        let bytes = serde_json::to_vec(&(company, &self.event, meeting, guests, &notes))
             .map_err(|_| HISTORY_ERROR)?;
         Ok(Linked {
             notes,
@@ -253,6 +256,18 @@ mod tests {
                 .unwrap()
         };
         let first = read();
+        let mut moved = Earlier {
+            company: invitation.company.clone(),
+            event: invitation.event.clone(),
+            meeting: Some(meeting.clone()),
+            mine: Default::default(),
+            reason: None,
+        };
+        moved.meeting.as_mut().unwrap().starts_at += 1;
+        let rescheduled = moved
+            .read_linked(&history, corpus, &Calls::default())
+            .unwrap();
+        assert_ne!(first.version, rescheduled.version);
         assert_eq!(
             first
                 .notes

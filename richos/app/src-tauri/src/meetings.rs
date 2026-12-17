@@ -836,7 +836,11 @@ impl Meetings {
         self.invalidate_invites();
         if recovery_changed { self.publish_state(); }
         if changed || invitations_changed || recovery_changed {
-            self.reset_briefing();
+            if recovery_changed {
+                self.reset_briefing();
+            } else {
+                self.calendar_changed(known);
+            }
             refresh_earlier(&self.app);
             drop(self.app.emit("meeting-agenda-changed", ()));
         }
