@@ -88,7 +88,7 @@ struct Inner {
     /// The description each worker run was started under, by the tool call that started it
     /// (Claude Code's `task_started`), told to Stu as the worker's task.
     worker_names: std::collections::HashMap<String, String>,
-    fable_worker_notices: std::collections::HashSet<String>,
+    worker_limit_notices: std::collections::HashSet<String>,
     fable_switch_told: Option<(String, u64)>,
     lease_account: Option<String>,
     /// Inputs accepted by this live backend. Unfinished handoffs remain durable for restart.
@@ -479,7 +479,7 @@ impl WorkHost {
             let account = lease.account()?.to_string();
             let session = lease.session_id().to_string();
             let fable = quota.fable_limit_reached(&account, lease.lease_model(), limit);
-            if fable && quota.accounts.in_use().id == account {
+            if fable && quota.billing_account().id == account {
                 if let Err(error) = crate::cognition::apply_model_for_turn(
                     Some(self.factory.as_ref()), lease.as_mut(), true,
                 ) {
@@ -496,7 +496,7 @@ impl WorkHost {
         // conversation's turn moved there first; that account may since have been refused too
         // (review of e58c2c825, P2), or be used up by its readings with no refusal yet (second
         // review rv-20261029T111217Z-71fb5f11-8f6b, P2). It has room only when it is neither.
-        let next = continued.then(|| quota.accounts.in_use().id);
+        let next = continued.then(|| quota.billing_account().id);
         let room = next.as_deref().is_some_and(|id| Self::gone_until(&quota, id).is_none());
         if room {
             // **Never back to the refused account** (review of a6bd17fa5, P1): a command, helper
@@ -572,6 +572,11 @@ impl WorkHost {
             let until = held.map_or(back, |held| held.min(back));
             wait = std::time::Duration::from_millis(until.saturating_sub(crate::util::now_millis()));
         }
+    }
+
+    fn worker_continuation(message: &crate::session_tools::Message) -> bool {
+        message.from=="overload-retry" && serde_json::from_str::<serde_json::Value>(&message.text)
+            .is_ok_and(|fact| fact["event"]=="worker_usage_limit")
     }
 
     /// **`message` carries on an automatic turn a usage limit cut, after its hold**
@@ -726,7 +731,7 @@ impl WorkHost {
     fn usage_limit_lifted(&self, backend: &Backend, quota: &crate::quota::Service, hold: &UsageLimitHold) -> bool {
         if Self::limit_hold_until(quota, hold, crate::util::now_millis()).is_none() { return true; }
         let account = hold.account.as_str();
-        let in_use = quota.accounts.in_use().id;
+        let in_use = quota.billing_account().id;
         if hold.fable_move && quota.using_opus_for_fable(account) && Self::gone_until(quota, account).is_none() {
             return true;
         }
@@ -755,6 +760,7 @@ impl WorkHost {
     /// [`Self::gone_until`] at the moment `at`, which a hold has reached
     /// ([`Self::usage_limit_waited`]): a refusal mark or window that ends by then has ended.
     fn gone_until_at(quota: &crate::quota::Service, id: &str, at: u64) -> Option<u64> {
+        if crate::quota::credits::is_api(id) { return None; }
         if let Some(until) = quota.accounts.limited_until(id).filter(|until| *until > at) {
             return Some(until);
         }
@@ -875,26 +881,52 @@ impl WorkHost {
         if let Some((limit, call)) = crate::native::worker_usage_limit(frame).zip(call.as_str()) {
             let (account, task) = {
                 let inner = backend.inner.lock().unwrap();
-                if inner.fable_worker_notices.contains(call) { return; }
+                if inner.worker_limit_notices.contains(call) { return; }
                 (inner.lease_account.clone(), inner.worker_names.get(call).cloned())
             };
             let requested_fable = frame.pointer("/message/model").and_then(serde_json::Value::as_str)
                 .is_some_and(|model| model == "fable" || model.starts_with("claude-fable-"))
                 || frame["richos_requested_model"] == "fable";
-            if let Some(account) = account.filter(|_| requested_fable) {
+            if let Some(account) = account.as_ref().filter(|_| requested_fable) {
                 let quota = self.quota.lock().unwrap().clone();
                 if let Some(quota) = quota.filter(|quota| quota.fable_limit_reached(
-                    &account, Some(crate::config::ModelChoice::Fable), limit,
+                    account, Some(crate::config::ModelChoice::Fable), limit,
                 )) {
-                    backend.inner.lock().unwrap().fable_worker_notices.insert(call.to_string());
+                    backend.inner.lock().unwrap().worker_limit_notices.insert(call.to_string());
                     let mut told = serde_json::json!({"event":"worker_fable_limit",
                         "worker":{"tool_use_id":call,"agent_id":frame.get("agent_id"),"task":task}});
-                    let next = quota.accounts.in_use();
-                    if next.id != account && !quota.using_opus_for_fable(&next.id) {
+                    let next = quota.billing_account();
+                    if next.id != *account && !quota.using_opus_for_fable(&next.id) {
                         told["resume_on_fable"] = true.into();
                     }
                     if let Err(error) = self.tell_stu_after(backend, binding, session, None, move |_, _| vec![told]) {
                         eprintln!("[richos] a worker's Fable limit could not be passed to Stu: {error}");
+                    }
+                    return;
+                }
+            }
+            // Nested results never reach the lead's limit handler. Save one
+            // recovery fact and let the usual work loop rotate at a safe boundary.
+            if let Some(account) = account.filter(|id| !crate::quota::credits::is_api(id)) {
+                let quota = self.quota.lock().unwrap().clone();
+                if let Some(quota) = quota.filter(|q| q.credits_enabled()
+                    && limit.window != crate::claude_accounts::LimitWindow::Fable
+                    && crate::quota::credits::confirmed(frame)) {
+                    {
+                        let mut inner = backend.inner.lock().unwrap();
+                        if inner.closing || inner.lease_session.as_deref()!=Some(session)
+                            || !inner.worker_limit_notices.insert(call.to_string()) {return}
+                    }
+                    if quota.limit_reached(&account,limit.resets_at)==crate::claude_accounts::AfterLimit::Continue {
+                        let fact=serde_json::json!({"event":"worker_usage_limit",
+                            "worker":{"tool_use_id":call,"agent_id":frame.get("agent_id"),"task":task}});
+                        if let Err(error)=crate::session_tools::observe_overload_retry(&self.message_scope(binding),&fact) {
+                            eprintln!("[richos] worker continuation could not be saved: {error}");
+                        } else {
+                            let mut inner=backend.inner.lock().unwrap();
+                            inner.move_check=Some(true);
+                            backend.wake.notify_all();
+                        }
                     }
                     return;
                 }
@@ -1373,6 +1405,9 @@ impl WorkHost {
                 crate::session_tools::acknowledge(&scope, "stu", through)?;
                 after = after.max(through);
             };
+            // A worker continuation belongs on the next safe lease. The
+            // queue consumer performs the move. Live input would bypass it.
+            if Self::worker_continuation(&message) { return Ok(()); }
             let delivered = (|| -> Result<bool, String> {
             let input_id = format!("peer:{through}");
             let assignment = self.first_handoff(&scope, &message, &input_id);
@@ -1845,7 +1880,7 @@ impl WorkHost {
         {
             let mut inner = backend.inner.lock().unwrap();
             inner.lease_account = lease.account().map(str::to_string);
-            inner.fable_worker_notices.clear();
+            inner.worker_limit_notices.clear();
             inner.fable_switch_told = None;
         }
         let host = Arc::downgrade(self);
@@ -2039,7 +2074,7 @@ impl WorkHost {
             Renewal::Waits { from } => {
                 // The accounts screen says the move cannot happen yet, until he moves.
                 quota.accounts.move_waits(binding.thread_id());
-                let to = quota.accounts.in_use();
+                let to = quota.billing_account();
                 {
                     let mut inner = backend.inner.lock().unwrap();
                     if inner.switch_told.as_deref() == Some(to.id.as_str()) { return; }
@@ -2157,7 +2192,7 @@ impl WorkHost {
         let Some(quota)=self.quota.lock().unwrap().clone() else {return false};
         let lease=backend.lease.lock().unwrap();
         lease.as_ref().and_then(|lease|lease.account().map(str::to_string))
-            .is_some_and(|account|quota.accounts.in_use().id!=account)
+            .is_some_and(|account|quota.billing_account().id!=account)
     }
     fn account_switch_due(&self, backend: &Arc<Backend>) -> bool {
         let Some(quota)=self.quota.lock().unwrap().clone() else {return false};
@@ -2348,8 +2383,16 @@ impl WorkHost {
                         let given = inner.given_to(live_session.as_deref());
                         match self.next_for_stu(&backend, &binding, after, &mut inner.screen_released, &given) {
                             Ok(Some((message, through))) => {
-                                inner.processing = true;
-                                break Next::Message(binding, message, through);
+                                // Never feed the recovery back to a refused
+                                // session while a sibling or command pins it.
+                                let blocked=Self::worker_continuation(&message)
+                                    && inner.lease_account.as_ref().is_some_and(|id|
+                                        self.quota.lock().unwrap().as_ref().is_some_and(|q|
+                                            q.billing_account().id != *id));
+                                if !blocked {
+                                    inner.processing = true;
+                                    break Next::Message(binding, message, through);
+                                }
                             }
                             Ok(None) => {}
                             Err(error) => eprintln!("[richos] operator inbox: {error}"),
@@ -4675,7 +4718,7 @@ mod tests {
         fn spawn(&self)->Result<Box<dyn Cognition>,CognitionError> {unreachable!()}
         fn spawn_work(&self,_:&ThreadBinding)->Result<Box<dyn Cognition>,CognitionError> {
             let n=self.spawns.fetch_add(1,Ordering::SeqCst);
-            Ok(Box::new(LimitedLease {session:format!("stu-limited-{n}"),account:self.quota.lease_account().id,
+            Ok(Box::new(LimitedLease {session:format!("stu-limited-{n}"),account:self.quota.billing_account().id,
                 resets_at:self.resets_at,cut:self.cut.clone(),prompts:self.prompts.clone(),commands:self.commands.clone(),
                 before_cut:self.before_cut.clone()}))
         }
@@ -4751,6 +4794,23 @@ mod tests {
             self.host.shutdown();
             std::fs::remove_dir_all(&self.h.root).unwrap();
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn api_credits_stu_replays_once_and_returns_to_plan() {
+        let h=harness(0);
+        let quota=Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+        let route=crate::quota::credits::fixture(&quota,"1");
+        let stu=stu_with_a_usage_limit(h,quota,1);
+        stu.send("Input under test",1);
+        assert_eq!(stu.deliveries("Input under test"),["1",&route]);
+        stu.quota.accounts.reset_used("1").unwrap();
+        stu.send("After reset",2);
+        until("waiting for Stu on plan",|| !stu.deliveries("After reset").is_empty());
+        assert_eq!(stu.deliveries("After reset"),["1"]);
+        assert!(stu.failures().is_empty());
+        stu.end();
     }
 
     /// **A turn of Stu's cut by a usage limit goes on at once on the next account with room**,
@@ -5562,6 +5622,37 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    fn api_credits_worker_only_refusal_once_after_safe_move() {
+        let h=harness(0);
+        let quota=Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+        let route=crate::quota::credits::fixture(&quota,"1");
+        let stu=stu_with_a_usage_limit(h,quota,0);
+        stu.send("First assignment",1);
+        let backend=stu.host.backend(stu.h.binding.thread_id()).unwrap();
+        let session=backend.inner.lock().unwrap().lease_session.clone().unwrap();
+        let observe=|f|stu.host.observe_worker(&backend,&stu.h.binding,&session,&f);
+        observe(serde_json::json!({"type":"system","subtype":"task_started","task_type":"local_agent",
+            "tool_use_id":"call","description":"Resume the saved job"}));
+        observe(serde_json::json!({"type":"result","parent_tool_use_id":"call","api_error_status":429}));
+        assert_eq!(stu.quota.billing_account().id,"1");
+        stu.host.note_automatic_turn(&backend,&session,true);
+        let refused=serde_json::json!({"type":"rate_limit_event","parent_tool_use_id":"call",
+            "agent_id":"job-id","rate_limit_info":{"status":"rejected","rateLimitType":"seven_day",
+            "resetsAt":crate::util::now_millis()/1000+3600}});
+        observe(refused.clone());
+        observe(refused);
+        assert_eq!(stu.quota.billing_account().id,route);
+        assert!(stu.deliveries("worker_usage_limit").is_empty());
+        stu.host.note_automatic_turn(&backend,&session,false);
+        until("waiting for worker recovery",||!stu.deliveries("worker_usage_limit").is_empty());
+        assert_eq!(stu.deliveries("worker_usage_limit"),[route]);
+        assert_eq!(stu.deliveries("job-id").len(),1);
+        assert_eq!(stu.deliveries("Resume the saved job").len(),1);
+        stu.end();
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn a_refused_fable_worker_is_named_once_for_stu_to_continue_from_saved_work() {
         let h = harness(0);
         let (quota, _) = account_one_and_home_with_room(&h);
@@ -5578,7 +5669,7 @@ mod tests {
         observe(serde_json::json!({"type":"assistant","parent_tool_use_id":"worker-call",
             "agent_id":"agent-from-first-attempt","error":"rate_limit","richos_requested_model":"fable"}));
         assert!(!quota.using_opus_for_fable("1"));
-        assert!(backend.inner.lock().unwrap().fable_worker_notices.is_empty());
+        assert!(backend.inner.lock().unwrap().worker_limit_notices.is_empty());
         let refusal = serde_json::json!({"type":"rate_limit_event","parent_tool_use_id":"worker-call",
             "agent_id":"agent-from-first-attempt","richos_requested_model":"fable","rate_limit_info":
             {"status":"rejected","rateLimitType":"seven_day_overage_included","resetsAt":crate::util::now_millis()/1000+3600}});

@@ -47,6 +47,9 @@
     return day(t);
   }
   const ICON = {
+  lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  out: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
     swap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3l4 4-4 4"/><path d="M3 7h18"/><path d="M7 21l-4-4 4-4"/><path d="M21 17H3"/></svg>',
     alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v5"/><path d="M12 16.5v.5"/><circle cx="12" cy="12" r="9"/></svg>',
@@ -183,6 +186,8 @@
       time = "";
       attention = true;
     }
+    const source = credits().line;
+    if (source) { line = source; attention = true; time = ""; }
     text.textContent = line;
     // The time keeps its AM or PM: "Using Work, switched 2:07" with "PM" alone on the next line
     // in the 2026-10-06 walk.
@@ -245,12 +250,17 @@
     // use (the gold card), and the account being switched to is drawn as Next is.
     const leaving = moving() && a.inUse;
     const arriving = moving() && a.id === target().id;
-    const kind = leaving ? "leaving" : arriving ? "arriving" : a.inUse ? "inuse" : !read(a) ? "unread" : resting(a) ? "resting" : nx && nx.id === a.id ? "next" : "ready";
+    const out = view.apiCredits?.plansOut && (view.apiCredits.selected || Object.values(view.apiCredits.connections).some(c => c.enabled && c.stopped));
+    const kind = out ? "resting" : leaving ? "leaving" : arriving ? "arriving" : a.inUse ? "inuse" : !read(a) ? "unread" : resting(a) ? "resting" : nx && nx.id === a.id ? "next" : "ready";
     const team = n ? `: <b>${n} ${n === 1 ? "agent" : "agents"}</b>` : "";
     let pill = "", note;
     // The account being left is still really in use (the gold card); the one being moved to is
     // drawn as Next is, with its own words.
-    if (kind === "leaving") { pill = `<span class="acc-pill is-inuse"><i></i>Still in use</span>`; note = movingNote(a); }
+    if (out) {
+      pill = `<span class="acc-pill is-resting"><i></i>Used up</span>`;
+      note = weekOf(a)?.usedPercent >= 99 ? "Its week is used up. Rich comes back to it once it is fresh again." : "Rich comes back to it once it is fresh again.";
+    }
+    else if (kind === "leaving") { pill = `<span class="acc-pill is-inuse"><i></i>Still in use</span>`; note = movingNote(a); }
     else if (kind === "arriving") { pill = `<span class="acc-pill is-next"><i></i>Switching to this one</span>`; note = movingNote(a); }
     // THE ACCOUNT IN USE, SIGNED OUT, SAYS SO (a new user's first run, 2026-10-21: "In use now"
     // over "No reading yet. If this account is not signed in on this Mac, sign in here." on a Mac
@@ -293,7 +303,7 @@
         <button class="acc-btn acc-btn-primary" type="button" id="acc-remove-yes" data-act="remove-yes" data-id="${esc(a.id)}">Remove ${esc(a.label)}</button><button class="acc-btn" type="button" id="acc-remove-no" data-act="remove-no">Keep it</button></div>`;
     }
     const fable = view?.fableSwitch?.active?.[a.id];
-    if (fable && a.inUse) {
+    if (!out && fable && a.inUse) {
       const status = fable.departing || fable.estimateBasedOn != null ? "On Opus for now" : "On Opus until " + when(fable.resetsAt);
       pill += `<span class="acc-pill is-inuse">${esc(status)}</span>`;
       note = "Rich and the team are working on this account, on Opus for now.";
@@ -463,21 +473,275 @@
     }
     return "";
   }
+
+  // The password lives only in the input until Connect. The sheet keeps
+  // presentation state only, including across quota refreshes.
+  let setup = null, confirmKey = null, savingKey = false, holdSaved = false, holdTimer;
+  const creditLinks = { billing: "claude.ai/settings/billing", keys: "platform.claude.com/settings/keys", balance: "platform.claude.com/spending/billing" };
+  const rejected = "Anthropic did not accept this key. Check that you copied all of it, from the organization linked on claude.ai, then try again.";
+  const monthDay = t => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  function credits() {
+    const status = view?.apiCredits || {}, history = status.history || {};
+    const accts = list().map(a => ({ id: a.id, label: esc(nameOf(a)) }));
+    const conn = Object.create(null);
+    for (const a of accts) {
+      const c = status.connections?.[a.id], form = setup?.id === a.id ? setup : null;
+      conn[a.id] = {
+        enabled: !!(c?.enabled || form), key: !!c, ...form,
+        connected: !c?.connectedAt || sameDay(c.connectedAt, Date.now()) ? "today" : monthDay(c.connectedAt),
+        stop: c?.enabled && ({ keychain:"keychain", invalidKey:"invalid", balance:"used", rateLimit:"rate" })[c.stopped],
+        retry: c?.retryAt,
+      };
+    }
+    const S = { conn, many: multi(), confirm: confirmKey, hold: history.pauseFirst ? "pause" : "credits",
+      saved: holdSaved, back: history.backAt, plansOut: status.plansOut, onCredits: status.selected };
+    const stopped = accts.find(a => conn[a.id].stop);
+    const stopOf = () => S.plansOut && !S.onCredits && stopped ? conn[stopped.id].stop : null;
+    const enabledPlans = () => accts.filter(a => conn[a.id].enabled && conn[a.id].key);
+    const selected = accts.find(a => a.id === S.onCredits);
+    const label = (selected || stopped || accts.find(a => a.id === inUse()?.id))?.label;
+    const pn = () => S.many ? { own: label + "'s", bare: label, plan: label + "'s plan" }
+      : { own: "your plan's", bare: "your plan", plan: "your plan" };
+    const cap = word => word.charAt(0).toUpperCase() + word.slice(1);
+    const RETRY = stopped && conn[stopped.id].retry ? clock(conn[stopped.id].retry) : "";
+    const reset = Math.min(...list().map(a => Math.max(0, ...a.windows.filter(w => ["five_hour","seven_day"].includes(w.id) && w.usedPercent >= 90 && w.resetsAt > Date.now()).map(w => w.resetsAt)) || resetOf(a)));
+    const FRESH = Number.isFinite(reset) ? when(reset) : "";
+    const started = history.since ? clock(history.since) : "";
+    const cost = (history.costUsd || 0).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: history.costUsd < 1 ? 2 : 0, minimumFractionDigits: 0 });
+    const n = Number(view?.agentsWorking || 0);
+    const team = n ? `: <b>${n} ${n === 1 ? "agent" : "agents"}</b>` : "";
+    const STOP = {
+      keychain: { short: "the key could not be read from Keychain", pill: "Stopped",
+        head: "The team is paused: RichOS couldn't read the key",
+        body: () => `${cap(pn().own)} week is used up and the key for API credits could not be read from your Mac's Keychain. The team waits until ${pn().bare} is fresh again ${FRESH}. Nothing is lost.`,
+        next: "To keep going now, connect the key again.", act: "Connect the key again", do: "replace" },
+      invalid: { short: "Anthropic turned the key down", pill: "Stopped",
+        head: "The team is paused: Anthropic turned the key down",
+        body: () => `The key may have been deleted or turned off in the Claude Console. The team waits until ${pn().bare} is fresh again ${FRESH}. Nothing is lost.`,
+        next: "To keep going now, replace the key.", act: "Replace the key", do: "replace" },
+      used: { short: "this month's credits are used up", pill: "Used up",
+        head: "The team is paused: this month's API credits are used up",
+        body: () => `The linked organization has no credits left and RichOS never buys any. The team waits until ${pn().bare} is fresh again ${FRESH}. Nothing is lost.`,
+        next: "New credits arrive after your next plan payment.", act: "See the balance in the Console", do: "console" },
+      rate: { short: "Anthropic asked RichOS to slow down", pill: "Waiting until " + RETRY,
+        head: "Waiting a moment: Anthropic asked RichOS to slow down",
+        body: () => `Too many requests went out on this key at once. Rich tries API credits again at ${RETRY} by himself and until then the team waits. Nothing is lost.`,
+        next: "", act: "", do: "" },
+    };
+    function creditsPill() {
+      const st = stopOf();
+      if (S.onCredits) return `<span class="acc-pill is-inuse"><i></i>In use now</span>`;
+      if (st) return `<span class="acc-pill is-resting"><i class="cr-pill-dot-stop"></i>${STOP[st].pill}</span>`;
+      if (enabledPlans().length) return `<span class="acc-pill is-next"><i></i>Standing by</span>`;
+      if (Object.values(S.conn).some((c) => c.phase)) return `<span class="acc-pill"><i></i>Setting up</span>`;
+      return `<span class="acc-pill is-resting"><i></i>Off</span>`;
+    }
+    function planStatus(a) {
+      const c = S.conn[a.id];
+      if (c.phase === "checking") return `<p class="cr-plan-s">Checking the key with Anthropic…</p>`;
+      if (c.phase) return `<p class="cr-plan-s">Not connected yet. Follow the three steps below.</p>`;
+      if (c.stop) {
+        const words = { keychain: "The key could not be read from Keychain.", invalid: "Anthropic turned the key down.", used: "This month's credits are used up.", rate: `Anthropic asked RichOS to slow down. Trying again at ${clock(c.retry)}.` }[c.stop];
+        return `<p class="cr-plan-s is-attention">${ICON.alert}<span>${words}</span></p>`;
+      }
+      if (S.onCredits === a.id) return `<p class="cr-plan-s">${ICON.lock}<span>Key connected ${c.connected}. In use now.</span></p>`;
+      if (c.enabled && c.key) return `<p class="cr-plan-s">${ICON.lock}<span>Key connected ${c.connected}, kept in your Mac's Keychain.</span></p>`;
+      if (!c.enabled && c.key) return `<p class="cr-plan-s">${ICON.lock}<span>Off. The key stays in your Keychain until you remove it.</span></p>`;
+      if (S.many) return `<p class="cr-plan-s">Off. ${a.label}'s plan comes with its own monthly credits.</p>`;
+      return `<p class="cr-plan-s">Off. When your plan is used up, the team pauses until it is fresh again.</p>`;
+    }
+    function planRow(a) {
+      const c = S.conn[a.id], on = c.enabled;
+      const label = S.many ? `${a.label}'s API credits` : "Keep working on API credits when the plan runs out";
+      let acts = "";
+      if (c.key && !c.phase) {
+        acts = `<button class="acc-btn" type="button" data-act="replace" data-plan="${esc(a.id)}">Replace key</button>`
+          + `<button class="acc-btn acc-btn-quiet" type="button" data-act="key-remove" data-plan="${esc(a.id)}">Remove key</button>`;
+      }
+      let confirm = "";
+      if (S.confirm === a.id) {
+        confirm = `<div class="acc-confirm"><span>Remove the key for ${S.many ? a.label + "'s" : "your"} API credits? RichOS deletes it from this Mac's Keychain and turns API credits off. When ${S.many ? a.label : "your plan"} is used up, the team pauses until it is fresh again.</span>
+          <button class="acc-btn acc-btn-primary" type="button" id="cr-remove-yes" data-act="key-remove-yes" data-plan="${esc(a.id)}">Remove the key</button><button class="acc-btn" type="button" data-act="key-remove-no" data-plan="${esc(a.id)}">Keep it</button></div>`;
+      }
+      return `<div class="cr-plan" data-plan="${esc(a.id)}"><button class="quota-switch" type="button" role="switch" aria-checked="${on}" data-act="toggle" data-plan="${esc(a.id)}" aria-labelledby="cr-l-${esc(a.id)}"></button>
+        <div class="cr-plan-text"><p class="cr-plan-t" id="cr-l-${esc(a.id)}">${label}</p>${planStatus(a)}${acts ? `<div class="cr-plan-acts">${acts}</div>` : ""}${confirm}</div></div>`
+        + (c.phase ? setupHtml(a) : "");
+    }
+    const WARN = `<div class="cr-warn" role="note">${ICON.alert}<div><p class="cr-warn-h">A key can spend everything in its organization</p>
+      <p class="cr-warn-p">The included monthly credits go first, then any credits bought there and auto-reload can buy more. To spend only the included credits, link an organization of its own, with no credits bought and auto-reload off. Pick it with care: changing the link later takes Anthropic support.</p></div></div>`;
+    function setupHtml(a) {
+      const c = S.conn[a.id], replace = c.mode === "replace", whose = S.many ? a.label + "'s" : "your";
+      if (c.phase === "checking") {
+        return `<div class="cr-setup" id="cr-setup"><div class="acc-add-top"><h3 class="acc-add-title">${replace ? "Replacing the key" : `Connecting ${whose} API credits`}</h3></div>
+          <div class="acc-waiting" role="status"><span class="acc-ring" aria-hidden="true"></span><p>Checking the key with Anthropic…</p></div></div>`;
+      }
+      const keyStep = (n) => `<li><span class="cr-num" aria-hidden="true">${n}</span><div><p class="cr-step-t">Paste the key here</p>
+          <div class="cr-key${c.err ? " is-invalid" : ""}"><label class="sr-only" for="cr-key-input">API key</label><input id="cr-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the key you just copied"><button class="acc-btn acc-btn-primary" type="button" id="cr-connect" data-act="connect" data-plan="${esc(a.id)}">Connect</button></div>
+          ${c.err ? `<p class="acc-err" role="alert">${esc(c.err)}</p>` : ""}
+          <p class="cr-safe">${ICON.lock}<span>It goes straight into your Mac's Keychain. RichOS never shows it again and never puts it in a conversation or a log.</span></p></div></li>`;
+      const consoleStep = (n) => `<li><span class="cr-num" aria-hidden="true">${n}</span><div><p class="cr-step-t">Create a key in that organization</p>
+          <p class="cr-step-s">In the Claude Console, choose ${replace ? "the linked" : "that"} organization at the top, open <b>API keys</b> and create a key named RichOS. Copy it.</p>
+          <div class="cr-step-a"><button class="acc-btn" type="button" data-act="link" data-link="keys">${ICON.globe}Open the Claude Console</button></div></div></li>`;
+      const body = replace
+        ? `<ol class="cr-steps">${consoleStep(1)}${keyStep(2)}</ol>`
+        : `${WARN}<ol class="cr-steps"><li><span class="cr-num" aria-hidden="true">1</span><div><p class="cr-step-t">Link a Console organization to ${whose} plan</p>
+            <p class="cr-step-s">On claude.ai, signed in as this Claude account: <b>Settings &gt; Billing &gt; API credits &gt; Link organization</b>. Already linked? Go on to step 2.</p>
+            <div class="cr-step-a"><button class="acc-btn" type="button" data-act="link" data-link="billing">${ICON.globe}Open claude.ai billing</button></div></div></li>${consoleStep(2)}${keyStep(3)}</ol>`;
+      return `<div class="cr-setup" id="cr-setup"><div class="acc-add-top"><h3 class="acc-add-title">${replace ? "Replace the key" : `Connect ${whose} API credits`}</h3><span class="acc-add-step">${replace ? "2 steps" : "3 steps"}</span></div>
+        ${body}<div class="acc-add-acts"><button class="acc-btn" type="button" data-act="setup-cancel" data-plan="${esc(a.id)}">Cancel</button></div></div>`;
+    }
+    function creditsCard() {
+
+      const inUse = !!S.onCredits, st = stopOf(), look = inUse ? "inuse" : st ? "resting" : enabledPlans().length ? "next" : "unread";
+      const sub = S.many ? "Each Claude plan comes with its own monthly API credits: $200 on Ultra, $100 on Max. Turn on the plans you want Rich to use when every plan is used up."
+        : "Your Claude plan comes with monthly API credits: $200 on Ultra, $100 on Max. Turned on, Rich and the team carry on with them when your plan is used up, instead of pausing and go back to the plan once it is fresh again.";
+      let note = "";
+      if (inUse) note = `<p class="acc-note">Rich and the team are working on ${S.many ? pn().own : "your"} API credits${team}.</p>`;
+      else if (enabledPlans().length || st) note = `<p class="cr-sub">Included with ${S.many ? "each" : "your"} Claude plan every month: $200 on Ultra, $100 on Max.</p>`;
+      const spend = inUse ? `<div class="cr-spend"><span>About <b>${cost}</b> used since ${started}, as Claude Code counts it.</span><button class="acc-btn acc-btn-quiet" type="button" data-act="link" data-link="balance">${ICON.out}See the balance in the Console</button></div>` : "";
+      const caution = enabledPlans().length && !Object.values(S.conn).some((c) => c.phase)
+        ? `<p class="cr-caution">${ICON.alert}<span>A key spends from its whole organization, including any credits bought there. Keep auto-reload off there to spend only the included credits.</span></p>` : "";
+      return `<article class="acc-card cr-card is-${look}" aria-label="API credits"><span class="acc-spine"></span>
+        <header class="acc-head"><h3 class="acc-name">API credits</h3>${creditsPill()}</header>
+        ${note || `<p class="cr-sub">${sub}</p>`}
+        <div class="cr-plans">${accts.map(planRow).join("")}</div>${spend}${caution}</article>`;
+    }
+
+
+    // ---- the banner: what just happened, why and what happens next ---------------------------
+    function banner() {
+      const reason = list().every(a => weekOf(a)?.usedPercent >= 99)
+        ? `${cap(S.many ? "every plan's" : pn().own)} week is used up`
+        : `${cap(S.many ? "every plan" : pn().bare)} reached its limit for switching`;
+      const st = stopOf();
+      if (S.onCredits) {
+        return `<div class="acc-banner" role="status"><span class="acc-banner-icon">${ICON.swap}</span><div class="acc-banner-main">
+          <p class="acc-banner-head">Rich and the team are working on API credits</p>
+          <p class="acc-banner-body">${reason}, so at ${started} they carried on with ${S.many ? pn().own : "your"} monthly API credits. Nothing stopped. They go back to ${pn().bare} when it is fresh again ${FRESH}.</p></div></div>`;
+      }
+      if (st) {
+        const s = STOP[st];
+        const act = s.act ? `<div class="acc-banner-acts"><button class="acc-btn acc-btn-primary" type="button" data-act="${s.do === "console" ? "link" : "replace"}" ${s.do === "console" ? 'data-link="balance"' : `data-plan="${esc(stopped.id)}"`}>${s.do === "console" ? ICON.out : ""}${s.act}</button></div>` : "";
+        return `<div class="acc-banner is-stop" role="status"><span class="acc-banner-icon">${st === "rate" ? ICON.clock : ICON.alert}</span><div class="acc-banner-main">
+          <p class="acc-banner-head">${s.head}</p><p class="acc-banner-body">${s.body()}${s.next ? " " + s.next : ""}</p>${act}</div></div>`;
+      }
+      if (S.back) {
+        return `<div class="acc-banner" role="status"><span class="acc-banner-icon">${ICON.swap}</span><div class="acc-banner-main">
+          <p class="acc-banner-head">Back on ${pn().plan} at ${clock(S.back)}</p>
+          <p class="acc-banner-body">${cap(pn().bare)} was fresh again, so Rich and the team moved off API credits by themselves. About ${cost} of API credits went to the work while ${pn().bare} was used up.</p>
+          <div class="acc-banner-acts"><button class="acc-btn" type="button" data-act="credit-ok">Got it</button></div></div></div>`;
+      }
+      return "";
+    }
+
+      const on = enabledPlans().length > 0 || Object.values(S.conn).some((c) => c.enabled);
+      const hold = !on ? "" : `<div class="acc-how-sec"><p class="acc-how-h" id="cr-hold-h">Before ${S.many ? "the last plan" : "your plan"} is used up</p>
+        <div class="acc-choice" role="radiogroup" aria-labelledby="cr-hold-h">
+          <button class="acc-opt" type="button" role="radio" id="cr-hold-credits" data-act="hold" data-v="credits" aria-checked="${S.hold === "credits"}"><span class="acc-radio"></span><span><span class="acc-opt-t">Keep going on API credits</span><span class="acc-opt-s">The default. When Rich would pause the team near the limit, the team moves to API credits instead.</span></span></button>
+          <button class="acc-opt" type="button" role="radio" id="cr-hold-pause" data-act="hold" data-v="pause" aria-checked="${S.hold === "pause"}"><span class="acc-radio"></span><span><span class="acc-opt-t">Pause the team first</span><span class="acc-opt-s">As without credits: the team pauses near the limit. API credits take over only once Claude says the plan is used up, so they last longer.</span></span></button>
+        </div>${S.saved ? `<p class="acc-saved" role="status">Saved.</p>` : ""}</div>`;
+
+    const events = { enabled: "You turned on API credits.", disabled: "You turned off API credits.",
+      replaced: "You replaced the key for API credits.", removed: "You removed the key for API credits.",
+      started: `Rich and the team moved to <b>API credits</b>. ${cap(pn().own)} week was used up.`,
+      back: `Back on <b>${pn().plan}</b>. Its week was fresh again.` };
+    const changes = (history.changes || []).map(c => {
+      const stop = STOP[({ invalidKey: "invalid", rateLimit: "rate", balance: "used", keychain: "keychain" })[c.event]];
+      return { at:c.at, credit: stop ? `API credits stopped: ${stop.short}. ${c.event === "rateLimit" ? "The team waits a moment." : "The team paused."}` : events[c.event] };
+    }).filter(c => c.credit);
+    const st = stopOf();
+    const line = S.onCredits ? "Using API credits" : st ? (st === "rate" ? `On API credits again at ${RETRY}` : "Team paused: API credits stopped")
+      : S.back ? (S.many ? `Using ${inUse()?.label}, back from API credits` : `Back on your plan at ${clock(S.back)}`) : "";
+    const handover = enabledPlans().length && !st ? `<div class="acc-handover" aria-hidden="true"><span>${ICON.down}Then API credits, when ${S.many ? "every plan" : "your plan"} is used up</span></div>` : "";
+    return { line, hold, changes, on, banner, creditsCard, handover, conn };
+  }
+
+  async function creditAction(b) {
+    const { act, plan: id, v, link } = b.dataset;
+    if (act === "link") {
+      const target = creditLinks[link];
+      if (target) await call("open_external", { target });
+      return;
+    }
+    if (savingKey) return;
+    const c = credits().conn[id];
+    if (act === "hold" || act === "credit-ok") {
+      const result = await call("claude_credit_preferences", act === "hold"
+        ? { pauseFirst: v === "pause", dismiss:null } : { pauseFirst:null, dismiss:view.apiCredits.history.backAt });
+      if (result.ok && act === "hold") {
+        holdSaved = true; clearTimeout(holdTimer);
+        holdTimer = setTimeout(() => { holdSaved = false; render(); }, 1800);
+      }
+      render(); return;
+    }
+    if (!c) return;
+    feedback = null;
+    if (act === "key-remove" || act === "key-remove-no") {
+      confirmKey = act === "key-remove" && confirmKey !== id ? id : null;
+      render(); $("cr-remove-yes")?.focus(); return;
+    }
+    confirmKey = null;
+    if (act === "setup-cancel" || (act === "toggle" && setup?.id === id && !c.key)) {
+      setup = null; render(); return;
+    }
+    if (act === "replace" || (act === "toggle" && !c.key)) {
+      setup = { id, phase:"setup", mode: act === "replace" ? "replace" : "new" };
+      render(); $("cr-setup")?.scrollIntoView({ block:"nearest", behavior:"smooth" }); return;
+    }
+    let key = null;
+    if (act === "connect") {
+      const input = $("cr-key-input");
+      if (!input || setup?.id !== id) return;
+      key = input.value.trim();
+      input.value = "";
+      if (!key) {
+        setup.err = "Paste the key first. It is the long line the Console shows once, right after you create it.";
+        render(); $("cr-key-input")?.focus(); return;
+      }
+      setup.phase = "checking"; render();
+    } else setup = null;
+    const enabled = act === "key-remove-yes" ? null : act === "connect" || !c.enabled;
+    savingKey = true;
+    try {
+      const pending = bridge.invoke("set_claude_api_credits", { id, enabled, key });
+      key = null;
+      view = await pending;
+      setup = null;
+      const a = list().find(a => a.id === id);
+      if (enabled == null) feedback = { html: "The key is removed from this Mac and API credits are off. The key still works in the Claude Console: delete it there if you no longer use it.", console:true };
+      else if (act === "connect") feedback = { html: c.stop && view.apiCredits?.selected === id
+        ? "The new key works. Rich and the team are back to work on API credits."
+        : c.key ? "The new key works and the old one is gone from this Mac."
+        : `<b>API credits are ready.</b> Rich uses them when ${multi() && a ? esc(a.label) : "your plan"} is used up.` };
+    } catch (error) {
+      const message = error === "invalidKey" ? rejected : error === "unavailable"
+        ? "RichOS could not reach Anthropic to check the key. Try again." : "RichOS could not update the key in Keychain. Try again.";
+      if (setup) { setup.phase = "setup"; setup.err = message; }
+      else feedback = { html:message };
+    } finally { savingKey = false; render(); }
+  }
+
   function renderCol() {
     const focus = document.activeElement && col.contains(document.activeElement) ? (document.activeElement.id || document.activeElement.dataset.act + (document.activeElement.dataset.id || "")) : null;
-    let html = banner();
+    const cr = credits(), active = view.apiCredits?.selected;
+    let html = cr.banner() || banner();
     const cards = ordered(), nx = nextAcct();
-    html += `<div class="acc-cards">${cards.map((a, i) => card(a) + (i === 0 && !moving() && nx && cards[1] && cards[1].id === nx.id
-      ? `<div class="acc-handover" aria-hidden="true"><span>${ICON.down}Then ${esc(nx.label)}, when ${esc(a.label)} is nearly full</span></div>` : "")).join("")}</div>`;
+    html += `<div class="acc-cards">${active ? cr.creditsCard() : ""}${cards.map((a, i) => card(a) + (!view.apiCredits?.plansOut && i === 0 && !moving() && nx && cards[1] && cards[1].id === nx.id
+      ? `<div class="acc-handover" aria-hidden="true"><span>${ICON.down}Then ${esc(nx.label)}, when ${esc(a.label)} is nearly full</span></div>` : "")).join("")}${active ? "" : cr.handover + cr.creditsCard()}</div>`;
     if (add) html += addHtml();
     else if (!multi()) html += `<button class="acc-slot" type="button" data-act="add-open"><span class="acc-slot-plus">${ICON.plus}</span><span><span class="acc-slot-title">Add another Claude account</span><span class="acc-slot-body">Have a second Claude account, for example one for work? Add it here and Rich switches to it when this one is nearly full.</span></span></button>`;
     else html += `<div class="acc-more"><button class="acc-btn acc-btn-quiet" type="button" data-act="add-open">${ICON.plus}Add another account</button></div>`;
-    if (feedback) html += `<p class="acc-feedback" role="status">${ICON.check}<span>${feedback.html}</span>${feedback.undo ? `<button class="acc-btn acc-btn-quiet" type="button" data-act="undo" data-id="${esc(feedback.undo)}">Undo</button>` : ""}</p>`;
+    if (feedback) html += `<p class="acc-feedback" role="status">${ICON.check}<span>${feedback.html}</span>${feedback.console ? `<button class="acc-btn acc-btn-quiet" type="button" data-act="link" data-link="keys">${ICON.out}Open the Claude Console</button>` : ""}${feedback.undo ? `<button class="acc-btn acc-btn-quiet" type="button" data-act="undo" data-id="${esc(feedback.undo)}">Undo</button>` : ""}</p>`;
     // The DOM is only replaced when what it says changed, so a press, a hover or a focus is never
     // lost to a repaint that would draw the same thing.
     if (html === col.dataset.painted && !(add && add.focus)) return;
     col.dataset.painted = html;
+    const previous = $("cr-key-input");
+    const priorPlan = previous?.closest("#cr-setup")?.previousElementSibling?.dataset.plan;
     col.innerHTML = html;
+    const input = $("cr-key-input");
+    if (input && previous && input.closest("[id=cr-setup]").previousElementSibling.dataset.plan === priorPlan) input.value = previous.value;
+    if (previous) previous.value = "";
     paintWho();
     if (add && add.focus) {
       const input = $(multi() || add.cur ? "acc-nu" : "acc-cur") || $("acc-open-signin") || $("acc-try-again");
@@ -489,6 +753,7 @@
     }
   }
   function changeText(c) {
+    if (c.credit) return c.credit;
     if (c.kind === "fable" && c.reason === "fableRoomConfirmed") return "Everyone is back on <b>Fable</b>. There’s still quota left.";
     if (c.kind === "fable") return c.onOpus ? "Rich switched everyone to <b>Opus</b>."
       : c.at >= c.resetsAt ? "Everyone is back on <b>Fable</b>." : "Automatic model switching was turned off.";
@@ -502,6 +767,7 @@
     return `Rich switched to ${name}. ${esc(c.from)} reached ${Math.floor(c.used || 0)}% of its ${c.why === "fiveHour" ? "5-hour limit" : "week"}.`;
   }
   function renderHow() {
+    const cr = credits();
     const fable = view.fableSwitch;
     const rule = !fable ? "" : `<div class="acc-how-sec"><p class="acc-how-h">When Fable is almost used up</p>
       <p class="acc-how-p">${!fable.enabled ? "Automatic model switching is off."
@@ -511,17 +777,17 @@
       <button class="acc-btn acc-btn-quiet" type="button" data-act="fable-settings">Change in Settings</button></div>`;
     const fableRows = (fable?.changes || []).filter(c => c.reason !== "otherAccountWithFable" && c.reason !== "otherAccountWithOpus")
       .map(c => ({ ...c, kind: "fable" }));
-    const changes = source => source.slice().sort((a, b) => b.at - a.at).slice(0, 4);
-    const listChanges = rows => `<ul class="acc-log">${rows.map(c => `<li><time>${esc(ago(c.at))}</time><span>${changeText(c)}</span></li>`).join("")}</ul>`;
+    const changes = source => source.concat(cr.changes).sort((a, b) => b.at - a.at).slice(0, 4);
+    const listChanges = rows => `<ul class="acc-log">${rows.map(c => `<li><time>${esc(c.credit ? (sameDay(c.at, Date.now()) ? clock(c.at) : Date.now() - c.at < 7 * DAY ? day(c.at) : monthDay(c.at)) : ago(c.at))}</time><span>${changeText(c)}</span></li>`).join("")}</ul>`;
     if (!multi()) {
       paintHow(`<h3 class="acc-how-title">When your account fills up</h3>
-        <p class="acc-how-p">When it is nearly used up, Rich <b>pauses the team</b> until it is fresh again. Nothing is lost: everyone picks up right where they left off.</p>
-        <p class="acc-how-p is-soft">Your own conversation with Rich never pauses.</p>
+        <p class="acc-how-p">${cr.on ? "When it is used up, Rich and the team <b>carry on with API credits</b>, then come back to it once it is fresh again. Nothing is lost." : "When it is nearly used up, Rich <b>pauses the team</b> until it is fresh again. Nothing is lost: everyone picks up right where they left off."}</p>
+        <p class="acc-how-p is-soft">Your own conversation with Rich never pauses.</p>${cr.hold}
         <div class="acc-promo"><p class="acc-how-h">Keep the team going with a second account</p>
           <p class="acc-how-p">If you have more than one Claude account, add them all. Rich uses one at a time and switches to the next when it is nearly full, so the team does not have to wait.</p>
           ${add ? "" : `<div><button class="acc-btn acc-btn-primary" type="button" data-act="add-open">${ICON.plus}Add another account</button></div>`}</div>
         ${rule}
-        ${fableRows.length ? `<div class="acc-how-sec"><p class="acc-how-h">Recent changes</p>${listChanges(changes(fableRows))}</div>` : ""}`);
+        ${fableRows.length || cr.changes.length ? `<div class="acc-how-sec"><p class="acc-how-h">Recent changes</p>${listChanges(changes(fableRows))}</div>` : ""}`);
       return;
     }
     const nx = nextAcct(), on = !!view.policy.enabled, choice = on ? view.atThreshold : null;
@@ -530,17 +796,15 @@
     const anyFive = list().some(a => !read(a) || win(a, "five_hour"));
     const rows = changes([...(view.changes || []), ...fableRows]);
     paintHow(`<h3 class="acc-how-title">How Rich uses your accounts</h3>
-      <p class="acc-how-p">Rich uses one account at a time. When its weekly limit is almost used up, he <b>switches to the next one by himself</b>. Nothing stops and nothing is lost.</p>
-      <p class="acc-how-p is-soft">Next is always the account whose week is fresh again soonest, so none of your weekly limit goes to waste. To use a different account first, press Use this one now on it.</p>
+      <p class="acc-how-p">Rich uses one account at a time. When its weekly limit is almost used up, he <b>switches to the next one by himself</b>. ${cr.on ? "When every plan is used up, he carries on with API credits. " : ""}Nothing stops and nothing is lost.</p>
+      <p class="acc-how-p is-soft">Next is always the account whose week is fresh again soonest, so none of your weekly limit goes to waste. To use a different account first, press Use this one now on it.</p>${cr.hold}
       ${!anyFive ? "" : `<div class="acc-how-sec"><p class="acc-how-h" id="acc-five-h">When a 5-hour limit is almost used up</p>
         <div class="acc-choice" role="radiogroup" aria-labelledby="acc-five-h">
           <button class="acc-opt" type="button" role="radio" id="acc-five-pause" data-act="five" data-v="pause" aria-checked="${choice === "pause"}"><span class="acc-radio"></span><span><span class="acc-opt-t">Pause the team until it is fresh again</span><span class="acc-opt-s">The default. Never longer than 5 hours.</span></span></button>
           <button class="acc-opt" type="button" role="radio" id="acc-five-switch" data-act="five" data-v="switch" aria-checked="${choice === "switch"}"><span class="acc-radio"></span><span><span class="acc-opt-t">Switch to ${nx ? esc(nx.label) : "the next account"}</span><span class="acc-opt-s">The team keeps going and uses up the next account's week sooner.</span></span></button>
         </div>${saved ? `<p class="acc-saved" role="status">Saved.</p>` : ""}</div>`}
       ${rule}
-      <div class="acc-how-sec"><p class="acc-how-h">Recent changes</p>
-        ${rows.length ? listChanges(rows)
-          : `<p class="acc-how-p is-soft">Nothing has changed yet.</p>`}</div>`);
+      ${rows.length ? `<div class="acc-how-sec"><p class="acc-how-h">Recent changes</p>${listChanges(rows)}</div>` : ""}`);
   }
   function paintHow(html) {
     if (html === how.dataset.painted) return;
@@ -696,6 +960,7 @@
     if (event.target === sheet) { close(); return; }
     const b = event.target.closest("[data-act]");
     if (!b || b.disabled) return;
+    if (b.dataset.plan || ["link","hold","credit-ok"].includes(b.dataset.act)) { await creditAction(b); return; }
     const id = b.dataset.id;
     switch (b.dataset.act) {
       case "add-open": openAdd(); break;
@@ -726,6 +991,7 @@
   });
   sheet.addEventListener("input", event => { if (add && (event.target.id === "acc-cur" || event.target.id === "acc-nu")) readFields(); });
   sheet.addEventListener("keydown", event => {
+    if (event.target.id === "cr-key-input" && event.key === "Enter") { event.preventDefault(); $("cr-connect")?.click(); return; }
     if (event.target.matches && event.target.matches("#acc-cur, #acc-nu") && event.key === "Enter") { event.preventDefault(); next(); return; }
     if (event.key === "Escape") {
       event.stopPropagation(); event.preventDefault();
@@ -752,6 +1018,8 @@
     load(false).then(() => { if (options && options.add && add) { add.focus = true; render(); } });
   }
   function close() {
+    if ($("cr-key-input")) $("cr-key-input").value = "";
+    setup = null; confirmKey = null;
     if (add && add.id) discard();
     add = null; removeId = null; feedback = null;
     hideAllEmails();

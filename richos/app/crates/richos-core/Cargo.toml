@@ -33,6 +33,7 @@ zstd = { version = "=0.13.3", default-features = false }
 # RichCleaner's Mac catalog uses system SQLite and FTS5, with no bundled runtime or ORM.
 [target.'cfg(target_os = "macos")'.dependencies]
 rusqlite = { version = "=0.32.1", default-features = false }
+security-framework = "3.7"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

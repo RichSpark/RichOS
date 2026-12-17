@@ -15,12 +15,12 @@ Identity is the lockfile, not a date. Regenerate after any dependency change and
 
 | Lockfile | Workspace | sha256 |
 |---|---|---|
-| `richos/app/Cargo.lock` | `richos/app` | `6259e5c00731cfec439df5296dc026b4f125160feb160a9c2979d0e07bfc798a` |
-| `richos/app/crates/richdoctor-core/Cargo.lock` | `richos/app/crates/richdoctor-core` | `08c06118d356d26cb3073dec1ef85fe45130a6f1ab79b357fcb1587b82ea073f` |
-| `richos/app/crates/richdoctor/Cargo.lock` | `richos/app/crates/richdoctor` | `bb20d0ed184473b398ae84d80b7fafe65161bf0e1b51aa72f63e440599aa1c4d` |
+| `richos/app/Cargo.lock` | `richos/app` | `731f3a6533ae13f7fc707f5faa5bd1226783c3a5a74ed3c4b2d2b2ed6dbd2c6d` |
+| `richos/app/crates/richdoctor-core/Cargo.lock` | `richos/app/crates/richdoctor-core` | `298baca0d024a8c17ad799144e9d1421a0045f6d8f3ddc48b6e1b3349987a212` |
+| `richos/app/crates/richdoctor/Cargo.lock` | `richos/app/crates/richdoctor` | `47c495f59f8d110e97bcbde7defa97cd56680647de0af7d27014e4ac3ee45db9` |
 | `richos/app/crates/richos-devtools/Cargo.lock` | `richos/app/crates/richos-devtools` | `6c65c04d1dd1fd3a1241bd481140e306e211ad1f05676536d292854f63b5a3ab` |
 | `richos/app/crates/richos-user-update/Cargo.lock` | `richos/app/crates/richos-user-update` | `118ddf8fa6c5ef1494cfa3a8e12aa7b29fc5ef973ef1253f897f8e0f2674b68c` |
-| `richos/app/src-tauri/Cargo.lock` | `richos/app/src-tauri` | `576f4dd1ba7f784b2b836eae35efbefb39d53f976f8ce24cc3296c85d89770fd` |
+| `richos/app/src-tauri/Cargo.lock` | `richos/app/src-tauri` | `2ea95555d2e85aac83a3229b823443679accc1a143f91753a0584fd33e20f7d0` |
 | `richos/mobile/conformance/verifier/Cargo.lock` | `richos/mobile/conformance/verifier` | `8036e74423f9ef07b0d595dca1b305e4319f85a9ba03b56ffc54c1433034f2f6` |
 | `richos/tools/native-claude-stdio/Cargo.lock` | `richos/tools/native-claude-stdio` | `3f99c5fc84319ab96697e7c2086644362f6d472ebd7825425753e52e0a43380e` |
 | `richos/tools/richfiles/archive/Cargo.lock` | `richos/tools/richfiles/archive` | `9abfc715f8ad400827fb993025c80d012dee7b71fe06792ffd09feb95c82c36f` |
@@ -197,9 +197,9 @@ It is also worth stating what carries the offer-versus-obligation distinction: m
 | `const-oid` | 0.10.2 | `Apache-2.0 OR MIT` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/crates/richos-user-update`, `richos/app/src-tauri` |
 | `constant_time_eq` | 0.1.5 | `CC0-1.0` | yes | `richos/app`, `richos/app/src-tauri` |
 | `cookie` | 0.18.3 | `MIT OR Apache-2.0` | yes | `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
-| `core-foundation` | 0.10.1 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
+| `core-foundation` | 0.10.1 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/src-tauri` |
 | `core-foundation` | 0.9.4 | `MIT OR Apache-2.0` | yes | `richos/app/src-tauri` |
-| `core-foundation-sys` | 0.8.7 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
+| `core-foundation-sys` | 0.8.7 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/src-tauri` |
 | `core-graphics` | 0.25.0 | `MIT OR Apache-2.0` | yes | `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `core-graphics-types` | 0.2.0 | `MIT OR Apache-2.0` | yes | `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `core_affinity` | 0.8.3 | `MIT/Apache-2.0` | yes | `richos/app`, `richos/app/src-tauri` |
@@ -674,8 +674,8 @@ It is also worth stating what carries the offer-versus-obligation distinction: m
 | `schemars` | 1.2.2 | `MIT` | yes | `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `schemars_derive` | 0.8.22 | `MIT` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `scopeguard` | 1.2.0 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
-| `security-framework` | 3.7.0 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
-| `security-framework-sys` | 2.17.0 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
+| `security-framework` | 3.7.0 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/src-tauri` |
+| `security-framework-sys` | 2.17.0 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/src-tauri` |
 | `seedable_hash` | 0.1.7 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/src-tauri` |
 | `selectors` | 0.36.1 | `MPL-2.0` | yes | `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `self_cell` | 1.3.0 | `Apache-2.0 OR GPL-2.0-only` | yes | `richos/app`, `richos/app/src-tauri` |

@@ -48,6 +48,9 @@ pub enum Target {
 const ALLOWED: &[(&str, Target)] = &[
     ("richos.ceo/richbrief/privacy", Target::Page("https://richos.ceo/richbrief/privacy")),
     ("www.anthropic.com/legal/privacy",Target::Page("https://www.anthropic.com/legal/privacy")),
+    ("claude.ai/settings/billing", Target::Page("https://claude.ai/settings/billing")),
+    ("platform.claude.com/settings/keys", Target::Page("https://platform.claude.com/settings/keys")),
+    ("platform.claude.com/spending/billing", Target::Page("https://platform.claude.com/spending/billing")),
     ("claude.ai/new#settings/usage", Target::Page("https://claude.ai/new#settings/usage")),
     // The setup sheet's "sign up there first and pick the Ultra tier" link (CEO, 2026-10-08).
     ("claude.com/pricing", Target::Page("https://claude.com/pricing")),
@@ -274,7 +277,10 @@ mod tests {
         assert!(richpass_page.contains(&format!("target: \"{richpass}\"")));
         assert!(html.contains(&format!("title=\"{richpass}\" data-rp=\"why\"")));
         assert_eq!(resolve(richpass), Some(Target::Page("https://github.com/RichSpark/RichOS/tree/main/richos/tools/richpass")));
-        assert_eq!(ALLOWED.len(), 12, "the allowlist grew or shrank without this test being told");
+        assert_eq!(resolve("claude.ai/settings/billing"), Some(Target::Page("https://claude.ai/settings/billing")));
+        assert_eq!(resolve("platform.claude.com/settings/keys"), Some(Target::Page("https://platform.claude.com/settings/keys")));
+        assert_eq!(resolve("platform.claude.com/spending/billing"), Some(Target::Page("https://platform.claude.com/spending/billing")));
+        assert_eq!(ALLOWED.len(), 15, "the allowlist grew or shrank without this test being told");
     }
 
     /// **AN ADDRESS OUTSIDE THE LIST IS REFUSED** — the check the brief asks for, over the near

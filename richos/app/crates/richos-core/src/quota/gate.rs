@@ -64,6 +64,13 @@ fn decide_call(state: &Path, account: Option<&str>, helper: bool, now: u64) -> (
     let Ok(view) = read_json::<View>(&state.join("claude-quota.json")) else {
         return (Admission::Unknown, None);
     };
+    // A key-backed provider has no subscription window. Let running
+    // helpers on the previous lease drain too, or Stu cannot rotate.
+    if let Some(id) = account {
+        if super::credits::is_api(id) || (helper && view.api_credits.selected.is_some()) {
+            return (Admission::Ready, None);
+        }
+    }
     let carries_on = helper && view.accounts.len() > 1 && account.is_some_and(|id|
         view.moving.as_ref().is_some_and(|m| m.from == id)
             || view.leaving.iter().any(|left| left == id)

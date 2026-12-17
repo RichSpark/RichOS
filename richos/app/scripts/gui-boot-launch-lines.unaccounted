@@ -24,6 +24,17 @@
 [richos]   looked in {}
 [richos]   looked in {} ({})
 [richos]   passed over {} ({}) — {}
+# The boot fixture has no connected Console key or refused worker. A
+# fallback here would be unexpected, as would a failure to save its state.
+[richos] API cost baseline unavailable
+[richos] API credit failure could not be published
+[richos] API credits history unavailable
+[richos] API key rollback failed in Keychain
+[richos] API session cost unavailable
+[richos] Claude API fallback selected for provider launch
+[richos] Claude API fallback stop could not be saved
+[richos] Claude API fallback stopped: {}
+[richos] worker continuation could not be saved: {}
 [richos] Codex ownership repair held: {}
 [richos] Codex watch: its sink was already set
 [richos] Codex watch: not watching yet, the engine is not verified ({})

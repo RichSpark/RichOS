@@ -195,8 +195,15 @@ function planChecks(run, browser) {
     let page = await open("dark", one(86, 47));
     await sheet(page);
     assertEqual(await text(page, "#acc-title"), "Claude accounts");
-    assertEqual(await texts(page, ".acc-name"), ["Your Claude account"]);
-    assertEqual(await texts(page, ".acc-pill"), ["In use now"]);
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-name"), ["Your Claude account"]);
+    assertEqual(await text(page, ".cr-card .acc-pill"), "Off");
+    await page.click(".cr-card .quota-switch");
+    assertEqual(await page.locator("#cr-key-input").getAttribute("type"), "password");
+    assertEqual(await text(page, ".cr-warn-h"), "A key can spend everything in its organization");
+    await page.click("#cr-connect");
+    assert((await text(page, ".cr-setup .acc-err")).startsWith("Paste the key first."));
+    await page.click('[data-act="setup-cancel"]');
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-pill"), ["In use now"]);
     assertEqual(await texts(page, '.acc-meter[data-k="week"] .acc-meter-label, .acc-meter[data-k="five"] .acc-meter-label'), ["Weekly limit", "5-hour limit"]);
     assertEqual(await text(page, '.acc-meter[data-k="week"] .acc-meter-num'), "86%used");
     assert((await text(page, '.acc-meter[data-k="week"] .acc-meter-when')).startsWith("Fresh again "), "Fresh again <when>");
@@ -205,8 +212,8 @@ function planChecks(run, browser) {
     await release(page);
     page = await open("dark", two([58, 72], [0, 12]));
     await sheet(page);
-    assertEqual(await texts(page, ".acc-name"), ["Home", "Work"]);
-    assertEqual(await texts(page, ".acc-pill"), ["In use now", "Next"]);
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-name"), ["Home", "Work"]);
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-pill"), ["In use now", "Next"]);
     assertEqual(await text(page, ".acc-handover"), "Then Work, when Home is nearly full");
     assertEqual(await text(page, '.acc-card[data-id="2"] .acc-meter[data-k="five"] .acc-meter-when'), "Not used in the last 5 hours");
     assertEqual(await page.locator('.acc-card[data-id="1"] .acc-acts button').allInnerTexts(), [], "the one in use has nothing to press, and Account 1 is never removed here");
@@ -256,7 +263,7 @@ function planChecks(run, browser) {
     assert(await page.locator("#set-accounts-state.is-attention").isVisible(), "the row says it in gold");
     await page.click("#set-accounts-open");
     await page.waitForSelector("#accounts-sheet:not([hidden]) .acc-card");
-    assertEqual(await texts(page, ".acc-pill"), ["Not signed in"]);
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-pill"), ["Not signed in"]);
     assertEqual(await text(page, ".acc-note"), "This account is not signed in on this Mac, so Rich cannot answer you yet. Sign in here.");
     assert(await page.locator('#accounts-sheet [data-act="sign-one"]').isVisible(), "Sign in is on the card");
     assert(!(await text(page, "#accounts-sheet")).includes("No reading yet"), "never No reading yet");
@@ -283,7 +290,7 @@ function planChecks(run, browser) {
     await menu(page);
     await page.click("#set-accounts-open");
     await page.waitForSelector("#accounts-sheet:not([hidden]) .acc-card");
-    assertEqual(await texts(page, ".acc-pill"), ["In use now"]);
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-pill"), ["In use now"]);
     assertEqual(await text(page, ".acc-note"), SIGNED_IN_NO_LIMITS);
     assertEqual(await page.locator('#accounts-sheet [data-act="sign-one"], #accounts-sheet [data-act="sign"]').count(), 0, "no Sign in for a signed-in account");
     assertEqual(await page.locator("#accounts-sheet .acc-card .acc-meter").count(), 0, "no empty meters");
@@ -343,7 +350,7 @@ function planChecks(run, browser) {
     await sheet(page);
     await page.click('[aria-label="Use Work now"]');
     await page.waitForFunction(() => document.querySelector(".acc-card").dataset.id === "2");
-    assertEqual(await texts(page, ".acc-name"), ["Work", "Home"]);
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-name"), ["Work", "Home"]);
     assertEqual(await text(page, ".acc-feedback"), "Rich now uses Work. Home is next. Undo");
     assertEqual((await texts(page, ".acc-log li"))[0].replace(/^\S+ \S+ /, ""), "You chose Work.");
     await page.click('.acc-feedback [data-act="undo"]');
@@ -372,7 +379,7 @@ function planChecks(run, browser) {
       await page.click('[aria-label="Use Work now"]');
       await page.waitForSelector(".acc-feedback");
       assertEqual(await text(page, ".acc-feedback"), "Can't move yet: work is still running on Home. Undo", theme + ": a blocked move");
-      assertEqual(await texts(page, ".acc-name"), ["Home", "Work"], theme + ": the work still runs on Home");
+      assertEqual(await texts(page, ".acc-card[data-id] .acc-name"), ["Home", "Work"], theme + ": the work still runs on Home");
       said.push(theme + ": " + await text(page, ".acc-feedback"));
       await release(page);
       page = await open(theme, two([58, 72], [0, 12], { working: { "1": ["team"] } }), { moveWaits: "pending" });
@@ -415,7 +422,7 @@ function planChecks(run, browser) {
     assertEqual(await page.evaluate(() => window.__accountCalls.find(c => c.cmd === "claude_account_add")), { cmd: "claude_account_add", label: "Work", currentLabel: "Home" });
     await page.waitForSelector(".acc-feedback");
     assertEqual(await text(page, ".acc-feedback"), "Work is ready. Rich switches to it when Home is nearly full.");
-    assertEqual(await texts(page, ".acc-name"), ["Home", "Work"]);
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-name"), ["Home", "Work"]);
     assert((await texts(page, ".acc-log li")).some(t => t.endsWith("You added Work.")), "Recent changes");
     await release(page);
     return "named Home and Work, signed in, Work ready";
@@ -431,8 +438,8 @@ function planChecks(run, browser) {
     await page.waitForSelector("#acc-try-again");
     // The account being added is not a card until its sign-in is the right one: the 2026-10-06
     // VM walk drew Work as "Next" with Use this one now while this screen said it was not added.
-    assertEqual(await page.locator(".acc-card").count(), 1, "the account being added is not a card yet");
-    assertEqual(await text(page, ".acc-card .acc-name"), "Home", "the one card has the name step 1 gave it");
+    assertEqual(await page.locator(".acc-card[data-id]").count(), 1, "the account being added is not a card yet");
+    assertEqual(await text(page, ".acc-card[data-id] .acc-name"), "Home", "the one card has the name step 1 gave it");
     assertEqual(await text(page, ".acc-add-title"), "That is the account you already use");
     assert((await text(page, "#acc-add")).includes("You signed in as Home again. To add Work, sign in with your other Claude account."));
     assert((await text(page, "#acc-add")).includes("In your browser, sign out of Claude first, then press Try again."));
@@ -450,7 +457,7 @@ function planChecks(run, browser) {
     await page.click('#acc-add [data-act="add-cancel"]');
     await page.waitForFunction(() => window.__accountCalls.some(c => c.cmd === "claude_account_discard"));
     await page.waitForSelector(".acc-slot");
-    assertEqual(await page.locator(".acc-card").count(), 1, "back to one account");
+    assertEqual(await page.locator(".acc-card[data-id]").count(), 1, "back to one account");
     await release(page);
     return "same-account screen, Try again to ready; Cancel discards";
   });
@@ -470,8 +477,8 @@ function planChecks(run, browser) {
     assert((await text(page, ".acc-banner-body")).startsWith("Why: Home had used 99% of its weekly limit. It is fresh again "), await text(page, ".acc-banner-body"));
     assert((await text(page, ".acc-banner-body")).endsWith("Nothing stopped and the team carried on."));
     assertEqual((await texts(page, ".acc-log li"))[0], `${clock(at)} Rich switched to Work. Home reached 99% of its week.`);
-    assertEqual(await texts(page, ".acc-name"), ["Work", "Home"], "the one in use now is on top");
-    assertEqual(await texts(page, ".acc-pill"), ["In use now", "Next"]);
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-name"), ["Work", "Home"], "the one in use now is on top");
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-pill"), ["In use now", "Next"]);
     await page.click('.acc-banner [data-act="banner-ok"]');
     await page.waitForFunction(() => !document.querySelector(".acc-banner"));
     await release(page);
@@ -495,8 +502,8 @@ function planChecks(run, browser) {
     await page.waitForFunction(() => document.getElementById("set-accounts-state").textContent === "Switching to Work");
     await page.click("#set-accounts-open");
     await page.waitForSelector("#accounts-sheet:not([hidden]) .acc-card");
-    assertEqual(await texts(page, ".acc-name"), ["Home", "Work"], "the account the work still runs on comes first");
-    assertEqual(await texts(page, ".acc-pill"), ["Still in use", "Switching to this one"]);
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-name"), ["Home", "Work"], "the account the work still runs on comes first");
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-pill"), ["Still in use", "Switching to this one"]);
     assertEqual(await text(page, '.acc-card[data-id="2"] .acc-note'), "Rich is working on this one now. The team moves here once it finishes the step it is on.");
     assertEqual(await text(page, '.acc-card[data-id="1"] .acc-note'), "The team is finishing the step it is on here, then moves to Work.");
     assertEqual(await page.locator(".acc-handover").count(), 0, "no Then line while the move is under way");
@@ -507,7 +514,7 @@ function planChecks(run, browser) {
     await page.waitForFunction(() => document.getElementById("set-accounts-state").textContent === "Can't move yet: work is still running on Home");
     await page.click("#set-accounts-open");
     await page.waitForSelector("#accounts-sheet:not([hidden]) .acc-card");
-    assertEqual(await texts(page, ".acc-name"), ["Home", "Work"]);
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-name"), ["Home", "Work"]);
     assertEqual(await text(page, '.acc-card[data-id="1"] .acc-note'), "Can't move yet: work is still running on Home. The team is finishing the step it is on here, then moves to Work.");
     await release(page);
     page = await open("dark", two([64, 99], [6, 4], { inUse: "1", working: { "1": ["rich"], "2": ["team"] }, moving: { from: "1", to: "2", blocked: false } }));
@@ -521,8 +528,8 @@ function planChecks(run, browser) {
     await page.waitForFunction(() => document.getElementById("set-accounts-state").textContent === "Using Work");
     await page.click("#set-accounts-open");
     await page.waitForSelector("#accounts-sheet:not([hidden]) .acc-card");
-    assertEqual(await texts(page, ".acc-name"), ["Work", "Home"]);
-    assertEqual((await texts(page, ".acc-pill"))[0], "In use now");
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-name"), ["Work", "Home"]);
+    assertEqual((await texts(page, ".acc-card[data-id] .acc-pill"))[0], "In use now");
     await release(page);
     return "Home first and Still in use / Switching to Work; Can't move yet; then Work In use now";
   });
@@ -586,7 +593,7 @@ function planChecks(run, browser) {
     await page.click("#acc-remove-yes");
     await page.waitForSelector(".acc-feedback");
     assertEqual(await text(page, ".acc-feedback"), "Work is removed from RichOS. You can add it back any time.");
-    assertEqual(await texts(page, ".acc-name"), ["Home"]);
+    assertEqual(await texts(page, ".acc-card[data-id] .acc-name"), ["Home"]);
     await release(page);
     return "removed";
   });

@@ -2907,7 +2907,9 @@ impl Spine {
                         self.ledger.interrupt_turn(turn_id,&error.to_string())?;
                         self.raise_quota_notices(Some(thread_id));
                         self.emit(StreamEvent::TurnError{thread_id:thread_id.into(),turn_id:turn_id.into(),
-                            reason:"Continuing on the next Claude account.".into(),at:now_millis()});
+                            reason:if crate::quota::credits::is_api(&quota.billing_account().id) {
+                                "Continuing with Claude API credits."
+                            } else { "Continuing on the next Claude account." }.into(),at:now_millis()});
                         self.emit_live(self.turn_status_event(binding,turn_id,TurnStatus::Recovering,None));
                         return self.retry_saved_input(turn_id,binding,text,std::time::Duration::ZERO);
                     }

@@ -234,7 +234,7 @@ pub fn collect(category: Category, scope: &Scope, ctx: &Context, used: u64) -> V
         ],
         Category::Richscribe => vec![richscribe(scope, ctx, &mut budget)],
         Category::RichFinder => vec![richfinder_timing(scope, ctx, &mut budget)],
-        Category::ClaudeAvailability => vec![claude_availability(scope)],
+        Category::ClaudeAvailability => vec![claude_availability(scope), api_credits(scope,ctx,&mut budget)],
     }
 }
 
@@ -1224,6 +1224,34 @@ pub fn sign_in_words(state: &richos_core::provider_auth::AuthState) -> &'static 
     }
 }
 
+// Whitelist aggregate routing facts. Never forward the account list,
+// credential references, provider text or any part of a Keychain entry.
+fn api_credits(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
+    let source = "Claude API credits";
+    let category = Category::ClaudeAvailability;
+    let root = scope.data_root();
+    let read = match read_source(&root, &root.join("engine-state/claude-quota.json"), scope, budget, false) {
+        Ok(read) => read,
+        Err(status) => return unread(category, source, status),
+    };
+    #[derive(serde::Deserialize)]
+    struct Snapshot {
+        #[serde(rename = "apiCredits")]
+        credits: richos_core::quota::credits::Status,
+    }
+    let Ok(snapshot) = serde_json::from_str::<Snapshot>(&read.text) else {
+        return unread(category, source, if read.truncated {Status::Truncated} else {Status::Unsupported});
+    };
+    let mut item = Item::new(category,source).expect("random source");
+    item.input_bytes = read.bytes;
+    let status = snapshot.credits;
+    let enabled = status.connections.values().filter(|c| c.enabled).count();
+    let reasons: Vec<_> = status.connections.values().filter_map(|c| c.stopped).take(8).collect();
+    let summary = format!("API credits enabled on {enabled} plans. Selected {}. Recorded stops {reasons:?}.",status.selected.is_some());
+    item.summary = summary.clone();
+    finish(item,&summary,ctx,read.truncated)
+}
+
 fn claude_availability(scope: &Scope) -> Item {
     let mut item = Item::new(Category::ClaudeAvailability, "Claude Code").expect("random source");
     item.coverage = Coverage::Current;
@@ -1248,6 +1276,22 @@ fn claude_availability(scope: &Scope) -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_credits_health_excludes_private_fields() {
+        let h = home();
+        let scope = scope(&h.0, Window::around(T));
+        let read = |used| collect(Category::ClaudeAvailability,&scope,&Context::default(),used).pop().unwrap();
+        assert_eq!(read(0).status,Status::Absent);
+        let root=scope.data_root();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("claude-api-credits.json"),r#"{"1":{"enabled":true,"route":"api-private","stopped":"invalidKey"}}"#).unwrap();
+        let service=richos_core::quota::Service::open(&root).unwrap();
+        assert_eq!(service.view().api_credits.connections.len(),1);
+        let item=read(0);
+        assert!(item.text.contains("InvalidKey") && !item.text.contains("private"));
+        assert_eq!(read(REPORT_INPUT_CAP).status,Status::Truncated);
+    }
 
     #[test]
     fn suite_memory_support_collects_capture_health() {

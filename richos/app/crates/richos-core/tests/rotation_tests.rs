@@ -149,7 +149,7 @@ struct AccountFactory {
 }
 impl LeaseFactory for AccountFactory {
     fn spawn(&self) -> Result<Box<dyn Cognition>, CognitionError> {
-        let account = self.quota.lease_account().id;
+        let account = self.quota.billing_account().id;
         let mut spawned = self.spawned.lock().unwrap();
         spawned.push(account.clone());
         Ok(Box::new(AccountLease {
@@ -516,6 +516,38 @@ fn the_switch_is_complete_only_once_no_conversation_is_still_on_the_old_account(
 /// Account 1 is refused mid-turn with the error `native.rs` writes for any of the three real
 /// signals. The account is marked gone, Work is put in use, and his prompt is re-served on a
 /// fresh lease under Work: one clean exchange, the failed turn superseded and kept on disk.
+#[test]
+fn api_credits_rich_replays_once_and_returns_to_plan() {
+    let dir = std::env::temp_dir().join(format!("credits-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let route = format!("api-{}", uuid::Uuid::new_v4());
+    std::fs::write(dir.join("claude-api-credits.json"),serde_json::json!({
+        "1":{"enabled":true, "route":route}
+    }).to_string()).unwrap();
+    let quota = Arc::new(richos_core::quota::Service::open(&dir).unwrap());
+    let (path, ledger) = tmp_ledger("credits-backstop");
+    let mut spine = support::spine(ledger);
+    let thread = spine.create_thread("General", &femcboost()).unwrap();
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let spawned = Arc::new(Mutex::new(Vec::new()));
+    let refusal = richos_core::claude_accounts::usage_limit_error(Some(4_070_908_800_000), "[\"You've hit your session limit\"]");
+    spine.attach_lease(Box::new(AccountLease { session_id: "sess-account-1".into(), account: "1".into(),
+        streamed: Arc::new(Mutex::new(None)), fail_with: Some(refusal), prompts: prompts.clone() }));
+    spine.set_lease_factory(Box::new(AccountFactory { quota: quota.clone(), spawned: spawned.clone(),
+        streamed: Arc::new(Mutex::new(None)), prompts: prompts.clone() }));
+
+    spine.submit_prompt("Draft the board update", Source::Text).unwrap();
+
+    assert_eq!(quota.billing_account().id,route);
+    assert_eq!(prompts.lock().unwrap().iter().map(|(a,_)|a.clone()).collect::<Vec<_>>(),["1",&route]);
+    assert_eq!(spine.messages(&thread).unwrap().len(),2);
+    quota.accounts.reset_used("1").unwrap();
+    spine.submit_prompt("Continue", Source::Text).unwrap();
+    assert_eq!(prompts.lock().unwrap().last().unwrap().0,"1");
+    drop(std::fs::remove_file(path));
+    drop(std::fs::remove_dir_all(dir));
+}
+
 #[test]
 fn a_turn_cut_by_a_usage_limit_is_re_served_under_the_next_account() {
     let (dir, quota) = two_accounts("backstop", 40.);
