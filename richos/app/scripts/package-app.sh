@@ -1619,7 +1619,7 @@ fi
 # on the build machine. Every byte in this signed resource is public.
 install -m 644 "$here/../ui/assets/app-icons/richbrief-128.png" "$app_bundle/Contents/Resources/RichBrief.png" || exit 1
 install -m 644 "$here/../ui/fonts/Inter-Variable.woff2" "$here/../ui/fonts/Newsreader-Regular.woff2" "$app_bundle/Contents/Resources/" || exit 1
-python3 - "$app_bundle/Contents/Resources" <<'PYCALENDAR' || exit 1
+python3 - "$app_bundle/Contents/Resources" "$intent" <<'PYCALENDAR' || exit 1
 import json, os, re, sys
 from pathlib import Path
 
@@ -1636,7 +1636,12 @@ if source or approved:
             raise ValueError()
     except (KeyError, ValueError, OSError, TypeError):
         sys.exit("RichBrief requires a Google Desktop client matching the approved release ID.")
-    target.write_text(json.dumps({"installed": {"client_id": cid, "client_secret": secret}}))
+    registration = {"installed": {"client_id": cid, "client_secret": secret}}
+    if os.environ.get("RICHBRIEF_GOOGLE_TESTING") == "1":
+        if sys.argv[2] != "nightly":
+            sys.exit("RichBrief testing registration is only for nightly builds.")
+        registration["testing"] = True
+    target.write_text(json.dumps(registration))
 else:
     print("RichBrief: no Google Desktop registration supplied. New Google connections unavailable.")
 # Microsoft native clients have only a public application ID.

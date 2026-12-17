@@ -163,6 +163,8 @@ button.rb-choice:hover .rb-link { color: var(--gold-text); }
 .rb-cal-srcs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }   /* three in one row, never two and one */
 @media (max-width: 900px) { .rb-cal-srcs { grid-template-columns: 1fr; } }
 .rb-cal-source { gap: 4px; padding: 13px 16px 14px; }
+.rb-cal-source[aria-disabled="true"] { background: transparent; border-color: var(--line-soft); }
+.rb-cal-picks > .rb-cal-pick:only-child { grid-column: 1 / -1; }
 .rb-cal-source.is-sel { border-color: var(--gold); box-shadow: inset 0 0 0 1px var(--gold); }
 .rb-opt .rb-cal-source .rb-choice-h { gap: 8px; }
 .rb-cal-source .rb-choice-h .rb-pill { margin-left: 0; }

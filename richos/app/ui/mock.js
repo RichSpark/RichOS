@@ -1948,7 +1948,7 @@
   // MEETING NOTES (round 25, src-tauri meetings.rs): `meeting_state` in the app's shape. Available,
   // not paused, nothing recording, as a fresh install opens; `preset.meetingNotes` overrides any
   // fact, `__RICHOS_MOCK__.meetingSet` changes them later and sends `meeting-state`, as the app does.
-  const meetingNotes = Object.assign({ available: true, paused: false, recording: false, startedAt: null, processing: null },
+  const meetingNotes = Object.assign({ calendarSetup: { google:true, microsoft:true }, available: true, paused: false, recording: false, startedAt: null, processing: null },
     preset.meetingNotes || {});
   const meetingCalls = [];
   // API-EQUIVALENT TOKEN SPEND (round 22.1, `spend.js`): `spend_view` and `spend_live`, in the shape
