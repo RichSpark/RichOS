@@ -636,6 +636,15 @@ else
   bad "L1 an untested shell module is UNCOVERED" "exit $L1_RC: $(tr '\n' ' ' < "$WORK/l1.out")"
 fi
 
+# Both the branch and the merge must check new roads to a model send.
+run_pf "$WORK/l2.out" --gate --paths richos/app/src-tauri/src/meetings/inline.rs
+TURN_CHECK='cargo test -p richos-core --test turn_gate_callers'
+if grep -qF -- "$TURN_CHECK" "$WORK/l1.out" && grep -qF -- "$TURN_CHECK" "$WORK/l2.out"; then
+  ok "L2 shell changes select the core turn gate on the branch and at merge"
+else
+  bad "L2 missing turn gate for a new shell file or a nested module at merge"
+fi
+
 # -----------------------------------------------------------------------------------------
 # M. THE MERGE GATE'S SELECTION (--gate, 2026-09-30). The land of zach-opus-lander1 (88943d1b)
 #    changed three mega-lander files and its merge ran make-engine-asset (packaging), gui-boot
