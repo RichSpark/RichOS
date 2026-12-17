@@ -462,6 +462,8 @@ fn richbrief_prompt_log(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item 
     let source = "RichBrief prompt decisions";
     let root = scope.logs_root();
     let mut records = Vec::new();
+    let window = Window { start: scope.window.start / 1000 * 1000, ..scope.window };
+    let mut earlier_setup = None;
     let mut input_bytes = 0;
     let mut truncated = false;
     let mut missing = Status::Absent;
@@ -481,7 +483,11 @@ fn richbrief_prompt_log(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item 
                         let fields: serde_json::Value = serde_json::from_str(raw).ok()?;
                         let (google, testing, microsoft) = (fields["google"].as_bool()?,
                             fields["googleTesting"].as_bool()?, fields["microsoft"].as_bool()?);
-                        return Some((at, format!("{stamp} Calendar setup: Google={google} testing={testing} Outlook={microsoft}")));
+                        let setup = format!("{stamp} Calendar setup: Google={google} testing={testing} Outlook={microsoft}");
+                        if at < window.start {
+                            earlier_setup = Some(setup.clone());
+                        }
+                        return Some((at, setup));
                     }
                     if let Some((_, event)) = rest.split_once(" [richos] RichBrief calendar: ") {
                         let fields: serde_json::Value = serde_json::from_str(event).ok()?;
@@ -513,7 +519,6 @@ fn richbrief_prompt_log(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item 
     if input_bytes == 0 {
         return unread(Category::Configuration, source, missing);
     }
-    let window = Window { start: scope.window.start / 1000 * 1000, ..scope.window };
     let (selected, coverage) = pick(&records, |(at, _)| Some(*at), &window, 12);
     let mut item = Item::new(Category::Configuration, source).expect("random source");
     item.input_bytes = input_bytes;
@@ -524,8 +529,17 @@ fn richbrief_prompt_log(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item 
         Coverage::MostRecent => "The most recent RichBrief prompt decisions.",
         _ => "The launch log contains no RichBrief prompt decisions.",
     }.into();
-    truncated |= selected.len() > 80;
-    let text: Vec<_> = selected.into_iter().rev().take(80).rev().map(|(_, line)| line).collect();
+    // A Mac may run for days between launches. Keep the last pre-window setup
+    // as dated context only. Never use a later launch to explain an incident.
+    let mut text = Vec::new();
+    if coverage == Coverage::InWindow {
+        if let Some(line) = earlier_setup {
+            text.push(format!("Before window: {line}"));
+        }
+    }
+    let limit = 80 - text.len();
+    truncated |= selected.len() > limit;
+    text.extend(selected.into_iter().rev().take(limit).rev().map(|(_, line)| line));
     finish(item, &text.join("\n"), ctx, truncated || missing != Status::Absent)
 }
 
@@ -1357,6 +1371,26 @@ mod tests {
         assert!(prompts.text.contains("Apple guests: partial") && !prompts.text.contains("private@example.test"));
         assert!(prompts.text.contains("Zoom") && prompts.text.contains("app_input_with_playback"));
         assert!(!prompts.text.contains("Old app") && !prompts.text.contains("Private title"));
+    }
+
+    #[test]
+    fn richbrief_long_session_keeps_only_the_preceding_setup_as_context() {
+        let h = home();
+        let root = h.0.join("Library/Logs/RichOS");
+        let setup = |at, google| format!(
+            "{} RichOS 1.3.16 pid 4 [richos] RichBrief calendar setup: {{\"google\":{google},\"googleTesting\":{google},\"microsoft\":true,\"extra\":\"hidden\"}}\n",
+            crate::util::utc_stamp(at));
+        let before = T - 86_400_000;
+        write(&root.join("launch.log.1"), &(setup(before - 1000, true) + &setup(before, false)));
+        write(&root.join("launch.log"), &format!(
+            "{} RichOS 1.3.16 pid 4 [richos] RichBrief calendar: {{\"stage\":\"unavailable\",\"change\":false,\"attempt\":1,\"elapsedMs\":0}}\n{}",
+            crate::util::utc_stamp(T), setup(T + 86_400_000, true)));
+        let items = collect(Category::Configuration, &scope(&h.0, Window::around(T)), &Context::default(), 0);
+        let item = items.iter().find(|item| item.source == "RichBrief prompt decisions").unwrap();
+        assert_eq!(item.coverage, Coverage::InWindow);
+        assert_eq!(item.observed_at, Some(T));
+        assert!(item.text.contains("Before window:") && item.text.contains("Google=false testing=false Outlook=true"));
+        assert!(item.text.contains("unavailable") && !item.text.contains("hidden") && !item.text.contains("Google=true"));
     }
 
     #[test]

@@ -684,7 +684,13 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
         _ => return Err("The calendar changed. Try again.".into()),
     };
     let local_change = action == "access" && covers(inner.help, manage);
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     if consent && !local_change && !m.calendar_setup.available(&vendor) {
+        diagnostic(&Connection {
+            vendor, stage: Stage::Unavailable, changing: change,
+            attempt: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            started: Some(Instant::now()), ..Connection::default()
+        });
         return Err("Choose another calendar in RichBrief settings.".into());
     }
     set_resume(&m, &mut inner, None)?;
@@ -714,7 +720,6 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
     } else {
         inner.help.calendar_slot
     };
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     inner.connect = Connection {
         vendor,
