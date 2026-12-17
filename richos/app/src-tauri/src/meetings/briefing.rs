@@ -5,8 +5,8 @@ use crate::call_filing_host::linked::Linked;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-// Keep private automatic summaries off until evidence, volume and guest checks pass.
-pub(super) const RELEASED: bool = false;
+// Automatic meeting preparation and its dependent daily briefing ship together.
+pub(super) const RELEASED: bool = true;
 
 const INSTRUCTION: &str = include_str!("lead-instruction.txt");
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone, Copy)]
