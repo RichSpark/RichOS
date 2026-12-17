@@ -17,9 +17,10 @@ RULE = HERE.parent / "ui" / "oxford-comma.js"
 NODE = shutil.which("node")
 
 
-def fix(path, content):
+def fix(path, content, kind=None):
     """The fixed content, or None when the fixer leaves the file alone."""
-    done = subprocess.run([NODE, str(FIXER), "--json"], input=json.dumps({"files": [{"path": path, "content": content}]}),
+    entry = {"path": path, "content": content, "kind": kind}
+    done = subprocess.run([NODE, str(FIXER), "--json"], input=json.dumps({"files": [entry]}),
                           capture_output=True, text=True, timeout=60)
     if done.returncode:
         raise AssertionError(done.stderr)
@@ -64,6 +65,19 @@ class UiText(unittest.TestCase):
         rs = 'fn f() -> Result<(), String> {\n    Err("I could not open it, and nothing changed.".into())\n}\n'
         self.assertEqual(fix("richos/app/src-tauri/src/main.rs", rs), rs.replace("it, and", "it and"))
         self.assertIsNone(fix("richos/app/ui/tests/dialect.js", 'const a = "Saved, and kept.";\n'))
+
+    def test_a_design_mockup_outside_richos_loses_it(self):
+        # CEO, 2026-12-17: the rule is permanently on for every RichOS design. The design record's
+        # commit hook sends its round files with a "kind"; code, comments and style keep commas.
+        page = ('<p title="Red, or blue">Mail, notes, and files</p><!-- a, and b -->\n'
+                '<style>a, or b {}</style><script>const s = "Calm, quiet, and fast"; // x, and y\n</script>\n')
+        self.assertEqual(fix("design/mockups/rounds/round-1/index.html", page, "html"),
+                         page.replace("Red, or", "Red or").replace("notes, and", "notes and")
+                         .replace("quiet, and", "quiet and"))
+        copy = 'export const COPY = ["Plan, build, and ship"]; // a, and b\n'
+        self.assertEqual(fix("design/mockups/rounds/round-1/build/copy.js", copy, "js"),
+                         copy.replace("build, and", "build and"))
+        self.assertIsNone(fix("design/mockups/rounds/round-1/index.html", page))
 
 
 class Display(unittest.TestCase):
