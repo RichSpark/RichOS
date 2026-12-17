@@ -306,6 +306,8 @@ const UNASKED: &[(&str, &str)] = &[
     ("src-tauri/src/main.rs::send_message", "HIS WORDS: the composer's send command"),
     ("src-tauri/src/meetings/inline.rs::meeting_question_send",
         "HIS WORDS: the recording panel submits his typed question through send_message after checking the live call and company. Spine::deliver asks the rule"),
+    ("src-tauri/src/meetings/inline.rs::meeting_blindside",
+        "HIS PRESS: only the Earlier calls button asks this question. After checking the prompt and company, send_message marks it pressed via submit_pressed_prompt_to. Spine::deliver asks the rule"),
     ("src-tauri/src/main.rs::start_voice_capture", "HIS WORDS: the voice command he started"),
     ("src-tauri/src/main.rs::run_the_spoken_turn", "HIS WORDS: what he just said"),
     ("crates/richos-core/src/spine.rs::queue_question_answer",
