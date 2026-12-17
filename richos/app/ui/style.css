@@ -16015,3 +16015,51 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
 #meeting-checks .rb-source { font: inherit; border-left: 2px solid var(--gold); padding-left: .8rem; }
 #meeting-scope:not([hidden]) { font-size: 1rem; line-height: 1.45; padding-block: .5rem; }
 #meeting-scope > span::before { content: ""; display: inline-block; width: .5rem; height: .5rem; border-radius: 50%; margin-right: .55rem; background: var(--gold); }
+
+/* the API credits card: an account card's frame, the app's switch, one row per plan */
+.cr-card .acc-head { min-height: 38px; }
+.cr-sub { margin-top: 2px; font-size: 1rem; color: var(--ink-soft); }
+.cr-plans { margin-top: 10px; display: flex; flex-direction: column; }
+.cr-plan { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 14px; align-items: start; padding: 10px 0; }
+.cr-plan + .cr-plan, .cr-plan + .cr-setup + .cr-plan { border-top: 1px solid var(--line-soft); }
+.cr-plan .quota-switch { margin-top: 1px; cursor: pointer; }
+.cr-plan-t { font-size: 1.0625rem; font-weight: 600; color: var(--ink); line-height: 1.45; }
+.cr-plan-s { font-size: 1rem; color: var(--ink-soft); margin-top: 2px; display: flex; align-items: flex-start; gap: 8px; }
+.cr-plan-s svg { margin-top: 3px; }
+.cr-plan-s svg { width: 16px; height: 16px; flex: none; color: var(--gold-text); }
+.cr-plan-s b { color: var(--ink); font-weight: 600; }
+.cr-plan-s.is-attention { color: var(--gold-text); font-weight: 600; }
+.cr-plan-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.cr-plan-s > span { min-width: 0; }
+.cr-spend { margin-top: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 1rem; color: var(--ink); }
+.cr-spend .acc-btn { margin-left: -8px; }
+.cr-caution { margin-top: 8px; display: flex; gap: 10px; align-items: flex-start; font-size: 1rem; color: var(--ink-soft); }
+.cr-caution svg { width: 18px; height: 18px; flex: none; margin-top: 2px; color: var(--gold-text); }
+
+/* setting up a key, in the card under its plan's row */
+.cr-setup { margin: 4px 0 8px; border: 1px solid var(--gold); border-radius: 12px; padding: 16px 20px 18px; background: var(--surface-raised); }
+.cr-setup .acc-add-top { align-items: baseline; }
+.cr-warn { margin-top: 12px; display: flex; gap: 12px; align-items: flex-start; border-radius: 10px; padding: 12px 14px; background: var(--gold-soft); border: 1px solid var(--gold); }
+.cr-warn > svg { width: 20px; height: 20px; flex: none; margin-top: 1px; color: var(--gold-text); }
+.cr-warn-h { font-size: 1.0625rem; font-weight: 600; color: var(--ink); line-height: 1.4; }
+.cr-warn-p { font-size: 1rem; color: var(--ink); margin-top: 4px; line-height: 1.5; }
+.cr-steps { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.cr-steps li { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; align-items: start; }
+.cr-num { width: 28px; height: 28px; border-radius: 50%; border: 1.5px solid var(--gold); color: var(--gold-text); display: grid; place-items: center; font-weight: 600; font-size: 1rem; }
+.cr-step-t { font-size: 1.0625rem; font-weight: 600; color: var(--ink); line-height: 1.45; }
+.cr-step-s { font-size: 1rem; color: var(--ink-soft); margin-top: 2px; line-height: 1.5; }
+.cr-step-s b { color: var(--ink); font-weight: 600; }
+.cr-step-a { margin-top: 8px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.cr-key { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.cr-key input { flex: 1 1 260px; min-width: 0; background: var(--card); border: 1px solid var(--line-control); border-radius: 9px; padding: 9px 12px; font: inherit; font-size: 1.0625rem; color: var(--ink); letter-spacing: .04em; }
+.cr-key input::placeholder { color: var(--ink-soft); letter-spacing: 0; }
+.cr-key input:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-soft); }
+.cr-key.is-invalid input { border-color: var(--gold-text); }
+.cr-safe { margin-top: 8px; display: flex; gap: 8px; align-items: flex-start; font-size: 1rem; color: var(--ink-soft); }
+.cr-safe svg { width: 16px; height: 16px; flex: none; margin-top: 3px; color: var(--gold-text); }
+.cr-card .acc-btn[disabled] { opacity: 1; cursor: default; color: var(--ink-soft); border-color: var(--line-control); background: transparent; font-weight: 500; filter: none; }
+
+/* the stop banner shares the app's banner; its icon is the outline alert, not the gold disc */
+.acc-banner.is-stop .acc-banner-icon { background: transparent; border: 2px solid var(--gold-text); color: var(--gold-text); }
+.acc-banner .acc-btn-primary svg { width: 15px; height: 15px; }
+.cr-pill-dot-stop { border-color: var(--gold-text) !important; }

@@ -3412,6 +3412,13 @@
     async invoke(cmd, args, options) {
       args = args || {};
       switch (cmd) {
+        // Only the test harness replies to Connect in a browser. Never save
+        // a submitted credential in the preview, its recordings or its fixtures.
+        case "set_claude_api_credits":
+        case "claude_credit_preferences": {
+          if (!preset.creditAction) throw "unavailable";
+          return await preset.creditAction(cmd, args, quotaView);
+        }
         case "claude_quota": return {...quotaView(), ...(fableQuotaMock && {fableSwitch: fableQuotaMock})};
         case "set_fable_quota_switch": {
           fableQuotaMock = { ...fableQuotaMock, enabled: !!args.enabled,
