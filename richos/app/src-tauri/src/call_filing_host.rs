@@ -987,7 +987,12 @@ impl CallFiling {
             self.history_rows()?;
         }
         let history = self.history.lock().unwrap().clone().unwrap_or_default();
-        let result = scope.selection(&history);
+        let mut result = scope.selection(&history);
+        if result["reason"].is_null() {
+            if let Some(status) = crate::meetings::preparation_status(&self.app, &scope.event) {
+                result["preparation"] = json!(status);
+            }
+        }
         if current().as_ref() != Some(&scope) { return Err(HISTORY_ERROR.into()); }
         Ok(result)
     }

@@ -1325,7 +1325,7 @@ async function main() {
       const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
       bridge.invoke=async (cmd,args)=>{
         if (cmd==="call_history_rows") return {rows, companies, earlier:args.prompt===7 ?
-          {company:"b",ids:["a","b"],title:"Orchid review"} : {company:null,ids:[],reason:"No invitation."}};
+          {company:"b",ids:["a","b"],title:"Orchid review",preparation:"I couldn’t check the notes for this meeting."} : {company:null,ids:[],reason:"No invitation."}};
         if (cmd==="call_history_rendered") return;
         return invoke(cmd,args);
       };
@@ -1336,6 +1336,7 @@ async function main() {
     });
     await page.waitForSelector('[data-cc-row="b"]');
     assertEqual(await page.locator(".cc-call").count(),1);
+    assertEqual(await page.locator(".cc-earlier-options [role=status]").textContent(),"I couldn’t check the notes for this meeting.");
     const blindside = page.getByRole("button",{name:"What might blindside me?"});
     await page.setViewportSize({width:1280,height:720});
     const question = await blindside.boundingBox(), list = await page.locator(".cc-scroll").boundingBox();

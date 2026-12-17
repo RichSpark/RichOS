@@ -234,6 +234,7 @@ pub(super) struct Briefing {
     day: Option<String>,
     offers: Vec<Lead>,
     prepared: Vec<Lead>,
+    unavailable: Vec<String>,
     offered: bool,
     key: String,
     shown: bool,
@@ -289,9 +290,20 @@ impl Briefing {
         self.day = None;
         self.offers.clear();
         self.prepared.clear();
+        self.unavailable.clear();
         self.offered = false;
         self.shown = false;
     }
+    fn fallback(&self, event: &str) -> Option<&'static str> {
+        if self.unavailable.iter().any(|id| id == event) {
+            return Some(
+                "I couldn’t check the notes for this meeting. You can read the earlier calls here.",
+            );
+        }
+        (self.reading && !self.prepared.iter().any(|l| l.event == event))
+            .then_some("I’m checking today’s calls. You can read the earlier calls here.")
+    }
+
     pub(super) fn visible(&self) -> Option<&str> {
         self.shown.then_some(self.key.as_str())
     }
@@ -304,6 +316,13 @@ fn at_risk(m: &Meetings) -> bool {
             .calendar_recovery
             .values()
             .any(|accounts| !accounts.is_empty())
+}
+
+pub(crate) fn preparation_status(app: &AppHandle, event: &str) -> Option<&'static str> {
+    if !RELEASED || !help_level(app).prepares() {
+        return None;
+    }
+    meetings(app).ok()?.briefing.lock().ok()?.fallback(event)
 }
 
 impl Meetings {
@@ -538,6 +557,12 @@ impl Meetings {
                         Some(started.elapsed().as_millis()),
                     );
                     let Ok(Some(item)) = result else {
+                        if result.is_err() {
+                            let mut state = m.briefing.lock().unwrap();
+                            if state.revision == revision {
+                                state.unavailable.push(event.event_id.clone());
+                            }
+                        }
                         continue;
                     };
                     let item = lead(&event, &company, &linked, item);
@@ -568,6 +593,8 @@ impl Meetings {
             state.reading = false;
             if revision == state.revision && date_line(now_millis()) == day {
                 state.seal(&day);
+                drop(state);
+                drop(m.app.emit("meeting-agenda-changed", ()));
             }
         });
     }
@@ -681,6 +708,20 @@ mod tests {
         assert_eq!(missing(&linked).unwrap().sources, [2]);
         assert!(validate(&linked, &promise).is_err());
     }
+    #[test]
+    fn a_failed_reader_explains_only_that_meeting_and_resets_on_changes() {
+        let mut state = Briefing::default();
+        assert!(state.fallback("early").is_none());
+        state.reading = true;
+        assert!(state.fallback("early").unwrap().contains("checking"));
+        state.unavailable.push("early".into());
+        state.reading = false;
+        assert!(state.fallback("early").unwrap().contains("couldn’t check"));
+        assert!(state.fallback("later").is_none());
+        state.clear();
+        assert!(state.fallback("early").is_none());
+    }
+
     #[test]
     fn an_ignored_promise_stays_with_its_first_meeting_across_rebuilds_and_restart() {
         let mut day = Briefing::default();

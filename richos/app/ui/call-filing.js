@@ -700,6 +700,12 @@
       line.append(title, (title.textContent ? " · " : "") + count +
         (count === 1 ? " earlier recording" : " earlier recordings") + (last ? ", last " + localDay.format(last.startsAt) : "") + ".");
       options.append(line);
+      if (history.earlier?.preparation) {
+        const status = document.createElement("p");
+        status.setAttribute("role","status");
+        status.textContent = history.earlier.preparation;
+        options.append(status);
+      }
     }
     if (promptNumber && history.companies?.length) {
       const question = document.createElement("button");
