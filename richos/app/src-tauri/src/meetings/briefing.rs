@@ -72,6 +72,9 @@ fn personal_action(notes: &str) -> bool {
         && !action.starts_with("None recorded.")
         && !action.contains("~~")
         && !action.contains("Done on your word")
+        // Done is saved as " (Done <date>.)". A promise cites the whole
+        // call, so a mixed list cannot establish which item it came from.
+        && !action.contains(" (Done ")
 }
 
 // A changed term needs two readable calls. A personal promise must be in
@@ -696,6 +699,26 @@ mod tests {
         assert!(missing(&pair).is_some());
         assert!(!needs_reader(&pair));
         linked.notes.clear();
+        assert!(!needs_reader(&linked));
+    }
+
+    #[test]
+    fn dated_completion_blocks_a_stale_promise_even_if_another_call_needs_a_read() {
+        let mut linked = history();
+        let done = richos_core::brief_changes::done_mark("Send by Friday.", "17 December 2026");
+        let promise = r#"{"kind":"promise","line":"You agreed to send it.","sources":[2]}"#;
+        let saved = linked.notes[2].text.clone();
+        for extra in ["", "\n- Another open item."] {
+            let notes = format!("**Your actions:** {done}{extra}");
+            assert!(!personal_action(&notes));
+            linked.notes[2].text = Some(notes);
+            assert!(needs_reader(&linked));
+            assert!(validate(&linked, promise).is_err());
+        }
+        linked.notes[2].text = saved;
+        assert!(validate(&linked, promise).unwrap().is_some());
+        linked.notes.truncate(1);
+        linked.notes[0].text = Some(format!("**Your actions:** {done}"));
         assert!(!needs_reader(&linked));
     }
 
