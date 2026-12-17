@@ -127,7 +127,7 @@ bad() { printf '  FAIL  %s\n         %s\n' "$1" "${2:-}"; FAIL=$((FAIL + 1)); }
 # Exercise the release resource writer with synthetic data only.
 sed -n '/^python3 .*PYCALENDAR/,/^PYCALENDAR$/p' "$SCRIPT" | sed '1d;$d' > "$TMP/calendar.py"
 calendar_fixture() {
-  RICHBRIEF_GOOGLE_DESKTOP_CLIENT="$1" RICHBRIEF_GOOGLE_VERIFIED_CLIENT_ID="$2" python3 "$TMP/calendar.py" "$TMP"
+  RICHBRIEF_GOOGLE_DESKTOP_CLIENT="$1" RICHBRIEF_GOOGLE_VERIFIED_CLIENT_ID="$2" python3 "$TMP/calendar.py" "$TMP" "${3:-dev}"
 }
 printf '%s' '{"installed":{"client_id":"123-demo.apps.googleusercontent.com","client_secret":"synthetic","private":"omit"}}' > "$TMP/desktop.json"
 if calendar_fixture "$TMP/desktop.json" "123-demo.apps.googleusercontent.com" &&
@@ -137,6 +137,15 @@ if calendar_fixture "$TMP/desktop.json" "123-demo.apps.googleusercontent.com" &&
   ok "RichBrief packages only the approved Desktop client fields and clears stale registrations"
 else
   bad "RichBrief Google Desktop registration"
+fi
+
+if RICHBRIEF_GOOGLE_TESTING=1 calendar_fixture "$TMP/desktop.json" "123-demo.apps.googleusercontent.com" nightly &&
+   grep -q '"testing": true' "$TMP/RichBriefGoogle.json" &&
+   ! RICHBRIEF_GOOGLE_TESTING=1 calendar_fixture "$TMP/desktop.json" "123-demo.apps.googleusercontent.com" release 2>"$TMP/refusal" &&
+   [ ! -f "$TMP/RichBriefGoogle.json" ]; then
+  ok "RichBrief marks testing clients on nightly and refuses them on stable"
+else
+  bad "RichBrief testing client isolation"
 fi
 
 if RICHBRIEF_MICROSOFT_DESKTOP_CLIENT_ID="12345678-1234-4234-8234-123456789abc" calendar_fixture "" "" &&

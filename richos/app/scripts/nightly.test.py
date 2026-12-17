@@ -21,6 +21,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
+import zipfile
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("nightly", Path(__file__).with_name("nightly.py"))
@@ -206,6 +207,19 @@ class GitFixture(unittest.TestCase):
                      "GIT_COMMITTER_EMAIL", "EMAIL"):
             os.environ.pop(name, None)
         root = Path(self.temp.name)
+        self.settings = root / "richbrief.json"
+        desktop = root / "google.json"
+        cid = "123-fixture.apps.googleusercontent.com"
+        self.policy = {"google_access": "nightly-testing", "google_client_id": cid,
+                       "google_desktop_file": str(desktop),
+                       "microsoft_client_id": "12345678-1234-4234-8234-123456789abc"}
+        self.settings.write_text(json.dumps(self.policy))
+        desktop.write_text(json.dumps({"installed": {"client_id": cid, "client_secret": "fixture"}}))
+        for path in (self.settings, desktop):
+            path.chmod(0o600)
+        policy = patch.object(n, "CALENDAR_SETTINGS", self.settings)
+        policy.start()
+        self.addCleanup(policy.stop)
         self.remote = root / "remote.git"
         self.repo = root / "repo"
         self.repo.mkdir()
@@ -344,6 +358,21 @@ class GitFixture(unittest.TestCase):
             out = Path(args[args.index("--out") + 1])
             info = json.loads((out / "build-info.json").read_text())
             (out / "latest.json").write_text(n.json_text(self.manifest(info)))
+            env = kwargs["env"]
+            resources = {"RichBriefMicrosoft.json": {"clientId": env["RICHBRIEF_MICROSOFT_DESKTOP_CLIENT_ID"]}}
+            if "RICHBRIEF_GOOGLE_DESKTOP_CLIENT" in env:
+                client = json.loads(Path(env["RICHBRIEF_GOOGLE_DESKTOP_CLIENT"]).read_text())
+                if env.get("RICHBRIEF_GOOGLE_TESTING") == "1":
+                    client["testing"] = True
+                resources["RichBriefGoogle.json"] = client
+            with zipfile.ZipFile(out / "RichOS-macos-aarch64.zip", "w") as installer, \
+                    tarfile.open(out / "RichOS.app.tar.gz", "w:gz") as updater:
+                for name, value in resources.items():
+                    data = json.dumps(value).encode()
+                    member = tarfile.TarInfo("RichOS.app/Contents/Resources/" + name)
+                    member.size = len(data)
+                    installer.writestr(member.name, data)
+                    updater.addfile(member, io.BytesIO(data))
 
     def plan(self, **kwargs):
         return n.plan(now=NOW, **kwargs)
@@ -671,6 +700,53 @@ class GitTests(GitFixture):
         # version. Read it back rather than threading `info` through every caller.
         info = json.loads((out / "build-info.json").read_text())
         return self.manifest(info)
+
+    def test_channel_calendar_policy(self):
+        with patch.dict(os.environ, {"RICHBRIEF_GOOGLE_DESKTOP_CLIENT": "/wrong"}):
+            env, stable = n.calendar_registration("stable", self.settings)
+            self.assertEqual(set(env), {"RICHBRIEF_MICROSOFT_DESKTOP_CLIENT_ID"})
+            self.assertEqual(set(stable), {"RichBriefMicrosoft.json"})
+        _, testing = n.calendar_registration("nightly", self.settings)
+        self.assertIs(testing["RichBriefGoogle.json"]["testing"], True)
+        self.settings.write_text(json.dumps({**self.policy, "google_access": "approved"}))
+        for channel in ("nightly", "stable"):
+            _, approved = n.calendar_registration(channel, self.settings)
+            self.assertEqual(set(approved["RichBriefGoogle.json"]), {"installed"})
+        for change in ({"google_access": "typo"}, {"google_client_id": "wrong"}, {"microsoft_client_id": ""}):
+            self.settings.write_text(json.dumps({**self.policy, **change}))
+            with self.assertRaises(ValueError):
+                n.calendar_registration("nightly", self.settings)
+        self.settings.write_text(json.dumps(self.policy))
+        self.settings.chmod(0o644)
+        with self.assertRaises(ValueError):
+            n.calendar_registration("stable", self.settings)
+        self.settings.unlink()
+        with self.assertRaises(ValueError):
+            n.calendar_registration("nightly", self.settings)
+
+    def test_either_archive_missing_a_registration_blocks_sealing(self):
+        info = self.reserve()
+        for archive in ("RichOS-macos-aarch64.zip", "RichOS.app.tar.gz"):
+            out = self.repo.parent / archive
+            def omit(*args, **kwargs):
+                self.fake_external(*args, **kwargs)
+                if args[0] == "bash" and args[2] == "app":
+                    if archive.endswith(".zip"):
+                        zipfile.ZipFile(out / archive, "w").close()
+                    else:
+                        tarfile.open(out / archive, "w:gz").close()
+            with patch.object(n, "execute", side_effect=omit), self.assertRaisesRegex(ValueError, "RichBrief"):
+                n.build(info, out)
+            self.assertFalse((out / n.CANDIDATE_MANIFEST).exists())
+
+    def test_policy_change_requires_a_new_build_before_publication(self):
+        info = self.reserve()
+        out = self.repo.parent / "calendar"
+        n.build(info, out)
+        self.settings.write_text(json.dumps({**self.policy, "google_access": "approved"}))
+        with self.assertRaisesRegex(ValueError, "RichBrief"):
+            n.finish(info, out)
+        self.assertFalse(n.remote_tags())
 
     def test_build_stops_before_any_app_upload_or_channel_move(self):
         info = self.reserve()

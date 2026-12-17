@@ -22,7 +22,9 @@ from source_status import STATUS_ARGS, has_source_changes, is_finder_metadata
 import re
 import shutil
 import subprocess
+import stat
 import tarfile
+import zipfile
 import tempfile
 import time
 import tomllib
@@ -187,9 +189,9 @@ def github_read(argv, cwd=None, input=None, env=None):
     raise subprocess.CalledProcessError(result.returncode, argv, result.stdout, result.stderr)
 
 
-def execute(*args, cwd=None):
+def execute(*args, cwd=None, env=None):
     with service_wait(args):
-        subprocess.run(args, cwd=cwd or ROOT, check=True)
+        subprocess.run(args, cwd=cwd or ROOT, check=True, env=env)
 
 
 def succeeds(*args, cwd=None):
@@ -1742,6 +1744,84 @@ def clear_superseded_stable_attempt(info, out):
         shutil.rmtree(out)
 
 
+# The signing Mac owns this policy. A shell export cannot silently enable a
+# pending registration on stable or omit a provider from the next nightly.
+CALENDAR_SETTINGS = Path.home() / ".richos-signing/richbrief.json"
+GOOGLE_FILE = "RichBriefGoogle.json"
+MICROSOFT_FILE = "RichBriefMicrosoft.json"
+
+
+def private_calendar_json(path):
+    try:
+        meta = path.lstat()
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
+            raise ValueError()
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise ValueError("RichBrief needs a valid owner-private calendar registration file") from None
+
+
+@release_step
+def calendar_registration(channel, settings):
+    """Return only the fields that must be present in this channel's signed app."""
+    config = private_calendar_json(settings)
+    try:
+        microsoft = config["microsoft_client_id"]
+        access = config["google_access"]
+        if (channel not in ("nightly", "stable") or access not in ("nightly-testing", "approved")
+                or not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", microsoft)):
+            raise ValueError()
+        expected = {MICROSOFT_FILE: {"clientId": microsoft}}
+        env = {"RICHBRIEF_MICROSOFT_DESKTOP_CLIENT_ID": microsoft}
+        if channel == "nightly" or access == "approved":
+            path = Path(config["google_desktop_file"])
+            if not path.is_absolute():
+                raise ValueError()
+            client = private_calendar_json(path)["installed"]
+            cid, secret = client["client_id"], client["client_secret"]
+            if (cid != config["google_client_id"] or not isinstance(secret, str) or not secret.strip()
+                    or not re.fullmatch(r"[0-9]+-[a-zA-Z0-9_-]+[.]apps[.]googleusercontent[.]com", cid)):
+                raise ValueError()
+            expected[GOOGLE_FILE] = {"installed": {"client_id": cid, "client_secret": secret}}
+            env.update(RICHBRIEF_GOOGLE_DESKTOP_CLIENT=str(path), RICHBRIEF_GOOGLE_VERIFIED_CLIENT_ID=cid)
+            if access == "nightly-testing":
+                expected[GOOGLE_FILE]["testing"] = True
+                env["RICHBRIEF_GOOGLE_TESTING"] = "1"
+        return env, expected
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Check RichBrief desktop IDs, Google access and client file in the private signing settings") from None
+
+
+@release_step
+def verify_calendar_archives(out, expected):
+    """Check what both install paths deliver before sealing and again before publishing."""
+    targets = {"RichOS.app/Contents/Resources/" + name: name for name in (GOOGLE_FILE, MICROSOFT_FILE)}
+
+    def check(entries):
+        found = set()
+        for path, read in entries:
+            name = targets.get(path.removeprefix("./"))
+            if not name:
+                continue
+            if name in found or name not in expected or json.loads(read()) != expected[name]:
+                raise ValueError()
+            found.add(name)
+        if found != expected.keys():
+            raise ValueError()
+
+    try:
+        with zipfile.ZipFile(out / "RichOS-macos-aarch64.zip") as installer:
+            check((entry.filename, lambda: installer.read(entry)) for entry in installer.infolist())
+        with tarfile.open(out / "RichOS.app.tar.gz", "r:gz") as updater:
+            check((entry.name, lambda: updater.extractfile(entry).read() if entry.isfile() else b"")
+                  for entry in updater)
+    except (OSError, EOFError, ValueError, tarfile.TarError, zipfile.BadZipFile):
+        raise ValueError("RichBrief registrations in the installer or updater disagree with release settings") from None
+    google = expected.get(GOOGLE_FILE)
+    mode = "omitted" if not google else "testing" if google.get("testing") else "approved"
+    print(f"RichBrief installer and updater verified. Outlook included. Google {mode}.", flush=True)
+
+
 def build(info, out):
     """Build a candidate without a public version tag or release-list entry.
 
@@ -1751,6 +1831,7 @@ def build(info, out):
     compile -- which is exactly what made a failed stable build spend its version. Only
     already-staged legacy candidates keep the per-version engine delivery path.
     """
+    clients, expected = calendar_registration(info["channel"], CALENDAR_SETTINGS)
     scripts = ROOT / APP / "scripts"
     release = str(scripts / "make-release.sh")
     hidden = info.get("candidate_ref") or info.get("reservation_ref")
@@ -1781,7 +1862,9 @@ def build(info, out):
         execute("gh", "release", "upload", info["tag"], "--repo", REPO,
                 str(out / f"richos-engine-{engine_version}.tar.gz"))
     execute("bash", release, "verify-engine", "--out", str(out))
-    execute("bash", release, "app", "--out", str(out), "--notes", label)
+    app_env = {key: value for key, value in os.environ.items() if not key.startswith("RICHBRIEF_")}
+    execute("bash", release, "app", "--out", str(out), "--notes", label, env={**app_env, **clients})
+    verify_calendar_archives(out, expected)
     if git("rev-parse", "HEAD") != info["build_commit"] or has_source_changes(ROOT, git(*STATUS_ARGS)):
         raise ValueError("build changed the tagged source tree; refusing artifact publication")
     write_candidate_manifest(info, out)
@@ -1818,6 +1901,8 @@ def finish(info, out):
             f"the build commit back before publishing, or run `git -C {ROOT} checkout "
             f"--detach {info['build_commit']}` and finish again")
     verify_candidate_manifest(info, out)
+    _, expected = calendar_registration(info["channel"], CALENDAR_SETTINGS)
+    verify_calendar_archives(out, expected)
     verify_source_is_current(info["source_commit"])
     # Before any public tag, release or app upload. A usage hold, rejected draft or
     # failed writing/review job can delay publication, never leave a release without notes.
@@ -2071,6 +2156,30 @@ def _release_smoke(work):
     refuses("empty notes", lambda: validate_changelog_entry(""))
     refuses("unreviewed explanatory prose", lambda: validate_changelog_entry("Here are changes"))
     checked.append("changelog: exact candidate identity and user-facing prose, invalid inputs refused")
+
+    # Exercise the channel split without the signing Mac's actual settings.
+    settings = work / "richbrief.json"
+    desktop = work / "desktop.json"
+    cid = "123-fixture.apps.googleusercontent.com"
+    desktop.write_text(json_text({"installed": {"client_id": cid, "client_secret": "fixture"}}))
+    settings.write_text(json_text({"google_access": "nightly-testing", "google_client_id": cid,
+                                    "google_desktop_file": str(desktop.resolve()),
+                                    "microsoft_client_id": "12345678-1234-4234-8234-123456789abc"}))
+    for path in (settings, desktop):
+        path.chmod(0o600)
+    _, nightly_clients = calendar_registration("nightly", settings)
+    _, stable_clients = calendar_registration("stable", settings)
+    with zipfile.ZipFile(work / "RichOS-macos-aarch64.zip", "w") as installer, \
+            tarfile.open(work / "RichOS.app.tar.gz", "w:gz") as updater:
+        for name, value in nightly_clients.items():
+            resource = "RichOS.app/Contents/Resources/" + name
+            (work / name).write_text(json_text(value))
+            installer.write(work / name, resource)
+            updater.add(work / name, resource)
+    verify_calendar_archives(work, nightly_clients)
+    refuses("a testing registration in stable", lambda: verify_calendar_archives(work, stable_clients))
+    desktop.unlink()
+    refuses("missing Google desktop file for nightly", lambda: calendar_registration("nightly", settings))
 
     # --- the candidate's recorded bytes, and the tamper check over them ---------------
     candidate = work / "candidate"
