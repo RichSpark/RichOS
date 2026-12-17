@@ -2,6 +2,19 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.16-nightly.20261217.168
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261217.168)
+
+- Added “What might blindside me?” to Earlier calls so you can ask Rich about a matched meeting and read the answer right in the meeting panel
+- Changed Earlier calls to show past recordings or explain why Rich couldn’t match the invitation without taking you away from your work
+- Improved meeting preparation so moving one meeting no longer makes Rich reread the notes for every other meeting that day
+- Improved the meeting settings preview to explain what On demand and Proactive do
+- Improved call search by removing an extra button above matches and showing which company Rich is searching when you ask a question
+- Improved the call page by showing the full transcript as you scroll without an extra button
+- Improved recording warnings to show how much audio was saved and stay visible while you check what survived
+- Fixed Undo covering the back button after you corrected a meeting note
+
 ## 1.3.16-nightly.20261217.167
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261217.167)
