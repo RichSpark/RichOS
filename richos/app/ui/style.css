@@ -16052,7 +16052,8 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
 .cr-step-a { margin-top: 8px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .cr-key { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
 .cr-key input { flex: 1 1 260px; min-width: 0; background: var(--card); border: 1px solid var(--line-control); border-radius: 9px; padding: 9px 12px; font: inherit; font-size: 1.0625rem; color: var(--ink); letter-spacing: .04em; }
-.cr-key input::placeholder { color: var(--ink-soft); letter-spacing: 0; }
+.cr-key input { --placeholder-ink: var(--ink-soft); }
+.cr-key input::placeholder { color: var(--placeholder-ink); letter-spacing: 0; }
 .cr-key input:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-soft); }
 .cr-key.is-invalid input { border-color: var(--gold-text); }
 .cr-safe { margin-top: 8px; display: flex; gap: 8px; align-items: flex-start; font-size: 1rem; color: var(--ink-soft); }
