@@ -30,7 +30,8 @@
   .ca-edit input { flex: 1 1 14rem; }
 }
 
-.ca-said.is-saved { position: fixed; left: 50%; top: 66px; transform: translateX(-50%); z-index: 45; gap: 14px; max-width: min(46rem, calc(100% - 48px)); padding: 9px 10px 9px 16px; border-left: 3px solid var(--gold);
+.cc-sheet .cc-backbar:has(.ca-said) { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
+.ca-said.is-saved { margin: 0 0 0 auto; gap: 14px; max-width: 100%; box-sizing: border-box; padding: 9px 10px 9px 16px; border-left: 3px solid var(--gold);
   border-radius: 10px; background: var(--surface-raised); box-shadow: 0 18px 44px -22px rgba(0, 0, 0, .55); overflow-wrap: anywhere; animation: ca-in .25s ease both; }
 .ca-foot { margin: .7rem 0 0; color: var(--ink-soft); font-size: 1rem; }
 @keyframes ca-in { from { opacity: 0; } to { opacity: 1; } }

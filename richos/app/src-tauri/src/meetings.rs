@@ -836,7 +836,11 @@ impl Meetings {
         self.invalidate_invites();
         if recovery_changed { self.publish_state(); }
         if changed || invitations_changed || recovery_changed {
-            self.reset_briefing();
+            if recovery_changed {
+                self.reset_briefing();
+            } else {
+                self.calendar_changed(known);
+            }
             refresh_earlier(&self.app);
             drop(self.app.emit("meeting-agenda-changed", ()));
         }
@@ -2667,16 +2671,15 @@ pub(super) fn agenda(app: &AppHandle) -> (Vec<CalendarMeeting>, Option<MeetingFa
 // read cannot put the ready label back after a newer change.
 pub(crate) fn refresh_earlier(app: &AppHandle) {
     let Ok(m) = meetings(app) else { return };
-    let (number, revision, was_ready) = {
+    let (number, revision) = {
         let mut inner = m.inner.lock().unwrap();
         if !inner.prompt_prepares || !matches!(inner.view, PanelView::Prompt { .. }) {return;}
         inner.earlier_revision += 1;
-        let was_ready = std::mem::take(&mut inner.earlier_mark);
-        (inner.prompt_number,inner.earlier_revision,was_ready)
+        inner.earlier_mark = false;
+        (inner.prompt_number,inner.earlier_revision)
     };
-    if was_ready {
-        logged("updating earlier calls", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
-    }
+    // Even an unmarked prompt may have an open page or a question in flight.
+    logged("updating earlier calls", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
     std::thread::spawn(move || {
         let Some(calls) = crate::call_filing_host::get(&m.app) else {return};
         if !calls.prepared_list(number) || !m.mark_preparation(number) {return;}
@@ -2700,11 +2703,19 @@ pub(super) fn earlier_event(app: &AppHandle, prompt: u64) -> Option<Option<Strin
 }
 
 #[richos_command::command]
-pub fn meeting_earlier(app: AppHandle, prompt: u64, revision: Option<u64>) -> Result<Option<serde_json::Value>, String> {
+pub fn meeting_earlier(app: AppHandle, prompt: u64, revision: Option<u64>, ask: Option<bool>) -> Result<Option<serde_json::Value>, String> {
     if let Some(revision) = revision {
-        if let Some(page) = meetings(&app)?.open_preparation(prompt, revision) {
+        let m = meetings(&app)?;
+        if !m.same_prompt(prompt, revision) { return Ok(None); }
+        if ask == Some(true) {
+            open_call_window(app, "ask-saved-calls", serde_json::json!(""))?;
+            return Ok(None);
+        }
+        if let Some(page) = m.open_preparation(prompt, revision) {
             return Ok(Some(page));
         }
+        let page = m.unmarked_page(prompt);
+        return Ok(m.same_prompt(prompt, revision).then_some(page));
     }
     earlier_event(&app, prompt).ok_or("This meeting prompt has changed.")?;
     open_call_window(app, "earlier-calls", serde_json::json!(prompt))?;

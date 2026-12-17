@@ -997,6 +997,13 @@ impl CallFiling {
         Ok(result)
     }
 
+    pub(crate) fn prompt_company(&self, prompt: u64) -> Option<String> {
+        let event = crate::meetings::earlier_event(&self.app, prompt)??;
+        let companies = self.companies();
+        let scope = self.upcoming.lock().ok()?.earlier(Some(&event), &companies);
+        scope.company.filter(|_| scope.reason.is_none())
+    }
+
     pub(crate) fn prepared_list(&self, prompt: u64) -> bool {
         measured_history("RichBrief earlier calls", || {
             let event = crate::meetings::earlier_event(&self.app, prompt).flatten().ok_or(HISTORY_ERROR)?;

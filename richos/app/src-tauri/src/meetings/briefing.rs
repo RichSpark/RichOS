@@ -263,9 +263,19 @@ struct Reading {
 
 impl Briefing {
     fn filing_changed(&mut self, call: &str) {
+        self.recheck(|_, r| !r.calls.iter().any(|id| id == call));
+    }
+
+    fn calendar_changed(&mut self, current: &BTreeMap<String, u64>) {
+        self.recheck(|event, _| current.contains_key(event));
+    }
+
+    // Revoke visible items immediately. Rebuild from current links and
+    // reuse only successful reads with the same invitation and sources.
+    fn recheck(&mut self, keep: impl FnMut(&String, &mut Reading) -> bool) {
         let day = self.day.take();
         let mut readings = std::mem::take(&mut self.readings);
-        readings.retain(|_, r| !r.calls.iter().any(|id| id == call));
+        readings.retain(keep);
         self.clear();
         self.day = day;
         self.readings = readings;
@@ -410,6 +420,13 @@ impl Meetings {
         }
     }
 
+    pub(super) fn calendar_changed(&self, current: &BTreeMap<String, u64>) {
+        if RELEASED {
+            self.briefing.lock().unwrap().calendar_changed(current);
+            drop(self.app.emit("meeting-notice-changed", ()));
+        }
+    }
+
     pub(super) fn reset_briefing(&self) {
         if !RELEASED {
             return;
@@ -532,7 +549,8 @@ impl Meetings {
 
     pub(super) fn open_preparation(&self, number: u64, revision: u64) -> Option<Value> {
         let lead = self.prompt_lead(number)?;
-        let page = self.current_lead(&lead, now_millis(), false)?;
+        let mut page = self.current_lead(&lead, now_millis(), false)?;
+        page["version"] = json!(lead.version);
         if self.prompt_lead(number)?.version != lead.version {
             return None;
         }
@@ -540,6 +558,56 @@ impl Meetings {
         (inner.earlier_revision == revision && inner.earlier_mark && inner.prompt_number == number)
             .then_some(page)
     }
+    pub(super) fn same_prompt(&self, number: u64, revision: u64) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.prompt_number == number
+            && inner.earlier_revision == revision
+            && inner.prompt_prepares
+            && inner.help.choice.unwrap_or_default().prepares()
+            && matches!(inner.view, PanelView::Prompt { .. })
+    }
+
+    pub(super) fn prompt_history(&self, number: u64) -> Option<(String, String, Linked)> {
+        if at_risk(self) {
+            return None;
+        }
+        let event = earlier_event(&self.app, number)??;
+        let start = self
+            .inner
+            .lock()
+            .ok()?
+            .calendar
+            .iter()
+            .find(|e| e.event_id == event)?
+            .starts_at;
+        let filing = crate::call_filing_host::get(&self.app)?;
+        let company = filing.prompt_company(number)?;
+        let linked = filing.linked_for(&event, start, &company).ok()?;
+        (!linked.notes.is_empty()).then_some((event, company, linked))
+    }
+
+    pub(super) fn unmarked_page(&self, number: u64) -> Value {
+        let Some((event, _, linked)) = self.prompt_history(number) else {
+            let reason = if earlier_event(&self.app, number).flatten().is_none() {
+                "There’s no calendar invitation for this call."
+            } else if at_risk(self) {
+                "I couldn’t check the calendar for this meeting."
+            } else {
+                "I couldn’t reliably match this invitation to an earlier call."
+            };
+            return json!({"reason":reason});
+        };
+        let gaps: Vec<_> = linked
+            .notes
+            .iter()
+            .filter(|n| n.partial || n.text.is_none())
+            .map(|n| n.at)
+            .collect();
+        let status = preparation_status(&self.app, &event);
+        json!({"version":linked.version, "count":linked.notes.len(), "last":linked.notes.last().map(|n| n.at),
+            "line":status, "gaps":gaps, "points":[]})
+    }
+
     fn may_prepare(&self) -> bool {
         let inner = self.inner.lock().unwrap();
         inner.help.choice.unwrap_or_default().prepares()
@@ -851,6 +919,31 @@ mod tests {
         assert!(state.previous("quiet", &notes.version).is_some());
         assert!(state.previous("missing", &notes.version).is_none());
         assert!(state.fallback("missing").is_none());
+    }
+
+    #[test]
+    fn sync_reuses_only_current_unchanged_reads_and_revokes_visible_items() {
+        let mut state = Briefing::default();
+        let notes = history();
+        assert!(state.resume("today"));
+        for event in ["unchanged", "moved", "removed"] {
+            state.save_reading(event, &notes, &Ok(None));
+            state.checked.insert(event.into(), Checked::Quiet);
+        }
+        state.finish(0, "today", true);
+        state.calendar_changed(&BTreeMap::from([
+            ("unchanged".into(), 10),
+            ("moved".into(), 30),
+        ]));
+        assert_eq!(state.revision, 1);
+        assert_eq!(state.day.as_deref(), Some("today"));
+        assert!(state.checked.is_empty());
+        assert!(state.resume("today"));
+        assert!(state.previous("unchanged", &notes.version).is_some());
+        assert!(state.previous("moved", "changed invitation").is_none());
+        assert!(state.previous("removed", &notes.version).is_none());
+        state.clear();
+        assert!(state.previous("unchanged", &notes.version).is_none());
     }
 
     #[test]

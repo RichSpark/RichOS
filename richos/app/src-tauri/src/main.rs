@@ -4897,6 +4897,7 @@ fn main() {
             meetings::gaps::meeting_gap_private,
             meetings::inline::meeting_question_focus,
             meetings::inline::meeting_question_send,
+            meetings::inline::meeting_blindside,
             meetings::inline::meeting_question_passage,
             meetings::gaps::meeting_close_count,
             meetings::gaps::meeting_show_count,

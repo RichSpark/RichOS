@@ -122,8 +122,12 @@
   }
 
   function say(actions, text, undo, saved = false) {
-    let line = Array.from(actions.children).find((n) => n.classList.contains("ca-said"));
-    if (!line) { line = el("p", "ca-said"); line.setAttribute("role", "status"); actions.prepend(line); }
+    const back = actions.closest(".cc-sheet")?.querySelector(".cc-backbar");
+    const host = saved && back ? back : actions;
+    const old = back?.querySelector(".ca-said") || actions.querySelector(".ca-said");
+    if (old && old.parentElement !== host) old.remove();
+    let line = host.querySelector(".ca-said");
+    if (!line) { line = el("p", "ca-said"); line.setAttribute("role", "status"); host.append(line); }
     clearTimeout(line.timer);
     line.classList.toggle("is-saved", saved);
     line.textContent = "";
