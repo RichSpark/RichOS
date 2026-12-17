@@ -149,11 +149,16 @@ fn input(event: &CalendarMeeting, people: &[String], linked: &Linked) -> Value {
     json!({"invitation":{"title":event.title,"start":event.starts_at,"people":people},"chronologicalNotes":rows})
 }
 
-// Automatic preparation has its own validation run. Keep its effort reproducible
+// Automatic preparation has its own validation run. Pin the tested model and effort
 // without changing conversation settings or the other one-shot readers.
 fn preparation_args() -> Vec<String> {
     let mut args = richos_core::bug_report::writer_args();
-    args.extend(["--effort".into(), "high".into()]);
+    args.extend([
+        "--model".into(),
+        "claude-fable-5-2".into(),
+        "--effort".into(),
+        "low".into(),
+    ]);
     args
 }
 
@@ -535,12 +540,14 @@ mod tests {
     use super::*;
     use crate::call_filing_host::linked::Note;
     #[test]
-    fn preparation_pins_effort_and_keeps_the_isolated_reader() {
+    fn preparation_pins_model_and_effort_and_keeps_the_isolated_reader() {
         let mut args = preparation_args();
-        assert_eq!(args.pop().as_deref(), Some("high"));
+        assert_eq!(args.pop().as_deref(), Some("low"));
         assert_eq!(args.pop().as_deref(), Some("--effort"));
+        assert_eq!(args.pop().as_deref(), Some("claude-fable-5-2"));
+        assert_eq!(args.pop().as_deref(), Some("--model"));
         assert_eq!(args, richos_core::bug_report::writer_args());
-        assert!(!args.iter().any(|arg| arg == "--effort"));
+        assert!(!args.iter().any(|arg| arg == "--model" || arg == "--effort"));
     }
 
     fn history() -> Linked {
