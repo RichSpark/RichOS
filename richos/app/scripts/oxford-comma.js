@@ -4,6 +4,8 @@
 // it on the files a commit adds or changes. The rule is `ui/oxford-comma.js` (code is skipped).
 //
 //   node oxford-comma.js --json           stdin {"files":[{"path","content"}]}, stdout the changed ones
+//                                         ("kind": "html" or "js" on a file outside richos, as the
+//                                         design record's commit hook sends its mockups, fixes its UI text)
 //   node oxford-comma.js --write PATH...  fix those files in place
 //
 // A doc is a `.md` file outside fixtures and captured or third-party material; UI text is the
@@ -48,6 +50,11 @@ function uiCommas(kind, abs, src) {
   let texts;
   if (kind === "html") {
     texts = S.htmlVisibleStrings(src).map((s) => ({ text: s.raw, at: (i) => s.start + i }));
+    // The strings of a page's own inline <script> (a design mockup writes its copy there).
+    for (const m of src.matchAll(/(<script\b(?![^>]*\bsrc=)[^>]*>)([\s\S]*?)<\/script>/gi)) {
+      const base = m.index + m[1].length;
+      for (const l of S.jsStringLiterals(m[2], { offsets: true })) texts.push({ text: l.text, at: (i) => base + l.offsets[i] });
+    }
   } else {
     const lits = kind === "js" ? S.jsStringLiterals(src, { offsets: true })
       : S.rustCeoLiterals(abs, src, true).concat(S.rustSentenceLiterals(src, true));
@@ -65,14 +72,14 @@ function uiCommas(kind, abs, src) {
 }
 
 /// The fixed content of `rel`, or null when the rule changes nothing in it.
-function fixed(rel, content) {
+function fixed(rel, content, given) {
   rel = rel.split(path.sep).join("/");
   let out = content;
   if (isDoc(rel)) {
     out = OXFORD.strip(content);
   } else {
     const abs = path.join(REPO, rel);
-    const kind = rel.startsWith("richos/app/") ? uiKind(abs) : null;
+    const kind = given === "html" || given === "js" ? given : rel.startsWith("richos/app/") ? uiKind(abs) : null;
     if (kind) {
       const at = uiCommas(kind, abs, content);
       for (let k = at.length - 1; k >= 0; k--) out = out.slice(0, at[k]) + out.slice(at[k] + 1);
@@ -86,7 +93,7 @@ function main(argv) {
     const input = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
     const files = [];
     for (const f of input.files || []) {
-      const out = fixed(f.path, f.content);
+      const out = fixed(f.path, f.content, f.kind);
       if (out !== null) files.push({ path: f.path, content: out });
     }
     process.stdout.write(JSON.stringify({ files }) + "\n");
