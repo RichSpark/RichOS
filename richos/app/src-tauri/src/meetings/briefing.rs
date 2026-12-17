@@ -549,7 +549,8 @@ impl Meetings {
 
     pub(super) fn open_preparation(&self, number: u64, revision: u64) -> Option<Value> {
         let lead = self.prompt_lead(number)?;
-        let page = self.current_lead(&lead, now_millis(), false)?;
+        let mut page = self.current_lead(&lead, now_millis(), false)?;
+        page["version"] = json!(lead.version);
         if self.prompt_lead(number)?.version != lead.version {
             return None;
         }
@@ -603,7 +604,7 @@ impl Meetings {
             .map(|n| n.at)
             .collect();
         let status = preparation_status(&self.app, &event);
-        json!({"count":linked.notes.len(), "last":linked.notes.last().map(|n| n.at),
+        json!({"version":linked.version, "count":linked.notes.len(), "last":linked.notes.last().map(|n| n.at),
             "line":status, "gaps":gaps, "points":[]})
     }
 

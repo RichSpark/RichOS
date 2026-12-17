@@ -239,7 +239,7 @@ async function main() {
   });
 
   for (const theme of ["dark","light"]) {
-    await run.check("An unmarked prompt explains the match in place and discards a stale answer in " + theme, async () => {
+    await run.check("An unmarked prompt keeps an answer across unrelated refreshes and explains a real change in " + theme, async () => {
       const page = await open(browser,theme);
       const prompt = {...SCHEDULED, prompt:13, number:13, earlierRevision:1};
       await page.evaluate(() => {
@@ -249,7 +249,7 @@ async function main() {
           if (cmd === "meeting_earlier" && args.revision != null) {
             window.requests.push(args);
             if (args.revision === 1) return {reason:"No reliable match."};
-            return {count:2,last:1700000000000,gaps:[1690000000000],line:"Nothing of the three kinds I prepare."};
+            return {version:args.revision < 4 ? "same" : "changed",count:2,last:1700000000000,gaps:[1690000000000],line:"Nothing of the three kinds I prepare."};
           }
           if (cmd === "meeting_question_passage") {
             window.cited = args;
@@ -270,23 +270,31 @@ async function main() {
       assertEqual(await page.locator(".fl-pp").count(),0);
       await page.getByRole("button",{name:"Ask Rich",exact:true}).click();
       assertEqual(await page.evaluate(()=>window.requests),[{prompt:13,revision:1},{prompt:13,revision:1,ask:true}]);
-      for (const earlierRevision of [2,3]) {
-        await say(page,"meeting-panel",{...prompt,earlierRevision});
-        assertEqual(await page.locator(".fl-page").count(),0);
-        await page.click(".fl-earlier");
-        assert((await text(page,".fl-pp")).includes("2 earlier recordings"));
-        assert((await text(page,".fl-pp")).includes("Incomplete records"));
-        await page.getByRole("button",{name:"What might blindside me?"}).click();
-        assertEqual(await page.evaluate(()=>window.requests.at(-1)),{prompt:13,revision:earlierRevision});
-        if (earlierRevision === 2) await say(page,"meeting-panel",{...prompt,earlierRevision:3});
-        await page.evaluate(()=>window.reply());
-        if (earlierRevision === 2) assertEqual(await page.locator(".fl-answer").count(),0);
-        else assertEqual(await text(page,".fl-answer .rb-l1"),"Check the latest terms <img src=x>");
-      }
+      await say(page,"meeting-panel",{...prompt,earlierRevision:2});
+      assertEqual(await page.locator(".fl-page").count(),0);
+      await page.click(".fl-earlier");
+      assert((await text(page,".fl-pp")).includes("2 earlier recordings"));
+      assert((await text(page,".fl-pp")).includes("Incomplete records"));
+      await page.getByRole("button",{name:"What might blindside me?"}).click();
+      assertEqual(await page.evaluate(()=>window.requests.at(-1)),{prompt:13,version:"same"});
+      await say(page,"meeting-panel",{...prompt,earlierRevision:3});
+      await page.locator(".fl-wait").waitFor();
+      await page.evaluate(()=>window.reply());
+      assertEqual(await text(page,".fl-answer .rb-l1"),"Check the latest terms <img src=x>");
       assertEqual(await page.locator(".fl-page img").count(),0);
       await page.click(".fl-answer .rb-src");
-      assertEqual(await page.evaluate(()=>window.cited),{page:{prompt:13,revision:3},company:"north",thread:"rich",
+      assertEqual(await page.evaluate(()=>window.cited),{page:{prompt:13,version:"same"},company:"north",thread:"rich",
         citation:{session:"old",line:2,stamp:"00:45"},open:true});
+      assertEqual(await page.evaluate(()=>window.requests.filter(r=>r.version).length),1);
+      await say(page,"meeting-panel",{...prompt,earlierRevision:4});
+      assertEqual(await page.locator(".fl-page").count(),0);
+      assert((await text(page,".fl-error")).includes("Open Earlier calls again"));
+      await page.click(".fl-earlier");
+      await page.getByRole("button",{name:"What might blindside me?"}).click();
+      await say(page,"meeting-panel",{...prompt,earlierRevision:5,title:"Rescheduled"});
+      await page.evaluate(()=>window.reply());
+      assertEqual(await page.locator(".fl-answer").count(),0);
+      assert((await text(page,".fl-error")).includes("Open Earlier calls again"));
       assertEqual(await calls(page,"meeting_answer"),[]);
       await page.close();
     });

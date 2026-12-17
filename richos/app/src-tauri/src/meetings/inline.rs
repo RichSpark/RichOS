@@ -139,19 +139,15 @@ fn question_for(dates: impl Iterator<Item = u64>) -> String {
 pub fn meeting_blindside(
     app: AppHandle,
     prompt: u64,
-    revision: u64,
+    version: String,
 ) -> Result<serde_json::Value, String> {
     let m = meetings(&app)?;
-    if !m.same_prompt(prompt, revision) {
-        return Err(PROMPT_CHANGED.into());
-    }
-    let (_, company, linked) = m.prompt_history(prompt).ok_or(PROMPT_CHANGED)?;
+    let page = PromptPage { prompt, version };
+    let (company, linked) = page.selected(&m)?;
     let calls = crate::call_filing_host::get(&app).ok_or(PROMPT_CHANGED)?;
     let text = question_for(linked.notes.iter().rev().map(|n| n.at));
     let coverage = calls.panel_counts(&company);
-    if !m.same_prompt(prompt, revision) {
-        return Err(PROMPT_CHANGED.into());
-    }
+    page.selected(&m)?;
     let thread = calls.meeting_thread(&company, "RichBrief", None)?;
     let state = app.state::<crate::AppState>();
     let check = || -> Result<(), String> {
@@ -160,13 +156,7 @@ pub fn meeting_blindside(
             .ledger()
             .thread_binding(&thread)
             .map_err(|_| PROMPT_CHANGED)?;
-        if binding.entity_id().as_str() != company
-            || !m.same_prompt(prompt, revision)
-            || !m
-                .prompt_history(prompt)
-                .is_some_and(|(_, c, h)| c == company && h.version == linked.version)
-            || !m.same_prompt(prompt, revision)
-        {
+        if binding.entity_id().as_str() != company || page.selected(&m)?.0 != company {
             return Err(PROMPT_CHANGED.into());
         }
         Ok(())
@@ -207,7 +197,24 @@ pub fn meeting_blindside(
 #[derive(Deserialize)]
 pub struct PromptPage {
     prompt: u64,
-    revision: u64,
+    version: String,
+}
+
+impl PromptPage {
+    // A filing or calendar notification is only a reason to recheck. The
+    // version covers this exact invitation, company, guests and linked notes.
+    fn selected(
+        &self,
+        m: &Meetings,
+    ) -> Result<(String, crate::call_filing_host::linked::Linked), String> {
+        let (event, company, linked) = m.prompt_history(self.prompt).ok_or(PROMPT_CHANGED)?;
+        if linked.version != self.version
+            || earlier_event(&m.app, self.prompt).flatten().as_deref() != Some(event.as_str())
+        {
+            return Err(PROMPT_CHANGED.into());
+        }
+        Ok((company, linked))
+    }
 }
 
 #[derive(Deserialize)]
@@ -232,21 +239,14 @@ pub fn meeting_question_passage(
         if let Some(at) = started_at {
             return check(&m, at, &company, &thread);
         }
-        let PromptPage { prompt, revision } = *page.as_ref().ok_or(PROMPT_CHANGED)?;
+        let page = page.as_ref().ok_or(PROMPT_CHANGED)?;
         let state = app.state::<crate::AppState>();
         let snapshot = state.reader.snapshot();
         let binding = snapshot
             .ledger()
             .thread_binding(&thread)
             .map_err(|_| PROMPT_CHANGED)?;
-        if binding.entity_id().as_str() != company
-            || !m.same_prompt(prompt, revision)
-            || crate::call_filing_host::get(&app)
-                .and_then(|calls| calls.prompt_company(prompt))
-                .as_deref()
-                != Some(company.as_str())
-            || !m.same_prompt(prompt, revision)
-        {
+        if binding.entity_id().as_str() != company || page.selected(&m)?.0 != company {
             return Err(PROMPT_CHANGED.into());
         }
         Ok(())

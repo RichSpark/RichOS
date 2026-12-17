@@ -434,8 +434,13 @@ window.RichMeetingPanel = (function () {
   }
   // The prompt carries only a revision. Never put the line or its sources
   // in the panel until the user asks for the current invitation.
-  let earlierRequest = 0;
+  let earlierRequest = 0, recheckAnswer = null;
+  function changedPage() {
+    hideEarlier();
+    panelError("The invitation or earlier calls changed. Open Earlier calls again.");
+  }
   function hideEarlier() {
+    recheckAnswer = null;
     ++earlierRequest;
     fl.querySelector(".fl-page")?.remove();
     fl.querySelector(".fl-earlier")?.removeAttribute("aria-expanded");
@@ -452,6 +457,7 @@ window.RichMeetingPanel = (function () {
   async function earlierPage(button) {
     const prompt = state.prompt, revision = state.earlierRevision ?? state.earlierMark;
     if (revision == null) return tauri.core.invoke("meeting_earlier", {prompt}).catch(panelError);
+    fl.querySelector(".fl-error")?.setAttribute("hidden", "");
     const open = fl.querySelector(".fl-page");
     hideEarlier();
     if (open) return report();
@@ -497,16 +503,31 @@ window.RichMeetingPanel = (function () {
         result.className = "fl-answer tl-prose";
         result.innerHTML = '<p class="fl-wait" role="status"><span class="cc-pulse" aria-hidden="true"></span>One moment</p>';
         group.insertBefore(result, foot);
+        const version = page.version;
+        let refresh = 0;
+        // Hide potentially stale details while checking. Keep the pending
+        // request and never send a second question on a background refresh.
+        recheckAnswer = async revision => {
+          if (!current()) return;
+          const sequence = ++refresh;
+          group.hidden = true;
+          let fresh;
+          try { fresh = await tauri.core.invoke("meeting_earlier", {prompt, revision}); }
+          catch (_) { /* No safe match. Explain below. */ }
+          if (!current() || sequence !== refresh) return;
+          if (!version || fresh?.version !== version) return changedPage();
+          group.hidden = false;
+          report();
+        };
         report();
         try {
-          const answer = await tauri.core.invoke("meeting_blindside", {prompt,revision});
+          const answer = await tauri.core.invoke("meeting_blindside", {prompt,version});
           if (!current()) return;
-          await showReply(answer,{page:{prompt,revision},company:answer.company},result,"",current);
+          await showReply(answer,{page:{prompt,version},company:answer.company},result,"",current);
           if (current()) action.remove();
         } catch (error) {
           if (!current()) return;
-          result.remove();
-          action.disabled = false;
+          hideEarlier();
           panelError(error);
         } finally { if (current()) report(); }
       };
@@ -586,7 +607,8 @@ window.RichMeetingPanel = (function () {
         if (prev.view === "prompt" && prev.number === state.number && prev.title === state.title && prev.startsAt === state.startsAt && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing) && prev.prompt === state.prompt) {
           // A completed local lookup must not take focus or unfold a set-aside prompt.
           if (prev.earlierMark !== state.earlierMark || prev.earlierRevision !== state.earlierRevision) {
-            hideEarlier();
+            if (recheckAnswer) recheckAnswer(state.earlierRevision);
+            else hideEarlier();
             const button = fl.querySelector(".fl-earlier");
             button?.querySelector(".rb-mark")?.remove();
             button?.removeAttribute("aria-label");
@@ -595,9 +617,12 @@ window.RichMeetingPanel = (function () {
           }
           return;
         }
+        const interrupted = prev.view === "prompt" && prev.prompt === state.prompt && recheckAnswer;
+        hideEarlier();
         picking = false;
         promptCard();
         if (state.finding) findingLine();
+        if (interrupted) changedPage();
         break;
       case "ask":
         if (prev.view === "ask" && same(prev.question, state.question)) return;
