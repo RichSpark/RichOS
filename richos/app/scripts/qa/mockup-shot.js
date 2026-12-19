@@ -3,13 +3,16 @@
 // WebKit (the app's engine), at a stated scale, for beside.py.
 //
 //   mockup-shot.js <page.html> <out-dir> <name>=<selector> [more...] [--query '?s=call'] [--scale N]
-//                  [--pad N] [--width W] [--height H] [--settle MS]
+//                  [--pad N] [--width W] [--height H] [--settle MS] [--click <selector>]...
 //
 // Each <name>=<selector> writes <out-dir>/<name>.png: the FIRST element the selector matches, its
 // border box grown by --pad CSS pixels (default 0) on every side, at --scale device pixels per CSS
 // pixel (default 1; give the scale of the app capture it will sit beside). The viewport is --width x
 // --height (default 1440 x 900, the size design rounds are drawn at), --settle MS waits after load
-// (default 1200, for entrance animations). Headless and muted: no window, no sound.
+// (default 1200, for entrance animations). Headless and muted: no window, no sound. Each --click
+// dispatches a click on the first element its selector matches, in order, after the settle and before
+// the pictures (a round's own state bar, even one its ?shot=1 hides; added for round 157.1's Replace
+// key, 2026-12-19); each waits --settle again.
 //
 // Prints one line per picture: name, selector, CSS box and pixel size. Exits 2 with a sentence when
 // the page cannot be read or a selector matches nothing (no picture of nothing is ever written), and
@@ -24,7 +27,7 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 
 function usage(code) {
-  const text = fs.readFileSync(__filename, "utf8").split("\n").slice(1, 20).map((l) => l.replace(/^\/\/ ?/, "")).join("\n");
+  const text = fs.readFileSync(__filename, "utf8").split("\n").slice(1, 23).map((l) => l.replace(/^\/\/ ?/, "")).join("\n");
   (code ? process.stderr : process.stdout).write(text + "\n");
   process.exit(code);
 }
@@ -55,10 +58,13 @@ async function main() {
   const argv = process.argv.slice(2);
   if (argv.includes("--help") || argv.includes("-h")) usage(0);
   const opt = { query: "", scale: 1, pad: 0, width: 1440, height: 900, settle: 1200 };
-  const pos = [];
+  const pos = [], clicks = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a.startsWith("--")) {
+    if (a === "--click") {
+      if (argv[i + 1] === undefined) refuse("--click needs a selector");
+      clicks.push(argv[++i]);
+    } else if (a.startsWith("--")) {
       const k = a.slice(2), v = argv[++i];
       if (!(k in opt) || v === undefined) refuse("unknown option or missing value: " + a);
       opt[k] = k === "query" ? v : Number(v);
@@ -81,6 +87,12 @@ async function main() {
     const tab = await ctx.newPage();
     await tab.goto("file://" + path.resolve(page) + opt.query);
     await tab.waitForTimeout(opt.settle);
+    for (const c of clicks) {
+      const el = tab.locator(c).first();
+      if (!(await el.count())) refuse(`--click "${c}" matches nothing on the page; no picture written`);
+      await el.dispatchEvent("click");
+      await tab.waitForTimeout(opt.settle);
+    }
     for (const s of shots) {
       const el = tab.locator(s.selector).first();
       if (!(await el.count())) refuse(`"${s.selector}" matches nothing on the page; no ${s.name}.png written`);

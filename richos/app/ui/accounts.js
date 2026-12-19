@@ -580,7 +580,7 @@
           ${c.err ? `<p class="acc-err" role="alert">${esc(c.err)}</p>` : ""}
           <p class="cr-safe">${ICON.lock}<span>It goes straight into your Mac's Keychain. RichOS never shows it again and never puts it in a conversation or a log.</span></p></div></li>`;
       const consoleStep = (n) => `<li><span class="cr-num" aria-hidden="true">${n}</span><div><p class="cr-step-t">Create a key in that organization</p>
-          <p class="cr-step-s">In the Claude Console, choose ${replace ? "the linked" : "that"} organization at the top, open <b>API keys</b> and create a key named RichOS. Copy it.</p>
+          <p class="cr-step-s">In the Claude Console, choose ${replace ? "the linked" : "that"} organization at the top and open <b>API keys</b>. Click <b>Create key</b>, pick <b>Somewhere else</b>, name the key RichOS and set <b>Expires</b> to <b>Never</b> so you never have to replace it. Copy&nbsp;it.</p>
           <div class="cr-step-a"><button class="acc-btn" type="button" data-act="link" data-link="keys">${ICON.globe}Open the Claude Console</button></div></div></li>`;
       const body = replace
         ? `<ol class="cr-steps">${consoleStep(1)}${keyStep(2)}</ol>`
@@ -594,7 +594,7 @@
 
       const inUse = !!S.onCredits, st = stopOf(), look = inUse ? "inuse" : st ? "resting" : enabledPlans().length ? "next" : "unread";
       const sub = S.many ? "Each Claude plan comes with its own monthly API credits: $200 on Ultra, $100 on Max. Turn on the plans you want Rich to use when every plan is used up."
-        : "Your Claude plan comes with monthly API credits: $200 on Ultra, $100 on Max. Turned on, Rich and the team carry on with them when your plan is used up, instead of pausing and go back to the plan once it is fresh again.";
+        : "Your Claude plan comes with monthly API credits: $200 on Ultra, $100 on Max. Turned on, Rich and the team carry on with them when your plan is used up instead of pausing, then go back to the plan once it is fresh again.";
       let note = "";
       if (inUse) note = `<p class="acc-note">Rich and the team are working on ${S.many ? pn().own : "your"} API credits${team}.</p>`;
       else if (enabledPlans().length || st) note = `<p class="cr-sub">Included with ${S.many ? "each" : "your"} Claude plan every month: $200 on Ultra, $100 on Max.</p>`;

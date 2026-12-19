@@ -223,6 +223,26 @@ function planChecks(run, browser) {
     return "one: Your Claude account + the slot; two: Home In use now, Work Next, the handover line";
   });
 
+  // Round 157.1 (CEO, 2026-12-19): the Console's key chooser asks where the code runs and expires a
+  // key after 30 days by default, so the step names Somewhere else and Expires: Never. Red on main.
+  run.check("the API credits card's intro as the CEO worded it, and the Create a key step says Somewhere else and Expires Never, connecting and replacing", async () => {
+    const want = org => `In the Claude Console, choose ${org} organization at the top and open <b>API keys</b>. Click <b>Create key</b>, pick <b>Somewhere else</b>, name the key RichOS and set <b>Expires</b> to <b>Never</b> so you never have to replace it. Copy&nbsp;it.`;
+    const step = (page, n) => page.locator(`.cr-steps > li:nth-child(${n}) .cr-step-s`).innerHTML();
+    let page = await open("light", one(86));
+    await sheet(page);
+    // The CEO, 2026-12-19 ("Yes, change so it makes sense."): the one-plan card's intro, as he worded it.
+    assertEqual(await text(page, ".cr-card .cr-sub"), "Your Claude plan comes with monthly API credits: $200 on Ultra, $100 on Max. Turned on, Rich and the team carry on with them when your plan is used up instead of pausing, then go back to the plan once it is fresh again.", "the card's intro");
+    await page.click(".cr-card .quota-switch");
+    assertEqual(await step(page, 2), want("that"), "connecting: step 2");
+    await release(page);
+    page = await open("dark", { ...one(86), apiCredits: { connections: { "1": { enabled: true, connectedAt: now } } } });
+    await sheet(page);
+    await page.click('.cr-card [data-act="replace"]');
+    assertEqual(await step(page, 1), want("the linked"), "replacing: step 1");
+    await release(page);
+    return "connecting step 2 says that organization, replacing step 1 says the linked one; both name Somewhere else and Expires Never";
+  });
+
   // THE CEO, 2026-10-31: "If no 5-hour-limit data, then don't show/don't handle it." Red on main,
   // where a reading with no five-hour window drew an empty "5-hour limit" meter, "Not reported yet".
   run.check("no five-hour window: the card shows the weekly meter only, alone or beside an account that still has one", async () => {
