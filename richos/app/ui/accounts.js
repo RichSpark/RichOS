@@ -594,7 +594,7 @@
 
       const inUse = !!S.onCredits, st = stopOf(), look = inUse ? "inuse" : st ? "resting" : enabledPlans().length ? "next" : "unread";
       const sub = S.many ? "Each Claude plan comes with its own monthly API credits: $200 on Ultra, $100 on Max. Turn on the plans you want Rich to use when every plan is used up."
-        : "Your Claude plan comes with monthly API credits: $200 on Ultra, $100 on Max. Turned on, Rich and the team carry on with them when your plan is used up, instead of pausing and go back to the plan once it is fresh again.";
+        : "Your Claude plan comes with monthly API credits: $200 on Ultra, $100 on Max. Turned on, Rich and the team carry on with them when your plan is used up instead of pausing, then go back to the plan once it is fresh again.";
       let note = "";
       if (inUse) note = `<p class="acc-note">Rich and the team are working on ${S.many ? pn().own : "your"} API credits${team}.</p>`;
       else if (enabledPlans().length || st) note = `<p class="cr-sub">Included with ${S.many ? "each" : "your"} Claude plan every month: $200 on Ultra, $100 on Max.</p>`;
