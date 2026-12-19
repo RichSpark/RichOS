@@ -46,6 +46,12 @@ class Docs(unittest.TestCase):
                          [(3, "Carry on with them when your plan is used up, instead of pausing, and go "
                               "back to the plan when it renews.")])
 
+    def test_only_the_lines_given_are_reported(self):
+        entry = {"path": "docs/a.md", "content": "Old, and kept.\nNew, or not.\nAlso new.\n", "lines": [2, 3]}
+        done = subprocess.run([NODE, str(CHECK), "--report"], input=json.dumps({"files": [entry]}),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual([(f["line"], f["sentence"]) for f in json.loads(done.stdout)["found"]], [(2, "New, or not.")])
+
     def test_code_is_never_reported(self):
         for code in ("```\ncode, and more\n```\n",
                      "1. ```text\n   apples, and pears\n   ```\n",

@@ -1251,14 +1251,20 @@ class OxfordComma(Fixture):
         self.assertEqual(self.git("show", ":docs/guide.md").stdout, staged, "the index byte for byte")
         self.assertEqual((self.repo / "docs/guide.md").read_text(), staged + "Unstaged, nor this.\n")
 
-    def test_a_changed_doc_is_checked_whole(self):
-        # UI text (strings, never code or comments) is proven in oxford-comma.test.py.
+    def test_a_changed_doc_is_checked_only_on_the_lines_the_commit_adds_or_changes(self):
+        # 2026-12-19: a doc's older sentences need judgment one by one and never hold up an
+        # unrelated edit. UI text (strings, never code or comments) is proven in oxford-comma.test.py.
         self.make_with_check()
-        self.write("docs/old.md", "Untouched, and kept as it is.\nA new line.\n")
+        self.write("docs/old.md", "Untouched, and kept as it is.\nA new line, or two.\n")
         self.git("add", "-A")
         out = self.git("commit", "-m", "change a doc", expect=1)
         text = out.stdout + out.stderr
-        self.assertIn("docs/old.md:1: Untouched, and kept as it is.", text, "the whole doc, not only its changed line")
+        self.assertIn("docs/old.md:2: A new line, or two.", text)
+        self.assertNotIn("Untouched", text)
+        self.write("docs/old.md", "Untouched, and kept as it is.\nA new line or two.\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "change a doc")
+        self.assertEqual(self.git("show", "HEAD:docs/old.md").stdout, "Untouched, and kept as it is.\nA new line or two.\n")
 
     def test_a_commit_with_none_goes_through_and_fixtures_and_untouched_docs_are_not_read(self):
         self.make_with_check()

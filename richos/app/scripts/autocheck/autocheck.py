@@ -2924,12 +2924,14 @@ def commit_msg(repo, message_file):
 # CEO, 2026-10-19: "in the UI as well as any of our docs etc, the Oxford comma must be always
 # off (no need to change existing docs)" and "when one of the existing docs gets changed/updated
 # etc, THEN the Oxford comma linter should clean that doc." So at every commit, before any check,
-# `oxford-comma.js` reads the whole of every Markdown doc the commit adds or changes and the UI
-# text of every UI file it changes, as staged in the index, and the commit is refused while any
-# comma before " and", " or" or " nor" is left, each named as path:line with its sentence. It
-# never rewrites (CEO, 2026-12-19): the comma is an Oxford comma only in a list; ending a side
-# note or joining two clauses it carries meaning, so the writer drops it or rephrases. A file the
-# commit does not touch is never read; code and test fixtures are never checked.
+# `oxford-comma.js` reads every Markdown doc the commit adds or changes and the UI text of every
+# UI file it changes, as staged in the index, and the commit is refused while a comma before
+# " and", " or" or " nor" is left on a line the commit adds or changes, each named as path:line
+# with its sentence. It never rewrites (CEO, 2026-12-19): the comma is an Oxford comma only in a
+# list; ending a side note or joining two clauses it carries meaning, so the writer drops it or
+# rephrases. Only the commit's own lines (2026-12-19): a doc's older sentences need judgment one
+# by one and never hold up an unrelated edit. A file the commit does not touch is never read;
+# code and test fixtures are never checked.
 
 OXFORD_CHECK = "richos/app/scripts/oxford-comma.js"
 
@@ -2950,6 +2952,16 @@ def _git_bytes(args):
     return result.stdout
 
 
+def _added_lines(path):
+    """The line numbers the staged `path` adds or changes against HEAD (every line of a new file)."""
+    lines = []
+    diff = _git_bytes(["diff", "--cached", "-U0", "--no-renames", "--no-ext-diff", "--no-color", "--", path]).decode("utf-8", "replace")
+    for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
+        start, count = int(m[1]), int(m[2] if m[2] is not None else 1)
+        lines.extend(range(start, start + count))
+    return lines
+
+
 def oxford_check(repo):
     if not (repo.top / OXFORD_CHECK).is_file():
         return 0
@@ -2965,9 +2977,10 @@ def oxford_check(repo):
             if mode != "100644" and mode != "100755":
                 continue
             try:
-                staged.append({"path": path, "content": _git_bytes(["cat-file", "blob", sha]).decode("utf-8")})
+                content = _git_bytes(["cat-file", "blob", sha]).decode("utf-8")
             except UnicodeDecodeError:
                 continue
+            staged.append({"path": path, "content": content, "lines": _added_lines(path)})
         if not staged:
             return 0
         node = shutil.which("node", path=repo.env.get("PATH"))

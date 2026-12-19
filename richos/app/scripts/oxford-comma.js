@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // oxford-comma.js: the commit-time check (CEO, 2026-10-19): "in the UI as well as any of our docs
-// etc, the Oxford comma must be always off" and a changed doc is checked whole. autocheck.py runs
-// it on the files a commit adds or changes; the design record's commit hook runs it on its round
-// files; nightly.py runs it on a changelog draft. It REPORTS and never rewrites (CEO, 2026-12-19):
+// etc, the Oxford comma must be always off". autocheck.py runs it on the lines a commit adds or
+// changes; the design record's commit hook does the same for its round files; nightly.py runs it
+// on a changelog draft. It REPORTS and never rewrites (CEO, 2026-12-19):
 // a comma before " and" is an Oxford comma only in a list, and deleting it from a side note or
 // between two clauses changes what the sentence says, so the writer rephrases. The rule is
 // `ui/oxford-comma.js` (code is skipped).
 //
-//   node oxford-comma.js --report   stdin {"files":[{"path","content","kind"?}]}, stdout
+//   node oxford-comma.js --report   stdin {"files":[{"path","content","kind"?,"lines"?}]}, stdout
 //                                   {"found":[{"path","line","sentence"}],"advice":"..."}
 //                                   ("kind": "html" or "js" on a file outside richos, as the
-//                                   design record's commit hook sends its mockups, checks its UI text)
+//                                   design record's commit hook sends its mockups, checks its UI text;
+//                                   "lines": the line numbers a commit adds or changes, the only
+//                                   ones reported, so a doc's older sentences never hold it up)
 //   node oxford-comma.js --json     the former fixer's interface, kept for a richos-hq main whose
 //                                   commit hook still calls it: the same check, refusing (exit 1,
 //                                   the report on stderr) instead of rewriting
@@ -132,7 +134,10 @@ function found(rel, content, given) {
 function report(files) {
   const out = [];
   for (const f of files || []) {
-    for (const hit of found(f.path, f.content, f.kind)) out.push({ path: f.path, ...hit });
+    const only = Array.isArray(f.lines) ? new Set(f.lines) : null;
+    for (const hit of found(f.path, f.content, f.kind)) {
+      if (!only || only.has(hit.line)) out.push({ path: f.path, ...hit });
+    }
   }
   return out;
 }
