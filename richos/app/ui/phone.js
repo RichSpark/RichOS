@@ -321,7 +321,7 @@
       <h3 class="phone-step-title">First: Tailscale has no password</h3>
       <p class="overlay-note">Tailscale has no username and password. It only offers
         <strong>Sign in with Google</strong>, <strong>Apple</strong>, <strong>Microsoft</strong> or
-        <strong>GitHub</strong> and whichever one you pick, that identity <strong>is</strong> your
+        <strong>GitHub</strong>. Whichever one you pick, that identity <strong>is</strong> your
         private network.</p>
       <p class="overlay-note">So this Mac and your phone have to sign in with the
         <strong>same</strong> one. Two different identities make two separate networks that cannot
@@ -331,7 +331,7 @@
         this Mac, reinstalling Tailscale will not help: the identity is the only thing that
         decides it.</p>
       <p class="overlay-note">If you would rather not use a personal identity on both devices, make
-        one that is only for this: a new Google account, which costs nothing and sign in with
+        one that is only for this: a new Google account, which costs nothing. Sign in with
         that one here and on the phone.</p>
       <div class="desk-card-actions">
         <button id="phone-identity-ok" class="desk-btn desk-btn--confirm" type="button">I understand, show me what to do</button>

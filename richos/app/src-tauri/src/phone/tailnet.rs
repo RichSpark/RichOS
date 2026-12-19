@@ -351,7 +351,7 @@ impl TailnetState {
     pub fn sentence(&self) -> &'static str {
         match self {
             TailnetState::Absent => {
-                "Tailscale is not on this Mac. Installing it here and on your phone and signing \
+                "Tailscale is not on this Mac. Installing it here and on your phone, then signing \
                  in to the same free account on both, is what lets you reach me when you are away \
                  from your desk."
             }
@@ -360,7 +360,7 @@ impl TailnetState {
                  pick it up."
             }
             TailnetState::NeedsSignIn => {
-                "Tailscale is on this Mac and nobody is signed in to it. Sign in and sign in to \
+                "Tailscale is on this Mac and nobody is signed in to it. Sign in here, then sign in to \
                  the same free account on your phone."
             }
             TailnetState::NeedsApproval => {
@@ -377,11 +377,11 @@ impl TailnetState {
             }
             TailnetState::CertificatesOff { .. } => {
                 "Tailscale has a name for this Mac and your Tailscale account has not been told \
-                 to issue certificates for it yet. That is one switch on Tailscale's own website \
-                 and until it is on, your phone would still show a warning."
+                 to issue certificates for it yet. That is one switch on Tailscale's own website. \
+                 Until it is on, your phone would still show a warning."
             }
             TailnetState::Ready { .. } => {
-                "Tailscale has a name for this Mac that your phone can reach from anywhere and a \
+                "Tailscale has a name for this Mac that your phone can reach from anywhere. It also has a \
                  certificate your phone already trusts. There is nothing to install on the phone."
             }
         }

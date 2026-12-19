@@ -106,7 +106,7 @@
     name: null,
     origin: null,
     sentence:
-      "Tailscale is not on this Mac. Installing it here and on your phone and signing in to the " +
+      "Tailscale is not on this Mac. Installing it here and on your phone, then signing in to the " +
       "same free account on both, is what lets you reach me when you are away from your desk.",
     account: null,
     phone: null,
@@ -2059,8 +2059,8 @@
       "think with. I've put the setting up back on your screen: press Set it up and I'll " +
       "fetch it. There's nothing to quit and nothing to reopen.",
     both:
-      "I can't take that on yet: this Mac doesn't have Claude Code or the RichOS engine " +
-      "and those are what I think with. I've put the setting up back on your screen: press " +
+      "I can't take that on yet: this Mac doesn't have Claude Code or the RichOS engine. " +
+      "Those are what I think with. I've put the setting up back on your screen: press " +
       "Set it up and I'll fetch them. There's nothing to quit and nothing to reopen.",
   };
 
@@ -2711,8 +2711,8 @@
   // compares them to the Rust source, so a reworded sentence reaches this file through a
   // failing check rather than through a stale copy nobody looked at.
   const TECHY_NOTHING_RECORDED =
-    "No machinery was recorded for this conversation. Retention started on 2026-08-28 and " +
-    "anything Rich did before that was never written down, so this is a gap in the record, " +
+    "No machinery was recorded for this conversation. Retention started on 2026-08-28. " +
+    "Anything Rich did before that was never written down, so this is a gap in the record, " +
     "not a quiet conversation.";
   const TECHY_NOT_RETAINED =
     "Nothing has been recorded on this machine yet. The technical view reads a store that " +
@@ -4360,7 +4360,7 @@
           if (!entities.some((e) => e.id === id))
             return Promise.reject(
               'I don\'t have a company called "' + id + '" on file, so I won\'t file ' +
-                "anything under it. Pick one of the companies I do have or whoever set " +
+                "anything under it. Pick one of the companies I do have. Otherwise, whoever set " +
                 "RichOS up can add it."
             );
           const label = args.label == null ? "" : String(args.label).trim();
@@ -4376,7 +4376,7 @@
           if (!entities.some((e) => e.id === id))
             return Promise.reject(
               'I don\'t have a company called "' + id + '" on file, so I won\'t file ' +
-                "anything under it. Pick one of the companies I do have or whoever set " +
+                "anything under it. Pick one of the companies I do have. Otherwise, whoever set " +
                 "RichOS up can add it."
             );
           if (args.visible === false) homeEntityHidden[id] = true;
@@ -4432,7 +4432,7 @@
           if (!entities.some((e) => e.id === entityId))
             return Promise.reject(
               'I don\'t have a company called "' + entityId + '" on file, so I won\'t file ' +
-                "anything under it. Pick one of the companies I do have or whoever set " +
+                "anything under it. Pick one of the companies I do have. Otherwise, whoever set " +
                 "RichOS up can add it."
             );
           chosenEntityId = entityId;

@@ -82,7 +82,7 @@ window.RichBug = (function () {
   var WORDS = {
     bug: {
       name: "Bust a bug", card: "Bug report", glyph: GLYPH_BUG, close: "Close the bug report panel",
-      ask: "What went wrong? Tell me in your own words, typed or out loud and where it happened if it wasn't here. ",
+      ask: "What went wrong? Tell me in your own words, typed or out loud. Say where it happened if it wasn't here. ",
       phAsk: "Tell Rich what went wrong…", phDraft: "Tell Rich what to change or press Send…",
       none: "No problem. Nothing was written up or sent.",
       hereItIs: "Here's the report as I'd file it. Nothing goes out until you press Send. Anyone can read GitHub issues, so I left out names, company details and file paths.",
