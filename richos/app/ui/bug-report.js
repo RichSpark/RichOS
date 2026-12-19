@@ -106,7 +106,7 @@ window.RichBug = (function () {
       canceled: "Canceled. Nothing was sent.",
       savedToast: "Your bug report is saved on this Mac and goes out by itself when it can.",
       draftToast: "Your bug report is saved on this Mac, not sent and Bust a bug brings it back.",
-      uncheckedToast: "Your bug report is saved on this Mac. Rich will check it as soon as Claude answers and show it to you here.",
+      uncheckedToast: "Your bug report is saved on this Mac. As soon as Claude answers, Rich will check it and show it to you here.",
     },
     idea: {
       name: "Request a feature", card: "Feature idea", glyph: GLYPH_BULB, close: "Close the feature request panel",
@@ -134,7 +134,7 @@ window.RichBug = (function () {
       canceled: "Canceled. Nothing was posted.",
       savedToast: "Your idea is saved on this Mac and is posted by itself when it can.",
       draftToast: "Your idea is saved on this Mac, not posted and Request a feature brings it back.",
-      uncheckedToast: "Your idea is saved on this Mac. Rich will check it as soon as Claude answers and show it to you here.",
+      uncheckedToast: "Your idea is saved on this Mac. As soon as Claude answers, Rich will check it and show it to you here.",
     },
   };
   function W(f) { return WORDS[(f && f.kind) || "bug"]; }
