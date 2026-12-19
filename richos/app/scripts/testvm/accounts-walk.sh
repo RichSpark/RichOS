@@ -245,6 +245,7 @@ if [ "${ACCOUNTS_WALK_UNTIL:-}" = key-step ]; then
     open_sheet || fail "13 the sheet ($lower)"
     press 'Keep working on API credits when the plan runs out' "13 the API credits switch ($lower)" && sleep 3
     has 'Connect your API credits' "13 the setup is open ($lower)"
+    has 'when your plan is used up instead of pausing, then go back to the plan' "13 the card's intro as the CEO worded it, 2026-12-19 ($lower)"
     key_step connect
     grep -q 'choose that organization' "$S/13-key-connect-$lower.tree" || fail "13 connecting says 'that organization' ($lower)"
   done
