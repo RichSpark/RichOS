@@ -87,9 +87,9 @@ const UI_DIR = SOURCES.UI_DIR;
 /// and without this it is invisible (blind spot B1's other half). Off by default, so the
 /// inventory every other gate keys on is unchanged.
 ///
-/// `opts.offsets` (the Oxford comma fixer, `app/scripts/oxford-comma.js`) adds `offsets`: for every
+/// `opts.offsets` (the Oxford comma check, `app/scripts/oxford-comma.js`) adds `offsets`: for every
 /// character of `text`, the index in `src` it was read from, so a character found in the text
-/// can be deleted from the source.
+/// can be located in the source.
 function jsStringLiterals(src, opts) {
   const holes = !!(opts && opts.holes);
   const withOffsets = !!(opts && opts.offsets);

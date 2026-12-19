@@ -48,7 +48,7 @@
 //
 // NO OXFORD COMMA IN ANY UI TEXT (CEO, 2026-10-19: "in the UI as well as any of our docs etc, the
 // Oxford comma must be always off"). The check after the dash check reads the same UI text and
-// fails on any ", and", ", or" or ", nor" left in it. Git deletes them at every commit
+// fails on any ", and", ", or" or ", nor" left in it. Git refuses a commit that adds one
 // (`app/scripts/oxford-comma.js`), so this is the backstop for a commit made without the hook.
 
 "use strict";
@@ -57,7 +57,7 @@ const fs = require("fs");
 const path = require("path");
 const { createRun, assert, assertEqual, rustSentenceAfter, UI_DIR } = require("./lib/harness");
 const STRINGS = require("./lib/state-strings");
-const OXFORD_FIX = require("../../scripts/oxford-comma.js");
+const OXFORD_CHECK = require("../../scripts/oxford-comma.js");
 
 const APP_DIR = path.resolve(UI_DIR, "..");
 const PROVIDER_AUTH_RS = path.join(APP_DIR, "crates", "richos-core", "src", "provider_auth.rs");
@@ -146,18 +146,18 @@ async function main() {
   await run.check("no UI text holds a comma before and/or/nor (CEO 2026-10-19), and the scan is not vacuous", async () => {
     const repoRoot = path.resolve(APP_DIR, "..", "..");
     const hits = [];
-    for (const abs of OXFORD_FIX.uiFiles()) {
+    for (const abs of OXFORD_CHECK.uiFiles()) {
       const src = fs.readFileSync(abs, "utf8");
-      for (const o of OXFORD_FIX.uiCommas(OXFORD_FIX.uiKind(abs), abs, src)) {
+      for (const o of OXFORD_CHECK.uiCommas(OXFORD_CHECK.uiKind(abs), abs, src)) {
         hits.push(path.relative(repoRoot, abs) + ":" + src.slice(0, o).split("\n").length + "  " + src.slice(Math.max(0, o - 40), o + 20).replace(/\s+/g, " "));
       }
     }
-    assertEqual(hits, [], "UI text with ', and', ', or' or ', nor'; git deletes it at commit (app/scripts/oxford-comma.js --write <file> does it by hand)");
+    assertEqual(hits, [], "UI text with ', and', ', or' or ', nor': drop the comma if it is a list, otherwise rephrase the sentence");
 
-    // Positive control, never written to disk: a planted comma in a string is deleted; the one
-    // in a code comment is not UI text and stays.
+    // Positive control, never written to disk: a planted comma in a string is found; the one in
+    // a code comment is not UI text.
     const js = 'const a = "Red, green, and blue."; // a comment, and fine\n';
-    assertEqual(OXFORD_FIX.fixed("richos/app/ui/main.js", js), 'const a = "Red, green and blue."; // a comment, and fine\n', "the fixer");
+    assertEqual(OXFORD_CHECK.uiCommas("js", path.join(UI_DIR, "main.js"), js), [js.indexOf(", and")], "the check");
     return "UI files, the CEO-facing Rust scrape and sentence-shaped Rust literals hold no comma before and/or/nor";
   });
 

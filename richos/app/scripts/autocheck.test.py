@@ -1213,12 +1213,13 @@ class WorkerShell(Fixture):
 
 class OxfordComma(Fixture):
     """CEO, 2026-10-19: no Oxford comma in our docs, and "when one of the existing docs gets
-    changed/updated etc, THEN the Oxford comma linter should clean that doc." The fixture carries
-    the REAL fixer and the real rule (`oxford-comma.js` in scripts/ and ui/); git runs it at the
-    commit, on what is being committed."""
+    changed/updated etc, THEN the Oxford comma linter should clean that doc." CEO, 2026-12-19: the
+    check reports and the writer fixes it; a comma before "and" ending a side note carries meaning,
+    and deleting it silently changed a sentence. The fixture carries the REAL check and the real
+    rule (`oxford-comma.js` in scripts/ and ui/); git runs it at the commit, on what is staged."""
     APP = HERE.parent
 
-    def make_with_fixer(self):
+    def make_with_check(self):
         self.make(install=False)
         for rel in ("scripts/oxford-comma.js", "ui/oxford-comma.js"):
             dest = self.repo / "richos/app" / rel
@@ -1227,46 +1228,47 @@ class OxfordComma(Fixture):
         self.write("docs/old.md", "Untouched, and kept as it is.\n")
         self.write("richos/app/tests/fixtures/sample.md", "Planted, and kept.\n")
         self.git("add", "-A")
-        self.git("commit", "-q", "-m", "the fixer", "--no-verify")
+        self.git("commit", "-q", "-m", "the check", "--no-verify")
         self.install()
         self.git("checkout", "-q", "-b", "feature")
 
-    def blob(self, rel, ref="HEAD"):
-        return self.git("show", f"{ref}:{rel}").stdout
-
-    def test_a_doc_a_commit_adds_is_committed_without_the_oxford_comma_and_code_keeps_its_commas(self):
-        self.make_with_fixer()
-        self.write("docs/guide.md", "Red, green, and blue. Tea, or coffee, nor milk. `a, and b` and \"said, and quoted\" too.\n"
-                                    "```\ncode, and more\n```\n")
+    def test_a_staged_comma_before_and_is_refused_by_line_and_the_file_is_left_as_staged(self):
+        self.make_with_check()
+        staged = ("# Credits\n\nCarry on when your plan is used up, instead of pausing, and go back to it.\n"
+                  "`a, and b` and\n```\ncode, or more\n```\n")
+        self.write("docs/guide.md", staged)
         self.git("add", "-A")
-        out = self.git("commit", "-m", "a doc")
-        want = "Red, green and blue. Tea or coffee nor milk. `a, and b` and \"said and quoted\" too.\n```\ncode, and more\n```\n"
-        self.assertEqual(self.blob("docs/guide.md"), want)
-        self.assertEqual((self.repo / "docs/guide.md").read_text(), want, "the working copy gets the same fix")
-        self.assertIn("Oxford comma deleted in 1 file(s) being committed: docs/guide.md", out.stderr)
-        self.assertEqual(self.git("status", "--porcelain").stdout, "")
+        self.write("docs/guide.md", staged + "Unstaged, nor this.\n")
+        before = self.head()
+        out = self.git("commit", "-m", "a doc", expect=1)
+        text = out.stdout + out.stderr
+        self.assertIn("COMMIT REFUSED: a comma before and/or/nor", text)
+        self.assertIn("docs/guide.md:3: Carry on when your plan is used up, instead of pausing, and go back to it.", text)
+        self.assertNotIn("code, or more", text)
+        self.assertNotIn("Unstaged", text, "the staged bytes are checked, not the working copy")
+        self.assertIn("rephrase the sentence", text)
+        self.assertEqual(self.head(), before)
+        self.assertEqual(self.git("show", ":docs/guide.md").stdout, staged, "the index byte for byte")
+        self.assertEqual((self.repo / "docs/guide.md").read_text(), staged + "Unstaged, nor this.\n")
 
-    def test_a_changed_doc_is_cleaned_whole_and_its_unstaged_edits_survive_with_the_same_fix(self):
-        self.make_with_fixer()
-        self.write("docs/old.md", "Untouched, and kept as it is.\nA new line, or two.\n")
-        self.git("add", "docs/old.md")
-        self.write("docs/old.md", "Untouched, and kept as it is.\nA new line, or two.\nUnstaged, nor this.\n")
-        self.git("commit", "-m", "change a doc")
-        self.assertEqual(self.blob("docs/old.md"), "Untouched and kept as it is.\nA new line or two.\n",
-                         "the whole doc, not only its changed line")
-        self.assertEqual((self.repo / "docs/old.md").read_text(),
-                         "Untouched and kept as it is.\nA new line or two.\nUnstaged nor this.\n")
-        self.assertEqual(self.git("diff", "--cached").stdout, "", "nothing is left staged")
+    def test_a_changed_doc_is_checked_whole(self):
+        # UI text (strings, never code or comments) is proven in oxford-comma.test.py.
+        self.make_with_check()
+        self.write("docs/old.md", "Untouched, and kept as it is.\nA new line.\n")
+        self.git("add", "-A")
+        out = self.git("commit", "-m", "change a doc", expect=1)
+        text = out.stdout + out.stderr
+        self.assertIn("docs/old.md:1: Untouched, and kept as it is.", text, "the whole doc, not only its changed line")
 
-    def test_a_doc_the_commit_does_not_touch_and_a_test_fixture_keep_their_commas(self):
-        self.make_with_fixer()
+    def test_a_commit_with_none_goes_through_and_fixtures_and_untouched_docs_are_not_read(self):
+        self.make_with_check()
         self.write("richos/app/tests/fixtures/sample.md", "Planted, and kept, or changed.\n")
-        self.write("docs/new.md", "New, and cleaned.\n")
+        self.write("docs/new.md", "Tea, coffee and milk. One clause; or another.\n")
         self.git("add", "-A")
-        self.git("commit", "-m", "a fixture and a doc")
-        self.assertEqual(self.blob("richos/app/tests/fixtures/sample.md"), "Planted, and kept, or changed.\n")
-        self.assertEqual(self.blob("docs/old.md"), "Untouched, and kept as it is.\n")
-        self.assertEqual(self.blob("docs/new.md"), "New and cleaned.\n")
+        self.git("commit", "-q", "-m", "a fixture and a doc")
+        self.assertEqual(self.git("show", "HEAD:richos/app/tests/fixtures/sample.md").stdout, "Planted, and kept, or changed.\n")
+        self.assertEqual(self.git("show", "HEAD:docs/new.md").stdout, "Tea, coffee and milk. One clause; or another.\n")
+        self.assertEqual(self.git("show", "HEAD:docs/old.md").stdout, "Untouched, and kept as it is.\n")
 
 
 class BatteryTrailer(Fixture):
