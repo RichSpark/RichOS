@@ -54,6 +54,14 @@
 #                       2026-10-31 (the CEO: "If no 5-hour-limit data, then don't show/don't handle
 #                       it"). The sheet shows the Weekly limit meter alone and a lede that names
 #                       the week only: nothing says 5-hour limit or 5 hours.
+#   13-key-{connect,replace}-{dark,light}  ACCOUNTS_WALK_UNTIL=key-step, and nothing else: the
+#                       API credits setup's "Create a key" step (round 157.1, the CEO 2026-12-19:
+#                       pick Somewhere else, set Expires to Never), while connecting (the switch
+#                       pressed with no key) and while replacing (Replace key, after a relaunch
+#                       with a key record seeded in claude-api-credits.json: turned off, no key in
+#                       Keychain, so nothing ever calls Anthropic). The window is KEY_STEP_WINDOW
+#                       (default "1440, 1459": round 157.1's 1440 by 1431 capture under the title
+#                       bar, so the step wraps as there); run it with TESTVM_DISPLAY=1600x1600.
 # Steps 9 to 11 were added by the nightly 41 walk (ray-opus-walk41): no walk pressed Use this one
 # now, read the quota row with Technical view on, or looked at the row in the smallest window.
 # EXIT STATUS: 1 when the setup fails or any capture or check below fails (named at the end);
@@ -207,6 +215,64 @@ for attempt in 1 2 3; do
   note "company not added yet (attempt $attempt)"
 done
 ax find --role AXTextArea --first >/dev/null 2>&1 || note "no composer after the company was added"
+
+if [ "${ACCOUNTS_WALK_UNTIL:-}" = key-step ]; then
+  key_window() {
+    local pid
+    pid=$(cat "${TESTVM_ROOT:-$HOME/.richos-testvm}/run/$VM/app.pid" 2>/dev/null || true)
+    note "13 the app's pid in the guest: ${pid:-none}"
+    ax "tell application \"System Events\" to tell (first process whose unix id is $pid) to set position of window 1 to {0, 25}" >>"$S/13-windows-$1.txt" 2>&1 || fail "13 placing the window"
+    ax "tell application \"System Events\" to tell (first process whose unix id is $pid) to set size of window 1 to {${KEY_STEP_WINDOW:-1440, 1459}}" >>"$S/13-windows-$1.txt" 2>&1 || fail "13 sizing the window"
+    sleep 2
+    ax --windows >> "$S/13-windows-$1.txt" 2>&1 || true
+  }
+  key_step() {  # key_step connect|replace: the setup is open; the step reads as round 157.1
+    has 'Create a key in that organization' "13 the step's title ($1 $lower)"
+    has 'Somewhere else' "13 Somewhere else ($1 $lower)"
+    has 'Expires' "13 Expires ($1 $lower)"
+    has 'so you never have to replace it' "13 never have to replace it ($1 $lower)"
+    ax tree > "$S/13-key-$1-$lower.tree" 2>&1 || true
+    shot "13-key-$1-$lower"
+    press 'Cancel' "13 Cancel ($1 $lower)"
+    sleep 2
+    close_sheet
+  }
+  key_window connect
+  note "13 connecting: the switch pressed with no key opens the setup"
+  for t in Dark Light; do
+    if [ "$t" = Light ]; then lower=light; else lower=dark; fi
+    theme "$t"
+    open_sheet || fail "13 the sheet ($lower)"
+    press 'Keep working on API credits when the plan runs out' "13 the API credits switch ($lower)" && sleep 3
+    has 'Connect your API credits' "13 the setup is open ($lower)"
+    key_step connect
+    grep -q 'choose that organization' "$S/13-key-connect-$lower.tree" || fail "13 connecting says 'that organization' ($lower)"
+  done
+  DATA=$("$T/guest.sh" "$VM" 'find /Users/admin/testvm -type d -name com.richos.app -path "*/Application Support/*" 2>/dev/null | head -1') # machine-path-exempt: isolated test VM account/path; never a customer default
+  [ -n "$DATA" ] || setup_failed "13 no app data folder"
+  "$T/guest.sh" "$VM" "printf '%s' '{\"1\":{\"route\":\"api-walk-fixture\",\"connectedAt\":$(($(date +%s) * 1000)),\"enabled\":false,\"stopped\":null,\"retryAt\":null}}' > \"$DATA/claude-api-credits.json\"" || setup_failed "13 seeding the key record"
+  relaunch_app || setup_failed "13 relaunching with the key record"
+  wait_for 'Talk to Rich' || setup_failed "13 no start screen after the relaunch"
+  for _ in 1 2 3; do ax click --title 'Talk to Rich' --first >/dev/null 2>&1 && break; sleep 3; done
+  sleep 5
+  key_window replace
+  note "13 replacing: Replace key on a plan with a key record"
+  for t in Dark Light; do
+    if [ "$t" = Light ]; then lower=light; else lower=dark; fi
+    theme "$t"
+    open_sheet || fail "13 the sheet ($lower)"
+    press 'Replace key' "13 Replace key ($lower)" && sleep 3
+    has 'Replace the key' "13 the replace setup is open ($lower)"
+    key_step replace
+    grep -q 'choose the linked organization' "$S/13-key-replace-$lower.tree" || fail "13 replacing says 'the linked organization' ($lower)"
+  done
+  if [ "${#FAILS[@]}" -gt 0 ]; then
+    note "done at 13, with ${#FAILS[@]} failed step(s): $(printf '%s; ' "${FAILS[@]}")"
+    exit 1
+  fi
+  note "done at 13 (ACCOUNTS_WALK_UNTIL=key-step)"
+  exit 0
+fi
 
 # The guest starts on the system theme (light); the shots named -dark are taken in Dark.
 if [ "${ACCOUNTS_WALK_UNTIL:-}" = no-five ]; then
