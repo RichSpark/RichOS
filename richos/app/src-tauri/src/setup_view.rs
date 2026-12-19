@@ -195,8 +195,8 @@ pub const SETUP_INCOMPLETE_CLAUDE: &str =
 
 /// The same state on a Mac that has neither — the customer's, on the day he installs.
 pub const SETUP_INCOMPLETE_BOTH: &str =
-    "I can't take that on yet: this Mac doesn't have Claude Code or the RichOS engine \
-     and those are what I think with. I've put the setting up back on your screen: press \
+    "I can't take that on yet: this Mac doesn't have Claude Code or the RichOS engine. \
+     Those are what I think with. I've put the setting up back on your screen: press \
      Set it up and I'll fetch them. There's nothing to quit and nothing to reopen.";
 
 /// Which sentence he is shown, from what the DISK says — not from what a boot once thought.

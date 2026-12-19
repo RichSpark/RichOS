@@ -2782,7 +2782,7 @@ fn main() {
             startup_alert::cannot_start(
                 &format!("application startup: {error}"),
                 "RichOS stopped before it could open a window. It was working out which copy \
-                 of itself to run and that step did not finish, so it closed itself rather \
+                 of itself to run. That step did not finish, so it closed itself rather \
                  than start in a state it could not vouch for.\n\nOpening RichOS again is \
                  worth one try.",
             );
@@ -6945,7 +6945,7 @@ const ENTITY_PINNED_MESSAGE: &str =
 fn unknown_company_message(id: &str) -> String {
     format!(
         "I don't have a company called \"{id}\" on file, so I won't file anything under it. \
-         Pick one of the companies I do have or whoever set RichOS up can add it."
+         Pick one of the companies I do have. Otherwise, whoever set RichOS up can add it."
     )
 }
 

@@ -35,8 +35,8 @@ use serde_json::json;
 /// began at the routing commit (richos `48561e4`); nothing earlier is recoverable, ever
 /// (§5). This says what was recorded, not what happened.
 pub const NOTHING_RECORDED: &str =
-    "No machinery was recorded for this conversation. Retention started on 2026-08-28 and \
-     anything Rich did before that was never written down, so this is a gap in the record, \
+    "No machinery was recorded for this conversation. Retention started on 2026-08-28. \
+     Anything Rich did before that was never written down, so this is a gap in the record, \
      not a quiet conversation.";
 
 /// The CEO-facing sentence when no machinery has ever been retained on this install.

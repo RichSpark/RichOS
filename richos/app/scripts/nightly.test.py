@@ -1638,15 +1638,24 @@ class ChangelogTests(GitFixture):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
                 n.validate_changelog_entry(entry)
 
-    def test_draft_uses_the_commit_hooks_comma_rule_for_both_copies(self):
+    def test_a_draft_with_a_comma_before_and_is_refused_and_nothing_is_written(self):
+        # CEO, 2026-12-19: the commit hook's check reports and the writer rephrases; a silent
+        # deletion turned "used up, instead of pausing, and go back" into a different sentence.
         info, _ = self.candidate()
         request = n.changelog_request(info)
         n.git("checkout", "-qb", "notes-comma", "origin/main")
-        path = n.write_changelog_draft(request, "- Added Cut, Copy, and Paste")
+        document = self.repo / n.CHANGELOG_FILES["nightly"]
+        before = document.read_text()
+        entry = "- Fixed a lost message\n- Changed the plan, instead of pausing, and go back"
+        with self.assertRaisesRegex(ValueError, r"line 2: - Changed the plan, instead of pausing, and go back"
+                                                r"[\s\S]*rephrase the sentence"):
+            n.write_changelog_draft(request, entry)
+        self.assertEqual(document.read_text(), before)
+        self.assertFalse((self.repo / n.CHANGELOG_RECORDS).exists())
+        path = n.write_changelog_draft(request, "- Added Cut, Copy and Paste")
         record = json.loads(path.read_text())[info["tag"]]
         self.assertEqual(record["entry"], "- Added Cut, Copy and Paste")
-        document = (self.repo / n.CHANGELOG_FILES["nightly"]).read_text()
-        self.assertIn(n.changelog_section(record).strip(), document)
+        self.assertIn(n.changelog_section(record).strip(), document.read_text())
 
     def test_changed_baseline_can_replace_unpublished_approved_notes_after_review(self):
         for _ in range(2):

@@ -11144,7 +11144,7 @@ function feedbackNotice(text, tone) {
 /// happened, in the same register.
 const FEEDBACK_KEPT = "Taken down. It stays on this machine.";
 const FEEDBACK_KEPT_WITH_REPORT =
-  "Taken down, word for word as you read it and it stays on this machine.";
+  "Taken down word for word as you read it. It stays on this machine.";
 const FEEDBACK_KEPT_WITHOUT_REPORT = "Taken down, with no report attached.";
 
 // ---- reading ----------------------------------------------------------------------------

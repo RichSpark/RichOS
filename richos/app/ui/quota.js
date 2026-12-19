@@ -69,7 +69,7 @@
           <button id="quota-release" type="button" class="quota-btn" hidden>Let them continue now</button></div>
       </div>
       <div id="quota-boundary-one" class="quota-boundary"><p><b>A pause is not a stop.</b> Each agent finishes the step it is on, then waits before the next, keeping its place and everything it knows. Because a step is allowed to finish, usage can climb a little past the line.</p>
-        <p>Your conversation with Rich and any Claude Code you run outside RichOS, are never paused.</p></div>
+        <p>Your conversation with Rich is never paused. Neither is any Claude Code you run outside RichOS.</p></div>
       <div id="quota-boundary-many" class="quota-boundary" hidden><p><b>A pause is not a stop; a switch is not a restart.</b> Paused, an agent keeps its place and waits; switched, its next step runs on the next account with everything carried over.</p>
         <p>Rich switches at the weekly line whatever you choose here. If every account is used up, work waits for the soonest reset.</p></div>
     </form></div></section>`;
@@ -564,7 +564,7 @@
           : `${whose} weekly window is at ${weekUsed}. Agents pause the moment it reaches <b>${weekLine()}%</b>, until the week resets.`;
       } else if (many && view.atThreshold === "switch") {
         head = "On. Rich switches at the line.";
-        body = `${whose} five-hour window is at ${used}. At <b>${line}%</b>, every agent’s next step runs on <b>${esc(nx ? nx.label : "the next account")}</b>, the account whose week ends soonest and Rich says so in the conversation. Nothing stops.` + (nx ? "" : " No other account has room right now, so Rich would pause instead.");
+        body = `${whose} five-hour window is at ${used}. At <b>${line}%</b>, every agent’s next step runs on <b>${esc(nx ? nx.label : "the next account")}</b>, the account whose week ends soonest. Rich says so in the conversation. Nothing stops.` + (nx ? "" : " No other account has room right now, so Rich would pause instead.");
       } else {
         // Round 16's `hold-idle` with one account, `two` / `choice-pause` with several.
         head = "On. Nothing is waiting.";

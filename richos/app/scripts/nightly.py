@@ -1503,13 +1503,15 @@ def write_changelog_draft(request, entry):
     if any(request.get(key) != expected[key] for key in CHANGELOG_IDENTITY):
         raise ValueError("changelog request is stale; prepare it against the published channel again")
     validate_changelog_entry(entry)
-    # Use the commit hook's own prose rule before writing BOTH copies. Otherwise a
-    # hook can clean the Markdown alone and leave the approved record disagreeing.
-    cleaned = json.loads(run("node", str(Path(__file__).with_name("oxford-comma.js")), "--json",
+    # The commit hook's own Oxford comma check, before anything is written: the writer rephrases
+    # (CEO, 2026-12-19), so the approved record and the Markdown copy carry the same words.
+    checked = json.loads(run("node", str(Path(__file__).with_name("oxford-comma.js")), "--report",
                              input=json_text({"files": [{"path": str(CHANGELOG_FILES[identity["channel"]]),
-                                                         "content": entry}]})))["files"]
-    if cleaned:
-        entry = cleaned[0]["content"]
+                                                         "content": entry}]})))
+    if checked["found"]:
+        raise ValueError("the changelog entry has a comma before and/or/nor:\n"
+                         + "".join(f"  line {f['line']}: {f['sentence']}\n" for f in checked["found"])
+                         + checked["advice"])
     record = {**identity, **{key: request[key] for key in ("previous_tag", "previous_source")},
               "entry": validate_changelog_entry(entry)}
     path = ROOT / CHANGELOG_RECORDS
