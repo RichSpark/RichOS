@@ -13,9 +13,6 @@
  *     async getStatus(),                 // popup card data
  *     async onSettingsChanged(settings)  // optional
  *   }
- *
- * `modules/gpt-exporter/` registers itself here and reuse settings, output and
- * alerting rather than duplicating them.
  */
 
 import { registerDefaults, getSettings, updateModuleSettings } from './settings.js';

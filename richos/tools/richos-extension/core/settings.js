@@ -2,8 +2,6 @@
  * RichOS extension — settings storage (shared core).
  *
  * Settings are namespaced per module: `{ core: {...}, callCapture: {...} }`.
- * A future module (chatgpt-export) adds its own namespace and reuses this plumbing
- * plus the generic options renderer — no duplicated storage code.
  */
 
 import { KEYS, CORE_DEFAULTS } from './constants.js';

@@ -2,7 +2,7 @@
  * RichOS — settings page (shared core UI).
  *
  * Renders every registered module's settings from its declarative schema, so a new module
- * (chatgpt-export next) gets a settings UI for free by exporting `settingsSchema`.
+ * provides its settings fields through `settingsSchema`.
  */
 
 import { KEYS } from '../core/constants.js';

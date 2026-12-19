@@ -10,30 +10,18 @@ file for what was actually built and why it differs.
 | Brief (Stage 0) | Built here | Why |
 |---|---|---|
 | macOS-first, with a local native helper | **Cross-platform Chrome extension only** | The CEO's calls run on Windows; development and testing happen on a Mac. A Chrome MV3 extension is the same code on every OS, so "which machine" stops being an engineering question. There is no OS-conditional code in the extension. |
-| Native-messaging helper as the outside-the-browser watchdog, from day one | **Deferred** (specified below, not built) | It is the single largest piece of work in the brief and it is per-OS. Everything else in the guarantee — chunked durable writes, second-by-second health, in-call alarms, recovery, verification — is achievable inside the browser, and is now proven to work in a browser. Shipping that first gets the guarantee into use in days rather than weeks, and real usage tells us whether the remaining ceiling actually bites. |
+| Native-messaging helper as the outside-the-browser watchdog, from day one | **Deferred** (specified below, not built) | It is the single largest piece of work in the brief and it is per-OS. Everything else in the guarantee — chunked durable writes, second-by-second health, in-call alarms, recovery, verification — is achievable inside the browser and is now proven to work in a browser. Shipping that first gets the guarantee into use in days rather than weeks and real usage tells us whether the remaining ceiling actually bites. |
 | Session directory written into the loro repo | **Native files or durable browser storage with explicit archive export** | Native messaging writes files continuously. Browser fallback retains IndexedDB data until the user exports one ZIP and extracts it for the sync helper. |
 | Health pill injected into the meeting page | **Toolbar badge + popup only** | Nothing may be visible to the other party or appear in a screenshare. The badge is also strictly more reliable than an in-page element: it lives in the browser chrome, so it survives anything that happens to the page. |
 | Live in-tab chime | **Off by default** | An open microphone would put the chime into the call. |
-| Caption adapters (Stage 1+) | **Built as a secondary failsafe + enrichment layer (Meet first)** | Audio-first is still the whole point; captions never become the guarantee. But collecting them is pure upside (§Captions below): a zero-gesture third channel, per-remote-speaker names, and an accuracy cross-check — losing them costs only enrichment, because the audio is recoverable. |
+| Caption adapters (Stage 1+) | **Built as a secondary failsafe + enrichment layer (Meet first)** | Audio-first is still the whole point; captions never become the guarantee. But collecting them is pure upside (§Captions below): a zero-gesture third channel, per-remote-speaker names and an accuracy cross-check — losing them costs only enrichment, because the audio is recoverable. |
 | One click before anything is captured | **Hybrid auto-start: mic + captions run with zero gesture** | The click is genuinely unavoidable for *tab* audio (a Chrome security boundary), but it should not gate the other two channels. Now only tab audio waits for the click; mic + captions start on sight (§Hybrid auto-start). |
 
-## Why one unified extension
+## Extension structure
 
-The CEO installs **RichOS Helper**, not a collection of tools. Call capture is module 1; the existing
-GPT Exporter (`richos/engine/tools/gpt-exporter/`) becomes module 2 — both are loro capture channels.
-The split is enforced structurally:
-
-```
-core/        settings · IndexedDB · offscreen host · output writer · alerts/badge · registry
-modules/
-  call-capture/     everything about calls
-  gpt-exporter/     manual ChatGPT export module
-```
-
-A module is a plain object with `id`, `defaults`, `settingsSchema`, `init`, `onMessage`,
-`getStatus`. Registering it gives it namespaced settings, a settings UI rendered from its own
-schema, the drop-zone writer, the badge and the alerting stack — no duplication. The offscreen
-document is core-owned because Chrome permits exactly one per extension.
+`modules/call-capture/` contains the recorder, platform detection and session recovery.
+`core/` handles settings, IndexedDB, local output, alerts and message routing.
+The recorder and file export share one offscreen document.
 
 ## Runtime shape
 
@@ -84,7 +72,7 @@ The native host can run transcription after close when its separate dependencies
 
 ### Load-bearing details
 
-- **`tabCapture` mutes the tab.** The tab source is reconnected to `ctx.destination`, or the
+- **`tabCapture` mutes the tab.** The tab source is reconnected to `ctx.destination` or the
   CEO stops hearing the meeting the instant capture arms. The microphone is *never* connected
   there (that would echo into the call).
 - **Two channels, not a mix.** Left = microphone, right = tab. Free "me vs them" separation for
@@ -121,7 +109,7 @@ The native host can run transcription after close when its separate dependencies
 | Not armed at all | tab scan | — | 10 s | loud alarm; only a human click can fix it |
 
 Attempts are capped (5 per signal, 5 s apart) so a genuinely dead channel stays loud instead of
-thrashing, and every attempt is recorded in `session.json`.
+thrashing and every attempt is recorded in `session.json`.
 
 ## Hybrid auto-start — mic + captions with zero gesture
 
@@ -163,7 +151,7 @@ failure. It splits `ARM` into two colors:
   i.e. "degraded, but working — get ground truth". This is the ordinary shape of a captions-only
   call: no audio yet, the call is not going uncaptured, click to add it.
 - **red `ARM`** — true failure: not one caption has landed past warmup, the caption adapter itself
-  broke (`cc:captions-degraded`), or captions were flowing and then stalled past
+  broke (`cc:captions-degraded`) or captions were flowing and then stalled past
   `THRESHOLDS.captionsStallRedMs` (the amber→red escalation). Nothing is being captured at all.
 
 Both the initial arm (`beginSession`) and every watchdog tick funnel through one shared helper,
@@ -176,7 +164,7 @@ Captions are collected as a **secondary** channel. The guarantee is unchanged (a
 truth); captions are pure upside precisely because of the inversion versus a caption-harvester —
 for a harvester, captions breaking is total loss; for us it loses only enrichment. They buy three
 things: a zero-gesture belt-and-suspenders third channel, per-remote-speaker **names** (which the
-2-channel audio cannot give — audio gives "you vs. them", captions add *which* of them), and an
+2-channel audio cannot give — audio gives "you vs. them", captions add *which* of them) and an
 accuracy cross-check.
 
 - **Read-only, clean-room DOM observation.** `captions/meet.js` observes the caption overlay Meet
@@ -186,30 +174,30 @@ accuracy cross-check.
   and, for a secondary layer, the right trade: no MAIN-world injection, no page-global patching.
   It is honestly more fragile to Meet restyles — which is exactly why captions are secondary and
   **fail soft**: a broken adapter reports a degraded-captions state and loses enrichment, never the
-  call, and never raises a hard audio alarm.
+  call and never raises a hard audio alarm.
 - **Both renderers.** Meet ships caption markup in more than one shape (classic obfuscated classes
   and a newer server-driven layout). `extractCaptionRows` tries region/row/speaker/text selectors
   in order and falls back to a structural heuristic, so a class-name change degrades to
   lower-fidelity capture rather than to zero. Both shapes are covered by deterministic tests
-  (`tests/run.js`), and the exact production class names are a tuning step to confirm on a real Meet
+  (`tests/run.js`) and the exact production class names are a tuning step to confirm on a real Meet
   call (see the caveat in the build report), not a correctness prerequisite.
 - **One collector path for the count.** `caption-dedup.js` (`CaptionAggregator`) turns the stream
   of in-place caption mutations into append-only revision events; the content script sends only
   those to the SW, which persists each to the `captions` IndexedDB store and increments the count
   **only on a successful write**. `captions.ndjson` is written from those exact rows at finalize,
   and `session.json`'s `captions.count` is set from the same read — so the number shown in the
-  popup, the number in `session.json`, and the line count on disk are one number (the LinkedIn
+  popup, the number in `session.json` and the line count on disk are one number (the LinkedIn
   rule). The live harness asserts this parity on disk.
 - **Manifest content script — why it is allowed.** Reading captions needs a content script on
   `meet.google.com`, declared in `content_scripts` with a matching `host_permissions` entry and
   `web_accessible_resources` (the ISOLATED-world bootstrap dynamically imports the ES-module
   adapter). This does **not** violate the toolbar-only rule: the rule forbids injecting *visible
-  UI* into the page, and this script renders nothing — it only reads. Status UI stays toolbar-only
+  UI* into the page and this script renders nothing — it only reads. Status UI stays toolbar-only
   (badge + popup); the sole permitted visible page injection remains the opt-in disclosure banner.
 
 ### Captions-as-failsafe reconciliation
 
-A call that produced **captions but no audio** (tab audio never armed, or capture failed for the
+A call that produced **captions but no audio** (tab audio never armed or capture failed for the
 whole call) is neither silent success nor silent loss — captions prove a call happened, so the
 missing audio is a first-class anomaly. `verifySession` flags it specifically at finalize;
 `sync/reconcile.js` (shared by the CLI and the tests) flags it at sync and refuses to treat the
@@ -226,7 +214,7 @@ that makes them possible.
 
 ## The native companion — mostly BUILT (`richos/tools/richos-service/`), the extension now streams to it
 
-The extension cannot survive Chrome itself dying, and cannot hear desktop-app calls. Both need a
+The extension cannot survive Chrome itself dying and cannot hear desktop-app calls. Both need a
 small process outside the browser. It is **one codebase with per-OS builds** and it keeps the
 extension connected over Chrome's native-messaging stdio channel (no listening port, starts and dies
 with the browser). The extension side of that channel is `core/native-host-client.js`, wired into the
@@ -234,7 +222,7 @@ controller as the default transport (above), with durable browser storage as the
 fallback. Archive download requires an explicit user action. Scope, in priority order, with status:
 
 1. **Outside-the-browser watchdog.** ✅ Built. The host holds its own heartbeat timer; a browser that
-   stops talking becomes an alarm the browser cannot suppress, and open sessions are finalized
+   stops talking becomes an alarm the browser cannot suppress and open sessions are finalized
    `interrupted` on pipe EOF (`richos/tools/richos-service/lib/host-handlers.js`).
 2. **Direct writes to the loro repo**, removing the Downloads hop and the sync command. ✅ Built. On
    the native transport the host writes the contract dir straight into loro; the Downloads hop + sync
@@ -257,9 +245,9 @@ transport is proven end-to-end by `tests/native-transport-e2e.mjs`.
 2. **Is one keystroke per call acceptable?** Chrome will not release tab audio without it. The
    extension makes forgetting impossible, but it cannot remove the keystroke.
 3. **Desktop notifications during screenshares.** Failure alerts default to a desktop
-   notification, which *is* visible if you are sharing your whole screen. Keep as is, or make
+   notification, which *is* visible if you are sharing your whole screen. Keep as is or make
    the red badge the only failure surface while sharing?
 4. **Retention.** Audio is ~43 MB per call-hour. Purge after the transcript exists (default 30
-   days, enforced by the sync helper), or keep everything?
+   days, enforced by the sync helper) or keep everything?
 5. **Second concurrent call.** Today a second call tab raises an alarm and is not captured.
    Should it record both?
