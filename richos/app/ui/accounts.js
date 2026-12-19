@@ -580,7 +580,7 @@
           ${c.err ? `<p class="acc-err" role="alert">${esc(c.err)}</p>` : ""}
           <p class="cr-safe">${ICON.lock}<span>It goes straight into your Mac's Keychain. RichOS never shows it again and never puts it in a conversation or a log.</span></p></div></li>`;
       const consoleStep = (n) => `<li><span class="cr-num" aria-hidden="true">${n}</span><div><p class="cr-step-t">Create a key in that organization</p>
-          <p class="cr-step-s">In the Claude Console, choose ${replace ? "the linked" : "that"} organization at the top, open <b>API keys</b> and create a key named RichOS. Copy it.</p>
+          <p class="cr-step-s">In the Claude Console, choose ${replace ? "the linked" : "that"} organization at the top and open <b>API keys</b>. Click <b>Create key</b>, pick <b>Somewhere else</b>, name the key RichOS and set <b>Expires</b> to <b>Never</b> so you never have to replace it. Copy&nbsp;it.</p>
           <div class="cr-step-a"><button class="acc-btn" type="button" data-act="link" data-link="keys">${ICON.globe}Open the Claude Console</button></div></div></li>`;
       const body = replace
         ? `<ol class="cr-steps">${consoleStep(1)}${keyStep(2)}</ol>`
