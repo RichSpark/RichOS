@@ -348,9 +348,12 @@ final class BrowserTabStripLayout: ObservableObject {
         kick()
     }
 
-    /// The button came up: drop a dragged tab into its gap, or bring a pressed tab wholly into view.
-    func pointerUp() {
-        if drag != nil {
+    /// The button came up at `x`: drop a dragged tab into the gap under the pointer there (not the last one a
+    /// frame computed, which a quick release can beat), or bring a pressed tab wholly into view.
+    func pointerUp(at x: CGFloat? = nil) {
+        if let drag {
+            if let x { pointer = x }
+            placeDragged(drag)
             drop(cancel: false)
         } else if let press, !swallowing {
             ensure(press.id)
@@ -378,6 +381,27 @@ final class BrowserTabStripLayout: ObservableObject {
         follow = false
         layout(instant: false)
         ensure(drag.id)
+    }
+
+    /// The dragged tab goes under the pointer, and the tabs make way: it takes the slot whose start is nearest
+    /// its leading edge.
+    private func placeDragged(_ drag: Drag) {
+        let width = tw[drag.id] ?? 0
+        anim[drag.id]?.x = clamp(pointer + scroll - drag.grab, 0, max(0, length - width))
+        let x = anim[drag.id]?.x ?? 0
+        let others = order.filter { $0 != drag.id }
+        var best = 0, bestDistance = CGFloat.infinity, start: CGFloat = 0
+        for j in 0...others.count {
+            if abs(start - x) < bestDistance { bestDistance = abs(start - x); best = j }
+            if j < others.count { start += (tw[others[j]] ?? 0) + metrics.gap }
+        }
+        if best != order.firstIndex(of: drag.id) {
+            var reordered = others
+            reordered.insert(drag.id, at: best)
+            order = reordered
+            layout(instant: false)
+            move(drag.id, best)
+        }
     }
 
     private func endDrag() {
@@ -443,23 +467,7 @@ final class BrowserTabStripLayout: ObservableObject {
                 scroll = clamp(scroll + v * 9 * CGFloat(dt) / 16, 0, max(0, length - viewport))
                 target = scroll
             }
-            let width = tw[drag.id] ?? 0
-            anim[drag.id]?.x = clamp(pointer + scroll - drag.grab, 0, max(0, length - width))
-            let x = anim[drag.id]?.x ?? 0
-            // Where would it go? The slot whose start is nearest the dragged tab's leading edge.
-            let others = order.filter { $0 != drag.id }
-            var best = 0, bestDistance = CGFloat.infinity, start: CGFloat = 0
-            for j in 0...others.count {
-                if abs(start - x) < bestDistance { bestDistance = abs(start - x); best = j }
-                if j < others.count { start += (tw[others[j]] ?? 0) + G }
-            }
-            if best != order.firstIndex(of: drag.id) {
-                var reordered = others
-                reordered.insert(drag.id, at: best)
-                order = reordered
-                layout(instant: false)
-                move(drag.id, best)
-            }
+            placeDragged(drag)
         }
 
         // Scrolling.

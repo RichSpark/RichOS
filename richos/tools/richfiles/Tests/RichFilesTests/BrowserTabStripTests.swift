@@ -337,6 +337,29 @@ final class BrowserTabStripTests: XCTestCase {
         assertSecondShown(layout, ids, "the trailing count")
     }
 
+    /// A drag released without a pause, right after crossing the neighbor's middle, drops into the crossed
+    /// slot: the release position decides, not the last frame the animation drew.
+    func testAQuickReleaseDropsIntoTheSlotUnderThePointer() throws {
+        let names = Self.tabs.prefix(4).map(\.0)
+        let (model, _, cleanup) = try browser(names)
+        defer { cleanup() }
+        let layout = wire(model, width: Self.wide)
+        let first = model.tabs[0].id
+        let start = layout.frame.tabs[first]!.x + 30
+        layout.pointerDown(on: first, at: start)
+        var x = start
+        // "Desktop" draws 133 points wide, so the slot after it starts 137 points on: the tab crosses into it
+        // 68.5 points on. Moved 60 points, one frame each, it has not crossed yet.
+        while x < start + 60 { x += 6; layout.pointerMoved(to: x); layout.step(milliseconds: 16) }
+        XCTAssertEqual(model.tabs.map(\.title), names, "not yet past the crossing point")
+        // The last move goes 82 points on, past it, and the button comes up there before the next frame.
+        layout.pointerMoved(to: start + 82)
+        layout.pointerUp()
+        layout.settle()
+        XCTAssertEqual(model.tabs.map(\.title), ["Desktop", "screen-recordings", "images", "video-files"])
+        XCTAssertFalse(layout.isDragging)
+    }
+
     func testAPressWithoutMovingOnlyChoosesAndEscPutsEveryTabBack() throws {
         let names = Self.tabs.prefix(4).map(\.0)
         let (model, _, cleanup) = try browser(names)
