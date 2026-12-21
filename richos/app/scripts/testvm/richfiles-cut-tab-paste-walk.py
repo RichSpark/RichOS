@@ -19,8 +19,10 @@ Command-L, the path, Return). Each round in it then clicks the Desktop tab, sele
 "RichGlance Capture 2026-12-21 at 11.43.18 AM.png" by typing, presses Command-X, clicks the
 "RichOS ideas" tab, presses Command-V and clicks Refresh twice. After every step RichFiles must keep
 answering System Events and write no crash report; after Command-V the screenshot must be in
-"RichOS ideas", gone from the Desktop and shown in the "RichOS ideas" tab. From the second round on the "RichOS ideas" tab comes
-back scrolled to where the previous paste left it, as his did. A hang is sampled (`sample`) and
+"RichOS ideas", gone from the Desktop and shown in the "RichOS ideas" tab. Its row must stay inside the
+file pane's visible area after the paste, after each Refresh and after a click on the Desktop tab and
+back. From the second round on the "RichOS ideas" tab comes back scrolled to where the previous paste
+left it, as his did. A hang is sampled (`sample`) and
 followed until RichFiles answers or exits; samples and crash reports are pulled into DIR. RichFiles
 is quit by its own Apple Event after each cycle and at the end, and the walk confirms the process is
 gone. Nothing plays sound and nothing runs on this Mac's screen.
@@ -267,6 +269,17 @@ class CutTabPasteWalk(round139.ReplacementWalk):
         crashed = self.reports() > before
         return ok and not crashed, f"answered={answered} crashed={crashed} seconds={time.monotonic() - began:.1f}{detail}"
 
+    def shown(self, name):
+        """NAME's row overlaps the file pane's visible area. A row in a column scrolled out of view can
+        still be in the accessibility tree, so its frame is compared with the pane's scroll area."""
+        rows = self.nodes("--title", name, "--contains") or self.nodes("--value", name, "--contains")
+        areas = [n for n in self.nodes("--role", "AXScrollArea") if n["x"] > 300]
+
+        def overlap(a, b):
+            return min(a["x"] + a["w"], b["x"] + b["w"]) > max(a["x"], b["x"]) and \
+                min(a["y"] + a["h"], b["y"] + b["h"]) > max(a["y"], b["y"])
+        return any(overlap(row, area) for row in rows for area in areas)
+
     def any_item(self):
         """A file shown on the Desktop tab: a List, Columns, Thumbnails or Gallery item, or a Details cell."""
         names = {name for kind, name in DESKTOP_ITEMS if kind == "f"}
@@ -327,8 +340,8 @@ class CutTabPasteWalk(round139.ReplacementWalk):
             self.keystroke("v", previous.COMMAND)
             ok, detail = self.healthy(before, lambda: self.exists(IDEAS + "/" + SCREENSHOT)
                                       and not self.exists(DESKTOP + "/" + SCREENSHOT)
-                                      and bool(self.visible(SCREENSHOT)))
-            self.record(f"{label}: Command-V moves the screenshot into RichOS ideas, it shows there and "
+                                      and self.shown(SCREENSHOT))
+            self.record(f"{label}: Command-V moves the screenshot into RichOS ideas, it shows there in view and "
                         "RichFiles keeps answering", ok, detail)
             if not ok:
                 return False
@@ -336,11 +349,20 @@ class CutTabPasteWalk(round139.ReplacementWalk):
             for press in (1, 2):
                 time.sleep(1)
                 self.press(self.wait(lambda: self.tab("Refresh"), "Refresh button"))
-                ok, detail = self.healthy(before, seconds=8)
-                self.record(f"{label}: Refresh {press} after the paste and RichFiles keeps answering", ok, detail)
+                ok, detail = self.healthy(before, lambda: self.shown(SCREENSHOT), seconds=8)
+                self.record(f"{label}: Refresh {press} after the paste keeps the screenshot in view and "
+                            "RichFiles keeps answering", ok, detail)
                 if not ok:
                     return False
             self.capture("refreshed")
+            self.press(self.wait(lambda: self.tab("Desktop"), "Desktop tab"))
+            time.sleep(1.5)
+            self.press(self.wait(lambda: self.tab("RichOS ideas"), "RichOS ideas tab"))
+            ok, detail = self.healthy(before, lambda: self.shown(SCREENSHOT), seconds=8)
+            self.record(f"{label}: back on the RichOS ideas tab the screenshot is still in view and "
+                        "RichFiles keeps answering", ok, detail)
+            if not ok:
+                return False
         return True
 
 
