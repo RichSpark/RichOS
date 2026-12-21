@@ -1,20 +1,11 @@
-## RichOS Helper 1.2.0
+# RichOS Helper
 
-Call capture and manual ChatGPT export are independent modules under
-`modules/call-capture/` and `modules/gpt-exporter/`. Call capture excludes ChatGPT,
-including audible tabs. GPT Exporter runs only on `https://chatgpt.com` after you
-grant that optional site permission in its panel. Open **ChatGPT export** in the
-Helper popup for Current Chat, All and New/Updated exports. GPT Exporter 2.4.4
-adds automatic recovery from scheduled waits, pause and continuation, partial
-ZIP export and an exceptions report. Markdown, JSON and branch handling retain
-the standalone defaults. Settings and export history stay separate from recorder
-data.
+RichOS Helper records browser calls and monitors both audio channels so you can spot
+capture problems during the call.
 
-See [the exporter module documentation](modules/gpt-exporter/README.md) for
-standalone settings and history migration and job recovery.
-There is no automatic conversation sync into RichOS. Export progress does not
-replace recording status, its badge or its alerts. ZIP packaging runs in a
-dedicated worker while core manages ownership of Chrome’s one offscreen document.
+Everything stays on your machine. No account, no cloud, no third-party service, nothing to
+subscribe to. The same unpacked folder runs on Chrome for **macOS, Windows and Linux** — there
+is no OS-specific code anywhere in it.
 
 ## Windows call reliability (1.0.0)
 
@@ -23,16 +14,6 @@ Capture never starts automatic Chrome downloads. If the local native host is ava
 Browser storage is local to the Chrome profile. Do not remove the extension, clear its storage or delete the profile before exporting. An interrupted session is recovered into the same export list. Browser-only capture does not automatically ingest into loro. Install the native host for continuous file saving and processing. On Windows use `../richos-service/host/install-host-windows.mjs` using a Node executable, the extension ID and an optional drop-zone path; see the service host README. The Chrome ask-where setting can stay enabled.
 
 Recorder lifecycle requests are serialized. A rotation waits for its final chunk transaction, assigns each event to an immutable part/sequence and preserves working streams if replacement acquisition fails. Failure notifications share one surface and notify once per unresolved condition, including across worker restarts. The badge and incident log remain active.
-
-# RichOS Helper
-
-One Chrome extension, several modules. The first module is **call capture**: it records both
-sides of your calls to local disk and checks, second by second, that the audio is really being
-written — so a capture failure is something you learn about *during* the call, not afterwards.
-
-Everything stays on your machine. No account, no cloud, no third-party service, nothing to
-subscribe to. The same unpacked folder runs on Chrome for **macOS, Windows and Linux** — there
-is no OS-specific code anywhere in it.
 
 ---
 
@@ -112,6 +93,15 @@ small companion process that lives *outside* the browser — specified, not buil
    once. Chrome asks once, for the extension — not per call.
 
 That is the whole setup. Identical on macOS, Windows and Linux.
+
+---
+
+## ChatGPT exports
+
+Use the standalone [RichExport GPT Exporter](https://github.com/RichSpark/RichExport-GPT-Exporter)
+to export conversations. Before upgrading from a Helper build with ChatGPT export,
+finish or save any export you want to keep. The standalone extension uses its own
+settings and export history.
 
 ---
 
@@ -368,7 +358,7 @@ core/                    shared by every module
   alerts.js              badge, routine notifications, failure alerts, alert log
   registry.js            module registration + message routing
 modules/
-  call-capture/          module 1 — this README
+  call-capture/          call recording, captions and recovery
     controller.js        arming, watchdog, recovery, export, verification (service worker)
     recorder.js          audio graph, MediaRecorder, chunk persistence (offscreen)
     level-meter-worklet.js  audio-thread level metering
@@ -381,14 +371,6 @@ modules/
       caption-dedup.js   pure revision aggregation; the caption COUNT lives here (unit-tested)
       meet.js            Google Meet DOM adapter, read-only (both renderers)
       content-meet.js    tiny read-only content script injected on meet.google.com
-  gpt-exporter/          module 2: manual ChatGPT exports
-    controller.js        job admission, recovery and migration
-    runtime.js jobs.js    export workflows and durable checkpoints
-    content.js           on-demand ChatGPT page bridge
-    panel.html/.js       independent export controls
-    offscreen.js         owned export URLs and worker lifecycle
-    packaging-worker.js  file and ZIP generation
-    export/ lib/ sync/   pinned formatters, downloads and export history
 options/ popup/ icons/   shared UI shell
 sync/
   richos-sync.mjs        drop zone → loro, with anomaly reporting

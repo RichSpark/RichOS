@@ -4,7 +4,7 @@
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
-  "description": "RichOS Helper with independent call capture and GPT Exporter modules.",
+  "description": "RichOS Helper for local call capture.",
   "scripts": {
     "test": "node tests/run.js",
     "test:live": "node tests/live-capture.mjs"

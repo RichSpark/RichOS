@@ -139,7 +139,7 @@ export function isCallTab(tab) {
   return platform.requiresAudible ? Boolean(tab.audible) : true;
 }
 
-/** ChatGPT belongs exclusively to the exporter, including manual/unknown-audible capture. */
+/** Exclude ChatGPT from both manual capture and automatic capture of audible tabs. */
 export function isExcludedCapturePage(url) {
   try { return ['chatgpt.com', 'chat.openai.com'].includes(new URL(url).hostname); } catch { return false; }
 }
