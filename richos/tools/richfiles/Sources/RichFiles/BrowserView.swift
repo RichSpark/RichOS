@@ -44,6 +44,8 @@ struct BrowserView: View {
     @State private var feedback = ""
     @State private var listRows = 12
     @State private var iconColumns = 4
+    /// Where the List view is scrolled, in half viewports: it decides which columns get their rows.
+    @State private var listScrollStep = 0
     @State private var detailsViewport = DetailsViewport()
     @State private var dropTarget: URL?
     @State private var dropOperation: DropOperation?
@@ -893,7 +895,9 @@ struct BrowserView: View {
                 ?? max(260, min(440, geometry.size.width - (path.count > 1 ? 226 : 0)))
             ScrollViewReader { columns in
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: 0) {
+                    // The folder columns differ in width; a plain stack keeps each at its exact place
+                    // (a lazy one estimated unbuilt ones, as the List view's did).
+                    HStack(spacing: 0) {
                         ForEach(Array(zip(path.dropLast(), path.dropFirst())), id: \.0) { folder, child in
                             let width = columnWidths[folder] ?? 225
                             AncestorColumn(folder: folder, child: child, showHidden: model.showHidden,
@@ -1101,7 +1105,7 @@ struct BrowserView: View {
             let rows: Int = max(1, Int((geometry.size.height - 12 - scrollerHeight) / rowHeight))
             ScrollViewReader { scroll in
                 Observing(object: renaming) { rename in
-                    listColumns(rows: rows, rowHeight: rowHeight, rename: rename)
+                    listColumns(rows: rows, rowHeight: rowHeight, viewport: geometry.size.width, rename: rename)
                 }
                 .onAppear {
                     listRows = rows
@@ -1122,24 +1126,47 @@ struct BrowserView: View {
         .accessibilityLabel("List view, filenames and extensions")
     }
 
-    private func listColumns(rows: Int, rowHeight: CGFloat, rename: InlineRename) -> some View {
+    /// Every column is in the stack at its own width, so the list's width and each column's place never
+    /// depend on which columns are built; only the columns near the viewport get their rows. A lazy stack
+    /// placed unbuilt columns of different widths at estimated places, and a scroll to a column could
+    /// then keep building and dropping columns without end (the hang and crash of 2026-12-21).
+    private func listColumns(rows: Int, rowHeight: CGFloat, viewport: CGFloat, rename: InlineRename) -> some View {
         let entries = model.entries
         let columns = (entries.count + rows - 1) / rows
         let layout = listLayout(entries, rows: rows, rename: rename)
         let renamingColumn: Int? = rename.item.flatMap { item in entries.firstIndex { $0.url == item } }.map { $0 / rows }
+        // The visible part lies within one and a half viewports of the step's start; one more on
+        // either side is built ahead of a scroll.
+        let start = CGFloat(listScrollStep) * viewport / 2
+        let built = layout.columns(from: start - viewport, to: start + viewport * 2.5)
         return ScrollView(.horizontal) {
-            LazyHStack(alignment: .top, spacing: ListColumnLayout.gap) {
+            HStack(alignment: .top, spacing: ListColumnLayout.gap) {
                 ForEach(0..<columns, id: \.self) { column in
-                    listColumn(entries[(column * rows)..<min(column * rows + rows, entries.count)],
-                               rowHeight: rowHeight, rename: rename)
-                        .frame(width: column < layout.widths.count ? layout.widths[column] : 0, alignment: .top)
-                        .zIndex(renamingColumn == column ? 1 : 0)
-                        .id(column)
+                    let slice = entries[(column * rows)..<min(column * rows + rows, entries.count)]
+                    Group {
+                        if built.contains(column) || renamingColumn == column {
+                            listColumn(slice, rowHeight: rowHeight, rename: rename)
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .frame(width: column < layout.widths.count ? layout.widths[column] : 0,
+                           height: rowHeight * CGFloat(slice.count), alignment: .top)
+                    .zIndex(renamingColumn == column ? 1 : 0)
+                    .id(column)
                 }
             }
-            .padding(6)
+            .padding(ListColumnLayout.padding)
+            .background(GeometryReader { stack in
+                Color.clear.preference(key: ListOffsetKey.self, value: stack.frame(in: .named("richfiles-items")).minX)
+            })
             .background(PaneScrollBridge(horizontal: true, colors: palette.scrollerColors(on: palette.pane),
                                          scrolled: { quickInfo.hide() }))
+        }
+        .onPreferenceChange(ListOffsetKey.self) { offset in
+            // Building a column never moves the stack, so this settles at once.
+            let step = viewport > 0 ? max(0, Int((-offset / (viewport / 2)).rounded(.down))) : 0
+            if listScrollStep != step { listScrollStep = step }
         }
     }
 
@@ -2493,6 +2520,12 @@ private struct FileColumnFrameKey: PreferenceKey {
         let next = nextValue()
         if !next.isNull { value = next }
     }
+}
+
+/// The List view's stack, measured from the item pane's leading edge: minus how far it is scrolled.
+private struct ListOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 private struct RowFramesKey: PreferenceKey {

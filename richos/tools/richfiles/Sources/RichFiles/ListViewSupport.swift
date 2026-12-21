@@ -12,6 +12,8 @@ struct ListColumnLayout: Equatable {
     static let maximum: CGFloat = 640
 
     let widths: [CGFloat]
+    /// Each column's leading edge inside the stack's 6 px padding.
+    let starts: [CGFloat]
 
     /// `names` in list order, `rows` per column. `extra(i)` adds room for item `i` (the cut
     /// mark, or the rename box's padding); `measure` returns a name's drawn width.
@@ -27,6 +29,20 @@ struct ListColumnLayout: Equatable {
             start = end
         }
         self.widths = widths
+        var x = Self.padding
+        starts = widths.map { width in
+            defer { x += width + Self.gap }
+            return x
+        }
+    }
+
+    static let padding: CGFloat = 6
+
+    /// The columns that reach into `lower..<upper` of the stack, the stack's padding included.
+    func columns(from lower: CGFloat, to upper: CGFloat) -> Range<Int> {
+        guard let first = widths.indices.first(where: { starts[$0] + widths[$0] > lower }),
+              let last = widths.indices.last(where: { starts[$0] < upper }), first <= last else { return 0..<0 }
+        return first..<(last + 1)
     }
 }
 
