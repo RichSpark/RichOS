@@ -1,9 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// Round 162's tab strip (CEO 2026-12-21), drawn from `BrowserTabStripLayout`. Everything around it, and the
-/// tabs themselves (folder icon, name, close button on every tab, the selected tab's pane color and gold
-/// bar), is the app as it was; what is new is where the tabs are drawn, the two counts and how they move.
+/// Round 162's tab strip (CEO 2026-12-21), drawn from `BrowserTabStripLayout`. Everything around it is the app
+/// as it was, and so are the tabs' parts (folder icon, name, close button on every tab, the selected tab's pane
+/// color and gold bar), laid out to the round's measurements; what is new is where the tabs are drawn, the two
+/// counts and how they move.
 struct BrowserTabStrip: View {
     @ObservedObject var model: BrowserModel
     let scale: CGFloat
@@ -86,11 +87,13 @@ struct BrowserTabStrip: View {
                                 : tab.id == model.currentTabID ? 2 : 0)
                 }
             }
-            shade(leading: true).offset(x: frame.clipLeading, y: 5).opacity(frame.shadeLeading ? 1 : 0).zIndex(1)
-            shade(leading: false).offset(x: frame.clipTrailing - 18, y: 5).opacity(frame.shadeTrailing ? 1 : 0).zIndex(1)
+            shade(leading: true).opacity(frame.shadeLeading ? 1 : 0)
+                .animation(.linear(duration: 0.15), value: frame.shadeLeading)
+                .offset(x: frame.clipLeading, y: 5).zIndex(1)
+            shade(leading: false).opacity(frame.shadeTrailing ? 1 : 0)
+                .animation(.linear(duration: 0.15), value: frame.shadeTrailing)
+                .offset(x: frame.clipTrailing - 18, y: 5).zIndex(1)
         }
-        .animation(.linear(duration: 0.15), value: frame.shadeLeading)
-        .animation(.linear(duration: 0.15), value: frame.shadeTrailing)
         // 5 px above the tabs belong to the viewport so a lifted tab's shadow is not cut there.
         .frame(width: max(0, frame.viewportWidth), height: height + 5, alignment: .topLeading)
         .clipped()
