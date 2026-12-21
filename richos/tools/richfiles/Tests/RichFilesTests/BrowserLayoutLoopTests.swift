@@ -135,13 +135,37 @@ final class BrowserLayoutLoopTests: XCTestCase {
                 if view is PaneScrollBridge.Bridge, let scroll = view.enclosingScrollView { return scroll }
                 stack.append(contentsOf: view.subviews)
             }
-            throw XCTSkip("no List scroll view")
+            return try XCTUnwrap(nil as NSScrollView?, "no List scroll view")
         }
+        /// The names of the rows drawn inside the List's visible area. Every drawn row has its own
+        /// highlight view, which knows the row's file; a column that is only a placeholder has none, so a
+        /// moved file whose column is scrolled away or left unbuilt is not in this set.
+        func visibleNames() throws -> Set<String> {
+            let scroll = try list()
+            let shown = scroll.contentView.bounds
+            var names = Set<String>()
+            var stack: [NSView] = [scroll.contentView]
+            while let view = stack.popLast() {
+                stack.append(contentsOf: view.subviews)
+                guard String(reflecting: type(of: view)).hasSuffix("RowHighlight.Highlight"), !view.isHiddenOrHasHiddenAncestor,
+                      let url = Mirror(reflecting: view).children.first(where: { $0.label == "url" })?.value as? URL
+                else { continue }
+                let overlap = view.convert(view.bounds, to: scroll.contentView).intersection(shown)
+                if overlap.width > 0, overlap.height > 0 { names.insert(url.lastPathComponent) }
+            }
+            return names
+        }
+        let moved = screenshot.lastPathComponent
         var widths: [String: CGFloat] = [:]
+        var movedShown: [String: Bool] = [:]
         func record(_ moment: String) throws {
             let width = try list().documentView?.frame.width ?? 0
             widths[moment] = width
-            NSLog("LOOPTEST \(moment) document=\(width) offset=\(try list().contentView.bounds.minX)")
+            let shown = try visibleNames()
+            movedShown[moment] = shown.contains(moved)
+            NSLog("LOOPTEST \(moment) document=\(width) offset=\(try list().contentView.bounds.minX) "
+                  + "viewport=\(try list().contentView.bounds.width) visible-rows=\(shown.count) "
+                  + "moved-file-visible=\(movedShown[moment] ?? false)")
         }
 
         try pump("Desktop") { !model.busy && model.entries.count == 2 }
@@ -172,5 +196,9 @@ final class BrowserLayoutLoopTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: ideas.appendingPathComponent(screenshot.lastPathComponent).path))
         let after = Set(["pasted", "refresh 1", "refresh 2", "tab again"].compactMap { widths[$0] })
         XCTAssertEqual(after.count, 1, "The list's width must not depend on where it is scrolled: \(widths)")
+        // The file he just moved stays in view: Refresh and coming back to the tab keep what was on screen.
+        for moment in ["pasted", "refresh 1", "refresh 2", "tab again"] {
+            XCTAssertEqual(movedShown[moment], true, "\(moved) is not in the List's visible rows after \(moment)")
+        }
     }
 }
