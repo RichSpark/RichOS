@@ -219,11 +219,15 @@ class TabStripWalk(previous.Walk):
                 break
             self.click(*self.center(count[0]))
             time.sleep(1)
-        desktop, images, videos = self.button("Desktop"), self.button("images"), self.button("video-files")
-        if desktop and images and videos:
+        row = self.row()[1]
+        desktop, images, videos, after = (row.get(n) for n in ("Desktop", "images", "video-files", "2026-12-12_2"))
+        if desktop and images and videos and after:
             y = desktop["y"] + desktop["h"] // 2
+            # Exactly two places: Desktop's leading edge moves by images' and video-files' widths and their
+            # gaps, from images' start to the start of the tab after video-files, so it lands on that gap and
+            # never near halfway between two. (A tab's frame here is its name button, which starts at its edge.)
             start = (desktop["x"] + 30, y)
-            finish = (videos["x"] + videos["w"] - 20, y)
+            finish = (start[0] + after["x"] - images["x"], y)
             code, detail = self.pointer(f"{start[0]},{start[1]}", f"{start[0] + 12},{y}", f"{finish[0]},{y}",
                                         "--step", "6", "--pause", "0.02", "--rest", "0.3")
             time.sleep(1)
@@ -233,7 +237,7 @@ class TabStripWalk(previous.Walk):
             self.judge(f"{theme} wide, after the drag", names, "Desktop")
             self.capture(theme, "wide-14-dragged")
         else:
-            self.record(f"{theme}: tabs to drag found", False, f"Desktop {desktop} images {images} video-files {videos}")
+            self.record(f"{theme}: tabs to drag found", False, f"Desktop {desktop} images {images} video-files {videos} 2026-12-12_2 {after}")
             order = self.order(names)
 
         # Quit and open again with "Restore tabs" on: the dragged order is the order.
