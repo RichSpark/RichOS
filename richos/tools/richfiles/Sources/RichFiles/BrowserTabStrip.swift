@@ -109,8 +109,9 @@ struct BrowserTabStrip: View {
     private func tabView(_ tab: BrowserTab, _ place: BrowserTabStripLayout.TabFrame) -> some View {
         let current = tab.id == model.currentTabID
         let raised = current || place.lifted
-        let shape = RoundedRectangle(cornerRadius: 6)
-        return tabContent(tab, current: current, closable: model.tabs.count > 1)
+        // The round's tab: rounded at the top only; lifted, it is rounded all round.
+        let shape = TabShape(radius: 6, bottom: place.lifted)
+        return tabContent(tab, current: current, closable: model.tabs.count > 1, live: true)
             .frame(width: place.width, height: height, alignment: .leading)
             .background {
                 if let held = place.held {
@@ -142,47 +143,66 @@ struct BrowserTabStrip: View {
                     .offset(x: cut ? place.cutLeading : -40, y: -40)
             }
             .opacity(place.hidden ? 0 : 1)
+            // A tab that is not drawn takes no pointer, keyboard focus or VoiceOver either: the counts
+            // say how many there are and bring them into view.
             .allowsHitTesting(!place.hidden)
+            .disabled(place.hidden)
+            .accessibilityHidden(place.hidden)
             .help(tab.folder.path)
             .onHover { inside in
                 if inside { hovered = tab.id } else if hovered == tab.id { hovered = nil }
             }
-            .gesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
-                    .onChanged { value in
-                        layout.pointerDown(on: tab.id, at: value.startLocation.x)
-                        layout.pointerMoved(to: value.location.x)
-                    }
-                    .onEnded { _ in layout.pointerUp() }
-            )
             .transition(.opacity.animation(.easeOut(duration: 0.14)))
     }
 
-    /// A tab's folder icon, name and close button, as the app has always drawn them.
-    private func tabContent(_ tab: BrowserTab, current: Bool, closable: Bool) -> some View {
-        HStack(spacing: 6) {
-            Label {
-                Text(tab.title).lineLimit(1).truncationMode(.tail)
-            } icon: {
-                Image(systemName: "folder.fill").foregroundStyle(palette.folder)
+    /// Press, drag and release anywhere on a tab but its close button: chosen on press, lifted past 4 px.
+    private func press(_ id: UUID) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
+            .onChanged { value in
+                layout.pointerDown(on: id, at: value.startLocation.x)
+                layout.pointerMoved(to: value.location.x)
             }
-            .fontWeight(current ? .semibold : .regular)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(tab.title)
-            .accessibilityAddTraits(current ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { choose(tab.id) }
-            if closable {
-                Button { model.closeTab(tab.id) } label: {
-                    Image(systemName: "xmark").font(.system(size: 10)).padding(4)
+            .onEnded { _ in layout.pointerUp() }
+    }
+
+    /// A tab's folder icon, name and close button, laid out as round 162 measures them: 12, the 18 px icon,
+    /// 6, the name, 6, the 18 px close button, 12. The name is a button, as before, so the keyboard and
+    /// VoiceOver choose a tab with it; the close button sits outside the press, so pressing it never
+    /// chooses the tab it closes.
+    @ViewBuilder
+    private func tabContent(_ tab: BrowserTab, current: Bool, closable: Bool, live: Bool = false) -> some View {
+        let name = HStack(spacing: 6) {
+            Image(systemName: "folder.fill").foregroundStyle(palette.folder).frame(width: 18 * scale)
+            Text(tab.title).lineLimit(1).truncationMode(.tail)
+                .fontWeight(current ? .semibold : .regular)
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, closable ? 6 : 12)
+        let close = Image(systemName: "xmark").font(.system(size: 10)).frame(width: 18, height: 18)
+        if live {
+            HStack(spacing: 0) {
+                Button { choose(tab.id) } label: {
+                    name.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close \(tab.title) tab")
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(current ? .isSelected : [])
+                .simultaneousGesture(press(tab.id))
+                if closable {
+                    Button { model.closeTab(tab.id) } label: { close.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Close \(tab.title) tab")
+                    // The 12 px after the close button are the tab's too.
+                    Color.clear.frame(width: 12).frame(maxHeight: .infinity).contentShape(Rectangle())
+                        .gesture(press(tab.id))
+                }
+            }
+        } else {
+            HStack(spacing: 0) {
+                name
+                if closable { close; Color.clear.frame(width: 12) }
             }
         }
-        .padding(.horizontal, 12)
-        .contentShape(Rectangle())
     }
 
     /// Each tab's natural width, measured with its name in the selected weight so choosing a tab never resizes it.
@@ -252,6 +272,8 @@ private struct CountButton: View {
         .animation(.linear(duration: 0.15), value: overflow)
         .animation(.linear(duration: 0.15), value: hidden == 0)
         .allowsHitTesting(overflow && hidden > 0)
+        // Inactive, it takes no keyboard focus either.
+        .disabled(!(overflow && hidden > 0))
         .help(hidden > 0 ? "\(hidden) more \(noun) to the \(side)" : "")
         .accessibilityLabel(hidden > 0 ? "Show the \(hidden) \(noun) to the \(side)" : "No tabs to the \(side)")
         .accessibilityHidden(!overflow)
@@ -286,6 +308,27 @@ private struct Chevron: View {
         }
         .frame(width: 14, height: 14)
         .accessibilityHidden(true)
+    }
+}
+
+/// A tab's ground: rounded at the top only (round 162 `.ntab`), or all round while it is lifted (`.lift`).
+private struct TabShape: Shape {
+    let radius: CGFloat
+    let bottom: Bool
+
+    func path(in rect: CGRect) -> Path {
+        if bottom { return RoundedRectangle(cornerRadius: radius).path(in: rect) }
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
+        path.addArc(center: CGPoint(x: rect.minX + radius, y: rect.minY + radius), radius: radius,
+                    startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        path.addLine(to: CGPoint(x: rect.maxX - radius, y: rect.minY))
+        path.addArc(center: CGPoint(x: rect.maxX - radius, y: rect.minY + radius), radius: radius,
+                    startAngle: .degrees(270), endAngle: .degrees(0), clockwise: false)
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
 }
 
@@ -326,7 +369,10 @@ private struct TabStripWheel: NSViewRepresentable {
             monitor = nil
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                MainActor.assumeIsolated { self?.handle(event) == true ? nil : event }
+                let wheel = Wheel(window: event.windowNumber, at: event.locationInWindow, dx: event.scrollingDeltaX,
+                                  dy: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas)
+                let taken = MainActor.assumeIsolated { self?.handle(wheel) == true }
+                return taken ? nil : event
             }
         }
 
@@ -334,12 +380,19 @@ private struct TabStripWheel: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor) }
         }
 
-        private func handle(_ event: NSEvent) -> Bool {
-            guard let layout, let window, event.window === window, !isHiddenOrHasHiddenAncestor,
-                  window.attachedSheet == nil, bounds.contains(convert(event.locationInWindow, from: nil)) else { return false }
+        private struct Wheel: Sendable {
+            let window: Int
+            let at: NSPoint
+            let dx: CGFloat
+            let dy: CGFloat
+            let precise: Bool
+        }
+
+        private func handle(_ wheel: Wheel) -> Bool {
+            guard let layout, let window, wheel.window == window.windowNumber, !isHiddenOrHasHiddenAncestor,
+                  window.attachedSheet == nil, bounds.contains(convert(wheel.at, from: nil)) else { return false }
             // AppKit's deltas move content; the strip's offset moves the other way, as a web page's does.
-            return layout.wheel(dx: -event.scrollingDeltaX, dy: -event.scrollingDeltaY,
-                                precise: event.hasPreciseScrollingDeltas)
+            return layout.wheel(dx: -wheel.dx, dy: -wheel.dy, precise: wheel.precise)
         }
     }
 }

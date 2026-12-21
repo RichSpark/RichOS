@@ -326,13 +326,13 @@ final class BrowserTabStripLayout: ObservableObject {
             scroll = clamp(scroll, 0, maximum); target = scroll
             follow = true
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard event.keyCode == 53 else { return event }
-                return MainActor.assumeIsolated {
-                    guard let self, self.drag != nil else { return event }
-                    self.drop(cancel: true)
-                    self.swallowing = true
-                    return nil
+                guard event.keyCode == 53 else { return event }   // Esc
+                let cancelled = MainActor.assumeIsolated { () -> Bool in
+                    guard let self, self.drag != nil else { return false }
+                    self.cancelDrag()
+                    return true
                 }
+                return cancelled ? nil : event
             }
         }
         kick()
