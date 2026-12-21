@@ -380,6 +380,18 @@ final class BrowserTabStripTests: XCTestCase {
         layout.settle()
         XCTAssertEqual(model.tabs.map(\.title), ["Desktop", "screen-recordings", "images", "video-files"])
         XCTAssertFalse(layout.isDragging)
+
+        // Busy, the app can get the whole quick drag as one move, at the release point, then the release.
+        let images = model.tabs[2].id
+        let press = layout.frame.tabs[images]!.x + 30
+        layout.pointerDown(on: images, at: press)
+        layout.pointerMoved(to: press)
+        layout.pointerMoved(to: press - 130)
+        layout.pointerUp()
+        layout.settle()
+        // "screen-recordings" draws 210 points wide: its crossing point is (210 + 4) / 2 = 107 points on.
+        XCTAssertEqual(model.tabs.map(\.title), ["Desktop", "images", "screen-recordings", "video-files"],
+                       "one move of 130 points, past screen-recordings' crossing point")
     }
 
     func testAPressWithoutMovingOnlyChoosesAndEscPutsEveryTabBack() throws {

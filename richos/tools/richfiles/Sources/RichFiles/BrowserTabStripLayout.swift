@@ -98,7 +98,8 @@ final class BrowserTabStripLayout: ObservableObject {
     private var bumps = (l: 0, r: 0)
 
     // Input.
-    private struct Press { let id: UUID; let x0: CGFloat }
+    /// `grab`: where in the tab the pointer went down, so a lifted tab keeps that point under the pointer.
+    private struct Press { let id: UUID; let x0: CGFloat; let grab: CGFloat? }
     private struct Drag { let id: UUID; let grab: CGFloat; let from: Int }
     private var press: Press?
     private var drag: Drag?
@@ -320,7 +321,7 @@ final class BrowserTabStripLayout: ObservableObject {
     func pointerDown(on id: UUID, at x: CGFloat) {
         guard press == nil, !swallowing, order.contains(id) else { return }
         pointer = x
-        press = Press(id: id, x0: x)
+        press = Press(id: id, x0: x, grab: anim[id].map { x - ($0.x - scroll + $0.hold) })
         if selected != id {
             selected = id
             recomputeStops()
@@ -329,14 +330,17 @@ final class BrowserTabStripLayout: ObservableObject {
         }
     }
 
-    /// Moved more than 4 px sideways, the pressed tab lifts and follows the pointer.
+    /// Moved more than 4 px sideways, the pressed tab lifts and follows the pointer, the point it was pressed at
+    /// under the pointer. Measured from the press, not from where it lifts: when the app is busy (choosing the
+    /// tab on press opens its folder) the moves of a quick drag can arrive as one, at the release point, and a
+    /// tab measured from there would not move at all.
     func pointerMoved(to x: CGFloat) {
         pointer = x
         guard let press, !swallowing else { return }
         if drag == nil, abs(x - press.x0) > 4, let a = anim[press.id], let from = order.firstIndex(of: press.id) {
             let shown = a.x - scroll + a.hold
             anim[press.id] = (shown + scroll, a.w, 0)
-            drag = Drag(id: press.id, grab: x - shown, from: from)
+            drag = Drag(id: press.id, grab: press.grab ?? x - shown, from: from)
             scroll = clamp(scroll, 0, maximum); target = scroll
             follow = true
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -354,9 +358,7 @@ final class BrowserTabStripLayout: ObservableObject {
 
     /// The button came up `dx` from where it went down: drop a dragged tab into the gap under the pointer there
     /// (not the last one a frame computed, which a quick release can beat), or bring a pressed tab wholly into
-    /// view. The release is the gesture's distance from the press, which needs no coordinate space: read as a
-    /// position (`location` at the gesture's end), a quick release past the crossing point left the tab in place
-    /// in the test VM walk of 2026-12-21.
+    /// view. The release is the gesture's distance from the press, added to where the press went down.
     func pointerUp(movedBy dx: CGFloat? = nil) {
         if let drag {
             if let dx, let press { pointer = press.x0 + dx }
