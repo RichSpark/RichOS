@@ -16,9 +16,9 @@ wheel over the strip, presses the left count, then at 1400 px drags a tab two pl
 the real mouse (pointer-drag.sh), drags a tab one place left and lets go the moment it crosses the
 neighbor's middle (no pause, the quick release of review rv-20261221T154553Z finding 2), and presses the
 close button of a tab that is not selected. Before all that, in RichFiles' narrowest (720 px) window with two
-long-named tabs, the first selected, it brings the second tab wholly into view with one wheel notch and with
-each count (finding 1; a trackpad's precise deltas are not something the guest's pointer tool can send, so
-BrowserTabStripTests covers the swipe). After every step it reads the strip back from the accessibility tree:
+and then three long-named (240 px) tabs, the first selected, the wheel notch by notch and the right count press
+by press bring every tab wholly into view, and back (finding 1; a trackpad's precise deltas are not something
+the guest's pointer tool can send, so BrowserTabStripTests covers the swipe). After every step it reads the strip back from the accessibility tree:
 + and the selected tab's close button inside the strip, before Workspaces; every tab drawn wholly in
 the strip or not at all (whether a tab is drawn is read from the screenshot's pixels: SwiftUI keeps a tab
 that is not drawn in the accessibility tree). It quits RichFiles, opens it again with "Restore tabs" on and checks the
@@ -46,7 +46,8 @@ ROOT = "/Users/admin/TabStrip"
 EIGHT = ["screen-recordings", "Desktop", "images", "video-files", "2026-12-12_2", "ab", "RichOS ideas", "gohighlevel"]
 SIX = ["Downloads", "Q4 board pack", "Invoices 2026", "Client photos", "Contracts", "Podcast edits"]
 # Two names long enough for the widest (240 px) tab at 100% text.
-LONG = ["Quarterly board meeting materials 2026 final", "Client onboarding recordings and transcripts"]
+LONG = ["Quarterly board meeting materials 2026 final", "Client onboarding recordings and transcripts",
+        "Supplier contracts and signed agreements archive"]
 WIDE, NARROW, MINIMUM, HEIGHT = 1400, 1000, 720, 820
 LEFT, TOP = 40, 40
 
@@ -74,7 +75,7 @@ class TabStripWalk(previous.Walk):
             lines.append(f"mkdir -p {q(folder)} && printf 'fixture\\n' > {q(folder + '/notes.txt')}")
         self.checked(" && ".join(lines))
         count = self.checked(f"ls -1 {q(ROOT)} | wc -l")
-        self.record("fixture: 16 tab folders", count == "16", count)
+        self.record("fixture: 17 tab folders", count == "17", count)
 
     def configure(self, theme):
         self.checked(
@@ -206,15 +207,18 @@ class TabStripWalk(previous.Walk):
         label = (node and (node.get("desc") or node.get("title"))) or ""
         return int(label.split()[2]) if label.startswith("Show the ") else 0
 
-    def long_state(self, theme, state):
-        """Each long-named tab: "whole" (ink in its place, wholly between the counts), "cut" or "hidden"."""
+    def long_state(self, theme, state, names):
+        """Each named tab: "whole" (ink in its place, wholly between the counts), "cut" or "hidden"."""
         shot = self.capture(theme, state)
-        window, row = self.row(["New Tab", *LONG])
+        window, row = self.row(["New Tab", *names])
+        left, right = self.hidden("left"), self.hidden("right")
+        # At rest an overflowing strip always counts a hidden tab; a strip that fits has no counts drawn.
+        overflow = bool(left or right)
         lcount, rcount, plus = self.count("left"), self.count("right"), row.get("New Tab")
-        lo = lcount["x"] + lcount["w"] if lcount else window["x"]
-        hi = rcount["x"] if rcount else plus["x"]
+        lo = lcount["x"] + lcount["w"] if overflow and lcount else window["x"]
+        hi = rcount["x"] if overflow and rcount else plus["x"]
         drawn = {}
-        for name in LONG:
+        for name in names:
             t = row.get(name)
             if not t:
                 drawn[name] = "hidden"
@@ -224,71 +228,92 @@ class TabStripWalk(previous.Walk):
             ink = x1 - x0 >= 3 and previous.run([HERE.parent / "qa" / "frame.py", "extent", shot, x0, t["y"] + 4, x1,
                                                  t["y"] + t["h"] - 4, "--tol", "40"])[0] == 0
             drawn[name] = ("whole" if t["x"] >= lo - 1 and t["x"] + full <= hi + 1 else "cut") if ink else "hidden"
-        return drawn, f"{drawn} strip {lo}..{hi} left {self.hidden('left')} right {self.hidden('right')}"
+        viewport = (rcount["x"] - 4 - lo) if overflow and rcount else None
+        return drawn, f"{drawn} strip {lo}..{hi} viewport {viewport} left {left} right {right}"
 
-    def narrow_long(self, theme):
-        """RichFiles' narrowest window, two long-named tabs, the first selected: the second comes wholly into
-        view with one wheel notch and with the right count, and the first comes back the same ways."""
-        first, second = LONG
-        self.checked("open -a /Applications/RichFiles.app " + q(f"{ROOT}/{first}"))
+    def narrow_long(self, theme, names):
+        """RichFiles' narrowest window with long-named tabs, the first selected: one wheel notch at a time
+        toward the last tab, then the right count a press at a time, each tab comes wholly into view, and back."""
+        tag = f"minimum-{len(names)}-long"
+        self.checked("open -a /Applications/RichFiles.app " + q(f"{ROOT}/{names[0]}"))
         self.wait(lambda: self.window(), "the RichFiles window", 30)
         pid = self.guest(f"pgrep -x {previous.APP}")[1].strip()
         self.size(MINIMUM)
-        self.open_tab(second)
+        for name in names[1:]:
+            self.open_tab(name)
         window = self.window()
-        self.record(f"{theme} minimum window: {MINIMUM} px wide", bool(window) and window["w"] == MINIMUM, str(window))
-        # The second tab is selected now; the left count brings the first back, and a press on it selects it.
-        left = self.count("left")
-        if left and self.hidden("left"):
+        self.record(f"{theme} {tag}: the window is {MINIMUM} px wide", bool(window) and window["w"] == MINIMUM,
+                    str(window))
+        # The last tab is selected now; the left count brings the first back and a press on it selects it.
+        for _ in names:
+            left = self.count("left")
+            if not (left and self.hidden("left")):
+                break
             self.click(*self.center(left))
             time.sleep(1)
-        tab = self.button(first)
+        tab = self.button(names[0])
         if tab:
             self.click(*self.center(tab))
             time.sleep(1)
-        expect_first = {first: "whole", second: "hidden"}
-        expect_second = {first: "hidden", second: "whole"}
-        drawn, detail = self.long_state(theme, "minimum-long-first")
-        self.record(f"{theme} minimum, two long names, the first selected: the second is out of sight and counted",
-                    drawn == expect_first and self.hidden("right") == 1 and self.window_title() == first, detail)
+        drawn, detail = self.long_state(theme, f"{tag}-first", names)
+        self.record(f"{theme} {tag}, the first selected: it is drawn whole and every other tab is drawn whole or counted",
+                    self.window_title() == names[0] and drawn[names[0]] == "whole"
+                    and all(v in ("whole", "hidden") for v in drawn.values())
+                    and self.hidden("right") == sum(v == "hidden" for v in drawn.values()), detail)
         plus = self.button("New Tab")
         over = (window["x"] + 150, plus["y"] + plus["h"] // 2)
-        # One notch toward the last tab. Which sign that is depends on the guest's scroll direction, so the
-        # other sign is tried only if the first notch moved nothing (at the first stop, toward the start is a no-op).
-        lines = -1
-        self.wheel(*over, lines)
-        drawn, detail = self.long_state(theme, "minimum-long-wheel")
-        if drawn == expect_first:
-            lines = 1
-            self.wheel(*over, lines)
-            drawn, detail = self.long_state(theme, "minimum-long-wheel")
-        self.record(f"{theme} minimum: one wheel notch brings the second tab wholly into view", drawn == expect_second
-                    and self.hidden("left") == 1 and self.hidden("right") == 0, f"lines {lines}: {detail}")
-        self.wheel(*over, -lines)
-        drawn, detail = self.long_state(theme, "minimum-long-wheel-back")
-        self.record(f"{theme} minimum: a notch back brings the first tab back", drawn == expect_first, detail)
-        right = self.count("right")
-        if right:
-            self.click(*self.center(right))
-            time.sleep(1)
-        drawn, detail = self.long_state(theme, "minimum-long-count-right")
-        self.record(f"{theme} minimum: the right count brings the second tab wholly into view", bool(right)
-                    and drawn == expect_second and self.hidden("left") == 1, detail)
-        left = self.count("left")
-        if left:
-            self.click(*self.center(left))
-            time.sleep(1)
-        drawn, detail = self.long_state(theme, "minimum-long-count-left")
-        self.record(f"{theme} minimum: the left count brings the first tab back", bool(left) and drawn == expect_first,
-                    detail)
+        seen = {n for n, v in drawn.items() if v == "whole"}
+        if len(seen) < len(names):
+            # One notch toward the last tab. Which sign that is depends on the guest's scroll direction, so the
+            # other sign is used only if the first notch moved nothing (at the first stop, toward it is a no-op).
+            lines, log = -1, []
+            for i in range(len(names)):
+                self.wheel(*over, lines)
+                drawn, detail = self.long_state(theme, f"{tag}-wheel-{i + 1}", names)
+                if i == 0 and drawn[names[0]] == "whole" and not (set(n for n, v in drawn.items() if v == "whole") - seen):
+                    lines = -lines
+                    self.wheel(*over, lines)
+                    drawn, detail = self.long_state(theme, f"{tag}-wheel-{i + 1}", names)
+                log.append(detail)
+                seen |= {n for n, v in drawn.items() if v == "whole"}
+                if "cut" in drawn.values():
+                    break
+            self.record(f"{theme} {tag}: notch by notch the wheel brings every tab wholly into view, none cut",
+                        seen == set(names) and "cut" not in " ".join(log), f"lines {lines}: " + " | ".join(log))
+            for _ in names:
+                self.wheel(*over, -lines)
+            drawn, detail = self.long_state(theme, f"{tag}-wheel-back", names)
+            self.record(f"{theme} {tag}: notches back bring the first tab back", drawn[names[0]] == "whole", detail)
+            seen, log = {n for n, v in drawn.items() if v == "whole"}, []
+            for i in range(len(names)):
+                right = self.count("right")
+                if not (right and self.hidden("right")):
+                    break
+                self.click(*self.center(right))
+                time.sleep(1)
+                drawn, detail = self.long_state(theme, f"{tag}-count-right-{i + 1}", names)
+                log.append(detail)
+                seen |= {n for n, v in drawn.items() if v == "whole"}
+            self.record(f"{theme} {tag}: press by press the right count brings every tab wholly into view, none cut",
+                        seen == set(names) and "cut" not in " ".join(log), " | ".join(log))
+            for _ in names:
+                left = self.count("left")
+                if not (left and self.hidden("left")):
+                    break
+                self.click(*self.center(left))
+                time.sleep(1)
+            drawn, detail = self.long_state(theme, f"{tag}-count-left", names)
+            self.record(f"{theme} {tag}: the left count brings the first tab back", drawn[names[0]] == "whole", detail)
         quit_ok = self.quit()
         gone = self.guest(f"pgrep -x {previous.APP}")[0] != 0
-        self.record(f"{theme} minimum: RichFiles quit and its process is gone", quit_ok and gone, f"pid {pid}")
+        self.record(f"{theme} {tag}: RichFiles quit and its process is gone", quit_ok and gone, f"pid {pid}")
 
     def run(self, theme):
+        # Two long tabs in the narrowest window, then three (two fit there, three overflow).
+        for count in (2, 3):
+            self.configure(theme)   # forget the previous session
+            self.narrow_long(theme, LONG[:count])
         self.configure(theme)
-        self.narrow_long(theme)
-        self.configure(theme)   # forget the two long tabs' session
         pid = self.launch()
         self.record(f"{theme}: RichFiles opened", bool(pid), f"pid {pid}")
         for name in EIGHT[1:]:
