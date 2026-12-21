@@ -44,7 +44,8 @@ struct BrowserView: View {
     @State private var feedback = ""
     @State private var listRows = 12
     @State private var iconColumns = 4
-    /// Where the List view is scrolled, in half viewports: it decides which columns get their rows.
+    /// Where the List view is scrolled, in steps of `ListColumnLayout.scrollStep`: it decides which
+    /// columns get their rows.
     @State private var listScrollStep = 0
     @State private var detailsViewport = DetailsViewport()
     @State private var dropTarget: URL?
@@ -1135,10 +1136,7 @@ struct BrowserView: View {
         let columns = (entries.count + rows - 1) / rows
         let layout = listLayout(entries, rows: rows, rename: rename)
         let renamingColumn: Int? = rename.item.flatMap { item in entries.firstIndex { $0.url == item } }.map { $0 / rows }
-        // The visible part lies within one and a half viewports of the step's start; one more on
-        // either side is built ahead of a scroll.
-        let start = CGFloat(listScrollStep) * viewport / 2
-        let built = layout.columns(from: start - viewport, to: start + viewport * 2.5)
+        let built = layout.builtColumns(step: listScrollStep, viewport: viewport)
         return ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: ListColumnLayout.gap) {
                 ForEach(0..<columns, id: \.self) { column in
@@ -1165,7 +1163,7 @@ struct BrowserView: View {
         }
         .onPreferenceChange(ListOffsetKey.self) { offset in
             // Building a column never moves the stack, so this settles at once.
-            let step = viewport > 0 ? max(0, Int((-offset / (viewport / 2)).rounded(.down))) : 0
+            let step = ListColumnLayout.step(scrolledBy: -offset)
             if listScrollStep != step { listScrollStep = step }
         }
     }

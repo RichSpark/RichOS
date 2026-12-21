@@ -55,6 +55,20 @@ final class BrowserLayoutLoopTests: XCTestCase {
         XCTAssertEqual(layout.columns(from: 500, to: 900), 0..<0)
     }
 
+    func testListBuildsTheVisibleColumnsAfterAWidthOnlyResize() {
+        // A 1440 pt window's primary pane (1171 pt) halved by Split View (583 pt) at the same offset.
+        let layout = ListColumnLayout(names: (0..<500).map { "Project screenshot with notes \($0).png" },
+                                      rows: 26, measure: { _ in 307 })
+        let offset: CGFloat = 4000
+        let step = ListColumnLayout.step(scrolledBy: offset)
+        for viewport: CGFloat in [1171, 583, 1600] {
+            let visible = layout.columns(from: offset, to: offset + viewport)
+            let built = layout.builtColumns(step: step, viewport: viewport)
+            XCTAssertFalse(visible.isEmpty)
+            XCTAssertEqual(visible.clamped(to: built), visible, "viewport \(viewport): visible \(visible), built \(built)")
+        }
+    }
+
     @MainActor
     func testListColumnsKeepTheirPlacesAfterCutPasteAndRefresh() throws {
         let temporary = try XCTUnwrap(ProcessInfo.processInfo.environment["TMPDIR"])
