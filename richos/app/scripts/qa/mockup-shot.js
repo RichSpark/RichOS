@@ -4,6 +4,7 @@
 //
 //   mockup-shot.js <page.html> <out-dir> <name>=<selector> [more...] [--query '?s=call'] [--scale N]
 //                  [--pad N] [--width W] [--height H] [--settle MS] [--click <selector>]...
+//                  [--wheel <selector>=<notches>]... [--drag <selector>=<dx>]...
 //
 // Each <name>=<selector> writes <out-dir>/<name>.png: the FIRST element the selector matches, its
 // border box grown by --pad CSS pixels (default 0) on every side, at --scale device pixels per CSS
@@ -12,7 +13,11 @@
 // (default 1200, for entrance animations). Headless and muted: no window, no sound. Each --click
 // dispatches a click on the first element its selector matches, in order, after the settle and before
 // the pictures (a round's own state bar, even one its ?shot=1 hides; added for round 157.1's Replace
-// key, 2026-12-19); each waits --settle again.
+// key, 2026-12-19); each waits --settle again. --wheel <selector>=<notches> turns a mouse wheel over the
+// first element the selector matches: that many line-mode wheel events (deltaMode 1, deltaY +1 each, or
+// -1 each for a negative count), the way one notch of a mouse arrives. --drag <selector>=<dx> presses the
+// real mouse at the element's center, moves it dx CSS pixels sideways in 6 px steps and releases it.
+// --click, --wheel and --drag run in the order given (added for round 162's tab strip, 2026-12-21).
 //
 // Prints one line per picture: name, selector, CSS box and pixel size. Exits 2 with a sentence when
 // the page cannot be read or a selector matches nothing (no picture of nothing is ever written), and
@@ -27,7 +32,7 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 
 function usage(code) {
-  const text = fs.readFileSync(__filename, "utf8").split("\n").slice(1, 23).map((l) => l.replace(/^\/\/ ?/, "")).join("\n");
+  const text = fs.readFileSync(__filename, "utf8").split("\n").slice(1, 28).map((l) => l.replace(/^\/\/ ?/, "")).join("\n");
   (code ? process.stderr : process.stdout).write(text + "\n");
   process.exit(code);
 }
@@ -63,7 +68,12 @@ async function main() {
     const a = argv[i];
     if (a === "--click") {
       if (argv[i + 1] === undefined) refuse("--click needs a selector");
-      clicks.push(argv[++i]);
+      clicks.push({ kind: "click", selector: argv[++i] });
+    } else if (a === "--wheel" || a === "--drag") {
+      const v = argv[++i] || "", at = v.lastIndexOf("=");
+      const amount = Number(v.slice(at + 1));
+      if (at < 1 || !Number.isFinite(amount) || amount === 0) refuse(a + " needs <selector>=<non-zero number>");
+      clicks.push({ kind: a.slice(2), selector: v.slice(0, at), amount });
     } else if (a.startsWith("--")) {
       const k = a.slice(2), v = argv[++i];
       if (!(k in opt) || v === undefined) refuse("unknown option or missing value: " + a);
@@ -88,9 +98,31 @@ async function main() {
     await tab.goto("file://" + path.resolve(page) + opt.query);
     await tab.waitForTimeout(opt.settle);
     for (const c of clicks) {
-      const el = tab.locator(c).first();
-      if (!(await el.count())) refuse(`--click "${c}" matches nothing on the page; no picture written`);
-      await el.dispatchEvent("click");
+      const el = tab.locator(c.selector).first();
+      if (!(await el.count())) refuse(`--${c.kind} "${c.selector}" matches nothing on the page; no picture written`);
+      if (c.kind === "click") {
+        await el.dispatchEvent("click");
+      } else if (c.kind === "wheel") {
+        const step = c.amount > 0 ? 1 : -1;
+        for (let n = 0; n < Math.abs(c.amount); n++) {
+          await el.evaluate((node, dy) => node.dispatchEvent(new WheelEvent("wheel",
+            { deltaY: dy, deltaMode: 1, bubbles: true, cancelable: true })), step);
+          await tab.waitForTimeout(60);
+        }
+      } else {
+        const b = await el.boundingBox();
+        if (!b) refuse(`--drag "${c.selector}" has no box on the page; no picture written`);
+        const x = b.x + b.width / 2, y = b.y + b.height / 2;
+        await tab.mouse.move(x, y);
+        await tab.mouse.down();
+        for (let moved = 0; moved < Math.abs(c.amount);) {
+          moved = Math.min(Math.abs(c.amount), moved + 6);
+          await tab.mouse.move(x + Math.sign(c.amount) * moved, y);
+          await tab.waitForTimeout(16);
+        }
+        await tab.waitForTimeout(300);
+        await tab.mouse.up();
+      }
       await tab.waitForTimeout(opt.settle);
     }
     for (const s of shots) {
