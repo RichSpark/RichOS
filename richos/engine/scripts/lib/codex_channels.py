@@ -391,7 +391,10 @@ def takeover(locator, scope):
 
 
 def rich_connections(project, session, *, on_error=diagnostic):
-    """Rich's company inbox plus this terminal's project and older session pairs."""
+    """Rich's company inbox plus this terminal's project and older session pairs, and every
+    chat Codex started on its own that no lead owns yet, whatever folder it started in.
+    Without those, a READY on such a chat reached no one while the app was closed (2026-12-19).
+    Reading one changes no owner: the app or a takeover still decides that."""
     owners = set(terminal_scopes(project, session))
     if not owners:
         return
@@ -410,6 +413,8 @@ def rich_connections(project, session, *, on_error=diagnostic):
         if entity == TERMINAL:
             if record["thread_id"] in owners:
                 yield path, record
+        elif entity == AUTOMATIC:
+            yield path, record
         elif project and not is_automatic(path) and not record.get("legacy_folder"):
             # Direct company pairs carry no terminal project ID. The company
             # folder is their app owner, independent of delivery to Rich.

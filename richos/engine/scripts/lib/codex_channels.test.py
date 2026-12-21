@@ -575,6 +575,38 @@ else:
             items, _ = world.codex_items(10, {})
         self.assertEqual([str(path) for path, _ in items], [pair])
 
+    def test_terminal_hears_a_chat_codex_started_in_a_worktree_of_its_own(self):
+        # 2026-12-19: Codex started a chat in its own worktree of richos
+        # (project_dir /Volumes/E1TB/state/codex/home/worktrees/e441/richos), posted
+        # READY TO LAND on it, and no app took the pair. The terminal lead never heard it.
+        config = self.root / "project/orchestration.config"
+        config.parent.mkdir()
+        config.touch()
+        repo = self.root / "richos"
+        worktree = self.root / "codex-home/worktrees/e441/richos"
+        git = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=git)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=f", "-c", "user.email=f@example.invalid",
+                        "commit", "-q", "--allow-empty", "-m", "base"], check=True, env=git)
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "codex/fixture",
+                        str(worktree)], check=True, env=git)
+        with contextlib.chdir(worktree):
+            pair = self.connect()
+        self.assertEqual(c.load(Path(pair) / "connection.json")["project_dir"], str(worktree.resolve()))
+        ready = "READY TO LAND: codex/fixture\nRepository: richos only."
+        c.send(pair, "fixture-ready", ready)
+        with mock.patch.dict(os.environ, {"CODEX_WATCH_STATE_DIR": str(self.root / "watch"),
+                                         "CODEX_WATCH_CHANNELS": ""}):
+            output = io.StringIO()
+            watcher.tick(watcher.session_dir("lead"), config=str(config), sid="lead", out=output)
+            self.assertIn(f"Reply on {pair} (message ID fixture-ready", output.getvalue())
+            self.assertIn(ready, output.getvalue())
+            self.assertNotIn("Exact user task", output.getvalue())
+            self.assertEqual(watcher.tick(watcher.session_dir("next-lead"), config=str(config),
+                                          sid="next-lead", out=io.StringIO()), 0)
+        # Hearing it changes no owner: the app can still take the pair, or Rich by takeover.
+        self.assertEqual(list(c.automatic_requests()), [dict(type="automatic", locator=pair)])
+
     def test_terminal_review_reads_company_ready_with_original_context(self):
         import review_watch
         config = self.root / "project" / "orchestration.config"
@@ -742,7 +774,11 @@ else:
                               "--text", "Too early", check=False)
             self.assertEqual(refused.returncode, 1)
             self.assertIn("Connection belongs to another company or conversation", refused.stderr)
-        self.assertNotIn("Automatic reply", terminal_replies())
+        # The lead hears the pair no one owns yet; the pair the app owns stays the app's.
+        heard = terminal_replies()
+        self.assertIn(f"Reply on {unbound} (message ID before; a chat started in Codex", heard)
+        self.assertNotIn(bound, heard)
+        self.assertEqual(heard.count("Automatic reply"), 1)
         self.assertEqual([event["locator"] for event in c.scan(state)[0]], [bound])
         self.assertEqual(list(c.automatic_requests()), [dict(type="automatic", locator=unbound)])
         channel(work, "send", "--scope", str(scope_file), "--locator", bound, "--id", "from-app",

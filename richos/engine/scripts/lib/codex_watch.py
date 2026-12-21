@@ -264,7 +264,10 @@ def _terminal_tick(project, sid, sd, out):
                 saved = {}
             for _, end, record in codex_channels.records(source, codex_channels.position(source, saved)):
                 if record.get("kind", "message") != "task_context":
-                    out.write(f"CODEX-WATCH: Reply on {locator} (message ID {record['message_id']})\n{record['text']}\n")
+                    unowned = ("; a chat started in Codex that no lead owns, so replying to it or a review of it "
+                               "needs a takeover" if endpoint["entity_id"] == codex_channels.AUTOMATIC else "")
+                    out.write(f"CODEX-WATCH: Reply on {locator} (message ID {record['message_id']}{unowned})\n"
+                              f"{record['text']}\n")
                     out.flush()
                     printed += 1
                 codex_channels.save(pos, dict(source_identity=source_identity, through=end))
