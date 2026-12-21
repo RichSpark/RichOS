@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import RichFiles
 @testable import RichFilesCore
@@ -372,6 +373,47 @@ final class BrowserTabStripTests: XCTestCase {
         assertEveryTabReachableWithTheSelectedInView(layout, ids)
     }
 
+    /// Three long-named tabs in a window widened, then narrowed to RichFiles' 720-point minimum: the strip takes
+    /// only the width it is given, so + and the last tab stay inside the window (they went past its edge).
+    func testTheStripNeverTakesMoreWidthThanTheWindowGivesIt() throws {
+        let names = ["Quarterly board meeting materials 2026 final", "Client onboarding recordings and transcripts",
+                     "Supplier contracts and signed agreements archive"]
+        let (model, _, cleanup) = try browser(names)
+        defer { cleanup() }
+        final class Box { var width: CGFloat = 0 }
+        let box = Box()
+        // The tab row as BrowserView lays it out, the buttons after the strip given a fixed width.
+        let row = HStack(spacing: 5) {
+            BrowserTabStrip(model: model, scale: 1) { model.switchTab($0) }
+                .background(GeometryReader { Color.clear.preference(key: ProbeWidth.self, value: $0.size.width) })
+                .onPreferenceChange(ProbeWidth.self) { box.width = $0 }
+            Color.clear.frame(width: 217, height: 36)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Never ordered on screen: the window only lays out.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 60),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: row)
+        host.sizingOptions = []
+        window.contentView = host
+        defer { window.close() }
+        func settle() {
+            for _ in 0..<60 {
+                window.layoutIfNeeded()
+                window.displayIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+        }
+        settle()
+        XCTAssertEqual(box.width, 1120 - 20 - 5 - 217, accuracy: 1)
+        window.setContentSize(NSSize(width: 720, height: 60))
+        settle()
+        XCTAssertEqual(host.frame.width, 720)
+        XCTAssertEqual(box.width, 720 - 20 - 5 - 217, accuracy: 1, "the strip kept the width it had in the wider window")
+    }
+
     /// A drag released without a pause, right after crossing the neighbor's middle, drops into the crossed
     /// slot: the release position decides, not the last frame the animation drew.
     func testAQuickReleaseDropsIntoTheSlotUnderThePointer() throws {
@@ -443,4 +485,9 @@ final class BrowserTabStripTests: XCTestCase {
         XCTAssertEqual(relaunched.tabs.map(\.title), order, "the saved session keeps the order")
         XCTAssertEqual(relaunched.tabs.firstIndex { $0.id == relaunched.currentTabID }, 2)
     }
+}
+
+private struct ProbeWidth: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

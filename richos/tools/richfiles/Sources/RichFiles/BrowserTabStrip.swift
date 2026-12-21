@@ -52,7 +52,9 @@ struct BrowserTabStrip: View {
             .help("New Tab")
             .offset(x: frame.plusX)
         }
-        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
+        // Never wider than it is given: the scrolling part has a fixed width, which would otherwise hold the strip at
+        // its last width when the window narrows, and the + and the last tab would go past the window's edge.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
         .background {
             GeometryReader { geometry in
                 Color.clear.preference(key: TabStripWidth.self, value: geometry.size.width)
