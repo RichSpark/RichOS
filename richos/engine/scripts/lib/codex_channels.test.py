@@ -607,6 +607,55 @@ else:
         # Hearing it changes no owner: the app can still take the pair, or Rich by takeover.
         self.assertEqual(list(c.automatic_requests()), [dict(type="automatic", locator=pair)])
 
+    def test_another_terminal_never_swallows_a_ready_on_a_chat_no_one_owns(self):
+        # Review rv-20261221T192420Z-3f507789-a7e8: with one saved position per chat, an
+        # unrelated project's watch read the READY first and the lead never heard it, not
+        # even after taking the chat over.
+        lead, other = (self.root / name / "orchestration.config" for name in ("lead", "other"))
+        for config in (lead, other):
+            config.parent.mkdir()
+            config.touch()
+        pair = self.connect()
+        ready = "READY TO LAND: codex/fixture\nRepository: richos only."
+        c.send(pair, "fixture-ready", ready)
+
+        def heard(config, sid):
+            output = io.StringIO()
+            watcher.tick(watcher.session_dir(sid), config=str(config), sid=sid, out=output)
+            return output.getvalue()
+
+        with mock.patch.dict(os.environ, {"CODEX_WATCH_STATE_DIR": str(self.root / "watch"),
+                                         "CODEX_WATCH_CHANNELS": ""}):
+            self.assertIn(ready, heard(other, "other-lead"))
+            self.assertIn(ready, heard(lead, "lead"))
+            # A restart of either terminal tells nothing twice, before or after a takeover.
+            self.assertEqual(heard(other, "other-lead-restarted"), "")
+            self.assertEqual(heard(lead, "lead-restarted"), "")
+            c.takeover(pair, dict(entity_id=c.TERMINAL, thread_id=c.terminal_scope(lead.parent)))
+            self.assertEqual(heard(lead, "lead-after-takeover"), "")
+            c.send(pair, "after-takeover", "Next reply")
+            self.assertIn("Next reply", heard(lead, "lead-after-takeover"))
+            self.assertEqual(heard(other, "other-lead-restarted"), "")
+
+    def test_terminal_keeps_a_position_saved_before_positions_were_per_terminal(self):
+        config = self.root / "project/orchestration.config"
+        config.parent.mkdir()
+        config.touch()
+        pair = c.connect("Task", "Transcript", terminal_session=c.terminal_scope(config.parent))["locator"]
+        c.send(pair, "told-before-upgrade", "Already told")
+        source = Path(pair) / "to-rich.jsonl"
+        _, endpoint = c.connection(pair)
+        c.save(self.root / "watch/terminal" / (endpoint["connection_id"] + ".json"),
+               dict(source_identity=c.identity(source), through=source.stat().st_size))
+        c.send(pair, "after-upgrade", "New reply")
+        with mock.patch.dict(os.environ, {"CODEX_WATCH_STATE_DIR": str(self.root / "watch"),
+                                         "CODEX_WATCH_CHANNELS": ""}):
+            output = io.StringIO()
+            self.assertEqual(watcher.tick(watcher.session_dir("upgraded"), config=str(config),
+                                          sid="upgraded", out=output), 1)
+        self.assertIn("New reply", output.getvalue())
+        self.assertNotIn("Already told", output.getvalue())
+
     def test_terminal_review_reads_company_ready_with_original_context(self):
         import review_watch
         config = self.root / "project" / "orchestration.config"

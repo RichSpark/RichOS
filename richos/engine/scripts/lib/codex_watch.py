@@ -253,14 +253,27 @@ def _terminal_tick(project, sid, sd, out):
             out.flush()
             printed += 1
 
+    # Each terminal keeps its own position, under its project (its session without one), so
+    # a restart of the same lead tells nothing twice and another project's watch reading a
+    # chat no one owns cannot use up this lead's first telling (review 2026-12-21).
+    reader = Path(state_root()) / "terminal" / codex_channels.terminal_scope(project, sid)
     for locator, endpoint in codex_channels.rich_connections(project, sid, on_error=report_error):
         source = locator / "to-rich.jsonl"
-        pos = Path(state_root()) / "terminal" / (endpoint["connection_id"] + ".json")
+        pos = reader / (endpoint["connection_id"] + ".json")
         try:
             source_identity = codex_channels.identity(source)
             try:
                 saved = codex_channels.load(pos)
-            except (FileNotFoundError, ValueError):
+            except FileNotFoundError:
+                # A position saved before positions were per terminal. Only an owned or a
+                # company chat can have one; a chat no one owns starts from its beginning.
+                saved = {}
+                if endpoint["entity_id"] != codex_channels.AUTOMATIC:
+                    try:
+                        saved = codex_channels.load(pos.parent.parent / pos.name)
+                    except (FileNotFoundError, ValueError):
+                        pass
+            except ValueError:
                 saved = {}
             for _, end, record in codex_channels.records(source, codex_channels.position(source, saved)):
                 if record.get("kind", "message") != "task_context":
