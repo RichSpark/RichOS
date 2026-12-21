@@ -337,6 +337,28 @@ final class BrowserTabStripTests: XCTestCase {
         assertSecondShown(layout, ids, "the trailing count")
     }
 
+    /// At 150% text the same narrowest window: a long name's tab (360 points) is wider than the whole strip
+    /// can show. The strip there is at most the 483 points it has at 100% (the buttons beside it only grow),
+    /// a viewport of at most 483 - 2*72 - 2*4 - 4 - 48 = 279 points; 420 (216) is used here.
+    func testAtTheLargestTextATabWiderThanTheStripStillComesWhollyIntoView() {
+        let ids = [UUID(), UUID()]
+        let layout = BrowserTabStripLayout()
+        layout.update(order: ids, selected: ids[0], natural: [ids[0]: 500, ids[1]: 500], width: 420,
+                      metrics: .scaled(1.5))
+        layout.settle()
+        XCTAssertTrue(layout.overflow)
+        XCTAssertEqual(layout.viewport, 216)
+        for (step, index) in [(0, 0), (1, 1), (-1, 0)] {
+            if step != 0 { layout.wheel(dx: 0, dy: CGFloat(step), precise: false); layout.settle() }
+            let place = layout.frame.tabs[ids[index]]!
+            XCTAssertFalse(place.hidden, "tab \(index) is not drawn (stops \(layout.stops))")
+            XCTAssertEqual(place.visibleWidth, place.width, "tab \(index) is cut")
+            XCTAssertGreaterThanOrEqual(place.x, -0.5)
+            XCTAssertLessThanOrEqual(place.x + place.width, layout.frame.viewportWidth + 0.5,
+                                     "tab \(index) and its close button end past the strip")
+        }
+    }
+
     /// A drag released without a pause, right after crossing the neighbor's middle, drops into the crossed
     /// slot: the release position decides, not the last frame the animation drew.
     func testAQuickReleaseDropsIntoTheSlotUnderThePointer() throws {

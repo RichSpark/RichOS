@@ -165,12 +165,16 @@ final class BrowserTabStripLayout: ObservableObject {
     private func layout(instant: Bool) {
         let n = order.count, R = regionWidth
         guard R > 0 else { return }
-        let widths = order.map { tabWidth(natural: natural[$0] ?? 0) }
-        let len = widths.reduce(0, +) + metrics.gap * CGFloat(max(0, n - 1))
-        overflow = len + metrics.plusGap + metrics.plus > R
+        var widths = order.map { tabWidth(natural: natural[$0] ?? 0) }
+        overflow = widths.reduce(0, +) + metrics.gap * CGFloat(max(0, n - 1)) + metrics.plusGap + metrics.plus > R
         viewport = overflow
             ? R - 2 * metrics.count - 2 * metrics.gap - metrics.plusGap - metrics.plus
             : R - metrics.plusGap - metrics.plus
+        // No tab is wider than the strip can show (a long name at 150% text in the narrowest window, a viewport
+        // of at most 279 points against a 360-point tab): its name is cut short instead, so it still comes
+        // wholly into view, close button and all.
+        if overflow { widths = widths.map { min($0, max(0, viewport)) } }
+        let len = widths.reduce(0, +) + metrics.gap * CGFloat(max(0, n - 1))
         length = len
         targetViewportX = overflow ? metrics.count + metrics.gap : 0
         tx = [:]; tw = [:]
