@@ -17867,7 +17867,7 @@
     },
     "skills/codex-connection/SKILL.md": {
       "source": "skills/codex-connection/SKILL.md",
-      "sha256": "ab70f530d32538310bad6dccd6710ad18df7b2c1ed1f69ae8a03771e569c952f",
+      "sha256": "f95c302ce8bf3db059827c2fe8de1a9a8583b50809d60cdf32ad96162125f5a2",
       "keys": [],
       "edges": [],
       "evidence": "Packaged terminal or Codex instructions read as text. No executable content or outside inputs."
