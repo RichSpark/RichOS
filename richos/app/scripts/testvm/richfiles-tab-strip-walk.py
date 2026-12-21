@@ -15,9 +15,10 @@ in a 1400 px window and then a 1000 px one (the round's Wide and Narrow), opens 
 wheel over the strip, presses the left count, then at 1400 px drags a tab two places to the right with
 the real mouse (pointer-drag.sh), drags a tab one place left and lets go the moment it crosses the
 neighbor's middle (no pause, the quick release of review rv-20261221T154553Z finding 2), and presses the
-close button of a tab that is not selected. Before all that, in RichFiles' narrowest (720 px) window with two
-and then three long-named tabs at 150% text (360 px each, also at 1000 px), the first selected, the wheel notch by notch and the right count press
-by press bring every tab wholly into view, and back (finding 1; a trackpad's precise deltas are not something
+close button of a tab that is not selected. Before all that, in RichFiles' narrowest (720 px) window with
+two and three long-named tabs, and four at 150% text (360 px each, also at 1000 px), the first selected, the
+wheel notch by notch and the right count press by press bring every tab wholly into view, and back, with the
+selected tab whole and + inside the window throughout (finding 1; a trackpad's precise deltas are not something
 the guest's pointer tool can send, so BrowserTabStripTests covers the swipe). After every step it reads the strip back from the accessibility tree:
 + and the selected tab's close button inside the strip, before Workspaces; every tab drawn wholly in
 the strip or not at all (whether a tab is drawn is read from the screenshot's pixels: SwiftUI keeps a tab
@@ -47,7 +48,7 @@ EIGHT = ["screen-recordings", "Desktop", "images", "video-files", "2026-12-12_2"
 SIX = ["Downloads", "Q4 board pack", "Invoices 2026", "Client photos", "Contracts", "Podcast edits"]
 # Two names long enough for the widest (240 px) tab at 100% text.
 LONG = ["Quarterly board meeting materials 2026 final", "Client onboarding recordings and transcripts",
-        "Supplier contracts and signed agreements archive"]
+        "Supplier contracts and signed agreements archive", "Quarterly tax filings and accountant letters"]
 WIDE, NARROW, MINIMUM, HEIGHT = 1400, 1000, 720, 820
 LEFT, TOP = 40, 40
 
@@ -75,7 +76,7 @@ class TabStripWalk(previous.Walk):
             lines.append(f"mkdir -p {q(folder)} && printf 'fixture\\n' > {q(folder + '/notes.txt')}")
         self.checked(" && ".join(lines))
         count = self.checked(f"ls -1 {q(ROOT)} | wc -l")
-        self.record("fixture: 17 tab folders", count == "17", count)
+        self.record("fixture: 18 tab folders", count == "18", count)
 
     def configure(self, theme):
         self.checked(
@@ -219,6 +220,9 @@ class TabStripWalk(previous.Walk):
         # The window's own edge bounds it too: at 720 px RichFiles lays its content out wider than the window.
         hi = min(rcount["x"] if overflow and rcount else plus["x"], window["x"] + window["w"])
         drawn = {}
+        # The selected (first) tab may be held at an end, over the places of the tabs scrolled under it: those
+        # places are read without its span.
+        first = row.get(names[0])
         for name in names:
             t = row.get(name)
             if not t:
@@ -226,16 +230,32 @@ class TabStripWalk(previous.Walk):
                 continue
             full = t["w"] + 30   # the name button, then the 18 px close button and the 12 px after it
             x0, x1 = max(t["x"], lo), min(t["x"] + full, hi)
+            if first and name != names[0]:
+                s0, s1 = first["x"], first["x"] + first["w"] + 30
+                if s0 <= x0 < s1:
+                    x0 = s1
+                if x0 < s0 < x1:
+                    x1 = s0
             ink = x1 - x0 >= 3 and previous.run([HERE.parent / "qa" / "frame.py", "extent", shot, x0, t["y"] + 4, x1,
                                                  t["y"] + t["h"] - 4, "--tol", "40"])[0] == 0
             drawn[name] = ("whole" if t["x"] >= lo - 1 and t["x"] + full <= hi + 1 else "cut") if ink else "hidden"
         viewport = (rcount["x"] - 4 - lo) if overflow and rcount else None
+        self.plus_inside = bool(plus) and plus["x"] + plus["w"] <= window["x"] + window["w"] + 1
         return drawn, (f"{drawn} strip {lo}..{hi} viewport {viewport} left {left} right {right} "
                        f"+ at {plus and plus['x']}, window to {window['x'] + window['w']}")
 
     def narrow_long(self, theme, names, text=0, width=MINIMUM):
         """RichFiles' narrowest window with long-named tabs, the first selected: one wheel notch at a time
-        toward the last tab, then the right count a press at a time, each tab comes wholly into view, and back."""
+        toward the last tab, then the right count a press at a time, each tab comes wholly into view, and back.
+        In every state the selected tab is drawn whole (held at the end it was scrolled past) and + is inside
+        the window."""
+        states = []
+
+        def state(label):
+            drawn, detail = self.long_state(theme, label, names)
+            states.append((label, drawn[names[0]] == "whole" and self.plus_inside, detail))
+            return drawn, detail
+
         tag = f"{width}px-{len(names)}-long" + (f"-text{text}" if text else "")
         self.checked(f"defaults write {previous.BUNDLE} richfiles.textSize -int {text}")
         self.checked("open -a /Applications/RichFiles.app " + q(f"{ROOT}/{names[0]}"))
@@ -258,7 +278,7 @@ class TabStripWalk(previous.Walk):
         if tab:
             self.click(*self.center(tab))
             time.sleep(1)
-        drawn, detail = self.long_state(theme, f"{tag}-first", names)
+        drawn, detail = state(f"{tag}-first")
         self.record(f"{theme} {tag}, the first selected: it is drawn whole and every other tab is drawn whole or counted",
                     (self.window_title() or "").startswith(names[0]) and drawn[names[0]] == "whole"
                     and all(v in ("whole", "hidden") for v in drawn.values())
@@ -272,11 +292,11 @@ class TabStripWalk(previous.Walk):
             lines, log = -1, []
             for i in range(len(names)):
                 self.wheel(*over, lines)
-                drawn, detail = self.long_state(theme, f"{tag}-wheel-{i + 1}", names)
+                drawn, detail = state(f"{tag}-wheel-{i + 1}")
                 if i == 0 and drawn[names[0]] == "whole" and not (set(n for n, v in drawn.items() if v == "whole") - seen):
                     lines = -lines
                     self.wheel(*over, lines)
-                    drawn, detail = self.long_state(theme, f"{tag}-wheel-{i + 1}", names)
+                    drawn, detail = state(f"{tag}-wheel-{i + 1}")
                 log.append(detail)
                 seen |= {n for n, v in drawn.items() if v == "whole"}
                 if "cut" in drawn.values():
@@ -285,7 +305,7 @@ class TabStripWalk(previous.Walk):
                         seen == set(names) and "cut" not in " ".join(log), f"lines {lines}: " + " | ".join(log))
             for _ in names:
                 self.wheel(*over, -lines)
-            drawn, detail = self.long_state(theme, f"{tag}-wheel-back", names)
+            drawn, detail = state(f"{tag}-wheel-back")
             self.record(f"{theme} {tag}: notches back bring the first tab back", drawn[names[0]] == "whole", detail)
             seen, log = {n for n, v in drawn.items() if v == "whole"}, []
             for i in range(len(names)):
@@ -294,7 +314,7 @@ class TabStripWalk(previous.Walk):
                     break
                 self.click(*self.center(right))
                 time.sleep(1)
-                drawn, detail = self.long_state(theme, f"{tag}-count-right-{i + 1}", names)
+                drawn, detail = state(f"{tag}-count-right-{i + 1}")
                 log.append(detail)
                 seen |= {n for n, v in drawn.items() if v == "whole"}
             self.record(f"{theme} {tag}: press by press the right count brings every tab wholly into view, none cut",
@@ -305,16 +325,19 @@ class TabStripWalk(previous.Walk):
                     break
                 self.click(*self.center(left))
                 time.sleep(1)
-            drawn, detail = self.long_state(theme, f"{tag}-count-left", names)
+            drawn, detail = state(f"{tag}-count-left")
             self.record(f"{theme} {tag}: the left count brings the first tab back", drawn[names[0]] == "whole", detail)
+        bad = [f"{label}: {detail}" for label, ok, detail in states if not ok]
+        self.record(f"{theme} {tag}: in all {len(states)} states the selected tab is drawn whole and + is inside the window",
+                    bool(states) and not bad, " | ".join(bad))
         quit_ok = self.quit()
         gone = self.guest(f"pgrep -x {previous.APP}")[0] != 0
         self.record(f"{theme} {tag}: RichFiles quit and its process is gone", quit_ok and gone, f"pid {pid}")
 
     def run(self, theme):
-        # Two long tabs in the narrowest window; then three at 150% text (360 px tabs), where they overflow,
-        # in the narrowest window and in the round's Narrow one.
-        for count, text, width in ((2, 0, MINIMUM), (3, 6, MINIMUM), (3, 6, NARROW)):
+        # Two and three long tabs in the narrowest window; then four at 150% text (360 px tabs), in the
+        # narrowest window and in the round's Narrow one.
+        for count, text, width in ((2, 0, MINIMUM), (3, 0, MINIMUM), (4, 6, MINIMUM), (4, 6, NARROW)):
             self.configure(theme)   # forget the previous session
             self.narrow_long(theme, LONG[:count], text, width)
         self.checked(f"defaults write {previous.BUNDLE} richfiles.textSize -int 0")
