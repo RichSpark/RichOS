@@ -195,11 +195,21 @@ final class BrowserTabStripLayout: ObservableObject {
 
     private func recomputeStops() { stops = computeStops() }
 
+    /// The selected tab is held at an end only where every other tab still fits whole beside it. In a narrow
+    /// window with long names (two 240-point tabs, a 343-point viewport) holding it would leave the other tab
+    /// no place to rest whole, so it could never be drawn and no wheel, swipe or count could bring it in;
+    /// there the selected tab scrolls away like any other and its count brings it back.
+    private var holdsSelected: Bool {
+        guard let selected, let width = tw[selected] else { return false }
+        let widest = order.filter { $0 != selected }.compactMap { tw[$0] }.max() ?? 0
+        return width + metrics.gap + widest <= viewport + 0.5
+    }
+
     /// Every place the strip may come to rest: the first tab drawn (after the selected tab, when that is held
     /// at the leading end) starts exactly at the leading edge. The last is the first after which everything fits.
     private func computeStops() -> [CGFloat] {
         guard overflow, let selected, let selectedIndex = order.firstIndex(of: selected) else { return [0] }
-        let held = (tw[selected] ?? 0) + metrics.gap
+        let held = holdsSelected ? (tw[selected] ?? 0) + metrics.gap : 0
         var out: [CGFloat] = []
         for (j, id) in order.enumerated() {
             let after = selectedIndex < j
@@ -463,7 +473,7 @@ final class BrowserTabStripLayout: ObservableObject {
         // 1. Is the selected tab held at an end? Scrolled past, it stays in the strip.
         var held: Held?
         let dragged = drag?.id
-        if overflow, let selected, let a = anim[selected], dragged != selected {
+        if overflow, holdsSelected, let selected, let a = anim[selected], dragged != selected {
             let x = a.x - s
             if x < -0.5 { held = .leading } else if x + a.w > V + 0.5 { held = .trailing }
         }

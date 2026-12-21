@@ -293,6 +293,50 @@ final class BrowserTabStripTests: XCTestCase {
         XCTAssertLessThanOrEqual(place.x + place.width, layout.frame.viewportWidth + 0.5, "dropped, it is wholly in view")
     }
 
+    /// Two 240-point tabs, the first selected, in the 483-point strip of RichFiles' 720-point minimum window
+    /// (a 343-point viewport): the second tab is reachable by the wheel, a trackpad swipe and the count.
+    func testInANarrowWindowEveryHiddenTabIsReachable() {
+        func narrowStrip() -> (BrowserTabStripLayout, [UUID]) {
+            let ids = [UUID(), UUID()]
+            let layout = BrowserTabStripLayout()
+            layout.update(order: ids, selected: ids[0], natural: [ids[0]: 240, ids[1]: 240], width: 483, metrics: .init())
+            layout.settle()
+            XCTAssertTrue(layout.overflow)
+            XCTAssertEqual(layout.viewport, 343)
+            XCTAssertFalse(layout.frame.tabs[ids[0]]!.hidden)
+            XCTAssertTrue(layout.frame.tabs[ids[1]]!.hidden)
+            XCTAssertEqual(layout.frame.hiddenTrailing, 1)
+            return (layout, ids)
+        }
+        func assertSecondShown(_ layout: BrowserTabStripLayout, _ ids: [UUID], _ how: String) {
+            let second = layout.frame.tabs[ids[1]]!
+            XCTAssertFalse(second.hidden, "\(how): the second tab is still hidden (stops \(layout.stops))")
+            XCTAssertEqual(second.visibleWidth, second.width, "\(how): the second tab is cut")
+            XCTAssertGreaterThanOrEqual(second.x, -0.5, how)
+            XCTAssertLessThanOrEqual(second.x + second.width, layout.frame.viewportWidth + 0.5, how)
+            XCTAssertEqual(layout.frame.hiddenTrailing, 0, how)
+            XCTAssertEqual(layout.frame.hiddenLeading, 1, "\(how): the first tab is counted, so it can come back")
+        }
+        var (layout, ids) = narrowStrip()
+        layout.wheel(dx: 0, dy: 1, precise: false)
+        layout.settle()
+        assertSecondShown(layout, ids, "a wheel notch")
+        layout.page(-1)
+        layout.settle()
+        XCTAssertFalse(layout.frame.tabs[ids[0]]!.hidden, "the leading count brings the first tab back")
+        XCTAssertEqual(layout.frame.hiddenTrailing, 1)
+
+        (layout, ids) = narrowStrip()
+        layout.wheel(dx: 160, dy: 0, precise: true)
+        layout.settle()
+        assertSecondShown(layout, ids, "a trackpad swipe")
+
+        (layout, ids) = narrowStrip()
+        layout.page(1)
+        layout.settle()
+        assertSecondShown(layout, ids, "the trailing count")
+    }
+
     func testAPressWithoutMovingOnlyChoosesAndEscPutsEveryTabBack() throws {
         let names = Self.tabs.prefix(4).map(\.0)
         let (model, _, cleanup) = try browser(names)
