@@ -16,7 +16,7 @@ wheel over the strip, presses the left count, then at 1400 px drags a tab two pl
 the real mouse (pointer-drag.sh), drags a tab one place left and lets go the moment it crosses the
 neighbor's middle (no pause, the quick release of review rv-20261221T154553Z finding 2), and presses the
 close button of a tab that is not selected. Before all that, in RichFiles' narrowest (720 px) window with two
-and then three long-named (240 px) tabs, the first selected, the wheel notch by notch and the right count press
+and then three long-named tabs at 150% text (360 px each, also at 1000 px), the first selected, the wheel notch by notch and the right count press
 by press bring every tab wholly into view, and back (finding 1; a trackpad's precise deltas are not something
 the guest's pointer tool can send, so BrowserTabStripTests covers the swipe). After every step it reads the strip back from the accessibility tree:
 + and the selected tab's close button inside the strip, before Workspaces; every tab drawn wholly in
@@ -216,7 +216,8 @@ class TabStripWalk(previous.Walk):
         overflow = bool(left or right)
         lcount, rcount, plus = self.count("left"), self.count("right"), row.get("New Tab")
         lo = lcount["x"] + lcount["w"] if overflow and lcount else window["x"]
-        hi = rcount["x"] if overflow and rcount else plus["x"]
+        # The window's own edge bounds it too: at 720 px RichFiles lays its content out wider than the window.
+        hi = min(rcount["x"] if overflow and rcount else plus["x"], window["x"] + window["w"])
         drawn = {}
         for name in names:
             t = row.get(name)
@@ -229,20 +230,22 @@ class TabStripWalk(previous.Walk):
                                                  t["y"] + t["h"] - 4, "--tol", "40"])[0] == 0
             drawn[name] = ("whole" if t["x"] >= lo - 1 and t["x"] + full <= hi + 1 else "cut") if ink else "hidden"
         viewport = (rcount["x"] - 4 - lo) if overflow and rcount else None
-        return drawn, f"{drawn} strip {lo}..{hi} viewport {viewport} left {left} right {right}"
+        return drawn, (f"{drawn} strip {lo}..{hi} viewport {viewport} left {left} right {right} "
+                       f"+ at {plus and plus['x']}, window to {window['x'] + window['w']}")
 
-    def narrow_long(self, theme, names):
+    def narrow_long(self, theme, names, text=0, width=MINIMUM):
         """RichFiles' narrowest window with long-named tabs, the first selected: one wheel notch at a time
         toward the last tab, then the right count a press at a time, each tab comes wholly into view, and back."""
-        tag = f"minimum-{len(names)}-long"
+        tag = f"{width}px-{len(names)}-long" + (f"-text{text}" if text else "")
+        self.checked(f"defaults write {previous.BUNDLE} richfiles.textSize -int {text}")
         self.checked("open -a /Applications/RichFiles.app " + q(f"{ROOT}/{names[0]}"))
         self.wait(lambda: self.window(), "the RichFiles window", 30)
         pid = self.guest(f"pgrep -x {previous.APP}")[1].strip()
-        self.size(MINIMUM)
+        self.size(width)
         for name in names[1:]:
             self.open_tab(name)
         window = self.window()
-        self.record(f"{theme} {tag}: the window is {MINIMUM} px wide", bool(window) and window["w"] == MINIMUM,
+        self.record(f"{theme} {tag}: the window is {width} px wide", bool(window) and window["w"] == width,
                     str(window))
         # The last tab is selected now; the left count brings the first back and a press on it selects it.
         for _ in names:
@@ -257,7 +260,7 @@ class TabStripWalk(previous.Walk):
             time.sleep(1)
         drawn, detail = self.long_state(theme, f"{tag}-first", names)
         self.record(f"{theme} {tag}, the first selected: it is drawn whole and every other tab is drawn whole or counted",
-                    self.window_title() == names[0] and drawn[names[0]] == "whole"
+                    (self.window_title() or "").startswith(names[0]) and drawn[names[0]] == "whole"
                     and all(v in ("whole", "hidden") for v in drawn.values())
                     and self.hidden("right") == sum(v == "hidden" for v in drawn.values()), detail)
         plus = self.button("New Tab")
@@ -309,10 +312,12 @@ class TabStripWalk(previous.Walk):
         self.record(f"{theme} {tag}: RichFiles quit and its process is gone", quit_ok and gone, f"pid {pid}")
 
     def run(self, theme):
-        # Two long tabs in the narrowest window, then three (two fit there, three overflow).
-        for count in (2, 3):
+        # Two long tabs in the narrowest window; then three at 150% text (360 px tabs), where they overflow,
+        # in the narrowest window and in the round's Narrow one.
+        for count, text, width in ((2, 0, MINIMUM), (3, 6, MINIMUM), (3, 6, NARROW)):
             self.configure(theme)   # forget the previous session
-            self.narrow_long(theme, LONG[:count])
+            self.narrow_long(theme, LONG[:count], text, width)
+        self.checked(f"defaults write {previous.BUNDLE} richfiles.textSize -int 0")
         self.configure(theme)
         pid = self.launch()
         self.record(f"{theme}: RichFiles opened", bool(pid), f"pid {pid}")
