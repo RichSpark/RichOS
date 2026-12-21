@@ -1110,7 +1110,7 @@ struct BrowserView: View {
                 }
                 .onAppear {
                     listRows = rows
-                    scrollList(to: model.scrollAnchor, rows: rows, using: scroll, anchor: .leading)
+                    restoreList(rows: rows, viewport: geometry.size.width, using: scroll)
                 }
                 .onChange(of: rows) {
                     listRows = $0
@@ -1118,7 +1118,7 @@ struct BrowserView: View {
                 }
                 .background { selectionScroll { scrollList(to: $0, rows: rows, using: scroll) } }
                 .onChange(of: model.busy) { busy in
-                    if !busy { scrollList(to: model.scrollAnchor, rows: rows, using: scroll, anchor: .leading) }
+                    if !busy { restoreList(rows: rows, viewport: geometry.size.width, using: scroll) }
                 }
                 .onPreferenceChange(RowFramesKey.self, perform: viewportObserver(geometry, mode: .list))
             }
@@ -1202,6 +1202,21 @@ struct BrowserView: View {
     /// The inline box's room around the typed name: 4 px of text inset on each side, the 1 px
     /// border on each side and a 2 px caret allowance.
     private static let renameBoxPadding: CGFloat = 12
+
+    /// Puts the List back where it was when its first item was saved (Refresh, a return to the tab):
+    /// the viewport's leading edge `scrollAnchorInset` past the start of that item's column, instead of
+    /// at the column's start, which could scroll what was on screen out of view. `scrollTo` lines up
+    /// the same point of the column and of the viewport, so for a column `w` wide in a viewport `v`
+    /// wide, the point `inset / (w - v)` of the way across gives `start + inset`.
+    private func restoreList(rows: Int, viewport: CGFloat, using scroll: ScrollViewProxy) {
+        guard let url = model.scrollAnchor, let index = model.entries.firstIndex(where: { $0.url == url }) else { return }
+        let column = index / rows
+        let widths = listLayout(model.entries, rows: rows, rename: renaming).widths
+        let inset = model.scrollAnchorInset
+        let span = column < widths.count ? widths[column] - viewport : 0
+        guard inset > 0, abs(span) >= 1 else { return scroll.scrollTo(column, anchor: .leading) }
+        scroll.scrollTo(column, anchor: UnitPoint(x: inset / span, y: 0))
+    }
 
     private func scrollList(to url: URL?, rows: Int, using scroll: ScrollViewProxy, anchor: UnitPoint? = nil) {
         guard let url, let index = model.entries.firstIndex(where: { $0.url == url }) else { return }
@@ -1684,7 +1699,9 @@ struct BrowserView: View {
                 let rightRow = mode == .icons ? rhs.midY : rhs.minY
                 return leftRow == rightRow ? lhs.minX < rhs.minX : leftRow < rightRow
             }
-            if let first { model.recordViewport(first.key, in: folder, tab: tab, mode: mode) }
+            guard let first else { return }
+            let inset = mode == .list ? max(0, viewport.minX - first.value.minX) : 0
+            model.recordViewport(first.key, inset: inset, in: folder, tab: tab, mode: mode)
         }
     }
 

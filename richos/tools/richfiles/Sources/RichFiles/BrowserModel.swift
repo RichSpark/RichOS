@@ -121,7 +121,11 @@ final class BrowserModel: ObservableObject {
             }
         }
     }
-    var scrollAnchor: URL?
+    var scrollAnchor: URL? { didSet { scrollAnchorInset = 0 } }
+    /// How far the List view was scrolled past the anchor's column when the anchor was saved, so a
+    /// Refresh or a return to the tab puts the view back where it was instead of moving that column
+    /// to the edge. Zero for an anchor set any other way.
+    private(set) var scrollAnchorInset: CGFloat = 0
     @Published var status = ""
     @Published private(set) var busy = false
     @Published private(set) var openingFolder = false
@@ -214,6 +218,7 @@ final class BrowserModel: ObservableObject {
         let folder: URL
         var selectedFiles: [String: FileIdentity]?
         var anchor: URL?
+        var anchorInset: CGFloat?
         var search = SearchState()
     }
 
@@ -259,6 +264,7 @@ final class BrowserModel: ObservableObject {
     private(set) var transferVisit = UUID()
     private var pendingTransferSelection: BrowserTransferArrival?
     private var firstVisibleItem: URL?
+    private var firstVisibleInset: CGFloat = 0
     private var scanTask: Task<Void, Never>?
     private var scanID: UUID?
     private var navigationTask: Task<Void, Never>?
@@ -383,12 +389,16 @@ final class BrowserModel: ObservableObject {
         scrollAnchor = entry.url
     }
 
-    func recordViewport(_ firstItem: URL, in folder: URL, tab: UUID, mode: BrowserViewMode) {
+    /// `inset`: how far the viewport's leading edge is past `firstItem`'s leading edge (List view only).
+    func recordViewport(_ firstItem: URL, inset: CGFloat = 0, in folder: URL, tab: UUID, mode: BrowserViewMode) {
         guard !openingFolder, viewMode == mode, self.folder == folder, currentTabID == tab else { return }
         if awaitingVisibleRows != nil, entries.contains(where: { $0.url == firstItem }) {
             finishVisibleRows(.complete, confirmed: 1)
         }
-        if !busy { firstVisibleItem = firstItem }
+        if !busy {
+            firstVisibleItem = firstItem
+            firstVisibleInset = inset
+        }
     }
 
     func goUp() {
@@ -766,11 +776,13 @@ final class BrowserModel: ObservableObject {
         case .back:
             guard let target = back.popLast() else { return }
             forward.append(leaving)
-            restore(Visit(folder: url, selectedFiles: target.selectedFiles, anchor: target.anchor, search: target.search))
+            restore(Visit(folder: url, selectedFiles: target.selectedFiles, anchor: target.anchor,
+                          anchorInset: target.anchorInset, search: target.search))
         case .forward:
             guard let target = forward.popLast() else { return }
             back.append(leaving)
-            restore(Visit(folder: url, selectedFiles: target.selectedFiles, anchor: target.anchor, search: target.search))
+            restore(Visit(folder: url, selectedFiles: target.selectedFiles, anchor: target.anchor,
+                          anchorInset: target.anchorInset, search: target.search))
         }
     }
 
@@ -785,6 +797,7 @@ final class BrowserModel: ObservableObject {
     private func captureVisit() -> Visit {
         Visit(folder: folder, selectedFiles: selectionSnapshot().compactMapValues(\.identity),
               anchor: firstVisibleItem ?? scrollAnchor,
+              anchorInset: (firstVisibleItem == nil ? scrollAnchorInset : firstVisibleInset).nonZero,
               search: captureSearch())
     }
 
@@ -814,6 +827,7 @@ final class BrowserModel: ObservableObject {
         canGoBack = !back.isEmpty
         canGoForward = !forward.isEmpty
         scrollAnchor = visit.anchor
+        scrollAnchorInset = visit.anchorInset ?? 0
         setSearch(visit.search)
         applyView(for: folder)
         var selection = (visit.selectedFiles ?? [:]).mapValues(SelectionTarget.sameFile)
@@ -839,7 +853,10 @@ final class BrowserModel: ObservableObject {
     }
 
     private func reloadPreservingSelection() {
-        if let firstVisibleItem { scrollAnchor = firstVisibleItem }
+        if let firstVisibleItem {
+            scrollAnchor = firstVisibleItem
+            scrollAnchorInset = firstVisibleInset
+        }
         load(restoring: selectionSnapshot())
     }
 
@@ -918,7 +935,9 @@ final class BrowserModel: ObservableObject {
             if !available.isEmpty { setSelection(selected.union(available)) }
         }
         if let anchor = scrollAnchor, let listed = entries.first(where: { $0.id.path == anchor.path })?.id, listed != anchor {
+            let inset = scrollAnchorInset
             scrollAnchor = listed
+            scrollAnchorInset = inset
         }
         guard let report = update.report else {
             status = "\(entries.count) \(searchActive ? "results" : "items") loaded…"
@@ -1168,4 +1187,8 @@ struct BrowserPreferences: Codable {
         guard let data = try? JSONEncoder().encode(self) else { return }
         defaults.set(data, forKey: Self.key)
     }
+}
+
+private extension CGFloat {
+    var nonZero: CGFloat? { self == 0 ? nil : self }
 }

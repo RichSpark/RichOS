@@ -200,5 +200,16 @@ final class BrowserLayoutLoopTests: XCTestCase {
         for moment in ["pasted", "refresh 1", "refresh 2", "tab again"] {
             XCTAssertEqual(movedShown[moment], true, "\(moved) is not in the List's visible rows after \(moment)")
         }
+        // Away from either end, where nothing clamps the scroll, Refresh leaves the List exactly where it was.
+        let clip = try list().contentView
+        clip.scroll(to: NSPoint(x: 333, y: clip.bounds.minY))
+        try list().reflectScrolledClipView(clip)
+        for _ in 0..<40 { turn() }
+        let before = try visibleNames()
+        XCTAssertTrue(workspace.perform(.refresh))
+        try pump("Refresh in the middle") { !model.busy && model.entries.count == Self.ideas.count + 1 }
+        try record("refresh in the middle")
+        XCTAssertEqual(try list().contentView.bounds.minX, 333, accuracy: 0.5)
+        XCTAssertEqual(try visibleNames(), before)
     }
 }
