@@ -165,7 +165,7 @@ struct BrowserTabStrip: View {
                 layout.pointerDown(on: id, at: value.startLocation.x)
                 layout.pointerMoved(to: value.location.x)
             }
-            .onEnded { value in layout.pointerUp(at: value.location.x) }
+            .onEnded { value in layout.pointerUp(movedBy: value.translation.width) }
     }
 
     /// A tab's folder icon, name and close button, laid out as round 162 measures them: 12, the 18 px icon,

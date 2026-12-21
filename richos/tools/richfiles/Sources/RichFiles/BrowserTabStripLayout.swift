@@ -352,11 +352,14 @@ final class BrowserTabStripLayout: ObservableObject {
         kick()
     }
 
-    /// The button came up at `x`: drop a dragged tab into the gap under the pointer there (not the last one a
-    /// frame computed, which a quick release can beat), or bring a pressed tab wholly into view.
-    func pointerUp(at x: CGFloat? = nil) {
+    /// The button came up `dx` from where it went down: drop a dragged tab into the gap under the pointer there
+    /// (not the last one a frame computed, which a quick release can beat), or bring a pressed tab wholly into
+    /// view. The release is the gesture's distance from the press, which needs no coordinate space: read as a
+    /// position (`location` at the gesture's end), a quick release past the crossing point left the tab in place
+    /// in the test VM walk of 2026-12-21.
+    func pointerUp(movedBy dx: CGFloat? = nil) {
         if let drag {
-            if let x { pointer = x }
+            if let dx, let press { pointer = press.x0 + dx }
             placeDragged(drag)
             drop(cancel: false)
         } else if let press, !swallowing {
