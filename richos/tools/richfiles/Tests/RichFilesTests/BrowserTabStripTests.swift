@@ -263,6 +263,36 @@ final class BrowserTabStripTests: XCTestCase {
         XCTAssertEqual(model.tabs.map(\.title), ["Desktop", "screen-recordings", "images", "video-files"])
     }
 
+    func testHoldingADraggedTabNearAnEndScrollsTheStrip() throws {
+        let names = Self.tabs.map(\.0)
+        let (model, _, cleanup) = try browser(names)
+        defer { cleanup() }
+        let layout = wire(model, width: Self.narrow)
+        // Bring the first tabs into view, then lift "Desktop" and hold it 10 px from the strip's right end.
+        for _ in 0..<layout.stops.count { layout.wheel(dx: 0, dy: -1, precise: false) }
+        layout.settle()
+        let desktop = model.tabs[1].id
+        XCTAssertEqual(layout.scroll, 0)
+        let start = layout.frame.tabs[desktop]!.x + 30
+        layout.pointerDown(on: desktop, at: start)
+        layout.pointerMoved(to: start + 8)
+        XCTAssertTrue(layout.isDragging)
+        let edge = layout.viewport - 10
+        var x = start + 8
+        while x < edge { x = min(edge, x + 6); layout.pointerMoved(to: x); layout.step(milliseconds: 16) }
+        let before = layout.scroll
+        for _ in 0..<60 { layout.pointerMoved(to: edge); layout.step(milliseconds: 16) }
+        XCTAssertGreaterThan(layout.scroll, before + 100, "held near the end, the strip scrolls by itself")
+        layout.pointerUp()
+        layout.settle()
+        XCTAssertGreaterThan(model.tabs.firstIndex { $0.id == desktop }!, 4, "the tab went along with it")
+        XCTAssertEqual(model.currentTabID, desktop)
+        let place = layout.frame.tabs[desktop]!
+        XCTAssertFalse(place.hidden)
+        XCTAssertGreaterThanOrEqual(place.x, -0.5)
+        XCTAssertLessThanOrEqual(place.x + place.width, layout.frame.viewportWidth + 0.5, "dropped, it is wholly in view")
+    }
+
     func testAPressWithoutMovingOnlyChoosesAndEscPutsEveryTabBack() throws {
         let names = Self.tabs.prefix(4).map(\.0)
         let (model, _, cleanup) = try browser(names)
