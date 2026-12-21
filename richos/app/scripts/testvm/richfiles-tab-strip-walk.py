@@ -97,29 +97,30 @@ class TabStripWalk(previous.Walk):
             f'tell application "System Events" to tell process "RichFiles" to set size of window 1 to {{{width}, {HEIGHT}}}'))
         time.sleep(1.2)
 
-    def row(self):
-        """Every button in the tab strip's row by its label, read in one pass (the sidebar has a Desktop and a
-        Downloads too, so only the row counts). A tab that is not drawn is not in the tree."""
+    def row(self, labels):
+        """The buttons with these labels in the tab strip's row (the sidebar has a Desktop and a Downloads too,
+        so only the row counts), by label; the window is read once. A tab that is not drawn is not in the tree."""
         window = self.window()
         found = {}
-        for n in self.nodes("--role", "AXButton"):
-            label = n.get("desc") or n.get("title")
-            if label and window and window["y"] + 28 <= n["y"] + n["h"] / 2 <= window["y"] + 80:
-                if label not in found or n["x"] < found[label]["x"]:
-                    found[label] = n
+        for label in labels:
+            nodes = [n for n in self.nodes("--title", label, "--role", "AXButton")
+                     if label in (n.get("title"), n.get("desc")) and window
+                     and window["y"] + 28 <= n["y"] + n["h"] / 2 <= window["y"] + 80]
+            if nodes:
+                found[label] = min(nodes, key=lambda n: n["x"])
         return window, found
 
     def button(self, label):
-        return self.row()[1].get(label)
+        return self.row([label])[1].get(label)
 
-    def strip(self, names):
+    def strip(self, names, selected):
         """The strip as drawn: where + and Workspaces are, and for each tab its frame (None when not drawn)."""
-        window, row = self.row()
+        window, row = self.row(["Workspaces", "New Tab", *names, f"Close {selected} tab"])
         return (window, row.get("Workspaces"), row.get("New Tab"), {n: row.get(n) for n in names},
                 {n: row.get(f"Close {n} tab") for n in names})
 
     def judge(self, label, names, selected):
-        window, workspaces, plus, tabs, closes = self.strip(names)
+        window, workspaces, plus, tabs, closes = self.strip(names, selected)
         if not (window and workspaces and plus):
             self.record(f"{label}: strip read back", False, f"window {window} Workspaces {workspaces} + {plus}")
             return None
@@ -138,7 +139,7 @@ class TabStripWalk(previous.Walk):
         return tabs
 
     def order(self, names):
-        row = self.row()[1]
+        row = self.row(names)[1]
         return [n for n in sorted((n for n in names if n in row), key=lambda n: row[n]["x"])]
 
     def open_tab(self, name):
@@ -219,7 +220,7 @@ class TabStripWalk(previous.Walk):
                 break
             self.click(*self.center(count[0]))
             time.sleep(1)
-        row = self.row()[1]
+        row = self.row(["Desktop", "images", "video-files", "2026-12-12_2"])[1]
         desktop, images, videos, after = (row.get(n) for n in ("Desktop", "images", "video-files", "2026-12-12_2"))
         if desktop and images and videos and after:
             y = desktop["y"] + desktop["h"] // 2
