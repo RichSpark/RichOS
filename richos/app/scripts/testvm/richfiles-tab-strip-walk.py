@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Round 162's tab strip on the real RichFiles: overflow, the wheel, the counts and dragging, light and dark.
+
+Run it as the command of run-walk.py --no-app with a packaged standalone RichFiles zip:
+
+  run-walk.py --no-app --home EMPTY_DIR --engine NONE --report REPORT.json -- \\
+      richfiles-tab-strip-walk.py --standalone-zip RichFiles.zip --out DIR [--themes daybreak,sovereign]
+
+The CEO's order of 2026-12-21: with many tabs the + disappeared off the strip's end, the last tab was
+cut through its close button, the wheel did nothing and tabs could not be dragged into a new order.
+On a muted, disposable guest the walk makes fixture folders named as his eight tabs and the round's six
+more, opens RichFiles on the first and the other seven as tabs (Command-T, then the folder opened from
+outside, which RichFiles shows in the active tab),
+in a 1400 px window and then a 1000 px one (the round's Wide and Narrow), opens six more, turns the
+wheel over the strip, presses the left count, then at 1400 px drags a tab two places to the right with
+the real mouse (pointer-drag.sh), and presses the close button of a tab that is not selected. After every step it reads the strip back from the accessibility tree:
++ and the selected tab's close button inside the strip, before Workspaces; every tab drawn wholly in
+the strip or not at all. It quits RichFiles, opens it again with "Restore tabs" on and checks the
+dragged order came back. Each state is a screenshot (DIR/<theme>-<state>.png) to put beside the
+round's design window. RichFiles is quit by its own Apple Event and the walk confirms the process is
+gone. Nothing plays sound and nothing runs on this Mac's screen.
+"""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import shlex
+import sys
+import time
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("round107", HERE / "richfiles-round107-walk.py")
+previous = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(previous)
+q = shlex.quote
+
+ROOT = "/Users/admin/TabStrip"
+# His eight tabs (docs/ceo-input/2026-12-21-richfiles-tab-strip) and the round's "Open 6 more tabs".
+EIGHT = ["screen-recordings", "Desktop", "images", "video-files", "2026-12-12_2", "ab", "RichOS ideas", "gohighlevel"]
+SIX = ["Downloads", "Q4 board pack", "Invoices 2026", "Client photos", "Contracts", "Podcast edits"]
+WIDE, NARROW, HEIGHT = 1400, 1000, 820
+LEFT, TOP = 40, 40
+
+
+class TabStripWalk(previous.Walk):
+    def checked(self, cmd, timeout=120):
+        code, text = self.guest(cmd, timeout)
+        if code:
+            raise RuntimeError(f"guest command failed ({code}): {text[:300]}")
+        return text.strip()
+
+    def wait(self, predicate, label, seconds=15):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            found = predicate()
+            if found:
+                return found
+            time.sleep(0.5)
+        raise RuntimeError(f"timed out waiting for {label}")
+
+    def build_fixture(self):
+        lines = [f"rm -rf {q(ROOT)}", f"mkdir -p {q(ROOT)}"]
+        for name in EIGHT + SIX:
+            folder = f"{ROOT}/{name}"
+            lines.append(f"mkdir -p {q(folder)} && printf 'fixture\\n' > {q(folder + '/notes.txt')}")
+        self.checked(" && ".join(lines))
+        count = self.checked(f"ls -1 {q(ROOT)} | wc -l")
+        self.record("fixture: 14 tab folders", count == "14", count)
+
+    def configure(self, theme):
+        self.checked(
+            f"defaults write {previous.BUNDLE} richfiles.theme -string {theme} && "
+            f"defaults write {previous.BUNDLE} richfiles.windowsKeys -bool false && "
+            f"defaults write {previous.BUNDLE} richfiles.restoreSession -bool true && "
+            f"(defaults delete {previous.BUNDLE} richfiles.lastBrowserSession.v1 2>/dev/null; true) && "
+            "osascript -e 'set volume with output muted'")
+        assert self.checked("osascript -e 'output muted of (get volume settings)'") == "true"
+
+    # -- the strip, read back ---------------------------------------------------------------
+    def window(self):
+        code, text = self.guest("osascript -e " + q(
+            'tell application "System Events" to tell process "RichFiles" to '
+            'get {position, size} of window 1'))
+        values = [int(v) for v in text.replace(" ", "").split(",")] if code == 0 else []
+        return dict(zip(("x", "y", "w", "h"), values)) if len(values) == 4 else None
+
+    def window_title(self):
+        code, text = self.guest("osascript -e " + q(
+            'tell application "System Events" to tell process "RichFiles" to get name of window 1'))
+        return text.strip() if code == 0 else None
+
+    def size(self, width):
+        self.guest("osascript -e " + q(
+            f'tell application "System Events" to tell process "RichFiles" to set position of window 1 to {{{LEFT}, {TOP}}}')
+            + " -e " + q(
+            f'tell application "System Events" to tell process "RichFiles" to set size of window 1 to {{{width}, {HEIGHT}}}'))
+        time.sleep(1.2)
+
+    def row(self):
+        """Every button in the tab strip's row by its label, read in one pass (the sidebar has a Desktop and a
+        Downloads too, so only the row counts). A tab that is not drawn is not in the tree."""
+        window = self.window()
+        found = {}
+        for n in self.nodes("--role", "AXButton"):
+            label = n.get("desc") or n.get("title")
+            if label and window and window["y"] + 28 <= n["y"] + n["h"] / 2 <= window["y"] + 80:
+                if label not in found or n["x"] < found[label]["x"]:
+                    found[label] = n
+        return window, found
+
+    def button(self, label):
+        return self.row()[1].get(label)
+
+    def strip(self, names):
+        """The strip as drawn: where + and Workspaces are, and for each tab its frame (None when not drawn)."""
+        window, row = self.row()
+        return (window, row.get("Workspaces"), row.get("New Tab"), {n: row.get(n) for n in names},
+                {n: row.get(f"Close {n} tab") for n in names})
+
+    def judge(self, label, names, selected):
+        window, workspaces, plus, tabs, closes = self.strip(names)
+        if not (window and workspaces and plus):
+            self.record(f"{label}: strip read back", False, f"window {window} Workspaces {workspaces} + {plus}")
+            return None
+        left, end = window["x"], workspaces["x"]
+        self.record(f"{label}: + is inside the strip, before Workspaces",
+                    plus["x"] >= left and plus["x"] + plus["w"] <= end + 1,
+                    f"+ {plus['x']}..{plus['x'] + plus['w']}, Workspaces at {end}, window from {left}")
+        sel, close = tabs.get(selected), closes.get(selected)
+        whole = bool(sel and close) and sel["x"] >= left and close["x"] + close["w"] <= plus["x"] + 1
+        self.record(f"{label}: the selected tab \"{selected}\" and its close button are wholly in view", whole,
+                    f"tab {sel and (sel['x'], sel['w'])} close {close and (close['x'], close['w'])} + at {plus['x']}")
+        # A tab is drawn wholly or not at all: the ones whose frame is inside the strip are the drawn ones.
+        cut = [n for n, t in tabs.items() if t and t["x"] < plus["x"] and t["x"] + t["w"] > plus["x"] + 1
+               and n != selected]
+        self.record(f"{label}: no tab runs under + or past the strip's end", not cut, f"cut: {cut}")
+        return tabs
+
+    def order(self, names):
+        row = self.row()[1]
+        return [n for n in sorted((n for n in names if n in row), key=lambda n: row[n]["x"])]
+
+    def open_tab(self, name):
+        """Command-T, then the folder opened from outside, which RichFiles shows in the active tab."""
+        self.keystroke("t", previous.COMMAND)
+        time.sleep(0.8)
+        self.checked("open -a /Applications/RichFiles.app " + q(f"{ROOT}/{name}"))
+        self.wait(lambda: self.button(f"Close {name} tab"), f"the {name} tab")
+        time.sleep(0.6)
+
+    def launch(self):
+        self.checked("open -a /Applications/RichFiles.app " + q(f"{ROOT}/{EIGHT[0]}"))
+        self.wait(lambda: self.window(), "the RichFiles window", 30)
+        pid = self.guest(f"pgrep -x {previous.APP}")[1].strip()
+        self.size(WIDE)
+        return pid
+
+    def capture(self, theme, state):
+        time.sleep(1.0)   # the strip's motion eases out within half a second
+        self.shot(f"{theme}-{state}")
+
+    def run(self, theme):
+        self.configure(theme)
+        pid = self.launch()
+        self.record(f"{theme}: RichFiles opened", bool(pid), f"pid {pid}")
+        for name in EIGHT[1:]:
+            self.open_tab(name)
+        names = EIGHT[:]
+        self.judge(f"{theme} wide, his eight tabs", names, "gohighlevel")
+        self.capture(theme, "wide-8")
+        self.size(NARROW)
+        self.judge(f"{theme} narrow, eight tabs", names, "gohighlevel")
+        self.capture(theme, "narrow-8")
+        for name in SIX:
+            self.open_tab(name)
+        names = EIGHT + SIX
+        self.judge(f"{theme} narrow, fourteen tabs", names, "Podcast edits")
+        self.capture(theme, "narrow-14")
+        left = [n for n in self.nodes("--role", "AXButton")
+                if (n.get("desc") or n.get("title") or "").startswith("Show the ") and "to the left" in
+                (n.get("desc") or n.get("title") or "")]
+        self.record(f"{theme} narrow, fourteen tabs: the left count says how many are hidden", bool(left),
+                    (left[0].get("desc") or left[0].get("title")) if left else "no left count")
+
+        # The wheel over the strip: three notches one way, the selected tab stays whole.
+        window = self.window()
+        plus = self.button("New Tab")
+        over = (window["x"] + 300, plus["y"] + plus["h"] // 2)
+        before = self.order(names)
+        code, detail = self.wheel(*over, 3)
+        self.record(f"{theme}: three wheel notches over the strip", code == 0, detail[:200])
+        time.sleep(1)
+        self.judge(f"{theme} narrow, after three wheel notches", names, "Podcast edits")
+        self.capture(theme, "narrow-14-wheel")
+        code, detail = self.wheel(*over, -3)
+        time.sleep(1)
+        self.judge(f"{theme} narrow, three notches back", names, "Podcast edits")
+        self.capture(theme, "narrow-14-wheel-back")
+        self.record(f"{theme}: the wheel leaves the tab order alone", self.order(names) == before, str(self.order(names)))
+
+        # A press on the left count brings the hidden tabs on that side into view.
+        if left:
+            code, detail = self.click(*self.center(left[0]))
+            self.record(f"{theme}: press the left count", code == 0, detail[:200])
+            time.sleep(1)
+            self.judge(f"{theme} narrow, after the left count", names, "Podcast edits")
+            self.capture(theme, "narrow-14-count")
+
+        # Wide again, then drag "Desktop" two places to the right with the real mouse.
+        self.size(WIDE)
+        self.judge(f"{theme} wide, fourteen tabs", names, "Podcast edits")
+        self.capture(theme, "wide-14")
+        # Bring the first tabs into view: press the left count until nothing is hidden there.
+        for _ in range(4):
+            count = [n for n in self.nodes("--role", "AXButton")
+                     if (n.get("desc") or "").startswith("Show the ") and "to the left" in (n.get("desc") or "")]
+            if not count:
+                break
+            self.click(*self.center(count[0]))
+            time.sleep(1)
+        desktop, images, videos = self.button("Desktop"), self.button("images"), self.button("video-files")
+        if desktop and images and videos:
+            y = desktop["y"] + desktop["h"] // 2
+            start = (desktop["x"] + 30, y)
+            finish = (videos["x"] + videos["w"] - 20, y)
+            code, detail = self.pointer(f"{start[0]},{start[1]}", f"{start[0] + 12},{y}", f"{finish[0]},{y}",
+                                        "--step", "6", "--pause", "0.02", "--rest", "0.3")
+            time.sleep(1)
+            order = self.order(names)
+            self.record(f"{theme}: dragging Desktop past images and video-files moves it there", code == 0
+                        and order[:4] == ["screen-recordings", "images", "video-files", "Desktop"], f"{order[:5]} {detail[:120]}")
+            self.judge(f"{theme} wide, after the drag", names, "Desktop")
+            self.capture(theme, "wide-14-dragged")
+        else:
+            self.record(f"{theme}: tabs to drag found", False, f"Desktop {desktop} images {images} video-files {videos}")
+            order = self.order(names)
+
+        # Quit and open again with "Restore tabs" on: the dragged order is the order.
+        quit_ok = self.quit()
+        self.record(f"{theme}: RichFiles quit", quit_ok, f"pid {pid}")
+        self.checked("open -a /Applications/RichFiles.app")
+        try:
+            self.wait(lambda: self.button("Desktop"), "restored tabs", 30)
+            time.sleep(1.5)
+            self.size(WIDE)
+            for _ in range(4):
+                count = [n for n in self.nodes("--role", "AXButton")
+                         if (n.get("desc") or "").startswith("Show the ") and "to the left" in (n.get("desc") or "")]
+                if not count:
+                    break
+                self.click(*self.center(count[0]))
+                time.sleep(1)
+            again = self.order(names)
+            self.record(f"{theme}: after relaunch the tabs come back in the dragged order", again[:4] == order[:4],
+                        f"{again[:6]}")
+            self.capture(theme, "relaunched")
+            # The close button of a tab that is not selected closes it and leaves the selection alone.
+            selected = self.window_title()
+            close = self.button("Close images tab")
+            if close:
+                self.click(*self.center(close))
+                time.sleep(1)
+            self.record(f"{theme}: the close button closes its tab and the selected tab stays selected",
+                        bool(close) and not self.button("images") and self.window_title() == selected,
+                        f"before {selected!r}, after {self.window_title()!r}, images still shown: {bool(self.button('images'))}")
+        except RuntimeError as error:
+            self.record(f"{theme}: after relaunch the tabs come back in the dragged order", False, str(error))
+        quit_ok = self.quit()
+        gone = self.guest(f"pgrep -x {previous.APP}")[0] != 0
+        self.record(f"{theme}: RichFiles quit and its process is gone", quit_ok and gone, "")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("vm")
+    parser.add_argument("--standalone-zip", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--themes", default="daybreak,sovereign")
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    walk = TabStripWalk(args.vm, args.out)
+    try:
+        walk.prepare(args.standalone_zip)
+        walk.build_fixture()
+        for theme in args.themes.split(","):
+            try:
+                walk.run(theme)
+            except (RuntimeError, AssertionError) as error:
+                walk.record(f"{theme}: walk", False, str(error)[:300])
+                walk.shot(f"{theme}-failed")
+                walk.quit()
+    finally:
+        walk.quit()
+        gone = walk.guest(f"pgrep -x {previous.APP}")[0] != 0
+        walk.record("RichFiles is not running at the end", gone, "")
+    failed = [c for c in walk.checks if not c["ok"]]
+    print(json.dumps({"checks": len(walk.checks), "failed": len(failed)}))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
