@@ -15,7 +15,8 @@ in a 1400 px window and then a 1000 px one (the round's Wide and Narrow), opens 
 wheel over the strip, presses the left count, then at 1400 px drags a tab two places to the right with
 the real mouse (pointer-drag.sh), and presses the close button of a tab that is not selected. After every step it reads the strip back from the accessibility tree:
 + and the selected tab's close button inside the strip, before Workspaces; every tab drawn wholly in
-the strip or not at all. It quits RichFiles, opens it again with "Restore tabs" on and checks the
+the strip or not at all (whether a tab is drawn is read from the screenshot's pixels: SwiftUI keeps a tab
+that is not drawn in the accessibility tree). It quits RichFiles, opens it again with "Restore tabs" on and checks the
 dragged order came back. Each state is a screenshot (DIR/<theme>-<state>.png) to put beside the
 round's design window. RichFiles is quit by its own Apple Event and the walk confirms the process is
 gone. Nothing plays sound and nothing runs on this Mac's screen.
@@ -119,7 +120,12 @@ class TabStripWalk(previous.Walk):
         return (window, row.get("Workspaces"), row.get("New Tab"), {n: row.get(n) for n in names},
                 {n: row.get(f"Close {n} tab") for n in names})
 
-    def judge(self, label, names, selected):
+    def count(self, side):
+        found = [n for n in self.nodes("--title", f"to the {side}", "--contains", "--role", "AXButton")
+                 if f"to the {side}" in (n.get("desc") or n.get("title") or "")]
+        return found[0] if found else None
+
+    def judge(self, label, names, selected, shot):
         window, workspaces, plus, tabs, closes = self.strip(names, selected)
         if not (window and workspaces and plus):
             self.record(f"{label}: strip read back", False, f"window {window} Workspaces {workspaces} + {plus}")
@@ -132,10 +138,32 @@ class TabStripWalk(previous.Walk):
         whole = bool(sel and close) and sel["x"] >= left and close["x"] + close["w"] <= plus["x"] + 1
         self.record(f"{label}: the selected tab \"{selected}\" and its close button are wholly in view", whole,
                     f"tab {sel and (sel['x'], sel['w'])} close {close and (close['x'], close['w'])} + at {plus['x']}")
-        # A tab is drawn wholly or not at all: the ones whose frame is inside the strip are the drawn ones.
-        cut = [n for n, t in tabs.items() if t and t["x"] < plus["x"] and t["x"] + t["w"] > plus["x"] + 1
-               and n != selected]
-        self.record(f"{label}: no tab runs under + or past the strip's end", not cut, f"cut: {cut}")
+        # SwiftUI keeps a tab that is not drawn in the accessibility tree at its place, so whether a tab is
+        # drawn is read from the screenshot: ink in its place between the two counts (the selected tab's
+        # own place left out, as a held tab sits over others' places). A drawn tab must lie wholly inside.
+        lcount, rcount = self.count("left"), self.count("right")
+        lo = lcount["x"] + lcount["w"] if lcount else left
+        hi = rcount["x"] if rcount else plus["x"]
+        cut = []
+        for name, t in tabs.items():
+            if not t or name == selected:
+                continue
+            full = t["w"] + 30   # the name button, then the 18 px close button and the 12 px after it
+            x0, x1 = max(t["x"], lo), min(t["x"] + full, hi)
+            if sel and close:
+                s0, s1 = sel["x"], close["x"] + close["w"] + 12
+                if s0 <= x0 < s1:
+                    x0 = s1
+                if x0 < s0 < x1:
+                    x1 = s0
+            if x1 - x0 < 3:
+                continue
+            code, _ = previous.run([HERE.parent / "qa" / "frame.py", "extent", shot, x0, t["y"] + 4, x1,
+                                    t["y"] + t["h"] - 4, "--tol", "40"])
+            if code == 0 and not (t["x"] >= lo - 1 and t["x"] + full <= hi + 1):
+                cut.append(f"{name} {t['x']}..{t['x'] + full} drawn in {x0}..{x1}")
+        self.record(f"{label}: every tab drawn is drawn whole, between the counts", not cut,
+                    f"strip {lo}..{hi}; cut: {cut}")
         return tabs
 
     def order(self, names):
@@ -160,6 +188,10 @@ class TabStripWalk(previous.Walk):
     def capture(self, theme, state):
         time.sleep(1.0)   # the strip's motion eases out within half a second
         self.shot(f"{theme}-{state}")
+        return self.out / f"{theme}-{state}.png"
+
+    def look(self, theme, state, label, names, selected):
+        return self.judge(label, names, selected, self.capture(theme, state))
 
     def run(self, theme):
         self.configure(theme)
@@ -168,16 +200,13 @@ class TabStripWalk(previous.Walk):
         for name in EIGHT[1:]:
             self.open_tab(name)
         names = EIGHT[:]
-        self.judge(f"{theme} wide, his eight tabs", names, "gohighlevel")
-        self.capture(theme, "wide-8")
+        self.look(theme, "wide-8", f"{theme} wide, his eight tabs", names, "gohighlevel")
         self.size(NARROW)
-        self.judge(f"{theme} narrow, eight tabs", names, "gohighlevel")
-        self.capture(theme, "narrow-8")
+        self.look(theme, "narrow-8", f"{theme} narrow, eight tabs", names, "gohighlevel")
         for name in SIX:
             self.open_tab(name)
         names = EIGHT + SIX
-        self.judge(f"{theme} narrow, fourteen tabs", names, "Podcast edits")
-        self.capture(theme, "narrow-14")
+        self.look(theme, "narrow-14", f"{theme} narrow, fourteen tabs", names, "Podcast edits")
         left = [n for n in self.nodes("--role", "AXButton")
                 if (n.get("desc") or n.get("title") or "").startswith("Show the ") and "to the left" in
                 (n.get("desc") or n.get("title") or "")]
@@ -191,27 +220,20 @@ class TabStripWalk(previous.Walk):
         before = self.order(names)
         code, detail = self.wheel(*over, 3)
         self.record(f"{theme}: three wheel notches over the strip", code == 0, detail[:200])
-        time.sleep(1)
-        self.judge(f"{theme} narrow, after three wheel notches", names, "Podcast edits")
-        self.capture(theme, "narrow-14-wheel")
+        self.look(theme, "narrow-14-wheel", f"{theme} narrow, after three wheel notches", names, "Podcast edits")
         code, detail = self.wheel(*over, -3)
-        time.sleep(1)
-        self.judge(f"{theme} narrow, three notches back", names, "Podcast edits")
-        self.capture(theme, "narrow-14-wheel-back")
+        self.look(theme, "narrow-14-wheel-back", f"{theme} narrow, three notches back", names, "Podcast edits")
         self.record(f"{theme}: the wheel leaves the tab order alone", self.order(names) == before, str(self.order(names)))
 
         # A press on the left count brings the hidden tabs on that side into view.
         if left:
             code, detail = self.click(*self.center(left[0]))
             self.record(f"{theme}: press the left count", code == 0, detail[:200])
-            time.sleep(1)
-            self.judge(f"{theme} narrow, after the left count", names, "Podcast edits")
-            self.capture(theme, "narrow-14-count")
+            self.look(theme, "narrow-14-count", f"{theme} narrow, after the left count", names, "Podcast edits")
 
         # Wide again, then drag "Desktop" two places to the right with the real mouse.
         self.size(WIDE)
-        self.judge(f"{theme} wide, fourteen tabs", names, "Podcast edits")
-        self.capture(theme, "wide-14")
+        self.look(theme, "wide-14", f"{theme} wide, fourteen tabs", names, "Podcast edits")
         # Bring the first tabs into view: press the left count until nothing is hidden there.
         for _ in range(4):
             count = [n for n in self.nodes("--role", "AXButton")
@@ -235,8 +257,7 @@ class TabStripWalk(previous.Walk):
             order = self.order(names)
             self.record(f"{theme}: dragging Desktop past images and video-files moves it there", code == 0
                         and order[:4] == ["screen-recordings", "images", "video-files", "Desktop"], f"{order[:5]} {detail[:120]}")
-            self.judge(f"{theme} wide, after the drag", names, "Desktop")
-            self.capture(theme, "wide-14-dragged")
+            self.look(theme, "wide-14-dragged", f"{theme} wide, after the drag", names, "Desktop")
         else:
             self.record(f"{theme}: tabs to drag found", False, f"Desktop {desktop} images {images} video-files {videos} 2026-12-12_2 {after}")
             order = self.order(names)
