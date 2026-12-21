@@ -293,70 +293,83 @@ final class BrowserTabStripTests: XCTestCase {
         XCTAssertLessThanOrEqual(place.x + place.width, layout.frame.viewportWidth + 0.5, "dropped, it is wholly in view")
     }
 
-    /// Two 240-point tabs, the first selected, in the 483-point strip of RichFiles' 720-point minimum window
-    /// (a 343-point viewport): the second tab is reachable by the wheel, a trackpad swipe and the count.
-    func testInANarrowWindowEveryHiddenTabIsReachable() {
-        func narrowStrip() -> (BrowserTabStripLayout, [UUID]) {
-            let ids = [UUID(), UUID()]
-            let layout = BrowserTabStripLayout()
-            layout.update(order: ids, selected: ids[0], natural: [ids[0]: 240, ids[1]: 240], width: 483, metrics: .init())
+    /// With the first tab selected: the wheel notch by notch, the right count press by press and a trackpad
+    /// swipe by swipe each bring every tab wholly into view, and the selected tab, close button and all, stays
+    /// wholly in view throughout (held at the end it was scrolled past).
+    private func assertEveryTabReachableWithTheSelectedInView(_ layout: BrowserTabStripLayout, _ ids: [UUID],
+                                                             file: StaticString = #filePath, line: UInt = #line) {
+        func look(_ how: String, _ seen: inout Set<UUID>) {
+            let frame = layout.frame
+            for id in ids {
+                let place = frame.tabs[id]!
+                if place.hidden {
+                    XCTAssertNotEqual(id, ids[0], "\(how): the selected tab is out of sight", file: file, line: line)
+                    continue
+                }
+                XCTAssertEqual(place.visibleWidth, place.width, "\(how): a tab is cut", file: file, line: line)
+                XCTAssertGreaterThanOrEqual(place.x, -0.5, "\(how): a tab starts before the strip", file: file, line: line)
+                XCTAssertLessThanOrEqual(place.x + place.width, frame.viewportWidth + 0.5,
+                                         "\(how): a tab ends past the strip", file: file, line: line)
+                seen.insert(id)
+            }
+        }
+        func back() {
+            for _ in ids { layout.wheel(dx: 0, dy: -1, precise: false) }
             layout.settle()
-            XCTAssertTrue(layout.overflow)
-            XCTAssertEqual(layout.viewport, 343)
-            XCTAssertFalse(layout.frame.tabs[ids[0]]!.hidden)
-            XCTAssertTrue(layout.frame.tabs[ids[1]]!.hidden)
-            XCTAssertEqual(layout.frame.hiddenTrailing, 1)
-            return (layout, ids)
         }
-        func assertSecondShown(_ layout: BrowserTabStripLayout, _ ids: [UUID], _ how: String) {
-            let second = layout.frame.tabs[ids[1]]!
-            XCTAssertFalse(second.hidden, "\(how): the second tab is still hidden (stops \(layout.stops))")
-            XCTAssertEqual(second.visibleWidth, second.width, "\(how): the second tab is cut")
-            XCTAssertGreaterThanOrEqual(second.x, -0.5, how)
-            XCTAssertLessThanOrEqual(second.x + second.width, layout.frame.viewportWidth + 0.5, how)
-            XCTAssertEqual(layout.frame.hiddenTrailing, 0, how)
-            XCTAssertEqual(layout.frame.hiddenLeading, 1, "\(how): the first tab is counted, so it can come back")
+        var seen = Set<UUID>()
+        look("at rest", &seen)
+        for i in ids.indices { layout.wheel(dx: 0, dy: 1, precise: false); layout.settle(); look("notch \(i + 1)", &seen) }
+        XCTAssertEqual(seen, Set(ids), "the wheel leaves a tab out of reach (stops \(layout.stops))", file: file, line: line)
+        back()
+        seen = []
+        look("back at the start", &seen)
+        for i in ids.indices { layout.page(1); layout.settle(); look("count press \(i + 1)", &seen) }
+        XCTAssertEqual(seen, Set(ids), "the right count leaves a tab out of reach", file: file, line: line)
+        back()
+        seen = []
+        for i in ids.indices {
+            layout.wheel(dx: 40, dy: 0, precise: true)   // past the 14-point give: on to the next stop
+            layout.settle()
+            look("swipe \(i + 1)", &seen)
         }
-        var (layout, ids) = narrowStrip()
-        layout.wheel(dx: 0, dy: 1, precise: false)
-        layout.settle()
-        assertSecondShown(layout, ids, "a wheel notch")
-        layout.page(-1)
-        layout.settle()
-        XCTAssertFalse(layout.frame.tabs[ids[0]]!.hidden, "the leading count brings the first tab back")
-        XCTAssertEqual(layout.frame.hiddenTrailing, 1)
-
-        (layout, ids) = narrowStrip()
-        layout.wheel(dx: 160, dy: 0, precise: true)
-        layout.settle()
-        assertSecondShown(layout, ids, "a trackpad swipe")
-
-        (layout, ids) = narrowStrip()
-        layout.page(1)
-        layout.settle()
-        assertSecondShown(layout, ids, "the trailing count")
+        back()
+        look("swiped back", &seen)
+        XCTAssertEqual(seen, Set(ids), "a trackpad swipe leaves a tab out of reach", file: file, line: line)
     }
 
-    /// At 150% text the same narrowest window: a long name's tab (360 points) is wider than the whole strip
-    /// can show. The strip there is at most the 483 points it has at 100% (the buttons beside it only grow),
-    /// a viewport of at most 483 - 2*72 - 2*4 - 4 - 48 = 279 points; 420 (216) is used here.
-    func testAtTheLargestTextATabWiderThanTheStripStillComesWhollyIntoView() {
-        let ids = [UUID(), UUID()]
-        let layout = BrowserTabStripLayout()
-        layout.update(order: ids, selected: ids[0], natural: [ids[0]: 500, ids[1]: 500], width: 420,
-                      metrics: .scaled(1.5))
+    /// The review's narrow window: a 483-point strip (a 343-point viewport, RichFiles' 720-point minimum window),
+    /// long names (240 points), the first tab selected.
+    func testInANarrowWindowEveryHiddenTabIsReachable() {
+        // Two: holding the first left the second no place to rest whole. Cut short, both fit.
+        var ids = [UUID(), UUID()]
+        var layout = BrowserTabStripLayout()
+        layout.update(order: ids, selected: ids[0], natural: [ids[0]: 240, ids[1]: 240], width: 483, metrics: .init())
+        layout.settle()
+        assertEveryTabReachableWithTheSelectedInView(layout, ids)
+        // Three: they scroll, each at most half the 343-point viewport wide.
+        ids = [UUID(), UUID(), UUID()]
+        layout = BrowserTabStripLayout()
+        layout.update(order: ids, selected: ids[0], natural: Dictionary(uniqueKeysWithValues: ids.map { ($0, 240) }),
+                      width: 483, metrics: .init())
         layout.settle()
         XCTAssertTrue(layout.overflow)
-        XCTAssertEqual(layout.viewport, 216)
-        for (step, index) in [(0, 0), (1, 1), (-1, 0)] {
-            if step != 0 { layout.wheel(dx: 0, dy: CGFloat(step), precise: false); layout.settle() }
-            let place = layout.frame.tabs[ids[index]]!
-            XCTAssertFalse(place.hidden, "tab \(index) is not drawn (stops \(layout.stops))")
-            XCTAssertEqual(place.visibleWidth, place.width, "tab \(index) is cut")
-            XCTAssertGreaterThanOrEqual(place.x, -0.5)
-            XCTAssertLessThanOrEqual(place.x + place.width, layout.frame.viewportWidth + 0.5,
-                                     "tab \(index) and its close button end past the strip")
-        }
+        XCTAssertEqual(layout.viewport, 343)
+        assertEveryTabReachableWithTheSelectedInView(layout, ids)
+    }
+
+    /// At 150% text a long name's tab is 360 points. The narrowest window's strip is at most the 483 points it
+    /// has at 100% (the buttons beside it only grow), a viewport of at most 483 - 2*72 - 2*4 - 4 - 48 = 279;
+    /// the signed walk measured 209 (a 413-point strip).
+    func testAtTheLargestTextEveryTabIsReachableWithTheSelectedInView() {
+        let ids = (0..<4).map { _ in UUID() }
+        let layout = BrowserTabStripLayout()
+        layout.update(order: ids, selected: ids[0], natural: Dictionary(uniqueKeysWithValues: ids.map { ($0, 500) }),
+                      width: 413, metrics: .scaled(1.5))
+        layout.settle()
+        XCTAssertTrue(layout.overflow)
+        XCTAssertEqual(layout.viewport, 209)
+        assertEveryTabReachableWithTheSelectedInView(layout, ids)
     }
 
     /// A drag released without a pause, right after crossing the neighbor's middle, drops into the crossed

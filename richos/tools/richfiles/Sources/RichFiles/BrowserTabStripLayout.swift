@@ -167,15 +167,25 @@ final class BrowserTabStripLayout: ObservableObject {
         let n = order.count, R = regionWidth
         guard R > 0 else { return }
         var widths = order.map { tabWidth(natural: natural[$0] ?? 0) }
-        overflow = widths.reduce(0, +) + metrics.gap * CGFloat(max(0, n - 1)) + metrics.plusGap + metrics.plus > R
-        viewport = overflow
-            ? R - 2 * metrics.count - 2 * metrics.gap - metrics.plusGap - metrics.plus
-            : R - metrics.plusGap - metrics.plus
-        // No tab is wider than the strip can show (a long name at 150% text in the narrowest window, a viewport
-        // of at most 279 points against a 360-point tab): its name is cut short instead, so it still comes
-        // wholly into view, close button and all.
-        if overflow { widths = widths.map { min($0, max(0, viewport)) } }
-        let len = widths.reduce(0, +) + metrics.gap * CGFloat(max(0, n - 1))
+        let gaps = metrics.gap * CGFloat(max(0, n - 1)), room = R - metrics.plusGap - metrics.plus
+        let scrolling = R - 2 * metrics.count - 2 * metrics.gap - metrics.plusGap - metrics.plus
+        overflow = widths.reduce(0, +) + gaps > room
+        if overflow {
+            // In a narrow window long names are cut short, so that the selected tab, held at an end, still
+            // leaves room for any other tab to rest whole beside it: no tab is wider than half the strip.
+            // Without that a hidden tab could have no place to be drawn (two 240-point tabs and a 343-point
+            // strip) or the selected tab would have to scroll out of sight.
+            let half = max(0, ((scrolling - metrics.gap) / 2).rounded(.down))
+            widths = widths.map { min($0, half) }
+            if widths.reduce(0, +) + gaps <= room {
+                // Cut short, they all fit without scrolling: cut only the longest, only as far as needed.
+                let level = Self.level(order.map { tabWidth(natural: natural[$0] ?? 0) }, room: room - gaps)
+                widths = order.map { min(tabWidth(natural: natural[$0] ?? 0), level) }
+                overflow = false
+            }
+        }
+        viewport = overflow ? scrolling : room
+        let len = widths.reduce(0, +) + gaps
         length = len
         targetViewportX = overflow ? metrics.count + metrics.gap : 0
         tx = [:]; tw = [:]
@@ -198,23 +208,24 @@ final class BrowserTabStripLayout: ObservableObject {
         kick()
     }
 
-    private func recomputeStops() { stops = computeStops() }
-
-    /// The selected tab is held at an end only where every other tab still fits whole beside it. In a narrow
-    /// window with long names (two 240-point tabs, a 343-point viewport) holding it would leave the other tab
-    /// no place to rest whole, so it could never be drawn and no wheel, swipe or count could bring it in;
-    /// there the selected tab scrolls away like any other and its count brings it back.
-    private var holdsSelected: Bool {
-        guard let selected, let width = tw[selected] else { return false }
-        let widest = order.filter { $0 != selected }.compactMap { tw[$0] }.max() ?? 0
-        return width + metrics.gap + widest <= viewport + 0.5
+    /// The widest a tab may be so that tabs this wide fill `room` exactly, the narrower ones keeping their width.
+    static func level(_ widths: [CGFloat], room: CGFloat) -> CGFloat {
+        var left = room
+        for (i, w) in widths.sorted().enumerated() {
+            let share = left / CGFloat(widths.count - i)
+            if w > share { return share.rounded(.down) }
+            left -= w
+        }
+        return .infinity
     }
+
+    private func recomputeStops() { stops = computeStops() }
 
     /// Every place the strip may come to rest: the first tab drawn (after the selected tab, when that is held
     /// at the leading end) starts exactly at the leading edge. The last is the first after which everything fits.
     private func computeStops() -> [CGFloat] {
         guard overflow, let selected, let selectedIndex = order.firstIndex(of: selected) else { return [0] }
-        let held = holdsSelected ? (tw[selected] ?? 0) + metrics.gap : 0
+        let held = (tw[selected] ?? 0) + metrics.gap
         var out: [CGFloat] = []
         for (j, id) in order.enumerated() {
             let after = selectedIndex < j
@@ -304,13 +315,19 @@ final class BrowserTabStripLayout: ObservableObject {
     func page(_ dir: Int) {
         let s = snapNear(target)
         guard let visible, let selected else { return }
+        // Where the strip's ends will be once it has moved: the selected tab, scrolled past, is held at the end
+        // it was scrolled past and takes its width from that end.
+        let index = order.firstIndex(of: selected) ?? 0
+        let held = (tw[selected] ?? 0) + metrics.gap
+        func lo(_ id: UUID) -> CGFloat { index < (order.firstIndex(of: id) ?? 0) ? max(visible.l, held) : visible.l }
+        func hi(_ id: UUID) -> CGFloat { index > (order.firstIndex(of: id) ?? 0) ? min(visible.r, viewport - held) : visible.r }
         if dir > 0 {
             let next = order.first { $0 != selected && (tx[$0] ?? 0) + (tw[$0] ?? 0) > s + visible.r + 0.5 }
-            target = next.map { snapDirection(min((tx[$0] ?? 0) - visible.l, maximum), 1) } ?? maximum
+            target = next.map { snapDirection(min((tx[$0] ?? 0) - lo($0), maximum), 1) } ?? maximum
             if target <= s { target = stepStop(s, 1) }
         } else {
             let before = order.filter { $0 != selected && (tx[$0] ?? 0) < s + visible.l - 0.5 }
-            target = before.last.map { snapDirection((tx[$0] ?? 0) + (tw[$0] ?? 0) - visible.r, 1) } ?? 0
+            target = before.last.map { snapDirection((tx[$0] ?? 0) + (tw[$0] ?? 0) - hi($0), 1) } ?? 0
             if target >= s { target = stepStop(s, -1) }
         }
         follow = false
@@ -490,7 +507,7 @@ final class BrowserTabStripLayout: ObservableObject {
         // 1. Is the selected tab held at an end? Scrolled past, it stays in the strip.
         var held: Held?
         let dragged = drag?.id
-        if overflow, holdsSelected, let selected, let a = anim[selected], dragged != selected {
+        if overflow, let selected, let a = anim[selected], dragged != selected {
             let x = a.x - s
             if x < -0.5 { held = .leading } else if x + a.w > V + 0.5 { held = .trailing }
         }
