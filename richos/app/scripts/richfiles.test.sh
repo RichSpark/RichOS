@@ -26,7 +26,8 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 TMPDIR="$scratch" python3 "$machine_lib/native-work.py" -- swift test \
   --package-path "$root/richos/tools/richfiles" \
-  --scratch-path "$cache/richfiles/proof/$checkout_key" >"$scratch/swift-test.log" 2>&1 || {
+  --scratch-path "$cache/richfiles/proof/$checkout_key" \
+  --skip BrowserLayoutLoopTests >"$scratch/swift-test.log" 2>&1 || {
     cat "$scratch/swift-test.log"
     exit 1
   }
@@ -37,6 +38,24 @@ if [ "$count" -eq 0 ]; then
   exit 1
 fi
 printf '  ok  richfiles: %s XCTest cases passed\n' "$count"
+# BrowserLayoutLoopTests hosts the browser, a SwiftUI scroll view, in a window. Once any SwiftUI
+# scroll view has been in a window, AppKit state shared by the whole process changes what
+# GlanceInfoContrastTests draws for a scrolled note (measured 2026-12-21: a window with a SwiftUI
+# Text leaves it passing, one with a ScrollView fails it). So it runs in a process of its own.
+TMPDIR="$scratch" python3 "$machine_lib/native-work.py" -- swift test \
+  --package-path "$root/richos/tools/richfiles" \
+  --scratch-path "$cache/richfiles/proof/$checkout_key" \
+  --filter BrowserLayoutLoopTests >"$scratch/swift-test-window.log" 2>&1 || {
+    cat "$scratch/swift-test-window.log"
+    exit 1
+  }
+cat "$scratch/swift-test-window.log"
+count="$(awk '/Executed [1-9][0-9]* tests?, with 0 failures/ { count = $2 } END { print count + 0 }' "$scratch/swift-test-window.log")"
+if [ "$count" -eq 0 ]; then
+  echo '  FAIL  richfiles: the List view window tests reported no passing XCTest case' >&2
+  exit 1
+fi
+printf '  ok  richfiles: %s List view window XCTest cases passed in their own process\n' "$count"
 swiftc -typecheck "$root/richos/app/scripts/qa/timeline-window.swift"
 
 # Verify the same bundle and ZIP executable a development build launches.
