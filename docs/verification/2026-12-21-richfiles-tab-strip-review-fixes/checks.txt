@@ -1,0 +1,113 @@
+PASS app bundle signature verifies in the guest
+PASS fixture: 17 tab folders: 17
+PASS daybreak 720px-2-long: the window is 720 px wide: {'x': 40, 'y': 40, 'w': 720, 'h': 820}
+PASS daybreak 720px-2-long, the first selected: it is drawn whole and every other tab is drawn whole or counted: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'whole'} strip 40..539 viewport None left 0 right 0 + at 539, window to 760
+PASS daybreak 720px-2-long: RichFiles quit and its process is gone: pid 1088
+PASS daybreak 720px-3-long-text6: the window is 720 px wide: {'x': 40, 'y': 40, 'w': 720, 'h': 820}
+PASS daybreak 720px-3-long-text6, the first selected: it is drawn whole and every other tab is drawn whole or counted: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..335 viewport 209 left 0 right 2 + at 415, window to 760
+PASS daybreak 720px-3-long-text6: notch by notch the wheel brings every tab wholly into view, none cut: lines -1: {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'whole', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..335 viewport 209 left 1 right 1 + at 415, window to 760 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..335 viewport 209 left 2 right 0 + at 415, window to 760 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..335 viewport 209 left 2 right 0 + at 415, window to 760
+PASS daybreak 720px-3-long-text6: notches back bring the first tab back: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..335 viewport 209 left 0 right 2 + at 415, window to 760
+PASS daybreak 720px-3-long-text6: press by press the right count brings every tab wholly into view, none cut: {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'whole', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..335 viewport 209 left 1 right 1 + at 415, window to 760 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..335 viewport 209 left 2 right 0 + at 415, window to 760
+PASS daybreak 720px-3-long-text6: the left count brings the first tab back: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..335 viewport 209 left 0 right 2 + at 415, window to 760
+PASS daybreak 720px-3-long-text6: RichFiles quit and its process is gone: pid 1572
+PASS daybreak 1000px-3-long-text6: the window is 1000 px wide: {'x': 40, 'y': 40, 'w': 1000, 'h': 820}
+PASS daybreak 1000px-3-long-text6, the first selected: it is drawn whole and every other tab is drawn whole or counted: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..615 viewport 489 left 0 right 2 + at 695, window to 1040
+PASS daybreak 1000px-3-long-text6: notch by notch the wheel brings every tab wholly into view, none cut: lines -1: {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'whole', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..615 viewport 489 left 1 right 1 + at 695, window to 1040 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..615 viewport 489 left 2 right 0 + at 695, window to 1040 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..615 viewport 489 left 2 right 0 + at 695, window to 1040
+PASS daybreak 1000px-3-long-text6: notches back bring the first tab back: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..615 viewport 489 left 0 right 2 + at 695, window to 1040
+PASS daybreak 1000px-3-long-text6: press by press the right count brings every tab wholly into view, none cut: {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'whole', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..615 viewport 489 left 1 right 1 + at 695, window to 1040 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..615 viewport 489 left 2 right 0 + at 695, window to 1040
+PASS daybreak 1000px-3-long-text6: the left count brings the first tab back: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..615 viewport 489 left 0 right 2 + at 695, window to 1040
+PASS daybreak 1000px-3-long-text6: RichFiles quit and its process is gone: pid 3558
+PASS daybreak: RichFiles opened: pid 5493
+PASS daybreak wide, his eight tabs: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS daybreak wide, his eight tabs: the selected tab "gohighlevel" and its close button are wholly in view: tab (861, 132) close (993, 18) + at 1181
+PASS daybreak wide, his eight tabs: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS daybreak narrow, eight tabs: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS daybreak narrow, eight tabs: the selected tab "gohighlevel" and its close button are wholly in view: tab (385, 132) close (517, 18) + at 781
+PASS daybreak narrow, eight tabs: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS daybreak narrow, fourteen tabs: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS daybreak narrow, fourteen tabs: the selected tab "Podcast edits" and its close button are wholly in view: tab (434, 148) close (582, 18) + at 781
+PASS daybreak narrow, fourteen tabs: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS daybreak narrow, fourteen tabs: the left count says how many are hidden: Show the 11 tabs to the left
+PASS daybreak: three wheel notches over the strip: {"ax_phase": "guest"}
+PASS daybreak narrow, after three wheel notches: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS daybreak narrow, after three wheel notches: the selected tab "Podcast edits" and its close button are wholly in view: tab (546, 148) close (694, 18) + at 781
+PASS daybreak narrow, after three wheel notches: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS daybreak narrow, three notches back: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS daybreak narrow, three notches back: the selected tab "Podcast edits" and its close button are wholly in view: tab (434, 148) close (582, 18) + at 781
+PASS daybreak narrow, three notches back: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS daybreak: the wheel leaves the tab order alone: ['screen-recordings', 'Desktop', 'images', 'video-files', '2026-12-12_2', 'ab', 'RichOS ideas', 'gohighlevel', 'Downloads', 'Q4 board pack', 'Invoices 2026', 'Client photos', 'Contracts', 'Podcast edits']
+PASS daybreak: press the left count: {"ax_phase": "guest"}
+PASS daybreak narrow, after the left count: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS daybreak narrow, after the left count: the selected tab "Podcast edits" and its close button are wholly in view: tab (546, 148) close (694, 18) + at 781
+PASS daybreak narrow, after the left count: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS daybreak wide, fourteen tabs: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS daybreak wide, fourteen tabs: the selected tab "Podcast edits" and its close button are wholly in view: tab (811, 148) close (959, 18) + at 1181
+PASS daybreak wide, fourteen tabs: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS daybreak: dragging Desktop past images and video-files moves it there: ['screen-recordings', 'images', 'video-files', 'Desktop', '2026-12-12_2'] {"ax_phase": "guest"}
+PASS daybreak wide, after the drag: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS daybreak wide, after the drag: the selected tab "Desktop" and its close button are wholly in view: tab (615, 107) close (722, 18) + at 1181
+PASS daybreak wide, after the drag: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS daybreak: a quick drag of 2026-12-12_2 past Desktop's middle, released at once, lands there: crossing 70.5 px: ['screen-recordings', 'images', 'video-files', '2026-12-12_2', 'Desktop'] {"ax_phase": "guest"}
+PASS daybreak wide, after the quick drag: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS daybreak wide, after the quick drag: the selected tab "2026-12-12_2" and its close button are wholly in view: tab (615, 149) close (764, 18) + at 1181
+PASS daybreak wide, after the quick drag: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS daybreak: RichFiles quit: pid 5493
+PASS daybreak: after relaunch the tabs come back in the dragged order: ['screen-recordings', 'images', 'video-files', '2026-12-12_2', 'Desktop', 'ab']
+PASS daybreak: the close button closes its tab and the selected tab stays selected: before '2026-12-12_2 — RichFiles', after '2026-12-12_2 — RichFiles', images still shown: False
+PASS daybreak: RichFiles quit and its process is gone
+PASS sovereign 720px-2-long: the window is 720 px wide: {'x': 40, 'y': 40, 'w': 720, 'h': 820}
+PASS sovereign 720px-2-long, the first selected: it is drawn whole and every other tab is drawn whole or counted: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'whole'} strip 40..539 viewport None left 0 right 0 + at 539, window to 760
+PASS sovereign 720px-2-long: RichFiles quit and its process is gone: pid 10590
+PASS sovereign 720px-3-long-text6: the window is 720 px wide: {'x': 40, 'y': 40, 'w': 720, 'h': 820}
+PASS sovereign 720px-3-long-text6, the first selected: it is drawn whole and every other tab is drawn whole or counted: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..335 viewport 209 left 0 right 2 + at 415, window to 760
+PASS sovereign 720px-3-long-text6: notch by notch the wheel brings every tab wholly into view, none cut: lines -1: {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'whole', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..335 viewport 209 left 1 right 1 + at 415, window to 760 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..335 viewport 209 left 2 right 0 + at 415, window to 760 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..335 viewport 209 left 2 right 0 + at 415, window to 760
+PASS sovereign 720px-3-long-text6: notches back bring the first tab back: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..335 viewport 209 left 0 right 2 + at 415, window to 760
+PASS sovereign 720px-3-long-text6: press by press the right count brings every tab wholly into view, none cut: {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'whole', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..335 viewport 209 left 1 right 1 + at 415, window to 760 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..335 viewport 209 left 2 right 0 + at 415, window to 760
+PASS sovereign 720px-3-long-text6: the left count brings the first tab back: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..335 viewport 209 left 0 right 2 + at 415, window to 760
+PASS sovereign 720px-3-long-text6: RichFiles quit and its process is gone: pid 11009
+PASS sovereign 1000px-3-long-text6: the window is 1000 px wide: {'x': 40, 'y': 40, 'w': 1000, 'h': 820}
+PASS sovereign 1000px-3-long-text6, the first selected: it is drawn whole and every other tab is drawn whole or counted: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..615 viewport 489 left 0 right 2 + at 695, window to 1040
+PASS sovereign 1000px-3-long-text6: notch by notch the wheel brings every tab wholly into view, none cut: lines -1: {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'whole', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..615 viewport 489 left 1 right 1 + at 695, window to 1040 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..615 viewport 489 left 2 right 0 + at 695, window to 1040 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..615 viewport 489 left 2 right 0 + at 695, window to 1040
+PASS sovereign 1000px-3-long-text6: notches back bring the first tab back: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..615 viewport 489 left 0 right 2 + at 695, window to 1040
+PASS sovereign 1000px-3-long-text6: press by press the right count brings every tab wholly into view, none cut: {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'whole', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..615 viewport 489 left 1 right 1 + at 695, window to 1040 | {'Quarterly board meeting materials 2026 final': 'hidden', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'whole'} strip 122..615 viewport 489 left 2 right 0 + at 695, window to 1040
+PASS sovereign 1000px-3-long-text6: the left count brings the first tab back: {'Quarterly board meeting materials 2026 final': 'whole', 'Client onboarding recordings and transcripts': 'hidden', 'Supplier contracts and signed agreements archive': 'hidden'} strip 122..615 viewport 489 left 0 right 2 + at 695, window to 1040
+PASS sovereign 1000px-3-long-text6: RichFiles quit and its process is gone: pid 12944
+PASS sovereign: RichFiles opened: pid 14879
+PASS sovereign wide, his eight tabs: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS sovereign wide, his eight tabs: the selected tab "gohighlevel" and its close button are wholly in view: tab (861, 132) close (993, 18) + at 1181
+PASS sovereign wide, his eight tabs: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS sovereign narrow, eight tabs: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS sovereign narrow, eight tabs: the selected tab "gohighlevel" and its close button are wholly in view: tab (385, 132) close (517, 18) + at 781
+PASS sovereign narrow, eight tabs: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS sovereign narrow, fourteen tabs: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS sovereign narrow, fourteen tabs: the selected tab "Podcast edits" and its close button are wholly in view: tab (434, 148) close (582, 18) + at 781
+PASS sovereign narrow, fourteen tabs: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS sovereign narrow, fourteen tabs: the left count says how many are hidden: Show the 11 tabs to the left
+PASS sovereign: three wheel notches over the strip: {"ax_phase": "guest"}
+PASS sovereign narrow, after three wheel notches: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS sovereign narrow, after three wheel notches: the selected tab "Podcast edits" and its close button are wholly in view: tab (546, 148) close (694, 18) + at 781
+PASS sovereign narrow, after three wheel notches: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS sovereign narrow, three notches back: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS sovereign narrow, three notches back: the selected tab "Podcast edits" and its close button are wholly in view: tab (434, 148) close (582, 18) + at 781
+PASS sovereign narrow, three notches back: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS sovereign: the wheel leaves the tab order alone: ['screen-recordings', 'Desktop', 'images', 'video-files', '2026-12-12_2', 'ab', 'RichOS ideas', 'gohighlevel', 'Downloads', 'Q4 board pack', 'Invoices 2026', 'Client photos', 'Contracts', 'Podcast edits']
+PASS sovereign: press the left count: {"ax_phase": "guest"}
+PASS sovereign narrow, after the left count: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS sovereign narrow, after the left count: the selected tab "Podcast edits" and its close button are wholly in view: tab (546, 148) close (694, 18) + at 781
+PASS sovereign narrow, after the left count: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS sovereign wide, fourteen tabs: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS sovereign wide, fourteen tabs: the selected tab "Podcast edits" and its close button are wholly in view: tab (811, 148) close (959, 18) + at 1181
+PASS sovereign wide, fourteen tabs: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS sovereign: dragging Desktop past images and video-files moves it there: ['screen-recordings', 'images', 'video-files', 'Desktop', '2026-12-12_2'] {"ax_phase": "guest"}
+PASS sovereign wide, after the drag: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS sovereign wide, after the drag: the selected tab "Desktop" and its close button are wholly in view: tab (615, 107) close (722, 18) + at 1181
+PASS sovereign wide, after the drag: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS sovereign: a quick drag of 2026-12-12_2 past Desktop's middle, released at once, lands there: crossing 70.5 px: ['screen-recordings', 'images', 'video-files', '2026-12-12_2', 'Desktop'] {"ax_phase": "guest"}
+PASS sovereign wide, after the quick drag: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS sovereign wide, after the quick drag: the selected tab "2026-12-12_2" and its close button are wholly in view: tab (615, 149) close (764, 18) + at 1181
+PASS sovereign wide, after the quick drag: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS sovereign: RichFiles quit: pid 14879
+PASS sovereign: after relaunch the tabs come back in the dragged order: ['screen-recordings', 'images', 'video-files', '2026-12-12_2', 'Desktop', 'ab']
+PASS sovereign: the close button closes its tab and the selected tab stays selected: before '2026-12-12_2 — RichFiles', after '2026-12-12_2 — RichFiles', images still shown: False
+PASS sovereign: RichFiles quit and its process is gone
+PASS RichFiles is not running at the end
