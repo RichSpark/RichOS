@@ -1,0 +1,71 @@
+PASS app bundle signature verifies in the guest
+PASS fixture: 14 tab folders: 14
+PASS daybreak: RichFiles opened: pid 1088
+PASS daybreak wide, his eight tabs: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS daybreak wide, his eight tabs: the selected tab "gohighlevel" and its close button are wholly in view: tab (861, 132) close (993, 18) + at 1181
+PASS daybreak wide, his eight tabs: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS daybreak narrow, eight tabs: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS daybreak narrow, eight tabs: the selected tab "gohighlevel" and its close button are wholly in view: tab (385, 132) close (517, 18) + at 781
+PASS daybreak narrow, eight tabs: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS daybreak narrow, fourteen tabs: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS daybreak narrow, fourteen tabs: the selected tab "Podcast edits" and its close button are wholly in view: tab (434, 148) close (582, 18) + at 781
+PASS daybreak narrow, fourteen tabs: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS daybreak narrow, fourteen tabs: the left count says how many are hidden: Show the 11 tabs to the left
+PASS daybreak: three wheel notches over the strip: {"ax_phase": "guest"}
+PASS daybreak narrow, after three wheel notches: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS daybreak narrow, after three wheel notches: the selected tab "Podcast edits" and its close button are wholly in view: tab (546, 148) close (694, 18) + at 781
+PASS daybreak narrow, after three wheel notches: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS daybreak narrow, three notches back: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS daybreak narrow, three notches back: the selected tab "Podcast edits" and its close button are wholly in view: tab (434, 148) close (582, 18) + at 781
+PASS daybreak narrow, three notches back: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS daybreak: the wheel leaves the tab order alone: ['screen-recordings', 'Desktop', 'images', 'video-files', '2026-12-12_2', 'ab', 'RichOS ideas', 'gohighlevel', 'Downloads', 'Q4 board pack', 'Invoices 2026', 'Client photos', 'Contracts', 'Podcast edits']
+PASS daybreak: press the left count: {"ax_phase": "guest"}
+PASS daybreak narrow, after the left count: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS daybreak narrow, after the left count: the selected tab "Podcast edits" and its close button are wholly in view: tab (546, 148) close (694, 18) + at 781
+PASS daybreak narrow, after the left count: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS daybreak wide, fourteen tabs: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS daybreak wide, fourteen tabs: the selected tab "Podcast edits" and its close button are wholly in view: tab (811, 148) close (959, 18) + at 1181
+PASS daybreak wide, fourteen tabs: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS daybreak: dragging Desktop past images and video-files moves it there: ['screen-recordings', 'images', 'video-files', 'Desktop', '2026-12-12_2'] {"ax_phase": "guest"}
+PASS daybreak wide, after the drag: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS daybreak wide, after the drag: the selected tab "Desktop" and its close button are wholly in view: tab (615, 107) close (722, 18) + at 1181
+PASS daybreak wide, after the drag: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS daybreak: RichFiles quit: pid 1088
+PASS daybreak: after relaunch the tabs come back in the dragged order: ['screen-recordings', 'images', 'video-files', 'Desktop', '2026-12-12_2', 'ab']
+PASS daybreak: the close button closes its tab and the selected tab stays selected: before 'Desktop — RichFiles', after 'Desktop — RichFiles', images still shown: False
+PASS daybreak: RichFiles quit and its process is gone
+PASS sovereign: RichFiles opened: pid 5717
+PASS sovereign wide, his eight tabs: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS sovereign wide, his eight tabs: the selected tab "gohighlevel" and its close button are wholly in view: tab (861, 132) close (993, 18) + at 1181
+PASS sovereign wide, his eight tabs: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS sovereign narrow, eight tabs: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS sovereign narrow, eight tabs: the selected tab "gohighlevel" and its close button are wholly in view: tab (385, 132) close (517, 18) + at 781
+PASS sovereign narrow, eight tabs: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS sovereign narrow, fourteen tabs: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS sovereign narrow, fourteen tabs: the selected tab "Podcast edits" and its close button are wholly in view: tab (434, 148) close (582, 18) + at 781
+PASS sovereign narrow, fourteen tabs: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS sovereign narrow, fourteen tabs: the left count says how many are hidden: Show the 11 tabs to the left
+PASS sovereign: three wheel notches over the strip: {"ax_phase": "guest"}
+PASS sovereign narrow, after three wheel notches: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS sovereign narrow, after three wheel notches: the selected tab "Podcast edits" and its close button are wholly in view: tab (546, 148) close (694, 18) + at 781
+PASS sovereign narrow, after three wheel notches: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS sovereign narrow, three notches back: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS sovereign narrow, three notches back: the selected tab "Podcast edits" and its close button are wholly in view: tab (434, 148) close (582, 18) + at 781
+PASS sovereign narrow, three notches back: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS sovereign: the wheel leaves the tab order alone: ['screen-recordings', 'Desktop', 'images', 'video-files', '2026-12-12_2', 'ab', 'RichOS ideas', 'gohighlevel', 'Downloads', 'Q4 board pack', 'Invoices 2026', 'Client photos', 'Contracts', 'Podcast edits']
+PASS sovereign: press the left count: {"ax_phase": "guest"}
+PASS sovereign narrow, after the left count: + is inside the strip, before Workspaces: + 781..812, Workspaces at 817, window from 40
+PASS sovereign narrow, after the left count: the selected tab "Podcast edits" and its close button are wholly in view: tab (546, 148) close (694, 18) + at 781
+PASS sovereign narrow, after the left count: every tab drawn is drawn whole, between the counts: strip 98..728; cut: []
+PASS sovereign wide, fourteen tabs: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS sovereign wide, fourteen tabs: the selected tab "Podcast edits" and its close button are wholly in view: tab (811, 148) close (959, 18) + at 1181
+PASS sovereign wide, fourteen tabs: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS sovereign: dragging Desktop past images and video-files moves it there: ['screen-recordings', 'images', 'video-files', 'Desktop', '2026-12-12_2'] {"ax_phase": "guest"}
+PASS sovereign wide, after the drag: + is inside the strip, before Workspaces: + 1181..1212, Workspaces at 1217, window from 40
+PASS sovereign wide, after the drag: the selected tab "Desktop" and its close button are wholly in view: tab (615, 107) close (722, 18) + at 1181
+PASS sovereign wide, after the drag: every tab drawn is drawn whole, between the counts: strip 98..1128; cut: []
+PASS sovereign: RichFiles quit: pid 5717
+PASS sovereign: after relaunch the tabs come back in the dragged order: ['screen-recordings', 'images', 'video-files', 'Desktop', '2026-12-12_2', 'ab']
+PASS sovereign: the close button closes its tab and the selected tab stays selected: before 'Desktop — RichFiles', after 'Desktop — RichFiles', images still shown: False
+PASS sovereign: RichFiles quit and its process is gone
+PASS RichFiles is not running at the end

@@ -86,6 +86,42 @@ final class BrowserAppearanceTests: XCTestCase {
         }
     }
 
+    /// Round 162's tab strip, in both themes: the tab names and the counts' numbers and arrows at 4.5:1,
+    /// the gold bar, the held tab's edge line, the folder icon and + at 3:1, against what they sit on.
+    ///
+    /// Declared exemptions, as in the round's README: a count with nothing hidden on its side is an
+    /// inactive control, drawn as a dimmed arrow (32% opacity, no number) that carries no information;
+    /// the soft edge shown while the tabs move and the lifted and held tabs' shadows are decorative.
+    func testRound162TabStripClearsTheContrastFloorInBothThemes() {
+        for scheme in [ColorScheme.light, .dark] {
+            let g = BrowserPalette.grounds(scheme)
+            let ink = BrowserPalette.inkValue(scheme)
+            let hover = Self.composite(ink, BrowserPalette.hoverOpacity(scheme), on: g.chrome)
+            let muted = Self.composite(ink, BrowserPalette.mutedOpacity(scheme), on: g.chrome)
+            let signal = BrowserPalette.signalValue(scheme)
+            let line = BrowserPalette.controlLineValue(scheme)
+            let folder = BrowserPalette.folderValue(scheme)
+            let pulse = BrowserPalette.currentFolderValue(scheme)
+            let pairs: [(String, UInt32, UInt32, Double)] = [
+                ("tab name, count number and arrow on the strip", ink, g.chrome, 4.5),
+                ("the same under the pointer", ink, hover, 4.5),
+                ("selected, held or dragged tab's name on the pane", ink, g.pane, 4.5),
+                ("count number during its pulse", ink, pulse, 4.5),
+                ("selected tab's gold bar on the pane", signal, g.pane, 3),
+                ("selected tab's gold bar on the strip", signal, g.chrome, 3),
+                ("held tab's edge line on the strip", line, g.chrome, 3),
+                ("held tab's edge line on the pane", line, g.pane, 3),
+                ("folder icon on the strip", folder, g.chrome, 3),
+                ("folder icon on the pane", folder, g.pane, 3),
+                ("+ on the strip", muted, g.chrome, 3)
+            ]
+            for (name, foreground, ground, floor) in pairs {
+                let ratio = Self.contrast(foreground, ground)
+                XCTAssertGreaterThanOrEqual(ratio, floor, "\(name), \(scheme): \(ratio):1")
+            }
+        }
+    }
+
     /// One sRGB color at `opacity` over an opaque ground, channel by channel.
     private static func composite(_ color: UInt32, _ opacity: Double, on ground: UInt32) -> UInt32 {
         [16, 8, 0].reduce(UInt32(0)) { value, shift in

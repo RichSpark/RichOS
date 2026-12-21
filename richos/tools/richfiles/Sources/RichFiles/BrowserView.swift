@@ -174,6 +174,8 @@ struct BrowserView: View {
         .onChange(of: textSize) { _ in configureQuickInfo() }
         .onChange(of: model.showHidden) { _ in configureQuickInfo() }
         .onChange(of: model.tabs.map(\.folder)) { _ in sessionChanged() }
+        // A dragged tab can swap places with one open on the same folder; the order is still saved.
+        .onChange(of: model.tabs.map(\.id)) { _ in sessionChanged() }
         .onChange(of: model.currentTabID) { _ in sessionChanged() }
         .onReceive(actions.$replacementReview) { review in
             if review != nil {
@@ -490,43 +492,9 @@ struct BrowserView: View {
 
     private var tabs: some View {
         HStack(spacing: 5) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .bottom, spacing: 4) {
-                    ForEach(model.tabs) { tab in
-                        let current = tab.id == model.currentTabID
-                        HStack(spacing: 6) {
-                            Button {
-                                workspace.select(side)
-                                model.switchTab(tab.id)
-                            } label: {
-                                Label {
-                                    Text(tab.title).lineLimit(1)
-                                } icon: {
-                                    Image(systemName: "folder.fill").foregroundStyle(palette.folder)
-                                }
-                                .fontWeight(current ? .semibold : .regular)
-                            }
-                            .buttonStyle(.plain)
-                            .help(tab.folder.path)
-                            .accessibilityAddTraits(current ? .isSelected : [])
-                            if model.tabs.count > 1 {
-                                Button { model.closeTab(tab.id) } label: {
-                                    Image(systemName: "xmark").font(.system(size: 10)).padding(4)
-                                }.buttonStyle(.plain).accessibilityLabel("Close \(tab.title) tab")
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 36 * textSize.scale)
-                        .background(current ? palette.pane : .clear, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(alignment: .top) {
-                            if current {
-                                Capsule().fill(palette.signal).frame(height: 3).padding(.horizontal, 7)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                    }
-                    barButton("New Tab", "plus") { model.newTab() }
-                }
+            BrowserTabStrip(model: model, scale: textSize.scale) { id in
+                workspace.select(side)
+                model.switchTab(id)
             }
             barButton("Workspaces", "rectangle.on.rectangle", showTitle: true) { sheet = .workspaces }
             barButton("Find a Command", "chevron.right.square") { _ = perform(.actionPalette) }

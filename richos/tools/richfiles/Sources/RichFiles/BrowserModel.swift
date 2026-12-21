@@ -434,6 +434,14 @@ final class BrowserModel: ObservableObject {
         restore(state.visit)
     }
 
+    /// Puts a tab at a new place in the strip (dragging it, round 162). The order is the tabs' real order:
+    /// the saved session and a named workspace keep it.
+    func moveTab(_ id: UUID, to index: Int) {
+        guard let from = tabs.firstIndex(where: { $0.id == id }), tabs.indices.contains(index), from != index else { return }
+        let tab = tabs.remove(at: from)
+        tabs.insert(tab, at: index)
+    }
+
     func closeTab(_ id: UUID) {
         guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         if id == currentTabID {
