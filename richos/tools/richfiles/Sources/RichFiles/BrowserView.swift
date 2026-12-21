@@ -44,6 +44,9 @@ struct BrowserView: View {
     @State private var feedback = ""
     @State private var listRows = 12
     @State private var iconColumns = 4
+    /// Where the List view is scrolled, in steps of `ListColumnLayout.scrollStep`: it decides which
+    /// columns get their rows.
+    @State private var listScrollStep = 0
     @State private var detailsViewport = DetailsViewport()
     @State private var dropTarget: URL?
     @State private var dropOperation: DropOperation?
@@ -893,7 +896,9 @@ struct BrowserView: View {
                 ?? max(260, min(440, geometry.size.width - (path.count > 1 ? 226 : 0)))
             ScrollViewReader { columns in
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: 0) {
+                    // The folder columns differ in width; a plain stack keeps each at its exact place
+                    // (a lazy one estimated unbuilt ones, as the List view's did).
+                    HStack(spacing: 0) {
                         ForEach(Array(zip(path.dropLast(), path.dropFirst())), id: \.0) { folder, child in
                             let width = columnWidths[folder] ?? 225
                             AncestorColumn(folder: folder, child: child, showHidden: model.showHidden,
@@ -1101,11 +1106,11 @@ struct BrowserView: View {
             let rows: Int = max(1, Int((geometry.size.height - 12 - scrollerHeight) / rowHeight))
             ScrollViewReader { scroll in
                 Observing(object: renaming) { rename in
-                    listColumns(rows: rows, rowHeight: rowHeight, rename: rename)
+                    listColumns(rows: rows, rowHeight: rowHeight, viewport: geometry.size.width, rename: rename)
                 }
                 .onAppear {
                     listRows = rows
-                    scrollList(to: model.scrollAnchor, rows: rows, using: scroll, anchor: .leading)
+                    restoreList(rows: rows, viewport: geometry.size.width, using: scroll)
                 }
                 .onChange(of: rows) {
                     listRows = $0
@@ -1113,7 +1118,7 @@ struct BrowserView: View {
                 }
                 .background { selectionScroll { scrollList(to: $0, rows: rows, using: scroll) } }
                 .onChange(of: model.busy) { busy in
-                    if !busy { scrollList(to: model.scrollAnchor, rows: rows, using: scroll, anchor: .leading) }
+                    if !busy { restoreList(rows: rows, viewport: geometry.size.width, using: scroll) }
                 }
                 .onPreferenceChange(RowFramesKey.self, perform: viewportObserver(geometry, mode: .list))
             }
@@ -1122,24 +1127,44 @@ struct BrowserView: View {
         .accessibilityLabel("List view, filenames and extensions")
     }
 
-    private func listColumns(rows: Int, rowHeight: CGFloat, rename: InlineRename) -> some View {
+    /// Every column is in the stack at its own width, so the list's width and each column's place never
+    /// depend on which columns are built; only the columns near the viewport get their rows. A lazy stack
+    /// placed unbuilt columns of different widths at estimated places, and a scroll to a column could
+    /// then keep building and dropping columns without end (the hang and crash of 2026-12-21).
+    private func listColumns(rows: Int, rowHeight: CGFloat, viewport: CGFloat, rename: InlineRename) -> some View {
         let entries = model.entries
         let columns = (entries.count + rows - 1) / rows
         let layout = listLayout(entries, rows: rows, rename: rename)
         let renamingColumn: Int? = rename.item.flatMap { item in entries.firstIndex { $0.url == item } }.map { $0 / rows }
+        let built = layout.builtColumns(step: listScrollStep, viewport: viewport)
         return ScrollView(.horizontal) {
-            LazyHStack(alignment: .top, spacing: ListColumnLayout.gap) {
+            HStack(alignment: .top, spacing: ListColumnLayout.gap) {
                 ForEach(0..<columns, id: \.self) { column in
-                    listColumn(entries[(column * rows)..<min(column * rows + rows, entries.count)],
-                               rowHeight: rowHeight, rename: rename)
-                        .frame(width: column < layout.widths.count ? layout.widths[column] : 0, alignment: .top)
-                        .zIndex(renamingColumn == column ? 1 : 0)
-                        .id(column)
+                    let slice = entries[(column * rows)..<min(column * rows + rows, entries.count)]
+                    Group {
+                        if built.contains(column) || renamingColumn == column {
+                            listColumn(slice, rowHeight: rowHeight, rename: rename)
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .frame(width: column < layout.widths.count ? layout.widths[column] : 0,
+                           height: rowHeight * CGFloat(slice.count), alignment: .top)
+                    .zIndex(renamingColumn == column ? 1 : 0)
+                    .id(column)
                 }
             }
-            .padding(6)
+            .padding(ListColumnLayout.padding)
+            .background(GeometryReader { stack in
+                Color.clear.preference(key: ListOffsetKey.self, value: stack.frame(in: .named("richfiles-items")).minX)
+            })
             .background(PaneScrollBridge(horizontal: true, colors: palette.scrollerColors(on: palette.pane),
                                          scrolled: { quickInfo.hide() }))
+        }
+        .onPreferenceChange(ListOffsetKey.self) { offset in
+            // Building a column never moves the stack, so this settles at once.
+            let step = ListColumnLayout.step(scrolledBy: -offset)
+            if listScrollStep != step { listScrollStep = step }
         }
     }
 
@@ -1177,6 +1202,21 @@ struct BrowserView: View {
     /// The inline box's room around the typed name: 4 px of text inset on each side, the 1 px
     /// border on each side and a 2 px caret allowance.
     private static let renameBoxPadding: CGFloat = 12
+
+    /// Puts the List back where it was when its first item was saved (Refresh, a return to the tab):
+    /// the viewport's leading edge `scrollAnchorInset` past the start of that item's column, instead of
+    /// at the column's start, which could scroll what was on screen out of view. `scrollTo` lines up
+    /// the same point of the column and of the viewport, so for a column `w` wide in a viewport `v`
+    /// wide, the point `inset / (w - v)` of the way across gives `start + inset`.
+    private func restoreList(rows: Int, viewport: CGFloat, using scroll: ScrollViewProxy) {
+        guard let url = model.scrollAnchor, let index = model.entries.firstIndex(where: { $0.url == url }) else { return }
+        let column = index / rows
+        let widths = listLayout(model.entries, rows: rows, rename: renaming).widths
+        let inset = model.scrollAnchorInset
+        let span = column < widths.count ? widths[column] - viewport : 0
+        guard inset > 0, abs(span) >= 1 else { return scroll.scrollTo(column, anchor: .leading) }
+        scroll.scrollTo(column, anchor: UnitPoint(x: inset / span, y: 0))
+    }
 
     private func scrollList(to url: URL?, rows: Int, using scroll: ScrollViewProxy, anchor: UnitPoint? = nil) {
         guard let url, let index = model.entries.firstIndex(where: { $0.url == url }) else { return }
@@ -1659,7 +1699,9 @@ struct BrowserView: View {
                 let rightRow = mode == .icons ? rhs.midY : rhs.minY
                 return leftRow == rightRow ? lhs.minX < rhs.minX : leftRow < rightRow
             }
-            if let first { model.recordViewport(first.key, in: folder, tab: tab, mode: mode) }
+            guard let first else { return }
+            let inset = mode == .list ? max(0, viewport.minX - first.value.minX) : 0
+            model.recordViewport(first.key, inset: inset, in: folder, tab: tab, mode: mode)
         }
     }
 
@@ -2493,6 +2535,12 @@ private struct FileColumnFrameKey: PreferenceKey {
         let next = nextValue()
         if !next.isNull { value = next }
     }
+}
+
+/// The List view's stack, measured from the item pane's leading edge: minus how far it is scrolled.
+private struct ListOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 private struct RowFramesKey: PreferenceKey {

@@ -12,6 +12,8 @@ struct ListColumnLayout: Equatable {
     static let maximum: CGFloat = 640
 
     let widths: [CGFloat]
+    /// Each column's leading edge inside the stack's 6 px padding.
+    let starts: [CGFloat]
 
     /// `names` in list order, `rows` per column. `extra(i)` adds room for item `i` (the cut
     /// mark, or the rename box's padding); `measure` returns a name's drawn width.
@@ -27,6 +29,35 @@ struct ListColumnLayout: Equatable {
             start = end
         }
         self.widths = widths
+        var x = Self.padding
+        starts = widths.map { width in
+            defer { x += width + Self.gap }
+            return x
+        }
+    }
+
+    static let padding: CGFloat = 6
+    /// How far the List view scrolls before it decides again which columns get their rows.
+    static let scrollStep: CGFloat = 200
+
+    /// The step a scroll offset falls in. A fixed length, never a share of the pane, so a narrower or
+    /// wider pane at the same offset (Split View, a resized window) still builds the columns it shows.
+    static func step(scrolledBy offset: CGFloat) -> Int {
+        max(0, Int((offset / scrollStep).rounded(.down)))
+    }
+
+    /// The columns that get their rows: the visible part starts within one step of `step`'s start,
+    /// and a viewport more on either side is built ahead of a scroll.
+    func builtColumns(step: Int, viewport: CGFloat) -> Range<Int> {
+        let start = CGFloat(step) * Self.scrollStep
+        return columns(from: start - viewport, to: start + Self.scrollStep + viewport * 2)
+    }
+
+    /// The columns that reach into `lower..<upper` of the stack, the stack's padding included.
+    func columns(from lower: CGFloat, to upper: CGFloat) -> Range<Int> {
+        guard let first = widths.indices.first(where: { starts[$0] + widths[$0] > lower }),
+              let last = widths.indices.last(where: { starts[$0] < upper }), first <= last else { return 0..<0 }
+        return first..<(last + 1)
     }
 }
 
