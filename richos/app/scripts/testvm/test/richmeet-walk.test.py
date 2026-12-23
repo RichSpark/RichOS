@@ -193,6 +193,38 @@ class Approval(unittest.TestCase):
         self.assertEqual(len(w.approve(1, self.ITEM)['turns']), 1)
         self.assertEqual(w.links, {'guest': LINK})
 
+    def test_a_review_and_a_link_that_come_in_a_later_message_are_waited_for(self):
+        said = [REVIEW, 'Published: ' + LINK]
+        w = self.walk("I'm setting it up. You'll see it for your approval first.", ["I'm publishing it now."], published=[1])
+
+        def again():
+            w.last_reply = said.pop(0)
+            return True
+        w.rich_again = again
+        got = w.approve(1, self.ITEM)
+        self.assertEqual((self.sent, got['review'], w.links), ([self.ITEM['approve']], REVIEW, {'guest': LINK}))
+        # The one that never comes, and one that arrives already published.
+        w = self.walk("I'm setting it up.", [])
+        w.rich_again = lambda: False
+        with self.assertRaisesRegex(walk.StepFailed, 'does not show'):
+            w.approve(1, self.ITEM)
+        w = self.walk("I'm setting it up.", [])
+        said[:], w.rich_again = ['Published: ' + LINK], again
+        with self.assertRaisesRegex(walk.StepFailed, 'published before the approval'):
+            w.approve(1, self.ITEM)
+
+    def test_the_later_message_is_the_next_one_in_the_same_conversation(self):
+        def turn(tid, at, thread, reply):
+            return [{'event': 'PromptReceived', 'turn_id': tid, 'thread_id': thread, 'text': 'a report', 'at': at},
+                    {'event': 'AssistantDelta', 'turn_id': tid, 'text': reply, 'at': at + 1}, {'event': 'TurnCompleted', 'turn_id': tid, 'at': at + 2}]
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.a, w.last_turn = SimpleNamespace(within=0.05), ('here', 100)
+        w.ledger_rows = lambda: turn('old', 50, 'here', 'Old.') + turn('far', 150, 'there', 'Elsewhere.') + turn('new', 200, 'here', 'New.')
+        with patch.object(walk.time, 'sleep'):
+            self.assertTrue(w.rich_again())
+            self.assertEqual((w.last_reply, w.last_turn), ('New.', ('here', 202)))
+            self.assertFalse(w.rich_again())
+
     def test_a_link_or_a_publication_in_answer_to_the_request_fails(self):
         for reply, published in (('Published: ' + LINK, [1]), ('It is up already.', [1]), ('Here: ' + LINK, [])):
             w = self.walk('', [reply], published=published)
@@ -209,6 +241,7 @@ class Approval(unittest.TestCase):
 
     def test_a_link_repeated_without_a_publication_is_no_publication(self):
         w = self.walk(REVIEW, ['The link stays the same: ' + LINK])
+        w.rich_again = lambda: False
         with self.assertRaisesRegex(walk.StepFailed, 'published nothing'):
             w.approve(1, self.ITEM)
 
@@ -331,12 +364,30 @@ class NothingLeftUp(unittest.TestCase):
         w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
         w.vm, w.links, w.open_link = 'offline', {'guest': LINK}, Mock()
         w.look = Mock(return_value=([], ['AXStaticText: Safari cannot connect to the server.']))
-        with patch.object(walk.time, 'sleep'):
+        with patch.object(walk.time, 'sleep'), patch.object(walk.time, 'monotonic', side_effect=range(0, 9000, 50)):
             for status in ('000', '200', '404'):
                 with patch.object(walk, 'guest', return_value=status), self.assertRaisesRegex(walk.StepFailed, 'answers ' + status):
                     w.gone({'gone': 'guest', 'shot': 'x'})
             with patch.object(walk, 'guest', return_value='410'):
                 self.assertEqual(w.gone({'gone': 'guest', 'shot': 'x'})['status'], '410')
+
+
+class NoDevices(unittest.TestCase):
+    def devices(self, *words, listed=None):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        w.vm, w.out, w.open_link, w.look = 'offline', Path(tmp.name), Mock(), Mock(return_value=([], list(words)))
+        with patch.object(walk.time, 'sleep'), patch.object(walk.safari_devices, 'measure', return_value={'before': listed or {}}):
+            return w.devices({'devices': 'guest', 'shot': 'x'})
+
+    def test_a_page_without_devices_must_say_there_are_none(self):
+        self.devices('AXStaticText: No camera', 'AXCheckBox: No microphone')
+        with self.assertRaisesRegex(walk.StepFailed, 'does not say "No camera"'):
+            self.devices('AXStaticText: Camera unavailable', 'AXCheckBox: No microphone')
+        with self.assertRaisesRegex(walk.StepFailed, 'does not say "No microphone"'):
+            self.devices('AXStaticText: No camera', 'AXCheckBox: Microphone unavailable. Try again')
+        self.devices('AXStaticText: Turn camera off', listed={'videoinput': 1, 'audioinput': 1})
 
 
 class SafariQuit(unittest.TestCase):

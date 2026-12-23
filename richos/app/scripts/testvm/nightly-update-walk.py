@@ -105,16 +105,6 @@ def built_after_restart(log):
     return said[-1] if said else ''
 
 
-def thread_of(rows, tid):
-    """The conversation turn TID belongs to. An overload retry has the original's (TurnReplayed)."""
-    for r in rows:
-        if r.get('event') == 'PromptReceived' and r.get('turn_id') == tid:
-            return r.get('thread_id')
-        if r.get('event') == 'TurnReplayed' and r.get('by_turn_id') == tid:
-            return thread_of(rows, r.get('turn_id'))
-    return None
-
-
 def reply_to(rows, words, after_ms, thread=None, not_threads=()):
     """The state and full text of the turn that began after AFTER_MS with WORDS, with its
     conversation. A turn outside the intended conversation (THREAD, or any that is not one of
@@ -122,7 +112,7 @@ def reply_to(rows, words, after_ms, thread=None, not_threads=()):
     tid = conversation.find_turn(rows, 'say', words, after_ms)
     if not tid:
         return {'state': 'none', 'reply': '', 'closed_at_ms': None}
-    where = thread_of(rows, tid)
+    where = conversation.thread_of(rows, tid)
     if not where or (thread and where != thread) or where in not_threads:
         raise StepFailed('%r went to conversation %s, not to %s' % (words, where, thread or 'a new one'))
     return {**turn_record(rows, tid), 'thread': where}

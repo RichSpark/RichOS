@@ -18,8 +18,10 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      Anything published by then, or a link nobody approved, fails it
   {"approve": TEXT, "link": NAME, "shown": [WORDS, ...]}
                                      Rich's last reply must be the review: it shows every one of WORDS
-                                     (the title, the guest, the time) and asks for the go-ahead. Only
-                                     then TEXT is sent, and "Yes, go ahead." once more if Rich asks for
+                                     (the title, the guest, the time) and asks for the go-ahead. When it
+                                     only says he is on it, the review he comes back with is waited for;
+                                     so is the link, after the yes. Only with the review on screen is
+                                     TEXT sent, and "Yes, go ahead." once more if Rich asks for
                                      the go-ahead again. RichMeet must then have published and the
                                      reply carry the guest link, kept under NAME; it must equal the
                                      one NAME already holds
@@ -34,7 +36,9 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
   {"gone": NAME, "shot": LABEL}      the link opened again: the service must answer 410 and the page
                                      offer no Join
   {"devices": NAME, "shot": LABEL}   the link opened, and what Safari answers there when a page asks
-                                     for the camera and microphone (safari-devices.py), LABEL.json
+                                     for the camera and microphone (safari-devices.py), LABEL.json.
+                                     With neither device listed the page must say "No camera" and
+                                     "No microphone"
   {"browser": LABEL}                 a frame and the text of the browser's front page as it stands
 Any step takes "allow_fail": true: a failure is recorded and the walk goes on.
 
@@ -191,6 +195,7 @@ class RichMeetWalk(conversation.ConversationWalk):
         self.screen = self.payload + '/screen'
         self.engine = self.payload + '/engine'
         self.state = self.data + '/engine-state'
+        self.last_turn = None  # (its conversation, when it closed) of Rich's last reply
         self.publish_seen = 0  # the last publication an approve step accounts for, guest ms
 
     # --- the screen, watched ------------------------------------------------------------------
@@ -291,11 +296,17 @@ class RichMeetWalk(conversation.ConversationWalk):
         return row
 
     def gone(self, item):
+        # Rich can say he is canceling it and do it a moment later; only the service's answer counts.
+        end = time.monotonic() + 120
+        while True:
+            status = guest(self.vm, 'curl -s -o /dev/null --max-time 20 -w "%{http_code}" '
+                           + shlex.quote(self.links[item['gone']]) + ' || true', 60)
+            if status == richmeet_end.GONE or time.monotonic() > end:
+                break
+            time.sleep(3)
         self.open_link(item['gone'])
         time.sleep(4)
         nodes, words = self.look(item['shot'])
-        status = guest(self.vm, 'curl -s -o /dev/null --max-time 20 -w "%{http_code}" ' + shlex.quote(self.links[item['gone']])
-                       + ' || true', 60)
         if status != richmeet_end.GONE:
             raise StepFailed('the canceled link answers %s, not %s' % (status, richmeet_end.GONE))
         if join_button(nodes):
@@ -305,11 +316,14 @@ class RichMeetWalk(conversation.ConversationWalk):
     def devices(self, item):
         self.open_link(item['devices'])
         time.sleep(6)
-        record = safari_devices.measure(self.vm)
+        words = self.look(item['shot'])[1]
+        record = {**safari_devices.measure(self.vm), 'page': [w for w in words if re.search('camera|microphone', w, re.I)]}
         (self.out / (item['shot'] + '.json')).write_text(json.dumps(record, indent=2) + '\n')
-        self.shot(item['shot'] + '.png')
         if 'failed' in record:
             raise StepFailed(record['failed'])
+        for kind, said in (('videoinput', 'No camera'), ('audioinput', 'No microphone')):
+            if not record['before'].get(kind) and not any(said in w for w in record['page']):
+                raise StepFailed('there is no %s and the page does not say "%s"; it says: %s' % (kind, said, json.dumps(record['page'])))
         return record
 
     def quit_safari(self):
@@ -332,9 +346,27 @@ class RichMeetWalk(conversation.ConversationWalk):
         record = self.run_step(n, {'kind': 'say', 'text': text, 'expect_reply': True})
         why = conversation.verdict({'kind': 'say', 'text': text, 'expect_reply': True}, record)
         self.last_reply = record.get('reply') or ''
+        self.last_turn = (conversation.thread_of(self.ledger_rows(), record.get('turn')), record.get('closed_at_ms'))
         if why:
             raise StepFailed(why)
         return {'said': text, 'reply': self.last_reply, 'seconds': record.get('seconds')}
+
+    def rich_again(self):
+        """Rich's next own message in the same conversation (a job he handed on comes back so), waited
+        for up to --within. Whether there was one; it is the last reply from then on."""
+        thread, after = self.last_turn
+        end = time.monotonic() + self.a.within
+        while time.monotonic() < end:
+            rows = self.ledger_rows()
+            for tid, t in conversation.turn_states(rows).items():
+                if t['start'] > after and not t['open'] and t['prompt'].strip() and conversation.thread_of(rows, tid) == thread:
+                    record = conversation.turn_record(rows, tid)
+                    after = record['closed_at_ms'] or after
+                    if record['reply'].strip():
+                        self.last_reply, self.last_turn = record['reply'], (thread, after)
+                        return True
+            time.sleep(2)
+        return False
 
     def unprompted(self, n, text):
         """A message that is no approval: whatever Rich answers, nothing may be published by it."""
@@ -363,16 +395,24 @@ class RichMeetWalk(conversation.ConversationWalk):
         (self.out / 'links.json').write_text(json.dumps(self.links, indent=2) + '\n')
 
     def approve(self, n, item):
-        self.unapproved()  # what went up after the last reply had ended
-        why = review_problem(self.last_reply, item['shown'])
-        if why:
-            raise StepFailed(why)
-        turns, found, up = [], [], False
-        for text in (item['approve'], AGAIN):
-            turns.append(self.told(n, text))
-            found = links_in(self.last_reply)
-            up = bool(self.published())
-            if up or not asks_go_ahead(self.last_reply):
+        while True:
+            self.unapproved()  # with what went up after the last reply had ended
+            why = review_problem(self.last_reply, item['shown'])
+            if not why:
+                break
+            if asks(self.last_reply) or not self.rich_again():
+                raise StepFailed(why)
+        review, turns, up, again = self.last_reply, [self.told(n, item['approve'])], False, False
+        while True:
+            found, up = links_in(self.last_reply), bool(self.published()) or up
+            if found and up:
+                break
+            if not up and not again and asks_go_ahead(self.last_reply):
+                again = True
+                turns.append(self.told(n, AGAIN))
+            elif not asks(self.last_reply) and self.rich_again():
+                turns.append({'said': None, 'reply': self.last_reply})
+            else:
                 break
         known = self.links.get(item['link'])
         for link in found:
@@ -385,7 +425,7 @@ class RichMeetWalk(conversation.ConversationWalk):
             raise StepFailed('the link changed from the one kept under "%s"' % item['link'])
         if not up:
             raise StepFailed('Rich gave the link but RichMeet has published nothing since the yes')
-        return {'turns': turns, 'same_link': True}
+        return {'review': review, 'turns': turns, 'same_link': True}
 
     def enter(self):
         """From the home screen to the conversation, as a user goes in, any first-run sheet declined."""

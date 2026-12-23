@@ -176,6 +176,16 @@ def find_turn(rows, kind, text, after_ms):
     return None
 
 
+def thread_of(rows, tid):
+    """The conversation turn TID belongs to. An overload retry has the original's (TurnReplayed)."""
+    for r in rows:
+        if r.get('event') == 'PromptReceived' and r.get('turn_id') == tid:
+            return r.get('thread_id')
+        if r.get('event') == 'TurnReplayed' and r.get('by_turn_id') == tid:
+            return thread_of(rows, r.get('turn_id'))
+    return None
+
+
 def notice_turns(rows):
     """Turn ids that are only an app notice: a ProactiveMessage and no delivered prompt."""
     notices, prompted = set(), set()
