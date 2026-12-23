@@ -28,6 +28,7 @@ try {
   assert.equal((await run({action:'list',...interval})).events[0].id,ref.id);
   assert.equal((await run(create)).stage,'read-only');
   access(true);
+  assert.equal((await run({action:'list',...interval})).canInvite,false);
   const invite = await run({...create,guests:['guest@example.org']});
   assert.equal(invite.stage,'review');
   const invited = JSON.parse(fs.readFileSync(path.join(env.RICHOS_APP_STATE,'calendar-reviews',invite.control.split(' ')[1].slice(0,-1)+'.json')));

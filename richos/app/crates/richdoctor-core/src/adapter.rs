@@ -281,11 +281,15 @@ impl Failure {
 /// The failure an error result or error output describes. Bounded words only: the text is
 /// read here and dropped, never stored (PRD §4: no raw auth output).
 pub fn classify(text: &str) -> Failure {
+    use richos_core::interruption::{self, InterruptionCause};
     let t = text.to_ascii_lowercase();
     let any = |words: &[&str]| words.iter().any(|w| t.contains(w));
     if any(&["unknown option", "unknown argument", "error: option", "managed policy", "not allowed by your organization's policy"]) {
         Failure::Unsupported
-    } else if any(&["not logged in", "please run /login", "invalid api key", "authentication_error", "oauth token has expired", "oauth token revoked", "login required"]) {
+    } else if interruption::classify(text) == InterruptionCause::NotSignedIn
+        // RichDoctor also accepts short, case-insensitive diagnostics from stderr.
+        || any(&["not logged in", "please run /login", "invalid api key", "authentication_error", "oauth token has expired", "oauth token revoked", "login required"])
+    {
         Failure::SignedOut
     } else if any(&["organization has been disabled", "permission_error", "account has been disabled", "not authorized to use"]) {
         Failure::Restricted
@@ -758,6 +762,15 @@ mod tests {
     #[test]
     fn failures_are_named_only_by_what_was_said() {
         assert_eq!(classify("Not logged in · Please run /login"), Failure::SignedOut);
+        for reason in [
+            "Failed to authenticate: OAuth session expired and could not be refreshed",
+            "Failed to authenticate: your claude.ai login expired. Claude Code tried",
+            "Failed to authenticate: this login reached its time limit and cannot be renewed.",
+        ] {
+            assert_eq!(classify(reason), Failure::SignedOut, "{reason}");
+        }
+        assert_eq!(classify("OAuth access token could not be refreshed: another process is holding the refresh lock"), Failure::Ended);
+        assert_eq!(classify("Invalid API key"), Failure::SignedOut);
         assert_eq!(classify("API Error: 529 {\"type\":\"overloaded_error\"}"), Failure::Service);
         assert_eq!(classify("API Error: 429 rate_limit_error"), Failure::RateLimited);
         assert_eq!(classify("error: unknown option '--restricted'"), Failure::Unsupported);

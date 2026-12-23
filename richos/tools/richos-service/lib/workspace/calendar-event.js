@@ -105,8 +105,8 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
     const reader = new TokenManager(opts);
     const grants = parseGrantedScopes(reader.load()?.scope);
     if (!grants.includes(GOOGLE_SCOPES.calendar)) return {stage:'inactive'};
-    if (r.action !== 'list' && (!selected.canEdit ||
-        !grants.includes(eventScope))) return {stage:'read-only'};
+    const canInvite = selected.canEdit && grants.includes(eventScope);
+    if (r.action !== 'list' && !canInvite) return {stage:'read-only'};
     const headers = {authorization:'Bearer ' + await reader.getAccessToken()};
     const events = primary + '/events';
     if (r.action === 'list') {
@@ -115,7 +115,7 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
       const res = await request(events+'?'+query, {headers});
       if (!res.ok || !stillActive()) return {stage:'unavailable'};
       const page = await res.json();
-      return {stage:'ready',account,events:(page.items || []).map(summary),more:!!page.nextPageToken};
+      return {stage:'ready',account,canInvite,events:(page.items || []).map(summary),more:!!page.nextPageToken};
     }
     const creating = r.action === 'create', cancel = r.action === 'cancel';
     const url = creating ? events : events+'/'+r.id;
@@ -198,7 +198,7 @@ export async function prepareCalendarEvent(request, options = {}) {
       return false;
     }
   });
-  if (result.disconnected) return {stage:'inactive',control:'`brief-calendar disconnected`'};
+  if (result.disconnected) return {stage:'inactive',...(request?.action === 'list' ? {canInvite:false} : {}),control:'`brief-calendar disconnected`'};
   if (result.stage === 'read-only') return {...result,control:'`brief-calendar read-only`'};
   if (result.stage !== 'declined') return result;
   if (!record) return {stage:'inactive'};

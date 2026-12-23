@@ -16,7 +16,7 @@ export async function appleEvent(r, {selected, snapshot, approve, stillActive}) 
     const start = Date.parse(r.start), end = Date.parse(r.end);
     if (start < snapshot.fetchedAt-31*86400000 || end > snapshot.fetchedAt+90*86400000) return {stage:'outside-window'};
     const events = snapshot.events.filter(e => e.start < end && e.end > start).sort((a,b)=>a.start-b.start);
-    return {stage:'ready',account,events:events.slice(0,100).map(e=>({...summary(e),editable:e.editable,allDay:e.isAllDay})),
+    return {stage:'ready',account,canInvite:false,events:events.slice(0,100).map(e=>({...summary(e),editable:e.editable,allDay:e.isAllDay})),
       more:events.length>100,asOf:new Date(snapshot.fetchedAt).toISOString()};
   }
   if (!canEdit || !snapshot.writable || !snapshot.target) return {stage:'read-only'};

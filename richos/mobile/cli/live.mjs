@@ -9,6 +9,7 @@
 //     { "worker": "richos-report", "kind": "report", "profile": "<relay profile>" },
 //     { "worker": "richos-update-policy", "kind": "policy", "profile": "<update-notice profile>" },
 //     { "worker": "<name>", "kind": "pages", "source": "<directory>", "files": ["index.html", ...] },
+//     { "worker": "<name>", "kind": "commit", "url": "<HTTPS endpoint>", "header": "<header>", "commitFile": "<approved commit file>" },
 //     { "worker": "richconnect-review", "kind": "review", "config": "<deployed wrangler.toml>" },
 //     { "worker": "<name>" | "name": "<host>", "kind": "listed", "why": "<the open decision>" } ] }
 // `connect`, `report` and `policy` require their public name attached and healthy, and compare each module's SHA-256 with this checkout's file, every binding that
@@ -17,7 +18,8 @@
 // (the App Store and Play review host, which Wrangler bundles) requires this checkout's source
 // stamp (`review.mjs` reviewSource) inside the live module and from the access name's `/healthz`,
 // every binding that is not a secret as the deployed configuration names it, and every one of its
-// names attached. `listed`
+// names attached. For releases built elsewhere, `commit` compares the configured HTTPS response
+// header with a full SHA in a private file. `listed`
 // services are shown with their reason and never compared: an open decision, not a difference.
 // A Worker in the account that the profile does not name is a difference: a live service nothing
 // describes, such as a test copy left running.
@@ -110,6 +112,21 @@ export async function check(profile, { token, fetch: fetchImpl = fetch } = {}) {
       const crons = ((await api('GET', `/workers/scripts/${name}/schedules`))?.schedules || []).map(s => s.cron).sort();
       const planned = (artifact.schedules || []).map(s => s.cron).sort();
       if (JSON.stringify(crons) !== JSON.stringify(planned)) why.push(`schedule is ${crons.join(', ') || 'none'}, this checkout's is ${planned.join(', ')}`);
+    } else if (service.kind === 'commit') {
+      const endpoint = new URL(service.url);
+      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.hash)
+        throw Error('The commit check needs an HTTPS endpoint without credentials or a fragment');
+      if (typeof service.header !== 'string' || !/^[a-z0-9-]+$/i.test(service.header))
+        throw Error('The commit check needs a response header name');
+      const expected = readFileSync(service.commitFile, 'utf8').trim();
+      if (!/^[0-9a-f]{40}$/i.test(expected)) throw Error('The approval file must contain a full commit SHA');
+      const response = await fetchImpl(endpoint.href, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10000) }).catch(() => null);
+      const actual = response?.headers.get(service.header);
+      await response?.body?.cancel().catch(() => {});
+      if (!response) why.push('commit endpoint did not answer');
+      else if (!response.ok) why.push(`commit check returned HTTP ${response.status}`);
+      else if (!actual) why.push('commit header is missing');
+      else if (actual.toLowerCase() !== expected.toLowerCase()) why.push('deployed commit differs from the approved commit');
     } else if (service.kind === 'review') {
       why.push(...await checkReview(service, { accountId: profile.accountId, token, fetch: fetchImpl }));
     } else if (service.kind === 'pages') {

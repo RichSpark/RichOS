@@ -29,7 +29,7 @@ import {generateKeyPairSync} from 'node:crypto'
 const root = mkdtempSync(join(tmpdir(),'meet-'))
 process.env.RICHOS_APP_STATE = root
 const path = join(root,'review.png')
-const spec = {name:'Example Host',title:'Planning',end:new Date(Date.now()+3600000).toISOString(),
+const spec = {name:'Example Host',title:'Planning',start:new Date(Date.now()+1800000).toISOString(),end:new Date(Date.now()+3600000).toISOString(),
   opening:{title:'Agenda'},guests:[{name:'Pat',opening:{title:'Welcome'}},{name:'Sam'}]}
 const calls = []
 const host = {name:spec.name,title:spec.title,role:'Director',detail:'Room 2'}
@@ -60,7 +60,12 @@ const send = async (step,data) => {
 }
 try {
   await assert.rejects(meeting('prepare',{...spec,guests:[{},{},{}]},send))
-  const {reference} = await meeting('prepare',spec,send)
+  const legacy = await meeting('prepare',{...spec,start:undefined},send)
+  assert.equal(legacy.start,undefined)
+  const {reference,start} = await meeting('prepare',spec,send)
+  assert.equal(start,spec.start)
+  for (const bad of [spec.end, 'tomorrow','2026-12-23T12:00:00',null])
+    await assert.rejects(meeting('prepare',{...spec,start:bad},send),/start/)
   await assert.rejects(meeting('publish',{reference},send))
   await assert.rejects(meeting('open',{reference},send))
   writeFileSync(path,'first')
@@ -104,6 +109,7 @@ try {
   assert.deepEqual(update,{host:renamed})
   const listed = (await meeting('list',{},send)).meetings[0]
   assert.equal(listed.title,renamed.title)
+  assert.equal(listed.start,spec.start)
   assert.equal(listed.end,spec.end)
   assert.deepEqual(listed.guests,['Pat','Sam'])
   Object.assign(host,renamed)
@@ -114,8 +120,15 @@ try {
   assert.equal(both.cards.group.asset,'photo')
   const end = new Date(Date.now()+7200000).toISOString()
   await assert.rejects(meeting('move',{link,end},send))
-  assert.equal((await meeting('move',{link,end,approved:true},send)).link,link)
-  assert.equal((await meeting('list',{},send)).meetings[0].end,end)
+  await assert.rejects(meeting('move',{link,start:end,end,approved:true},send),/start/)
+  const moved = await meeting('move',{link,start:spec.end,end,approved:true},send)
+  assert.equal(moved.link,link)
+  assert.equal(moved.start,spec.end)
+  assert.equal((await meeting('list',{},send)).meetings[0].start,spec.end)
+  const later = new Date(Date.now()+9000000).toISOString()
+  await meeting('move',{link,end:later,approved:true},send)
+  assert.equal((await meeting('list',{},send)).meetings[0].start,undefined)
+  assert.equal((await meeting('list',{},send)).meetings[0].end,later)
   await assert.rejects(meeting('cancel',{link},send))
   assert.deepEqual(await meeting('cancel',{link,approved:true},send),{canceled:true})
   await assert.rejects(meeting('open',{reference},send))
