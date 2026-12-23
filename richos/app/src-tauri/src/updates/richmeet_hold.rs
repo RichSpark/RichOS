@@ -8,18 +8,27 @@ const OUTAGE_GRACE: Duration = Duration::from_secs(60);
 pub(super) struct Gate {
     checked: Option<Instant>,
     busy: Option<Instant>,
+    resumed: Option<Instant>,
 }
 
 impl Gate {
     pub(super) fn observe(&mut self, now: Instant, result: Option<bool>) {
-        self.checked = Some(now);
         if let Some(busy) = result {
             self.busy = busy.then_some(now);
+            self.resumed = None;
+        } else if let Some(last) = self.busy {
+            // While local work forbids restart the watcher skips polling.
+            // Give the first failed reading after a missed poll one grace
+            // period, only if the preceding reading confirmed a call.
+            if self.checked == Some(last) && now.saturating_duration_since(last) >= RECHECK * 2 {
+                self.resumed = Some(now);
+            }
         }
+        self.checked = Some(now);
     }
 
     pub(super) fn held(&self, now: Instant) -> bool {
-        self.busy.is_some_and(|seen| now.saturating_duration_since(seen) < OUTAGE_GRACE)
+        self.resumed.or(self.busy).is_some_and(|seen| now.saturating_duration_since(seen) < OUTAGE_GRACE)
     }
 
     pub(super) fn due(&self, now: Instant, final_check: bool) -> bool {
@@ -61,6 +70,23 @@ mod tests {
         assert!(gate.due(now + RECHECK, false));
         gate.observe(now + RECHECK, Some(false));
         assert!(!gate.held(now + RECHECK));
+    }
+
+    #[test]
+    fn first_error_after_local_work_cannot_release_a_known_meeting() {
+        let mut gate = Gate::default();
+        let start = Instant::now();
+        gate.observe(start, Some(true));
+        let resume = start + Duration::from_secs(300);
+        gate.observe(resume, None);
+        gate.observe(resume + Duration::from_secs(3), None);
+        assert!(gate.held(resume + Duration::from_secs(3)));
+        gate.observe(resume + OUTAGE_GRACE, None);
+        assert!(!gate.held(resume + OUTAGE_GRACE));
+        gate.observe(resume + OUTAGE_GRACE, Some(true));
+        gate.observe(resume + OUTAGE_GRACE * 3, None);
+        gate.observe(resume + OUTAGE_GRACE * 3, Some(false));
+        assert!(!gate.held(resume + OUTAGE_GRACE * 3));
     }
 
     #[test]
