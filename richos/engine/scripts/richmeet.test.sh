@@ -29,6 +29,8 @@ const path = join(root,'review.png')
 const spec = {name:'Example Host',title:'Planning',end:new Date(Date.now()+3600000).toISOString(),
   opening:{title:'Agenda'},guests:[{name:'Pat',opening:{title:'Welcome'}},{name:'Sam'}]}
 const calls = []
+const host = {name:spec.name,title:spec.title,role:'Director',detail:'Room 2'}
+let update
 let first, fail = true, final = Date.parse(spec.end)
 const send = async (step,data) => {
   calls.push(step)
@@ -39,7 +41,7 @@ const send = async (step,data) => {
     return {id:'id'}
   }
   if(step === 'publish'){
-    if(data.partial){assert.ok(!data.cards.b);return {path:'/example/qqqqq-wwwwww'}}
+    if(data.partial){update=data.cards;assert.ok(!data.cards.b);return {path:'/example/qqqqq-wwwwww'}}
     assert.equal(data.cards.a.personal,true)
     assert.equal(data.cards.b.personal,false)
     if(fail){fail=false;throw Error('Lost reply')}
@@ -50,7 +52,7 @@ const send = async (step,data) => {
     return {final}
   }
   if(step === 'details' && data.id === 'id' && calls.at(-2)==='move') throw Error('Lost readback')
-  if(step === 'details') return {version:1,final,cards:{host:{name:spec.name,title:spec.title},group:{name:'Everyone',asset:'photo',detail:'Keep this'},a:{name:'Pat'},b:{name:'Sam'}}}
+  if(step === 'details') return {version:1,final,cards:{host,group:{name:'Everyone',asset:'photo',detail:'Keep this'},a:{name:'Pat'},b:{name:'Sam'}}}
   if(step === 'ticket')return {ticket:'s'.repeat(32)}
 }
 try {
@@ -89,6 +91,24 @@ try {
   assert.equal(change.cards.group.detail,'Keep this')
   assert.equal((await meeting('publish',{reference:change.reference,approved:true},send)).link,link)
   assert.equal((await meeting('list',{},send)).meetings.length,1)
+  assert.ok(!update.host)
+  const rename = await meeting('change',{link,title:'  Budget review  '},send)
+  const renamed = {...host,title:'Budget review'}
+  assert.deepEqual(rename.cards,{host:renamed})
+  await assert.rejects(meeting('publish',{reference:rename.reference},send))
+  assert.equal((await meeting('list',{},send)).meetings[0].title,spec.title)
+  assert.equal((await meeting('publish',{reference:rename.reference,approved:true},send)).link,link)
+  assert.deepEqual(update,{host:renamed})
+  const listed = (await meeting('list',{},send)).meetings[0]
+  assert.equal(listed.title,renamed.title)
+  assert.equal(listed.end,spec.end)
+  assert.deepEqual(listed.guests,['Pat','Sam'])
+  Object.assign(host,renamed)
+  for(const title of ['',null,'x'.repeat(97)]) await assert.rejects(meeting('change',{link,title},send))
+  const both = await meeting('change',{link,title:'Next year',opening:{title:'Welcome'}},send)
+  assert.equal(both.cards.host.title,'Next year')
+  assert.equal(both.cards.group.title,'Welcome')
+  assert.equal(both.cards.group.asset,'photo')
   const end = new Date(Date.now()+7200000).toISOString()
   await assert.rejects(meeting('move',{link,end},send))
   assert.equal((await meeting('move',{link,end,approved:true},send)).link,link)
