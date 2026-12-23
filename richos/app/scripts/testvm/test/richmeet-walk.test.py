@@ -1053,6 +1053,23 @@ class InTheApp(unittest.TestCase):
             with patch.object(walk.time, 'monotonic', side_effect=[0, 21]), self.assertRaisesRegex(walk.StepFailed, 'not on screen'):
                 w.press_in_app({'press': 'Open RichBrief settings', 'shows': 'Calendar'})
 
+    def test_a_tab_comes_to_the_front_only_when_safari_has_it(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm, w.links = 'offline', {'now': 'https://meet.richos.ceo/dana/tg5b4-7kf9mw'}
+        page = [{'role': 'AXStaticText', 'value': 'Priya Nair'}]
+        w.safari, w.look = Mock(return_value=page), Mock(return_value=(page, ['AXStaticText: Priya Nair']))
+        with patch.object(walk.time, 'sleep'), patch.object(walk, 'guest', return_value='front') as asked:
+            self.assertEqual(w.tab({'tab': 'now', 'shows': 'Priya', 'shot': 'x'})['page'], ['AXStaticText: Priya Nair'])
+            self.assertIn(w.links['now'], asked.call_args[0][1])
+            w.tab({'tab': 'host', 'shows': 'Priya', 'shot': 'x'})
+            self.assertIn(walk.HOST_PAGE, asked.call_args[0][1])
+            with patch.object(walk.time, 'monotonic', side_effect=[0, 46]), self.assertRaisesRegex(walk.StepFailed, 'does not show "Lena"'):
+                w.tab({'tab': 'host', 'shows': 'Lena', 'shot': 'x'})
+            asked.return_value = 'none'
+            self.assertRaisesRegex(walk.StepFailed, 'no tab open on "host"', w.tab, {'tab': 'host', 'shows': 'Priya', 'shot': 'x'})
+        self.assertEqual(Plan.problems(self, [{'tab': 'host', 'shows': 'a', 'shot': 'b'}]), [])
+        self.assertIn('no earlier step publishes', Plan.problems(self, [{'tab': 'now', 'shows': 'a', 'shot': 'b'}])[0])
+
     def test_leave_must_take_the_guest_out(self):
         w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
         w.ax = Mock()

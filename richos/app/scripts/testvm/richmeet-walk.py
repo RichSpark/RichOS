@@ -57,6 +57,10 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      the first button, choice or link on the browser's front page whose
                                      name contains BUTTON pressed; the page must show TEXT within 45 s
                                      (the host page takes 15 s to say that it could not save)
+  {"tab": NAME or "host", "shows": TEXT, "shot": LABEL}
+                                     the Safari tab already open on that link, or on the host page,
+                                     brought to the front, neither loaded again; it must show TEXT
+                                     within 45 s. So the host and a guest of one call are both seen
   {"page_type": TEXT, "into": FIELD} TEXT typed into that page's field FIELD, in place of what it held
   {"holds": TEXT, "in": FIELD, "shot": LABEL}
                                      that field holds exactly TEXT, waited for up to 45 s (the page
@@ -153,7 +157,7 @@ print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}
 KINDS = {'call_now': {'call_now', 'link'}, 'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
          'devices': {'devices', 'shot'}, 'leave': {'leave'}, 'press': {'press', 'shows'}, 'dark': {'dark'},
-         'page_press': {'page_press', 'shows', 'shot'}, 'page_type': {'page_type', 'into'}, 'holds': {'holds', 'in', 'shot'},
+         'page_press': {'page_press', 'shows', 'shot'}, 'tab': {'tab', 'shows', 'shot'}, 'page_type': {'page_type', 'into'}, 'holds': {'holds', 'in', 'shot'},
          'internet': {'internet'}, 'job': {'job', 'clear_within'}}
 CHIP = '. Open the work summary.'  # how the assignment line's accessible name ends (ui/main.js renderDrillChip)
 AFTER_JOIN = (3, 8, 15, 30)
@@ -208,7 +212,7 @@ def plan_problems(path):
                 bad.append('step %d: call_now needs a new link name' % n)
         if kind in ('approve', 'call_now') and isinstance(item['link'], str):
             links.add(item['link'])
-        elif kind in ('join', 'gone', 'devices') and item[kind] not in links:
+        elif kind in ('join', 'gone', 'devices', 'tab') and item[kind] not in links and (kind, item[kind]) != ('tab', 'host'):
             bad.append('step %d: no earlier step publishes the link "%s"' % (n, item[kind]))
     return bad
 
@@ -388,6 +392,20 @@ def name_field(nodes):
                  and re.search(r'name', '%s %s %s %s' % (n.get('title'), n.get('desc'), n.get('id'), n.get('value')), re.I)), None)
 
 
+HOST_PAGE = 'https://meet.richos.ceo/host'
+TAB = '''tell application "Safari"
+repeat with w in windows
+repeat with t in tabs of w
+if (URL of t as text) starts with %s then
+set current tab of w to t
+set index of w to 1
+activate
+return "front"
+end if
+end repeat
+end repeat
+end tell
+return "none"'''
 PRESSABLE = ('AXButton', 'AXRadioButton', 'AXCheckBox', 'AXLink')
 
 
@@ -620,18 +638,30 @@ class RichMeetWalk(conversation.ConversationWalk):
         if not control:
             raise StepFailed('the page has no "%s"; it says: %s' % (item['page_press'], json.dumps(page_text(nodes))[-600:]))
         self.ax('click', '--title', names_of(control)[0], '--role', control['role'], '--first', app='Safari')
+        return {'pressed': names_of(control)[0], **self.page_shows(item, '"%s" was pressed' % item['page_press'])}
+
+    def page_shows(self, item, did):
+        """The front page once it shows what ITEM names, waited for up to 45 s after what was DID."""
         end = time.monotonic() + 45
         while True:
             nodes = self.safari()
             if any(item['shows'] in w for w in page_text(nodes) + [str(v) for v in page_fields(nodes).values()]):
                 break
             if time.monotonic() > end:
-                raise StepFailed('"%s" was pressed and the page does not show "%s" 45 s later; it says: %s' % (
-                    item['page_press'], item['shows'], json.dumps(self.look(item['shot'])[1])[-600:]))
+                raise StepFailed('%s and the page does not show "%s" 45 s later; it says: %s' % (
+                    did, item['shows'], json.dumps(self.look(item['shot'])[1])[-600:]))
             time.sleep(1)
         time.sleep(2)  # it moves there
         nodes, words = self.look(item['shot'])
-        return {'pressed': names_of(control)[0], 'page': words, 'fields': page_fields(nodes)}
+        return {'page': words, 'fields': page_fields(nodes)}
+
+    def tab(self, item):
+        """A tab Safari already has, in front as a click on it puts it there."""
+        start = HOST_PAGE if item['tab'] == 'host' else self.links[item['tab']]
+        found = guest(self.vm, 'osascript -e ' + shlex.quote(TAB % json.dumps(start)), 60).strip()
+        if found != 'front':
+            raise StepFailed('Safari has no tab open on "%s"' % item['tab'])
+        return self.page_shows(item, 'the tab "%s" is in front' % item['tab'])
 
     def page_type(self, item):
         conversation.adopt_walk.command([HERE / 'ax.sh', self.vm, 'set the clipboard to "seed"'])
@@ -992,7 +1022,7 @@ class RichMeetWalk(conversation.ConversationWalk):
             return self.job(n, item)
         if kind == 'press':
             return self.press_in_app(item)
-        if kind in ('join', 'leave', 'gone', 'devices', 'dark', 'page_press', 'page_type', 'holds', 'internet'):
+        if kind in ('join', 'leave', 'gone', 'devices', 'dark', 'page_press', 'tab', 'page_type', 'holds', 'internet'):
             return getattr(self, kind)(item)
         return getattr(self, kind)()
 
@@ -1022,7 +1052,7 @@ def main():
               subprocess.CalledProcessError)
     ok = True
     richmeet_end.stoppable(a.vm)
-    if any('devices' in item or 'call_now' in item for item in walk.plan):
+    if any('devices' in item or 'call_now' in item or 'tab' in item for item in walk.plan):
         safari_devices.allow(a.vm)  # before Safari first starts
     walk.watch_screen()
     try:
