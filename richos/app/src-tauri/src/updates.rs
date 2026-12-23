@@ -14,6 +14,8 @@
 //! relaunches into it after a short notice (CEO feedback 2026-10-06, item 1); while work
 //! runs it waits, and relaunches when the work ends. `update_relaunch.rs` holds the how.
 
+mod richmeet_hold;
+
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
@@ -311,6 +313,8 @@ impl UpdateView {
 /// reading "0.1.1 is available" and pressing the button would mean the thing he agreed to
 /// install is not necessarily the thing that gets installed.
 pub struct Updates {
+    richmeet: Mutex<richmeet_hold::Gate>,
+    richmeet_query: tokio::sync::Mutex<()>,
     view: Mutex<UpdateView>,
     pending: Mutex<Option<tauri_plugin_updater::Update>>,
     operation: AtomicBool,
@@ -562,6 +566,8 @@ pub fn init(app: &AppHandle) {
     let mut view = UpdateView::new(version, endpoint, placeholder);
     view.update_arrival = crate::update_startup::launch_report().update_arrival;
     app.manage(Updates {
+        richmeet: Mutex::new(richmeet_hold::Gate::default()),
+        richmeet_query: tokio::sync::Mutex::new(()),
         view: Mutex::new(view),
         pending: Mutex::new(None),
         operation: AtomicBool::new(false),
@@ -802,9 +808,15 @@ pub async fn install(app: &AppHandle, relaunch: bool) -> UpdateView {
             })
         }
     };
-    // A turn or worker may have started during the download. Keep the offer available
-    // and let the user retry after work finishes, without publishing the bundle.
-    if refresh_work_verdict(app).busy {
+    // A forward download already requested by the user can wait on disk
+    // through a call. stage_verified never swaps the running bundle.
+    if relaunch {
+        check_richmeet(app, true).await;
+    }
+    let busy = refresh_work_verdict(app).busy;
+    let call = richmeet_busy(app) || matches!(crate::meetings::update_hold(app),
+        Some("A call is in progress." | "RichBrief is recording or saving a call."));
+    if !richmeet_hold::can_stage(relaunch, busy, call) {
         return transition(app, |v| {
             v.state = "available";
         });
@@ -1081,6 +1093,67 @@ pub async fn rollback(app: &AppHandle) -> UpdateView {
 // The work gate
 // ---------------------------------------------------------------------------------------
 
+fn richmeet_busy(app: &AppHandle) -> bool {
+    app.try_state::<Updates>().is_some_and(|updates| {
+        updates.richmeet.lock().expect("RichMeet update gate").held(Instant::now())
+    })
+}
+
+// Run only the installed engine's host client, never a meeting-supplied
+// executable. The host key stays in the existing client. Do not log output.
+fn activity_query(engine: &std::path::Path, root: &std::path::Path) -> Option<bool> {
+    use richos_core::owned_process::OwnedChild;
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    if !root.join("richmeet").is_dir() {
+        return Some(false);
+    }
+    let runtime = richos_core::runtime::verify_engine(engine).ok()?;
+    let mut cmd = Command::new(runtime.node);
+    cmd.arg(engine.join("scripts/richmeet.mjs")).arg("activity")
+        .env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
+        .env("RICHOS_APP_STATE", root)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    OwnedChild::configure(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    let input = child.stdin.take();
+    let output = child.stdout.take();
+    let mut owned = OwnedChild::new(child);
+    input?.write_all(b"{}").ok()?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        if let Some(status) = owned.try_wait().ok()? {
+            if !status.success() {
+                return None;
+            }
+            break;
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let mut result = String::new();
+    output?.take(64).read_to_string(&mut result).ok()?;
+    serde_json::from_str::<serde_json::Value>(&result).ok()?.get("busy")?.as_bool()
+}
+
+// No network work on update checks or during an idle launch. The last
+// decision to quit must never use an earlier negative answer.
+async fn check_richmeet(app: &AppHandle, force: bool) {
+    let updates = app.state::<Updates>();
+    let _single = updates.richmeet_query.lock().await;
+    if !updates.richmeet.lock().expect("RichMeet update gate").due(Instant::now(), force) {
+        return;
+    }
+    let Some(state) = app.try_state::<crate::AppState>() else { return };
+    let root = state.data_dir.join("engine-state");
+    let engine = state.engine_dir.lock().expect("installed engine").clone();
+    let answer = tokio::task::spawn_blocking(move || activity_query(&engine, &root)).await.ok().flatten();
+    updates.richmeet.lock().expect("RichMeet update gate").observe(Instant::now(), answer);
+}
+
 /// How often the gate is re-read while an update is waiting. See [`spawn_work_watcher`].
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -1113,7 +1186,12 @@ fn work_verdict(app: &AppHandle) -> WorkVerdict {
         Ok(_guard) => Liveness::Clear,
         Err(_) => Liveness::Unknown,
     };
-    verdict_from(&state.control, spine, &state.data_dir.join("engine-state"), &state.work, crate::meetings::update_hold(app))
+    let meeting = if richmeet_busy(app) {
+        Some("A RichMeet call is in progress.")
+    } else {
+        crate::meetings::update_hold(app)
+    };
+    verdict_from(&state.control, spine, &state.data_dir.join("engine-state"), &state.work, meeting)
 }
 
 /// [`work_verdict`]'s readings from the handles it reads, so a test drives the update gate end to
@@ -1254,7 +1332,7 @@ pub fn spawn_work_watcher(app: AppHandle) {
             }
             refresh_work_verdict(&app);
             // The work he was waiting on may just have ended.
-            relaunch_if_clear(&app);
+            relaunch_if_clear(&app).await;
         }
     });
 }
@@ -1283,11 +1361,13 @@ pub fn should_relaunch(state: &str, restarts_when_idle: bool, busy: bool, has_wi
 
 /// Relaunch into the prepared update if nothing is running; otherwise do nothing and let
 /// the watcher ask again.
-fn relaunch_if_clear(app: &AppHandle) {
+async fn relaunch_if_clear(app: &AppHandle) {
     let view = app.state::<Updates>().snapshot();
     if !view.restarts_when_idle || view.state != "ready" {
         return;
     }
+    check_richmeet(app, false).await;
+    let view = app.state::<Updates>().snapshot();
     let verdict = refresh_work_verdict(app);
     if !should_relaunch(view.state, view.restarts_when_idle, verdict.busy, !app.webview_windows().is_empty()) {
         return;
@@ -1305,6 +1385,7 @@ fn relaunch_if_clear(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep_until((notice.phase_started + RELAUNCH_NOTICE).into()).await;
         // ASKED AGAIN AT THE LAST MOMENT: he may have sent a message during the notice.
+        check_richmeet(&app, true).await;
         let verdict = refresh_work_verdict(&app);
         let still = should_relaunch("ready", true, verdict.busy, !app.webview_windows().is_empty());
         let back_to_ready = |app: &AppHandle, keep: bool| {
@@ -1400,7 +1481,7 @@ pub async fn update_install(app: AppHandle) -> UpdateView {
     // THE PRESS THAT DOWNLOADED IT ARMS THE RELAUNCH, and only that press: the selftest
     // calls `install` directly and exits at `ready`, as `updater-e2e.sh` requires.
     install(&app, true).await;
-    relaunch_if_clear(&app);
+    relaunch_if_clear(&app).await;
     app.state::<Updates>().snapshot()
 }
 

@@ -1,0 +1,74 @@
+//! One pending, user-requested update. Never change the ordinary audio watcher.
+use std::time::{Duration, Instant};
+
+const RECHECK: Duration = Duration::from_secs(15);
+const OUTAGE_GRACE: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+pub(super) struct Gate {
+    checked: Option<Instant>,
+    busy: Option<Instant>,
+}
+
+impl Gate {
+    pub(super) fn observe(&mut self, now: Instant, result: Option<bool>) {
+        self.checked = Some(now);
+        if let Some(busy) = result {
+            self.busy = busy.then_some(now);
+        }
+    }
+
+    pub(super) fn held(&self, now: Instant) -> bool {
+        self.busy.is_some_and(|seen| now.saturating_duration_since(seen) < OUTAGE_GRACE)
+    }
+
+    pub(super) fn due(&self, now: Instant, final_check: bool) -> bool {
+        final_check || self.checked.is_none_or(|at| now.saturating_duration_since(at) >= RECHECK)
+    }
+}
+
+pub(super) fn can_stage(armed: bool, busy: bool, call: bool) -> bool {
+    !busy || (armed && call)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_consented_forward_download_can_wait_prepared_during_a_call() {
+        assert!(can_stage(true, true, true));
+        assert!(!can_stage(false, true, true));
+        assert!(!can_stage(true, true, false));
+        assert!(can_stage(true, false, false));
+    }
+
+    #[test]
+    fn a_last_moment_call_overrides_a_recent_clear_answer() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        assert!(gate.due(now, false));
+        gate.observe(now, Some(false));
+        assert!(!gate.held(now));
+        assert!(!gate.due(now, false));
+        assert!(gate.due(now, true));
+        gate.observe(now, Some(true));
+        assert!(gate.held(now));
+        assert!(gate.due(now + RECHECK, false));
+        gate.observe(now + RECHECK, Some(false));
+        assert!(!gate.held(now + RECHECK));
+    }
+
+    #[test]
+    fn outages_never_extend_the_last_positive_or_block_a_first_check_forever() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        gate.observe(now, None);
+        assert!(!gate.held(now));
+        gate.observe(now, Some(true));
+        gate.observe(now + RECHECK, None);
+        assert!(gate.held(now + RECHECK));
+        gate.observe(now + OUTAGE_GRACE, None);
+        assert!(!gate.held(now + OUTAGE_GRACE));
+    }
+}
