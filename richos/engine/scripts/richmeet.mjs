@@ -60,7 +60,7 @@ async function request(action, data) {
     if (action === 'cancel' && response.status === 409)
       throw new Refusal('The meeting is in progress. End it from the host page.')
     const limits = new Map([
-      ['claims','This network has reached today’s new host limit.'],
+      ['claims','This network has reached today’s new host limit. Try again after midnight UTC.'],
       ['daily','The daily request limit has been reached. Try again after midnight UTC.'],
       ['minute','Too many requests. Try again in a minute.'],
       ['count','End an unused meeting before creating another.'],

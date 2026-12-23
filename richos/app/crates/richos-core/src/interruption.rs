@@ -82,6 +82,8 @@ const VENDOR_NOT_SIGNED_IN: &[&str] = &[
     "Not logged in",
     "OAuth access token is invalid",
     "Failed to authenticate: OAuth token revoked. Log in again.",
+    "Failed to authenticate: OAuth session expired and could not be refreshed",
+    "Failed to authenticate: your claude.ai login expired.",
     "OAuth token revoked · Please run /login",
     "OAuth refresh token is no longer valid; run /login to re-authenticate",
     "Login expired · Please run /login",

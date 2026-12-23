@@ -23,6 +23,9 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {mkdtempSync, writeFileSync, rmSync, statSync} from 'node:fs'
 import {meeting} from './richmeet.mjs'
+import childProcess from 'node:child_process'
+import {syncBuiltinESMExports} from 'node:module'
+import {generateKeyPairSync} from 'node:crypto'
 const root = mkdtempSync(join(tmpdir(),'meet-'))
 process.env.RICHOS_APP_STATE = root
 const path = join(root,'review.png')
@@ -120,5 +123,20 @@ try {
   const health = await meeting('diagnostics',{})
   assert.ok(health.recent.some(row=>row[2]==='publish' && row[3]==='error'))
   assert.doesNotMatch(JSON.stringify(health),/Example|Pat|\/host|ssss|Planning/)
+
+  // A fresh host needs a useful retry time even if an older server returns no body.
+  const original = {exec:childProcess.execFileSync,fetch:globalThis.fetch}
+  try {
+    childProcess.execFileSync = () => generateKeyPairSync('ec',{namedCurve:'prime256v1'}).privateKey
+      .export({format:'der',type:'pkcs8'}).toString('base64url')
+    syncBuiltinESMExports()
+    globalThis.fetch = async () => new Response(null,{status:429,headers:{'X-RichMeet-Limit':'claims'}})
+    const fresh = await meeting('prepare',spec)
+    await assert.rejects(meeting('publish',{reference:fresh.reference,approved:true}),/new host limit\. Try again after midnight UTC\./)
+  } finally {
+    globalThis.fetch = original.fetch
+    childProcess.execFileSync = original.exec
+    syncBuiltinESMExports()
+  }
 } finally { rmSync(root,{force:true,recursive:true}) }
 JS
