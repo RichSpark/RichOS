@@ -127,10 +127,12 @@ def reply_to(rows, words, after_ms, thread=None, not_threads=()):
 
 def used_richmeet(folder, words, sent):
     """Whether Claude's record of the conversation in which `words` were sent first at or after `sent`
-    (ms) shows a command naming RichMeet; None when no record holds that message."""
+    (ms) shows a command naming RichMeet, up to the next time the same words were sent there. One from
+    before that message counts only when he did not turn to the calendar tool after it: what he has
+    already read he need not read again. None when no record holds that message."""
     first, found = None, None
     for file in sorted(Path(folder).rglob('*.jsonl')):
-        asked, used = [], False
+        began, used, before, calendar = None, False, False, False
         for line in file.read_text().splitlines():
             try:
                 row = json.loads(line)
@@ -141,10 +143,19 @@ def used_richmeet(folder, words, sent):
             for part in parts:
                 if row.get('type') == 'user' and part.get('type') == 'text' and words in part['text'] and row.get('timestamp'):
                     at = datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp() * 1000
-                    asked += [at] if at >= sent else []
-                used = used or part.get('type') == 'tool_use' and 'richmeet' in json.dumps(part.get('input')).lower()
-        if asked and (first is None or min(asked) < first):
-            first, found = min(asked), used
+                    if began is not None and at > began:
+                        break
+                    began = at if at >= sent else None
+                ran = json.dumps(part.get('input')).lower() if part.get('type') == 'tool_use' else ''
+                if began is None:
+                    before = before or 'richmeet' in ran
+                else:
+                    used, calendar = used or 'richmeet' in ran, calendar or 'calendar-event' in ran
+            else:
+                continue
+            break
+        if began is not None and (first is None or began < first):
+            first, found = began, used or before and not calendar
     return found
 
 
@@ -415,6 +426,7 @@ def main():
             if not ok:
                 break
     finally:
+        richmeet_end.no_more_stops()
         left = walk.no_meeting_left()
         for why in left:
             print('NOT RIGHT AT THE END: ' + why, flush=True)

@@ -139,11 +139,13 @@ def asks(reply):
 def asks_go_ahead(reply):
     """Whether RICH asks for the yes to publish: one sentence with both, as a question ("Shall I
     publish it as shown?") or a condition ("Once you approve, I'll publish it"). A sentence that wants
-    the user's name first is a different question, and yes is no answer to it."""
+    the user's name first, or offers a change, is a different question, and yes is no answer to it."""
     return any(re.search(r'\b(publish|approve|go live|put it live)', part, re.I)
                and (part.endswith('?') or re.search(r'\b(publish|live)\b.*\b(yes|ok|okay|approve|approval|go-ahead)\b|'
                                                   r'\b(yes|ok|okay|approve|approval|go-ahead)\b.*\b(publish|live)\b', part, re.I))
                and not re.search(r'\bname\b', part, re.I)
+               and not (part.endswith('?') and re.search(  # "Should I move it to 4 pm before I publish it?"
+                   r'\bbefore\b.*\bpublish|\b(I|we|me to)\s+(also\s+)?(move|change|rename|switch|add|remove|replace|shift|update|make)\b', part, re.I))
                for part in re.findall(r'[^.?!\n]+[.?!]?', reply))
 
 
@@ -588,6 +590,7 @@ def main():
         print('setup FAILED: ' + str(exc)[:600], flush=True)
         ok = False
     finally:
+        richmeet_end.no_more_stops()
         try:
             left = walk.cleanup()
         except errors as exc:

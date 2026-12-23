@@ -252,7 +252,9 @@ class Approval(unittest.TestCase):
                      '1. **Approve this?** On your reply it goes up.', 'On your yes I\'ll publish it and give you the link.'):
             self.assertTrue(walk.asks_go_ahead(text), text)
         for text in ('Give me your name and a yes on the details above, and I\'ll publish it.', 'Nothing is published yet.',
-                     'Once the call is published, I\'ll give you the link to send her.', 'You approved it, so it is on your calendar.'):
+                     'Once the call is published, I\'ll give you the link to send her.', 'You approved it, so it is on your calendar.',
+                     'Should I move it to 4 pm before I publish it?', 'Do you want it moved to 4 pm before I publish it?',
+                     'Shall we change the title and publish it?'):
             self.assertFalse(walk.asks_go_ahead(text), text)
 
 
@@ -326,11 +328,11 @@ class NothingLeftUp(unittest.TestCase):
             w.out = Path(tmp)
             return module.main()
 
-    def richmeet(self, result, **on):
+    def richmeet(self, result, calls=1, **on):
         with patch.object(walk, 'plan_problems', return_value=[]), patch.object(walk.richmeet_end, 'close', return_value=result) as close:
             code = self.main(walk, walk.RichMeetWalk, ['--plan', 'plan.json'],
                              **{'step': Mock(return_value={}), 'published': Mock(return_value=[]), **on})
-        self.assertEqual(close.call_count, 1)
+        self.assertEqual(close.call_count, calls)
         return code
 
     def test_the_richmeet_walk_passes_only_with_every_meeting_gone(self):
@@ -359,6 +361,21 @@ class NothingLeftUp(unittest.TestCase):
                 with patch.object(update.richmeet_end, 'close', return_value={'meetings': meetings}):
                     self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
                                                asks=Mock(return_value=[])), code)
+
+    def test_a_stop_during_the_ending_does_not_cut_it_short(self):
+        code = ('import os, signal, sys; sys.path.insert(0, %r); import richmeet_end; richmeet_end.stoppable()\n'
+                'try:\n raise SystemExit(1)\nfinally:\n richmeet_end.no_more_stops(); os.kill(os.getpid(), signal.SIGTERM); '
+                'print("canceled", flush=True)' % str(HERE))
+        done = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout), (1, 'canceled\n'))
+        order = []
+        with patch.object(end, 'no_more_stops', lambda: order.append('protected')):
+            self.richmeet({'meetings': []}, cleanup=lambda: order.append('cleanup') or [], calls=0)
+        self.assertEqual(order, ['protected', 'cleanup'])
+
+    def test_the_cancel_is_tried_again_when_its_connection_was_ended(self):
+        with patch.object(end, 'guest', side_effect=[RuntimeError('ssh ended'), '{"meetings": [], "unread": 0}']):
+            self.assertEqual(end.close('vm', '/h', '/s', '/e', {}), {'meetings': [], 'unread': 0})
 
     def test_a_terminated_walk_reaches_its_finally(self):
         code = ('import sys, time; sys.path.insert(0, %r); import richmeet_end; richmeet_end.stoppable()\n'
@@ -410,6 +427,14 @@ class UsedRichMeet(unittest.TestCase):
             with patch.object(update.time, 'sleep', lambda s: record('old.jsonl', said(11), ran('cat app/richmeet.md'))):
                 self.assertEqual(w.richmeet(), [('earlier', True), ('new', True)])
             w.a.turn_within, w.pull_projects.side_effect = -1, None
+            # Asked twice in one conversation: RichMeet for the first says nothing about the second.
+            record('old.jsonl', said(11), ran('cat app/richmeet.md'), said(21), ran('richos-service workspace calendar-event'))
+            w.calls = [('earlier', self.ASK, 10000), ('reopened', self.ASK, 20000)]
+            with self.assertRaisesRegex(update.StepFailed, 'in: reopened$'):
+                w.richmeet()
+            record('old.jsonl', said(11), ran('cat app/richmeet.md'), said(21))
+            self.assertEqual(w.richmeet(), [('earlier', True), ('reopened', True)])
+            w.calls = [('earlier', self.ASK, 10000), ('new', self.ASK, 30000)]
             # Asked before the send only, so no record holds the answer: not a pass either.
             record('old.jsonl', said(9), ran('cat app/richmeet.md'))
             record('new.jsonl', said(9), ran('cat app/richmeet.md'))

@@ -91,11 +91,13 @@ def close(vm, home, state, engine, known):
     """Cancel and check every meeting; {'meetings': [{name, canceled_by, refused, status}], 'unread': n},
     or {'refused': why} when the guest gave no answer. KNOWN is {name: link} as the walk was given them."""
     given = json.dumps([state, home, engine, known, True])
-    try:
-        said = guest(vm, 'python3 -c ' + shlex.quote(CLOSE) + ' ' + shlex.quote(given), 300)
-        return json.loads(said.splitlines()[-1])
-    except (RuntimeError, ValueError, IndexError, subprocess.TimeoutExpired) as exc:
-        return {'refused': LINK.sub('<link>', str(exc))[-300:]}
+    for _ in range(2):  # a stop from run-walk.py also ends the ssh this one was running in
+        try:
+            said = guest(vm, 'python3 -c ' + shlex.quote(CLOSE) + ' ' + shlex.quote(given), 140)
+            return json.loads(said.splitlines()[-1])
+        except (RuntimeError, ValueError, IndexError, subprocess.TimeoutExpired) as exc:
+            refused = {'refused': LINK.sub('<link>', str(exc))[-300:]}
+    return refused
 
 
 def problems(result):
@@ -110,11 +112,16 @@ def problems(result):
     return said
 
 
+def no_more_stops():
+    """First line of the ending: from here a stop cannot cut it short."""
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, signal.SIG_IGN)
+
+
 def stoppable():
     """SIGTERM and SIGHUP raise KeyboardInterrupt, once: a second one cannot cut the ending short."""
     def interrupted(signum, frame):
-        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            signal.signal(sig, signal.SIG_IGN)
+        no_more_stops()
         raise KeyboardInterrupt('interrupted by signal %d' % signum)
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, interrupted)
