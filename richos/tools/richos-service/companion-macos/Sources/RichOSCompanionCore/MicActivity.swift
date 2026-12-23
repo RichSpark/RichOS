@@ -36,6 +36,16 @@ public struct AudioProcess: Equatable {
     /// further suffix: `com.google.Chrome.helper.renderer`); a call is the app's, not the helper's.
     public var family: String? { AudioProcess.family(of: bundleId) }
 
+    /// WebKit's shared bundle can match another app. Ask only the responsible
+    /// app and this media process, even if the responsible app has exited.
+    public func appName(familyName: (String) -> String?, processName: (Int32) -> String?) -> String? {
+        if family?.hasPrefix("com.apple.WebKit.") == true {
+            return responsiblePid.flatMap(processName) ?? processName(pid)
+        }
+        if let family, let name = familyName(family) { return name }
+        return processName(pid)
+    }
+
     public static func family(of bundleId: String?) -> String? {
         guard let id = bundleId, !id.isEmpty else { return nil }
         let parts = id.split(separator: ".", omittingEmptySubsequences: false)

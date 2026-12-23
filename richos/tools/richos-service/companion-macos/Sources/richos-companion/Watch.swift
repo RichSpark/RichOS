@@ -225,15 +225,11 @@ final class MicWatcher {
         return owner > 0 ? owner : nil
     }
 
-    /// The name a person knows the app by: the running app with the process's family bundle id
-    /// (Chrome for a Chrome helper), else the process itself.
+    /// Prefer the responsible app for WebKit and the browser family for Chrome helpers.
     static func appName(_ p: AudioProcess) -> String? {
-        if let fam = p.family,
-           let app = NSRunningApplication.runningApplications(withBundleIdentifier: fam).first,
-           let name = app.localizedName {
-            return name
-        }
-        if let name = NSRunningApplication(processIdentifier: p.pid)?.localizedName {
+        if let name = p.appName(familyName: {
+            NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.localizedName
+        }, processName: { NSRunningApplication(processIdentifier: $0)?.localizedName }) {
             return name
         }
         // Command-line audio may lack a bundle ID and a running application.
