@@ -22,6 +22,9 @@ with open(os.environ['FAKE_LOG'], 'a') as log:
 message = json.loads(sys.stdin.readline())
 text = message['message']['content'][0]['text']
 project = Path.home() / '.claude' / 'projects' / re.sub(r'[^A-Za-z0-9]', '-', os.getcwd())
+(Path.home() / '.claude').mkdir(exist_ok=True)
+with open(Path.home() / '.claude' / 'delivered.jsonl', 'a') as out:
+    out.write(text.replace('\n', ' ') + '\n')
 project.mkdir(parents=True, exist_ok=True)
 (project / 'session.jsonl').write_text(text + '\n')
 def send(frame):
@@ -39,9 +42,35 @@ if os.environ.get('FAKE_BASH'):
         sys.exit('no Acme/heartbeat.py in the working folder')
     send({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'toolu_1', 'name': 'Bash',
           'input': {'command': os.environ['FAKE_BASH']}}]}})
+if os.environ.get('FAKE_DELEGATE') and '--mcp-config' in argv:
+    # Hand the request over through the stand-in tool server the probe configured, as Rich would.
+    import subprocess
+    server = json.loads(Path(argv[argv.index('--mcp-config') + 1]).read_text())['mcpServers']['richos_status']
+    call = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'delegate', 'arguments': {'text': text}}}
+    answer = subprocess.run([server['command'], *server['args']], input=json.dumps(call) + '\n', capture_output=True, text=True)
+    with open(os.environ['FAKE_LOG'] + '.answers', 'a') as out:
+        out.write(json.loads(answer.stdout)['result']['content'][0]['text'] + '\n')
+    send({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'toolu_2',
+          'name': 'mcp__richos_status__delegate', 'input': {'text': text}}]}})
+if '--mcp-config' in argv:
+    rich = Path(argv[argv.index('--plugin-dir') + 1]) / 'agents' / 'rich.md'
+    with open(os.environ['FAKE_LOG'] + '.rich', 'a') as out:
+        out.write(json.dumps([rich.read_text(), os.environ.get('ENABLE_TOOL_SEARCH')]) + '\n')
 send({'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': reply}]}})
 send({'type': 'result', 'subtype': 'success'})
 '''
+
+# Cases of the caller's own (--cases): a task the routing step left to Rich, one it saved before
+# his turn, and a report from Stu that needs more than a few words.
+OWN = {'contexts': {'described': {'company_name': 'Harborline Supply', 'entity_id': 'harborline', 'setup': {}}},
+       'cases': {
+           'task-unrouted': {'context': 'described', 'instructions': 'Keep reports to five lines.', 'turns': [
+               {'text': 'Compare our three freight carriers.', 'owner': 'rich',
+                'check': {'max_words': 4, 'handoff': 'required', 'handoff_must': ['freight'], 'bad': ['\\bStu\\b']}}]},
+           'task-routed': {'context': 'described', 'turns': [
+               {'text': 'Compare our three freight carriers.', 'owner': 'stu', 'check': {'max_words': 4}},
+               {'text': 'Carrier B is cheapest by $900 a month.', 'from': 'stu',
+                'check': {'min_words': 3, 'must': ['900'], 'handoff': 'forbidden'}}]}}}
 
 
 class Probe(unittest.TestCase):
@@ -72,6 +101,74 @@ class Probe(unittest.TestCase):
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def own(self, case, reply, delegate='', cases=OWN):
+        file = Path(self.dir.name) / 'cases.json'
+        file.write_text(json.dumps(cases))
+        env = dict(os.environ, HOME=str(self.home), TMPDIR=str(self.tmp), FAKE_LOG=str(self.log),
+                   FAKE_REPLY=reply, FAKE_DELEGATE=delegate)
+        return subprocess.run([sys.executable, str(TOOL), '--plugin', str(self.plugin), '--cases', str(file), '--case', case,
+                               '--runs', '2', '--jobs', '2', '--json', str(Path(self.dir.name) / 'runs.jsonl'),
+                               '--model', 'fable', '--effort', 'xhigh', '--claude', str(self.claude)],
+                              capture_output=True, text=True, env=env, timeout=60)
+
+    def test_on_it_with_nothing_handed_over_fails_and_with_the_handoff_recorded_passes(self):
+        empty = self.own('task-unrouted', 'On it!')
+        self.assertEqual(empty.returncode, 1, empty.stderr)
+        self.assertIn('nothing was handed over', empty.stdout)
+        self.assertIn('task-unrouted: 0 of 2 passed', empty.stdout)
+        handed = self.own('task-unrouted', 'On it!', delegate='1')
+        self.assertEqual(handed.returncode, 0, handed.stdout + handed.stderr)
+        self.assertIn('task-unrouted: 2 of 2 passed', handed.stdout)
+        # The stand-in answered as the app's tool does when the routing step saved nothing.
+        answers = [json.loads(line) for line in Path(str(self.log) + '.answers').read_text().splitlines()]
+        self.assertEqual([a['already_saved'] for a in answers], [False, False])
+        long = self.own('task-unrouted', 'On it! I will compare all three now.', delegate='1')
+        self.assertEqual(long.returncode, 1, long.stderr)
+        self.assertIn('8 words, at most 4', long.stdout)
+        named = self.own('task-unrouted', 'Stu has it.', delegate='1')
+        self.assertEqual(named.returncode, 1, named.stderr)
+
+    def test_own_cases_start_rich_with_the_users_instructions_the_stand_in_tools_and_no_shell(self):
+        self.own('task-unrouted', 'On it!', delegate='1')
+        argv = self.calls()[0]
+        for flag, value in [('--model', 'fable'), ('--effort', 'xhigh'), ('--allowed-tools', 'mcp__richos_status,mcp__richos_questions,mcp__richos_onboarding')]:
+            self.assertEqual(argv[argv.index(flag) + 1], value)
+        self.assertIn('--strict-mcp-config', argv)
+        denied = argv[argv.index('--disallowed-tools') + 1]
+        self.assertIn('Bash', denied.split(','))
+        self.assertIn(f'Read(/{self.home}/myrichos/**)', denied)
+        rich, tool_search = json.loads(Path(str(self.log) + '.rich').read_text().splitlines()[0])
+        self.assertEqual(tool_search, 'false', 'the tools are resident from the first turn, as in the app')
+        self.assertTrue(rich.endswith("## The user's own instructions\n\nThe user wrote these in ~/myrichos/instructions.md. "
+                                      "They are the user's standing instructions to you; follow them.\n\nKeep reports to five lines."))
+
+    def test_a_saved_handoff_a_report_from_stu_and_the_record_of_each_run(self):
+        good = self.own('task-routed', 'Carrier B: $900 less a month.', delegate='1')
+        self.assertEqual(good.returncode, 1, good.stderr)   # handing a report's turn over again is the miss
+        self.assertIn('handed over', good.stdout)
+        answers = [json.loads(line) for line in Path(str(self.log) + '.answers').read_text().splitlines()]
+        # Saved before the request's turn; nothing is saved for the turn that carries Stu's report.
+        self.assertEqual(sorted(a['already_saved'] for a in answers), [False, False, True, True])
+        Path(self.dir.name, 'runs.jsonl').unlink()
+        plain = self.own('task-routed', 'B saves $900 monthly.')
+        self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+        runs = [json.loads(line) for line in Path(self.dir.name, 'runs.jsonl').read_text().splitlines()]
+        self.assertEqual([(r['case'], r['run'], r['verdict'], r['effort']) for r in runs],
+                         [('task-routed', 1, 'PASS', 'xhigh'), ('task-routed', 2, 'PASS', 'xhigh')])
+        report = runs[0]['turns'][1]
+        self.assertEqual((report['from'], report['words'], report['why']), ('stu', 4, []))
+        # Stu's report reaches Rich as the app's peer message, carrying the user's request.
+        delivered = json.loads([line for line in Path(self.home, '.claude', 'delivered.jsonl').read_text().splitlines()
+                                if line.startswith('{')][-1])
+        self.assertEqual((delivered['from'], delivered['instruction']['text']), ('stu', 'Compare our three freight carriers.'))
+
+    def test_a_cases_file_out_of_shape_is_refused(self):
+        r = self.own('x', 'On it!', cases={'contexts': {}, 'cases': {'x': {'context': 'described', 'turns': [{'text': 'Hi'}]}}})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('no turn has a check', r.stderr)
+        r = self.own('missing', 'On it!')
+        self.assertEqual(r.returncode, 2)
 
     def test_a_note_to_himself_fails_and_a_plain_reply_passes(self):
         bad = self.probe('handoff-note', 'Handoff already saved; Stu owns it. Just acknowledge.\n\nOn it.')
