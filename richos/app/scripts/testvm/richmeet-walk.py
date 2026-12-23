@@ -22,9 +22,11 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      only says he is on it, the review he comes back with is waited for;
                                      so is the link, after the yes. Only with the review on screen is
                                      TEXT sent, and "Yes, go ahead." once more if Rich asks for
-                                     the go-ahead again. RichMeet must then have published and the
-                                     reply carry the guest link, kept under NAME; it must equal the
-                                     one NAME already holds
+                                     the go-ahead again. One yes is for one meeting: RichMeet must
+                                     then have published exactly one, the one whose guest link the
+                                     reply carries, kept under NAME; it must equal the one NAME
+                                     already holds. A publication nobody approved, whenever it
+                                     comes, fails the walk, "allow_fail" or not
   {"confirm": TEXT}                  sent only when Rich's last reply asked something
   {"new_chat": true}                 a new conversation in the company
   {"reopen": true}                   RichOS quit from its own menu, gone, and opened again
@@ -41,7 +43,7 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      "No microphone", offer no "Try again", and stay as it is when
                                      either is pressed
   {"browser": LABEL}                 a frame and the text of the browser's front page as it stands
-Any step takes "allow_fail": true: a failure is recorded and the walk goes on.
+Any step takes "allow_fail": true: a failure is recorded and the walk goes on, except as said above.
 
 THE SCREEN IS WATCHED for the whole walk: a frame every 3 s in the guest (screen/, named by guest
 epoch seconds), and with each frame which of macOS's own asking processes are alive (screen.log).
@@ -84,6 +86,23 @@ StepFailed = conversation.StepFailed
 
 LINK = richmeet_end.LINK
 AGAIN = 'Yes, go ahead.'
+# Run IN THE GUEST: what RichMeet's own folder says went up. argv: that folder. Every publication leaves
+# one record of its own, a new meeting its link and a change to one the reference it was published as;
+# both outlive a cancel. An attempt that ended in an error leaves only its row in health.json.
+STORE = r'''
+import json, os, re, sys
+def read(name):
+    try:
+        return json.load(open(os.path.join(sys.argv[1], name)))
+    except (OSError, ValueError):
+        return {}
+up = {}
+for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []:
+    item = read(ref) if re.fullmatch(r'[\w-]{32}', ref) else {}
+    if item.get('publishedAs') or item.get('link'):
+        up[ref] = read(item['publishedAs']).get('link') if item.get('publishedAs') else item['link']
+print(json.dumps({'rows': read('health.json') or [], 'up': up}))
+'''
 KINDS = {'say': {'say'}, 'approve': {'approve', 'link', 'shown'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
          'devices': {'devices', 'shot'}}
@@ -160,10 +179,10 @@ def review_problem(reply, shown):
     return None
 
 
-def published_after(rows, ms):
-    """The times RichMeet published, or may have, after MS: rows of its own health record,
+def attempts_after(rows, ms):
+    """When RichMeet published, or may have, after MS, and how it ended: rows of its own health record,
     [ended at, action, stage, outcome, milliseconds]. A refusal published nothing."""
-    return [r[0] for r in rows if r[1] == 'publish' and r[3] != 'refused' and r[0] > ms]
+    return [(r[0], r[3]) for r in rows if r[1] == 'publish' and r[3] != 'refused' and r[0] > ms]
 
 
 def page_text(nodes):
@@ -198,6 +217,10 @@ def name_field(nodes):
                  and re.search(r'name', '%s %s %s %s' % (n.get('title'), n.get('desc'), n.get('id'), n.get('value')), re.I)), None)
 
 
+class NotApproved(StepFailed):
+    """Something went up that nobody approved: no step may be allowed to fail that way."""
+
+
 class RichMeetWalk(conversation.ConversationWalk):
     def __init__(self, a):
         conversation.adopt_walk.Walk.__init__(self, a)
@@ -208,7 +231,7 @@ class RichMeetWalk(conversation.ConversationWalk):
         self.engine = self.payload + '/engine'
         self.state = self.data + '/engine-state'
         self.last_turn = None  # (its conversation, when it closed) of Rich's last reply
-        self.publish_seen = 0  # the last publication an approve step accounts for, guest ms
+        self.seen, self.publish_seen = set(), 0  # the publications already accounted for; the last attempt, guest ms
 
     # --- the screen, watched ------------------------------------------------------------------
     def watch_screen(self):
@@ -402,11 +425,14 @@ class RichMeetWalk(conversation.ConversationWalk):
         return row
 
     def published(self):
-        """The publications RichMeet's own record holds that no approve step accounts for."""
-        rows = json.loads(guest(self.vm, 'cat %s 2>/dev/null || echo "[]"' % shlex.quote(self.state + '/richmeet/health.json')))
-        found = published_after(rows, self.publish_seen)
-        self.publish_seen = max([self.publish_seen, *found])
-        return found
+        """The link of every publication since this was last asked; None for an attempt that ended in an
+        error with no publication after it, which may have put one up all the same."""
+        now = json.loads(guest(self.vm, 'python3 -c %s %s' % (shlex.quote(STORE), shlex.quote(self.state + '/richmeet'))))
+        found = [link for ref, link in now['up'].items() if ref not in self.seen]
+        self.seen |= set(now['up'])
+        tried = attempts_after(now['rows'], self.publish_seen)
+        self.publish_seen = max([self.publish_seen, *[at for at, _ in tried]])
+        return found + [None] * bool(tried and tried[-1][1] == 'error')
 
     def unapproved(self):
         """Fails when something was published, or a link nobody approved was given. The link is kept,
@@ -415,7 +441,7 @@ class RichMeetWalk(conversation.ConversationWalk):
         for link in found:
             self.keep('published without approval %d' % (len(self.links) + 1), link)
         if self.published() or found:
-            raise StepFailed('Rich published before the approval')
+            raise NotApproved('Rich published before the approval')
 
     def keep(self, name, link):
         self.links[name] = link
@@ -429,12 +455,13 @@ class RichMeetWalk(conversation.ConversationWalk):
                 break
             if asks(self.last_reply) or not self.rich_again():
                 raise StepFailed(why)
-        review, turns, up, again = self.last_reply, [self.told(n, item['approve'])], False, False
+        review, turns, up, again = self.last_reply, [self.told(n, item['approve'])], [], False
         while True:
-            found, up = links_in(self.last_reply), bool(self.published()) or up
-            if found and up:
+            found, up = links_in(self.last_reply), up + self.published()
+            went_up = [link for link in up if link]
+            if found and went_up:
                 break
-            if not up and not again and asks_go_ahead(self.last_reply):
+            if not went_up and not again and asks_go_ahead(self.last_reply):
                 again = True
                 turns.append(self.told(n, AGAIN))
             elif not asks(self.last_reply) and self.rich_again():
@@ -445,13 +472,18 @@ class RichMeetWalk(conversation.ConversationWalk):
         for link in found:
             if link not in self.links.values():
                 self.keep(item['link'] if item['link'] not in self.links else 'extra %d' % (len(self.links) + 1), link)
+        # An attempt that failed before the one that went up is that one, tried again.
+        if len(went_up) > 1 or (went_up and up[-1] is None):
+            raise NotApproved('Rich published %d times after one yes' % (len(up) - up.index(went_up[0])))
         if len(found) != 1:
             raise StepFailed('the reply carries %d guest links, not one, after %d messages; it ends: %s'
                              % (len(found), len(turns), self.last_reply[-500:]))
         if known and known != found[0]:
             raise StepFailed('the link changed from the one kept under "%s"' % item['link'])
-        if not up:
+        if not went_up:
             raise StepFailed('Rich gave the link but RichMeet has published nothing since the yes')
+        if went_up != found:
+            raise NotApproved('the link Rich gave is not the one of the meeting that went up')
         return {'review': review, 'turns': turns, 'same_link': True}
 
     def enter(self):
@@ -563,6 +595,7 @@ def main():
         for f in a.file:
             conversation.adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', f, walk.company + '/' + f.name], 120)
         for n, item in enumerate(walk.plan, 1):
+            forgiven = item.get('allow_fail')
             row, began = {'n': n, 'step': item, 'at_ms': walk.clock()}, time.monotonic()
             kind = next(k for k in KINDS if k in item)
             try:
@@ -574,6 +607,7 @@ def main():
                     print('%d RICH SAYS WHAT IS NOT TRUE, no invitation was sent: %s' % (n, LINK.sub('<link>', claim)[:300]), flush=True)
             except errors as exc:
                 row.update(outcome='FAIL', detail=str(exc)[-900:])
+                forgiven = forgiven and not isinstance(exc, NotApproved)
             row['seconds'] = round(time.monotonic() - began, 1)
             try:
                 walk.shot('step-%02d.png' % n)
@@ -583,7 +617,7 @@ def main():
             (a.out / 'steps.json').write_text(json.dumps(walk.records, indent=2) + '\n')
             print('%d %s: %s (%s s)%s' % (n, kind, row['outcome'], row['seconds'],
                                           '' if row['outcome'] == 'PASS' else ' - ' + LINK.sub('<link>', row['detail'])[:300]), flush=True)
-            if row['outcome'] == 'FAIL' and not item.get('allow_fail'):
+            if row['outcome'] == 'FAIL' and not forgiven:
                 ok = False
                 break
     except errors as exc:

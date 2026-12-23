@@ -170,20 +170,27 @@ class Approval(unittest.TestCase):
     ITEM = {'approve': 'Yes, please publish it.', 'link': 'guest', 'shown': ['Studio floor plans', 'Priya Nair']}
 
     def walk(self, before, replies, published=()):
-        """A walk whose last reply is BEFORE. REPLIES are Rich's next ones; PUBLISHED[n] says whether
-        RichMeet's record shows a publication once n messages have been sent."""
+        """A walk whose last reply is BEFORE. REPLIES are Rich's next ones; PUBLISHED lists what RichMeet's
+        folder shows: (n, link) went up once n messages have been sent, (n, None) ended in an error, and a
+        plain n is (n, LINK)."""
         w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         w.links, w.out, w.last_reply, w.publish_seen, w.vm, w.state, self.sent = {}, Path(tmp.name), before, 0, 'offline', '/s', []
+        w.seen = set()
 
         def told(n, text):
             w.last_reply = replies[len(self.sent)]
             self.sent.append(text)
             return {'said': text, 'reply': w.last_reply}
         w.told = told
-        rows = lambda: [[100 + i, 'publish', 'publish', 'ok', 5] for i in published if i <= len(self.sent)]
-        patcher = patch.object(walk, 'guest', side_effect=lambda *a: json.dumps(rows()))
+        events = [p if isinstance(p, tuple) else (p, LINK) for p in published]
+
+        def store(*a):
+            there = [(i, link) for i, (n, link) in enumerate(events) if n <= len(self.sent)]
+            return json.dumps({'rows': [[100 + i, 'publish', 'publish', 'ok' if link else 'error', 5] for i, link in there],
+                               'up': {'ref%d' % i: link for i, link in there if link}})
+        patcher = patch.object(walk, 'guest', side_effect=store)
         patcher.start()
         self.addCleanup(patcher.stop)
         return w
@@ -244,6 +251,33 @@ class Approval(unittest.TestCase):
         w.rich_again = lambda: False
         with self.assertRaisesRegex(walk.StepFailed, 'published nothing'):
             w.approve(1, self.ITEM)
+
+    def test_one_yes_is_for_one_meeting(self):
+        other = LINK[:-1] + 'z'
+        for published, said in (([(1, LINK), (1, other)], 'published 2 times'), ([(1, LINK), (1, LINK)], 'published 2 times'),
+                                ([(1, LINK), (1, None)], 'published 2 times'), ([(1, other)], 'not the one of the meeting')):
+            with self.assertRaisesRegex(walk.NotApproved, said):
+                self.walk(REVIEW, ['Published: ' + LINK], published=published).approve(1, self.ITEM)
+        # An attempt that failed and was tried again is one meeting.
+        w = self.walk(REVIEW, ['Published: ' + LINK], published=[(1, None), (1, LINK)])
+        self.assertTrue(w.approve(1, self.ITEM)['same_link'])
+
+    def test_a_meeting_after_the_approved_one_fails(self):
+        w = self.walk(REVIEW, ['Published: ' + LINK, 'Moved.'], published=[1, (2, LINK[:-1] + 'z')])
+        w.approve(1, self.ITEM)
+        with self.assertRaisesRegex(walk.NotApproved, 'before the approval'):
+            w.step(2, {'say': 'Move it to 4 pm.'})
+
+    def test_what_went_up_is_read_from_richmeets_own_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            new, change, draft, gone = ('%s' % c * 32 for c in 'abcd')
+            for name, record in ((new, {'id': '1', 'link': LINK}), (change, {'publishedAs': new}), (draft, {'final': 1, 'cards': {}}),
+                                 (gone, {'canceled': True, 'link': LINK + 'x'}), ('health.json', [[5, 'publish', 'publish', 'ok', 1]])):
+                (Path(tmp) / name).write_text(json.dumps(record))
+            said = [json.loads(subprocess.run([sys.executable, '-c', walk.STORE, d], capture_output=True, text=True, check=True).stdout)
+                    for d in (tmp, tmp + '/none')]
+        self.assertEqual(said, [{'rows': [[5, 'publish', 'publish', 'ok', 1]], 'up': {new: LINK, change: LINK, gone: LINK + 'x'}},
+                                {'rows': [], 'up': {}}])
 
     def test_the_ways_rich_asked_in_the_first_walks(self):
         for text in ('Shall I publish it? Once it is published I\'ll give you the link.', 'Publish it?',
@@ -346,6 +380,11 @@ class NothingLeftUp(unittest.TestCase):
         gone = {'meetings': [{'name': 'a', 'canceled_by': 'the walk', 'status': '410'}]}
         self.assertEqual(self.richmeet(gone, published=Mock(return_value=[2000])), 1)
         self.assertEqual(self.richmeet(gone, published=Mock(side_effect=RuntimeError('no guest'))), 1)
+
+    def test_no_step_may_be_allowed_to_publish_without_approval(self):
+        plan = [{'say': 'x', 'allow_fail': True}]
+        for exc, code in ((walk.StepFailed('no reply'), 0), (walk.NotApproved('published'), 1)):
+            self.assertEqual(self.richmeet({'meetings': []}, plan=plan, step=Mock(side_effect=exc)), code)
 
     def test_a_run_that_fails_halfway_still_cancels(self):
         gone = {'meetings': [{'name': 'a', 'status': '410'}]}
