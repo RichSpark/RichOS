@@ -216,6 +216,27 @@ def _conversation():
     return esc.conversation() if esc else None
 
 
+def foreign(owner):
+    """In an app conversation: is work of the conversation `owner` somebody else's? What it is
+    for, its command and its reason are then not told here, only that it is other work and for
+    how long. Never in a terminal; work that names no conversation is somebody else's."""
+    here = _conversation()
+    return here is not None and (not here or owner != here)
+
+
+def _process_conversation(pid):
+    """The app conversation a process was started for, from its environment; "" when unknown."""
+    try:
+        import agent_hold  # noqa: WPS433 (sibling module in scripts/lib)
+        env = dict(item.split(b"=", 1) for item in agent_hold._environment(int(pid)) or [] if b"=" in item)
+        entity, thread = (env.get(name, b"").decode("utf-8", "replace").strip()
+                          for name in (b"RICHOS_APP_ENTITY", b"RICHOS_APP_THREAD"))
+    except Exception:  # noqa: BLE001: an unreadable process is somebody else's
+        return ""
+    esc = _escalations()
+    return esc.conversation_id(entity, thread) if esc and entity and thread else ""
+
+
 def _waiter_from_cwd(cwd):
     """The teammate's name when the process runs in a teammate workspace
     (`.../<repo>-wt/<name>/...` or `.claude/worktrees/<name>`), else the cwd."""
@@ -748,6 +769,7 @@ def vm_facts(root, table, waits):
                       "pid": int(pid) if pid and pid_alive(pid) else None,
                       "since": rec.get("since") if isinstance(rec, dict) else None,
                       "purpose": str(rec.get("purpose") or "") if isinstance(rec, dict) else "",
+                      "conversation": str(rec.get("conversation") or "") if isinstance(rec, dict) else "",
                       "state": str(rec.get("state") or "") if isinstance(rec, dict) else ""})
     guests = []
     run = os.path.join(root, "run")
@@ -783,6 +805,7 @@ def vm_facts(root, table, waits):
                     s["pid"] = w["pid"]
                     s["since"] = w["since"]
                     s["purpose"] = s["purpose"] or short(w["command"], 80)
+                    s["conversation"] = w.get("conversation") or ""
                     s["holder_waiting"] = w
     lines = []
     for s in slots:
@@ -792,6 +815,9 @@ def vm_facts(root, table, waits):
         if not mine and len([x for x in slots if x["pid"]]) == 1:
             mine = [g for g in guests if not g["slot"]]
         held_for = minutes(now - s["since"]) if isinstance(s.get("since"), (int, float)) else "an unknown time"
+        if foreign(s["conversation"]):
+            lines.append("%s: in use by other work for %s." % (s["name"], held_for))
+            continue
         who = "%s held by pid %d for %s (%s)" % (s["name"], s["pid"], held_for, s["purpose"] or "no purpose recorded")
         if s.get("holder_waiting"):
             hw = s["holder_waiting"]
@@ -832,6 +858,9 @@ def vm_facts(root, table, waits):
                           for s in slots)
                and not (len([x for x in slots if x["pid"]]) == 1 and not g["slot"])]
     for g in unowned:
+        if foreign(""):
+            lines.append("a guest is booted by other work for %s." % minutes(now - g["booted"]))
+            continue
         lines.append("guest %s is booted (%s ago, guest CPU %s) with no holder record: an older checkout's "
                      "run-walk.py holds guest.lock without writing one, or it was booted outside a slot." % (
                          g["vm"], minutes(now - g["booted"]),
@@ -854,7 +883,9 @@ def cpu_facts(table, top=5):
     cores = os.cpu_count() or 1
     head = "the Mac is using about %.0f%% of %d cores (ps %%CPU, summed); the largest users right now:" % (
         total / cores, cores)
-    return [head] + ["pid %d at %.0f%% CPU for %s: %s" % (p.pid, p.cpu, minutes(p.age), short(p.command))
+    return [head] + ["other work at %.0f%% CPU for %s" % (p.cpu, minutes(p.age))
+                     if foreign("") and foreign(_process_conversation(p.pid)) else
+                     "pid %d at %.0f%% CPU for %s: %s" % (p.pid, p.cpu, minutes(p.age), short(p.command))
                      for p in rows]
 
 

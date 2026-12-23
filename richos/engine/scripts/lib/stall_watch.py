@@ -550,6 +550,8 @@ def look(src, now, session_id, th=None, due=True):
                 slot_waiter_pids.add(int(w.get("pid")))
             except (TypeError, ValueError):
                 pass
+            if w.get("conversation") and resource_waits.foreign(w["conversation"]):
+                continue                   # another app conversation's run: its own watcher tells it
             since = w.get("since") if isinstance(w.get("since"), (int, float)) else now
             # A teammate the lead holds is not waiting in line (resource_waits.py,
             # A HELD AGENT IS NOT WAITING IN LINE); its clock resumes on RESUME.
@@ -711,6 +713,8 @@ def _proof_stall(src, reg, w, holders, slots, now, th, table):
         hsince = h.get("since") if isinstance(h.get("since"), (int, float)) else now
         desc = "%s (pid %s, %s) for %s since %s" % (hname or h.get("waiter") or "?", h.get("pid"),
                                                     _proc_words(h.get("pid"), table), span(now - hsince), hhmm(hsince))
+        if resource_waits.foreign(h.get("conversation") or ""):
+            desc = "other work for %s since %s" % (span(now - hsince), hhmm(hsince))
         held.append(desc)
         if hname and hname == who:
             mine.append((h, hhow))
@@ -756,7 +760,8 @@ def _proof_stall(src, reg, w, holders, slots, now, th, table):
         lines.append("Mac CPU now: %.0f%% busy, at or over the %d%% line: another slot would not run faster" % (
             busy, CPU_LINE))
         action.append("reorder: defer or end the holder's run (%s), or tell %s to do other work meanwhile" % (
-            "; ".join("pid %s" % h.get("pid") for h in holders) or "no holder", who))
+            "; ".join("other work" if resource_waits.foreign(h.get("conversation") or "") else "pid %s" % h.get("pid")
+                      for h in holders) or "no holder", who))
     action.append("the whole line: python3 %s status" % ps)
     return [Stall(key, "WAIT", who, since, "waits for a proof-run slot", lines, action)]
 

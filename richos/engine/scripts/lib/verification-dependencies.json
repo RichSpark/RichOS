@@ -12994,8 +12994,8 @@
     },
     "scripts/lib/resource_waits.py": {
       "source": "scripts/lib/resource_waits.py",
-      "sha256": "b5fafb294397ced58e380b570fd5de86046bcbede51da434ed6c48e544638a42",
-      "evidence": "Stdlib reads private wait/slot/escalation JSON and native ps output. Only engine import is sibling escalations. Resource command strings are classified as data; wait writer loops over supplied file existence, never invokes a VM or build. Renewed 2026-10-11 (zach-opus-heldwait1, a held agent is not waiting in line): collect() also imports its sibling agent_hold.py and calls only records() and history(), which read the hold records (held/*.json) and hold-history.jsonl in the agent-hold state directory (RICHOS_AGENT_HOLD_DIR, else CLAUDE_CONFIG_DIR or HOME .claude/state/agent-hold); read only, no signal, no execution and no config value. Narrowed 2026-10-11 (zach-opus-heldwait2): the edge names agent_hold.py#release, the reviewed node for records() and history(), not agent_hold.py's whole program, whose watchdog reaches the workspace recipient CLI that collect() never calls. Renewed 2026-12-23 (a wait belongs to its app conversation): the wait writer and collect() call escalations.conversation(), which reads only the environment (RICHOS_APP_ENTITY, RICHOS_APP_THREAD, RICHOS_APP_STATE). No configuration key, import or subprocess is added.",
+      "sha256": "5151508c804a1b8e37d6f61b01bca4715866bb450fde3c0e19a7eb84854c1c9b",
+      "evidence": "Stdlib reads private wait/slot/escalation JSON and native ps output. Only engine import is sibling escalations. Resource command strings are classified as data; wait writer loops over supplied file existence, never invokes a VM or build. Renewed 2026-10-11 (zach-opus-heldwait1, a held agent is not waiting in line): collect() also imports its sibling agent_hold.py and calls only records() and history(), which read the hold records (held/*.json) and hold-history.jsonl in the agent-hold state directory (RICHOS_AGENT_HOLD_DIR, else CLAUDE_CONFIG_DIR or HOME .claude/state/agent-hold); read only, no signal, no execution and no config value. Narrowed 2026-10-11 (zach-opus-heldwait2): the edge names agent_hold.py#release, the reviewed node for records() and history(), not agent_hold.py's whole program, whose watchdog reaches the workspace recipient CLI that collect() never calls. Renewed 2026-12-23 (a wait belongs to its app conversation): the wait writer and collect() call escalations.conversation(), which reads only the environment (RICHOS_APP_ENTITY, RICHOS_APP_THREAD, RICHOS_APP_STATE). No configuration key, import or subprocess is added. Renewed 2026-12-23 (another app conversation's run is only other work): foreign() compares the conversation a slot or wait record names with the caller's; for a busy process _process_conversation() calls agent_hold.py's _environment(), which reads that process's environment through sysctl, and only RICHOS_APP_ENTITY and RICHOS_APP_THREAD are used. No configuration key or subprocess is added.",
       "keys": [],
       "edges": [
         {
@@ -14669,8 +14669,8 @@
     },
     "scripts/lib/stall_watch.py#review-watch-helpers": {
       "source": "scripts/lib/stall_watch.py",
-      "sha256": "a96e3fac53ef110d72246beb5fb407f59e6b0f5b08beb423a887c55aac94001e",
-      "evidence": "Added 2026-10-09 (second review slice 4) for review_watch.py, which imports this module and uses its helpers; the --notice path stays bound by scripts/lib/stall_watch.py#notice. Module load: standard-library imports, the sibling imports resource_waits and escalations (neither reads configuration at import), constants. Helpers review_watch.py calls: hhmm, _env_float, _read_json/_write_json (JSON state files it names), _load (a module by fixed path, None when absent), Sources(engine_root) (loads mega-lander/workspaces.py by fixed path, loads richos/app/scripts/lib/proof_slots.py beside the engine without calling it, imports sibling agent_hold.py without calling it; reserve.py is loaded only by cpu_busy, which review_watch never calls), thresholds (environment STALL_WATCH_SILENT_MINUTES, STALL_WATCH_SELF_WAIT_MINUTES, STALL_WATCH_REPEAT_MINUTES and, through resource_waits.wait_minutes, RICHOS_RESOURCE_WAIT_MINUTES), _git_last_commit (git log -1 in the workspace), _transcript (workspaces.platform_agent_transcript), _try_lock/lock_held (flock on a named file), and in the monitor loop only session_alive_check (ps) and _nap. No orchestration.config read and no engine execution. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it. Renewed 2026-12-23: the escalation watch also asks escalations.claim_alarm() which app lead is told the cleanup alarm. No configuration key.",
+      "sha256": "daf3940633bcf9be98369045f2f84c3bfde24b322150da5d9d2de6ad3371a40b",
+      "evidence": "Added 2026-10-09 (second review slice 4) for review_watch.py, which imports this module and uses its helpers; the --notice path stays bound by scripts/lib/stall_watch.py#notice. Module load: standard-library imports, the sibling imports resource_waits and escalations (neither reads configuration at import), constants. Helpers review_watch.py calls: hhmm, _env_float, _read_json/_write_json (JSON state files it names), _load (a module by fixed path, None when absent), Sources(engine_root) (loads mega-lander/workspaces.py by fixed path, loads richos/app/scripts/lib/proof_slots.py beside the engine without calling it, imports sibling agent_hold.py without calling it; reserve.py is loaded only by cpu_busy, which review_watch never calls), thresholds (environment STALL_WATCH_SILENT_MINUTES, STALL_WATCH_SELF_WAIT_MINUTES, STALL_WATCH_REPEAT_MINUTES and, through resource_waits.wait_minutes, RICHOS_RESOURCE_WAIT_MINUTES), _git_last_commit (git log -1 in the workspace), _transcript (workspaces.platform_agent_transcript), _try_lock/lock_held (flock on a named file), and in the monitor loop only session_alive_check (ps) and _nap. No orchestration.config read and no engine execution. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it. Renewed 2026-12-23: the escalation watch also asks escalations.claim_alarm() which app lead is told the cleanup alarm. No configuration key. Renewed 2026-12-23: a proof-slot stall names another app conversation's run only as other work (resource_waits.foreign). No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -14696,8 +14696,8 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_slots.py",
-          "sha256": "a213f8699794e29ff095092cdcb551210da0a032e90d5d7b05515e5be0e8c905",
-          "evidence": "Sources() loads it by fixed path beside the engine (module level: standard-library imports and constants); review_watch.py never calls it. Bind against the current repository, never another worktree."
+          "sha256": "2b81ed09b2698a3d6e748c14813fa65713fd5d93d694f00a5bddb94dc21ac744",
+          "evidence": "Sources() loads it by fixed path beside the engine (module level: standard-library imports and constants); review_watch.py never calls it. Bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         }
       ]
     },
@@ -15488,61 +15488,61 @@
           "root": "repository",
           "path": "richos/engine/scripts/run-all-tests.sh",
           "sha256": "a7a8243142aa9182d7232b40dd0990325940af86e18ac367bcc5d600a384f9ea",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/ci-receipts.py",
           "sha256": "df136c1f95c415d9399526cc2c583275a1e86d8662088d156e95a847287b1973",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/cpu_policy.py",
           "sha256": "371b63d15a28ba5936d14e490b7262fe6d9f03c84288b598b08fe9285e5c05a1",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/mutation-harness.sh",
           "sha256": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/mobile/native-ios/Release/simulator-tests.sh",
           "sha256": "f30c320722096a5aab894c8a09dfbee059b655e1335ececebace5c8c560871db",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/run-tests.sh",
           "sha256": "4c6ee1f32abf495c657b6bf5a998bf8483d7fd5de99a9afca10bd86d99ce4d6a",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/ci-shard.sh",
           "sha256": "1ec3e1e5392155266b2a96202f7bf6b4ace328a4401ccc41aa7ce99aee2b6867",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/engine_pass.py",
           "sha256": "18dc3adfb27dc5cda1a37d3a5df8000e2c2bc1c51a5886f160e52ab51ff4444c",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/cpu_guard.py",
           "sha256": "a2ffcb1538ddd47a523a74a7fff453e7911c798c0b585f77ac2b303a600759a0",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/mobile/native-ios/bin/rios",
           "sha256": "d434c289014e53b6b48daee5a7b49ba6a5a7514bae9f1d0890213691813925a1",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
@@ -15554,7 +15554,7 @@
           "root": "repository",
           "path": "richos/engine/scripts/lib/testdevices.py",
           "sha256": "996d8a895941526d466b16e87ea84bc0087532b38e94c24aea36f176b5dc7775",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
@@ -15566,43 +15566,43 @@
           "root": "repository",
           "path": "richos/mobile/native-android/bin/randroid",
           "sha256": "c8451af8a82346b54ed3693ed15ff4ea43b7495c0113fd0f64aa45793559fb3c",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_evidence.py",
           "sha256": "05e3a7ff4b653031834f6772f8479e8a5184e8ca0761b4722bb2787c6bab2d31",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/worker_tokens.py",
           "sha256": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/proc_tree.py",
           "sha256": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/simulator_budget.py",
           "sha256": "0fa2cb40093d138564eddbf72e8a0008c31c12bfc26978c8d91a0fed12656298",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/testvm/reserve.py",
           "sha256": "302f2b3537facfd326054bd9c53b65ed7443a72eba8e426f3c10ba158c881413",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/native-work.py",
           "sha256": "f2c51021bb0597e92ad14f7cefd0a954a4587be2df2b0b90ebf78dd5dc1bd8d0",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
@@ -15614,7 +15614,7 @@
           "root": "repository",
           "path": "richos/engine/scripts/lib/operator_fences.py",
           "sha256": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
@@ -15719,13 +15719,13 @@
           "root": "repository",
           "path": "richos/app/scripts/lib/test_results.py",
           "sha256": "9790f38172be11848fbc50fc5fc387831f25a5bda49e877e1ed4aa59fb6fa0e2",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_slots.py",
-          "sha256": "a213f8699794e29ff095092cdcb551210da0a032e90d5d7b05515e5be0e8c905",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "sha256": "2b81ed09b2698a3d6e748c14813fa65713fd5d93d694f00a5bddb94dc21ac744",
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
@@ -15749,13 +15749,13 @@
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_evidence.py",
           "sha256": "05e3a7ff4b653031834f6772f8479e8a5184e8ca0761b4722bb2787c6bab2d31",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/testvm/reserve.py",
           "sha256": "302f2b3537facfd326054bd9c53b65ed7443a72eba8e426f3c10ba158c881413",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         }
       ]
     },
@@ -16452,8 +16452,8 @@
     },
     "scripts/lib/stall_watch.py#notice": {
       "source": "scripts/lib/stall_watch.py",
-      "sha256": "a96e3fac53ef110d72246beb5fb407f59e6b0f5b08beb423a887c55aac94001e",
-      "evidence": "--notice parses arguments and prints fixed text; its numbers are this file's constants or the STALL_WATCH_* and RICHOS_RESOURCE_WAIT_MINUTES environment overrides. It returns before the registry, the slot line or the CPU sampler is loaded. The module imports resource_waits.py, which reads no configuration at import. Renewed 2026-10-01: the module also imports escalations.py (the ESCALATION watch), which reads no configuration at import; --notice prints fixed text about it and reads neither the ledger nor any transcript. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it. Renewed 2026-12-23: the escalation watch also asks escalations.claim_alarm() which app lead is told the cleanup alarm. No configuration key.",
+      "sha256": "daf3940633bcf9be98369045f2f84c3bfde24b322150da5d9d2de6ad3371a40b",
+      "evidence": "--notice parses arguments and prints fixed text; its numbers are this file's constants or the STALL_WATCH_* and RICHOS_RESOURCE_WAIT_MINUTES environment overrides. It returns before the registry, the slot line or the CPU sampler is loaded. The module imports resource_waits.py, which reads no configuration at import. Renewed 2026-10-01: the module also imports escalations.py (the ESCALATION watch), which reads no configuration at import; --notice prints fixed text about it and reads neither the ledger nor any transcript. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it. Renewed 2026-12-23: the escalation watch also asks escalations.claim_alarm() which app lead is told the cleanup alarm. No configuration key. Renewed 2026-12-23: a proof-slot stall names another app conversation's run only as other work (resource_waits.foreign). No configuration key.",
       "keys": [],
       "edges": [
         {

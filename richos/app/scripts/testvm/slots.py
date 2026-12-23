@@ -377,6 +377,18 @@ def own_holder(paths, owner=None):
     return None
 
 
+def _conversation():
+    """The RichOS app conversation this run works for, '' in a terminal."""
+    rw = getattr(reserve, 'resource_waits', None)
+    return (rw._conversation() or '') if rw else ''
+
+
+def _foreign(owner):
+    """In an app conversation, another one's run: only that it is other work is told (resource_waits)."""
+    rw = getattr(reserve, 'resource_waits', None)
+    return bool(rw and rw.foreign(owner))
+
+
 def describe(path):
     """One slot, in words: free, admitting, running (whose, for how long), or an older checkout's."""
     if not is_held(path):
@@ -385,6 +397,8 @@ def describe(path):
     if not h.get('pid'):
         return f'{path.name}: held by an older checkout (no holder record)'
     minutes = (time.time() - h.get('since', time.time())) / 60
+    if _foreign(h.get('conversation', '')):
+        return f'{path.name}: in use by other work for {minutes:.1f} min'
     doing = 'admitting' if h.get('state') == 'admitting' else 'running'
     return f"{path.name}: {doing}, pid {h['pid']} for {minutes:.1f} min ({h.get('purpose') or 'a run'})"
 
@@ -476,7 +490,8 @@ def guest_slot(root=None, wait_seconds=0, purpose='', max_cpu=reserve.DEFAULT_MA
                 try:
                     busy = guests()
                     if len(busy) >= count:
-                        reason = f'{len(busy)} guest(s) already running ({", ".join(busy)})'
+                        reason = f'{len(busy)} guest(s) already running' + (
+                            '' if _foreign('') else f' ({", ".join(busy)})')
                         pause = CLONE_POLL_SECONDS
                     else:
                         sample = admit()
@@ -522,7 +537,8 @@ def guest_slot(root=None, wait_seconds=0, purpose='', max_cpu=reserve.DEFAULT_MA
             recorded.close()
     waited = clock() - started
     _write(handle, {'pid': os.getpid(), 'since': time.time(), 'purpose': purpose, 'slot': path.name,
-                    'state': 'running', 'owner': os.environ.get('RICHOS_AGENT_OWNER', '')})
+                    'state': 'running', 'owner': os.environ.get('RICHOS_AGENT_OWNER', ''),
+                    'conversation': _conversation()})
     previous = os.environ.get(ENV)
     os.environ[ENV] = str(path)
     # `waited` is time spent waiting for a slot or for admission; the checks themselves (one

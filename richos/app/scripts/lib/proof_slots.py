@@ -591,12 +591,18 @@ def status(d=None):
             "first": named, "holders": held, "waiting": waiting}
 
 
+def foreign(row):
+    """In a RichOS app conversation, another one's run: told only as other work (resource_waits)."""
+    return resource_waits is not None and resource_waits.foreign(row.get("conversation") or "")
+
+
 def describe_holders(rows, now=None):
     now = now or time.time()
     if not rows:
         return "no run holds a slot right now"
-    return "; ".join("%s (pid %s) for %s since %s" % (r.get("waiter", "?"), r.get("pid", "?"),
-                                                       _minutes(now - r.get("since", now)), _utc(r.get("since", now)))
+    return "; ".join("%s for %s since %s" % (
+                         "other work" if foreign(r) else "%s (pid %s)" % (r.get("waiter", "?"), r.get("pid", "?")),
+                         _minutes(now - r.get("since", now)), _utc(r.get("since", now)))
                      for r in rows)
 
 
@@ -608,7 +614,8 @@ def acquire(meta, wait_seconds=DEFAULT_WAIT_SECONDS, say=None, checks=0):
     TimeoutError, naming the holders, after `wait_seconds`."""
     say = say or (lambda line: None)
     d = directory()
-    meta = dict(meta, waiter=_waiter_name(), cwd=os.getcwd())
+    meta = dict(meta, waiter=_waiter_name(), cwd=os.getcwd(),
+                conversation=(resource_waits._conversation() if resource_waits else None) or "")
     borrowed = _borrowed(d)
     if borrowed is not None:
         return borrowed, 0.0
@@ -696,6 +703,9 @@ def print_status(s):
     if not s["holders"]:
         print("  holding: nobody")
     for h in s["holders"]:
+        if foreign(h):
+            print("  holding: slot %s  %s" % (h.get("slot", "?"), describe_holders([h], now)))
+            continue
         print("  holding: slot %s  %s (pid %s) for %s since %s" % (
             h.get("slot", "?"), h.get("waiter", "?"), h.get("pid", "?"), _minutes(now - h.get("since", now)),
             _utc(h.get("since", now))))
@@ -713,6 +723,9 @@ def print_status(s):
     if not s["waiting"]:
         print("  waiting: nobody")
     for w in s["waiting"]:
+        if foreign(w):
+            print("  waiting: #%d  %s" % (w["position"], describe_holders([w], now)))
+            continue
         print("  waiting: #%d  %s (pid %s) for %s since %s%s" % (
             w["position"], w.get("waiter", "?"), w.get("pid", "?"), _minutes(now - w.get("since", now)),
             _utc(w.get("since", now)), ("  checkout " + w["checkout"]) if w.get("checkout") else ""))

@@ -985,5 +985,88 @@ class NoticesBelongToTheirConversation(unittest.TestCase):
         self.assertNotIn("guard-reference-ledger.sh", told)
 
 
+    def test_who_holds_a_busy_resource_is_told_only_to_the_holders_own_conversation(self):
+        """A wait refused the turn end with the purpose of another company's test-VM run, or the
+        command and reason of its older run."""
+        testvm = ENGINE.parent / "app/scripts/testvm"
+        writer = """
+import fcntl, os, sys, time
+sys.path.insert(0, sys.argv[1])
+import slots, resource_waits as r
+from pathlib import Path
+kind, slot = sys.argv[2], Path(sys.argv[3])
+if kind == "waiter":
+    held = r.waiting(r.VM, "every slot is executing a run (%s)" % slots.describe_holders([slot]), waiter="worker-a")
+elif kind == "older":
+    lock = slot.open("w"); fcntl.flock(lock, fcntl.LOCK_EX)
+    held = r.waiting(r.CPU, "SECRET reason", holding=[slot], waiter="worker-b")
+else:
+    held = slots.guest_slot(purpose="SECRET purpose", guests=lambda: [], admit=lambda: {}, memory=lambda s, b: "")
+with held:
+    print("ready", flush=True)
+    sys.stdin.read()
+"""
+
+        def job(env, kind, slot):
+            child = subprocess.Popen([sys.executable, "-c", writer, str(testvm), kind, str(slot), "SECRET-command"],
+                                     env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            self.addCleanup(child.communicate)
+            self.addCleanup(child.kill)
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+
+        def refused(env, vm):
+            return self.turn_end({**env, "TESTVM_ROOT": str(vm), "RICHOS_RESOURCE_WAITS_NOW": str(time.time() + 1200)})
+
+        for kind, own in (("holder", "SECRET purpose"), ("older", "SECRET reason")):
+            for owner, waits in ((self.globex, self.acme), (self.acme, self.acme), (self.terminal, self.terminal)):
+                with self.subTest(kind=kind, own=owner is waits, terminal=owner is self.terminal):
+                    vm = self.root / f"vm-{kind}-{owner.get('RICHOS_APP_ENTITY')}"
+                    vm.mkdir()
+                    waits_dir = {"RICHOS_WAITS_DIR": str(vm / "waits"), "TESTVM_ROOT": str(vm)}
+                    job({**owner, **waits_dir}, kind, vm / "guest.lock")
+                    job({**waits, **waits_dir}, "waiter", vm / "guest.lock")
+                    if waits is self.terminal:
+                        told = subprocess.run(["/bin/bash", str(ENGINE / "scripts/hooks/guard-resource-waits.sh")],
+                                              input=json.dumps({"hook_event_name": "Stop", "session_id": "terminal-1",
+                                                                "cwd": str(self.coordination)}), text=True,
+                                              capture_output=True, timeout=60, env={
+                                                  **waits, **waits_dir, "RICHOS_ENTITY_ROOT": str(self.coordination),
+                                                  "RICHOS_RESOURCE_WAITS_NOW": str(time.time() + 1200)}).stderr
+                    else:
+                        told = refused({**waits, **waits_dir}, vm)
+                    self.assertIn("worker-a has waited", told)
+                    if owner is waits:
+                        self.assertIn(own, told)
+                    else:
+                        self.assertNotIn("SECRET", told)
+                        self.assertIn("in use by other work for", told)
+
+    def test_what_uses_the_cpu_is_named_only_to_the_conversation_that_runs_it(self):
+        """The CPU refusal lists the largest processes on the Mac with their commands."""
+        child = subprocess.Popen([sys.executable, "-c", "print('up', flush=True); import sys; sys.stdin.read()"],
+                                 env=self.globex, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.communicate)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline().strip(), "up")
+        facts = "import sys, resource_waits as r; pid = int(sys.argv[1]); " \
+                "print(r.cpu_facts({pid: r.Proc(pid, 1, 300, 90.0, 'SECRET-command')})[-1])"
+        told = {name: subprocess.run([sys.executable, "-c", facts, str(child.pid)], env=env, text=True,
+                                     capture_output=True, cwd=ENGINE / "scripts/lib", timeout=30).stdout.strip()
+                for name, env in (("acme", self.acme), ("globex", self.globex), ("terminal", self.terminal))}
+        named = f"pid {child.pid} at 90% CPU for 5 min: SECRET-command"
+        self.assertEqual(told, {"acme": "other work at 90% CPU for 5 min", "globex": named, "terminal": named})
+
+    def test_a_proof_run_waiting_in_line_names_another_conversations_run_only_as_other_work(self):
+        """The line's text is the reason of the wait, which the turn-end refusal repeats."""
+        line = "import sys, time, proof_slots as p; now = time.time(); " \
+               "print(p.describe_holders([{'waiter': 'SECRET', 'pid': 7, 'since': now - 60, " \
+               "'conversation': sys.argv[1]}], now))"
+        owner = Path(self.globex["RICHOS_WORKSPACES_DIR"]).name
+        for env, named in ((self.acme, False), (self.globex, True), (self.terminal, True)):
+            told = subprocess.run([sys.executable, "-c", line, owner], env=env, text=True, capture_output=True,
+                                  cwd=ENGINE.parent / "app/scripts/lib", timeout=30).stdout
+            self.assertTrue(told.startswith("SECRET (pid 7) for 60 s" if named else "other work for 60 s"), told)
+
+
 if __name__ == "__main__":
     unittest.main()
