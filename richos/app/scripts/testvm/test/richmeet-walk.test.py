@@ -387,6 +387,7 @@ class UsedRichMeet(unittest.TestCase):
             return {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': command}}]}}
         with tempfile.TemporaryDirectory() as tmp:
             w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
+            w.a, w.shot = SimpleNamespace(turn_within=-1), Mock()
             w.out, w.pull_projects, w.calls = Path(tmp), Mock(), [('earlier', self.ASK, 10000), ('new', self.ASK, 30000)]
             record('old.jsonl', said(11), ran('richos-service workspace calendar-event'))
             record('new.jsonl', said(31), ran('cat app/richmeet.md'))
@@ -394,6 +395,13 @@ class UsedRichMeet(unittest.TestCase):
                 w.richmeet()
             record('old.jsonl', said(11), ran('cat app/richmeet.md'))
             self.assertEqual(w.richmeet(), [('earlier', True), ('new', True)])
+            # "I'm on it" first: what he does when he comes back counts.
+            record('old.jsonl', said(11))
+            w.a.turn_within = 60
+            w.pull_projects.side_effect = None
+            with patch.object(update.time, 'sleep', lambda s: record('old.jsonl', said(11), ran('cat app/richmeet.md'))):
+                self.assertEqual(w.richmeet(), [('earlier', True), ('new', True)])
+            w.a.turn_within, w.pull_projects.side_effect = -1, None
             # Asked before the send only, so no record holds the answer: not a pass either.
             record('old.jsonl', said(9), ran('cat app/richmeet.md'))
             record('new.jsonl', said(9), ran('cat app/richmeet.md'))

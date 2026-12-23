@@ -37,7 +37,7 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
             conversation; then each --ask-new in a new one. Every ask leaves <name>-processes.txt:
             the claude processes and the instructions they run on.
   richmeet  every question above that asks for a video call was worked on with RichMeet: Claude's own
-            record of that conversation shows a command that names it. A conversation the previous
+            record of that conversation shows a command that names it, waited for as long as an answer. A conversation the previous
             build started can go on without what the candidate added, and still answer
 
 No step approves a RichMeet meeting. Whatever happens, an interruption included, the walk ends by
@@ -55,6 +55,7 @@ import json
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -131,7 +132,10 @@ def used_richmeet(folder, words, sent):
     for file in sorted(Path(folder).rglob('*.jsonl')):
         asked, used = [], False
         for line in file.read_text().splitlines():
-            row = json.loads(line)
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue  # Claude is still writing it
             content = (row.get('message') or {}).get('content')
             parts = [{'type': 'text', 'text': content}] if isinstance(content, str) else content or []
             for part in parts:
@@ -329,15 +333,22 @@ done
         return row
 
     def pull_projects(self):
+        shutil.rmtree(self.out / 'native-projects', ignore_errors=True)
         subprocess.run([str(HERE / 'guest.sh'), self.vm, '--pull', self.home + '/.claude/projects', str(self.out / 'native-projects')],
                        capture_output=True, timeout=300)
 
     def richmeet(self):
         if not self.calls:
             return 'no question asked for a video call, so this walk says nothing about RichMeet'
-        self.pull_projects()
-        rows = [(where, used_richmeet(self.out / 'native-projects', words, sent)) for where, words, sent in self.calls]
-        without = [where for where, used in rows if not used]
+        end = time.monotonic() + self.a.turn_within  # Rich may have said "I'm on it" and come back later
+        while True:
+            self.pull_projects()
+            rows = [(where, used_richmeet(self.out / 'native-projects', words, sent)) for where, words, sent in self.calls]
+            without = [where for where, used in rows if not used]
+            if not without or time.monotonic() > end:
+                break
+            time.sleep(10)
+        self.shot('richmeet.png')
         if without:
             raise StepFailed('asked for a video call, Rich did not use RichMeet in: ' + '; '.join(without))
         return rows
