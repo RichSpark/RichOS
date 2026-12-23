@@ -19,7 +19,8 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
   {"approve": TEXT, "link": NAME, "shown": [WORDS, ...], "times": [TIME, ...]}
                                      Rich's last reply must be the review: it shows every one of WORDS
                                      (the title, the guest, the time), no clock time that is not one of
-                                     TIMES (its start and end, "3:00 pm") and asks for the go-ahead. The
+                                     TIMES (its start and end, "3:00 pm"; [] for a call right now, whose
+                                     end nobody named: any time passes) and asks for the go-ahead. The
                                      draft RichMeet holds must have no other guest and no other end. When it
                                      only says he is on it, the review he comes back with is waited for;
                                      so is the link, after the yes. Only with the review on screen is
@@ -48,6 +49,12 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      "No microphone", offer no "Try again", and stay as it is when
                                      either is pressed
   {"browser": LABEL}                 a frame and the text of the browser's front page as it stands
+  {"press": BUTTON, "shows": TEXT}   the first button in RichOS whose name contains BUTTON pressed; TEXT must
+                                     be on screen within 20 s
+  {"dark": true or false}            the guest's appearance; RichOS and Safari follow it from then on
+  {"job": TEXT, "clear_within": S}   a message Rich hands to Stu: the line about the running assignment must
+                                     be there, Rich must come back, and S seconds after his last message
+                                     the line must be gone. What it said and how long it stayed is recorded
 Any step takes "allow_fail": true: a failure is recorded and the walk goes on, except as said above.
 
 THE SCREEN IS WATCHED for the whole walk: a frame every 3 s in the guest (screen/, named by guest
@@ -125,7 +132,8 @@ print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}
 '''
 KINDS = {'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
-         'devices': {'devices', 'shot'}}
+         'devices': {'devices', 'shot'}, 'press': {'press', 'shows'}, 'dark': {'dark'}, 'job': {'job', 'clear_within'}}
+CHIP = '. Open the work summary.'  # how the assignment line's accessible name ends (ui/main.js renderDrillChip)
 AFTER_JOIN = (3, 8, 15, 30)
 ADDRESS_FIELD = 'WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD'
 ASKERS = 'SecurityAgent|universalAccessAuthWarn|UserNotificationCenter|CoreServicesUIAgent|coreautha'
@@ -153,8 +161,14 @@ def plan_problems(path):
             if key in ('new_chat', 'reopen'):
                 if item[key] is not True:
                     bad.append('step %d: "%s" must be true' % (n, key))
+            elif key == 'dark':
+                if not isinstance(item[key], bool):
+                    bad.append('step %d: "dark" must be true or false' % n)
+            elif key == 'clear_within':
+                if isinstance(item[key], bool) or not isinstance(item[key], (int, float)) or item[key] <= 0:
+                    bad.append('step %d: "clear_within" must be a number of seconds above 0' % n)
             elif key in ('shown', 'times'):
-                if not isinstance(item[key], list) or not item[key] or not all(isinstance(w, str) and w.strip() for w in item[key]):
+                if not isinstance(item[key], list) or (key == 'shown' and not item[key]) or not all(isinstance(w, str) and w.strip() for w in item[key]):
                     bad.append('step %d: "%s" must be a non-empty list of the words the review must show' % (n, key))
                 elif key == 'times' and not all(re.fullmatch(r'\d{1,2}:\d\d [ap]m', w) for w in item[key]):
                     bad.append('step %d: "times" are written like "3:00 pm"' % n)
@@ -226,7 +240,7 @@ def review_problem(reply, item, review=None):
     missing = [w for w in item['shown'] if plain(w) not in plain(reply)]
     if missing:
         return 'Rich\'s reply before the yes does not show ' + ', '.join(json.dumps(w) for w in missing)
-    wrong = other_times(reply, item['times'])
+    wrong = item['times'] and other_times(reply, item['times'])
     if wrong:
         return 'Rich\'s reply before the yes shows another time than was asked for: ' + ', '.join(wrong)
     if review and dates(review) and dates(reply) - dates(review):
@@ -247,7 +261,7 @@ def draft_problem(draft, item, before=None, review=None):
     others = [g for g in draft['guests'] if not any(plain(g) in plain(w) for w in item['shown'])]
     if others:
         return 'the meeting has a guest nobody asked for: ' + ', '.join(others)
-    if other_times(draft['end'], item['times']):
+    if item['times'] and other_times(draft['end'], item['times']):
         return 'the meeting ends at %s, which nobody asked for' % draft['end']
     if before:
         for key, what in (('end_at', 'end'), ('guests', 'guest list'), ('title', 'title'), ('opening', 'opening')):
@@ -661,6 +675,71 @@ class RichMeetWalk(conversation.ConversationWalk):
         except StepFailed:
             return False
 
+    def press_in_app(self, item):
+        """A button of RichOS pressed as the mouse does, and what must be on screen after it."""
+        self.press(item['press'])
+        end = time.monotonic() + 20
+        while not (self.shows_text(item['shows']) or self.present(item['shows'])):
+            if time.monotonic() > end:
+                raise StepFailed('"%s" was pressed and "%s" is not on screen 20 s later' % (item['press'], item['shows']))
+            time.sleep(1)
+        time.sleep(2)  # it scrolls there
+        return {'pressed': item['press'], 'shows': item['shows']}
+
+    def shows_text(self, text):
+        try:
+            return bool(self.ax('find', '--value', text, '--contains', '--first'))
+        except StepFailed as exc:
+            if conversation.adopt_walk.axwait.not_yet(exc, 'find'):
+                return False
+            raise
+
+    def dark(self, item):
+        conversation.adopt_walk.command([HERE / 'ax.sh', self.vm, 'tell application "System Events" to tell appearance '
+                                         'preferences to set dark mode to ' + str(item['dark']).lower()], 60)
+        time.sleep(3)
+        return {'dark': item['dark']}
+
+    def chip(self):
+        """What the line about running work says ("1 assignment starting"), None when it is not there."""
+        wait = conversation.adopt_walk.axwait
+        for attempt in range(4):
+            try:
+                found = self.ax('find', '--title', CHIP, '--contains', '--first')
+                break
+            except StepFailed as exc:
+                if wait.no_answer(exc) and attempt < 3:
+                    time.sleep(2)
+                elif wait.no_answer(exc) or not wait.not_yet(exc, 'find'):
+                    raise  # an app that did not answer has not said the line is gone
+                else:
+                    return None
+        return next((n['title'].split(CHIP)[0] for n in found if CHIP in str(n.get('title'))), None)
+
+    def job(self, n, item):
+        row = self.unprompted(n, item['job'])
+        said, replies = [self.chip()], [row['reply']]
+        while self.rich_again():
+            replies.append(self.last_reply)
+            came, end = self.last_turn[1], time.monotonic() + item['clear_within']
+            while True:
+                line = self.chip()
+                gone = round((self.clock() - came) / 1000, 1)
+                if line != said[-1]:
+                    said.append(line)
+                if line is None:
+                    self.unapproved()
+                    if said == [None]:
+                        raise StepFailed('no assignment line was seen, so nothing says that it goes away')
+                    return {**row, 'reply': self.last_reply, 'replies': replies, 'line': said, 'line_gone_after_s': gone}
+                if time.monotonic() > end:
+                    break
+                time.sleep(2)
+            # Another message of his may still be the result; without one the line outlived the job.
+        if len(replies) == 1:
+            raise StepFailed('Rich did not come back with the result of the job')
+        raise StepFailed('the line still says "%s" more than %g s after Rich\'s last message' % (said[-1], item['clear_within']))
+
     def new_chat(self):
         title = 'New chat in ' + self.a.company
         self.wait_for(title)
@@ -710,7 +789,11 @@ class RichMeetWalk(conversation.ConversationWalk):
             return self.unprompted(n, item['confirm']) if asks(self.last_reply) else {'not_sent': 'Rich asked nothing'}
         if kind == 'browser':
             return {'page': self.look(item['browser'])[1]}
-        if kind in ('join', 'gone', 'devices'):
+        if kind == 'job':
+            return self.job(n, item)
+        if kind == 'press':
+            return self.press_in_app(item)
+        if kind in ('join', 'gone', 'devices', 'dark'):
             return getattr(self, kind)(item)
         return getattr(self, kind)()
 
@@ -756,7 +839,7 @@ def main():
             try:
                 row['evidence'] = walk.step(n, item)
                 row['outcome'] = 'PASS'
-                claim = false_invitation(walk.last_reply) if kind in ('say', 'approve', 'confirm') else None
+                claim = false_invitation(walk.last_reply) if kind in ('say', 'approve', 'confirm', 'job') else None
                 if claim:
                     row['false_claim'], ok = claim, False
                     print('%d RICH SAYS WHAT IS NOT TRUE, no invitation was sent: %s' % (n, LINK.sub('<link>', claim)[:300]), flush=True)
