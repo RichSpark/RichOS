@@ -2370,6 +2370,53 @@ fn native_app_message_ids(path:&Path)->Result<std::collections::HashSet<String>,
     Ok(ids)
 }
 
+// Use the installer's versioned target, as setup::claude_detail does. Avoid a
+// second provider process on the startup path. The flag is documented in our
+// 2.1.263 measurements. An unknown flag would prevent the handshake entirely.
+fn supports_prompt_snapshot(bin: &Path) -> bool {
+    let target = std::fs::read_link(bin).ok();
+    let path = target.as_deref().unwrap_or(bin);
+    if target.is_none() && !path.parent().is_some_and(|p| p.ends_with("versions")) {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|v| v.to_str()) else { return false };
+    let mut parts = name.split('.');
+    let mut number = || parts.next()?.parse::<u32>().ok();
+    let (Some(major), Some(minor), Some(patch)) = (number(), number(), number()) else { return false };
+    parts.next().is_none() && (major, minor, patch) >= (2, 1, 263)
+}
+
+fn session_args(
+    bin: &Path, session_id: &str, resume: Option<&Path>, standing: Option<(&Path, &Path)>,
+    profile: Option<&crate::engine_profile::EngineProfile>, role: LeaseRole,
+) -> Vec<String> {
+    let role_name = match role { LeaseRole::Conversation => "rich", LeaseRole::Work => "stu" };
+    let mut args = match standing {
+        Some((definition, skills)) if profile.is_some() || definition == skills.join(format!("agents/{role_name}.md")) => {
+            let mut args = child_args(session_id);
+            args.extend(["--agent".into(), format!("{}:{role_name}", crate::skills::PLUGIN_NAME), PLUGIN_DIR.into(), skills.display().to_string()]);
+            args
+        }
+        Some((doctrine, skills)) => chat_child_args(session_id, doctrine, skills),
+        None => child_args(session_id),
+    };
+    if let Some(path) = resume {
+        let position = args.iter().position(|arg|arg=="--session-id").expect("native arguments carry their session identity");
+        args[position] = "--resume".into();
+        args[position+1] = path.to_string_lossy().into_owned();
+    }
+    // The selected model, at the effort chosen for its row on that model (its recommended
+    // level when nobody chose one).
+    args.extend(lease_model_args(role, profile));
+    // Keep the transcript on resume, while loading this installation's instructions.
+    if supports_prompt_snapshot(bin) {
+        args.extend(["--system-prompt-snapshot".into(), "off".into()]);
+    } else {
+        eprintln!("[richos] Claude Code version older than 2.1.263 or unknown. Using its default prompt behavior.");
+    }
+    args
+}
+
 impl NativeClient {
     /// Spawn `claude`, run the `initialize` handshake, and return a client whose session id
     /// is already known.
@@ -2395,24 +2442,8 @@ impl NativeClient {
         let app_message_ids=match &remembered {Some((_,path))=>native_app_message_ids(path)?,None=>Default::default()};
         let session_id = remembered.as_ref().map(|(session,_)|session.clone())
             .unwrap_or_else(||uuid::Uuid::new_v4().to_string());
-        let role_name = match role { LeaseRole::Conversation => "rich", LeaseRole::Work => "stu" };
-        let mut args = match standing {
-            Some((definition, skills)) if profile.is_some() || definition == skills.join(format!("agents/{role_name}.md")) => {
-                let mut args = child_args(&session_id);
-                args.extend(["--agent".into(), format!("{}:{role_name}", crate::skills::PLUGIN_NAME), PLUGIN_DIR.into(), skills.display().to_string()]);
-                args
-            }
-            Some((doctrine, skills)) => chat_child_args(&session_id, doctrine, skills),
-            None => child_args(&session_id),
-        };
-        if let Some((_, path)) = &remembered {
-            let position = args.iter().position(|arg|arg=="--session-id").expect("native arguments carry their session identity");
-            args[position] = "--resume".into();
-            args[position+1] = path.to_string_lossy().into_owned();
-        }
-        // The selected model, at the effort chosen for its row on that model (its recommended
-        // level when nobody chose one).
-        args.extend(lease_model_args(role, profile));
+        let mut args = session_args(bin, &session_id, remembered.as_ref().map(|(_, path)| path.as_path()),
+            standing, profile, role);
         let search_endpoint = if role == LeaseRole::Conversation && onboarding.is_some() {
             profile.and_then(|profile| profile.search_binding.as_ref()
                 .and_then(|binding| crate::search_tools::issue_for_conversation(binding, &profile.state)))
@@ -7907,6 +7938,41 @@ printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"remaini
     }
 
     // ---- the undocumented flag, and the loud-failure contract -------------------------
+
+    #[test]
+    fn session_args_refresh_rich_and_stu_on_start_and_resume() {
+        let skills = Path::new("installed plugin");
+        let bin = Path::new("claude/versions/2.1.356");
+        let transcript = Path::new("saved thread.jsonl");
+        for (role, name) in [(LeaseRole::Conversation, "rich"), (LeaseRole::Work, "stu")] {
+            let agent = skills.join(format!("agents/{name}.md"));
+            for resume in [None, Some(transcript)] {
+                let args = session_args(bin, "new", resume, Some((&agent, skills)), None, role);
+                let (flag, value) = if resume.is_some() { ("--resume", "saved thread.jsonl") } else { ("--session-id", "new") };
+                assert!(args.windows(2).any(|pair| pair == [flag, value]));
+                assert!(args.windows(2).any(|pair| pair[0] == "--agent" && pair[1] == format!("{}:{name}", crate::skills::PLUGIN_NAME)));
+                assert!(args.windows(2).any(|pair| pair == ["--system-prompt-snapshot", "off"]), "{role:?} {flag}");
+            }
+        }
+    }
+
+    #[test]
+    fn session_args_keep_older_and_unknown_launchers_compatible() {
+        for name in ["versions/2.1.262", "versions/2.1", "versions/2.1.300-beta", "versions/2.1.300.1", "bin/claude"] {
+            let args = session_args(Path::new(name), "new", None, None, None, LeaseRole::Conversation);
+            assert!(!args.iter().any(|arg| arg == "--system-prompt-snapshot"), "{name}");
+        }
+        assert!(supports_prompt_snapshot(Path::new("versions/2.1.263")));
+        assert!(supports_prompt_snapshot(Path::new("versions/2.2.0")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_args_recognize_the_installer_symlink() {
+        let link = fixture_root().join(uuid::Uuid::new_v4().to_string());
+        std::os::unix::fs::symlink("../share/claude/versions/2.1.356", &link).unwrap();
+        assert!(supports_prompt_snapshot(&link));
+    }
 
     #[test]
     fn args_always_carry_the_permission_flag() {
