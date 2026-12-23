@@ -1969,6 +1969,89 @@ async function main() {
     await page.close();
   });
 
+  await run.check("the saved calendar receipt keeps the new time and hides a RichMeet link used as a location", async () => {
+    const page = await open("light",{calendarAccounts:["owner@example.test"],calendarCanEdit:true});
+    const receipts = await page.evaluate(async () => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const before = {title:"Old name",start:"2026-12-18T09:00:00Z",end:"2026-12-18T09:30:00Z"};
+      const moved = {...before,start:"2026-12-18T10:00:00Z",end:"2026-12-18T10:30:00Z"};
+      const receipts = [];
+      for (const event of [moved,{...moved,title:"New name",location:"https://meet.richos.ceo/alex/qqqqq-wwwww"},
+          {...moved,title:"New name",location:"Room B"},{...before,title:"New name",location:"Room B"}]) {
+        bridge.invoke = async (cmd,args) => cmd !== "meeting_calendar_review" ? invoke(cmd,args) :
+          {stage:"ready",proposal:{before,event,action:"edit",account:"owner@example.test",guests:[]}};
+        const answer = document.createElement("div");
+        document.querySelector("#meeting-checks").before(answer);
+        window.RichTimeline.renderMarkdownInto(answer,"`brief-calendar " + String(receipts.length).repeat(64) + "`");
+        window.RichMeetingNotes.decorate(answer);
+        await new Promise(requestAnimationFrame);
+        receipts.push(answer.querySelector(".rb-l1").innerText);
+        answer.remove();
+      }
+      return receipts;
+    });
+    const when = receipts[0].split(" is now ")[1].slice(0,-1);
+    assert(when.includes(":"),"pure move includes time");
+    assertEqual(receipts[1],"Saved. New name is now " + when + ".");
+    assertEqual(receipts[2],"Saved. New name is now " + when + ", in Room B.");
+    assertEqual(receipts[3],"Saved. The event is now New name, in Room B.");
+    await page.close();
+  });
+
+  await run.check("only a successful calendar connection returns to the requesting chat, once", async () => {
+    for (const mode of ["connected","cancel","denied","leave","changed","settings"]) {
+      const page = await open("light",{});
+      await page.evaluate(() => {
+        const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+        window.connectTurns = [];
+        bridge.invoke = async (cmd,args) => {
+          if (cmd === "send_message") { window.connectTurns.push(args); return []; }
+          return invoke(cmd,args);
+        };
+        const answer = document.createElement("div");
+        answer.id = "calendar-return";
+        answer.className = "tl-turn";
+        answer.dataset.turnId = "source-turn";
+        document.querySelector("#meeting-checks").before(answer);
+        window.RichTimeline.renderMarkdownInto(answer,"`brief-calendar settings`");
+        window.RichMeetingNotes.decorate(answer);
+      });
+      const thread = await page.evaluate(()=>window.RichBriefThread());
+      await page.fill("#input","Keep this draft");
+      if (mode === "settings") {
+        await page.click("#nr-brief");
+        await page.click("#cc-settings");
+      } else await page.click("#calendar-return button");
+      await page.click("#bp-calendar");
+      await page.click(".rb-cal-source[data-src=google]");
+      await page.click(".rb-choice[data-access=read]");
+      assertEqual(await page.innerText("#bp-calendar"),"Cancel");
+      assertEqual(await page.evaluate(()=>window.connectTurns.length),0);
+      if (mode === "cancel") await page.click("#bp-calendar");
+      if (mode === "denied") await page.evaluate(()=>window.__RICHOS_MOCK__.meetingSet({calendarConnect:{vendor:"google",stage:"denied"}}));
+      if (mode === "leave") await page.click("#cc-return");
+      if (mode === "changed") await page.evaluate(()=>{window.RichBriefThread = () => "another";});
+      await page.evaluate(async () => {
+        const state = {calendarConnect:{stage:"idle"},calendarVendor:"google",calendarOff:false,
+          calendarAccounts:["private@example.test"],calendarCanEdit:false};
+        window.__RICHOS_MOCK__.meetingSet(state);
+        window.__RICHOS_MOCK__.meetingSet(state);
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      });
+      const turns = await page.evaluate(()=>window.connectTurns);
+      assertEqual(turns.length,mode === "connected" ? 1 : 0,mode);
+      if (mode === "connected") {
+        assertEqual(await page.evaluate(()=>document.body.dataset.page),"chats");
+        assertEqual(turns[0].threadId,thread);
+        assertEqual(turns[0].pressed,true);
+        assert(turns[0].text.endsWith("[source-turn]"),"bound to the original calendar request");
+        assert(!turns[0].text.includes("@") && turns[0].text.includes("read only"),"only the access level, never the address");
+        assertEqual(await page.inputValue("#input"),"Keep this draft");
+      }
+      await page.close();
+    }
+  });
+
   await run.check("RichMeet keeps the link above the calendar settings button", async () => {
     const page = await open("light",{});
     await page.evaluate(() => {

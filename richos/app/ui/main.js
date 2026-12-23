@@ -2167,13 +2167,19 @@ function reviveLiveTurns() {
 
 const STUCK_TO_BOTTOM_PX = 48;
 let followBottom = true;
+let lastPin = null;
+
+function pinConversationEnd() {
+  conversationEl.scrollTop = conversationEl.scrollHeight;
+  lastPin = { top: conversationEl.scrollTop, height: conversationEl.scrollHeight };
+}
 
 function atBottom() {
   return conversationEl.scrollHeight - conversationEl.scrollTop - conversationEl.clientHeight <= STUCK_TO_BOTTOM_PX;
 }
 
 function scrollToBottom() {
-  conversationEl.scrollTop = conversationEl.scrollHeight;
+  pinConversationEnd();
   followBottom = true;
   updateJumpButton();
 }
@@ -2194,7 +2200,7 @@ function jumpToLatest() {
   if (last && last.offsetHeight > conversationEl.clientHeight) {
     conversationEl.scrollTop = last.offsetTop - 24;
   } else {
-    conversationEl.scrollTop = conversationEl.scrollHeight;
+    pinConversationEnd();
   }
   updateJumpButton();
 }
@@ -2213,7 +2219,13 @@ const layoutKey = () => `${conversationEl.clientWidth}x${conversationEl.clientHe
 conversationEl.addEventListener("scroll", () => {
   const key = layoutKey(), resized = laidOut !== null && key !== laidOut;
   laidOut = key;
-  if (followBottom && resized) conversationEl.scrollTop = conversationEl.scrollHeight;
+  // A pending card can grow between our own scroll write and delivery
+  // of its scroll event. Only follow that growth at the exact position
+  // we set. A reader who moved up must keep control of the viewport.
+  const grewAtPin = lastPin && conversationEl.scrollTop === lastPin.top &&
+    conversationEl.scrollHeight > lastPin.height;
+  lastPin = null;
+  if (followBottom && (resized || grewAtPin)) pinConversationEnd();
   // §15: "while the user is at the bottom, follow streaming content; when the user scrolls
   // up, stop auto-following."
   else followBottom = atBottom();
@@ -2226,7 +2238,7 @@ if (window.ResizeObserver) {
   // Runs after layout and before paint, so the reader never sees the frame off the bottom.
   const keepBottom = new ResizeObserver(() => {
     laidOut = layoutKey();
-    if (followBottom) conversationEl.scrollTop = conversationEl.scrollHeight;
+    if (followBottom) pinConversationEnd();
     updateJumpButton();
   });
   keepBottom.observe(conversationEl);
@@ -2315,7 +2327,7 @@ function scheduleProse(messageId) {
     }
     proseDirty.clear();
     if (callQuestions.has(activeThreadId)) paintCallCoverage();
-    if (followBottom) conversationEl.scrollTop = conversationEl.scrollHeight;
+    if (followBottom) pinConversationEnd();
   });
 }
 
@@ -2418,7 +2430,7 @@ function flushRender() {
     conversationEl.scrollTop = want === null ? conversationEl.scrollHeight : want;
     followBottom = atBottom();
   } else if (followBottom) {
-    conversationEl.scrollTop = conversationEl.scrollHeight;
+    pinConversationEnd();
   } else {
     // Keep the same content under the CEO's eye when something above changed height.
     conversationEl.scrollTop = anchorTop + (conversationEl.scrollHeight - anchorHeight);
@@ -10358,6 +10370,25 @@ window.RichBriefOpenThread = async thread => {
   if (!threadRow(thread)) await refreshNavigation();
   if (ticket !== navTicket || !threadRow(thread)) throw Error("This conversation is unavailable.");
   await openThread(thread);
+};
+// Keep the handoff local to the button that started it. Navigation, another
+// request or switching companies must never redirect a delayed OAuth result.
+window.RichBriefCalendarReturn = (thread, request) => {
+  const ticket = navTicket, model = timelineModel, turns = model.turns.size;
+  const entity = activeContext?.entity_id;
+  const current = () => request && thread && thread === window.RichBriefThread() && !draftEntityId &&
+    ticket === navTicket && entity === activeContext?.entity_id && model === timelineModel &&
+    turns === model.turns.size && !anyLiveTurn() && !sendBlockedReason;
+  return canEdit => {
+    if (!current()) return;
+    window.RichNavRail.showPage("chats");
+    if (!current()) return;
+    const access = canEdit ? "changes require separate approval" : "read only";
+    // This is a button result. It carries neither account details nor consent.
+    void send("RichBrief connected the calendar (" + access + "). Continue the calendar request from this conversation. " +
+      "Connecting is not approval to send invitations or change events. Do not repeat completed steps." + " [" + request + "]",
+      { pressed: "Open RichBrief settings" });
+  };
 };
 window.RichBriefPrepare = (thread, text) => {
   if (thread !== window.RichBriefThread()) return;

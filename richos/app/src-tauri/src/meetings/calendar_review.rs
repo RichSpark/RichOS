@@ -80,15 +80,8 @@ fn review(
         return Err(CLOSED.into());
     }
     let turn = binding["turn_id"].as_str().ok_or(CLOSED)?;
-    let messages = m
-        .app
-        .state::<crate::AppState>()
-        .reader
-        .snapshot()
-        .ledger()
-        .messages(thread)
-        .map_err(|_| CLOSED)?;
-    if !in_conversation(&messages, turn, id, &record["instruction"]) {
+    let reader = m.app.state::<crate::AppState>().reader.snapshot();
+    if !bound_card(reader.ledger(), thread, &entity, turn, id, &record["instruction"]) {
         return Err(CLOSED.into());
     }
     let mut key = id.to_owned();
@@ -230,6 +223,53 @@ pub async fn meeting_calendar_review(
     .map_err(|_| CLOSED.to_string())?
 }
 
+fn bound_card(
+    ledger: &richos_core::ledger::Ledger,
+    thread: &str,
+    company: &str,
+    turn: &str,
+    id: &str,
+    digest: &Value,
+) -> bool {
+    let Ok(binding) = ledger.thread_binding(thread) else { return false };
+    if binding.entity_id().as_str() != company { return false; }
+    let Ok(messages) = ledger.messages_scoped(&binding) else { return false };
+    if in_conversation(&messages, turn, id, digest) {
+        return true;
+    }
+
+    // A button press has no user row. Permit only the specific calendar return
+    // attached to the originating, still-visible request and reply.
+    // Showing the card is separate from claiming it with an explicit click.
+    let Some(at) = messages.iter().position(|r| r.turn_id == turn && r.role == "assistant") else {
+        return false;
+    };
+    let Some(pressed) = ledger.turn(turn) else { return false };
+    let Some(source) = pressed.user_text
+        .strip_prefix("RichBrief connected the calendar (changes require separate approval). Continue the calendar request from this conversation. Connecting is not approval to send invitations or change events. Do not repeat completed steps. [")
+        .and_then(|value| value.strip_suffix(']'))
+    else { return false };
+    if !pressed.pressed || pressed.source != richos_core::ledger::Source::Text
+        || *digest != format!("{:x}", Sha256::digest(pressed.user_text.as_bytes()))
+        || !messages[at].text.contains(&format!("`brief-calendar {id}`"))
+    {
+        return false;
+    }
+
+    // The user can press an earlier settings button. Find the exact source
+    // in the scoped history, even when other turns arrived in the meantime.
+    messages[..at].windows(2).any(|pair| {
+        let (request, reply) = (&pair[0], &pair[1]);
+        request.turn_id == source && request.role == "user"
+            && reply.turn_id == source && reply.role == "assistant"
+            && reply.text.split("`brief-calendar ").skip(1).any(|part| {
+                let Some((kind, _)) = part.split_once('`') else { return false };
+                matches!(kind, "settings" | "disconnected" | "read-only")
+                    || (kind.len() == 64 && kind.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
+    })
+}
+
 fn in_conversation(
     messages: &[richos_core::ledger::Message],
     turn: &str,
@@ -251,6 +291,65 @@ fn in_conversation(
 mod tests {
     use super::*;
     use richos_core::ledger::Message;
+
+    #[test]
+    fn calendar_return_belongs_to_one_real_user_request() {
+        use richos_core::{
+            cognition::MockCognition,
+            entity::{Entity, EntityId, EntityRegistry},
+            ledger::{Ledger, Source},
+            spine::Spine,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let mut initial = Ledger::open(&path).unwrap();
+        let other = initial.create_thread("Other chat", &EntityId::parse("company").unwrap()).unwrap();
+        let foreign = initial.record_prompt_received(
+            &initial.thread_binding(&other).unwrap(), "A separate request", Source::Text
+        ).unwrap();
+        initial.mark_turn_started(&foreign, "other-session").unwrap();
+        initial.append_assistant_delta(&foreign, "`brief-calendar settings`", 0).unwrap();
+        initial.complete_turn(&foreign, "end_turn").unwrap();
+        let mut spine = Spine::new(initial);
+        spine.set_entity_registry(EntityRegistry::new(vec![
+            Entity::new("company", "Company", &["/fixture/company"]).unwrap(),
+        ]).unwrap());
+        let thread = spine.create_thread("Planning", &EntityId::parse("company").unwrap()).unwrap();
+        let id = "a".repeat(64);
+        let card = format!("`brief-calendar {id}`");
+        let previous = format!("`brief-calendar {}`", "b".repeat(64));
+        spine.attach_lease(Box::new(MockCognition::new("calendar", vec![
+            "`brief-calendar settings`", "An unrelated answer.", &card, &card, &previous, &card, &card,
+        ])));
+        let prior = spine.submit_prompt_to(&thread, "Move planning to 3 PM", Source::Text).unwrap();
+        let text = format!("RichBrief connected the calendar (changes require separate approval). Continue the calendar request from this conversation. Connecting is not approval to send invitations or change events. Do not repeat completed steps. [{prior}]");
+        spine.submit_prompt_to(&thread, "Another question", Source::Text).unwrap();
+        let turn = spine.submit_pressed_prompt_to(&thread, &text).unwrap();
+        let unrelated = spine.submit_pressed_prompt_to(&thread, "Start onboarding").unwrap();
+        let lost = spine.submit_prompt_to(&thread, "Change the location", Source::Text).unwrap();
+        let reconnect = text.replace(&prior, &lost);
+        let second = spine.submit_pressed_prompt_to(&thread, &reconnect).unwrap();
+        let wrong = text.replace(&prior, &foreign);
+        let crossing = spine.submit_pressed_prompt_to(&thread, &wrong).unwrap();
+        drop(spine);
+        let ledger = Ledger::open(&path).unwrap();
+        let digest = |s: &str| json!(format!("{:x}", Sha256::digest(s.as_bytes())));
+        let rows = ledger.messages(&thread).unwrap();
+        assert!(rows.iter().any(|r| r.turn_id == prior && r.role == "user"));
+        assert!(rows.iter().any(|r| r.turn_id == turn && r.role == "assistant" && r.text == card));
+        assert!(!rows.iter().any(|r| r.turn_id == turn && r.role == "user"));
+        assert!(!bound_card(&ledger, &thread, "other", &turn, &id, &digest(&text)));
+        assert!(!bound_card(&ledger, "other", "company", &turn, &id, &digest(&text)));
+        assert!(!bound_card(&ledger, &thread, "company", &turn, "other", &digest(&text)));
+        assert!(!bound_card(&ledger, &thread, "company", &turn, &id, &digest("another")));
+        assert!(!bound_card(&ledger, &thread, "company", &unrelated, &id, &digest("Start onboarding")));
+        assert!(ledger.messages(&other).unwrap().iter().any(|r| r.turn_id == foreign && r.role == "user"));
+        assert!(rows.iter().any(|r| r.turn_id == crossing && r.text == card));
+        assert!(!bound_card(&ledger, &thread, "company", &crossing, &id, &digest(&wrong)));
+        assert!(bound_card(&ledger, &thread, "company", &turn, &id, &digest(&text)));
+        assert!(bound_card(&ledger, &thread, "company", &second, &id, &digest(&reconnect)));
+    }
 
     #[test]
     fn calendar_review_needs_the_original_request_and_its_completed_reply() {
