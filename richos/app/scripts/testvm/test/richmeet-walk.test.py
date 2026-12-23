@@ -922,7 +922,11 @@ class InTheApp(unittest.TestCase):
         w.press, w.present, w.shows_text = Mock(), Mock(return_value=False), Mock(return_value=True)
         with patch.object(walk.time, 'sleep'):
             w.press_in_app({'press': 'Open RichBrief settings', 'shows': 'Calendar'})
-            w.shows_text.return_value = False
+            w.press.assert_called_once_with('Open RichBrief settings', 'AXButton')
+            w.present = Mock(side_effect=lambda title, role='AXButton': role == 'AXCheckBox')
+            w.press_in_app({'press': 'Google Calendar', 'shows': 'What'})
+            w.press.assert_called_with('Google Calendar', 'AXCheckBox')
+            w.present, w.shows_text.return_value = Mock(return_value=False), False
             with patch.object(walk.time, 'monotonic', side_effect=[0, 21]), self.assertRaisesRegex(walk.StepFailed, 'not on screen'):
                 w.press_in_app({'press': 'Open RichBrief settings', 'shows': 'Calendar'})
 

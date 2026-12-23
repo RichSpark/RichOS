@@ -50,7 +50,7 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      either is pressed
   {"leave": LABEL}                   the guest who joined last presses Leave: the page offers it no more
   {"browser": LABEL}                 a frame and the text of the browser's front page as it stands
-  {"press": BUTTON, "shows": TEXT}   the first button in RichOS whose name contains BUTTON pressed; TEXT must
+  {"press": BUTTON, "shows": TEXT}   the first button or toggle in RichOS whose name contains BUTTON pressed; TEXT must
                                      be on screen within 20 s
   {"dark": true or false}            the guest's appearance; RichOS and Safari follow it from then on
   {"job": TEXT, "clear_within": S}   a message Rich hands to Stu: the line about the running assignment must
@@ -687,7 +687,8 @@ class RichMeetWalk(conversation.ConversationWalk):
 
     def press_in_app(self, item):
         """A button of RichOS pressed as the mouse does, and what must be on screen after it."""
-        self.press(item['press'])
+        # A choice that stays pressed (aria-pressed) is a check box to Accessibility.
+        self.press(item['press'], next((r for r in ('AXButton', 'AXCheckBox') if self.present(item['press'], r)), 'AXButton'))
         end = time.monotonic() + 20
         while not (self.shows_text(item['shows']) or self.present(item['shows'])):
             if time.monotonic() > end:
