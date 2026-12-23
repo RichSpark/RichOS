@@ -150,7 +150,8 @@ neither side can shorten the other:
     is the whole difference. Finding ZERO hatch ledgers is a hard failure, not
     an all-clear.
 
-  DISK SIDE — the entity's .claude/state and every teams directory are listed.
+  DISK SIDE — the entity's .claude/state, the machine's and every teams
+    directory are listed (in the RichOS app only the entity's: state_dirs_for).
     For the question this file asks, the disk side is COMPLETE BY
     CONSTRUCTION: a hatch that has never been used has no file, and a hatch
     that has never been used cannot have been used repeatedly. Any *.log /
@@ -670,10 +671,21 @@ def state_dirs_for(entity_root, teams_root, config_root=None):
     sandboxes CLAUDE_CONFIG_DIR precisely because reading the operator's real
     machine made a case go red with a count it had never written. Reaching for
     $HOME here would have re-opened that hole one directory over.
+
+    IN THE RICHOS APP, ONLY THE ENTITY'S OWN. There the entity root is the app's
+    coordination folder, where every guard the app runs logs its waivers. The
+    other two hold the terminal's rows, and a conversation was told of nine
+    waivers of guard-ci-red-lands.sh, a guard the app does not run. The rows of
+    the two machine-wide ledgers this file reads (ci-red-acks.log,
+    hook-inventory-acks.log) name a repository and no session, so none of them
+    could be shown to be the app's. The app sets RICHOS_APP_STATE on every
+    session it starts (engine_profile.rs configure); nothing else does.
     """
     dirs = []
     if entity_root:
         dirs.append(os.path.join(entity_root, ".claude", "state"))
+    if os.environ.get("RICHOS_APP_STATE"):
+        return dirs
     if config_root is None:
         config_root = (os.environ.get("CLAUDE_CONFIG_DIR")
                        or os.path.expanduser("~/.claude"))

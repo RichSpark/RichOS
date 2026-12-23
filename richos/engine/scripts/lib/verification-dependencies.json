@@ -352,8 +352,8 @@
     },
     "scripts/hooks/notice-waiver-repetition.py#discovery": {
       "source": "scripts/hooks/notice-waiver-repetition.py",
-      "sha256": "188985212f5fc3a780654aef38c53cac238dce4109685bcd7bdf1cee4797032a",
-      "evidence": "Source discovery scans script .sh/.py text and record discovery scans state logs. These functions neither execute discovered scripts nor read orchestration.config.",
+      "sha256": "a380227b2eea38ef7c66792537b591340d2affb773aa7b86b23061065f2721c9",
+      "evidence": "Source discovery scans script .sh/.py text and record discovery scans state logs. These functions neither execute discovered scripts nor read orchestration.config. Renewed 2026-12-23: with RICHOS_APP_STATE in the environment (a RichOS app session) only the entity's own state directory is read; no configuration key, import or subprocess is added.",
       "keys": [],
       "edges": [],
       "region": [
@@ -7809,8 +7809,8 @@
     },
     "scripts/hooks/notice-waiver-repetition.py": {
       "source": "scripts/hooks/notice-waiver-repetition.py",
-      "sha256": "188985212f5fc3a780654aef38c53cac238dce4109685bcd7bdf1cee4797032a",
-      "evidence": "Reviewed import/call inventory and all I/O boundaries: stdlib-only source discovery reads scripts as text, resolves ledger names with regex and dictionaries then reads state/teams logs. No source execution, config reader or subprocess. This suite supplies private engine/entity/config roots; CLI date is fixed for most cases, hook cases use wall clock. Since 2026-10-22 it also reads and rewrites waiver-repetition-memo-<seat>.json in the config root's state directory: the source scan and each ledger's analysis, reused only while every file read (path, inode, size, mtime_ns) and the analyzer itself are unchanged; not a ledger (.json is never scanned), no setting.",
+      "sha256": "a380227b2eea38ef7c66792537b591340d2affb773aa7b86b23061065f2721c9",
+      "evidence": "Reviewed import/call inventory and all I/O boundaries: stdlib-only source discovery reads scripts as text, resolves ledger names with regex and dictionaries then reads state/teams logs. No source execution, config reader or subprocess. This suite supplies private engine/entity/config roots; CLI date is fixed for most cases, hook cases use wall clock. Since 2026-10-22 it also reads and rewrites waiver-repetition-memo-<seat>.json in the config root's state directory: the source scan and each ledger's analysis, reused only while every file read (path, inode, size, mtime_ns) and the analyzer itself are unchanged; not a ledger (.json is never scanned), no setting. Renewed 2026-12-23: with RICHOS_APP_STATE in the environment (a RichOS app session) only the entity's own state directory is read; no configuration key, import or subprocess is added.",
       "keys": [],
       "edges": []
     },
@@ -7871,8 +7871,8 @@
     },
     "scripts/hooks/waiver-repetition.test.sh": {
       "source": "scripts/hooks/waiver-repetition.test.sh",
-      "sha256": "20384e76e4dd16fae33dce16a23c5d8e26d795f8b38d3b1d0d30a10ebcdce95a",
-      "evidence": "Full suite creates literal entity config, fake source guards and private ledgers under isolated CLAUDE_CONFIG_DIR. The fake guard source is analyzer data, never executed. Real hooks JSON is grep-checked for notice-waiver-repetition.sh. Nested fixed driver preserves the same fixture-only config obligations. Renewed 2026-10-01: RICHOS_ENTITY_ROOT and CLAUDE_PROJECT_DIR are unset and case 17 runs the hook from its unadopted directory, so no case can resolve the real engine as its entity; no new reader.",
+      "sha256": "e0734a828130ab5b7fe381f8d5c0c5fefb766d389da66a6ef43557ef9b6e8c38",
+      "evidence": "Full suite creates literal entity config, fake source guards and private ledgers under isolated CLAUDE_CONFIG_DIR. The fake guard source is analyzer data, never executed. Real hooks JSON is grep-checked for notice-waiver-repetition.sh. Nested fixed driver preserves the same fixture-only config obligations. Renewed 2026-10-01: RICHOS_ENTITY_ROOT and CLAUDE_PROJECT_DIR are unset and case 17 runs the hook from its unadopted directory, so no case can resolve the real engine as its entity; no new reader. Renewed 2026-12-23: RICHOS_APP_STATE is unset too, so the cases stay the terminal's when an app worker runs them.",
       "keys": [],
       "edges": [
         {
@@ -18568,7 +18568,7 @@
         "scripts/hooks/notice-unlanded-branches.sh": "2ff2ba6b4e2a14b587fa9ddfad1cf90c6d3e01595c90e586cb1da4414dad90a9",
         "scripts/hooks/notice-unstarted-rows.sh": "07fb570ca72fd131ba655842bb070f6677c4a64a2ee7b07ac41269882fd3cfbe",
         "scripts/hooks/notice-waiver-repetition.sh": "492e6039220508a4862908ce8a93c9c7f82e042e84b55e11cc0e6ab8a2f92dac",
-        "scripts/hooks/notice-waiver-repetition.py": "188985212f5fc3a780654aef38c53cac238dce4109685bcd7bdf1cee4797032a",
+        "scripts/hooks/notice-waiver-repetition.py": "a380227b2eea38ef7c66792537b591340d2affb773aa7b86b23061065f2721c9",
         "scripts/hooks/operator-claim.sh": "9e7feca8f62014f007f37cb96a4a8146358b42552b8964c22833585ad6442037",
         "scripts/hooks/release-land-leases.sh": "1a1822b5d4b615962ff9d418141d5002e264bd7200c701f1588aa6217202fef5",
         "scripts/hooks/release-shared-writes.sh": "85eecd0268985ea313d478aa5e508c46c827db34253df8cd5379bccf1744e4d9",
@@ -18905,12 +18905,12 @@
       ],
       "evidence": "Suite greps the raw hooks JSON for this literal script name; the nested mutation renames that registration. Binds every copied/executed helper and the driver.",
       "sources": {
-        "scripts/hooks/waiver-repetition.test.sh": "20384e76e4dd16fae33dce16a23c5d8e26d795f8b38d3b1d0d30a10ebcdce95a",
+        "scripts/hooks/waiver-repetition.test.sh": "e0734a828130ab5b7fe381f8d5c0c5fefb766d389da66a6ef43557ef9b6e8c38",
         "scripts/hooks/notice-waiver-repetition.sh": "492e6039220508a4862908ce8a93c9c7f82e042e84b55e11cc0e6ab8a2f92dac",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
         "scripts/lib/stop-hook-notice.sh": "36f88235559f112e27880bc78d8609976cd1cd2d6c7fe96f9c0eec7040544a9d",
-        "scripts/hooks/notice-waiver-repetition.py": "188985212f5fc3a780654aef38c53cac238dce4109685bcd7bdf1cee4797032a",
+        "scripts/hooks/notice-waiver-repetition.py": "a380227b2eea38ef7c66792537b591340d2affb773aa7b86b23061065f2721c9",
         "scripts/waiver-repetition-lint.sh": "03bba7c566c0b3348d91badad662f240b2da1085c80291bc34765418ce88adb0",
         "scripts/hooks/waiver-repetition.mutation.sh": "a767577b4b2a78dd280f9dd90a43359a1db4d0c19f3fb54a4f91351cd3df5403",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
@@ -19265,7 +19265,7 @@
         "scripts/lib/unstarted-rows.sh": "9e464447df24f370a6803610c9e0a7fafb336eda673dc2ff9527847cb79d3809",
         "scripts/lib/unstarted-rows.py": "80476a1bcc89496a0180bd5c5d773cda94989296bf9568997d6928e3d09de576",
         "scripts/hooks/notice-waiver-repetition.sh": "492e6039220508a4862908ce8a93c9c7f82e042e84b55e11cc0e6ab8a2f92dac",
-        "scripts/hooks/notice-waiver-repetition.py": "188985212f5fc3a780654aef38c53cac238dce4109685bcd7bdf1cee4797032a",
+        "scripts/hooks/notice-waiver-repetition.py": "a380227b2eea38ef7c66792537b591340d2affb773aa7b86b23061065f2721c9",
         "scripts/hooks/release-land-leases.sh": "1a1822b5d4b615962ff9d418141d5002e264bd7200c701f1588aa6217202fef5",
         "scripts/hooks/shell-evidence.sh": "3df2704fd0ba1f8788fee3d61a8196e1d3a4aeedff7f92bb3c76fbc91eb2dfd5",
         "scripts/hooks/shell-evidence.py": "56328138fd38e7217a4f7e2712dade2dc230e57573610ae103051f6a6bb4b0e8",

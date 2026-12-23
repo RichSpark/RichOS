@@ -871,6 +871,46 @@ class NoticesBelongToTheirConversation(unittest.TestCase):
         self.assertIn("worker-t has waited", listed)
         self.assertNotIn("worker-a", listed)
 
+    def test_repeated_waivers_told_in_the_app_are_the_apps_own(self):
+        """The notice also read the machine-wide state folder and Claude Code's team folders, where
+        the terminal's rows are: a conversation was told of nine waivers of guard-ci-red-lands.sh."""
+        home = self.root / "home/.claude"
+        app = dict(self.acme, CLAUDE_CONFIG_DIR=str(home))
+        terminal_repo = self.root / "terminal-repo"
+        terminal_repo.mkdir()
+        (terminal_repo / "orchestration.config").write_text("")
+        subprocess.run(["git", "init", "-q", str(terminal_repo)], check=True, capture_output=True)
+
+        def waive(folder, ledger, subject):
+            folder.mkdir(parents=True, exist_ok=True)
+            with (folder / ledger).open("a") as rows:
+                for ago in (2, 1, 0):
+                    day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - ago * 86400))
+                    rows.write(f"{day}T00:00:01Z\t{subject}\tthe same fictional reason is given again\n")
+
+        def terminal_turn_end(session):
+            done = subprocess.run(["/bin/bash", str(ENGINE / "scripts/hooks/notice-waiver-repetition.sh")],
+                                  input=json.dumps({"session_id": session, "hook_event_name": "Stop",
+                                                    "cwd": str(terminal_repo)}),
+                                  text=True, capture_output=True, env=self.terminal, cwd=terminal_repo, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout
+
+        waive(home / "state", "ci-red-acks.log", "example/product")
+        waive(home / "teams/session-terminal", "resume-acks.log", "to=worker-t")
+        waive(terminal_repo / ".claude/state", "model-ceiling-acks.log", "to=worker-t")
+        self.assertNotIn("REPEATED WAIVERS", self.turn_end(app))
+
+        waive(self.coordination / ".claude/state", "reference-ledger-acks.log", "to=worker-a")
+        told = self.turn_end(app)
+        self.assertIn("1 escape hatch was used over", told)
+        self.assertIn("guard-reference-ledger.sh (3x one reason", told)
+
+        told = terminal_turn_end("terminal-1")
+        for guard in ("guard-ci-red-lands.sh", "guard-resume-isolation.sh", "guard-model-ceiling.sh"):
+            self.assertIn(guard + " (3x one reason", told)
+        self.assertNotIn("guard-reference-ledger.sh", told)
+
 
 if __name__ == "__main__":
     unittest.main()
