@@ -143,9 +143,11 @@ impl Cognition for GatedReply {
         let finished=self.finished.clone();
         if std::mem::take(&mut self.first) {
             started().map_err(CognitionError::Protocol)?;
-            self.entered.send(()).unwrap();
+            let entered=self.entered.clone();
             let release=std::mem::replace(&mut self.release,mpsc::channel().1);
             Ok(richos_core::cognition::PendingReply::new(move |on| {
+                // From the reply's own wait, so a worker that takes the lock for its reply has it by now.
+                entered.send(()).unwrap();
                 // Hang guard: a positive channel release controls this reply.
                 release.recv_timeout(Duration::from_secs(30)).unwrap();
                 *finished.0.lock().unwrap()=true;
