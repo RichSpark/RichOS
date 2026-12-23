@@ -155,6 +155,13 @@ case "$CMD" in
     [ -n "$s" ] || exit 1
     printf '%s\n' "$s"
     exit 0 ;;
+  *"ln -sf "*"claude/versions/"*)
+    # The link the installer makes: what it points to is kept, as the guest would.
+    [ -n "${STUB_LINK_REFUSES:-}" ] || printf '%s' "$CMD" | sed -n "s/.*ln -sf '\([^']*\)'.*/\1/p" > "$STUB_CLAUDE_STATE.link"
+    exit 0 ;;
+  *"readlink "*)
+    cat "$STUB_CLAUDE_STATE.link" 2>/dev/null
+    exit 0 ;;
   *"--version"*)
     v="$(stub_claude_version)"
     [ -n "$v" ] || exit 1

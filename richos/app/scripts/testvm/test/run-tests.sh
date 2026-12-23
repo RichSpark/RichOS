@@ -824,7 +824,7 @@ sync_env() {  # the fixed half of every claude-sync invocation
     "TESTVM_HOST_CLAUDE=$TMP/hostbin/claude" \
     "TESTVM_GUEST_PUT=$TMP/guest-put.sh"
 }
-reset_guest_claude() { rm -f "$STUB_GUEST_FS/claude-state.sha" "$STUB_GUEST_FS/claude-state.version"; }
+reset_guest_claude() { rm -f "$STUB_GUEST_FS/claude-state.sha" "$STUB_GUEST_FS/claude-state.version" "$STUB_GUEST_FS/claude-state.link"; }
 
 t "app env: TESTVM_APP_ENV becomes --env pairs for the app's own RICHOS_ knobs, and nothing else passes"
   eq "$(app_env_args "")" ""
@@ -894,6 +894,20 @@ t "claude sync: a STALE guest binary is replaced, and the new version is the one
   # into ~/.local/share/claude/versions/<v> and it is the target that gets copied.
   has "$(cat "$TMP/put.stale")" "hostbin/claude"
   has "$(cat "$TMP/put.stale")" ".local/bin/claude.new"
+t_done
+
+t "claude sync: the guest's claude is a link to its version, as the installer leaves it, copied or not"
+  # RichOS reads the version from that link; a plain file makes the app leave out a flag.
+  make_host_claude 2.1.277
+  HSHA="$(shasum -a 256 "$TMP/hostbin/claude" | awk '{print $1}')"
+  for sha in deadbeef "$HSHA"; do
+    reset_guest_claude
+    env "TESTVM_HOST_CLAUDE=$TMP/hostbin/claude" "TESTVM_GUEST_PUT=$TMP/guest-put.sh" STUB_CLAUDE_SHA="$sha" STUB_CLAUDE_VERSION=2.1.277 "$TESTVM_DIR/claude-sync.sh" richos-test-a >/dev/null 2>&1; ok $?
+    eq "$(cat "$STUB_GUEST_FS/claude-state.link")" "/Users/admin/.local/share/claude/versions/2.1.277" # machine-path-exempt: isolated test VM account/path; never a customer default
+  done
+  reset_guest_claude
+  env "TESTVM_HOST_CLAUDE=$TMP/hostbin/claude" "TESTVM_GUEST_PUT=$TMP/guest-put.sh" STUB_LINK_REFUSES=1 STUB_CLAUDE_SHA="$HSHA" STUB_CLAUDE_VERSION=2.1.277 "$TESTVM_DIR/claude-sync.sh" richos-test-a >/dev/null 2>"$TMP/link.err"; no $? "a link that was not made must not exit 0"
+  has "$(cat "$TMP/link.err")" "REFUSED"
 t_done
 
 t "claude sync: a guest with NO claude gets one"
