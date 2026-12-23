@@ -255,17 +255,23 @@ LINE="$(printf '%s\n' "$SUMMARY" | sed -n '3,$p' | tr '\n' ' ' | sed 's/ *$//')"
 if [ "$KEY" = "clear" ]; then
     # CLEAR. Nothing is said unless the operator was previously told otherwise,
     # in which case he is owed the end of the story.
-    stop_notice_normal \
-        "ESCALATION WATCH: clear again — every teammate escalation has been acknowledged."
-    exit 0
+    OPERATOR_JSON="$(stop_notice_normal \
+        "ESCALATION WATCH: clear again — every teammate escalation has been acknowledged.")"
+    if [ -z "${RICHOS_APP_STATE:-}" ]; then
+        [ -z "$OPERATOR_JSON" ] || printf '%s\n' "$OPERATOR_JSON"
+        exit 0
+    fi
+    # In the RichOS app this Mac's cleanup alarm is not in the person's line, and one lead is
+    # still told it: the delivery below decides which (escalations.py claim_alarm).
+    LINE=""
+else
+    # TWO AUDIENCES, ONE JSON OBJECT. The operator's line comes from the notice
+    # ledger exactly as before (de-duplicated, louder with age). The MODEL's half —
+    # every NEW escalation, by id, teammate, title, state and question — is added by
+    # the predicate as hookSpecificOutput.additionalContext, the one Stop field that
+    # reaches the lead's context. See "DELIVERY" in scripts/lib/escalations.py.
+    OPERATOR_JSON="$(stop_notice_abnormal "$KEY" "$LINE")"
 fi
-
-# TWO AUDIENCES, ONE JSON OBJECT. The operator's line comes from the notice
-# ledger exactly as before (de-duplicated, louder with age). The MODEL's half —
-# every NEW escalation, by id, teammate, title, state and question — is added by
-# the predicate as hookSpecificOutput.additionalContext, the one Stop field that
-# reaches the lead's context. See "DELIVERY" in scripts/lib/escalations.py.
-OPERATOR_JSON="$(stop_notice_abnormal "$KEY" "$LINE")"
 
 set +e
 FINAL="$(printf '%s' "$INPUT" \
@@ -282,5 +288,5 @@ fi
 # DELIVERY BROKE. The operator still gets his line, and is told — every turn,
 # because there is no memory to de-duplicate a failure against — that the lead
 # was NOT told. Silence here would be the 2026-09-28 defect again.
-_shn_emit "$LINE | ESCALATION DELIVERY TO THE LEAD FAILED (exit $DRC): the model was not told about any new escalation this turn — run escalate.sh list."
+_shn_emit "${LINE:+$LINE | }ESCALATION DELIVERY TO THE LEAD FAILED (exit $DRC): the model was not told about any new escalation this turn — run escalate.sh list."
 exit 0

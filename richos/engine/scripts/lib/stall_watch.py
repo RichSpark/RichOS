@@ -1697,14 +1697,14 @@ def escalation_watch(src, now, sid, prev, th):
         if e.get("teammate") == "scratch-reaper":
             if reg is None:
                 reg = Registry(src)
-            if _esc_owner(src, reg, e, sid, cache) == "other":
+            if _esc_owner(src, reg, e, sid, cache) == "other" or not escalations.claim_alarm(k, sid):
                 continue                   # applies to old duplicate reminders as well as new issues
         w = woken.get(k)
         if w is None:
             since = _esc_since(e)
             # The backlog is SessionStart's and the Stop hook's, except this Mac's cleanup alarm
-            # in the app: no notice tells it there, so the one lead chosen above is told here,
-            # an alarm raised while RichOS was closed included.
+            # in the app: the one lead that claimed it above is told here, without waiting for its
+            # next turn end, an alarm raised while RichOS was closed included.
             if since is None or (since < start and not (
                     e.get("teammate") == escalations.CLEANUP_ALARM and os.environ.get(host_child.LEAD_ENV))):
                 continue

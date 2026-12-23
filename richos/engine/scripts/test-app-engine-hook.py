@@ -781,6 +781,7 @@ class NoticesBelongToTheirConversation(unittest.TestCase):
         return done.stdout + (done.stderr if done.returncode == 2 else "")
 
     def session_start(self, env, session):
+        """The terminal's SessionStart notice. The app does not register it."""
         done = subprocess.run(["/bin/bash", str(ENGINE / "scripts/hooks/session-start-escalations.sh")],
                               input=json.dumps({"session_id": session, "hook_event_name": "SessionStart",
                                                 "source": "startup", "cwd": str(self.coordination)}),
@@ -803,8 +804,9 @@ class NoticesBelongToTheirConversation(unittest.TestCase):
                 self.assertNotIn(name, text, where)
 
         for owner, env in (("acme", self.acme), ("globex", self.globex)):
+            # The app runs no escalation notice at session start (app-engine-hook.py): a conversation
+            # gets its escalations at the end of its first turn.
             only(owner, self.turn_end(env), owner + " at its turn end")
-            only(owner, self.session_start(env, env["RICHOS_SESSION_ID"]), owner + " at session start")
             only(owner, self.escalate(env, "list").stdout, owner + " in the list")
             # Its Rich closes its own and nobody else's, and is not shown a foreign one either.
             for other in set(ids) - {owner}:
@@ -823,7 +825,7 @@ class NoticesBelongToTheirConversation(unittest.TestCase):
 
     def test_an_escalation_is_still_there_for_its_conversation_in_a_new_session(self):
         """RichOS restarted, or the thread went on in a new session: another session id, the
-        same company and thread. Rows written before the ledger named the conversation too."""
+        same company and thread. It is told at the end of the new session's first turn. Rows written before the ledger named the conversation too."""
         new = self.raised(self.acme, "worker-a", "the invoice draft")
         old = self.raised(self.acme, "worker-a", "the older question")
         ledger = self.root / "home/.claude/state/escalations.jsonl"
@@ -839,14 +841,62 @@ class NoticesBelongToTheirConversation(unittest.TestCase):
         self.assertNotIn("esc-", self.turn_end(self.globex))
         self.assertNotIn("esc-", self.escalate(self.terminal, "list").stdout)
 
-    def test_the_cleanup_alarm_is_no_conversations_notice_but_its_lead_can_close_it(self):
-        """stall_watch.py tells it to one live app lead (stall-watch.test.sh, HostCleanupOwner)."""
+    def runs(self, env):
+        """This lead's session record, as the app's SessionStart writes it, over a live process."""
+        process = subprocess.Popen(["/bin/sleep", "300"])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        start = subprocess.run(["ps", "-o", "lstart=", "-p", str(process.pid)], text=True, capture_output=True,
+                               env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"}).stdout
+        sessions = Path(env["RICHOS_WORKSPACES_DIR"]) / "sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        (sessions / (env["RICHOS_SESSION_ID"] + ".json")).write_text(json.dumps(
+            {"session_id": env["RICHOS_SESSION_ID"], "pid": process.pid, "pid_start": " ".join(start.split())}))
+        return process
+
+    def watcher(self, env, now):
+        """One look of the stall watcher that only a running Stu job has, told the lead is this session."""
+        lead = Path(env["RICHOS_APP_STATE"]) / "stall-watch-lead" / (env["RICHOS_SESSION_ID"] + ".json")
+        lead.parent.mkdir(parents=True, exist_ok=True)
+        lead.write_text(json.dumps({"session": env["RICHOS_SESSION_ID"], "started": now}))
+        transcript = self.root / (env["RICHOS_SESSION_ID"] + "-watched.jsonl")
+        transcript.write_text("")
+        look = "import json, sys, stall_watch as s; " \
+               "print(json.dumps(s.escalation_watch(s.Sources(sys.argv[1]), float(sys.argv[2]), sys.argv[3], {}, " \
+               "s.thresholds())[0]))"
+        done = subprocess.run([sys.executable, "-c", look, str(ENGINE), str(now), env["RICHOS_SESSION_ID"]],
+                              env={**env, "RICHOS_WATCH_LEAD": str(lead), "STALL_WATCH_LEAD_TRANSCRIPT": str(transcript)},
+                              cwd=ENGINE / "scripts/lib", text=True, capture_output=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def told_lead(self, env):
+        """What one turn end gives the lead itself, not the person."""
+        out = self.turn_end(env)
+        return (json.loads(out).get("hookSpecificOutput") or {}).get("additionalContext", "") if out else ""
+
+    def test_the_cleanup_alarm_reaches_exactly_one_live_app_lead_without_a_stu_job(self):
+        """Only a Stu job has a stall watcher: a conversation without one no longer gave Rich this
+        Mac's cleanup alarm at all. Its teammates did not raise it, so nobody else is told."""
         alarm = self.raised(self.terminal, "scratch-reaper", "the scheduled cleanup")
-        self.assertNotIn(alarm, self.turn_end(self.globex))
+        first, _second = self.runs(self.acme), self.runs(self.globex)
+        self.assertIn(alarm, self.told_lead(self.acme))
+        self.assertNotIn(alarm, self.told_lead(self.acme), "told twice")
+        self.assertNotIn(alarm, self.told_lead(self.globex))
+        self.assertNotIn(alarm, self.watcher(self.globex, time.time()), "a Stu job elsewhere is told it too")
+        first.kill()
+        first.wait()
+        self.assertIn(alarm, self.told_lead(self.globex), "the one that was told it has ended")
         self.assertIn(alarm, self.session_start(self.terminal, "terminal-2"))
-        self.assertEqual(self.escalate(self.acme, "show", alarm).returncode, 0)
-        closed = self.escalate(self.acme, "ack", alarm, "--disposition", "Repaired; the next scheduled run is healthy.")
+        self.assertEqual(self.escalate(self.globex, "show", alarm).returncode, 0)
+        closed = self.escalate(self.globex, "ack", alarm, "--disposition", "Repaired; the next scheduled run is healthy.")
         self.assertEqual(closed.returncode, 0, closed.stderr)
+
+    def test_the_cleanup_alarm_a_stu_job_was_woken_with_is_no_other_leads(self):
+        alarm = self.raised(self.terminal, "scratch-reaper", "the scheduled cleanup")
+        self.runs(self.acme), self.runs(self.globex)
+        self.assertIn(alarm, self.watcher(self.acme, time.time()))
+        self.assertNotIn(alarm, self.told_lead(self.globex))
 
     def test_the_disk_notice_names_no_folder_of_another_conversation(self):
         """The scheduled cleanup's result is one file for the whole Mac, and the notice copied the

@@ -100,14 +100,18 @@ for every reader at once:
 
   in an app conversation  its own rows, whichever of its sessions raised them,
                           and nothing else. Not a row it cannot attribute.
+                          Told at the end of a session's first turn: the app
+                          runs no session-start notice.
   in a terminal           every row that no app conversation owns, so a later
                           terminal session still gets what an earlier one left
                           unanswered (the two days above).
 
 `ack` and `show` refuse a row the caller cannot see. The ONE exception is this
 Mac's own cleanup alarm (CLEANUP_ALARM), which no conversation raised: an app
-process can read and close it, and only stall_watch.py tells it there, to one
-live app lead. The turn-end and session-start notices leave it out in the app.
+process can read and close it, and exactly one live app lead is told it, the
+first to claim it (claim_alarm): at its turn end here, or woken by its stall
+watcher, which only a conversation with a running Stu job has. When that lead's
+session ends the next one is told. The person's own notice leaves it out.
 
 ===========================================================================
 WHAT AN ESCALATION IS, AND THE FIELD THAT SEPARATES IT FROM A STALL
@@ -207,11 +211,13 @@ failure that happened.
 """
 
 import argparse
+import fcntl
 import getpass
 import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 
@@ -352,11 +358,67 @@ def read_rows(path=None):
 
 
 def notice_rows(rows):
-    """What the turn-end and session-start notices may tell: in the app the cleanup alarm
-    is stall_watch.py's to tell, to one lead."""
+    """What the person's notice may tell: in the app the cleanup alarm is one lead's
+    (delivery_rows), and the disk notice already tells the person the condition."""
     if conversation() is None:
         return rows
     return [r for r in rows if r.get("teammate") != CLEANUP_ALARM]
+
+
+def _session_runs(session, registry):
+    """Does this app lead's session run? Read from its record in its conversation's registry
+    (workspaces.py save_session): no recorded end, and the same process, by its start time."""
+    try:
+        with open(os.path.join(registry, "sessions", session + ".json"), encoding="utf-8") as fh:
+            rec = json.load(fh)
+        if rec.get("ended_at") or not rec.get("pid_start"):
+            return False
+        start = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(rec["pid"]))], capture_output=True,
+                               text=True, timeout=5, env=dict(os.environ, LC_ALL="C", TZ="UTC0")).stdout
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
+        return False
+    return " ".join(start.split()) == rec["pid_start"]
+
+
+def claim_alarm(key, session):
+    """Is the app lead of `session` the one that is told the cleanup alarm `key`? The first to
+    ask is, and stays it while its session runs; then the next to ask. True for a terminal,
+    and when the claim cannot be kept: told twice, never lost."""
+    state = (os.environ.get("RICHOS_APP_STATE") or "").strip()
+    if not state or not session:
+        return True
+    try:
+        with open(os.path.join(state, "cleanup-alarm-leads.json"), "a+", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            fh.seek(0)
+            try:
+                claims = dict(json.loads(fh.read() or "{}"))
+            except (ValueError, TypeError):
+                claims = {}
+            held = claims.pop(key, None)
+            if isinstance(held, dict) and held.get("session") != session and _session_runs(
+                    str(held.get("session") or ""), str(held.get("registry") or "")):
+                return False
+            claims[key] = {"session": session, "registry": os.environ.get("RICHOS_WORKSPACES_DIR") or ""}
+            fh.seek(0)
+            fh.truncate()
+            json.dump(dict(list(claims.items())[-20:]), fh)
+    except OSError:
+        pass
+    return True
+
+
+def delivery_rows(rows, payload):
+    """What the turn end may tell the LEAD: in the app the cleanup alarm only when this lead
+    claims it, and never at a worker's own turn end."""
+    if conversation() is None:
+        return rows
+    payload = payload if isinstance(payload, dict) else {}
+    mine = set()
+    if not payload.get("agent_id"):
+        mine = {e["id"] for e in outstanding(rows) if e.get("teammate") == CLEANUP_ALARM
+                and claim_alarm(delivery_key(e), str(payload.get("session_id") or ""))}
+    return [r for r in rows if r.get("teammate") != CLEANUP_ALARM or r.get("id") in mine]
 
 
 def read_all(path=None):
@@ -1317,7 +1379,7 @@ def cmd_deliver(args):
     if rows is None:
         sys.stderr.write("escalations: the ledger at %s could not be read.\n" % ledger_path())
         return 2
-    context, note = deliver(payload, args.state_dir, notice_rows(rows))
+    context, note = deliver(payload, args.state_dir, delivery_rows(rows, payload))
     out = merge_stop_output(os.environ.get("ESCALATIONS_OPERATOR_JSON", ""), context, note)
     if out:
         print(out)

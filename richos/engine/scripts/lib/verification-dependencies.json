@@ -4440,8 +4440,8 @@
     },
     "scripts/lib/escalations.py": {
       "source": "scripts/lib/escalations.py",
-      "sha256": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
-      "evidence": "All commands read/write JSONL ledger rows and render strings using standard-library code. Ledger, actor and session paths come from explicit arguments/environment; the fields command reads only the JSON file named by --file. No orchestration.config reader, subprocess or engine import. Renewed 2026-12-23 (a row belongs to its app conversation): read_rows also takes the caller's conversation from the environment (RICHOS_APP_ENTITY, RICHOS_APP_THREAD, RICHOS_APP_STATE) and, for a row that names no conversation, reads the host's evidence/<session>/binding.json as data under RICHOS_APP_STATE or the app's folder under HOME. No configuration key, import or subprocess is added.",
+      "sha256": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
+      "evidence": "All commands read/write JSONL ledger rows and render strings using standard-library code. Ledger, actor and session paths come from explicit arguments/environment; the fields command reads only the JSON file named by --file. No orchestration.config reader, subprocess or engine import. Renewed 2026-12-23 (a row belongs to its app conversation): read_rows also takes the caller's conversation from the environment (RICHOS_APP_ENTITY, RICHOS_APP_THREAD, RICHOS_APP_STATE) and, for a row that names no conversation, reads the host's evidence/<session>/binding.json as data under RICHOS_APP_STATE or the app's folder under HOME. No configuration key, import or subprocess is added. Renewed 2026-12-23 (one app lead is told the cleanup alarm): with RICHOS_APP_STATE set, claim_alarm() keeps cleanup-alarm-leads.json there under flock, reads the claiming lead's sessions/<id>.json in the registry the claim names as data, and runs `ps -o lstart= -p PID` to see whether that process still runs. No configuration key or engine import is added.",
       "keys": [],
       "edges": []
     },
@@ -4778,8 +4778,8 @@
     },
     "scripts/hooks/notice-escalations.sh": {
       "source": "scripts/hooks/notice-escalations.sh",
-      "sha256": "af7a832d84cbb43d22bb5ea1cd15bdf1948c0c01978777797a5d407d7872d4eb",
-      "evidence": "Resolves adoption and reads the ledger through fixed escalations and stop-notice libraries. Payload and ledger fields are data, never sourced. Root presence is the only configuration dependency. Renewed 2026-09-28: the Stop path also calls escalations_deliver with the payload on stdin and a per-session delivered-set under the entity's .claude/state/stop-hook-notices; the payload's session id and transcript path are data.",
+      "sha256": "cdf4901b9667d73d782b973f9459a2e8fa8a7c1aa45a35cbf40dedcbb1edf6be",
+      "evidence": "Resolves adoption and reads the ledger through fixed escalations and stop-notice libraries. Payload and ledger fields are data, never sourced. Root presence is the only configuration dependency. Renewed 2026-09-28: the Stop path also calls escalations_deliver with the payload on stdin and a per-session delivered-set under the entity's .claude/state/stop-hook-notices; the payload's session id and transcript path are data. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7328,7 +7328,7 @@
     "scripts/hooks/guard-agent-state-claims.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-agent-state-claims.sh",
       "sha256": "2d07a3110b962c142d97522a9fee1fed62d4dfcedbb7c03c5d2661ffc0a98581",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7350,7 +7350,7 @@
     "scripts/hooks/guard-ci-turn-gate.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-ci-turn-gate.sh",
       "sha256": "e65b19ac6441e3f07454cfb99fe3a8b6ccc984539923caa91833cd464847347f",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7372,7 +7372,7 @@
     "scripts/hooks/guard-failure-type-answer.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-failure-type-answer.sh",
       "sha256": "2ee4e179524f1e1cb385c53c79ac20e7d2aedd103254b17b8925e86bbda31484",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7394,7 +7394,7 @@
     "scripts/hooks/guard-idle-land.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-idle-land.sh",
       "sha256": "69e83d9744a9fcd80febcb36dbfb61843687a3a11d307f75de2dd66930e26bb4",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7416,7 +7416,7 @@
     "scripts/hooks/guard-unresolved-claims.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-unresolved-claims.sh",
       "sha256": "4eb0f814ea6c25b9cfad486c570186035b1cb339e1734546a89e137c4896597d",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7438,7 +7438,7 @@
     "scripts/hooks/guard-workspace-gate.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-workspace-gate.sh",
       "sha256": "0b34b17587fe18c50647b01c01d6392bb4778ddcf30e6b71e506da3c27a55717",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7457,7 +7457,7 @@
     "scripts/hooks/notice-ceo-inputs-unheld.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-ceo-inputs-unheld.sh",
       "sha256": "fc44a75854df8c13eed1d926300a58e1d72ffd7c1136b18e99a1137daa1cf650",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7476,7 +7476,7 @@
     "scripts/hooks/notice-ceo-ruled-prose.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-ceo-ruled-prose.sh",
       "sha256": "c7d745cc6544f879eee24428b32ce8a964a217f36de7b27684b0d3cd190057f0",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7495,7 +7495,7 @@
     "scripts/hooks/notice-ceo-unasked.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-ceo-unasked.sh",
       "sha256": "52d450ac27edd0f0273cec160f006046e0524fd8d0c81b4a3f3943360b444843",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7513,8 +7513,8 @@
     },
     "scripts/hooks/notice-escalations.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-escalations.sh",
-      "sha256": "af7a832d84cbb43d22bb5ea1cd15bdf1948c0c01978777797a5d407d7872d4eb",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "sha256": "cdf4901b9667d73d782b973f9459a2e8fa8a7c1aa45a35cbf40dedcbb1edf6be",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7536,7 +7536,7 @@
     "scripts/hooks/notice-hook-staleness.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-hook-staleness.sh",
       "sha256": "5ea8010e9ffa6c2cbd47b2a32f715f68f86d5ec63a1a51c187d2eb7a10e94633",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7552,7 +7552,7 @@
     "scripts/hooks/notice-inflight-acks.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-inflight-acks.sh",
       "sha256": "b17504876f715a764cb28b656e0d1a50fdf16a18567e4c10bc7384382b0c4f7d",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7574,7 +7574,7 @@
     "scripts/hooks/notice-mechanical-findings.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-mechanical-findings.sh",
       "sha256": "b22d5adbc9e4927b792daf005ed4406136d742326512df5214b07227dea9b3c5",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7593,7 +7593,7 @@
     "scripts/hooks/notice-protected-ref-moves.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-protected-ref-moves.sh",
       "sha256": "a7d72e3c248439acf00ec585f442cd0d09385b691c041fcfb902578cebb4ac87",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7612,7 +7612,7 @@
     "scripts/hooks/notice-unasked-deferral.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-unasked-deferral.sh",
       "sha256": "7065cb110fe510258eb2de82cf05f50dcdd6bf282b674cecfcf4cfaa02154b18",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7631,7 +7631,7 @@
     "scripts/hooks/notice-unlanded-branches.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-unlanded-branches.sh",
       "sha256": "2ff2ba6b4e2a14b587fa9ddfad1cf90c6d3e01595c90e586cb1da4414dad90a9",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7650,7 +7650,7 @@
     "scripts/hooks/notice-unstarted-rows.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-unstarted-rows.sh",
       "sha256": "07fb570ca72fd131ba655842bb070f6677c4a64a2ee7b07ac41269882fd3cfbe",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7669,7 +7669,7 @@
     "scripts/hooks/notice-waiver-repetition.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-waiver-repetition.sh",
       "sha256": "492e6039220508a4862908ce8a93c9c7f82e042e84b55e11cc0e6ab8a2f92dac",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7688,7 +7688,7 @@
     "scripts/hooks/release-land-leases.sh#unadopted-stop": {
       "source": "scripts/hooks/release-land-leases.sh",
       "sha256": "1a1822b5d4b615962ff9d418141d5002e264bd7200c701f1588aa6217202fef5",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7707,7 +7707,7 @@
     "scripts/hooks/turn-manifest.sh#unadopted-stop": {
       "source": "scripts/hooks/turn-manifest.sh",
       "sha256": "614b8ab071bb6c3796d19d33623fc31cb79773328522fd394804f45dd570dc79",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -14669,8 +14669,8 @@
     },
     "scripts/lib/stall_watch.py#review-watch-helpers": {
       "source": "scripts/lib/stall_watch.py",
-      "sha256": "88de7909e7cf6e8d12daddfefbf8b608ba79726ac03509831cda03f3a711f13e",
-      "evidence": "Added 2026-10-09 (second review slice 4) for review_watch.py, which imports this module and uses its helpers; the --notice path stays bound by scripts/lib/stall_watch.py#notice. Module load: standard-library imports, the sibling imports resource_waits and escalations (neither reads configuration at import), constants. Helpers review_watch.py calls: hhmm, _env_float, _read_json/_write_json (JSON state files it names), _load (a module by fixed path, None when absent), Sources(engine_root) (loads mega-lander/workspaces.py by fixed path, loads richos/app/scripts/lib/proof_slots.py beside the engine without calling it, imports sibling agent_hold.py without calling it; reserve.py is loaded only by cpu_busy, which review_watch never calls), thresholds (environment STALL_WATCH_SILENT_MINUTES, STALL_WATCH_SELF_WAIT_MINUTES, STALL_WATCH_REPEAT_MINUTES and, through resource_waits.wait_minutes, RICHOS_RESOURCE_WAIT_MINUTES), _git_last_commit (git log -1 in the workspace), _transcript (workspaces.platform_agent_transcript), _try_lock/lock_held (flock on a named file), and in the monitor loop only session_alive_check (ps) and _nap. No orchestration.config read and no engine execution. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it.",
+      "sha256": "a96e3fac53ef110d72246beb5fb407f59e6b0f5b08beb423a887c55aac94001e",
+      "evidence": "Added 2026-10-09 (second review slice 4) for review_watch.py, which imports this module and uses its helpers; the --notice path stays bound by scripts/lib/stall_watch.py#notice. Module load: standard-library imports, the sibling imports resource_waits and escalations (neither reads configuration at import), constants. Helpers review_watch.py calls: hhmm, _env_float, _read_json/_write_json (JSON state files it names), _load (a module by fixed path, None when absent), Sources(engine_root) (loads mega-lander/workspaces.py by fixed path, loads richos/app/scripts/lib/proof_slots.py beside the engine without calling it, imports sibling agent_hold.py without calling it; reserve.py is loaded only by cpu_busy, which review_watch never calls), thresholds (environment STALL_WATCH_SILENT_MINUTES, STALL_WATCH_SELF_WAIT_MINUTES, STALL_WATCH_REPEAT_MINUTES and, through resource_waits.wait_minutes, RICHOS_RESOURCE_WAIT_MINUTES), _git_last_commit (git log -1 in the workspace), _transcript (workspaces.platform_agent_transcript), _try_lock/lock_held (flock on a named file), and in the monitor loop only session_alive_check (ps) and _nap. No orchestration.config read and no engine execution. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it. Renewed 2026-12-23: the escalation watch also asks escalations.claim_alarm() which app lead is told the cleanup alarm. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -16452,8 +16452,8 @@
     },
     "scripts/lib/stall_watch.py#notice": {
       "source": "scripts/lib/stall_watch.py",
-      "sha256": "88de7909e7cf6e8d12daddfefbf8b608ba79726ac03509831cda03f3a711f13e",
-      "evidence": "--notice parses arguments and prints fixed text; its numbers are this file's constants or the STALL_WATCH_* and RICHOS_RESOURCE_WAIT_MINUTES environment overrides. It returns before the registry, the slot line or the CPU sampler is loaded. The module imports resource_waits.py, which reads no configuration at import. Renewed 2026-10-01: the module also imports escalations.py (the ESCALATION watch), which reads no configuration at import; --notice prints fixed text about it and reads neither the ledger nor any transcript. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it.",
+      "sha256": "a96e3fac53ef110d72246beb5fb407f59e6b0f5b08beb423a887c55aac94001e",
+      "evidence": "--notice parses arguments and prints fixed text; its numbers are this file's constants or the STALL_WATCH_* and RICHOS_RESOURCE_WAIT_MINUTES environment overrides. It returns before the registry, the slot line or the CPU sampler is loaded. The module imports resource_waits.py, which reads no configuration at import. Renewed 2026-10-01: the module also imports escalations.py (the ESCALATION watch), which reads no configuration at import; --notice prints fixed text about it and reads neither the ledger nor any transcript. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it. Renewed 2026-12-23: the escalation watch also asks escalations.claim_alarm() which app lead is told the cleanup alarm. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -17181,7 +17181,7 @@
     "scripts/hooks/ass-kicker.sh#unadopted-stop": {
       "source": "scripts/hooks/ass-kicker.sh",
       "sha256": "24831455bd0e065a668efa891a3d51061e9c8edf6ad9a91c86f2470165f9bc4d",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -18248,7 +18248,7 @@
         "scripts/hooks/snapshot-agent-definitions.sh": "37080a33015c780667bacc7b8c92340da55bcd2a5022b2f37c3c5991003e7f3f",
         "scripts/hooks/session-start-escalations.sh": "ab5ded2d505e2b61f489b69bcfae85e017c005bfaa06c65e1bc4c4d9d6cea9ea",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
+        "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
         "scripts/hooks/snapshot-enforcing-hooks.sh": "d28c6b04b151715df3d6b286784df5b83b95eb6f7ce1be8ffdd48fa9a2ab45da",
         "scripts/hooks/session-start-ci-surface.sh": "4008c254ef4c8ea491b6e59ba13c4c9abf7c67a777eb94e1b19a62a8a72dddbf",
         "scripts/lib/ci_pause.py": "f41e86ea2b1aaa036c92eb44ddcb2fe2a6880724162561a5e31b84d556758693",
@@ -18325,7 +18325,7 @@
         "scripts/hooks/session-start-stdin.test.sh": "7fe7fa956e36b6d93e4ed748fd4c57a96199cbde01bbce0d12567513d2fecd5f",
         "scripts/hooks/session-start-escalations.sh": "ab5ded2d505e2b61f489b69bcfae85e017c005bfaa06c65e1bc4c4d9d6cea9ea",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
+        "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
         "scripts/hooks/snapshot-enforcing-hooks.sh": "d28c6b04b151715df3d6b286784df5b83b95eb6f7ce1be8ffdd48fa9a2ab45da",
         "scripts/hooks/session-start-ci-surface.sh": "4008c254ef4c8ea491b6e59ba13c4c9abf7c67a777eb94e1b19a62a8a72dddbf",
         "scripts/lib/ci_pause.py": "f41e86ea2b1aaa036c92eb44ddcb2fe2a6880724162561a5e31b84d556758693",
@@ -18530,7 +18530,7 @@
         "scripts/lib/ci-surface.py": "1f9db70f27901ad81502a653ef2bcf9e1a37a6cfde96ba4d69fe451bc38f23f4",
         "scripts/escalate.sh": "b3c8b3e5207d14ea166e6b39cf9bddf81895bd95374c472ecc62d7c6dad54b4a",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
+        "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
         "scripts/owned-state-checks/staging-current.sh": "f1de2edf6f6a329bbcf0a8684bf998cad00f26d6f09ff79edc0538957ba677e9",
         "scripts/unlanded-branches-lint.sh": "c65f6be6da126b18127b28f36860c213c9649e843831ae4c0ee1f393cc52971f",
         "scripts/owned-state-checks/registered-executables.py": "cc79f6eed01ccc73a862f201bfae2257d7f36e305c183a6d3095a3a2b6202421",
@@ -18558,7 +18558,7 @@
         "scripts/disk-watchdog.sh": "65357c5f834a262f6278c863eae50b1f0152dcedc74f441f262859b3d7b86041",
         "scripts/lib/disk-watchdog.py": "082c6b8655b282a308e47edcac86194d55f1ee7fc86cde84b4c2cf1c16e23669",
         "scripts/lib/foreign_app_data.py": "b679938f600d79f3c28aae63f8eb0ead0402d5bda2bfca6b185ed9e72c51790b",
-        "scripts/hooks/notice-escalations.sh": "af7a832d84cbb43d22bb5ea1cd15bdf1948c0c01978777797a5d407d7872d4eb",
+        "scripts/hooks/notice-escalations.sh": "cdf4901b9667d73d782b973f9459a2e8fa8a7c1aa45a35cbf40dedcbb1edf6be",
         "scripts/hooks/notice-hook-staleness.sh": "5ea8010e9ffa6c2cbd47b2a32f715f68f86d5ec63a1a51c187d2eb7a10e94633",
         "scripts/hooks/notice-protected-ref-moves.sh": "a7d72e3c248439acf00ec585f442cd0d09385b691c041fcfb902578cebb4ac87",
         "scripts/lib/protected-ref-moves.py": "e9eabe8c92572d0a08d03938b12d59cb407a6429cc41360b11fd3e70bf30975b",
@@ -18881,7 +18881,7 @@
         "scripts/disk-watchdog.sh": "65357c5f834a262f6278c863eae50b1f0152dcedc74f441f262859b3d7b86041",
         "scripts/lib/disk-watchdog.py": "082c6b8655b282a308e47edcac86194d55f1ee7fc86cde84b4c2cf1c16e23669",
         "scripts/lib/foreign_app_data.py": "b679938f600d79f3c28aae63f8eb0ead0402d5bda2bfca6b185ed9e72c51790b",
-        "scripts/hooks/notice-escalations.sh": "af7a832d84cbb43d22bb5ea1cd15bdf1948c0c01978777797a5d407d7872d4eb",
+        "scripts/hooks/notice-escalations.sh": "cdf4901b9667d73d782b973f9459a2e8fa8a7c1aa45a35cbf40dedcbb1edf6be",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
         "scripts/hooks/notice-hook-staleness.sh": "5ea8010e9ffa6c2cbd47b2a32f715f68f86d5ec63a1a51c187d2eb7a10e94633",
         "scripts/hooks/notice-inflight-acks.sh": "b17504876f715a764cb28b656e0d1a50fdf16a18567e4c10bc7384382b0c4f7d",
@@ -19207,7 +19207,7 @@
         "scripts/lib/ci-surface.py": "1f9db70f27901ad81502a653ef2bcf9e1a37a6cfde96ba4d69fe451bc38f23f4",
         "scripts/escalate.sh": "b3c8b3e5207d14ea166e6b39cf9bddf81895bd95374c472ecc62d7c6dad54b4a",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
+        "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
         "scripts/owned-state-checks/staging-current.sh": "f1de2edf6f6a329bbcf0a8684bf998cad00f26d6f09ff79edc0538957ba677e9",
         "scripts/unlanded-branches-lint.sh": "c65f6be6da126b18127b28f36860c213c9649e843831ae4c0ee1f393cc52971f",
         "scripts/lib/unlanded-branches.py": "2aa9d32b80809d78c10c9571a91c4bdbb58c7cf22197b6398fd1239b481b1810",
@@ -19245,7 +19245,7 @@
         "scripts/disk-watchdog.sh": "65357c5f834a262f6278c863eae50b1f0152dcedc74f441f262859b3d7b86041",
         "scripts/lib/disk-watchdog.py": "082c6b8655b282a308e47edcac86194d55f1ee7fc86cde84b4c2cf1c16e23669",
         "scripts/lib/foreign_app_data.py": "b679938f600d79f3c28aae63f8eb0ead0402d5bda2bfca6b185ed9e72c51790b",
-        "scripts/hooks/notice-escalations.sh": "af7a832d84cbb43d22bb5ea1cd15bdf1948c0c01978777797a5d407d7872d4eb",
+        "scripts/hooks/notice-escalations.sh": "cdf4901b9667d73d782b973f9459a2e8fa8a7c1aa45a35cbf40dedcbb1edf6be",
         "scripts/hooks/notice-hook-staleness.sh": "5ea8010e9ffa6c2cbd47b2a32f715f68f86d5ec63a1a51c187d2eb7a10e94633",
         "scripts/hooks/notice-inflight-acks.sh": "b17504876f715a764cb28b656e0d1a50fdf16a18567e4c10bc7384382b0c4f7d",
         "scripts/lib/inflight.sh": "db5588f3a0093a55befbcab454ee7e1921e1d8f8a049ff0c243da5020e418e43",
@@ -19508,7 +19508,7 @@
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
         "scripts/lib/cpu_guard.py": "a2ffcb1538ddd47a523a74a7fff453e7911c798c0b585f77ac2b303a600759a0",
         "scripts/hooks/owned-state.test.sh": "487d91383cd87f56a5e0b7c5a186aa4ba31a167a3e6559661b1df7f8a6562a5a",
-        "scripts/lib/escalations.py": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
+        "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
         "scripts/escalate.sh": "b3c8b3e5207d14ea166e6b39cf9bddf81895bd95374c472ecc62d7c6dad54b4a",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
