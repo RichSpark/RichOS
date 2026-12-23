@@ -543,6 +543,14 @@ t "keychain: every security call is bounded, because an unbounded one HANGS"
   [ "$security_calls" -ge 6 ]; ok $? "and there must be some to bound ($security_calls found)"
 t_done
 
+t "keychain: a caller's open input never reaches the guest's supervisor, which reads it to the end"
+  # Two walks hung there for seven minutes each: they were started with an input nobody closed.
+  printf '#!/bin/sh\nshift\ncase "$*" in *security*) cat >> "%s/kc-input" ;; esac\n' "$TMP" > "$TMP/kc-reads"; chmod +x "$TMP/kc-reads"
+  printf 'meant for nobody\n' | env TESTVM_GUEST_EXEC="$TMP/kc-reads" "$TESTVM_DIR/keychain.sh" prepare richos-test-a "/Users/$TESTVM_GUEST_USER/testvm/x/home" >/dev/null 2>&1 || true
+  ls "$TMP/kc-input" >/dev/null 2>&1; ok $? "the guest was asked"
+  eq "$(cat "$TMP/kc-input")" ""
+t_done
+
 t "keychain: a missing keychain is answered WITHOUT calling security at all"
   # The anti-hang guarantee, as a fact rather than a bound: the case that hangs
   # never reaches the command that hangs.
