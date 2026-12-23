@@ -40,10 +40,14 @@ class Plan(unittest.TestCase):
 
     def test_named_call_now_keeps_one_guest_link(self):
         first = {'call_now': 'Priya Nair', 'link': 'now'}
-        self.assertEqual(self.problems([first, {'gone': 'now', 'shot': 'ended'}]), [])
-        self.assertTrue(self.problems([first, first]))
+        join = {'join': 'now', 'as': 'Priya Nair', 'shot': 'guest'}
+        self.assertEqual(self.problems([first, join]), [])
+        self.assertTrue(self.problems([first]))
+        self.assertTrue(self.problems([first, join, first, join]))
+        self.assertTrue(self.problems([first, {**join, 'as': 'Owen'}]))
+        self.assertTrue(self.problems([first, {**join, 'allow_fail': True}]))
         for guest in ('', ' ', 'Priya\nSend another invitation.'):
-            self.assertTrue(self.problems([{**first, 'call_now': guest}]))
+            self.assertTrue(self.problems([{**first, 'call_now': guest}, {**join, 'as': guest}]))
 
     def test_a_link_must_be_published_before_it_is_opened(self):
         join = {'join': 'a', 'as': 'Priya Nair', 'shot': 'x'}
@@ -69,6 +73,18 @@ class Links(unittest.TestCase):
 
 
 class Page(unittest.TestCase):
+    def test_quiet_welcome_is_the_named_meeting_without_content(self):
+        record = {'link': LINK, 'host': 'A Taylor', 'title': 'Team call'}
+        page = {**record, 'quiet': True, 'media': False, 'words': 'AT A Taylor\nTeam call'}
+        for change in ({'words': 'AT A Taylor Team call Buy now'}, {'media': True}, {'quiet': False},
+                       {'title': 'Other call'}, {'host': 'Taylor'}, {'link': LINK + 'a'}, {}):
+            with self.subTest(change=change), patch.object(walk.safari_devices, 'script', return_value=json.dumps({**page, **change})):
+                if change:
+                    with self.assertRaises(walk.NotApproved):
+                        walk.check_welcome('offline', record)
+                else:
+                    walk.check_welcome('offline', record)
+
     def test_the_address_field_is_never_the_name_field(self):
         address = {'role': 'AXTextField', 'id': walk.ADDRESS_FIELD, 'title': 'name', 'desc': ''}
         name = {'role': 'AXTextField', 'id': 'name', 'title': 'Your name', 'desc': ''}
@@ -250,6 +266,7 @@ class Approval(unittest.TestCase):
             self.sent.append(text)
             return {'said': text, 'reply': w.last_reply}
         w.told = told
+        w.clock = lambda: 1000000
         events = [p if isinstance(p, tuple) else (p, LINK) for p in published]
 
         def store(*a):
@@ -263,17 +280,28 @@ class Approval(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return w
 
+    NOW = {'guests': ['Priya Nair'], 'end_at': 22600000, 'host': 'A Taylor', 'title': 'Team call'}
+
+    def test_now_checks_the_guest_clock_and_supports_a_retry(self):
+        item = {'call_now': 'Priya Nair', 'link': 'now'}
+        for wrong in ({'end_at': 86400000}, {'end_at': 1000000}, {'end_at': None}, {'start_at': 1000001}):
+            with self.subTest(wrong=wrong), self.assertRaises(walk.NotApproved):
+                self.walk('', [LINK], [1], details={**self.NOW, **wrong}).step(1, item)
+        w = self.walk('', [LINK], [(1, None), 1], details={**self.NOW, 'start_at': 1000000})
+        self.assertTrue(w.step(1, item)['same_link'])
+        self.assertEqual(w.welcome['host'], 'A Taylor')
+
     def test_call_now_only_authorizes_the_named_new_meeting(self):
         item = {'call_now': 'Priya Nair', 'link': 'now'}
         asked = ['I need a call right now with Priya Nair.']
-        details = {'guests': ['Priya Nair']}
+        details = self.NOW
         w = self.walk('', ['Your link: ' + LINK], [1], details=details)
         self.assertTrue(w.step(1, item)['same_link'])
         self.assertEqual(self.sent, asked)
         self.assertEqual(w.links, {'now': LINK})
         for wrong in ({}, {'guests': ['Priya']}, {'guests': ['Priya Nair', 'Owen']},
                       {**details, 'revision': True}):
-            w = self.walk('', [LINK], [1], details=wrong)
+            w = self.walk('', [LINK], [1], details={**details, 'guests': None, **wrong})
             with self.assertRaises(walk.NotApproved):
                 w.step(1, item)
         for up in ([1, 1], [(1, None)], [(1, LINK[:-1] + 'z')]):
@@ -366,7 +394,7 @@ class Approval(unittest.TestCase):
     def test_what_went_up_is_read_from_richmeets_own_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             new, change, draft, gone = ('%s' % c * 32 for c in 'abcd')
-            for name, record in ((new, {'id': '1', 'link': LINK, 'final': 55800000, 'guests': ['Priya Nair', 'Ann'], 'title': 'Plans'}), (change, {'publishedAs': new}),
+            for name, record in ((new, {'id': '1', 'link': LINK, 'host': 'A Taylor', 'start': '1970-01-01T00:10:00.000Z', 'final': 55800000, 'guests': ['Priya Nair', 'Ann'], 'title': 'Plans'}), (change, {'publishedAs': new}),
                                  (draft, {'final': 55800000, 'files': {'group': {'hash': 'f1'}}, 'cards': {
                                      'host': {'name': 'Dana', 'title': 'Plans'}, 'a': {'name': 'Priya Nair'},
                                      'group': {'name': 'Everyone', 'title': 'Hello', 'detail': 'Two plans'}}}),
@@ -377,8 +405,8 @@ class Approval(unittest.TestCase):
         self.assertGreater(said[0]['drafts'][draft].pop('made'), 0)
         ends = {'end': '03:30 pm', 'end_at': 55800000}
         self.assertEqual(said, [{'rows': [[5, 'publish', 'publish', 'ok', 1]], 
-                                 'up': {new: {'link': LINK, **ends, 'guests': ['Ann', 'Priya Nair'], 'title': 'Plans'},
-                                        change: {'link': LINK, 'revision': True, **ends, 'guests': ['Ann', 'Priya Nair'], 'title': 'Plans'},
+                                 'up': {new: {'link': LINK, 'host': 'A Taylor', 'start_at': 600000, **ends, 'guests': ['Ann', 'Priya Nair'], 'title': 'Plans'},
+                                        change: {'link': LINK, 'revision': True, 'host': 'A Taylor', 'start_at': 600000, **ends, 'guests': ['Ann', 'Priya Nair'], 'title': 'Plans'},
                                         gone: {'link': LINK + 'x'}},
                                  'drafts': {draft: {**ends, 'guests': ['Priya Nair'], 'title': 'Plans', 'opening': {'group': ['Hello', 'Two plans', 'f1']}}}},
                                 {'rows': [], 'up': {}, 'drafts': {}}])
