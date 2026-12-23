@@ -352,13 +352,13 @@
     },
     "scripts/hooks/notice-waiver-repetition.py#discovery": {
       "source": "scripts/hooks/notice-waiver-repetition.py",
-      "sha256": "188985212f5fc3a780654aef38c53cac238dce4109685bcd7bdf1cee4797032a",
-      "evidence": "Source discovery scans script .sh/.py text and record discovery scans state logs. These functions neither execute discovered scripts nor read orchestration.config.",
+      "sha256": "8ea021983c06d3779bb8cb6c99701e204131388312079a0f4b90719ca7d38c8c",
+      "evidence": "Source discovery scans script .sh/.py text and record discovery scans state logs. These functions neither execute discovered scripts nor read orchestration.config. Renewed 2026-12-23: with RICHOS_APP_STATE in the environment (a RichOS app session) only the entity's own state directory is read, and of the machine-wide *-acks.log files the rows naming a session with a folder under RICHOS_APP_STATE/evidence; no configuration key, import or subprocess is added.",
       "keys": [],
       "edges": [],
       "region": [
         "def discover_from_source(engine_root):",
-        "def analyze_ledger(name, paths, today, jaccard=JACCARD):"
+        "def analyze_ledger(name, paths, today, jaccard=JACCARD, machine=\"\"):"
       ]
     },
     "scripts/check-census.py": {
@@ -4440,8 +4440,8 @@
     },
     "scripts/lib/escalations.py": {
       "source": "scripts/lib/escalations.py",
-      "sha256": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
-      "evidence": "All commands read/write JSONL ledger rows and render strings using standard-library code. Ledger, actor and session paths come from explicit arguments/environment; the fields command reads only the JSON file named by --file. No orchestration.config reader, subprocess or engine import.",
+      "sha256": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
+      "evidence": "All commands read/write JSONL ledger rows and render strings using standard-library code. Ledger, actor and session paths come from explicit arguments/environment; the fields command reads only the JSON file named by --file. No orchestration.config reader, subprocess or engine import. Renewed 2026-12-23 (a row belongs to its app conversation): read_rows also takes the caller's conversation from the environment (RICHOS_APP_ENTITY, RICHOS_APP_THREAD, RICHOS_APP_STATE) and, for a row that names no conversation, reads the host's evidence/<session>/binding.json as data under RICHOS_APP_STATE or the app's folder under HOME. No configuration key, import or subprocess is added. Renewed 2026-12-23 (one app lead is told the cleanup alarm): with RICHOS_APP_STATE set, claim_alarm() keeps cleanup-alarm-leads.json there under flock, reads the claiming lead's sessions/<id>.json in the registry the claim names as data, and runs `ps -o lstart= -p PID` to see whether that process still runs. No configuration key or engine import is added.",
       "keys": [],
       "edges": []
     },
@@ -4482,8 +4482,8 @@
     },
     "scripts/lib/disk-watchdog.py#alert": {
       "source": "scripts/lib/disk-watchdog.py",
-      "sha256": "724b18c0c079ff19cd343d143d67d1cd342cafb2889ccccd52de97768a25b9de",
-      "evidence": "Reviewed alert path through main and env/env_num/expand/state_base/read_volume/measurable/read_state/human/_age_of/_short_age. Reads live statvfs, saved JSON states, plist presence and the listed literal config variables. Alert does not invoke scheduled device collection, status-only reaper, du/consumer walks, notifications or writes. Fixed foreign_app_data import only classifies candidate paths. Renewed 2026-10-23 (cleanup PRD R4/R5): cleanup health is read from the same SCRATCH_REAPER_STATE file and the reaper's plist presence under the same LaunchAgents directory; no new config key. Renewed 2026-10-25: cleanup_health also reads the launchd-pending-<label>.gave-up and .pid files in the state directory; for a recorded waiter pid it calls operator_fences.proc (libproc) and operator_fences.proc_argv (ps -o command=). No configuration key.",
+      "sha256": "082c6b8655b282a308e47edcac86194d55f1ee7fc86cde84b4c2cf1c16e23669",
+      "evidence": "Reviewed alert path through main and env/env_num/expand/state_base/read_volume/measurable/read_state/human/_age_of/_short_age. Reads live statvfs, saved JSON states, plist presence and the listed literal config variables. Alert does not invoke scheduled device collection, status-only reaper, du/consumer walks, notifications or writes. Fixed foreign_app_data import only classifies candidate paths. Renewed 2026-10-23 (cleanup PRD R4/R5): cleanup health is read from the same SCRATCH_REAPER_STATE file and the reaper's plist presence under the same LaunchAgents directory; no new config key. Renewed 2026-10-25: cleanup_health also reads the launchd-pending-<label>.gave-up and .pid files in the state directory; for a recorded waiter pid it calls operator_fences.proc (libproc) and operator_fences.proc_argv (ps -o command=). No configuration key. Renewed 2026-12-23: in the RichOS app (RICHOS_APP_STATE set) the alert names the first cleanup problem without its folder (shown_problem, string work only). No configuration key.",
       "keys": [
         "APP_INSTANCE_FAILURES_STATE",
         "DISK_CEO_NOTIFY_GB",
@@ -4778,8 +4778,8 @@
     },
     "scripts/hooks/notice-escalations.sh": {
       "source": "scripts/hooks/notice-escalations.sh",
-      "sha256": "af7a832d84cbb43d22bb5ea1cd15bdf1948c0c01978777797a5d407d7872d4eb",
-      "evidence": "Resolves adoption and reads the ledger through fixed escalations and stop-notice libraries. Payload and ledger fields are data, never sourced. Root presence is the only configuration dependency. Renewed 2026-09-28: the Stop path also calls escalations_deliver with the payload on stdin and a per-session delivered-set under the entity's .claude/state/stop-hook-notices; the payload's session id and transcript path are data.",
+      "sha256": "cdf4901b9667d73d782b973f9459a2e8fa8a7c1aa45a35cbf40dedcbb1edf6be",
+      "evidence": "Resolves adoption and reads the ledger through fixed escalations and stop-notice libraries. Payload and ledger fields are data, never sourced. Root presence is the only configuration dependency. Renewed 2026-09-28: the Stop path also calls escalations_deliver with the payload on stdin and a per-session delivered-set under the entity's .claude/state/stop-hook-notices; the payload's session id and transcript path are data. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -4845,8 +4845,8 @@
     },
     "scripts/lib/disk-watchdog.py#check": {
       "source": "scripts/lib/disk-watchdog.py",
-      "sha256": "724b18c0c079ff19cd343d143d67d1cd342cafb2889ccccd52de97768a25b9de",
-      "evidence": "Reviewed check entry, complete main and all reached helpers. Adds scheduled device collection (run as the testdevices.py collect --apply CLI in a child process killed at a hard limit; RICHOS_DEVICE_COLLECT_SECONDS is a test-only environment override, not a config key) and condition-triggered du measurements, notification and state/log writes to the alert readers. Status-only run_reaper is unreachable. Fixed device collector reads registry ownership through the existing workspace-barrier closure; candidate paths and notification text are data. Renewed 2026-10-23 (cleanup PRD R5): the scheduled check (DISK_WATCHDOG_SCHEDULED=1, set by disk-watchdog.sh from launchd's XPC_SERVICE_NAME) reads the escalation ledger through escalations.py and raises or acknowledges ONE cleanup escalation through escalate.sh, keeping its id in this job's own state file. Renewed 2026-10-23 (review rv-20261023T222724Z-e6524552-e592 #2): the cleanup action keeps the union of every failed root across ticks and into a replacement; no new input. Renewed 2026-10-29: attribution measures only RichOS's own folders (effective storage roots, <TMPDIR>/SCRATCH_ROOT_NAME, ~/.claude, ~/.richos-nightly, the app's and the engine's Application Support folders, SCRATCH_CLAUDE_ROOTS), all through one du_kb that refuses any path foreign_app_data.entering refuses. SCRATCH_ROOT_NAME and SCRATCH_CLAUDE_ROOTS were already read by richos_garbage_bytes; no new config key. Renewed 2026-11-10: a scheduled (or DISK_RECLAIM_FORCE) check under a floor runs scratch-reaper.sh --apply --under-floor as an external command (at most once per DISK_RECLAIM_MIN_GAP_MINUTES, bounded by DISK_RECLAIM_SECONDS), then walks the alerting volume with du (volume_consumers) through the same foreign-data guard; reads DISK_CONSUMER_MIN_GB, DISK_RECLAIM_ENABLE, SCRATCH_NIGHTLY_DIR. Renewed 2026-11-12: another volume is walked from its mount and the internal disk from its data volume's mount /System/Volumes/Data after the home folder, CoreSimulator and Xcode (walk_roots; paths compared through foreign_app_data.normalized), with du -skx; a folder refused only because it holds protected data is listed and walked around (foreign_app_data.listable_holder), never measured; DISK_VOLUME_WALK_ROOT is a test-only environment override that replaces every walk root with the suites' sandbox, not a config key; is_ours climbs to a CACHEDIR.TAG ancestor, stopping at a mount or a foreign_app_data.entering refusal.",
+      "sha256": "082c6b8655b282a308e47edcac86194d55f1ee7fc86cde84b4c2cf1c16e23669",
+      "evidence": "Reviewed check entry, complete main and all reached helpers. Adds scheduled device collection (run as the testdevices.py collect --apply CLI in a child process killed at a hard limit; RICHOS_DEVICE_COLLECT_SECONDS is a test-only environment override, not a config key) and condition-triggered du measurements, notification and state/log writes to the alert readers. Status-only run_reaper is unreachable. Fixed device collector reads registry ownership through the existing workspace-barrier closure; candidate paths and notification text are data. Renewed 2026-10-23 (cleanup PRD R5): the scheduled check (DISK_WATCHDOG_SCHEDULED=1, set by disk-watchdog.sh from launchd's XPC_SERVICE_NAME) reads the escalation ledger through escalations.py and raises or acknowledges ONE cleanup escalation through escalate.sh, keeping its id in this job's own state file. Renewed 2026-10-23 (review rv-20261023T222724Z-e6524552-e592 #2): the cleanup action keeps the union of every failed root across ticks and into a replacement; no new input. Renewed 2026-10-29: attribution measures only RichOS's own folders (effective storage roots, <TMPDIR>/SCRATCH_ROOT_NAME, ~/.claude, ~/.richos-nightly, the app's and the engine's Application Support folders, SCRATCH_CLAUDE_ROOTS), all through one du_kb that refuses any path foreign_app_data.entering refuses. SCRATCH_ROOT_NAME and SCRATCH_CLAUDE_ROOTS were already read by richos_garbage_bytes; no new config key. Renewed 2026-11-10: a scheduled (or DISK_RECLAIM_FORCE) check under a floor runs scratch-reaper.sh --apply --under-floor as an external command (at most once per DISK_RECLAIM_MIN_GAP_MINUTES, bounded by DISK_RECLAIM_SECONDS), then walks the alerting volume with du (volume_consumers) through the same foreign-data guard; reads DISK_CONSUMER_MIN_GB, DISK_RECLAIM_ENABLE, SCRATCH_NIGHTLY_DIR. Renewed 2026-11-12: another volume is walked from its mount and the internal disk from its data volume's mount /System/Volumes/Data after the home folder, CoreSimulator and Xcode (walk_roots; paths compared through foreign_app_data.normalized), with du -skx; a folder refused only because it holds protected data is listed and walked around (foreign_app_data.listable_holder), never measured; DISK_VOLUME_WALK_ROOT is a test-only environment override that replaces every walk root with the suites' sandbox, not a config key; is_ours climbs to a CACHEDIR.TAG ancestor, stopping at a mount or a foreign_app_data.entering refusal. Renewed 2026-12-23: in the RichOS app (RICHOS_APP_STATE set) the alert names the first cleanup problem without its folder (shown_problem, string work only). No configuration key.",
       "keys": [
         "DISK_CONSUMER_MIN_GB",
         "DISK_RECLAIM_ENABLE",
@@ -7328,7 +7328,7 @@
     "scripts/hooks/guard-agent-state-claims.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-agent-state-claims.sh",
       "sha256": "2d07a3110b962c142d97522a9fee1fed62d4dfcedbb7c03c5d2661ffc0a98581",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7350,7 +7350,7 @@
     "scripts/hooks/guard-ci-turn-gate.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-ci-turn-gate.sh",
       "sha256": "e65b19ac6441e3f07454cfb99fe3a8b6ccc984539923caa91833cd464847347f",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7372,7 +7372,7 @@
     "scripts/hooks/guard-failure-type-answer.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-failure-type-answer.sh",
       "sha256": "2ee4e179524f1e1cb385c53c79ac20e7d2aedd103254b17b8925e86bbda31484",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7394,7 +7394,7 @@
     "scripts/hooks/guard-idle-land.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-idle-land.sh",
       "sha256": "69e83d9744a9fcd80febcb36dbfb61843687a3a11d307f75de2dd66930e26bb4",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7416,7 +7416,7 @@
     "scripts/hooks/guard-unresolved-claims.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-unresolved-claims.sh",
       "sha256": "4eb0f814ea6c25b9cfad486c570186035b1cb339e1734546a89e137c4896597d",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7438,7 +7438,7 @@
     "scripts/hooks/guard-workspace-gate.sh#unadopted-stop": {
       "source": "scripts/hooks/guard-workspace-gate.sh",
       "sha256": "0b34b17587fe18c50647b01c01d6392bb4778ddcf30e6b71e506da3c27a55717",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7457,7 +7457,7 @@
     "scripts/hooks/notice-ceo-inputs-unheld.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-ceo-inputs-unheld.sh",
       "sha256": "fc44a75854df8c13eed1d926300a58e1d72ffd7c1136b18e99a1137daa1cf650",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7476,7 +7476,7 @@
     "scripts/hooks/notice-ceo-ruled-prose.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-ceo-ruled-prose.sh",
       "sha256": "c7d745cc6544f879eee24428b32ce8a964a217f36de7b27684b0d3cd190057f0",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7495,7 +7495,7 @@
     "scripts/hooks/notice-ceo-unasked.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-ceo-unasked.sh",
       "sha256": "52d450ac27edd0f0273cec160f006046e0524fd8d0c81b4a3f3943360b444843",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7513,8 +7513,8 @@
     },
     "scripts/hooks/notice-escalations.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-escalations.sh",
-      "sha256": "af7a832d84cbb43d22bb5ea1cd15bdf1948c0c01978777797a5d407d7872d4eb",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "sha256": "cdf4901b9667d73d782b973f9459a2e8fa8a7c1aa45a35cbf40dedcbb1edf6be",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7536,7 +7536,7 @@
     "scripts/hooks/notice-hook-staleness.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-hook-staleness.sh",
       "sha256": "5ea8010e9ffa6c2cbd47b2a32f715f68f86d5ec63a1a51c187d2eb7a10e94633",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7552,7 +7552,7 @@
     "scripts/hooks/notice-inflight-acks.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-inflight-acks.sh",
       "sha256": "b17504876f715a764cb28b656e0d1a50fdf16a18567e4c10bc7384382b0c4f7d",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7574,7 +7574,7 @@
     "scripts/hooks/notice-mechanical-findings.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-mechanical-findings.sh",
       "sha256": "b22d5adbc9e4927b792daf005ed4406136d742326512df5214b07227dea9b3c5",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7593,7 +7593,7 @@
     "scripts/hooks/notice-protected-ref-moves.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-protected-ref-moves.sh",
       "sha256": "a7d72e3c248439acf00ec585f442cd0d09385b691c041fcfb902578cebb4ac87",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7612,7 +7612,7 @@
     "scripts/hooks/notice-unasked-deferral.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-unasked-deferral.sh",
       "sha256": "7065cb110fe510258eb2de82cf05f50dcdd6bf282b674cecfcf4cfaa02154b18",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7631,7 +7631,7 @@
     "scripts/hooks/notice-unlanded-branches.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-unlanded-branches.sh",
       "sha256": "2ff2ba6b4e2a14b587fa9ddfad1cf90c6d3e01595c90e586cb1da4414dad90a9",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7650,7 +7650,7 @@
     "scripts/hooks/notice-unstarted-rows.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-unstarted-rows.sh",
       "sha256": "07fb570ca72fd131ba655842bb070f6677c4a64a2ee7b07ac41269882fd3cfbe",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7669,7 +7669,7 @@
     "scripts/hooks/notice-waiver-repetition.sh#unadopted-stop": {
       "source": "scripts/hooks/notice-waiver-repetition.sh",
       "sha256": "492e6039220508a4862908ce8a93c9c7f82e042e84b55e11cc0e6ab8a2f92dac",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7688,7 +7688,7 @@
     "scripts/hooks/release-land-leases.sh#unadopted-stop": {
       "source": "scripts/hooks/release-land-leases.sh",
       "sha256": "1a1822b5d4b615962ff9d418141d5002e264bd7200c701f1588aa6217202fef5",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7707,7 +7707,7 @@
     "scripts/hooks/turn-manifest.sh#unadopted-stop": {
       "source": "scripts/hooks/turn-manifest.sh",
       "sha256": "614b8ab071bb6c3796d19d33623fc31cb79773328522fd394804f45dd570dc79",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -7809,8 +7809,8 @@
     },
     "scripts/hooks/notice-waiver-repetition.py": {
       "source": "scripts/hooks/notice-waiver-repetition.py",
-      "sha256": "188985212f5fc3a780654aef38c53cac238dce4109685bcd7bdf1cee4797032a",
-      "evidence": "Reviewed import/call inventory and all I/O boundaries: stdlib-only source discovery reads scripts as text, resolves ledger names with regex and dictionaries then reads state/teams logs. No source execution, config reader or subprocess. This suite supplies private engine/entity/config roots; CLI date is fixed for most cases, hook cases use wall clock. Since 2026-10-22 it also reads and rewrites waiver-repetition-memo-<seat>.json in the config root's state directory: the source scan and each ledger's analysis, reused only while every file read (path, inode, size, mtime_ns) and the analyzer itself are unchanged; not a ledger (.json is never scanned), no setting.",
+      "sha256": "8ea021983c06d3779bb8cb6c99701e204131388312079a0f4b90719ca7d38c8c",
+      "evidence": "Reviewed import/call inventory and all I/O boundaries: stdlib-only source discovery reads scripts as text, resolves ledger names with regex and dictionaries then reads state/teams logs. No source execution, config reader or subprocess. This suite supplies private engine/entity/config roots; CLI date is fixed for most cases, hook cases use wall clock. Since 2026-10-22 it also reads and rewrites waiver-repetition-memo-<seat>.json in the config root's state directory: the source scan and each ledger's analysis, reused only while every file read (path, inode, size, mtime_ns) and the analyzer itself are unchanged; not a ledger (.json is never scanned), no setting. Renewed 2026-12-23: with RICHOS_APP_STATE in the environment (a RichOS app session) only the entity's own state directory is read, and of the machine-wide *-acks.log files the rows naming a session with a folder under RICHOS_APP_STATE/evidence; no configuration key, import or subprocess is added.",
       "keys": [],
       "edges": []
     },
@@ -7871,8 +7871,8 @@
     },
     "scripts/hooks/waiver-repetition.test.sh": {
       "source": "scripts/hooks/waiver-repetition.test.sh",
-      "sha256": "20384e76e4dd16fae33dce16a23c5d8e26d795f8b38d3b1d0d30a10ebcdce95a",
-      "evidence": "Full suite creates literal entity config, fake source guards and private ledgers under isolated CLAUDE_CONFIG_DIR. The fake guard source is analyzer data, never executed. Real hooks JSON is grep-checked for notice-waiver-repetition.sh. Nested fixed driver preserves the same fixture-only config obligations. Renewed 2026-10-01: RICHOS_ENTITY_ROOT and CLAUDE_PROJECT_DIR are unset and case 17 runs the hook from its unadopted directory, so no case can resolve the real engine as its entity; no new reader.",
+      "sha256": "e0734a828130ab5b7fe381f8d5c0c5fefb766d389da66a6ef43557ef9b6e8c38",
+      "evidence": "Full suite creates literal entity config, fake source guards and private ledgers under isolated CLAUDE_CONFIG_DIR. The fake guard source is analyzer data, never executed. Real hooks JSON is grep-checked for notice-waiver-repetition.sh. Nested fixed driver preserves the same fixture-only config obligations. Renewed 2026-10-01: RICHOS_ENTITY_ROOT and CLAUDE_PROJECT_DIR are unset and case 17 runs the hook from its unadopted directory, so no case can resolve the real engine as its entity; no new reader. Renewed 2026-12-23: RICHOS_APP_STATE is unset too, so the cases stay the terminal's when an app worker runs them.",
       "keys": [],
       "edges": [
         {
@@ -8538,8 +8538,8 @@
     },
     "scripts/lib/disk-watchdog.py#suite-fixtures": {
       "source": "scripts/lib/disk-watchdog.py",
-      "sha256": "724b18c0c079ff19cd343d143d67d1cd342cafb2889ccccd52de97768a25b9de",
-      "evidence": "Adds json/status rendering and reviewed run_reaper to the existing check closure. Every status fixture sets SCRATCH_REAPER_CMD to a literal JSON stub or absent path, so no production reaper executes. Scheduled device collection and fixed foreign-data classifier remain bound. Real disk capacity/free space and time are runtime inputs. Renewed 2026-11-10: a scheduled (or DISK_RECLAIM_FORCE) check under a floor runs scratch-reaper.sh --apply --under-floor as an external command (at most once per DISK_RECLAIM_MIN_GAP_MINUTES, bounded by DISK_RECLAIM_SECONDS), then walks the alerting volume with du (volume_consumers) through the same foreign-data guard; reads DISK_CONSUMER_MIN_GB, DISK_RECLAIM_ENABLE, SCRATCH_NIGHTLY_DIR. Renewed 2026-11-12: another volume is walked from its mount and the internal disk from its data volume's mount /System/Volumes/Data after the home folder, CoreSimulator and Xcode (walk_roots; paths compared through foreign_app_data.normalized), with du -skx; a folder refused only because it holds protected data is listed and walked around (foreign_app_data.listable_holder), never measured; DISK_VOLUME_WALK_ROOT is a test-only environment override that replaces every walk root with the suites' sandbox, not a config key; is_ours climbs to a CACHEDIR.TAG ancestor, stopping at a mount or a foreign_app_data.entering refusal.",
+      "sha256": "082c6b8655b282a308e47edcac86194d55f1ee7fc86cde84b4c2cf1c16e23669",
+      "evidence": "Adds json/status rendering and reviewed run_reaper to the existing check closure. Every status fixture sets SCRATCH_REAPER_CMD to a literal JSON stub or absent path, so no production reaper executes. Scheduled device collection and fixed foreign-data classifier remain bound. Real disk capacity/free space and time are runtime inputs. Renewed 2026-11-10: a scheduled (or DISK_RECLAIM_FORCE) check under a floor runs scratch-reaper.sh --apply --under-floor as an external command (at most once per DISK_RECLAIM_MIN_GAP_MINUTES, bounded by DISK_RECLAIM_SECONDS), then walks the alerting volume with du (volume_consumers) through the same foreign-data guard; reads DISK_CONSUMER_MIN_GB, DISK_RECLAIM_ENABLE, SCRATCH_NIGHTLY_DIR. Renewed 2026-11-12: another volume is walked from its mount and the internal disk from its data volume's mount /System/Volumes/Data after the home folder, CoreSimulator and Xcode (walk_roots; paths compared through foreign_app_data.normalized), with du -skx; a folder refused only because it holds protected data is listed and walked around (foreign_app_data.listable_holder), never measured; DISK_VOLUME_WALK_ROOT is a test-only environment override that replaces every walk root with the suites' sandbox, not a config key; is_ours climbs to a CACHEDIR.TAG ancestor, stopping at a mount or a foreign_app_data.entering refusal. Renewed 2026-12-23: in the RichOS app (RICHOS_APP_STATE set) the alert names the first cleanup problem without its folder (shown_problem, string work only). No configuration key.",
       "keys": [
         "DISK_CONSUMER_MIN_GB",
         "DISK_RECLAIM_ENABLE",
@@ -12994,8 +12994,8 @@
     },
     "scripts/lib/resource_waits.py": {
       "source": "scripts/lib/resource_waits.py",
-      "sha256": "4a23810c610d2fc90659d2144d637504e2ec08522cab95b427f427ff774b9d36",
-      "evidence": "Stdlib reads private wait/slot/escalation JSON and native ps output. Only engine import is sibling escalations. Resource command strings are classified as data; wait writer loops over supplied file existence, never invokes a VM or build. Renewed 2026-10-11 (zach-opus-heldwait1, a held agent is not waiting in line): collect() also imports its sibling agent_hold.py and calls only records() and history(), which read the hold records (held/*.json) and hold-history.jsonl in the agent-hold state directory (RICHOS_AGENT_HOLD_DIR, else CLAUDE_CONFIG_DIR or HOME .claude/state/agent-hold); read only, no signal, no execution and no config value. Narrowed 2026-10-11 (zach-opus-heldwait2): the edge names agent_hold.py#release, the reviewed node for records() and history(), not agent_hold.py's whole program, whose watchdog reaches the workspace recipient CLI that collect() never calls.",
+      "sha256": "5151508c804a1b8e37d6f61b01bca4715866bb450fde3c0e19a7eb84854c1c9b",
+      "evidence": "Stdlib reads private wait/slot/escalation JSON and native ps output. Only engine import is sibling escalations. Resource command strings are classified as data; wait writer loops over supplied file existence, never invokes a VM or build. Renewed 2026-10-11 (zach-opus-heldwait1, a held agent is not waiting in line): collect() also imports its sibling agent_hold.py and calls only records() and history(), which read the hold records (held/*.json) and hold-history.jsonl in the agent-hold state directory (RICHOS_AGENT_HOLD_DIR, else CLAUDE_CONFIG_DIR or HOME .claude/state/agent-hold); read only, no signal, no execution and no config value. Narrowed 2026-10-11 (zach-opus-heldwait2): the edge names agent_hold.py#release, the reviewed node for records() and history(), not agent_hold.py's whole program, whose watchdog reaches the workspace recipient CLI that collect() never calls. Renewed 2026-12-23 (a wait belongs to its app conversation): the wait writer and collect() call escalations.conversation(), which reads only the environment (RICHOS_APP_ENTITY, RICHOS_APP_THREAD, RICHOS_APP_STATE). No configuration key, import or subprocess is added. Renewed 2026-12-23 (another app conversation's run is only other work): foreign() compares the conversation a slot or wait record names with the caller's; for a busy process _process_conversation() calls agent_hold.py's _environment(), which reads that process's environment through sysctl, and only RICHOS_APP_ENTITY and RICHOS_APP_THREAD are used. No configuration key or subprocess is added.",
       "keys": [],
       "edges": [
         {
@@ -14669,8 +14669,8 @@
     },
     "scripts/lib/stall_watch.py#review-watch-helpers": {
       "source": "scripts/lib/stall_watch.py",
-      "sha256": "db436a744723580f6aad55343fce2a4241d8a9a520d9d3f5a61406c4e5ca841c",
-      "evidence": "Added 2026-10-09 (second review slice 4) for review_watch.py, which imports this module and uses its helpers; the --notice path stays bound by scripts/lib/stall_watch.py#notice. Module load: standard-library imports, the sibling imports resource_waits and escalations (neither reads configuration at import), constants. Helpers review_watch.py calls: hhmm, _env_float, _read_json/_write_json (JSON state files it names), _load (a module by fixed path, None when absent), Sources(engine_root) (loads mega-lander/workspaces.py by fixed path, loads richos/app/scripts/lib/proof_slots.py beside the engine without calling it, imports sibling agent_hold.py without calling it; reserve.py is loaded only by cpu_busy, which review_watch never calls), thresholds (environment STALL_WATCH_SILENT_MINUTES, STALL_WATCH_SELF_WAIT_MINUTES, STALL_WATCH_REPEAT_MINUTES and, through resource_waits.wait_minutes, RICHOS_RESOURCE_WAIT_MINUTES), _git_last_commit (git log -1 in the workspace), _transcript (workspaces.platform_agent_transcript), _try_lock/lock_held (flock on a named file), and in the monitor loop only session_alive_check (ps) and _nap. No orchestration.config read and no engine execution. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive.",
+      "sha256": "daf3940633bcf9be98369045f2f84c3bfde24b322150da5d9d2de6ad3371a40b",
+      "evidence": "Added 2026-10-09 (second review slice 4) for review_watch.py, which imports this module and uses its helpers; the --notice path stays bound by scripts/lib/stall_watch.py#notice. Module load: standard-library imports, the sibling imports resource_waits and escalations (neither reads configuration at import), constants. Helpers review_watch.py calls: hhmm, _env_float, _read_json/_write_json (JSON state files it names), _load (a module by fixed path, None when absent), Sources(engine_root) (loads mega-lander/workspaces.py by fixed path, loads richos/app/scripts/lib/proof_slots.py beside the engine without calling it, imports sibling agent_hold.py without calling it; reserve.py is loaded only by cpu_busy, which review_watch never calls), thresholds (environment STALL_WATCH_SILENT_MINUTES, STALL_WATCH_SELF_WAIT_MINUTES, STALL_WATCH_REPEAT_MINUTES and, through resource_waits.wait_minutes, RICHOS_RESOURCE_WAIT_MINUTES), _git_last_commit (git log -1 in the workspace), _transcript (workspaces.platform_agent_transcript), _try_lock/lock_held (flock on a named file), and in the monitor loop only session_alive_check (ps) and _nap. No orchestration.config read and no engine execution. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it. Renewed 2026-12-23: the escalation watch also asks escalations.claim_alarm() which app lead is told the cleanup alarm. No configuration key. Renewed 2026-12-23: a proof-slot stall names another app conversation's run only as other work (resource_waits.foreign). No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -14696,8 +14696,8 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_slots.py",
-          "sha256": "a213f8699794e29ff095092cdcb551210da0a032e90d5d7b05515e5be0e8c905",
-          "evidence": "Sources() loads it by fixed path beside the engine (module level: standard-library imports and constants); review_watch.py never calls it. Bind against the current repository, never another worktree."
+          "sha256": "2b81ed09b2698a3d6e748c14813fa65713fd5d93d694f00a5bddb94dc21ac744",
+          "evidence": "Sources() loads it by fixed path beside the engine (module level: standard-library imports and constants); review_watch.py never calls it. Bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         }
       ]
     },
@@ -15488,61 +15488,61 @@
           "root": "repository",
           "path": "richos/engine/scripts/run-all-tests.sh",
           "sha256": "a7a8243142aa9182d7232b40dd0990325940af86e18ac367bcc5d600a384f9ea",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/ci-receipts.py",
           "sha256": "df136c1f95c415d9399526cc2c583275a1e86d8662088d156e95a847287b1973",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/cpu_policy.py",
           "sha256": "371b63d15a28ba5936d14e490b7262fe6d9f03c84288b598b08fe9285e5c05a1",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/mutation-harness.sh",
           "sha256": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/mobile/native-ios/Release/simulator-tests.sh",
           "sha256": "f30c320722096a5aab894c8a09dfbee059b655e1335ececebace5c8c560871db",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/run-tests.sh",
           "sha256": "4c6ee1f32abf495c657b6bf5a998bf8483d7fd5de99a9afca10bd86d99ce4d6a",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/ci-shard.sh",
           "sha256": "1ec3e1e5392155266b2a96202f7bf6b4ace328a4401ccc41aa7ce99aee2b6867",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/engine_pass.py",
           "sha256": "18dc3adfb27dc5cda1a37d3a5df8000e2c2bc1c51a5886f160e52ab51ff4444c",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/cpu_guard.py",
           "sha256": "a2ffcb1538ddd47a523a74a7fff453e7911c798c0b585f77ac2b303a600759a0",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/mobile/native-ios/bin/rios",
           "sha256": "d434c289014e53b6b48daee5a7b49ba6a5a7514bae9f1d0890213691813925a1",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
@@ -15554,7 +15554,7 @@
           "root": "repository",
           "path": "richos/engine/scripts/lib/testdevices.py",
           "sha256": "996d8a895941526d466b16e87ea84bc0087532b38e94c24aea36f176b5dc7775",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
@@ -15566,43 +15566,43 @@
           "root": "repository",
           "path": "richos/mobile/native-android/bin/randroid",
           "sha256": "c8451af8a82346b54ed3693ed15ff4ea43b7495c0113fd0f64aa45793559fb3c",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_evidence.py",
           "sha256": "05e3a7ff4b653031834f6772f8479e8a5184e8ca0761b4722bb2787c6bab2d31",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/worker_tokens.py",
           "sha256": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/proc_tree.py",
           "sha256": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/simulator_budget.py",
           "sha256": "0fa2cb40093d138564eddbf72e8a0008c31c12bfc26978c8d91a0fed12656298",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/testvm/reserve.py",
           "sha256": "302f2b3537facfd326054bd9c53b65ed7443a72eba8e426f3c10ba158c881413",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/engine/scripts/lib/native-work.py",
           "sha256": "f2c51021bb0597e92ad14f7cefd0a954a4587be2df2b0b90ebf78dd5dc1bd8d0",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
@@ -15614,7 +15614,7 @@
           "root": "repository",
           "path": "richos/engine/scripts/lib/operator_fences.py",
           "sha256": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
@@ -15719,13 +15719,13 @@
           "root": "repository",
           "path": "richos/app/scripts/lib/test_results.py",
           "sha256": "9790f38172be11848fbc50fc5fc387831f25a5bda49e877e1ed4aa59fb6fa0e2",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_slots.py",
-          "sha256": "a213f8699794e29ff095092cdcb551210da0a032e90d5d7b05515e5be0e8c905",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "sha256": "2b81ed09b2698a3d6e748c14813fa65713fd5d93d694f00a5bddb94dc21ac744",
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
@@ -15749,13 +15749,13 @@
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_evidence.py",
           "sha256": "05e3a7ff4b653031834f6772f8479e8a5184e8ca0761b4722bb2787c6bab2d31",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/testvm/reserve.py",
           "sha256": "302f2b3537facfd326054bd9c53b65ed7443a72eba8e426f3c10ba158c881413",
-          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
+          "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         }
       ]
     },
@@ -16452,8 +16452,8 @@
     },
     "scripts/lib/stall_watch.py#notice": {
       "source": "scripts/lib/stall_watch.py",
-      "sha256": "db436a744723580f6aad55343fce2a4241d8a9a520d9d3f5a61406c4e5ca841c",
-      "evidence": "--notice parses arguments and prints fixed text; its numbers are this file's constants or the STALL_WATCH_* and RICHOS_RESOURCE_WAIT_MINUTES environment overrides. It returns before the registry, the slot line or the CPU sampler is loaded. The module imports resource_waits.py, which reads no configuration at import. Renewed 2026-10-01: the module also imports escalations.py (the ESCALATION watch), which reads no configuration at import; --notice prints fixed text about it and reads neither the ledger nor any transcript. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive.",
+      "sha256": "daf3940633bcf9be98369045f2f84c3bfde24b322150da5d9d2de6ad3371a40b",
+      "evidence": "--notice parses arguments and prints fixed text; its numbers are this file's constants or the STALL_WATCH_* and RICHOS_RESOURCE_WAIT_MINUTES environment overrides. It returns before the registry, the slot line or the CPU sampler is loaded. The module imports resource_waits.py, which reads no configuration at import. Renewed 2026-10-01: the module also imports escalations.py (the ESCALATION watch), which reads no configuration at import; --notice prints fixed text about it and reads neither the ledger nor any transcript. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it. Renewed 2026-12-23: the escalation watch also asks escalations.claim_alarm() which app lead is told the cleanup alarm. No configuration key. Renewed 2026-12-23: a proof-slot stall names another app conversation's run only as other work (resource_waits.foreign). No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -17181,7 +17181,7 @@
     "scripts/hooks/ass-kicker.sh#unadopted-stop": {
       "source": "scripts/hooks/ass-kicker.sh",
       "sha256": "24831455bd0e065a668efa891a3d51061e9c8edf6ad9a91c86f2470165f9bc4d",
-      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output.",
+      "evidence": "Visibility suite invokes this hook with no CLI arguments and a new unadopted directory, first as explicit bad root then as cwd/payload. Root-failure/not-adopted paths terminate before entity config, transcript predicates or live-state checks. Bootstrap, module initialization and any pre-root session-recovery helper remain bound. The negative control only replaces stop_notice_abnormal output. Renewed 2026-12-23: with RICHOS_APP_STATE set, a clear summary still goes on to the same escalations_deliver call. No configuration key.",
       "keys": [],
       "edges": [
         {
@@ -18248,13 +18248,13 @@
         "scripts/hooks/snapshot-agent-definitions.sh": "37080a33015c780667bacc7b8c92340da55bcd2a5022b2f37c3c5991003e7f3f",
         "scripts/hooks/session-start-escalations.sh": "ab5ded2d505e2b61f489b69bcfae85e017c005bfaa06c65e1bc4c4d9d6cea9ea",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
+        "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
         "scripts/hooks/snapshot-enforcing-hooks.sh": "d28c6b04b151715df3d6b286784df5b83b95eb6f7ce1be8ffdd48fa9a2ab45da",
         "scripts/hooks/session-start-ci-surface.sh": "4008c254ef4c8ea491b6e59ba13c4c9abf7c67a777eb94e1b19a62a8a72dddbf",
         "scripts/lib/ci_pause.py": "f41e86ea2b1aaa036c92eb44ddcb2fe2a6880724162561a5e31b84d556758693",
         "scripts/hooks/notice-disk-alert.sh": "f93a1aab5a6b2b828e82569f609119db1f0f4ca080eb23ad99db303b89351df2",
         "scripts/disk-watchdog.sh": "65357c5f834a262f6278c863eae50b1f0152dcedc74f441f262859b3d7b86041",
-        "scripts/lib/disk-watchdog.py": "724b18c0c079ff19cd343d143d67d1cd342cafb2889ccccd52de97768a25b9de",
+        "scripts/lib/disk-watchdog.py": "082c6b8655b282a308e47edcac86194d55f1ee7fc86cde84b4c2cf1c16e23669",
         "scripts/lib/foreign_app_data.py": "b679938f600d79f3c28aae63f8eb0ead0402d5bda2bfca6b185ed9e72c51790b",
         "scripts/lib/stop-hook-notice.sh": "36f88235559f112e27880bc78d8609976cd1cd2d6c7fe96f9c0eec7040544a9d",
         "scripts/hooks/session-start-scratch.sh": "ec65aa22fcd926498c154a8a20f7477d4678c4c6aaf586eae341b576d6858598",
@@ -18325,13 +18325,13 @@
         "scripts/hooks/session-start-stdin.test.sh": "7fe7fa956e36b6d93e4ed748fd4c57a96199cbde01bbce0d12567513d2fecd5f",
         "scripts/hooks/session-start-escalations.sh": "ab5ded2d505e2b61f489b69bcfae85e017c005bfaa06c65e1bc4c4d9d6cea9ea",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
+        "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
         "scripts/hooks/snapshot-enforcing-hooks.sh": "d28c6b04b151715df3d6b286784df5b83b95eb6f7ce1be8ffdd48fa9a2ab45da",
         "scripts/hooks/session-start-ci-surface.sh": "4008c254ef4c8ea491b6e59ba13c4c9abf7c67a777eb94e1b19a62a8a72dddbf",
         "scripts/lib/ci_pause.py": "f41e86ea2b1aaa036c92eb44ddcb2fe2a6880724162561a5e31b84d556758693",
         "scripts/hooks/notice-disk-alert.sh": "f93a1aab5a6b2b828e82569f609119db1f0f4ca080eb23ad99db303b89351df2",
         "scripts/disk-watchdog.sh": "65357c5f834a262f6278c863eae50b1f0152dcedc74f441f262859b3d7b86041",
-        "scripts/lib/disk-watchdog.py": "724b18c0c079ff19cd343d143d67d1cd342cafb2889ccccd52de97768a25b9de",
+        "scripts/lib/disk-watchdog.py": "082c6b8655b282a308e47edcac86194d55f1ee7fc86cde84b4c2cf1c16e23669",
         "scripts/lib/foreign_app_data.py": "b679938f600d79f3c28aae63f8eb0ead0402d5bda2bfca6b185ed9e72c51790b",
         "scripts/lib/stop-hook-notice.sh": "36f88235559f112e27880bc78d8609976cd1cd2d6c7fe96f9c0eec7040544a9d",
         "scripts/hooks/session-start-scratch.sh": "ec65aa22fcd926498c154a8a20f7477d4678c4c6aaf586eae341b576d6858598",
@@ -18530,7 +18530,7 @@
         "scripts/lib/ci-surface.py": "1f9db70f27901ad81502a653ef2bcf9e1a37a6cfde96ba4d69fe451bc38f23f4",
         "scripts/escalate.sh": "b3c8b3e5207d14ea166e6b39cf9bddf81895bd95374c472ecc62d7c6dad54b4a",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
+        "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
         "scripts/owned-state-checks/staging-current.sh": "f1de2edf6f6a329bbcf0a8684bf998cad00f26d6f09ff79edc0538957ba677e9",
         "scripts/unlanded-branches-lint.sh": "c65f6be6da126b18127b28f36860c213c9649e843831ae4c0ee1f393cc52971f",
         "scripts/owned-state-checks/registered-executables.py": "cc79f6eed01ccc73a862f201bfae2257d7f36e305c183a6d3095a3a2b6202421",
@@ -18556,9 +18556,9 @@
         "scripts/hooks/notice-claim-capability.sh": "ed7303933979425fee6517c40f00109554264c317a5734fff571d9379c43cfb6",
         "scripts/hooks/notice-disk-alert.sh": "f93a1aab5a6b2b828e82569f609119db1f0f4ca080eb23ad99db303b89351df2",
         "scripts/disk-watchdog.sh": "65357c5f834a262f6278c863eae50b1f0152dcedc74f441f262859b3d7b86041",
-        "scripts/lib/disk-watchdog.py": "724b18c0c079ff19cd343d143d67d1cd342cafb2889ccccd52de97768a25b9de",
+        "scripts/lib/disk-watchdog.py": "082c6b8655b282a308e47edcac86194d55f1ee7fc86cde84b4c2cf1c16e23669",
         "scripts/lib/foreign_app_data.py": "b679938f600d79f3c28aae63f8eb0ead0402d5bda2bfca6b185ed9e72c51790b",
-        "scripts/hooks/notice-escalations.sh": "af7a832d84cbb43d22bb5ea1cd15bdf1948c0c01978777797a5d407d7872d4eb",
+        "scripts/hooks/notice-escalations.sh": "cdf4901b9667d73d782b973f9459a2e8fa8a7c1aa45a35cbf40dedcbb1edf6be",
         "scripts/hooks/notice-hook-staleness.sh": "5ea8010e9ffa6c2cbd47b2a32f715f68f86d5ec63a1a51c187d2eb7a10e94633",
         "scripts/hooks/notice-protected-ref-moves.sh": "a7d72e3c248439acf00ec585f442cd0d09385b691c041fcfb902578cebb4ac87",
         "scripts/lib/protected-ref-moves.py": "e9eabe8c92572d0a08d03938b12d59cb407a6429cc41360b11fd3e70bf30975b",
@@ -18568,7 +18568,7 @@
         "scripts/hooks/notice-unlanded-branches.sh": "2ff2ba6b4e2a14b587fa9ddfad1cf90c6d3e01595c90e586cb1da4414dad90a9",
         "scripts/hooks/notice-unstarted-rows.sh": "07fb570ca72fd131ba655842bb070f6677c4a64a2ee7b07ac41269882fd3cfbe",
         "scripts/hooks/notice-waiver-repetition.sh": "492e6039220508a4862908ce8a93c9c7f82e042e84b55e11cc0e6ab8a2f92dac",
-        "scripts/hooks/notice-waiver-repetition.py": "188985212f5fc3a780654aef38c53cac238dce4109685bcd7bdf1cee4797032a",
+        "scripts/hooks/notice-waiver-repetition.py": "8ea021983c06d3779bb8cb6c99701e204131388312079a0f4b90719ca7d38c8c",
         "scripts/hooks/operator-claim.sh": "9e7feca8f62014f007f37cb96a4a8146358b42552b8964c22833585ad6442037",
         "scripts/hooks/release-land-leases.sh": "1a1822b5d4b615962ff9d418141d5002e264bd7200c701f1588aa6217202fef5",
         "scripts/hooks/release-shared-writes.sh": "85eecd0268985ea313d478aa5e508c46c827db34253df8cd5379bccf1744e4d9",
@@ -18879,9 +18879,9 @@
         "scripts/hooks/notice-ceo-unasked.sh": "52d450ac27edd0f0273cec160f006046e0524fd8d0c81b4a3f3943360b444843",
         "scripts/hooks/notice-disk-alert.sh": "f93a1aab5a6b2b828e82569f609119db1f0f4ca080eb23ad99db303b89351df2",
         "scripts/disk-watchdog.sh": "65357c5f834a262f6278c863eae50b1f0152dcedc74f441f262859b3d7b86041",
-        "scripts/lib/disk-watchdog.py": "724b18c0c079ff19cd343d143d67d1cd342cafb2889ccccd52de97768a25b9de",
+        "scripts/lib/disk-watchdog.py": "082c6b8655b282a308e47edcac86194d55f1ee7fc86cde84b4c2cf1c16e23669",
         "scripts/lib/foreign_app_data.py": "b679938f600d79f3c28aae63f8eb0ead0402d5bda2bfca6b185ed9e72c51790b",
-        "scripts/hooks/notice-escalations.sh": "af7a832d84cbb43d22bb5ea1cd15bdf1948c0c01978777797a5d407d7872d4eb",
+        "scripts/hooks/notice-escalations.sh": "cdf4901b9667d73d782b973f9459a2e8fa8a7c1aa45a35cbf40dedcbb1edf6be",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
         "scripts/hooks/notice-hook-staleness.sh": "5ea8010e9ffa6c2cbd47b2a32f715f68f86d5ec63a1a51c187d2eb7a10e94633",
         "scripts/hooks/notice-inflight-acks.sh": "b17504876f715a764cb28b656e0d1a50fdf16a18567e4c10bc7384382b0c4f7d",
@@ -18905,12 +18905,12 @@
       ],
       "evidence": "Suite greps the raw hooks JSON for this literal script name; the nested mutation renames that registration. Binds every copied/executed helper and the driver.",
       "sources": {
-        "scripts/hooks/waiver-repetition.test.sh": "20384e76e4dd16fae33dce16a23c5d8e26d795f8b38d3b1d0d30a10ebcdce95a",
+        "scripts/hooks/waiver-repetition.test.sh": "e0734a828130ab5b7fe381f8d5c0c5fefb766d389da66a6ef43557ef9b6e8c38",
         "scripts/hooks/notice-waiver-repetition.sh": "492e6039220508a4862908ce8a93c9c7f82e042e84b55e11cc0e6ab8a2f92dac",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
         "scripts/lib/stop-hook-notice.sh": "36f88235559f112e27880bc78d8609976cd1cd2d6c7fe96f9c0eec7040544a9d",
-        "scripts/hooks/notice-waiver-repetition.py": "188985212f5fc3a780654aef38c53cac238dce4109685bcd7bdf1cee4797032a",
+        "scripts/hooks/notice-waiver-repetition.py": "8ea021983c06d3779bb8cb6c99701e204131388312079a0f4b90719ca7d38c8c",
         "scripts/waiver-repetition-lint.sh": "03bba7c566c0b3348d91badad662f240b2da1085c80291bc34765418ce88adb0",
         "scripts/hooks/waiver-repetition.mutation.sh": "a767577b4b2a78dd280f9dd90a43359a1db4d0c19f3fb54a4f91351cd3df5403",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
@@ -19207,7 +19207,7 @@
         "scripts/lib/ci-surface.py": "1f9db70f27901ad81502a653ef2bcf9e1a37a6cfde96ba4d69fe451bc38f23f4",
         "scripts/escalate.sh": "b3c8b3e5207d14ea166e6b39cf9bddf81895bd95374c472ecc62d7c6dad54b4a",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
+        "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
         "scripts/owned-state-checks/staging-current.sh": "f1de2edf6f6a329bbcf0a8684bf998cad00f26d6f09ff79edc0538957ba677e9",
         "scripts/unlanded-branches-lint.sh": "c65f6be6da126b18127b28f36860c213c9649e843831ae4c0ee1f393cc52971f",
         "scripts/lib/unlanded-branches.py": "2aa9d32b80809d78c10c9571a91c4bdbb58c7cf22197b6398fd1239b481b1810",
@@ -19243,9 +19243,9 @@
         "scripts/hooks/notice-ceo-unasked.sh": "52d450ac27edd0f0273cec160f006046e0524fd8d0c81b4a3f3943360b444843",
         "scripts/hooks/notice-disk-alert.sh": "f93a1aab5a6b2b828e82569f609119db1f0f4ca080eb23ad99db303b89351df2",
         "scripts/disk-watchdog.sh": "65357c5f834a262f6278c863eae50b1f0152dcedc74f441f262859b3d7b86041",
-        "scripts/lib/disk-watchdog.py": "724b18c0c079ff19cd343d143d67d1cd342cafb2889ccccd52de97768a25b9de",
+        "scripts/lib/disk-watchdog.py": "082c6b8655b282a308e47edcac86194d55f1ee7fc86cde84b4c2cf1c16e23669",
         "scripts/lib/foreign_app_data.py": "b679938f600d79f3c28aae63f8eb0ead0402d5bda2bfca6b185ed9e72c51790b",
-        "scripts/hooks/notice-escalations.sh": "af7a832d84cbb43d22bb5ea1cd15bdf1948c0c01978777797a5d407d7872d4eb",
+        "scripts/hooks/notice-escalations.sh": "cdf4901b9667d73d782b973f9459a2e8fa8a7c1aa45a35cbf40dedcbb1edf6be",
         "scripts/hooks/notice-hook-staleness.sh": "5ea8010e9ffa6c2cbd47b2a32f715f68f86d5ec63a1a51c187d2eb7a10e94633",
         "scripts/hooks/notice-inflight-acks.sh": "b17504876f715a764cb28b656e0d1a50fdf16a18567e4c10bc7384382b0c4f7d",
         "scripts/lib/inflight.sh": "db5588f3a0093a55befbcab454ee7e1921e1d8f8a049ff0c243da5020e418e43",
@@ -19265,7 +19265,7 @@
         "scripts/lib/unstarted-rows.sh": "9e464447df24f370a6803610c9e0a7fafb336eda673dc2ff9527847cb79d3809",
         "scripts/lib/unstarted-rows.py": "80476a1bcc89496a0180bd5c5d773cda94989296bf9568997d6928e3d09de576",
         "scripts/hooks/notice-waiver-repetition.sh": "492e6039220508a4862908ce8a93c9c7f82e042e84b55e11cc0e6ab8a2f92dac",
-        "scripts/hooks/notice-waiver-repetition.py": "188985212f5fc3a780654aef38c53cac238dce4109685bcd7bdf1cee4797032a",
+        "scripts/hooks/notice-waiver-repetition.py": "8ea021983c06d3779bb8cb6c99701e204131388312079a0f4b90719ca7d38c8c",
         "scripts/hooks/release-land-leases.sh": "1a1822b5d4b615962ff9d418141d5002e264bd7200c701f1588aa6217202fef5",
         "scripts/hooks/shell-evidence.sh": "3df2704fd0ba1f8788fee3d61a8196e1d3a4aeedff7f92bb3c76fbc91eb2dfd5",
         "scripts/hooks/shell-evidence.py": "56328138fd38e7217a4f7e2712dade2dc230e57573610ae103051f6a6bb4b0e8",
@@ -19508,7 +19508,7 @@
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
         "scripts/lib/cpu_guard.py": "a2ffcb1538ddd47a523a74a7fff453e7911c798c0b585f77ac2b303a600759a0",
         "scripts/hooks/owned-state.test.sh": "487d91383cd87f56a5e0b7c5a186aa4ba31a167a3e6559661b1df7f8a6562a5a",
-        "scripts/lib/escalations.py": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
+        "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
         "scripts/escalate.sh": "b3c8b3e5207d14ea166e6b39cf9bddf81895bd95374c472ecc62d7c6dad54b4a",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",

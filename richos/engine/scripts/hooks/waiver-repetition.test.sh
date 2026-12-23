@@ -91,6 +91,9 @@ mkdir -p "$CLAUDE_CONFIG_DIR/teams"
 # The governed repository comes from each payload's cwd (and, for case 17, the
 # directory the hook runs from), never from the launching session's.
 unset RICHOS_ENTITY_ROOT CLAUDE_PROJECT_DIR
+# These cases are the terminal's; in the RichOS app the hook reads the entity's folder alone
+# (test-app-engine-hook.py). A worker of the app runs this suite with the app's names set.
+unset RICHOS_APP_STATE
 
 REPO="$SANDBOX/repo"
 mkdir -p "$REPO/scripts/hooks" "$REPO/scripts/lib" "$REPO/.claude/state"
