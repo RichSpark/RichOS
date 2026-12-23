@@ -107,9 +107,18 @@ function text(value, size = 48) {
   check(typeof value === 'string' && value.trim() && value.length <= size)
   return value.trim()
 }
+// Only the end governs link lifetime on the server. Older local records can lack a start.
+function startTime(value, final) {
+  if (value === undefined) return
+  const at = Date.parse(value)
+  check(typeof value === 'string' && /T.*(Z|[+-]\d\d:\d\d)$/.test(value) && at < final,
+    'Supply the start with its time zone, before the meeting end.')
+  return new Date(at).toISOString()
+}
 function prepare(input, root, revision, preview = render, current = {}) {
   const final = Date.parse(input.end)
   check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
+  const start = startTime(input.start,final)
   const guests = input.guests ?? []
   check(Array.isArray(guests) && guests.length <= 2, 'Invite up to two guests.')
   const host = {name:text(input.name), title:text(input.title,96)}
@@ -167,8 +176,8 @@ function prepare(input, root, revision, preview = render, current = {}) {
   if (revision) check(Object.keys(revision.names).length <= 2,'Invite up to two guests.')
   check(Object.keys(cards).length,'Choose an opening or guest to change.')
   const reference = random()
-  save(join(root,reference), {firstName, final, cards, files, operation:random(), revision})
-  return {reference, firstName, end:input.end, cards, browserDraft:!!revision?.draft,
+  save(join(root,reference), {firstName, start, final, cards, files, operation:random(), revision})
+  return {reference, firstName, start, end:input.end, cards, browserDraft:!!revision?.draft,
     media:Object.fromEntries(Object.entries(files).map(([k,v]) => [k,v.file]))}
 }
 
@@ -258,10 +267,10 @@ async function run(action,input,send,open,dir,preview) {
   }
   function records() {
     return readdirSync(dir).filter(valid).flatMap(reference => {
-      const {link,title,guests,final,canceled} = read(reference)
+      const {link,title,guests,start,final,canceled} = read(reference)
       if (!link || canceled || !Number.isSafeInteger(final) || !Number.isFinite(new Date(final).getTime()) || final + 86400000 < Date.now()) return []
-      return [{reference,link,title,guests,end:new Date(final).toISOString()}]
-    }).sort((a,b) => a.end.localeCompare(b.end))
+      return [{reference,link,title,guests,start,end:new Date(final).toISOString()}]
+    }).sort((a,b) => (a.start ?? a.end).localeCompare(b.start ?? b.end))
   }
   if (action === 'list') return {meetings:records()}
   let reference = input.reference ?? records().find(row => row.link === input.link)?.reference
@@ -282,8 +291,9 @@ async function run(action,input,send,open,dir,preview) {
       const {version,final,cards,draft} = await send('details',{id})
       const names = Object.fromEntries(Object.entries(cards).filter(([k,v])=>!['group','host'].includes(k)&&v.name)
         .map(([k,v])=>[k,v.name]))
-      save(path,{...item,final,guests:Object.values(names)})
-      return prepare({title:cards.host.title,...input,name:cards.host.name,end:new Date(final).toISOString()},
+      const start = item.final === final ? item.start : undefined
+      save(path,{...item,start,final,guests:Object.values(names)})
+      return prepare({title:cards.host.title,...input,name:cards.host.name,start,end:new Date(final).toISOString()},
         dir, {reference,id,version,names,draft,host:cards.host.name,title:cards.host.title},preview,cards)
     }
     check(input.approved === true,'Review the change first.')
@@ -294,11 +304,13 @@ async function run(action,input,send,open,dir,preview) {
     }
     const final = Date.parse(input.end)
     check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
+    const start = startTime(input.start,final)
     const moved = await send('move',{id,final,operation:random()})
-    save(path,{...item,final:moved.final})
+    save(path,{...item,start:moved.final === final ? start : undefined,final:moved.final})
     const details = await send('details',{id}).catch(()=>moved)
-    if (details.final !== moved.final) save(path,{...item,final:details.final})
-    return {reference,link,end:new Date(details.final).toISOString()}
+    const actualStart = details.final === final ? start : undefined
+    if (details.final !== moved.final) save(path,{...item,start:actualStart,final:details.final})
+    return {reference,link,start:actualStart,end:new Date(details.final).toISOString()}
   }
   if (action === 'open') {
     check(item.link && item.id, 'Publish the meeting first.')
@@ -313,10 +325,12 @@ async function run(action,input,send,open,dir,preview) {
     check(final > Date.now(), 'The scheduled end has passed.')
     for (const source of Object.values(files))
       check(digest(fileBytes(source.file)) === source.hash, 'An opening changed. Review it again.')
+    let start = item.start
     const revision = item.revision
     if (revision) {
       check(!revision.draft || input.replaceDraft === true,'Confirm replacement of pending browser edits first.')
       const current = read(revision.reference)
+      start = current.start
       check(!current.canceled && current.id === revision.id && current.final === final,
         'This meeting changed. Prepare the opening again.')
     } else await send('claim',{firstName,recovery:recovery(dir)})
@@ -331,7 +345,7 @@ async function run(action,input,send,open,dir,preview) {
     const result = await send('publish',{...data,operation:digest(JSON.stringify(data))})
     check(/^\/[^/?#\\]+\/[a-z0-9]{5}-[a-z0-9]{6}$/.test(result.path))
     item.link = origin + result.path
-    const record = {id,link:item.link,final,title:cards.host?.title ?? revision?.title,host:revision?.host ?? cards.host.name,
+    const record = {id,link:item.link,start,final,title:cards.host?.title ?? revision?.title,host:revision?.host ?? cards.host.name,
       guests:revision ? Object.values(revision.names) : [cards.a,cards.b].filter(Boolean).map(c=>c.name)}
     if (revision) {
       reference = revision.reference
