@@ -59,7 +59,7 @@ PHONE_WALKS={'delta-walk.py'}
 VOICE_WALKS={'voice-walk.py','garbage-walk.py','setup-walk.py'}
 # The call walks install their own virtual devices in a guest with only the null speaker
 # (BlackHole, the Mac call lab): never the host passthrough, so --audio is refused to them.
-CALL_WALKS={'meeting-walk.py','richbrief-walk.py','meeting-panel-looks-walk.py','richbrief-finish-walk.py'}
+CALL_WALKS={'richmeet-mute-walk.py','meeting-walk.py','richbrief-walk.py','meeting-panel-looks-walk.py','richbrief-finish-walk.py'}
 
 
 def boot_argv(vm,bundle,home,engine,tailnet,new_user=False,audio=False):
@@ -123,7 +123,9 @@ def main():
     if Path(command[0]).name in VOICE_WALKS and not a.audio:
         p.error(Path(command[0]).name+' starts voice, which needs an output device in the guest: pass --audio '
                 '(run.sh mutes it before anything launches)')
-    if Path(command[0]).name in CALL_WALKS and a.audio:
+    update_call=(Path(command[0]).name=='nightly-update-walk.py' and
+                 any(arg.split('=',1)[0]=='--richmeet-call' for arg in command[1:]))
+    if (Path(command[0]).name in CALL_WALKS or update_call) and a.audio:
         p.error(Path(command[0]).name+' runs a call on its own virtual devices: never --audio, which passes the '
                 "guest's sound through to this Mac")
     # Before a slot is taken and a guest is booted: a command that cannot start would

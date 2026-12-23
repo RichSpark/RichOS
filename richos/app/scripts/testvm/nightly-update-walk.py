@@ -8,7 +8,15 @@ user's does, and the candidate then replaces it by itself:
 
   run-walk.py --bundle PREVIOUS_ZIP --home EMPTY_DIR --engine '' --report REPORT.json -- \\
       nightly-update-walk.py --out DIR --candidate STAGED_DIR --from-sha COMMIT --from-sha256 DIGEST \\
-          [--ask TEXT ...] [--ask-reopened TEXT ...] [--ask-new TEXT ...] [--short]
+          [--richmeet-call MEDIA_JS] [--call-timing download|prepared|legacy-download] [--ask TEXT ...] [--ask-reopened TEXT ...] [--ask-new TEXT ...] [--short]
+
+By default this is the idle control. Repeat in a fresh guest with --richmeet-call pointing at
+the deployed RichMeet media.js. This needs the mute walk's virtual devices and no --audio.
+The guest server holds the requested archive until Safari connects. The previous app must wait
+with that exact candidate prepared through mute and unmute, then restart after hangup.
+For prepared, the browser warms permissions, releases the devices and starts a fresh call
+as soon as the previous app writes prepared.json. Only legacy-download expects the old
+bug and presses Download again. Its report is diagnostic evidence only.
 
 STAGED_DIR is where nightly-local.py staged the candidate ("staged at" in its `candidate` command).
 What is walked is read from its own record, candidate.json: the version, the build commit, the engine
@@ -259,7 +267,7 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
             within=a.within, close_settings=False))
         self.up = in_place.Walk(argparse.Namespace(
             vm=a.vm, out=a.out, suite='restore', update=a.candidate / ARCHIVE, signature=a.candidate / SIGNATURE,
-            update_version=a.update_version))
+            update_version=a.update_version, hold_archive=bool(a.richmeet_call)))
 
     def current_log(self):
         return self.r.log()
@@ -343,8 +351,97 @@ done
     def ready(self):
         return self.r.ready()
 
+    def call_hold(self, phase):
+        """Require app evidence of a call. An unrelated busy task cannot pass this step."""
+        version = self.a.built['version']
+        expected = {key: self.a.built[key] for key in ('version', 'archive_sha256')}
+        old = int(self.r.facts['pid_before'])
+        legacy = self.a.call_timing == 'legacy-download'
+
+        def waiting():
+            receipt = self.up.receipt('prepared.json')
+            if legacy:
+                if receipt is not None:
+                    raise StepFailed('legacy update unexpectedly prepared')
+            elif receipt is None:
+                if phase == 'live':
+                    return None
+                raise StepFailed('prepared update disappeared during ' + phase)
+            elif any(receipt.get(k) != v for k, v in expected.items()):
+                raise StepFailed('prepared update differs from the candidate')
+            nodes = json.dumps(self.r.ax('tree', '--depth', '38', timeout=15))
+            status = ' is ready to install. ' if legacy else ' is ready. '
+            for reason in ('A RichMeet call is in progress.', 'A call is in progress.',
+                           'RichBrief is recording or saving a call.'):
+                if 'RichOS ' + version + status + reason in nodes:
+                    return reason
+            return None
+
+        reason = self.up.wait(waiting, 'the candidate waiting for the call', 75 if phase == 'live' else 10)
+        exe = self.up.g('ps -p %d -o comm= 2>/dev/null || true' % old)
+        if exe != self.r.dest + '/Contents/MacOS/richos-tauri' or 'relaunching into' in self.r.log():
+            raise StepFailed('previous app did not stay running during ' + phase)
+        installed = self.up.g('/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" '
+                              + shlex.quote(self.r.dest + '/Contents/Info.plist'))
+        if installed != self.r.facts['version_before']:
+            raise StepFailed('installed app changed during ' + phase)
+        return dict(expected, phase=phase, pid=old, installed=installed, reason=reason, prepared=not legacy)
+
+    def download_with_call(self):
+        mic = load('richmeet_mute', 'richmeet-mute-walk.py')
+        options = argparse.Namespace(vm=self.a.vm, out=self.a.out / 'richmeet-hold',
+                                     browser='Safari', media_js=self.a.richmeet_call)
+        self.up.journal = self.r.home + '/Applications/.richos-updater'
+        folder = self.up.work + '/serve/'
+        late = self.a.call_timing == 'prepared'
+        legacy = self.a.call_timing == 'legacy-download'
+        options.prepared_path = self.up.journal + '/prepared.json' if late else None
+        release = 'touch ' + shlex.quote(folder + 'release-download')
+        pressed, restart, holds = None, None, []
+
+        def observe(phase, inputs):
+            nonlocal pressed, restart
+            if phase == ('armed' if late else 'before'):
+                if self.up.receipt('prepared.json') is not None:
+                    raise StepFailed('update was already prepared before the call')
+                if late:
+                    self.r.ready()
+                # Download is a user action offered only while idle.
+                pressed = self.r.begin_download()
+                requested = 'test -f ' + shlex.quote(folder + 'download-requested') + ' && echo yes || true'
+                self.up.wait(lambda: self.up.g(requested), 'the archive request', 20)
+                if late:
+                    self.up.g(release)
+            elif phase == 'ended':
+                # Start collecting the short restart notice immediately.
+                if legacy:
+                    self.r.ready()
+                    restart = self.r.download()
+                else:
+                    restart = self.r.finish_download(pressed)
+            else:
+                if inputs[phase] != ['com.apple.WebKit.GPU']:
+                    raise StepFailed('expected Safari alone on the microphone during ' + phase)
+                if phase == 'live' and not late:
+                    if self.up.receipt('prepared.json') is not None:
+                        raise StepFailed('update was already prepared before the call')
+                    self.up.g(release)
+                holds.append(self.call_hold(phase))
+                (options.out / 'holds.json').write_text(json.dumps(holds, indent=2) + '\n')
+                if phase == 'resumed':
+                    # Put the guest app in front for the same OCR check as the idle control.
+                    script = ('tell application "System Events" to set frontmost of (first process '
+                              'whose unix id is %d) to true' % self.r.facts['pid_before'])
+                    self.up.g('osascript -e ' + shlex.quote(script))
+
+        evidence = mic.exercise(options, on_phase=observe, app=self.r.dest, app_log_path=self.r.log_path())
+        if [row['phase'] for row in holds] != ['live', 'muted', 'resumed'] or restart is None:
+            raise StepFailed('incomplete call observation')
+        return {**restart, 'call': evidence, 'holds': holds, 'timing': self.a.call_timing,
+                'requires_second_press': legacy}
+
     def download(self):
-        row = self.r.download()
+        row = self.download_with_call() if self.a.richmeet_call else self.r.download()
         want, built = self.a.built['build_commit'], ''
         end = time.monotonic() + 60
         while time.monotonic() < end and not built:
@@ -456,9 +553,12 @@ done
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('vm')
     p.add_argument('--out', type=Path, required=True)
+    p.add_argument('--richmeet-call', type=Path, metavar='MEDIA_JS',
+                   help='hold the prepared update through a live Safari call in this guest')
+    p.add_argument('--call-timing', choices=('download', 'prepared', 'legacy-download'), default='download')
     p.add_argument('--candidate', type=Path, required=True, help='the folder nightly-local.py staged the candidate in')
     p.add_argument('--from-sha', required=True, help="the previous build's own commit (build-info.json build_commit)")
     p.add_argument('--from-sha256', required=True, help="the previous build's engine pin digest")
@@ -472,6 +572,10 @@ def main():
     p.add_argument('--within', type=float, default=900)
     p.add_argument('--turn-within', type=float, default=300)
     a = p.parse_args()
+    if a.call_timing != 'download' and not a.richmeet_call:
+        p.error('--call-timing requires --richmeet-call')
+    if a.richmeet_call and not a.richmeet_call.is_file():
+        p.error('--richmeet-call requires the RichMeet media.js file')
     try:
         a.built = candidate_of(a.candidate)
     except (OSError, ValueError) as exc:
@@ -522,7 +626,9 @@ def main():
         walk.pull_projects()
     if a.short:
         print('SHORT RUN (--short): this says nothing about RichMeet', flush=True)
-    return 1 if not ok else 3 if a.short else 0
+    if a.call_timing == 'legacy-download':
+        print('DIAGNOSTIC ONLY. This mode requires a second press and cannot pass the release check.', flush=True)
+    return 1 if not ok else 3 if a.short or a.call_timing == 'legacy-download' else 0
 
 
 if __name__ == '__main__':
