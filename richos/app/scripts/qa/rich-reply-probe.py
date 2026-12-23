@@ -553,7 +553,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='rich-reply-probe-') as tmp:
         root = Path(tmp).resolve()
         pool = concurrent.futures.ThreadPoolExecutor(max(1, args.jobs if args.cases else 1))
-        runs = [(name, n, pool.submit(run_case, args, cases[name], root, n, name if args.cases else ''))
+        named = bool(args.cases) or len(names) > 1     # several cases in one call: each run says which
+        runs = [(name, n, pool.submit(run_case, args, cases[name], root, n, name if named else ''))
                 for name in names for n in range(1, args.runs + 1)]
         passed = dict.fromkeys(names, 0)
         for name, n, run in runs:
@@ -568,7 +569,7 @@ def main():
                 return 2
             failed += verdict == 'FAIL'
             passed[name] += verdict == 'PASS'
-            print(f'{verdict} {name + " " if args.cases else ""}run {n}: {json.dumps(reply[:160])}', flush=True)
+            print(f'{verdict} {name + " " if named else ""}run {n}: {json.dumps(reply[:160])}', flush=True)
             if args.json:
                 with open(args.json, 'a') as out:
                     out.write(json.dumps({'case': name, 'run': n, 'asked_model': args.model, 'effort': args.effort,

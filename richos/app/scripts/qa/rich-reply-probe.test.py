@@ -265,6 +265,13 @@ class Probe(unittest.TestCase):
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertIn('handoff-note: 2 of 2 passed', good.stdout)
 
+    def test_several_built_in_cases_run_in_one_call_each_named(self):
+        both = self.probe('handoff-note,handed-commands', 'On it.')
+        self.assertEqual(both.returncode, 0, both.stdout + both.stderr)
+        self.assertIn('PASS handed-commands run 2:', both.stdout)
+        self.assertIn('handoff-note: 2 of 2 passed', both.stdout)
+        self.assertIn('handed-commands: 2 of 2 passed', both.stdout)
+
     def test_rich_running_a_handed_over_command_himself_fails(self):
         ran = self.probe('handed-commands', 'Both are running.',
                          bash='cd Acme && python3 heartbeat.py beat stop-bg /tmp/reap-walk')
