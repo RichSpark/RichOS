@@ -7,8 +7,13 @@ removes the clone. NO engine is handed in, so the previous build installs its ow
 user's does, and the candidate then replaces it by itself:
 
   run-walk.py --bundle PREVIOUS_ZIP --home EMPTY_DIR --engine '' --report REPORT.json -- \\
-      nightly-update-walk.py --out DIR --update RichOS.app.tar.gz --signature RichOS.app.tar.gz.sig \\
-          --update-version V --from-sha COMMIT --from-sha256 DIGEST --next-sha256 DIGEST [--ask TEXT ...]
+      nightly-update-walk.py --out DIR --candidate STAGED_DIR --from-sha COMMIT --from-sha256 DIGEST \\
+          [--ask TEXT ...]
+
+STAGED_DIR is where nightly-local.py staged the candidate ("staged at" in its `candidate` command).
+What is walked is read from its own record, candidate.json: the version, the build commit, the engine
+and the checksums of the archive and its signature. Files that are not the recorded ones are refused
+before anything starts.
 
 The candidate is not published yet, so its own signed update archive is served to the app from
 https://127.0.0.1 in the guest (update-in-place-walk.py's `serve`, its certificate trusted in that
@@ -20,10 +25,11 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
   serve     the candidate's archive and manifest on 127.0.0.1
   install   that app in the per-user Applications folder, opened there; its version is recorded
   ready     the update is offered
-  download  "Download update" pressed; the app restarts by itself into --update-version
+  download  "Download update" pressed; the app restarts by itself into the candidate's version, and
+            the running app says it was built from the candidate's build commit
   kept      the earlier conversation is in the sidebar, opened, and its question and answer are there;
             the ledger still starts with exactly the rows it had
-  engine    the candidate's engine is installed by the app itself (--next-sha256), no setup sheet
+  engine    the candidate's engine is installed by the app itself (the recorded digest), no setup sheet
   asks      each --ask sent in that conversation, in order, and answered (ordinary questions first).
             Everywhere, only a turn that began after the send, in the conversation it was meant for,
             is its answer: the same words are asked again on purpose
@@ -38,9 +44,11 @@ quitting RichOS and canceling any meeting it published all the same (richmeet_en
 Exit 0 when every step passes and no meeting may still be up. run-walk.py's stop.sh removes the guest.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -69,6 +77,32 @@ ERRORS = (engine_update.StepFailed, update_relaunch.StepFailed, in_place.StepFai
 StepFailed = engine_update.StepFailed
 BEFORE = 'What is 12 times 12? Answer in one short sentence.'
 STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'asks', 'later']
+
+
+ARCHIVE, SIGNATURE = 'RichOS.app.tar.gz', 'RichOS.app.tar.gz.sig'
+
+
+def candidate_of(staged):
+    """What the staged candidate's own record says it is, once the archive and its signature are
+    proven to be the recorded files. ValueError with a sentence otherwise."""
+    record = json.loads((staged / 'candidate.json').read_text())
+    info, files = record.get('info') or {}, record.get('files') or {}
+    engines = [digest for name, digest in files.items() if re.fullmatch(r'richos-engine-.*\.tar\.gz', name)]
+    if not info.get('version') or not info.get('build_commit') or len(engines) != 1:
+        raise ValueError('%s names no version, build commit or single engine' % (staged / 'candidate.json'))
+    for name in (ARCHIVE, SIGNATURE):
+        digest = hashlib.sha256((staged / name).read_bytes()).hexdigest()
+        if digest != files.get(name):
+            raise ValueError('%s is not the file the candidate recorded: %s, not %s' % (staged / name, digest, files.get(name)))
+    return {'version': info['version'], 'build_commit': info['build_commit'], 'engine_sha256': engines[0],
+            'archive_sha256': files[ARCHIVE], 'signature_sha256': files[SIGNATURE]}
+
+
+def built_after_restart(log):
+    """The commit the app that started after the update says it was built from; '' until it says so."""
+    _, restarted, after = log.partition('relaunching into')
+    said = re.findall(r'this app: built from (\S+)', after) if restarted else []
+    return said[-1] if said else ''
 
 
 def thread_of(rows, tid):
@@ -120,7 +154,8 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
             vm=a.vm, out=a.out, expect_sha=a.from_sha, endpoint='', expect_version=a.update_version,
             within=a.within, close_settings=False))
         self.up = in_place.Walk(argparse.Namespace(
-            vm=a.vm, out=a.out, suite='restore', update=a.update, signature=a.signature, update_version=a.update_version))
+            vm=a.vm, out=a.out, suite='restore', update=a.candidate / ARCHIVE, signature=a.candidate / SIGNATURE,
+            update_version=a.update_version))
 
     def current_log(self):
         return self.r.log()
@@ -204,7 +239,15 @@ done
         return self.r.ready()
 
     def download(self):
-        return self.r.download()
+        row = self.r.download()
+        want, built = self.a.built['build_commit'], ''
+        end = time.monotonic() + 60
+        while time.monotonic() < end and not built:
+            built = built_after_restart(self.current_log())
+            time.sleep(1)
+        if len(built) < 7 or not want.startswith(built):
+            raise StepFailed("the updated app was built from %r, not the candidate's %s" % (built, want))
+        return {**row, 'built_from': built}
 
     def open_kept(self):
         """Open the earlier conversation; answers its name. RichOS names it by itself after the first
@@ -280,12 +323,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('vm')
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--update', type=Path, required=True, help="the candidate's RichOS.app.tar.gz")
-    p.add_argument('--signature', type=Path, required=True, help='its .sig')
-    p.add_argument('--update-version', required=True)
+    p.add_argument('--candidate', type=Path, required=True, help='the folder nightly-local.py staged the candidate in')
     p.add_argument('--from-sha', required=True, help="the previous build's own commit (build-info.json build_commit)")
     p.add_argument('--from-sha256', required=True, help="the previous build's engine pin digest")
-    p.add_argument('--next-sha256', required=True, help="the candidate's engine pin digest")
     p.add_argument('--ask', action='append', default=[], help='a message sent after the update; repeatable')
     p.add_argument('--ask-new', action='append', default=[],
                    help='a message sent in a new conversation; repeatable')
@@ -294,15 +334,17 @@ def main():
     p.add_argument('--within', type=float, default=900)
     p.add_argument('--turn-within', type=float, default=300)
     a = p.parse_args()
-    for f in (a.update, a.signature):
-        if not f.is_file():
-            p.error('no such file: %s' % f)
-    a.from_sha256, a.next_sha256, a.expect_sha = a.from_sha256.lower(), a.next_sha256.lower(), a.from_sha
+    try:
+        a.built = candidate_of(a.candidate)
+    except (OSError, ValueError) as exc:
+        p.error(str(exc))
+    a.update_version, a.next_sha256 = a.built['version'], a.built['engine_sha256']
+    a.from_sha256, a.expect_sha = a.from_sha256.lower(), a.from_sha
     if a.from_sha256 == a.next_sha256:
         p.error('the two builds pin the same engine')
     a.ask = a.ask or ['What is 7 times 8? Answer in one short sentence.']
     walk = NightlyUpdateWalk(a)
-    report = {'vm': a.vm, 'to': a.update_version, 'steps': []}
+    report = {'vm': a.vm, 'to': a.built, 'steps': []}
     ok = True
     richmeet_end.stoppable()
     try:

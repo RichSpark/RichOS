@@ -3,6 +3,7 @@
 guest link, what the page's name field and Join button are, a ledger that lost a row, and the ways
 either walk once could say PASS when it was not true (review rv-20261223T031305Z-559da17b-6aa8). The
 live walks are their own proof."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -122,6 +123,42 @@ class AnswerAfterTheSend(unittest.TestCase):
         with self.assertRaisesRegex(update.StepFailed, 'not to a new one'):
             self.ask(old + self.turn('new', 1500, 'kept', 'New answer.'), None)
         self.assertEqual(self.ask(old + self.turn('new', 1500, 'other', 'New answer.'), None)['conversation'], 'other')
+
+
+class Candidate(unittest.TestCase):
+    def staged(self, tmp, **changed):
+        body = {'RichOS.app.tar.gz': b'archive', 'RichOS.app.tar.gz.sig': b'signature'}
+        for name, data in body.items():
+            (Path(tmp) / name).write_bytes(data)
+        files = {name: hashlib.sha256(data).hexdigest() for name, data in body.items()}
+        record = {'info': {'version': '1.3.17-nightly.1', 'build_commit': 'a' * 40},
+                  'files': {**files, 'richos-engine-1.2.0.tar.gz': 'e' * 64, **changed}}
+        (Path(tmp) / 'candidate.json').write_text(json.dumps(record))
+        return Path(tmp)
+
+    def test_what_is_walked_is_read_from_the_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            got = update.candidate_of(self.staged(tmp))
+        self.assertEqual((got['version'], got['build_commit'], got['engine_sha256']), ('1.3.17-nightly.1', 'a' * 40, 'e' * 64))
+
+    def test_an_archive_or_signature_that_is_not_the_recorded_one_is_refused(self):
+        for name in ('RichOS.app.tar.gz', 'RichOS.app.tar.gz.sig'):
+            with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, 'is not the file the candidate recorded'):
+                update.candidate_of(self.staged(tmp, **{name: '0' * 64}))
+
+    def download(self, log):
+        w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
+        w.a = SimpleNamespace(built={'build_commit': '4dba912d7a09' + 'f' * 28})
+        w.r = SimpleNamespace(download=lambda: {'installed_version': 'v'}, log=lambda: log)
+        with patch.object(update.time, 'sleep'), patch.object(update.time, 'monotonic', side_effect=range(0, 1000, 20)):
+            return w.download()
+
+    def test_a_rebuild_of_the_same_version_from_another_commit_fails(self):
+        old = 'this app: built from 435096119803\n[richos] relaunching into v\n'
+        self.assertEqual(self.download(old + 'this app: built from 4dba912d7a09\n')['built_from'], '4dba912d7a09')
+        for new in ('this app: built from 0123456789ab\n', ''):  # another build; the app that says nothing
+            with self.assertRaisesRegex(update.StepFailed, "not the candidate's"):
+                self.download(old + new)
 
 
 LINK = 'https://meet.richos.ceo/example/ttttt-tttttt'
@@ -275,10 +312,11 @@ class NothingLeftUp(unittest.TestCase):
             self.richmeet(gone, step=Mock(side_effect=KeyboardInterrupt))
 
     def test_the_update_walk_cancels_what_was_published_all_the_same(self):
-        with patch.object(update, 'STEPS', ['asks']), patch.object(update.subprocess, 'run'):
+        with patch.object(update, 'candidate_of', return_value={'version': 'v', 'engine_sha256': 'e'}), \
+                patch.object(update, 'STEPS', ['asks']), patch.object(update.subprocess, 'run'):
             for status, code in (('410', 0), ('200', 1)):
                 with patch.object(update.richmeet_end, 'close', return_value={'meetings': [{'name': 'a', 'status': status}]}):
-                    self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--update', __file__, '--signature', __file__, '--update-version', 'v', '--from-sha', 'a', '--from-sha256', 'f', '--next-sha256', 'e'],
+                    self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
                                                asks=Mock(return_value=[])), code)
 
     def test_a_terminated_walk_reaches_its_finally(self):
