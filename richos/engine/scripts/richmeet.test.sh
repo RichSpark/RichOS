@@ -21,7 +21,7 @@ node --input-type=module <<'JS'
 import assert from 'node:assert/strict'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {mkdtempSync, writeFileSync, rmSync, statSync} from 'node:fs'
+import {mkdtempSync, readFileSync, writeFileSync, rmSync, statSync} from 'node:fs'
 import {meeting} from './richmeet.mjs'
 import childProcess from 'node:child_process'
 import {syncBuiltinESMExports} from 'node:module'
@@ -81,11 +81,24 @@ try {
   assert.deepEqual(await meeting('publish',approved,send),published)
   assert.equal(calls.filter(v=>v==='create').length,2)
   assert.equal(statSync(join(root,'richmeet','recovery')).mode & 0o777,0o600)
+  const hint = join(root,'richmeet','launch.json')
+  process.env.RICHOS_APP_SCOPE = join(root,'scope.json')
+  writeFileSync(process.env.RICHOS_APP_SCOPE, JSON.stringify({binding:{entity_id:'example'}}))
   const result = await meeting('open',{reference},send,(action,url)=>{
     assert.equal(action,'open')
     assert.equal(url,'https://meet.richos.ceo/host#'+'s'.repeat(32))
   })
   assert.deepEqual(result,{opened:true})
+  const launch = JSON.parse(readFileSync(hint,'utf8'))
+  assert.deepEqual(launch,{at:launch.at,company:'example',reference})
+  assert.ok(launch.at <= Date.now())
+  assert.equal(statSync(hint).mode & 0o777,0o600)
+  writeFileSync(hint,JSON.stringify({...launch,reference:'x'.repeat(32)}))
+  await meeting('open',{reference},send,()=>{})
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(hint,'utf8'))),['at'])
+  writeFileSync(process.env.RICHOS_APP_SCOPE,'{}')
+  await meeting('open',{reference},send,()=>{})
+  assert.throws(()=>statSync(hint),{code:'ENOENT'})
   const {link} = published
   let queries = 0
   const ended = async name => {

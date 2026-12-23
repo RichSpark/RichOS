@@ -1500,7 +1500,7 @@ impl Meetings {
                     if let Some(event) = inner.calendar.iter().find(|event| event.event_id == *id) {
                         view["startsAt"] = json!(event.starts_at);
                     }
-                } else {
+                } else if view["sub"].is_null() {
                     view["sub"] = json!("No calendar entry.");
                 }
             }

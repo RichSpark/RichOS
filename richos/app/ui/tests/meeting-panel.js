@@ -172,6 +172,10 @@ async function main() {
     await say(page, "meeting-panel", UNSCHEDULED);
     assertEqual(await text(page, "#fl .fl-title"), "Call detected in Zoom.", "the unscheduled prompt");
     assertEqual(await page.locator("#fl .fl-sub").count(), 0, "no start line for an unscheduled call");
+    await say(page, "meeting-panel", { ...UNSCHEDULED, title: "Studio <plans>", sub: "RichMeet" });
+    assertEqual(await text(page, "#fl .fl-title"), "Studio <plans>", "recent RichMeet meeting");
+    assertEqual(await text(page, "#fl .fl-sub"), "RichMeet", "no guessed calendar time");
+    assertEqual(await text(page, "#fl .fl-actions"), "Take Notes Not this one", "same consent choices");
     await say(page, "meeting-panel", { view: "starting" });
     assertEqual(await text(page, "#fl .fl-rec"), "Starting… Finish meeting", "Starting…");
     await say(page, "meeting-panel", { view: "recording", startedAt: Date.now() - 42_000, note: null });

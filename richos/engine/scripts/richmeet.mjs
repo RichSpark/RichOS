@@ -87,6 +87,22 @@ function save(path, data) {
   writeFileSync(tmp, JSON.stringify(data), {mode:0o600, flag:'wx'})
   renameSync(tmp, path)
 }
+// One local hint for the next browser prompt. Never store the browser ticket.
+function rememberLaunch(dir,reference) {
+  const path = join(dir,'launch.json')
+  try {
+    const company = JSON.parse(readFileSync(process.env.RICHOS_APP_SCOPE,'utf8')).binding.entity_id
+    check(typeof company === 'string' && company.length > 0)
+    const at = Date.now()
+    let last
+    try { last = JSON.parse(readFileSync(path,'utf8')) } catch {}
+    const conflict = last && at - last.at < 120000 && (last.reference !== reference || last.company !== company)
+    save(path,conflict ? {at} : {at,company,reference})
+  } catch {
+    try { rmSync(path,{force:true}) } catch {}
+  }
+}
+
 function recovery(root) {
   const path = join(root, 'recovery')
   try { writeFileSync(path, random(), {flag:'wx', mode:0o600}) }
@@ -327,6 +343,7 @@ async function run(action,input,send,open,dir,preview) {
     const {ticket} = await send('ticket',{id:item.id})
     check(valid(ticket))
     open('open',origin+'/host#'+ticket)
+    rememberLaunch(dir,reference)
     return {opened:true}
   }
   check(action === 'publish' && input.approved === true, 'Review and approve the meeting first.')

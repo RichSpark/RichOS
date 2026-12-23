@@ -25,6 +25,7 @@
 //! [`Meetings::recording_closed`]'s job.
 
 mod beside;
+mod richmeet;
 mod apple;
 mod calendar;
 pub mod calendar_review;
@@ -998,7 +999,13 @@ impl Meetings {
                     let view = match kind {
                         PromptKind::Unscheduled { app } => {
                             self.inner.lock().unwrap().prompt_event = Some(None);
-                            PanelView::Prompt { title: format!("Call detected in {}.", friendly_app(&app)), sub: None, filing: self.prompt_line(None) }
+                            let app = friendly_app(&app);
+                            let hint = richmeet::take(&self.marker, &app, self.active_scope().0.as_deref(), now_millis());
+                            let (title, sub) = match hint {
+                                Some(title) => (title, Some("RichMeet".into())),
+                                None => (format!("Call detected in {app}."), None),
+                            };
+                            PanelView::Prompt { title, sub, filing: self.prompt_line(None) }
                         }
                         PromptKind::Scheduled { title, starts_at, event_id } => {
                             let filing = self.prompt_line(Some(&event_id));
