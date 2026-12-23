@@ -178,6 +178,24 @@ impl richos_core::stream::TurnObserver for CompletedReplies {
     }
 }
 
+/// The shared conversation lock while a reply is still gated. The driver takes it for an instant
+/// each time it looks for another delivery, so one refusal proves nothing. A reply that holds it
+/// is refused until the limit, which stays below `GatedReply`'s 30 s hang guard.
+fn lock_during_the_reply(shared: &Mutex<Spine>) -> std::sync::MutexGuard<'_, Spine> {
+    let limit = Duration::from_secs(10);
+    let start = std::time::Instant::now();
+    loop {
+        match shared.try_lock() {
+            Ok(available) => return available,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                assert!(start.elapsed() < limit, "model reply held the shared conversation lock for {limit:?}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("poisoned state: {error}"),
+        }
+    }
+}
+
 #[test]
 fn a_shared_reply_leaves_navigation_and_durable_input_available_without_changing_its_destination() {
     let (mut spine, control, _, _) = fixture();
@@ -195,7 +213,7 @@ fn a_shared_reply_leaves_navigation_and_durable_input_available_without_changing
     let worker=std::thread::spawn(move ||richos_core::spine::drive_shared_turns(&driving));
     ready.recv_timeout(Duration::from_secs(30)).unwrap();
     let second={
-        let mut available=shared.try_lock().expect("model reply held the shared conversation lock");
+        let mut available=lock_during_the_reply(&shared);
         assert_eq!(control.active_turn().unwrap().turn_id,first);
         assert!(available.has_lease(),"an active provider disappeared from availability");
         available.switch_thread(&second_thread).unwrap();
