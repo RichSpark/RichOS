@@ -194,3 +194,34 @@ test('the review stamp covers every file the Worker bundle is built from, and ch
   assert.equal(reviewSource().digest, reviewSource().digest);
   assert.match(reviewSource().digest, /^[0-9a-f]{64}$/);
 });
+
+test('an external release must report the exact approved commit over HTTPS', async t => {
+  const { check } = await import('../cli/live.mjs');
+  const dir = createScratch('live-commit'); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const service = { kind: 'commit', worker: 'separate', url: 'https://example.org/version', header: 'X-Release', commitFile: join(dir, 'approved') };
+  const commit = 'c'.repeat(40);
+  writeFileSync(service.commitFile, commit + '\n');
+  const run = (response, entry = service) => check({ accountId: ACCOUNT, services: [entry] }, {
+    token: 'test-secret',
+    fetch: async (url, options) => {
+      if (url.endsWith('/workers/scripts')) return Response.json({ success: true, result: [{ id: 'separate' }] });
+      assert.equal(url, service.url);
+      assert.equal(options.redirect, 'error');
+      assert.equal(new Headers(options.headers).has('authorization'), false);
+      return response;
+    },
+  });
+  const ok = () => new Response(null, { status: 204, headers: { 'x-release': commit } });
+  assert.deepEqual((await run(ok())).checked, [{ name: 'separate', kind: 'commit' }]);
+  for (const response of [new Response(null), new Response(null, { status: 503, headers: { 'x-release': commit } }),
+    new Response(null, { headers: { 'x-release': 'a'.repeat(40) } }), new Response(null, { headers: { 'x-release': 'unexpected-text' } })]) {
+    const result = await run(response);
+    assert.equal(result.matches, false);
+    assert.equal(result.differs.length, 1);
+    assert.equal(result.differs[0].name, 'separate');
+    assert.doesNotMatch(JSON.stringify(result), /unexpected-text|test-secret/);
+  }
+  await assert.rejects(run(ok(), { ...service, url: 'http://example.org/version' }), /HTTPS/);
+  writeFileSync(service.commitFile, 'wrong');
+  await assert.rejects(run(ok()), /commit/);
+});
