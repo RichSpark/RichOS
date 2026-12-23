@@ -358,7 +358,11 @@ async function run(action,input,send,open,dir,preview) {
   }
   if (action === 'open') {
     check(item.link && item.id, 'Publish the meeting first.')
-    const {ticket} = await send('ticket',{id:item.id})
+    // Only the signed request carries the locally recorded start. Older
+    // records can still open with just their meeting ID.
+    const start = Date.parse(item.start)
+    const schedule = Number.isSafeInteger(start) && start < item.final ? {start,final:item.final} : {}
+    const {ticket} = await send('ticket',{id:item.id,...schedule})
     check(valid(ticket))
     open('open',origin+'/host#'+ticket)
     rememberLaunch(dir,reference)

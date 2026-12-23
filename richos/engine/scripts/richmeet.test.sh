@@ -93,7 +93,10 @@ try {
   const hint = join(root,'richmeet','launch.json')
   process.env.RICHOS_APP_SCOPE = join(root,'scope.json')
   writeFileSync(process.env.RICHOS_APP_SCOPE, JSON.stringify({binding:{entity_id:'example'}}))
-  const result = await meeting('open',{reference},send,(action,url)=>{
+  const result = await meeting('open',{reference},async (step,data)=>{
+    if(step === 'ticket')assert.deepEqual(data,{id:'id',start:Date.parse(spec.start),final})
+    return send(step,data)
+  },(action,url)=>{
     assert.equal(action,'open')
     assert.equal(url,'https://meet.richos.ceo/host#'+'s'.repeat(32))
   })
