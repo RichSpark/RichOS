@@ -210,6 +210,10 @@ def turn_record(rows, tid):
         elif event in CLOSED and state == 'open':
             state, closed_at = event[len('Turn'):].lower(), r.get('at')
         elif event == 'TurnReplayed':
+            # Carried on by another turn, as when one model's limit is reached in the middle of an
+            # answer and the app goes on with the next: the user reads that turn's answer.
+            if r.get('by_turn_id') not in (None, tid):
+                return turn_record(rows, r['by_turn_id'])
             state, closed_at = 'open', None
     return {'state': state, 'reply': ''.join(reply), 'closed_at_ms': closed_at}
 
