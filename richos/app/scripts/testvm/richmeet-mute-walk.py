@@ -78,6 +78,25 @@ run().catch(e=>report('failed-'+(['input','gather','connect','track'].includes(e
 </script>"""
 
 
+def checked_inputs(info):
+    if info.get('before') != [] or info.get('ended') != []:
+        raise RuntimeError('Unexpected capture before or after the test')
+    live = info.get('live')
+    if not live or 'unattributed' in live or info.get('muted') != live or info.get('resumed') != live:
+        raise RuntimeError('The same browser must keep input active through mute and unmute')
+
+
+def bundle_identity(g, path):
+    quoted = shlex.quote(path)
+    version = g('/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" '
+                + quoted + '/Contents/Info.plist')
+    signing = g('codesign -dv --verbose=4 ' + quoted + ' 2>&1')
+    digest = re.search(r'^CDHash=([0-9a-f]{40})$', signing, re.MULTILINE)
+    if not digest or not version:
+        raise RuntimeError('Could not identify the signed app under test')
+    return {'version': version, 'cdhash': digest.group(1)}
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('vm')
@@ -118,7 +137,11 @@ def main():
     g('cd ' + q(site) + ' && printf %s ' + q(PAGE) + ' > index.html')
     g('cd ' + q(site) + '; nohup python3 -u -m http.server 18791 --bind 127.0.0.1 >>../mic.log 2>&1 </dev/null &')
     g('curl -fsS --retry 4 --retry-connrefused http://127.0.0.1:18791/ >/dev/null')
-    result = {'module': hashlib.sha256(a.media_js.read_bytes()).hexdigest(), 'browsers': {}}
+    bundle = g('find ' + q(walk.payload) + ' -maxdepth 1 -name "*.app" -type d -print').splitlines()
+    if len(bundle) != 1:
+        raise RuntimeError('Expected one signed application in the guest payload')
+    result = {'app': bundle_identity(g, bundle[0]),
+              'module': hashlib.sha256(a.media_js.read_bytes()).hexdigest(), 'browsers': {}}
 
     def sample():
         trace = g('(sleep 3 | ' + watcher + ' watch --trace) 2>&1 | grep trace | head -1 || true')
@@ -180,8 +203,7 @@ def main():
                 report()
                 if phase != 'ended':
                     g(root + 'touch next-' + phase)
-            if not info['live'] or not info['resumed'] or info['ended']:
-                raise RuntimeError('Positive or negative input control failed')
+            checked_inputs(info)
         finally:
             g('osascript -e ' + q('tell application "' + app + '" to quit') + ' || true')
         report()
