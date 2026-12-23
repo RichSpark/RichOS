@@ -32,6 +32,12 @@
 # it differs; verified after the copy; and the two versions printed whether
 # they matched or not, because a number nobody prints is a number nobody
 # checks.
+#
+# AND INSTALLED THE WAY THE INSTALLER DOES IT: the binary under
+# ~/.local/share/claude/versions/<version>, `~/.local/bin/claude` a link to it.
+# RichOS reads the version from that link before it uses a newer flag. A plain
+# file there has no version, so the app left out
+# `--system-prompt-snapshot` in the guest alone and a working fix looked broken.
 # ===========================================================================
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -79,6 +85,17 @@ guest_sha() {
     | tr -d '[:space:]'
 }
 
+# Where the installer keeps this version in the guest, and the command that makes
+# the path the app starts a link to it. $1 is the file that holds the binary now.
+guest_versioned() { printf '%s/share/claude/versions/%s\n' "${TESTVM_GUEST_CLAUDE%/bin/claude}" "$HVER"; }
+link_command() {
+  local v; v="$(guest_versioned)"
+  printf "chmod 755 '%s' && mkdir -p '%s' && mv -f '%s' '%s' && ln -sf '%s' '%s'" \
+    "$1" "$(dirname "$v")" "$1" "$v" "$v" "$TESTVM_GUEST_CLAUDE"
+}
+# Whether it is such a link already, relative or absolute: both paths end at the same file.
+guest_linked() { cg "[ -L '$TESTVM_GUEST_CLAUDE' ] && [ '$TESTVM_GUEST_CLAUDE' -ef '$(guest_versioned)' ]" >/dev/null 2>&1; }
+
 # The guest's own answer to `--version`, with the auto-updater pinned off for
 # the probe itself — a version check that could trigger an update would be the
 # very drift this script exists to prevent. `perl -e alarm` is the deadline;
@@ -114,7 +131,11 @@ VERDICT="$(claude_sync_verdict "$HSHA" "$GSHA" "$HVER" "$GVER")"
 
 if [ "$MODE" = "check" ]; then
   claude_version_line "$HVER" "$GVER"
-  [ "$VERDICT" = "in-sync" ] && exit 0
+  if [ "$VERDICT" = "in-sync" ]; then
+    guest_linked && exit 0
+    log "check: $TESTVM_GUEST_CLAUDE is not the installer's link to $(guest_versioned)"
+    exit 1
+  fi
   log "check: $VERDICT (host sha ${HSHA:0:12}, guest sha ${GSHA:0:12})"
   exit 1
 fi
@@ -135,7 +156,7 @@ if [ "$VERDICT" = "copy" ]; then
     log "REFUSED: the copy of the claude binary into $VM failed (scp)."
     exit 3
   fi
-  cg "chmod 755 '$TESTVM_GUEST_CLAUDE.new' && mv -f '$TESTVM_GUEST_CLAUDE.new' '$TESTVM_GUEST_CLAUDE'" >/dev/null 2>&1
+  cg "$(link_command "$TESTVM_GUEST_CLAUDE.new")" >/dev/null 2>&1
   log "copied in $(( $(date +%s) - T0 ))s"
 
   # Re-measured, never assumed. `scp` reporting success and the file on the
@@ -143,6 +164,16 @@ if [ "$VERDICT" = "copy" ]; then
   GSHA="$(guest_sha)"
   GVER="$(guest_version)"
   VERDICT="$(claude_sync_verdict "$HSHA" "$GSHA" "$HVER" "$GVER")"
+fi
+
+# The right binary as a plain file (what the base image holds) is put in place too.
+if [ "$VERDICT" = "in-sync" ] && ! guest_linked; then
+  cg "$(link_command "$TESTVM_GUEST_CLAUDE")" >/dev/null 2>&1
+  if ! guest_linked; then
+    claude_version_line "$HVER" "$GVER"
+    log "REFUSED: $TESTVM_GUEST_CLAUDE in $VM is not the installer's link to $(guest_versioned)."
+    exit 5
+  fi
 fi
 
 # --- 4. pin the guest's auto-updater off --------------------------------------

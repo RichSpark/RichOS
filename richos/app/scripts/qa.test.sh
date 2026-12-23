@@ -62,6 +62,9 @@
 #   NT1-NT3 native-transcript: a worker's tool call and its result on the session's clock,
 #           a streamed call printed once, a --tool filter that keeps nothing exits 1; a
 #           missing root or a folder of non-JSON rows refused, exit 2
+#   PC1-PC5 prompt-cache: each answer's cache reads and writes off Claude's record, a streamed
+#           answer counted once; an answer that writes its whole prompt again exits 1, new
+#           or unrecorded instructions are marked and not judged, a record without a request is refused
 #   HS1-HS3 hidden-send-try: tap Send, Home, Wi-Fi off, release, Wi-Fi on in order
 #           against a scripted adb; Wi-Fi put back on when the switch failed half
 #           way; a malformed Send position refused; HS6-HS7 a debuggable build or a
@@ -125,7 +128,7 @@
 #
 # run-tests: no-host-screen: its only capture/keystroke references are the strings it asserts those two tools REFUSE to act on, and its frames are committed PNG fixtures
 # run-tests: inputs richos/app/scripts/qa.test.sh richos/app/scripts/qa richos/app/scripts/testvm/richdesktop-sweep-film.py richos/mobile/conformance/vectors/fingerprint.json richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
-# run-tests: covers richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/mockup-shot.js richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/connect-probe.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/app/scripts/qa/palette-rows.py richos/app/scripts/qa/code-identities.py richos/app/scripts/qa/sweep-reveal-frames.py richos/app/scripts/testvm/richdesktop-sweep-film.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
+# run-tests: covers richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/mockup-shot.js richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/connect-probe.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/prompt-cache.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/app/scripts/qa/palette-rows.py richos/app/scripts/qa/code-identities.py richos/app/scripts/qa/sweep-reveal-frames.py richos/app/scripts/testvm/richdesktop-sweep-film.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -176,7 +179,7 @@ python3 -c 'import PIL' >/dev/null 2>&1 && HAVE_PIL=1
 echo ""
 echo "=== H. every tool answers for itself ==="
 for t in contrast.py beside.py frame.py redact.py timeline.py ocr-gate.sh ocr-find.sh \
-         ocr-watch.sh wait-for.sh phone-client.mjs connect-probe.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py pointer-stops.py palette-rows.py code-identities.py sweep-reveal-frames.py mockup-shot.js fixtures/make-fixtures.py; do
+         ocr-watch.sh wait-for.sh phone-client.mjs connect-probe.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py prompt-cache.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py pointer-stops.py palette-rows.py code-identities.py sweep-reveal-frames.py mockup-shot.js fixtures/make-fixtures.py; do
   if [ ! -x "$QA/$t" ]; then
     bad "H $t is executable" "not present or not executable at $QA/$t"
     continue
@@ -1240,6 +1243,43 @@ expect "NT3 a missing root is refused, exit 2" 2 "does not exist"
 mkdir -p "$TMP/np-bad"; printf 'not json\n' > "$TMP/np-bad/x.jsonl"
 run python3 "$QA/native-transcript.py" "$TMP/np-bad"
 expect "NT3 a folder whose rows are not JSON is refused, exit 2" 2 "is JSON"
+
+echo ""
+echo "=== PC. prompt-cache: what every answer read from the prompt cache and wrote again ==="
+mkdir -p "$TMP/pc/proj/sess2222/subagents" "$TMP/pc-again" "$TMP/pc-none"
+pc_request() { # id minute read written new shape words
+  printf '{"type":"user","timestamp":"2026-12-23T10:0%s:00.000Z","message":{"role":"user","content":"%s"}}\n' "$2" "$7"
+  printf '{"type":"api-request","timestamp":"2026-12-23T10:0%s:01.000Z","id":"r-%s","shapeHash":"%s"}\n' "$2" "$1" "$6"
+  for _ in 1 2; do
+    printf '{"type":"assistant","timestamp":"2026-12-23T10:0%s:05.000Z","requestRef":"r-%s","promptCacheRequested":"5m","message":{"id":"%s","model":"m","content":[],"usage":{"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s,"input_tokens":%s}}}\n' "$2" "$1" "$1" "$3" "$4" "$5"
+  done
+}
+pc_shape() { printf '{"type":"api-request-shape","shapeHash":"%s","shape":{"system":[{"type":"text","text":"%s"}]}}\n' "$1" "$2"; }
+{ pc_shape s1 "Old instructions"; pc_request a 1 0 1000 5 s1 "First words"; pc_request b 2 1000 50 5 s1 "Second words"
+  pc_shape s2 "New instructions about RichMeet"; pc_request c 3 0 1100 5 s2 "After the update"; pc_request d 4 1100 60 5 s2 "Fourth words"
+} > "$TMP/pc/proj/sess2222.jsonl"
+cp "$TMP/pc/proj/sess2222.jsonl" "$TMP/pc/proj/sess2222/subagents/agent-x.jsonl"
+run python3 "$QA/prompt-cache.py" "$TMP/pc" --says richmeet
+if [ "$CODE" = 0 ] && [ "$(grep -c ' read ' <<< "$OUT")" = 5 ] && grep -q '10:02:01  +60 .*read 1000 .*94.8%.*DOES NOT SAY IT  Second words' <<< "$OUT" \
+   && grep -q 'says it  Fourth words' <<< "$OUT" && grep -q '^2 of 2 judged' <<< "$OUT"; then
+  ok "PC1 one line per answer with its figures, a streamed answer once, helpers left out"
+else
+  bad "PC1 one line per answer" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' '|' | cut -c1-600)"
+fi
+if grep -q 'After the update  \[new instructions\]' <<< "$OUT" && grep -q 'First words  \[the first request\]' <<< "$OUT"; then
+  ok "PC2 the first answer and the one with new instructions are marked, not judged"
+else
+  bad "PC2 what cannot be judged is marked" "$(printf '%s' "$OUT" | tr '\n' '|' | cut -c1-600)"
+fi
+{ pc_shape s1 "Same instructions"; pc_request a 1 0 1000 5 s1 "One"; pc_request b 2 0 1050 5 s1 "Two"; } > "$TMP/pc-again/sess3333.jsonl"
+run python3 "$QA/prompt-cache.py" "$TMP/pc-again"
+expect "PC3 an answer that writes its whole prompt again exits 1 and is named" 1 "not: sess3333 10:02:01 (0%)"
+{ pc_shape s1 "Says RichMeet"; pc_request a 1 0 1000 5 s1 "One"; pc_request b 2 1000 50 5 lost "Two"; } > "$TMP/pc-lost.jsonl"
+run python3 "$QA/prompt-cache.py" "$TMP/pc-lost.jsonl" --says richmeet
+expect "PC5 instructions the record does not hold are never taken from the request before" 2 "instructions not recorded  Two"
+pc_shape s1 "Nothing asked" > "$TMP/pc-none/sess4444.jsonl"
+run python3 "$QA/prompt-cache.py" "$TMP/pc-none"
+expect "PC4 a record without a request is refused, exit 2" 2 "holds no model request"
 
 echo ""
 echo "=== S. step-mark and hidden-send-try: a physical Android phone's send kept in flight across Home ==="

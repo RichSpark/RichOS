@@ -543,6 +543,14 @@ t "keychain: every security call is bounded, because an unbounded one HANGS"
   [ "$security_calls" -ge 6 ]; ok $? "and there must be some to bound ($security_calls found)"
 t_done
 
+t "keychain: a caller's open input never reaches the guest's supervisor, which reads it to the end"
+  # Two walks hung there for seven minutes each: they were started with an input nobody closed.
+  printf '#!/bin/sh\nshift\ncase "$*" in *security*) cat >> "%s/kc-input" ;; esac\n' "$TMP" > "$TMP/kc-reads"; chmod +x "$TMP/kc-reads"
+  printf 'meant for nobody\n' | env TESTVM_GUEST_EXEC="$TMP/kc-reads" "$TESTVM_DIR/keychain.sh" prepare richos-test-a "/Users/$TESTVM_GUEST_USER/testvm/x/home" >/dev/null 2>&1 || true
+  ls "$TMP/kc-input" >/dev/null 2>&1; ok $? "the guest was asked"
+  eq "$(cat "$TMP/kc-input")" ""
+t_done
+
 t "keychain: a missing keychain is answered WITHOUT calling security at all"
   # The anti-hang guarantee, as a fact rather than a bound: the case that hangs
   # never reaches the command that hangs.
@@ -824,7 +832,7 @@ sync_env() {  # the fixed half of every claude-sync invocation
     "TESTVM_HOST_CLAUDE=$TMP/hostbin/claude" \
     "TESTVM_GUEST_PUT=$TMP/guest-put.sh"
 }
-reset_guest_claude() { rm -f "$STUB_GUEST_FS/claude-state.sha" "$STUB_GUEST_FS/claude-state.version"; }
+reset_guest_claude() { rm -f "$STUB_GUEST_FS/claude-state.sha" "$STUB_GUEST_FS/claude-state.version" "$STUB_GUEST_FS/claude-state.link"; }
 
 t "app env: TESTVM_APP_ENV becomes --env pairs for the app's own RICHOS_ knobs, and nothing else passes"
   eq "$(app_env_args "")" ""
@@ -894,6 +902,30 @@ t "claude sync: a STALE guest binary is replaced, and the new version is the one
   # into ~/.local/share/claude/versions/<v> and it is the target that gets copied.
   has "$(cat "$TMP/put.stale")" "hostbin/claude"
   has "$(cat "$TMP/put.stale")" ".local/bin/claude.new"
+t_done
+
+t "claude sync: the guest's claude is a link to its version, as the installer leaves it, copied or not"
+  # RichOS reads the version from that link; a plain file makes the app leave out a flag.
+  make_host_claude 2.1.277
+  HSHA="$(shasum -a 256 "$TMP/hostbin/claude" | awk '{print $1}')"
+  for sha in deadbeef "$HSHA"; do
+    reset_guest_claude
+    env "TESTVM_HOST_CLAUDE=$TMP/hostbin/claude" "TESTVM_GUEST_PUT=$TMP/guest-put.sh" STUB_CLAUDE_SHA="$sha" STUB_CLAUDE_VERSION=2.1.277 "$TESTVM_DIR/claude-sync.sh" richos-test-a >/dev/null 2>&1; ok $?
+    eq "$(cat "$STUB_GUEST_FS/claude-state.link")" "/Users/admin/.local/share/claude/versions/2.1.277" # machine-path-exempt: isolated test VM account/path; never a customer default
+  done
+  reset_guest_claude
+  env "TESTVM_HOST_CLAUDE=$TMP/hostbin/claude" "TESTVM_GUEST_PUT=$TMP/guest-put.sh" STUB_LINK_REFUSES=1 STUB_CLAUDE_SHA="$HSHA" STUB_CLAUDE_VERSION=2.1.277 "$TESTVM_DIR/claude-sync.sh" richos-test-a >/dev/null 2>"$TMP/link.err"; no $? "a link that was not made must not exit 0"
+  has "$(cat "$TMP/link.err")" "REFUSED"
+  # A working link spelled relative is left as it is, and --check tells it from a plain file.
+  reset_guest_claude
+  printf '../share/claude/versions/2.1.277' > "$STUB_GUEST_FS/claude-state.link"
+  for how in "" --check; do
+    env "TESTVM_HOST_CLAUDE=$TMP/hostbin/claude" STUB_CLAUDE_SHA="$HSHA" STUB_CLAUDE_VERSION=2.1.277 "$TESTVM_DIR/claude-sync.sh" ${how:+"$how"} richos-test-a >/dev/null 2>&1; ok $?
+    eq "$(cat "$STUB_GUEST_FS/claude-state.link")" "../share/claude/versions/2.1.277"
+  done
+  reset_guest_claude
+  env "TESTVM_HOST_CLAUDE=$TMP/hostbin/claude" STUB_CLAUDE_SHA="$HSHA" STUB_CLAUDE_VERSION=2.1.277 "$TESTVM_DIR/claude-sync.sh" --check richos-test-a >/dev/null 2>"$TMP/plain.err"; no $? "--check must name a plain file"
+  has "$(cat "$TMP/plain.err")" "is not the installer's link"
 t_done
 
 t "claude sync: a guest with NO claude gets one"
