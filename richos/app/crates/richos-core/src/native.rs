@@ -2370,16 +2370,45 @@ fn native_app_message_ids(path:&Path)->Result<std::collections::HashSet<String>,
     Ok(ids)
 }
 
-// Use the installer's versioned target, as setup::claude_detail does. Avoid a
-// second provider process on the startup path. The flag is documented in our
-// 2.1.263 measurements. An unknown flag would prevent the handshake entirely.
-fn supports_prompt_snapshot(bin: &Path) -> bool {
-    let target = std::fs::read_link(bin).ok();
-    let path = target.as_deref().unwrap_or(bin);
-    if target.is_none() && !path.parent().is_some_and(|p| p.ends_with("versions")) {
-        return false;
+// Read the installed launcher without starting a second provider process.
+// Anthropic names the executable after the version. Homebrew names the
+// Caskroom directory after it. npm links to the bin declared by the package.
+fn launcher_version(bin: &Path) -> Option<String> {
+    let linked = std::fs::read_link(bin).ok();
+    let path = match &linked {
+        Some(target) => bin.parent()?.join(target),
+        None => bin.to_path_buf(),
+    };
+    let parent = path.parent()?;
+    if parent.ends_with("versions") {
+        return Some(path.file_name()?.to_str()?.to_owned());
     }
-    let Some(name) = path.file_name().and_then(|v| v.to_str()) else { return false };
+    if path.ends_with("claude") && parent.parent().is_some_and(|p|
+        p.ends_with("Caskroom/claude-code") || p.ends_with("Caskroom/claude-code@latest")) {
+        return Some(parent.file_name()?.to_str()?.to_owned());
+    }
+    let (package, entry) = if path.ends_with("@anthropic-ai/claude-code/bin/claude.exe") {
+        (parent.parent()?, "bin/claude.exe")
+    } else if path.ends_with("@anthropic-ai/claude-code/cli.js") {
+        (parent, "cli.js")
+    } else {
+        return linked?.file_name()?.to_str().map(str::to_owned);
+    };
+    let manifest = package.join("package.json");
+    let metadata = manifest.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > 65536 { return None }
+    let info: Value = serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
+    if info["name"] != "@anthropic-ai/claude-code" ||
+        info["bin"]["claude"].as_str()?.trim_start_matches("./") != entry {
+        return None;
+    }
+    Some(info["version"].as_str()?.to_owned())
+}
+
+// The flag is documented in our 2.1.263 measurements. An unknown flag
+// would prevent the handshake entirely.
+fn supports_prompt_snapshot(bin: &Path) -> bool {
+    let Some(name) = launcher_version(bin) else { return false };
     let mut parts = name.split('.');
     let mut number = || parts.next()?.parse::<u32>().ok();
     let (Some(major), Some(minor), Some(patch)) = (number(), number(), number()) else { return false };
@@ -7972,6 +8001,47 @@ printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"remaini
         let link = fixture_root().join(uuid::Uuid::new_v4().to_string());
         std::os::unix::fs::symlink("../share/claude/versions/2.1.356", &link).unwrap();
         assert!(supports_prompt_snapshot(&link));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_args_recognize_cask_and_npm_versions_at_the_launcher() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        let root = fixture_root().join(uuid::Uuid::new_v4().to_string());
+        let bin = root.join("bin/claude");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        for (path, expected) in [
+            ("Caskroom/claude-code/2.1.352/claude", true),
+            ("Caskroom/claude-code@latest/2.1.356/claude", true),
+            ("Caskroom/claude-code/2.1.262/claude", false),
+            ("Caskroom/other/2.1.356/claude", false),
+        ] {
+            let target = root.join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(&target, "").unwrap();
+            symlink(&target, &bin).unwrap();
+            assert_eq!(supports_prompt_snapshot(&bin), expected, "{path}");
+            fs::remove_file(&bin).unwrap();
+        }
+        let package = root.join("lib/node_modules/@anthropic-ai/claude-code");
+        fs::create_dir_all(package.join("bin")).unwrap();
+        for entry in ["bin/claude.exe", "cli.js"] {
+            fs::write(package.join(entry), "").unwrap();
+            symlink(format!("../lib/node_modules/@anthropic-ai/claude-code/{entry}"), &bin).unwrap();
+            let manifest = package.join("package.json");
+            for (name, version, expected) in [
+                ("@anthropic-ai/claude-code", "2.1.356", true),
+                ("@anthropic-ai/claude-code", "2.1.262", false),
+                ("another-package", "2.1.356", false),
+            ] {
+                fs::write(&manifest, json!({"name":name, "version":version, "bin":{"claude":entry}}).to_string()).unwrap();
+                assert_eq!(supports_prompt_snapshot(&bin), expected, "{entry} {name} {version}");
+            }
+            fs::write(&manifest, "{").unwrap();
+            assert!(!supports_prompt_snapshot(&bin));
+            fs::remove_file(&bin).unwrap();
+        }
     }
 
     #[test]
