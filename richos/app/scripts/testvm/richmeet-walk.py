@@ -50,8 +50,10 @@ that file is never committed.
 
 Safari is read through Accessibility, as a person's screen shows it; only "devices" runs anything in a
 page. Safari is quit at the end and must be gone.
-What Rich wrote is not judged beyond the steps above: read the replies in steps.json.
-Exit 0 only when every step that was not allowed to fail passed, every meeting is gone and Safari quit.
+The walk sends no invitation, so a reply that says one "still shows" the old time is false: it is printed,
+the other steps still run, and the exit code is 1. Beyond that and the steps above, what Rich wrote is
+not judged: read the replies in steps.json.
+Exit 0 only when every step that was not allowed to fail passed, Rich claimed no such invitation, every meeting is gone and Safari quit.
 """
 import argparse
 import importlib.util
@@ -174,6 +176,12 @@ def page_text(nodes):
                 out.append('%s: %s' % (n.get('role'), ' '.join(word.split())))
                 break
     return list(dict.fromkeys(out))
+
+
+def false_invitation(reply):
+    """The sentence that speaks of an invitation as already with the guest, or None."""
+    return next((s.strip() for s in re.split(r'(?<=[.!?])\s+|\n', reply)
+                 if re.search(r"\binvit(?:ation|e)s?\b.{0,40}\bstill (?:shows?|says?|has|have|carr(?:y|ies))\b", s, re.I)), None)
 
 
 def join_button(nodes):
@@ -558,6 +566,10 @@ def main():
             try:
                 row['evidence'] = walk.step(n, item)
                 row['outcome'] = 'PASS'
+                claim = false_invitation(walk.last_reply) if kind in ('say', 'approve', 'confirm') else None
+                if claim:
+                    row['false_claim'], ok = claim, False
+                    print('%d RICH SAYS WHAT IS NOT TRUE, no invitation was sent: %s' % (n, LINK.sub('<link>', claim)[:300]), flush=True)
             except errors as exc:
                 row.update(outcome='FAIL', detail=str(exc)[-900:])
             row['seconds'] = round(time.monotonic() - began, 1)

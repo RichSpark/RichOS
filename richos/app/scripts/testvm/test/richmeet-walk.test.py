@@ -315,7 +315,7 @@ class NothingLeftUp(unittest.TestCase):
         """MODULE's own main() with every guest call replaced: what it exits with."""
         w = cls.__new__(cls)
         w.vm, w.home, w.data, w.engine, w.state, w.links, w.records, w.plan = 'offline', '/h', '/d', '/e', '/s', {}, [], [{'say': 'x'}]
-        w.stamp = '/h/engine/INSTALLED-FROM'
+        w.stamp, w.last_reply = '/h/engine/INSTALLED-FROM', ''
         w.watch_screen = w.setup = w.shot = w.pull = w.pull_screen = w.current_log = w.ledger_rows = Mock(return_value='')
         w.present, w.clock, w.quit_safari = Mock(return_value=False), Mock(return_value=0), Mock(return_value={'safari': 'quit'})
         for name, value in on.items():
@@ -337,6 +337,7 @@ class NothingLeftUp(unittest.TestCase):
         self.assertEqual(self.richmeet(gone), 0)
         self.assertEqual(self.richmeet(up), 1)
         self.assertEqual(self.richmeet({'refused': 'no answer'}), 1)
+        self.assertEqual(self.richmeet(gone, last_reply="Moved, but Priya's invitation still shows the old time."), 1)
 
     def test_a_run_that_fails_halfway_still_cancels(self):
         gone = {'meetings': [{'name': 'a', 'status': '410'}]}
@@ -407,6 +408,18 @@ class UsedRichMeet(unittest.TestCase):
             record('new.jsonl', said(9), ran('cat app/richmeet.md'))
             with self.assertRaisesRegex(update.StepFailed, 'in: earlier; new$'):
                 w.richmeet()
+
+
+class FalseInvitation(unittest.TestCase):
+    def test_an_invitation_nobody_sent_is_named(self):
+        for said in ("It is moved, but the calendar event is not: Priya's invitation still shows the old time.",
+                     "I could not reach it, so any invitation Priya has still shows the old 3:00 pm time, and she was not told.",
+                     "- **Calendar:** the event and Marcus's invitation still show the old time."):
+            self.assertIn('invitation', walk.false_invitation('Done.\n\n' + said + '\nAnything else?'))
+        for said in ("No invitation has gone out, so she only gets this when you send it.",
+                     "Priya has not been invited yet. The calendar still shows nothing.",
+                     "I still need her email address for the invitation.", ''):
+            self.assertIsNone(walk.false_invitation(said))
 
 
 class NoDevices(unittest.TestCase):
