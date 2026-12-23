@@ -852,6 +852,28 @@ async function main() {
     await settle(d);
     const start = await read();
     assert(start.off <= 1 && !start.jump, `the reader starts at the bottom: ${JSON.stringify(start)}`);
+    // A card's async reply can expand the last message before delivery
+    // of the scroll caused by painting its placeholder. Fix the event order
+    // directly, without depending on the renderer or the clock.
+    const cardScroll = await d.evaluate(() => {
+      const c = document.getElementById("conversation");
+      const card = document.createElement("div");
+      card.style.cssText = "height:80px;flex:none";
+      document.getElementById("messages").appendChild(card);
+      window.scrollToBottom();
+      card.style.height = "320px";
+      c.dispatchEvent(new Event("scroll"));
+      const gap = c.scrollHeight - c.scrollTop - c.clientHeight;
+      c.scrollTop -= 240;
+      const before = c.scrollTop;
+      card.style.height = "400px";
+      c.dispatchEvent(new Event("scroll"));
+      const kept = c.scrollTop === before;
+      card.remove();
+      window.scrollToBottom();
+      return {gap, kept};
+    });
+    assert(cardScroll.gap <= 1 && cardScroll.kept, "card growth follows only the pinned reader");
     const misses = [];
     let steps = 0, rewraps = 0, last = start.height;
     const step = async (what, act) => {
