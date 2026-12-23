@@ -813,10 +813,11 @@ pub async fn install(app: &AppHandle, relaunch: bool) -> UpdateView {
     if relaunch {
         check_richmeet(app, true).await;
     }
-    let busy = refresh_work_verdict(app).busy;
-    let call = richmeet_busy(app) || matches!(crate::meetings::update_hold(app),
-        Some("A call is in progress." | "RichBrief is recording or saving a call."));
-    if !richmeet_hold::can_stage(relaunch, busy, call) {
+    // Capture the meeting verdict once. A recording can become a notes job
+    // between reads, and the lock can be briefly held during either phase.
+    let meeting = meeting_reason(app);
+    let busy = refresh_with_meeting(app, meeting).busy;
+    if !richmeet_hold::can_stage(relaunch, busy, meeting) {
         return transition(app, |v| {
             v.state = "available";
         });
@@ -1147,6 +1148,11 @@ async fn check_richmeet(app: &AppHandle, force: bool) {
     if !updates.richmeet.lock().expect("RichMeet update gate").due(Instant::now(), force) {
         return;
     }
+    // A local blocker already rules out restart. Ignore the cached remote
+    // result here, or a previous positive would suppress its own recheck.
+    if !force && work_verdict(app, crate::meetings::update_hold(app)).busy {
+        return;
+    }
     let Some(state) = app.try_state::<crate::AppState>() else { return };
     let root = state.data_dir.join("engine-state");
     let engine = state.engine_dir.lock().expect("installed engine").clone();
@@ -1170,7 +1176,7 @@ fn state_awaits_the_ceo(state: &str) -> bool {
 /// this function is only the part that has to touch handles. It is deliberately tiny and
 /// deliberately dumb — every decision it could make is made there, where the spine suite can
 /// test it.
-fn work_verdict(app: &AppHandle) -> WorkVerdict {
+fn work_verdict(app: &AppHandle, meeting: Option<&'static str>) -> WorkVerdict {
     let Some(state) = app.try_state::<crate::AppState>() else {
         // Before `setup` has managed the state there is no app to be busy. Reachable only in
         // the window before the window exists, where nothing can have pressed anything.
@@ -1185,11 +1191,6 @@ fn work_verdict(app: &AppHandle) -> WorkVerdict {
     let spine = match state.spine.try_lock() {
         Ok(_guard) => Liveness::Clear,
         Err(_) => Liveness::Unknown,
-    };
-    let meeting = if richmeet_busy(app) {
-        Some("A RichMeet call is in progress.")
-    } else {
-        crate::meetings::update_hold(app)
     };
     verdict_from(&state.control, spine, &state.data_dir.join("engine-state"), &state.work, meeting)
 }
@@ -1256,6 +1257,14 @@ fn verdict_from(
     verdict
 }
 
+fn meeting_reason(app: &AppHandle) -> Option<&'static str> {
+    if richmeet_busy(app) {
+        Some("A RichMeet call is in progress.")
+    } else {
+        crate::meetings::update_hold(app)
+    }
+}
+
 /// Re-read the gate and write it into the view. Emits only when something CHANGED.
 ///
 /// The "only when changed" is not an optimization, it is the ruling: *"Nothing about the
@@ -1263,7 +1272,11 @@ fn verdict_from(
 /// An event every five seconds that says the same thing is a surface that repaints under his
 /// hands for no reason.
 fn refresh_work_verdict(app: &AppHandle) -> WorkVerdict {
-    let verdict = work_verdict(app);
+    refresh_with_meeting(app, meeting_reason(app))
+}
+
+fn refresh_with_meeting(app: &AppHandle, meeting: Option<&'static str>) -> WorkVerdict {
+    let verdict = work_verdict(app, meeting);
     let changed = {
         let state = app.state::<Updates>();
         let guard = state.view.lock().expect("update view lock");

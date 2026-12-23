@@ -27,8 +27,8 @@ impl Gate {
     }
 }
 
-pub(super) fn can_stage(armed: bool, busy: bool, call: bool) -> bool {
-    !busy || (armed && call)
+pub(super) fn can_stage(armed: bool, busy: bool, meeting: Option<&str>) -> bool {
+    !busy || (armed && meeting.is_some())
 }
 
 #[cfg(test)]
@@ -37,10 +37,14 @@ mod tests {
 
     #[test]
     fn only_a_consented_forward_download_can_wait_prepared_during_a_call() {
-        assert!(can_stage(true, true, true));
-        assert!(!can_stage(false, true, true));
-        assert!(!can_stage(true, true, false));
-        assert!(can_stage(true, false, false));
+        for reason in ["A call is in progress.", "RichBrief is recording or saving a call.",
+            "RichBrief is preparing your meeting notes.", "RichOS is checking whether your meeting has finished.",
+            "A RichMeet call is in progress."] {
+            assert!(can_stage(true,true,Some(reason)), "{reason}");
+            assert!(!can_stage(false,true,Some(reason)));
+        }
+        assert!(!can_stage(true, true, None));
+        assert!(can_stage(true, false, None));
     }
 
     #[test]
