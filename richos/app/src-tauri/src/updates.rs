@@ -1113,7 +1113,7 @@ fn work_verdict(app: &AppHandle) -> WorkVerdict {
         Ok(_guard) => Liveness::Clear,
         Err(_) => Liveness::Unknown,
     };
-    verdict_from(&state.control, spine, &state.data_dir.join("engine-state"), &state.work)
+    verdict_from(&state.control, spine, &state.data_dir.join("engine-state"), &state.work, crate::meetings::update_hold(app))
 }
 
 /// [`work_verdict`]'s readings from the handles it reads, so a test drives the update gate end to
@@ -1123,6 +1123,7 @@ fn verdict_from(
     spine: Liveness,
     engine_state: &std::path::Path,
     work: &richos_core::work_host::WorkHost,
+    meeting: Option<&'static str>,
 ) -> WorkVerdict {
     // 1. THE ACTIVE TURN — the spine's own mirror, read without the spine's mutex. Never
     //    inferred from silence (continuity §5.2).
@@ -1169,7 +1170,12 @@ fn verdict_from(
         work_gate::commands(&richos_core::lease_commands::LiveLeases::process().reading()),
     );
 
-    work_gate::decide(&WorkSources { turn, spine, workers, worker_gap, background, background_gap })
+    let mut verdict = work_gate::decide(&WorkSources { turn, spine, workers, worker_gap, background, background_gap });
+    if let Some(reason) = meeting {
+        verdict.busy = true;
+        verdict.reason.get_or_insert_with(|| reason.to_owned());
+    }
+    verdict
 }
 
 /// Re-read the gate and write it into the view. Emits only when something CHANGED.
@@ -1560,6 +1566,36 @@ mod tests {
         assert!(f.detail.contains("not base64"));
     }
 
+    #[test]
+    fn meetings_hold_the_update_through_the_last_notes_job() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = root.path().join("engine-state");
+        std::fs::create_dir_all(&engine).unwrap();
+        let work = richos_core::work_host::WorkHost::new(&engine,
+            Box::new(richos_core::cognition::MockLeaseFactory::new(vec![])),
+            Arc::new(richos_core::work_host::SilentNotifier));
+        let control = richos_core::steering::TurnControl::detached();
+        let notes = Arc::new(());
+        let read = |audio, call| verdict_from(&control, Liveness::Clear, &engine, &work,
+            crate::meetings::meeting_hold(audio, call, &notes));
+        let check = |audio, call, reason: &str| {
+            let result = read(audio, call);
+            assert!(result.busy && !should_relaunch("ready", true, result.busy, true));
+            assert_eq!(result.reason.as_deref(), Some(reason));
+        };
+        assert!(!read(false, false).busy);
+        check(false, true, "A call is in progress.");
+        check(true, true, "RichBrief is recording or saving a call.");
+        let first = notes.clone();
+        check(true, false, "RichBrief is recording or saving a call.");
+        let second = notes.clone();
+        check(false, false, "RichBrief is preparing your meeting notes.");
+        drop(first);
+        check(false, false, "RichBrief is preparing your meeting notes.");
+        drop(second);
+        assert!(!read(false, false).busy);
+    }
+
     /// CEO feedback 2026-10-06, item 1: relaunch at once when nothing runs, wait while
     /// anything does, and never for a `ready` this app did not download.
     #[test]
@@ -1911,7 +1947,7 @@ mod tests {
             "binding":{"entity_id":"depot","thread_id":"thread-one","session_id":"work-session-one"},
             "request":{"obligation_id":"obligation-7","role":"worker","title":"Fictional","repo":"/fictional/project"},
             "status":status,"agent_id":"agent-one","tool_use_id":"call-one"}).to_string()).unwrap();
-        let read = || (verdict_from(&control, Liveness::Clear, &engine_state, &work), crate::registered_from(&work, &control, &|_| false));
+        let read = || (verdict_from(&control, Liveness::Clear, &engine_state, &work, None), crate::registered_from(&work, &control, &|_| false));
 
         // The idle open record: its helper's run ended, and nothing else of it is live.
         helper("run-ended");
