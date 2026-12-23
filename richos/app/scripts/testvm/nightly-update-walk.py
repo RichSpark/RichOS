@@ -34,16 +34,21 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
             Everywhere, only a turn that began after the send, in the conversation it was meant for,
             is its answer: the same words are asked again on purpose
   later     the app is quit and opened again and each --ask-reopened is sent in the earlier
-            conversation; then each --ask-new in a new one. The replies are evidence to read: a
-            conversation the previous build started may not know what the candidate added. Every ask
-            leaves <name>-processes.txt: the claude processes and the instructions they run on.
+            conversation; then each --ask-new in a new one. Every ask leaves <name>-processes.txt:
+            the claude processes and the instructions they run on.
+  richmeet  every question above that asks for a video call was worked on with RichMeet: Claude's own
+            record of that conversation shows a command that names it. A conversation the previous
+            build started can go on without what the candidate added, and still answer
 
 No step approves a RichMeet meeting. Whatever happens, an interruption included, the walk ends by
 quitting RichOS and canceling any meeting it published all the same (richmeet_end.py, cleanup.json).
 
+What Rich wrote is not judged: read the replies in report.json, whatever the exit code.
+
 Exit 0 when every step passes and no meeting may still be up. run-walk.py's stop.sh removes the guest.
 """
 import argparse
+from datetime import datetime
 import hashlib
 import importlib.util
 import json
@@ -76,7 +81,8 @@ ERRORS = (engine_update.StepFailed, update_relaunch.StepFailed, in_place.StepFai
           subprocess.TimeoutExpired, subprocess.CalledProcessError)
 StepFailed = engine_update.StepFailed
 BEFORE = 'What is 12 times 12? Answer in one short sentence.'
-STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'asks', 'later']
+STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'asks', 'later', 'richmeet']
+VIDEO_CALL = re.compile(r'\bvideo call\b', re.I)
 
 
 ARCHIVE, SIGNATURE = 'RichOS.app.tar.gz', 'RichOS.app.tar.gz.sig'
@@ -118,6 +124,26 @@ def reply_to(rows, words, after_ms, thread=None, not_threads=()):
     return {**turn_record(rows, tid), 'thread': where}
 
 
+def used_richmeet(folder, words, sent):
+    """Whether Claude's record of the conversation in which `words` were sent first at or after `sent`
+    (ms) shows a command naming RichMeet; None when no record holds that message."""
+    first, found = None, None
+    for file in sorted(Path(folder).rglob('*.jsonl')):
+        asked, used = [], False
+        for line in file.read_text().splitlines():
+            row = json.loads(line)
+            content = (row.get('message') or {}).get('content')
+            parts = [{'type': 'text', 'text': content}] if isinstance(content, str) else content or []
+            for part in parts:
+                if row.get('type') == 'user' and part.get('type') == 'text' and words in part['text'] and row.get('timestamp'):
+                    at = datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp() * 1000
+                    asked += [at] if at >= sent else []
+                used = used or part.get('type') == 'tool_use' and 'richmeet' in json.dumps(part.get('input')).lower()
+        if asked and (first is None or min(asked) < first):
+            first, found = min(asked), used
+    return found
+
+
 def actions_name(nodes):
     """The conversation's name, from the first node whose accessible name is "Actions for <name>"."""
     for n in nodes:
@@ -138,7 +164,7 @@ def kept_rows(before, after):
 class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
     def __init__(self, a):
         super().__init__(a)
-        self.title = None
+        self.title, self.calls = None, []
         self.thread, self.new = None, False  # the conversation the next ask is meant for, or a new one
         self.r = update_relaunch.Walk(argparse.Namespace(
             vm=a.vm, out=a.out, expect_sha=a.from_sha, endpoint='', expect_version=a.update_version,
@@ -279,7 +305,7 @@ done
         return {'installed_sha256': self.installed_digest()}
 
     def asks(self):
-        return [self.ask(words, 'after-%d' % n) for n, words in enumerate(self.a.ask, 1)]
+        return [self.asked('earlier conversation', words, 'after-%d' % n) for n, words in enumerate(self.a.ask, 1)]
 
     def later(self):
         rows = {'reopened': [], 'new conversation': []}
@@ -288,12 +314,32 @@ done
             self.open_app()
             self.go_in()
             self.open_kept()
-            rows['reopened'] = [self.ask(w, 'reopened-%d' % n) for n, w in enumerate(self.a.ask_reopened, 1)]
+            rows['reopened'] = [self.asked('earlier conversation, reopened', w, 'reopened-%d' % n) for n, w in enumerate(self.a.ask_reopened, 1)]
         if self.a.ask_new:
             self.ax('click', '--title', 'New chat in ', '--contains', '--first')
             self.thread, self.new = None, True
             time.sleep(2)
-            rows['new conversation'] = [self.ask(w, 'new-%d' % n) for n, w in enumerate(self.a.ask_new, 1)]
+            rows['new conversation'] = [self.asked('new conversation', w, 'new-%d' % n) for n, w in enumerate(self.a.ask_new, 1)]
+        return rows
+
+    def asked(self, where, words, name):
+        row = self.ask(words, name)
+        if VIDEO_CALL.search(words):
+            self.calls.append((where, words, row['sent_at_ms']))
+        return row
+
+    def pull_projects(self):
+        subprocess.run([str(HERE / 'guest.sh'), self.vm, '--pull', self.home + '/.claude/projects', str(self.out / 'native-projects')],
+                       capture_output=True, timeout=300)
+
+    def richmeet(self):
+        if not self.calls:
+            return 'no question asked for a video call, so this walk says nothing about RichMeet'
+        self.pull_projects()
+        rows = [(where, used_richmeet(self.out / 'native-projects', words, sent)) for where, words, sent in self.calls]
+        without = [where for where, used in rows if not used]
+        if without:
+            raise StepFailed('asked for a video call, Rich did not use RichMeet in: ' + '; '.join(without))
         return rows
 
     def no_meeting_left(self):
@@ -366,8 +412,8 @@ def main():
             (a.out / name).write_text(text() + '\n')
         except ERRORS:
             pass
-    subprocess.run([str(HERE / 'guest.sh'), a.vm, '--pull', walk.home + '/.claude/projects', str(a.out / 'native-projects')],
-                   capture_output=True, timeout=300)
+    if not (a.out / 'native-projects').exists():
+        walk.pull_projects()
     return 0 if ok else 1
 
 

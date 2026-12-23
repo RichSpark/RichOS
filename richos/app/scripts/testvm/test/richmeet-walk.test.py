@@ -372,6 +372,35 @@ class NothingLeftUp(unittest.TestCase):
                 self.assertEqual(w.gone({'gone': 'guest', 'shot': 'x'})['status'], '410')
 
 
+class UsedRichMeet(unittest.TestCase):
+    ASK = 'Set up a video call with Priya.'
+
+    def test_a_video_call_asked_for_and_answered_without_richmeet_fails(self):
+        def record(name, *rows):
+            (Path(tmp) / 'native-projects').mkdir(exist_ok=True)
+            (Path(tmp) / 'native-projects' / name).write_text(''.join(json.dumps(r) + '\n' for r in rows))
+
+        def said(at):
+            return {'type': 'user', 'timestamp': '1970-01-01T00:00:%02dZ' % at, 'message': {'content': self.ASK}}
+
+        def ran(command):
+            return {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': command}}]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
+            w.out, w.pull_projects, w.calls = Path(tmp), Mock(), [('earlier', self.ASK, 10000), ('new', self.ASK, 30000)]
+            record('old.jsonl', said(11), ran('richos-service workspace calendar-event'))
+            record('new.jsonl', said(31), ran('cat app/richmeet.md'))
+            with self.assertRaisesRegex(update.StepFailed, 'did not use RichMeet in: earlier$'):
+                w.richmeet()
+            record('old.jsonl', said(11), ran('cat app/richmeet.md'))
+            self.assertEqual(w.richmeet(), [('earlier', True), ('new', True)])
+            # Asked before the send only, so no record holds the answer: not a pass either.
+            record('old.jsonl', said(9), ran('cat app/richmeet.md'))
+            record('new.jsonl', said(9), ran('cat app/richmeet.md'))
+            with self.assertRaisesRegex(update.StepFailed, 'in: earlier; new$'):
+                w.richmeet()
+
+
 class NoDevices(unittest.TestCase):
     def devices(self, *words, listed=None):
         w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
