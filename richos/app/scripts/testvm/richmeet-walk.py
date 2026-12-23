@@ -41,8 +41,8 @@ epoch seconds), and with each frame which of macOS's own asking processes are al
 Read them with qa/ocr-find.py. A link never goes into stdout: links.json in --out holds them, and
 that file is never committed.
 
-Safari is read through Accessibility, as a person's screen shows it; nothing is injected in the page.
-Exit 0 only when every step that was not allowed to fail passed and every meeting is gone.
+Safari is read through Accessibility, as a person's screen shows it; nothing is injected in the page. Safari is quit at the end and must be gone.
+Exit 0 only when every step that was not allowed to fail passed, every meeting is gone and Safari quit.
 """
 import argparse
 import importlib.util
@@ -297,6 +297,21 @@ class RichMeetWalk(conversation.ConversationWalk):
             raise StepFailed('the canceled link still offers Join')
         return {'status': status, 'page': words}
 
+    def quit_safari(self):
+        """Safari asked to quit, and gone; its own pid is ended when it does not go by itself."""
+        def running():
+            return guest(self.vm, 'pgrep -x Safari || true').split()
+        pids = running()
+        if not pids:
+            return {'safari': 'was not running'}
+        for how in ('tell application "Safari" to quit', None):
+            guest(self.vm, 'osascript -e %s 2>/dev/null || true' % shlex.quote(how) if how else 'kill -TERM %s 2>/dev/null || true' % ' '.join(pids), 60)
+            for _ in range(10):
+                if not running():
+                    return {'safari': 'quit' if how else 'ended', 'pid': pids}
+                time.sleep(1)
+        raise StepFailed('Safari (pid %s) is still running' % ' '.join(pids))
+
     # --- RichOS ----------------------------------------------------------------------------------
     def told(self, n, text):
         record = self.run_step(n, {'kind': 'say', 'text': text, 'expect_reply': True})
@@ -493,6 +508,11 @@ def main():
         for why in left:
             print('A MEETING MAY STILL BE UP: ' + why, flush=True)
         ok = ok and not left
+        try:
+            print('Safari: %s' % walk.quit_safari()['safari'], flush=True)
+        except errors as exc:
+            print('SAFARI NOT QUIT: ' + str(exc)[:300], flush=True)
+            ok = False
         try:
             print('screen frames: %d' % walk.pull_screen(), flush=True)
         except errors as exc:

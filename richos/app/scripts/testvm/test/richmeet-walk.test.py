@@ -339,5 +339,32 @@ class NothingLeftUp(unittest.TestCase):
                 self.assertEqual(w.gone({'gone': 'guest', 'shot': 'x'})['status'], '410')
 
 
+class SafariQuit(unittest.TestCase):
+    def quit(self, dies_on):
+        """quit_safari against a Safari that ends on DIES_ON ('osascript', 'kill' or nothing)."""
+        up = ['77']
+
+        def guest(vm, command, *rest):
+            if command.startswith('pgrep'):
+                return '\n'.join(up)
+            if dies_on and command.startswith(dies_on):
+                up.clear()
+            return ''
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm = 'offline'
+        with patch.object(walk, 'guest', side_effect=guest), patch.object(walk.time, 'sleep'):
+            return w.quit_safari()['safari']
+
+    def test_safari_is_gone_or_the_walk_says_so(self):
+        self.assertEqual(self.quit('osascript'), 'quit')
+        self.assertEqual(self.quit('kill'), 'ended')
+        with self.assertRaisesRegex(walk.StepFailed, 'still running'):
+            self.quit(None)
+
+    def test_a_safari_that_stays_fails_the_walk(self):
+        up = NothingLeftUp()
+        self.assertEqual(up.richmeet({'meetings': []}, quit_safari=Mock(side_effect=walk.StepFailed('still running'))), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
