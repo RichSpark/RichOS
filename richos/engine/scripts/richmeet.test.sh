@@ -45,8 +45,12 @@ const send = async (step,data) => {
     if(fail){fail=false;throw Error('Lost reply')}
     return {path:'/example/qqqqq-wwwwww'}
   }
-  if(step === 'move') final=data.final
-  if(step === 'details') return {version:1,final,cards:{host:{name:spec.name,title:spec.title},group:{name:'Everyone'},a:{name:'Pat'},b:{name:'Sam'}}}
+  if(step === 'move') {
+    final=data.final
+    return {final}
+  }
+  if(step === 'details' && data.id === 'id' && calls.at(-2)==='move') throw Error('Lost readback')
+  if(step === 'details') return {version:1,final,cards:{host:{name:spec.name,title:spec.title},group:{name:'Everyone',asset:'photo',detail:'Keep this'},a:{name:'Pat'},b:{name:'Sam'}}}
   if(step === 'ticket')return {ticket:'s'.repeat(32)}
 }
 try {
@@ -74,7 +78,15 @@ try {
   const {link} = published
   assert.deepEqual((await meeting('list',{},send)).meetings[0].guests,['Pat','Sam'])
   assert.deepEqual(await meeting('open',{link},send,()=>{}),{opened:true})
+  await assert.rejects(meeting('change',{link,guests:[{name:'Patty'}]},send),/Pat.*Sam/)
+  await assert.rejects(meeting('change',{link,guests:[{name:'Lee',add:true}]},send),/two guests/)
+  const replace = await meeting('change',{link,guests:[{name:'Sam',remove:true},{name:'Lee',add:true}]},send)
+  assert.ok(Object.values(replace.cards).some(c=>c?.name==='Lee'))
+  const clear = await meeting('change',{link,opening:{title:'Text',file:null,detail:null}},send)
+  assert.ok(!clear.cards.group.asset && !clear.cards.group.detail)
   const change = await meeting('change',{link,opening:{title:'New agenda'},guests:spec.guests},send)
+  assert.equal(change.cards.group.asset,'photo')
+  assert.equal(change.cards.group.detail,'Keep this')
   assert.equal((await meeting('publish',{reference:change.reference,approved:true},send)).link,link)
   assert.equal((await meeting('list',{},send)).meetings.length,1)
   const end = new Date(Date.now()+7200000).toISOString()

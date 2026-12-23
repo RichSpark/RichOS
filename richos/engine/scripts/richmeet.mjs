@@ -107,7 +107,7 @@ function text(value, size = 48) {
   check(typeof value === 'string' && value.trim() && value.length <= size)
   return value.trim()
 }
-function prepare(input, root, revision, preview = render) {
+function prepare(input, root, revision, preview = render, current = {}) {
   const final = Date.parse(input.end)
   check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
   const guests = input.guests ?? []
@@ -120,10 +120,18 @@ function prepare(input, root, revision, preview = render) {
   function add(slot, name, opening) {
     const card = cards[slot] = {name, personal:slot !== 'group' && !!opening}
     if (!opening) return
-    card.title = text(opening.title,96)
-    if (opening.detail) card.detail = text(opening.detail,260)
-    if (!opening.file) return
-    check(isAbsolute(opening.file))
+    const old = current[slot]
+    card.title = text(opening.title ?? old?.title,96)
+    const detail = Object.hasOwn(opening,'detail') ? opening.detail : old?.detail
+    if (detail) card.detail = text(detail,260)
+    if (!Object.hasOwn(opening,'file') && old?.asset) {
+      check(!(old.files?.length > 1 || old.line),'Edit this slideshow or caption in the browser to keep it intact.')
+      card.asset = old.asset
+      card.files = old.files
+      card.quiet = old.quiet
+    }
+    if (!Object.hasOwn(opening,'file') || opening.file === null) return
+    check(typeof opening.file === 'string' && isAbsolute(opening.file))
     const type = new Map([['.png','image/png'],['.webp','image/webp'],['.jpeg','image/jpeg'],
       ['.jpg','image/jpeg'],['.mp4','video/mp4']]).get(extname(opening.file).toLowerCase())
     check(type, 'Use a PNG, WebP, JPEG or MP4.')
@@ -142,6 +150,8 @@ function prepare(input, root, revision, preview = render) {
     if (!revision) return add(['a','b'][i],name,guest.opening)
     const matches = Object.entries(revision.names).filter(([,v])=>v === name)
     check(matches.length <= 1, 'Choose the guest in the browser.')
+    if (guest.add === true) check(!matches.length && !guest.remove,'This guest is already listed or marked for removal.')
+    else check(matches.length === 1,'Use an exact guest name. Current guests: '+JSON.stringify(Object.values(revision.names)))
     const slot = matches[0]?.[0] ?? ('guest'+digest(random()).slice(0,32))
     if (guest.remove === true) {
       check(matches.length === 1)
@@ -153,6 +163,7 @@ function prepare(input, root, revision, preview = render) {
       revision.names[slot] = name
     }
   })
+  if (revision) check(Object.keys(revision.names).length <= 2,'Invite up to two guests.')
   check(Object.keys(cards).length,'Choose an opening or guest to change.')
   const reference = random()
   save(join(root,reference), {firstName, final, cards, files, operation:random(), revision})
@@ -174,9 +185,11 @@ function render(source, dir) {
     writeFileSync(copy,body,{flag:'wx',mode:0o600})
     const ffmpeg = join(bin,'ffmpeg')
     const input = ['-v','error','-nostdin','-protocol_whitelist','file','-f',format,'-i',copy]
-    const transparency = !movie && type !== 'image/jpeg' && execFileSync(ffmpeg,[...input,
-      '-vf','format=rgba,alphaextract','-frames:v','1','-pix_fmt','gray','-f','rawvideo','pipe:1'],
-      {timeout:30000,maxBuffer:64*1024**2,stdio:['ignore','pipe','ignore']}).some(v=>v!==255)
+    // Reduce the alpha plane to its minimum in ffmpeg, including single-pixel transparency.
+    const transparency = !movie && type !== 'image/jpeg' && !/^lavfi\.signalstats\.YMIN=255$/m.test(execFileSync(ffmpeg,[...input,
+      '-vf','format=rgba,alphaextract,scale=in_range=full:out_range=full,format=yuv444p,' +
+      'signalstats,metadata=mode=print:key=lavfi.signalstats.YMIN:file=-','-frames:v','1','-f','null','-'],
+      {timeout:30000,encoding:'utf8',stdio:['ignore','pipe','ignore']}))
     output = join(dir, random()+(movie ? '.mp4' : transparency ? '.png' : '.jpg'))
     const image = transparency ? ['-c:v','png','-pix_fmt','rgba'] : ['-c:v','mjpeg','-q:v','2']
     execFileSync(ffmpeg, [...input,'-map','0:v:0','-an','-map_metadata','-1','-map_metadata:s:v','-1','-map_chapters','-1',
@@ -270,7 +283,7 @@ async function run(action,input,send,open,dir,preview) {
         .map(([k,v])=>[k,v.name]))
       save(path,{...item,final,guests:Object.values(names)})
       return prepare({...input,name:cards.host.name,title:cards.host.title,end:new Date(final).toISOString()},
-        dir, {reference,id,version,names,draft,host:cards.host.name,title:cards.host.title},preview)
+        dir, {reference,id,version,names,draft,host:cards.host.name,title:cards.host.title},preview,cards)
     }
     check(input.approved === true,'Review the change first.')
     if (action === 'cancel') {
@@ -280,9 +293,10 @@ async function run(action,input,send,open,dir,preview) {
     }
     const final = Date.parse(input.end)
     check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
-    await send('move',{id,final,operation:random()})
-    const details = await send('details',{id})
-    save(path,{...item,final:details.final})
+    const moved = await send('move',{id,final,operation:random()})
+    save(path,{...item,final:moved.final})
+    const details = await send('details',{id}).catch(()=>moved)
+    if (details.final !== moved.final) save(path,{...item,final:details.final})
     return {reference,link,end:new Date(details.final).toISOString()}
   }
   if (action === 'open') {
