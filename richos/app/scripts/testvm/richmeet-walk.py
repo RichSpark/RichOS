@@ -50,6 +50,16 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      either is pressed
   {"leave": LABEL}                   the guest who joined last presses Leave: the page offers it no more
   {"browser": LABEL}                 a frame and the text of the browser's front page as it stands
+  {"page_press": BUTTON, "shows": TEXT, "shot": LABEL}
+                                     the first button, choice or link on the browser's front page whose
+                                     name contains BUTTON pressed; the page must show TEXT within 45 s
+                                     (the host page takes 15 s to say that it could not save)
+  {"page_type": TEXT, "into": FIELD} TEXT typed into that page's field FIELD, in place of what it held
+  {"holds": TEXT, "in": FIELD, "shot": LABEL}
+                                     that field is there and still holds exactly TEXT
+  {"internet": true or false}        false: the guest loses its way to the internet, as when its network
+                                     drops (netcut-walk.py says why the route), and 20 s pass. true: it is
+                                     back and RichMeet answers. The walk's end always puts it back first
   {"press": BUTTON, "shows": TEXT}   the first button or toggle in RichOS whose name contains BUTTON pressed; TEXT must
                                      be on screen within 20 s
   {"dark": true or false}            the guest's appearance; RichOS and Safari follow it from then on
@@ -133,7 +143,9 @@ print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}
 '''
 KINDS = {'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
-         'devices': {'devices', 'shot'}, 'leave': {'leave'}, 'press': {'press', 'shows'}, 'dark': {'dark'}, 'job': {'job', 'clear_within'}}
+         'devices': {'devices', 'shot'}, 'leave': {'leave'}, 'press': {'press', 'shows'}, 'dark': {'dark'},
+         'page_press': {'page_press', 'shows', 'shot'}, 'page_type': {'page_type', 'into'}, 'holds': {'holds', 'in', 'shot'},
+         'internet': {'internet'}, 'job': {'job', 'clear_within'}}
 CHIP = '. Open the work summary.'  # how the assignment line's accessible name ends (ui/main.js renderDrillChip)
 AFTER_JOIN = (3, 8, 15, 30)
 ADDRESS_FIELD = 'WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD'
@@ -162,9 +174,9 @@ def plan_problems(path):
             if key in ('new_chat', 'reopen'):
                 if item[key] is not True:
                     bad.append('step %d: "%s" must be true' % (n, key))
-            elif key == 'dark':
+            elif key in ('dark', 'internet'):
                 if not isinstance(item[key], bool):
-                    bad.append('step %d: "dark" must be true or false' % n)
+                    bad.append('step %d: "%s" must be true or false' % (n, key))
             elif key == 'clear_within':
                 if isinstance(item[key], bool) or not isinstance(item[key], (int, float)) or item[key] <= 0:
                     bad.append('step %d: "clear_within" must be a number of seconds above 0' % n)
@@ -357,11 +369,32 @@ def name_field(nodes):
                  and re.search(r'name', '%s %s %s %s' % (n.get('title'), n.get('desc'), n.get('id'), n.get('value')), re.I)), None)
 
 
+PRESSABLE = ('AXButton', 'AXRadioButton', 'AXCheckBox', 'AXLink')
+
+
+def names_of(node):
+    """What a control or field is called, as the page says it."""
+    return [w for w in (node.get('title'), node.get('desc')) if isinstance(w, str) and w and w not in ('null', 'undefined')]
+
+
+def page_control(nodes, words):
+    """The first thing on the page that can be pressed and whose name contains WORDS, or None."""
+    return next((n for n in nodes if n.get('role') in PRESSABLE and any(words in name for name in names_of(n))), None)
+
+
+def page_fields(nodes):
+    """What every text field of the page holds, by the field's name. Safari's own address field is none."""
+    return {names_of(n)[0]: n.get('value') for n in nodes
+            if n.get('role') == 'AXTextField' and n.get('id') != ADDRESS_FIELD and names_of(n)}
+
+
 class NotApproved(StepFailed):
     """Something else than was approved went up or was put to the user: no step may be allowed to fail so."""
 
 
 class RichMeetWalk(conversation.ConversationWalk):
+    routes = None  # the guest's ways to the internet while a step has them removed
+
     def __init__(self, a):
         conversation.adopt_walk.Walk.__init__(self, a)
         self.company = self.home + '/' + a.company
@@ -525,6 +558,69 @@ class RichMeetWalk(conversation.ConversationWalk):
         if any(got != 'nothing changed' for got in pressed.values()):
             raise StepFailed('pressing a missing device changed the page: ' + json.dumps(pressed)[:600])
         return record
+
+    def page_press(self, item):
+        """A control of the browser's front page pressed, and what the page must show after it."""
+        nodes = self.safari()
+        control = page_control(nodes, item['page_press'])
+        if not control:
+            raise StepFailed('the page has no "%s"; it says: %s' % (item['page_press'], json.dumps(page_text(nodes))[-600:]))
+        self.ax('click', '--title', names_of(control)[0], '--role', control['role'], '--first', app='Safari')
+        end = time.monotonic() + 45
+        while True:
+            nodes = self.safari()
+            if any(item['shows'] in w for w in page_text(nodes) + [str(v) for v in page_fields(nodes).values()]):
+                break
+            if time.monotonic() > end:
+                raise StepFailed('"%s" was pressed and the page does not show "%s" 45 s later; it says: %s' % (
+                    item['page_press'], item['shows'], json.dumps(self.look(item['shot'])[1])[-600:]))
+            time.sleep(1)
+        time.sleep(2)  # it moves there
+        nodes, words = self.look(item['shot'])
+        return {'pressed': names_of(control)[0], 'page': words, 'fields': page_fields(nodes)}
+
+    def page_type(self, item):
+        conversation.adopt_walk.command([HERE / 'ax.sh', self.vm, 'set the clipboard to "seed"'])
+        self.ax('type', item['page_type'], '--title', item['into'], '--role', 'AXTextField', '--first', '--replace', app='Safari')
+        return {'fields': page_fields(self.safari())}
+
+    def holds(self, item):
+        nodes, words = self.look(item['shot'])
+        fields = page_fields(nodes)
+        if fields.get(item['in']) != item['holds']:
+            raise StepFailed('the field "%s" holds %s, not %s; the page says: %s' % (
+                item['in'], json.dumps(fields.get(item['in'])), json.dumps(item['holds']), json.dumps(words)[-600:]))
+        return {'fields': fields, 'page': words}
+
+    def richmeet_answers(self):
+        return guest(self.vm, 'curl -s -o /dev/null --max-time 10 -w "%{http_code}" https://meet.richos.ceo/version || true', 30)
+
+    def internet(self, item):
+        """The guest's default routes removed or put back, as netcut-walk.py does; ssh from the host stays."""
+        if not item['internet']:
+            if self.routes:
+                raise StepFailed('the internet is already cut')
+            v4 = guest(self.vm, "route -n get default 2>/dev/null | awk '/gateway:/{print $2}'", 30).strip()
+            v6 = guest(self.vm, "netstat -rn -f inet6 | awk '$1==\"default\" && $NF==\"en0\"{print $2; exit}'", 30).strip()
+            if not v4:
+                raise StepFailed('the guest has no default route to remove')
+            self.routes = [('', v4)] + ([('-inet6 ', v6)] if v6 else [])
+            guest(self.vm, '; '.join('sudo -n route -q -n delete %sdefault >/dev/null' % f for f, _ in self.routes), 30)
+            time.sleep(20)
+            answer = self.richmeet_answers()
+            if answer != '000':
+                raise StepFailed('RichMeet still answers %s after the cut' % answer)
+            return {'internet': False, 'richmeet_answers': answer}
+        if not self.routes:
+            raise StepFailed('the internet was not cut')
+        guest(self.vm, '; '.join('sudo -n route -q -n add %sdefault %s >/dev/null' % (f, shlex.quote(way)) for f, way in self.routes), 30)
+        end = time.monotonic() + 60
+        while (answer := self.richmeet_answers()) != '204':
+            if time.monotonic() > end:
+                raise StepFailed('RichMeet answers %s, not 204, 60 s after the internet came back' % answer)
+            time.sleep(1)
+        self.routes = None
+        return {'internet': True, 'richmeet_answers': answer}
 
     def quit_safari(self):
         """Safari asked to quit, and gone; its own pid is ended when it does not go by itself."""
@@ -782,6 +878,11 @@ class RichMeetWalk(conversation.ConversationWalk):
         """RichOS quit, so nothing more is published, then every meeting canceled and checked at the
         service. The reasons it is not certain that none is up, [] when it is."""
         said = []
+        if self.routes:  # nothing can be canceled without the internet
+            try:
+                self.internet({'internet': True})
+            except (StepFailed, RuntimeError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+                said.append('the internet could not be put back: ' + str(exc)[-200:])
         try:
             quit_app(self.vm)
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
@@ -806,7 +907,7 @@ class RichMeetWalk(conversation.ConversationWalk):
             return self.job(n, item)
         if kind == 'press':
             return self.press_in_app(item)
-        if kind in ('join', 'leave', 'gone', 'devices', 'dark'):
+        if kind in ('join', 'leave', 'gone', 'devices', 'dark', 'page_press', 'page_type', 'holds', 'internet'):
             return getattr(self, kind)(item)
         return getattr(self, kind)()
 

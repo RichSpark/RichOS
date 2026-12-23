@@ -78,6 +78,59 @@ class Page(unittest.TestCase):
         self.assertFalse(walk.asks('What is it? A call.\n\nIt moved.\n\nThe link is the same.'))
 
 
+class HostPage(unittest.TestCase):
+    """page_press, page_type, holds and internet, on the rows Safari gives for the opening's editor."""
+    NODES = [{'role': 'AXTextField', 'id': walk.ADDRESS_FIELD, 'title': 'Headline', 'value': 'meet.richos.ceo'},
+             {'role': 'AXRadioButton', 'title': 'Your words Two lines of your own', 'desc': ''},
+             {'role': 'AXStaticText', 'value': 'Your words'},
+             {'role': 'AXTextField', 'title': '', 'desc': 'Headline', 'value': 'New signs'}]
+
+    def walker(self, nodes):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm, w.ax = 'vm', Mock()
+        w.safari, w.look = Mock(return_value=nodes), Mock(return_value=(nodes, walk.page_text(nodes)))
+        return w
+
+    def test_the_control_is_pressed_by_its_own_name_and_the_page_must_show_the_words(self):
+        w = self.walker(self.NODES)
+        with patch.object(walk.time, 'sleep'):
+            row = w.page_press({'page_press': 'Your words', 'shows': 'New signs', 'shot': 'x'})
+        self.assertEqual(w.ax.call_args[0][:5], ('click', '--title', 'Your words Two lines of your own', '--role', 'AXRadioButton'))
+        self.assertEqual(row['fields'], {'Headline': 'New signs'})
+        with self.assertRaisesRegex(walk.StepFailed, 'has no "Save"'):
+            w.page_press({'page_press': 'Save', 'shows': 'x', 'shot': 'x'})
+        with patch.object(walk.time, 'sleep'), patch.object(walk.time, 'monotonic', side_effect=[0, 99]):
+            with self.assertRaisesRegex(walk.StepFailed, 'does not show "Saved"'):
+                w.page_press({'page_press': 'Your words', 'shows': 'Saved', 'shot': 'x'})
+
+    def test_a_lost_or_changed_draft_fails(self):
+        self.assertEqual(self.walker(self.NODES).holds({'holds': 'New signs', 'in': 'Headline', 'shot': 'x'})['fields'], {'Headline': 'New signs'})
+        for nodes in (self.NODES[:3], self.NODES[:3] + [dict(self.NODES[3], value='')]):
+            with self.assertRaises(walk.StepFailed):
+                self.walker(nodes).holds({'holds': 'New signs', 'in': 'Headline', 'shot': 'x'})
+
+    def test_the_routes_removed_are_the_ones_put_back_and_a_cut_that_did_not_cut_fails(self):
+        w, sent = self.walker([]), []
+        answers = {'route -n get': '192.168.64.1', 'netstat': 'fe80::1%en0'}
+
+        def guest(vm, line, *rest):
+            sent.append(line)
+            return next((a for key, a in answers.items() if line.startswith(key)), '')
+        w.richmeet_answers = Mock(side_effect=['000', '000', '204', '204'])
+        with patch.object(walk, 'guest', guest), patch.object(walk.time, 'sleep'):
+            with self.assertRaisesRegex(walk.StepFailed, 'was not cut'):
+                w.internet({'internet': True})
+            w.internet({'internet': False})
+            self.assertIn('delete -inet6 default', sent[-1])
+            w.internet({'internet': True})
+            self.assertIn('add default 192.168.64.1', sent[-1])
+            self.assertIn('add -inet6 default fe80::1%en0', sent[-1])
+            self.assertIsNone(w.routes)
+            with self.assertRaisesRegex(walk.StepFailed, 'still answers 204'):
+                w.internet({'internet': False})
+        self.assertTrue(w.routes)  # so the end of the walk puts them back
+
+
 class Kept(unittest.TestCase):
     def test_rows_added_after_are_fine_and_a_lost_or_changed_row_is_named(self):
         self.assertIsNone(update.kept_rows([1, 2], [1, 2, 3]))
