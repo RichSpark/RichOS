@@ -25,7 +25,14 @@ function active(env, review) {
   if (scope.version !== 1 || scope.actions_allowed !== true || !seatMatches ||
       binding?.audience !== 'ceo' || !binding.turn_id || !scope.user_instruction?.sha256) return null;
   // Slot identifiers are unsigned 64-bit numbers. Never round one into a different account.
-  const { help } = JSON.parse(read(path.resolve(env.RICHOS_APP_STATE, '..', 'meeting-notes.json')),
+  let preferences;
+  try {
+    preferences = read(path.resolve(env.RICHOS_APP_STATE, '..', 'meeting-notes.json'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return { disconnected:true };
+    throw error;
+  }
+  const { help } = JSON.parse(preferences,
     (key, value, context) => key === 'calendarSlot' ? context.source : value);
   if (help?.calendarOff !== false || !/^[1-9][0-9]{0,19}$/.test(help.calendarSlot)) return { disconnected:true };
   const zone = path.join(env.RICHOS_CALENDAR_CORPUS, 'ceo/evidence/unfiled/richbrief-calendar', help.calendarSlot);

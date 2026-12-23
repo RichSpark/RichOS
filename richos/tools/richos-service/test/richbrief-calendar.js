@@ -290,6 +290,14 @@ try {
   save({...scope,seat:'ceo-thread:chat'});
   fs.writeFileSync(marker,selected.replace('false','true'));
   assert.equal((await prepareCalendarEvent(edit,opts)).control,'`brief-calendar disconnected`');
+  fs.writeFileSync(marker,'{');
+  assert.equal((await prepareCalendarEvent(edit,opts)).stage,'unavailable');
+  fs.unlinkSync(marker);
+  fs.mkdirSync(marker);
+  assert.equal((await prepareCalendarEvent(edit,opts)).stage,'unavailable');
+  fs.rmdirSync(marker);
+  assert.deepEqual(await prepareCalendarEvent(edit,opts),{stage:'inactive',control:'`brief-calendar disconnected`'});
+  console.log('PASS only missing calendar preferences count as disconnected on first use');
   console.log('PASS stale edit requires fresh approval, latest If-Match and disconnected guidance');
   console.log('PASS prepare-only conversation, closed turn, changed account, proposal and permission');
   console.log('PASS lost response with matching, changed, cancelled and unreadable existing events');

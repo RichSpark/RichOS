@@ -570,6 +570,9 @@ declare_rules() {
   routine '^\[richos\] quota request: account=[0-9a-f]{64} at_ms=[0-9]+ source=(app|reset) interval_ms=[0-9]+$' \
     'a signed-in account has claimed a scheduled usage read, with its account hash and interval'
 
+  routine '^\[richos\] Claude Code version older than 2\.1\.263 or unknown\. Using its default prompt behavior\.$' \
+    'an older or unrecognized launcher keeps its own prompt behavior so it can start'
+
   # -- the declared gaps ------------------------------------------------------------------
   gap 'RICHOS_SERVICE_BIN' \
     '^\[richos\] no RICHOS_SERVICE_BIN' \
@@ -1044,6 +1047,7 @@ fi
 # output may race the boot-complete line, but cannot turn a failure into routine noise.
 { healthy_log
   printf '%s\n' \
+    '[richos] Claude Code version older than 2.1.263 or unknown. Using its default prompt behavior.' \
     '[richos] meeting notes: supplied instructions, history root granted=true' \
     '[richos] meeting notes: supplied instructions, history root granted=false' \
     '[richos] meeting notes: the panel window is built' \
