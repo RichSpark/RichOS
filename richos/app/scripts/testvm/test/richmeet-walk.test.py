@@ -344,7 +344,9 @@ class Approval(unittest.TestCase):
             self.assertEqual(len(walk.other_times(text, self.ITEM['times'])), 1, text)
 
     def test_the_ways_rich_asked_in_the_first_walks(self):
-        for text in ('Shall I publish it? Once it is published I\'ll give you the link.', 'Publish it?',
+        for text in ('Say the word and I\'ll publish it and give you the link for Priya.',
+                     'Tell me to go ahead and I\'ll publish it.', 'Confirm these details and I\'ll publish it.',
+                     'Shall I publish it? Once it is published I\'ll give you the link.', 'Publish it?',
                      'Should I publish it? Once you say yes, I\'ll publish it.', 'It needs your OK before I publish it.',
                      'Once you approve, I\'ll publish the meeting and give you the guest link to send her.',
                      '1. **Approve this?** On your reply it goes up.', 'On your yes I\'ll publish it and give you the link.'):

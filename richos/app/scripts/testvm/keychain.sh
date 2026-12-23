@@ -94,7 +94,8 @@ if who=='gui':
 print(shlex.join(args).replace('__GUEST_UID__','$(id -u '+shlex.quote(user)+')'))
 BOUND
 )" || return 1
-  kcg "$vm" "$remote"
+  # The supervisor reads its input to the end, so a caller's open input would hang it.
+  kcg "$vm" "$remote" </dev/null
 }
 
 kcs() { kc_bound "$1" "$2" "$3" ssh; }
