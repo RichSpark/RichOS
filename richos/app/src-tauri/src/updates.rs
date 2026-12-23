@@ -1576,14 +1576,29 @@ mod tests {
             Arc::new(richos_core::work_host::SilentNotifier));
         let control = richos_core::steering::TurnControl::detached();
         let notes = Arc::new(());
-        let read = |audio, call| verdict_from(&control, Liveness::Clear, &engine, &work,
-            crate::meetings::meeting_hold(audio, call, &notes));
+        use richos_core::meeting::{Input, MeetingMonitor, Scheduled, WatchLine};
+        let idle = MeetingMonitor::new();
+        let mut on_call = MeetingMonitor::new();
+        on_call.watch(&WatchLine::Started { pid: 10, family: "us.zoom.xos".into(), app: None, at: 0 }, 0);
+        let hold = |audio, monitor: &MeetingMonitor| verdict_from(&control, Liveness::Clear, &engine, &work,
+            crate::meetings::meeting_hold(audio, monitor, &notes));
+        let read = |audio, call| hold(audio, if call { &on_call } else { &idle });
         let check = |audio, call, reason: &str| {
             let result = read(audio, call);
             assert!(result.busy && !should_relaunch("ready", true, result.busy, true));
             assert_eq!(result.reason.as_deref(), Some(reason));
         };
         assert!(!read(false, false).busy);
+        // A reminder nobody joined and a failed manual recording's card are not calls. A manual
+        // recording holds from the click on, before the recorder has started.
+        let mut reminder = MeetingMonitor::new();
+        reminder.scheduled(Scheduled { event_id: "e".into(), title: "Review".into(), starts_at: 0, ends_at: 3_600_000, app: None });
+        assert!(reminder.is_prompting() && !hold(false, &reminder).busy);
+        let mut manual = MeetingMonitor::new();
+        manual.input(Input::ManualStart);
+        assert_eq!(hold(false, &manual).reason.as_deref(), Some("RichBrief is recording or saving a call."));
+        manual.input(Input::CaptureEnded);
+        assert!(manual.capture_failed() && !hold(false, &manual).busy);
         check(false, true, "A call is in progress.");
         check(true, true, "RichBrief is recording or saving a call.");
         let first = notes.clone();

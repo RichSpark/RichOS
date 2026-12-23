@@ -2526,9 +2526,10 @@ fn logged<T, E: std::fmt::Display>(what: &str, result: Result<T, E>) {
     }
 }
 
-pub(crate) fn meeting_hold(audio: bool, call: bool, notes: &Arc<()>) -> Option<&'static str> {
-    if audio { Some("RichBrief is recording or saving a call.") }
-    else if call { Some("A call is in progress.") }
+pub(crate) fn meeting_hold(audio: bool, monitor: &MeetingMonitor, notes: &Arc<()>) -> Option<&'static str> {
+    // The monitor records from the click on, before the recorder has started.
+    if audio || monitor.is_recording() { Some("RichBrief is recording or saving a call.") }
+    else if monitor.in_a_call() { Some("A call is in progress.") }
     else if Arc::strong_count(notes) > 1 { Some("RichBrief is preparing your meeting notes.") }
     else { None }
 }
@@ -2538,7 +2539,7 @@ pub(crate) fn update_hold(app: &AppHandle) -> Option<&'static str> {
     let Ok(inner) = m.inner.try_lock() else {
         return Some("RichOS is checking whether your meeting has finished.");
     };
-    meeting_hold(inner.audio_busy(), !inner.monitor.between_calls(), &m.notes_jobs)
+    meeting_hold(inner.audio_busy(), &inner.monitor, &m.notes_jobs)
 }
 
 fn meetings(app: &AppHandle) -> Result<Arc<Meetings>, String> {
