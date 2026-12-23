@@ -120,10 +120,11 @@ export async function check(profile, { token, fetch: fetchImpl = fetch } = {}) {
         throw Error('The commit check needs a response header name');
       const expected = readFileSync(service.commitFile, 'utf8').trim();
       if (!/^[0-9a-f]{40}$/i.test(expected)) throw Error('The approval file must contain a full commit SHA');
-      const response = await fetchImpl(endpoint.href, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10000) });
-      const actual = response.headers.get(service.header);
-      await response.body?.cancel();
-      if (!response.ok) why.push(`commit check returned HTTP ${response.status}`);
+      const response = await fetchImpl(endpoint.href, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10000) }).catch(() => null);
+      const actual = response?.headers.get(service.header);
+      await response?.body?.cancel().catch(() => {});
+      if (!response) why.push('commit endpoint did not answer');
+      else if (!response.ok) why.push(`commit check returned HTTP ${response.status}`);
       else if (!actual) why.push('commit header is missing');
       else if (actual.toLowerCase() !== expected.toLowerCase()) why.push('deployed commit differs from the approved commit');
     } else if (service.kind === 'review') {

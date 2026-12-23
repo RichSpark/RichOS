@@ -208,12 +208,13 @@ test('an external release must report the exact approved commit over HTTPS', asy
       assert.equal(url, service.url);
       assert.equal(options.redirect, 'error');
       assert.equal(new Headers(options.headers).has('authorization'), false);
+      if (response instanceof Error) throw response;
       return response;
     },
   });
   const ok = () => new Response(null, { status: 204, headers: { 'x-release': commit } });
   assert.deepEqual((await run(ok())).checked, [{ name: 'separate', kind: 'commit' }]);
-  for (const response of [new Response(null), new Response(null, { status: 503, headers: { 'x-release': commit } }),
+  for (const response of [new TypeError('test-secret'), new Response(null), new Response(null, { status: 503, headers: { 'x-release': commit } }),
     new Response(null, { headers: { 'x-release': 'a'.repeat(40) } }), new Response(null, { headers: { 'x-release': 'unexpected-text' } })]) {
     const result = await run(response);
     assert.equal(result.matches, false);
