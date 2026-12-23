@@ -33,6 +33,8 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      name, after it and 3, 8, 15 and 30 s after Join
   {"gone": NAME, "shot": LABEL}      the link opened again: the service must answer 410 and the page
                                      offer no Join
+  {"devices": NAME, "shot": LABEL}   the link opened, and what Safari answers there when a page asks
+                                     for the camera and microphone (safari-devices.py), LABEL.json
   {"browser": LABEL}                 a frame and the text of the browser's front page as it stands
 Any step takes "allow_fail": true: a failure is recorded and the walk goes on.
 
@@ -41,7 +43,8 @@ epoch seconds), and with each frame which of macOS's own asking processes are al
 Read them with qa/ocr-find.py. A link never goes into stdout: links.json in --out holds them, and
 that file is never committed.
 
-Safari is read through Accessibility, as a person's screen shows it; nothing is injected in the page. Safari is quit at the end and must be gone.
+Safari is read through Accessibility, as a person's screen shows it; only "devices" runs anything in a
+page. Safari is quit at the end and must be gone.
 Exit 0 only when every step that was not allowed to fail passed, every meeting is gone and Safari quit.
 """
 import argparse
@@ -68,12 +71,14 @@ def load(name, file):
 
 
 conversation = load('conversation_walk', 'conversation-walk.py')
+safari_devices = load('safari_devices', 'safari-devices.py')
 StepFailed = conversation.StepFailed
 
 LINK = richmeet_end.LINK
 AGAIN = 'Yes, go ahead.'
 KINDS = {'say': {'say'}, 'approve': {'approve', 'link', 'shown'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
-         'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'}}
+         'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
+         'devices': {'devices', 'shot'}}
 AFTER_JOIN = (3, 8, 15, 30)
 ADDRESS_FIELD = 'WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD'
 ASKERS = 'SecurityAgent|universalAccessAuthWarn|UserNotificationCenter|CoreServicesUIAgent|coreautha'
@@ -108,7 +113,7 @@ def plan_problems(path):
                 bad.append('step %d: "%s" must be a non-empty string' % (n, key))
         if kind == 'approve':
             links.add(item['link'])
-        elif kind in ('join', 'gone') and item[kind] not in links:
+        elif kind in ('join', 'gone', 'devices') and item[kind] not in links:
             bad.append('step %d: no earlier step publishes the link "%s"' % (n, item[kind]))
     return bad
 
@@ -297,6 +302,16 @@ class RichMeetWalk(conversation.ConversationWalk):
             raise StepFailed('the canceled link still offers Join')
         return {'status': status, 'page': words}
 
+    def devices(self, item):
+        self.open_link(item['devices'])
+        time.sleep(6)
+        record = safari_devices.measure(self.vm)
+        (self.out / (item['shot'] + '.json')).write_text(json.dumps(record, indent=2) + '\n')
+        self.shot(item['shot'] + '.png')
+        if 'failed' in record:
+            raise StepFailed(record['failed'])
+        return record
+
     def quit_safari(self):
         """Safari asked to quit, and gone; its own pid is ended when it does not go by itself."""
         def running():
@@ -441,7 +456,7 @@ class RichMeetWalk(conversation.ConversationWalk):
             return self.unprompted(n, item['confirm']) if asks(self.last_reply) else {'not_sent': 'Rich asked nothing'}
         if kind == 'browser':
             return {'page': self.look(item['browser'])[1]}
-        if kind in ('join', 'gone'):
+        if kind in ('join', 'gone', 'devices'):
             return getattr(self, kind)(item)
         return getattr(self, kind)()
 
@@ -471,6 +486,8 @@ def main():
               subprocess.CalledProcessError)
     ok = True
     richmeet_end.stoppable()
+    if any('devices' in item for item in walk.plan):
+        safari_devices.allow(a.vm)  # before Safari first starts
     walk.watch_screen()
     try:
         walk.setup()
