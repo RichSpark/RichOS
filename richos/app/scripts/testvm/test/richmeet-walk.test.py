@@ -73,6 +73,12 @@ class Kept(unittest.TestCase):
         self.assertEqual(update.kept_rows([1, 2], [1]), 1)
         self.assertEqual(update.kept_rows([1, 2], [1, 9, 2]), 1)
 
+    def test_the_kept_conversation_is_found_under_the_name_on_screen(self):
+        self.assertEqual(update.actions_name([{'meta': True}, {'role': 'AXButton', 'title': 'Actions for Twelve times twelve'}]),
+                         'Twelve times twelve')
+        with self.assertRaises(update.StepFailed):
+            update.actions_name([{'role': 'AXButton', 'title': 'Search'}])
+
 
 if __name__ == '__main__':
     unittest.main()

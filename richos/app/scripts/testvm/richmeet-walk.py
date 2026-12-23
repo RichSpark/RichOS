@@ -22,8 +22,8 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
   {"reopen": true}                   RichOS quit from its own menu, gone, and opened again
   {"join": NAME, "as": GUEST, "shot": LABEL}
                                      the link opened in Safari, the browser's camera question
-                                     answered Allow when it comes, the name typed (when the page
-                                     asks), Join pressed; the page's text and a frame before the
+                                     answered Allow when it comes, the name typed (Change pressed
+                                     first when the browser remembers another guest), Join pressed; the page's text and a frame before the
                                      name, after it and 3, 8, 15 and 30 s after Join
   {"gone": NAME, "shot": LABEL}      the link opened again: the page must offer no Join
   {"browser": LABEL}                 a frame and the text of the browser's front page as it stands
@@ -153,7 +153,13 @@ class RichMeetWalk(conversation.ConversationWalk):
         guest(self.vm, 'touch %s/stop; sleep 4' % shlex.quote(self.screen))
         subprocess.run([str(HERE / 'guest.sh'), self.vm, '--pull', self.screen, str(self.out / 'screen')],
                        capture_output=True, text=True, timeout=600)
-        return len(list((self.out / 'screen').glob('*.jpg')))
+        frames = sorted((self.out / 'screen').glob('*.jpg'))
+        if frames:  # ocr-find.py and ocr-gate.sh read PNG
+            subprocess.run(['sips', '-s', 'format', 'png', *map(str, frames), '--out', str(self.out / 'screen')],
+                           capture_output=True, check=True, timeout=600)
+            for f in frames:
+                f.unlink()
+        return len(list((self.out / 'screen').glob('*.png')))
 
     # --- the browser ----------------------------------------------------------------------------
     def safari(self):
@@ -205,6 +211,12 @@ class RichMeetWalk(conversation.ConversationWalk):
         nodes, before = self.look(label + '-1-check')
         if not button:
             raise StepFailed('the page offers no Join within 45 s; it says: ' + json.dumps(before)[:600])
+        remembered = [w for w in before if w == 'AXStaticText: ' + item['as']]
+        if not name_field(nodes) and not remembered and any(n.get('title') == 'Change' for n in nodes):
+            # "Joining as <another guest>": the browser remembers the last one, so this guest presses Change.
+            self.ax('click', '--title', 'Change', '--role', 'AXButton', '--first', app='Safari')
+            time.sleep(1)
+            nodes = self.safari()
         field, row = name_field(nodes), {'browser_asked': asked, 'before_name': before,
                                          'join_enabled_without_name': button.get('enabled')}
         if field:
@@ -306,7 +318,11 @@ class RichMeetWalk(conversation.ConversationWalk):
     def client(self, action, data):
         """The engine's own RichMeet client in the guest, on this home's key and records. Its answer,
         or {'refused': its sentence}."""
-        command = 'cd / && printf %s {d} | env HOME={h} RICHOS_APP_STATE={s} {n} {m} {a} 2>&1 || true'.format(
+        # In the login session, as keychain.sh does: an ssh session is a security session of its own,
+        # where this home's keychain is locked and the client cannot read the host key (the first
+        # walk of 2026-12-23 left a meeting up exactly that way).
+        command = ('cd / && printf %s {d} | sudo -n launchctl asuser $(id -u) sudo -n -u $(id -un) '
+                   'env HOME={h} RICHOS_APP_STATE={s} {n} {m} {a} 2>&1 || true').format(
             d=shlex.quote(json.dumps(data)), h=shlex.quote(self.home), s=shlex.quote(self.data + '/engine-state'),
             n=shlex.quote(self.engine + '/runtime/bin/node'), m=shlex.quote(self.engine + '/scripts/richmeet.mjs'), a=action)
         said = guest(self.vm, command, 90)
@@ -367,7 +383,8 @@ def main():
         p.error('; '.join(bad))
     a.memory, a.press_grace = False, 20
     walk = RichMeetWalk(a)
-    errors = (StepFailed, RuntimeError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired)
+    errors = (StepFailed, RuntimeError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired,
+              subprocess.CalledProcessError)
     ok = True
     walk.watch_screen()
     try:

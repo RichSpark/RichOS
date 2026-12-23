@@ -25,6 +25,10 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
             the ledger still starts with exactly the rows it had
   engine    the candidate's engine is installed by the app itself (--next-sha256), no setup sheet
   asks      each --ask sent in that conversation, in order, and answered (ordinary questions first)
+  later     the app is quit and opened again and each --ask-reopened is sent in the earlier
+            conversation; then each --ask-new in a new one. The replies are evidence to read: a
+            conversation the previous build started may not know what the candidate added. Every ask
+            leaves <name>-processes.txt: the claude processes and the instructions they run on.
 
 Exit 0 when every step passes. run-walk.py's stop.sh quits the app and removes the guest.
 """
@@ -52,18 +56,28 @@ def load(name, file):
 engine_update = load('engine_update_walk', 'engine-update-walk.py')
 update_relaunch = load('update_relaunch_walk', 'update-relaunch-walk.py')
 in_place = load('update_in_place_walk', 'update-in-place-walk.py')
-turn_record = load('conversation_walk', 'conversation-walk.py').turn_record
+conversation = load('conversation_walk', 'conversation-walk.py')
+turn_record = conversation.turn_record
 ERRORS = (engine_update.StepFailed, update_relaunch.StepFailed, in_place.StepFailed, RuntimeError, ValueError,
           subprocess.TimeoutExpired, subprocess.CalledProcessError)
 StepFailed = engine_update.StepFailed
 BEFORE = 'What is 12 times 12? Answer in one short sentence.'
-STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'asks']
+STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'asks', 'later']
 
 
 def reply_to(rows, words):
     """The state and full text of the last turn that carried WORDS."""
     ids = [r.get('turn_id') for r in rows if r.get('event') == 'PromptReceived' and (r.get('text') or '').strip() == words.strip()]
     return turn_record(rows, ids[-1]) if ids else {'state': 'none', 'reply': '', 'closed_at_ms': None}
+
+
+def actions_name(nodes):
+    """The conversation's name, from the first node whose accessible name is "Actions for <name>"."""
+    for n in nodes:
+        for value in n.values():
+            if isinstance(value, str) and value.startswith('Actions for '):
+                return value[len('Actions for '):]
+    raise StepFailed('no conversation is listed after the update')
 
 
 def kept_rows(before, after):
@@ -77,6 +91,7 @@ def kept_rows(before, after):
 class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
     def __init__(self, a):
         super().__init__(a)
+        self.title = None
         self.r = update_relaunch.Walk(argparse.Namespace(
             vm=a.vm, out=a.out, expect_sha=a.from_sha, endpoint='', expect_version=a.update_version,
             within=a.within, close_settings=False))
@@ -97,9 +112,26 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
             time.sleep(2)
         time.sleep(3)
         self.shot(name + '.png')
+        self.processes(name)
         if got['state'] != 'completed' or not got['reply'].strip():
             raise StepFailed('%r was not answered: %s' % (words, got['state']))
         return {'asked': words, 'reply': got['reply']}
+
+    def processes(self, name):
+        """<name>-processes.txt: every claude process with its start time and full arguments, then for
+        each --plugin-dir the real path, when its agents/rich.md was written, that file's digest and
+        its headings. Which instructions a conversation runs on is read here, never inferred."""
+        script = r'''
+date -u +"captured %Y-%m-%dT%H:%M:%SZ"
+ps -axww -o pid=,ppid=,lstart=,command= | grep -- ' --' | grep -i '/claude ' | grep -v grep
+ps -axww -o command= | grep -i '/claude ' | perl -ne 'while (/ --plugin-dir (.+?)(?= --[a-z])/g) { print "$1\n" }' | sort -u | while IFS= read -r d; do
+  f="$d/agents/rich.md"
+  echo "plugin-dir $d"
+  echo "  real $(cd "$d" 2>/dev/null && pwd -P)"
+  if [ -f "$f" ]; then echo "  rich.md $(stat -f '%Sm' "$f") $(shasum -a 256 "$f" | cut -c1-16) headings: $(grep '^## ' "$f" | tr '\n' ' ')"; else echo "  no agents/rich.md"; fi
+done
+'''
+        (self.out / (name + '-processes.txt')).write_text(guest(self.vm, script + '\ntrue', 60) + '\n')
 
     def before(self):
         row = self.ask(BEFORE, 'before-answer')
@@ -109,14 +141,19 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
     def serve(self):
         return self.up.serve()
 
-    def install(self):
-        app = guest(self.vm, 'find ' + shlex.quote(self.payload) + ' -maxdepth 1 -name "*.app" -type d -print').splitlines()[0]
-        guest(self.vm, 'mkdir -p ' + shlex.quote(self.home + '/Applications') + ' && ditto ' + shlex.quote(app) + ' '
-              + shlex.quote(self.r.dest), 120)
+    def open_app(self):
         # A blank RICHOS_ENGINE_DIR is unset to the app: the installed engine is the user's own.
         started = relaunch(self.vm, self.r.dest, {'RICHOS_UPDATE_ENDPOINT': self.up.endpoint_base + '/latest.json',
                                                   'RICHOS_ENGINE_DIR': ''})
         self.r.facts.update({'log': started['log'], 'pid_before': started['pid']})
+
+    def install(self):
+        app = guest(self.vm, 'find ' + shlex.quote(self.payload) + ' -maxdepth 1 -name "*.app" -type d -print').splitlines()[0]
+        guest(self.vm, 'mkdir -p ' + shlex.quote(self.home + '/Applications') + ' && ditto ' + shlex.quote(app) + ' '
+              + shlex.quote(self.r.dest), 120)
+        self.open_app()
+        # macOS asks about this walk's own Python server, not about RichOS; the sheet takes the keyboard.
+        conversation.ConversationWalk.allow_local_network(self)
         row = self.r.identity()
         self.go_in()
         return row
@@ -141,17 +178,22 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
     def download(self):
         return self.r.download()
 
+    def open_kept(self):
+        """Open the earlier conversation; answers its name. RichOS names it by itself after the first
+        answer and keeps that name outside the ledger; its row's "Actions for <name>" button carries
+        it, and the row's own name can end in its state (", unread"), so it is matched inside it."""
+        if not self.title:
+            self.title = actions_name(self.ax('find', '--title', 'Actions for ', '--contains'))
+        self.ax('click', '--title', self.title, '--contains', '--first')
+        time.sleep(3)
+        return self.title
+
     def kept(self):
         self.go_in()
         differs = kept_rows(self.rows_before, self.ledger_rows())
         if differs is not None:
             raise StepFailed('the conversation ledger differs from row %d on' % differs)
-        titles = {r.get('thread_id'): r.get('title') for r in self.ledger_rows() if r.get('title')}
-        thread = next(r.get('thread_id') for r in self.rows_before if r.get('event') == 'PromptReceived')
-        title = titles.get(thread)
-        if title:
-            self.ax('click', '--title', title, '--contains', '--first')
-            time.sleep(3)
+        title = self.open_kept()
         self.shot('kept-conversation.png')
         if not self.shows_text(BEFORE):
             raise StepFailed('the earlier question is not on screen in "%s"' % title)
@@ -177,6 +219,20 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
     def asks(self):
         return [self.ask(words, 'after-%d' % n) for n, words in enumerate(self.a.ask, 1)]
 
+    def later(self):
+        rows = {'reopened': [], 'new conversation': []}
+        if self.a.ask_reopened:
+            (self.out / 'app-before-reopen.log').write_text(self.current_log() + '\n')
+            self.open_app()
+            self.go_in()
+            self.open_kept()
+            rows['reopened'] = [self.ask(w, 'reopened-%d' % n) for n, w in enumerate(self.a.ask_reopened, 1)]
+        if self.a.ask_new:
+            self.ax('click', '--title', 'New chat in ', '--contains', '--first')
+            time.sleep(2)
+            rows['new conversation'] = [self.ask(w, 'new-%d' % n) for n, w in enumerate(self.a.ask_new, 1)]
+        return rows
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -189,6 +245,10 @@ def main():
     p.add_argument('--from-sha256', required=True, help="the previous build's engine pin digest")
     p.add_argument('--next-sha256', required=True, help="the candidate's engine pin digest")
     p.add_argument('--ask', action='append', default=[], help='a message sent after the update; repeatable')
+    p.add_argument('--ask-new', action='append', default=[],
+                   help='a message sent in a new conversation; repeatable')
+    p.add_argument('--ask-reopened', action='append', default=[],
+                   help='a message sent in the earlier conversation after a quit and reopen; repeatable')
     p.add_argument('--within', type=float, default=900)
     p.add_argument('--turn-within', type=float, default=300)
     a = p.parse_args()
