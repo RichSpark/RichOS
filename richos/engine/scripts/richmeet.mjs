@@ -288,9 +288,9 @@ async function run(action,input,send,open,dir,preview) {
   }
   function records() {
     return readdirSync(dir).filter(valid).flatMap(reference => {
-      const {id,link,title,guests,start,final,canceled} = read(reference)
+      const {id,link,title,host,guests,start,final,canceled} = read(reference)
       if (!link || canceled || !Number.isSafeInteger(final) || !Number.isFinite(new Date(final).getTime()) || final + 86400000 < Date.now()) return []
-      return [{id,reference,link,title,guests,start,end:new Date(final).toISOString()}]
+      return [{id,reference,link,title,host,guests,start,end:new Date(final).toISOString()}]
     }).sort((a,b) => (a.start ?? a.end).localeCompare(b.start ?? b.end))
   }
   async function activeMeetings() {
