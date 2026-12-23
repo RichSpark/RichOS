@@ -539,6 +539,10 @@ fn needs_consent(help: Help, manage: bool) -> bool {
     !help.calendar_off || !covers(help, manage)
 }
 
+fn connect_needs_consent(help: Help, selected: Option<&str>, accounts: usize, vendor: &str, manage: bool) -> bool {
+    help.calendar_reselect_apple || selected != Some(vendor) || accounts != 1 || needs_consent(help, manage)
+}
+
 fn split_vendor(action: &str) -> (Option<&str>, &str) {
     match action.split_once(':') {
         Some((vendor @ ("google" | "microsoft" | "apple"), action)) => (Some(vendor), action),
@@ -684,7 +688,9 @@ pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, Stri
             true
         }
         "change" if change => true,
-        "connect" if !change => vendor != selected || needs_consent(inner.help, manage),
+        "connect" if !change => connect_needs_consent(
+            inner.help, inner.calendar_vendor.as_deref(), inner.calendar_accounts.len(), &vendor, manage,
+        ),
         "retry" if inner.connect.stage == Stage::Failed => {
             inner.connect.account.is_none() && !inner.connect.staged
         }
@@ -854,6 +860,24 @@ mod tests {
                 },
                 edit
             ));
+        }
+    }
+
+    #[test]
+    fn a_slot_without_a_binding_never_reuses_a_permission() {
+        let saved = Help { calendar_slot: 101, calendar_off: true, calendar_edit_granted: true, ..Default::default() };
+        let apple = Help { calendar_reselect_apple: true, ..saved };
+        assert!(!apple.show_apple_reselection());
+        assert!(Help { calendar_off: false, ..apple }.show_apple_reselection());
+        for vendor in ["google", "microsoft"] {
+            for manage in [false, true] {
+                assert!(connect_needs_consent(apple, None, 0, vendor, manage));
+                assert!(connect_needs_consent(saved, None, 0, vendor, manage));
+                assert!(connect_needs_consent(saved, Some(vendor), 0, vendor, manage));
+                assert!(connect_needs_consent(apple, Some(vendor), 1, vendor, manage));
+                assert!(connect_needs_consent(saved, Some("apple"), 1, vendor, manage));
+                assert!(!connect_needs_consent(saved, Some(vendor), 1, vendor, manage));
+            }
         }
     }
 

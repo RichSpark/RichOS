@@ -174,6 +174,12 @@ struct Help {
     count_shown: Option<u64>,
 }
 
+impl Help {
+    fn show_apple_reselection(self) -> bool {
+        self.calendar_reselect_apple && !self.calendar_off
+    }
+}
+
 fn save_preferences(marker: &Path, seen: bool, paused: bool, help: Help) -> std::io::Result<()> {
     let body = serde_json::json!({"systemAudioSeen":seen,"paused":paused,"help":help});
     let temp = marker.with_extension("json.new");
@@ -1142,7 +1148,7 @@ impl Meetings {
             // the first explicit read. Opening the page reads and claims it.
             return_to_calendar: inner.return_to_calendar,
             calendar_managed: inner.help.calendar_slot != 0,
-            calendar_reselect_apple: inner.help.calendar_reselect_apple,
+            calendar_reselect_apple: inner.help.show_apple_reselection(),
             calendar_can_edit: inner.help.calendar_can_edit,
             calendar_edit_granted: inner.help.calendar_edit_granted || inner.help.calendar_can_edit,
             calendar_recovery: inner.calendar_recovery.iter().flat_map(|(vendor, accounts)| {
