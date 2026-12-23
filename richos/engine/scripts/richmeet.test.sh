@@ -187,7 +187,9 @@ try {
   await assert.rejects(meeting('open',{reference},send))
   assert.equal((await meeting('list',{},send)).meetings.length,0)
   assert.deepEqual(await meeting('activity',{},async()=>assert.fail('no open meetings')),{busy:false})
+  for(let i=0;i<65;i++)await meeting('activity',{},async()=>assert.fail('no open meetings'))
   const health = await meeting('diagnostics',{})
+  assert.equal(health.recent.filter(row=>row[1]==='activity').length,1)
   assert.ok(health.recent.some(row=>row[2]==='publish' && row[3]==='error'))
   assert.doesNotMatch(JSON.stringify(health),/Example|Pat|\/host|ssss|Planning/)
 

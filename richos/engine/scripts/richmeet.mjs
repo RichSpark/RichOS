@@ -276,7 +276,12 @@ export async function meeting(action, input, send = request, open = invoke, prev
     throw error
   } finally {
     const row = [Date.now(),action,stage,outcome,Math.round(performance.now()-start)]
-    try { save(join(dir,'health.json'),[...history(dir),row]) } catch {}
+    try {
+      const prior=history(dir)
+      // One long call must not evict diagnostic history from real operations.
+      const keep=action==='activity'?prior.filter(entry=>entry[1]!=='activity'):prior
+      save(join(dir,'health.json'),[...keep,row])
+    } catch {}
   }
 }
 
