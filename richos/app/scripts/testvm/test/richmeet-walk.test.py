@@ -410,11 +410,14 @@ class UsedRichMeet(unittest.TestCase):
 
 
 class NoDevices(unittest.TestCase):
-    def devices(self, *words, listed=None):
+    def devices(self, *words, listed=None, after=None):
         w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        w.vm, w.out, w.open_link, w.look = 'offline', Path(tmp.name), Mock(), Mock(return_value=([], list(words)))
+        w.vm, w.out, w.open_link, w.look = 'offline', Path(tmp.name), Mock(), Mock(side_effect=[
+            ([{'role': 'AXCheckBox', 'title': w.split(': ')[1], 'x': 1, 'y': 1, 'w': 2, 'h': 2} for w in words], list(words)),
+            *[([], after or list(words))] * 2])
+        w.ax = Mock()
         with patch.object(walk.time, 'sleep'), patch.object(walk.safari_devices, 'measure', return_value={'before': listed or {}}):
             return w.devices({'devices': 'guest', 'shot': 'x'})
 
@@ -424,6 +427,10 @@ class NoDevices(unittest.TestCase):
             self.devices('AXStaticText: Camera unavailable', 'AXCheckBox: No microphone')
         with self.assertRaisesRegex(walk.StepFailed, 'does not say "No microphone"'):
             self.devices('AXStaticText: No camera', 'AXCheckBox: Microphone unavailable. Try again')
+        with self.assertRaisesRegex(walk.StepFailed, 'Try again'):
+            self.devices('AXStaticText: No camera', 'AXCheckBox: No microphone', 'AXButton: Camera: Try again')
+        with self.assertRaisesRegex(walk.StepFailed, 'changed the page'):
+            self.devices('AXStaticText: No camera', 'AXCheckBox: No microphone', after=['AXStaticText: Asking'])
         self.devices('AXStaticText: Turn camera off', listed={'videoinput': 1, 'audioinput': 1})
 
 

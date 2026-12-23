@@ -38,7 +38,8 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
   {"devices": NAME, "shot": LABEL}   the link opened, and what Safari answers there when a page asks
                                      for the camera and microphone (safari-devices.py), LABEL.json.
                                      With neither device listed the page must say "No camera" and
-                                     "No microphone"
+                                     "No microphone", offer no "Try again", and stay as it is when
+                                     either is pressed
   {"browser": LABEL}                 a frame and the text of the browser's front page as it stands
 Any step takes "allow_fail": true: a failure is recorded and the walk goes on.
 
@@ -49,6 +50,7 @@ that file is never committed.
 
 Safari is read through Accessibility, as a person's screen shows it; only "devices" runs anything in a
 page. Safari is quit at the end and must be gone.
+What Rich wrote is not judged beyond the steps above: read the replies in steps.json.
 Exit 0 only when every step that was not allowed to fail passed, every meeting is gone and Safari quit.
 """
 import argparse
@@ -292,7 +294,10 @@ class RichMeetWalk(conversation.ConversationWalk):
             time.sleep(max(0, pressed + at - time.monotonic()))
             if at == AFTER_JOIN[0]:
                 row['browser_asked'] += self.answer_browser(label + '-after')
-            row['after_join'][str(at)] = self.look('%s-3-after-%02ds' % (label, at))[1]
+            nodes, row['after_join'][str(at)] = self.look('%s-3-after-%02ds' % (label, at))
+        if join_button(nodes) or not any(n.get('role') == 'AXButton' and n.get('title') == 'Leave' for n in nodes):
+            raise StepFailed('the guest is not in %d s after pressing Join; the page says: %s'
+                             % (AFTER_JOIN[-1], json.dumps(row['after_join'][str(at)])[-500:]))
         return row
 
     def gone(self, item):
@@ -316,14 +321,26 @@ class RichMeetWalk(conversation.ConversationWalk):
     def devices(self, item):
         self.open_link(item['devices'])
         time.sleep(6)
-        words = self.look(item['shot'])[1]
-        record = {**safari_devices.measure(self.vm), 'page': [w for w in words if re.search('camera|microphone', w, re.I)]}
+        nodes, words = self.look(item['shot'])
+        pressed = {}
+        for said in ('No camera', 'No microphone'):
+            for n in [n for n in nodes if said in (n.get('title'), n.get('desc'), n.get('value'))]:
+                self.ax('click', '--at', '%d,%d' % (n['x'] + n['w'] / 2, n['y'] + n['h'] / 2), app='Safari')
+                time.sleep(2)
+                after = self.look('%s-pressed-%d' % (item['shot'], len(pressed) + 1))[1]
+                pressed['%s (%s)' % (said, n['role'])] = 'nothing changed' if after == words else [w for w in after if w not in words]
+        record = {**safari_devices.measure(self.vm), 'page': [w for w in words if re.search('camera|microphone', w, re.I)],
+                  'pressed': pressed}
         (self.out / (item['shot'] + '.json')).write_text(json.dumps(record, indent=2) + '\n')
         if 'failed' in record:
             raise StepFailed(record['failed'])
         for kind, said in (('videoinput', 'No camera'), ('audioinput', 'No microphone')):
             if not record['before'].get(kind) and not any(said in w for w in record['page']):
                 raise StepFailed('there is no %s and the page does not say "%s"; it says: %s' % (kind, said, json.dumps(record['page'])))
+        if not record['before'] and any('Try again' in w for w in record['page']):
+            raise StepFailed('there is no device and the page still offers "Try again"')
+        if any(got != 'nothing changed' for got in pressed.values()):
+            raise StepFailed('pressing a missing device changed the page: ' + json.dumps(pressed)[:600])
         return record
 
     def quit_safari(self):
@@ -537,6 +554,7 @@ def main():
             conversation.adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', f, walk.company + '/' + f.name], 120)
         for n, item in enumerate(walk.plan, 1):
             row, began = {'n': n, 'step': item, 'at_ms': walk.clock()}, time.monotonic()
+            kind = next(k for k in KINDS if k in item)
             try:
                 row['evidence'] = walk.step(n, item)
                 row['outcome'] = 'PASS'
@@ -549,7 +567,7 @@ def main():
                 row['shot'] = 'failed: ' + str(exc)[-200:]
             walk.records.append(row)
             (a.out / 'steps.json').write_text(json.dumps(walk.records, indent=2) + '\n')
-            print('%d %s: %s (%s s)%s' % (n, next(k for k in KINDS if k in item), row['outcome'], row['seconds'],
+            print('%d %s: %s (%s s)%s' % (n, kind, row['outcome'], row['seconds'],
                                           '' if row['outcome'] == 'PASS' else ' - ' + LINK.sub('<link>', row['detail'])[:300]), flush=True)
             if row['outcome'] == 'FAIL' and not item.get('allow_fail'):
                 ok = False
