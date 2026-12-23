@@ -1094,12 +1094,6 @@ pub async fn rollback(app: &AppHandle) -> UpdateView {
 // The work gate
 // ---------------------------------------------------------------------------------------
 
-fn richmeet_busy(app: &AppHandle) -> bool {
-    app.try_state::<Updates>().is_some_and(|updates| {
-        updates.richmeet.lock().expect("RichMeet update gate").held(Instant::now())
-    })
-}
-
 // Run only the installed engine's host client, never a meeting-supplied
 // executable. The host key stays in the existing client. Do not log output.
 fn activity_query(engine: &std::path::Path, root: &std::path::Path) -> Option<bool> {
@@ -1156,8 +1150,16 @@ async fn check_richmeet(app: &AppHandle, force: bool) {
     let Some(state) = app.try_state::<crate::AppState>() else { return };
     let root = state.data_dir.join("engine-state");
     let engine = state.engine_dir.lock().expect("installed engine").clone();
-    let answer = tokio::task::spawn_blocking(move || activity_query(&engine, &root)).await.ok().flatten();
-    updates.richmeet.lock().expect("RichMeet update gate").observe(Instant::now(), answer);
+    let (answer, launch) = tokio::task::spawn_blocking(move || {
+        let answer = activity_query(&engine, &root);
+        // Use only the timestamp. The prompt watcher owns the contents and
+        // may consume the hint while a call is getting started.
+        let launch = std::fs::symlink_metadata(root.join("richmeet/launch.json"))
+            .ok().filter(|meta| meta.is_file()).and_then(|meta| meta.modified().ok())
+            .filter(|stamp| stamp.elapsed().is_ok_and(|age| age < Duration::from_secs(120)));
+        (answer, launch)
+    }).await.unwrap_or_default();
+    updates.richmeet.lock().expect("RichMeet update gate").observe_launch(Instant::now(), answer, launch);
 }
 
 /// How often the gate is re-read while an update is waiting. See [`spawn_work_watcher`].
@@ -1258,11 +1260,9 @@ fn verdict_from(
 }
 
 fn meeting_reason(app: &AppHandle) -> Option<&'static str> {
-    if richmeet_busy(app) {
-        Some("A RichMeet call is in progress.")
-    } else {
-        crate::meetings::update_hold(app)
-    }
+    app.try_state::<Updates>()
+        .and_then(|updates| updates.richmeet.lock().expect("RichMeet update gate").reason(Instant::now()))
+        .or_else(|| crate::meetings::update_hold(app))
 }
 
 /// Re-read the gate and write it into the view. Emits only when something CHANGED.

@@ -9,26 +9,52 @@ pub(super) struct Gate {
     checked: Option<Instant>,
     busy: Option<Instant>,
     resumed: Option<Instant>,
+    last_launch: Option<std::time::SystemTime>,
 }
 
 impl Gate {
+    // A stale negative cannot describe a call that started during local work.
+    // A failed service request buys at most one grace period, never a sliding
+    // extension on every retry. A fresh host launch can supply the first hint.
+    pub(super) fn observe_launch(
+        &mut self,
+        now: Instant,
+        result: Option<bool>,
+        launch: Option<std::time::SystemTime>,
+    ) {
+        let new_launch = launch.is_some_and(|stamp| self.last_launch.is_none_or(|last| stamp > last));
+        if new_launch {
+            self.last_launch = launch;
+        }
+        self.observe(now, result);
+        if new_launch && result.is_none() && self.resumed.is_none() {
+            self.resumed = Some(now);
+        }
+    }
+
     pub(super) fn observe(&mut self, now: Instant, result: Option<bool>) {
         if let Some(busy) = result {
             self.busy = busy.then_some(now);
             self.resumed = None;
-        } else if let Some(last) = self.busy {
-            // While local work forbids restart the watcher skips polling.
-            // Give the first failed reading after a missed poll one grace
-            // period, only if the preceding reading confirmed a call.
-            if self.checked == Some(last) && now.saturating_duration_since(last) >= RECHECK * 2 {
-                self.resumed = Some(now);
-            }
+        } else if self.resumed.is_none() && self.checked.is_some_and(|last| {
+            let gap = now.saturating_duration_since(last);
+            gap > OUTAGE_GRACE || (self.busy == Some(last) && gap >= RECHECK * 2)
+        }) {
+            self.resumed = Some(now);
         }
         self.checked = Some(now);
     }
 
     pub(super) fn held(&self, now: Instant) -> bool {
         self.resumed.or(self.busy).is_some_and(|seen| now.saturating_duration_since(seen) < OUTAGE_GRACE)
+    }
+
+    pub(super) fn reason(&self, now: Instant) -> Option<&'static str> {
+        self.held(now).then_some(if self.resumed.is_some() {
+            "RichOS is checking whether your meeting has finished."
+        } else {
+            "A RichMeet call is in progress."
+        })
     }
 
     pub(super) fn due(&self, now: Instant, final_check: bool) -> bool {
@@ -43,6 +69,46 @@ pub(super) fn can_stage(armed: bool, busy: bool, meeting: Option<&str>) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missed_polls_and_local_launch_hold_one_bounded_grace() {
+        let start = Instant::now();
+        for earlier in [true, false] {
+            let mut gate = Gate::default();
+            gate.observe(start, Some(earlier));
+            if earlier {
+                gate.observe(start + RECHECK, None);
+            }
+            let resume = start + Duration::from_secs(300);
+            gate.observe(resume, None);
+            gate.observe(resume + Duration::from_secs(3), None);
+            assert!(gate.held(resume + Duration::from_secs(3)));
+            gate.observe(resume + OUTAGE_GRACE, None);
+            assert!(!gate.held(resume + OUTAGE_GRACE));
+            gate.observe(resume + OUTAGE_GRACE * 4, None);
+            assert!(!gate.held(resume + OUTAGE_GRACE * 4));
+        }
+    }
+
+    #[test]
+    fn one_launch_cannot_keep_a_download_waiting_indefinitely() {
+        let now = Instant::now();
+        let opened = std::time::SystemTime::now();
+        let mut gate = Gate::default();
+        gate.observe(now, Some(false));
+        gate.observe_launch(now, None, Some(opened));
+        assert_eq!(gate.reason(now), Some("RichOS is checking whether your meeting has finished."));
+        assert!(gate.held(now + Duration::from_secs(3)));
+        gate.observe_launch(now + OUTAGE_GRACE, None, Some(opened));
+        assert!(!gate.held(now + OUTAGE_GRACE));
+        gate.observe_launch(now + OUTAGE_GRACE, Some(false), Some(opened));
+        gate.observe_launch(now + OUTAGE_GRACE, None, Some(opened));
+        assert!(!gate.held(now + OUTAGE_GRACE));
+        gate.observe_launch(now + OUTAGE_GRACE, None, Some(opened + RECHECK));
+        assert!(gate.held(now + OUTAGE_GRACE));
+        gate.observe(now + OUTAGE_GRACE, Some(false));
+        assert!(!gate.held(now + OUTAGE_GRACE));
+    }
 
     #[test]
     fn only_a_consented_forward_download_can_wait_prepared_during_a_call() {
