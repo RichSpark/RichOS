@@ -1077,6 +1077,11 @@ def main():
             kind = next(k for k in KINDS if k in item)
             try:
                 row['evidence'] = walk.step(n, item)
+                if a.model:
+                    try:
+                        app_model.started(a.vm, a.model, 0)
+                    except RuntimeError as exc:
+                        raise NotApproved(str(exc))
                 row['outcome'] = 'PASS'
                 claim = false_invitation(walk.last_reply) if kind in ('say', 'call_now', 'approve', 'confirm', 'job') else None
                 if claim:

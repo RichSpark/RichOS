@@ -287,6 +287,8 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
         time.sleep(3)
         self.shot(name + '.png')
         self.processes(name)
+        if self.a.model:
+            app_model.started(self.vm, self.a.model, 0)
         if got['state'] != 'completed' or not got['reply'].strip():
             raise StepFailed('%r was not answered: %s' % (words, got['state']))
         self.thread, self.new = got['thread'], False

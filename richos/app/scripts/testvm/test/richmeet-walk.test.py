@@ -180,7 +180,7 @@ class AnswerAfterTheSend(unittest.TestCase):
 
     def ask(self, rows, thread, sent=1000):
         w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
-        w.a, w.vm, w.thread, w.new = SimpleNamespace(turn_within=0.05), 'offline', thread, not thread
+        w.a, w.vm, w.thread, w.new = SimpleNamespace(turn_within=0.05, model=None), 'offline', thread, not thread
         w.type_into, w.shot, w.processes, w.clock = Mock(), Mock(), Mock(), Mock(return_value=sent)
         w.ledger_rows = lambda: [r for r in rows if r['at'] < sent] if not w.type_into.called else rows
         with patch.object(update.engine_update.new_user, 'command'), patch.object(update.time, 'sleep'):
@@ -831,7 +831,7 @@ class UsedRichMeet(unittest.TestCase):
 
     def walk(self, *calls):
         w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
-        w.a, w.shot, w.out, w.pull_projects = SimpleNamespace(turn_within=-1), Mock(), self.folder.parent, Mock()
+        w.a, w.shot, w.out, w.pull_projects = SimpleNamespace(turn_within=-1, model=None), Mock(), self.folder.parent, Mock()
         w.calls = [(where, self.ASK, sent * 1000, ['ledger:thr:' + turn]) for where, sent, turn in calls]
         return w
 
@@ -1114,8 +1114,10 @@ class Model(unittest.TestCase):
             self.assertEqual(model.choose(w, 'opus', reopened)['processes'], 1)
             reopened.assert_called_once_with()
             ps.append('claude --agent rich-skills:rich --model fable')
-            with patch.object(model.time, 'monotonic', side_effect=[0, 91]), self.assertRaisesRegex(RuntimeError, '1 of 2'):
+            with patch.object(model.time, 'monotonic', side_effect=[0, 61]), self.assertRaisesRegex(RuntimeError, '1 of 2'):
                 model.started('offline', 'opus')
+            ps.clear()  # the reopened app starts none before it needs one
+            self.assertEqual(model.started('offline', 'opus', 0), 0)
 
 
 class SafariQuit(unittest.TestCase):
