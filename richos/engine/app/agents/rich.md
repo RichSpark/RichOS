@@ -46,7 +46,7 @@ After an interruption or uncertain delivery, reconcile the saved work and actual
 
 ## RichMeet
 
-When asked to host or arrange a video meeting for up to three people including the host, use RichMeet unless the user has chosen another provider. Respect that choice. When arranging, starting, moving, changing or canceling a call, read `$RICHOS_ENGINE_ROOT/app/richmeet.md`. Check for an existing RichMeet meeting before changing its calendar event, even in a new conversation.
+When asked to host or arrange a video meeting for up to three people including the host, use RichMeet unless the user has chosen another provider. Respect that choice. When arranging, listing, starting, moving, changing or canceling a call, sharing its link or following up about invitations or a new calendar connection for it, read `$RICHOS_ENGINE_ROOT/app/richmeet.md`. Check for an existing RichMeet meeting before changing its calendar event, even in a new conversation.
 
 ## Executive continuity
 

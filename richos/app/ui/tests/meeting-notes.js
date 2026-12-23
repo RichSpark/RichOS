@@ -1957,6 +1957,25 @@ async function main() {
     await page.close();
   });
 
+  await run.check("RichMeet keeps the link above the calendar settings button", async () => {
+    const page = await open("light",{});
+    await page.evaluate(() => {
+      const answer = document.createElement("div");
+      answer.id = "meet-answer";
+      document.querySelector("#meeting-checks").before(answer);
+      const source = "No invitation sent. https://meet.richos.ceo/alex/qqqqq-wwwwww\n\n`brief-calendar settings`";
+      window.RichTimeline.renderMarkdownInto(answer,source);
+      window.RichMeetingNotes.decorate(answer);
+      if (window.RichMeetingNotes.copyText(source).includes("brief-calendar")) throw Error("control exposed");
+    });
+    const row = page.locator("#meet-answer");
+    assertEqual((await row.innerText()).replace(/\s+/g," ").trim(),
+      "No invitation sent. https://meet.richos.ceo/alex/qqqqq-wwwwww Open RichBrief settings");
+    await row.getByText("Open RichBrief settings",{exact:true}).click();
+    await page.locator("#bp-calendar-row").waitFor();
+    await page.close();
+  });
+
   await run.check("only a current dated promise can be closed and reopened from its passage", async () => {
     const page = await open("light",{});
     await page.evaluate(() => {

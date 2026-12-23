@@ -143,7 +143,7 @@ try {
   assert.equal((await meeting('list',{},send)).meetings[0].start,undefined)
   assert.equal((await meeting('list',{},send)).meetings[0].end,later)
   await assert.rejects(meeting('cancel',{link},send))
-  assert.deepEqual(await meeting('cancel',{link,approved:true},send),{canceled:true})
+  for (const target of [{link},{reference}]) assert.deepEqual(await meeting('cancel',{...target,approved:true},send),{canceled:true,guests:['Pat','Sam']})
   await assert.rejects(meeting('open',{reference},send))
   assert.equal((await meeting('list',{},send)).meetings.length,0)
   const health = await meeting('diagnostics',{})

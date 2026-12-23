@@ -292,7 +292,7 @@ async function run(action,input,send,open,dir,preview) {
   }
   check(!input.link || input.link === item.link)
   const path = join(dir,reference)
-  if (item.canceled && action === 'cancel') return {canceled:true}
+  if (item.canceled && action === 'cancel') return {canceled:true,guests:item.guests ?? []}
   check(!item.canceled,'This meeting was canceled.')
   if (['change','move','cancel'].includes(action)) {
     check(item.link && item.id,'Publish the meeting first.')
@@ -309,8 +309,8 @@ async function run(action,input,send,open,dir,preview) {
     check(input.approved === true,'Review the change first.')
     if (action === 'cancel') {
       await send('cancel',{id})
-      save(path,{canceled:true,link})
-      return {canceled:true}
+      save(path,{canceled:true,link,guests:item.guests})
+      return {canceled:true,guests:item.guests ?? []}
     }
     const final = Date.parse(input.end)
     check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')

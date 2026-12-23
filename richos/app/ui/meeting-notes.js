@@ -1651,6 +1651,10 @@
     function settings() {
       button(part(host,"p","","rb-acts"),"Open RichBrief settings",returnToCalendar);
     }
+    if (id === "settings") {
+      settings();
+      return;
+    }
     if (id === "read-only" || id === "disconnected") {
       const account = st?.calendarAccounts?.[0];
       if (id === "disconnected" || !account || st?.calendarOff) {
