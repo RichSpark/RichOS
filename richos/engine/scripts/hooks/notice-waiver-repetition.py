@@ -673,13 +673,12 @@ def state_dirs_for(entity_root, teams_root, config_root=None):
     $HOME here would have re-opened that hole one directory over.
 
     IN THE RICHOS APP, ONLY THE ENTITY'S OWN. There the entity root is the app's
-    coordination folder, where every guard the app runs logs its waivers. The
+    coordination folder, where the guards the app runs log their waivers. The
     other two hold the terminal's rows, and a conversation was told of nine
-    waivers of guard-ci-red-lands.sh, a guard the app does not run. The rows of
-    the two machine-wide ledgers this file reads (ci-red-acks.log,
-    hook-inventory-acks.log) name a repository and no session, so none of them
-    could be shown to be the app's. The app sets RICHOS_APP_STATE on every
-    session it starts (engine_profile.rs configure); nothing else does.
+    waivers of guard-ci-red-lands.sh, a guard the app does not run. The few
+    waivers the app's guards log machine-wide are read row by row instead
+    (app_machine_ledgers). The app sets RICHOS_APP_STATE on every session it
+    starts (engine_profile.rs configure); nothing else does.
     """
     dirs = []
     if entity_root:
@@ -704,10 +703,42 @@ def state_dirs_for(entity_root, teams_root, config_root=None):
     return dirs
 
 
+def app_machine_ledgers():
+    """{ledger: path} of the machine-wide waiver ledgers, in the RichOS app only. The terminal
+    writes them too, so only an app session's rows count there (is_app_row): guard-ci-turn-gate.py
+    names the session in each, ci-red-acks.log names none and so never counts."""
+    if not os.environ.get("RICHOS_APP_STATE"):
+        return {}
+    root = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    return {name: paths[0] for name, paths in discover_on_disk([os.path.join(root, "state")]).items()
+            if name.endswith("-acks.log")}
+
+
+def is_app_row(line):
+    """Does a field of this row name a session the app started? The app keeps a folder for each."""
+    evidence = os.path.join(os.environ["RICHOS_APP_STATE"], "evidence")
+    return any(re.match(r"^[0-9a-f-]{36}$", field) and os.path.isdir(os.path.join(evidence, field))
+               for field in line.split("\t"))
+
+
+def files_naming(engine_root, name):
+    """The engine scripts that spell this ledger's name, guards first: who writes a ledger
+    discover_from_source could not follow to its append site."""
+    found = []
+    for path in source_files(engine_root):
+        try:
+            with open(path, errors="replace") as fh:
+                if name in fh.read():
+                    found.append(os.path.relpath(path, engine_root))
+        except OSError:
+            continue
+    return sorted(found, key=lambda p: not os.path.basename(p).startswith("guard-"))
+
+
 # ==========================================================================
 # analysis
 # ==========================================================================
-def analyze_ledger(name, paths, today, jaccard=JACCARD):
+def analyze_ledger(name, paths, today, jaccard=JACCARD, machine=""):
     entries = []
     seen = set()
     duplicates = 0
@@ -719,6 +750,8 @@ def analyze_ledger(name, paths, today, jaccard=JACCARD):
             continue
         if len(lines) > MAX_LINES:
             lines = lines[-MAX_LINES:]
+        if p == machine:
+            lines = [line for line in lines if is_app_row(line)]
         for line in lines:
             parsed = parse_entry(line)
             if parsed is None:
@@ -904,13 +937,20 @@ def run(engine_root, entity_root, teams_root, today, jaccard=JACCARD):
         if fn not in known:
             report["unattributed_on_disk"].append(fn)
 
-    for name in sorted(hatch_names):
-        paths = on_disk.get(name, [])
+    machine_wide = app_machine_ledgers()
+    for name in sorted(hatch_names | set(machine_wide)):
+        machine = machine_wide.get(name, "")
+        paths = on_disk.get(name, []) + ([machine] if machine else [])
         if not paths:
             report["unused"].append(name)
             continue
-        analysis = memo.get(["ledger", name, jaccard, MAX_LINES], paths,
-                            lambda: analyze_ledger(name, paths, today, jaccard))
+        analysis = memo.get(["ledger", name, jaccard, MAX_LINES] + ([machine] if machine else []), paths,
+                            lambda: analyze_ledger(name, paths, today, jaccard, machine))
+        if name not in hatch_names:
+            if not analysis["total"]:
+                continue
+            report["hatches_declared"] = sorted(report["hatches_declared"] + [name])
+            source[name] = {"writers": files_naming(engine_root, name), "evidence": ""}
         for c in analysis["classes"]:
             c["idle_days"] = _days_since(c["last_day"], today) if c["last_day"] else None
         analysis["writers"] = source[name]["writers"]

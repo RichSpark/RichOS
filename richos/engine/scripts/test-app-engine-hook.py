@@ -979,11 +979,22 @@ class NoticesBelongToTheirConversation(unittest.TestCase):
         self.assertIn("1 escape hatch was used over", told)
         self.assertIn("guard-reference-ledger.sh (3x one reason", told)
 
+        # The CI turn gate runs in the app too, and logs machine-wide with the session it ran for.
+        waive(home / "state", "ci-turn-gate-acks.log", "terminal-1\texample/product\t1234567890ab\tproduct")
+        waive(self.coordination / ".claude/state", "model-ceiling-acks.log", "to=worker-a")
+        told = self.turn_end(app)
+        self.assertIn("guard-model-ceiling.sh (3x one reason", told)
+        self.assertNotIn("guard-ci-turn-gate", told)
+        waive(home / "state", "ci-turn-gate-acks.log",
+              app["RICHOS_SESSION_ID"] + "\texample/product\t1234567890ab\tproduct")
+        told = self.turn_end(app)
+        self.assertIn("3 escape hatches were used over", told)
+        self.assertIn("guard-ci-turn-gate.py (3x one reason", told)
+
         told = terminal_turn_end("terminal-1")
         for guard in ("guard-ci-red-lands.sh", "guard-resume-isolation.sh", "guard-model-ceiling.sh"):
             self.assertIn(guard + " (3x one reason", told)
         self.assertNotIn("guard-reference-ledger.sh", told)
-
 
     def test_who_holds_a_busy_resource_is_told_only_to_the_holders_own_conversation(self):
         """A wait refused the turn end with the purpose of another company's test-VM run, or the
