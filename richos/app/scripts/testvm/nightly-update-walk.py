@@ -40,8 +40,8 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
             record of that conversation shows a command that names it, waited for as long as an answer. A conversation the previous
             build started can go on without what the candidate added, and still answer
 
-No step approves a RichMeet meeting. Whatever happens, an interruption included, the walk ends by
-quitting RichOS and canceling any meeting it published all the same (richmeet_end.py, cleanup.json).
+No step approves a RichMeet meeting, so one that was published fails the walk. Whatever happens, an
+interruption included, the walk ends by quitting RichOS and canceling it (richmeet_end.py, cleanup.json).
 
 What Rich wrote is not judged: read the replies in report.json, whatever the exit code.
 
@@ -363,6 +363,7 @@ done
             said.append('RichOS could not be quit first: ' + str(exc)[-200:])
         result = richmeet_end.close(self.vm, self.home, self.data + '/engine-state', str(Path(self.stamp).parent), {})
         (self.out / 'cleanup.json').write_text(json.dumps(result, indent=2) + '\n')
+        said += ['Rich published "%s" without approval' % m['name'] for m in result.get('meetings', [])]
         return said + richmeet_end.problems(result)
 
 
@@ -416,7 +417,7 @@ def main():
     finally:
         left = walk.no_meeting_left()
         for why in left:
-            print('A MEETING MAY STILL BE UP: ' + why, flush=True)
+            print('NOT RIGHT AT THE END: ' + why, flush=True)
         ok = ok and not left
     for name, text in (('app.log', walk.current_log), ('ledger.jsonl', lambda: '\n'.join(json.dumps(r) for r in walk.ledger_rows()))):
         try:

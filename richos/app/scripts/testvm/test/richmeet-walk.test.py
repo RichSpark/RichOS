@@ -328,7 +328,8 @@ class NothingLeftUp(unittest.TestCase):
 
     def richmeet(self, result, **on):
         with patch.object(walk, 'plan_problems', return_value=[]), patch.object(walk.richmeet_end, 'close', return_value=result) as close:
-            code = self.main(walk, walk.RichMeetWalk, ['--plan', 'plan.json'], **{'step': Mock(return_value={}), **on})
+            code = self.main(walk, walk.RichMeetWalk, ['--plan', 'plan.json'],
+                             **{'step': Mock(return_value={}), 'published': Mock(return_value=[]), **on})
         self.assertEqual(close.call_count, 1)
         return code
 
@@ -339,6 +340,11 @@ class NothingLeftUp(unittest.TestCase):
         self.assertEqual(self.richmeet({'refused': 'no answer'}), 1)
         self.assertEqual(self.richmeet(gone, last_reply="Moved, but Priya's invitation still shows the old time."), 1)
 
+    def test_a_publication_after_the_last_step_fails_even_when_it_was_canceled(self):
+        gone = {'meetings': [{'name': 'a', 'canceled_by': 'the walk', 'status': '410'}]}
+        self.assertEqual(self.richmeet(gone, published=Mock(return_value=[2000])), 1)
+        self.assertEqual(self.richmeet(gone, published=Mock(side_effect=RuntimeError('no guest'))), 1)
+
     def test_a_run_that_fails_halfway_still_cancels(self):
         gone = {'meetings': [{'name': 'a', 'status': '410'}]}
         self.assertEqual(self.richmeet(gone, step=Mock(side_effect=walk.StepFailed('no reply'))), 1)
@@ -348,8 +354,9 @@ class NothingLeftUp(unittest.TestCase):
     def test_the_update_walk_cancels_what_was_published_all_the_same(self):
         with patch.object(update, 'candidate_of', return_value={'version': 'v', 'engine_sha256': 'e'}), \
                 patch.object(update, 'STEPS', ['asks']), patch.object(update.subprocess, 'run'):
-            for status, code in (('410', 0), ('200', 1)):
-                with patch.object(update.richmeet_end, 'close', return_value={'meetings': [{'name': 'a', 'status': status}]}):
+            # Nobody approved one, so a meeting fails this walk even when it is gone.
+            for meetings, code in (([], 0), ([{'name': 'a', 'status': '410'}], 1), ([{'name': 'a', 'status': '200'}], 1)):
+                with patch.object(update.richmeet_end, 'close', return_value={'meetings': meetings}):
                     self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
                                                asks=Mock(return_value=[])), code)
 

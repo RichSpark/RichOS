@@ -592,8 +592,13 @@ def main():
             left = walk.cleanup()
         except errors as exc:
             left = ['the cleanup itself failed: ' + LINK.sub('<link>', str(exc))[:300]]
+        try:  # RichOS and its last publication have ended by now
+            if walk.published():
+                left.append('Rich published after the last approval, without one')
+        except errors as exc:
+            left.append('what Rich published last could not be read: ' + str(exc)[:200])
         for why in left:
-            print('A MEETING MAY STILL BE UP: ' + why, flush=True)
+            print('NOT RIGHT AT THE END: ' + why, flush=True)
         ok = ok and not left
         try:
             print('Safari: %s' % walk.quit_safari()['safari'], flush=True)
