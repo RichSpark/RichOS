@@ -1,0 +1,437 @@
+#!/usr/bin/env python3
+"""richmeet-walk.py - a RichMeet meeting asked for in RichOS, and the guest's side of its link.
+
+Run by run-walk.py, which holds one guest slot for this run only, boots the guest, runs this and
+removes the clone (it passes the owned VM name as the first argument):
+
+  run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE_TAR --report REPORT.json -- \\
+      richmeet-walk.py --plan plan.json --out DIR [--file picture.png ...]
+
+The meetings are created on the REAL service (meet.richos.ceo): invented people and harmless
+content only. Whatever happens, the walk ends by canceling every meeting this guest's RichOS still
+lists, with the engine's own client, and says so in cleanup.json. The host key is made in the
+disposable guest and is gone with it, so a meeting this walk leaves up cannot be canceled later.
+
+THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it without a guest.
+  {"say": TEXT}                      a message to Rich; his reply is required (conversation-walk.py)
+  {"approve": TEXT, "link": NAME}    TEXT is sent, then "Yes, go ahead." up to twice more, until a
+                                     reply carries a guest link; the link is kept under NAME and
+                                     must equal the one NAME already holds
+  {"confirm": TEXT}                  sent only when Rich's last reply asked something
+  {"new_chat": true}                 a new conversation in the company
+  {"reopen": true}                   RichOS quit from its own menu, gone, and opened again
+  {"join": NAME, "as": GUEST, "shot": LABEL}
+                                     the link opened in Safari, the browser's camera question
+                                     answered Allow when it comes, the name typed (Change pressed
+                                     first when the browser remembers another guest), Join pressed; the page's text and a frame before the
+                                     name, after it and 3, 8, 15 and 30 s after Join
+  {"gone": NAME, "shot": LABEL}      the link opened again: the page must offer no Join
+  {"browser": LABEL}                 a frame and the text of the browser's front page as it stands
+Any step takes "allow_fail": true: a failure is recorded and the walk goes on.
+
+THE SCREEN IS WATCHED for the whole walk: a frame every 3 s in the guest (screen/, named by guest
+epoch seconds), and with each frame which of macOS's own asking processes are alive (screen.log).
+Read them with qa/ocr-find.py. A link never goes into stdout: links.json in --out holds them, and
+that file is never committed.
+
+Safari is read through Accessibility, as a person's screen shows it; nothing is injected in the page.
+Exit 0 only when every step that was not allowed to fail passed and every meeting was canceled.
+"""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from relaunch import guest, relaunch  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location('conversation_walk', HERE / 'conversation-walk.py')
+conversation = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(conversation)
+StepFailed = conversation.StepFailed
+
+LINK = re.compile(r'https://meet\.richos\.ceo/[^/\s?#)\]>"\'*`]+/[a-z0-9]{5}-[a-z0-9]{6}\b')
+AGAIN = 'Yes, go ahead.'
+KINDS = {'say': {'say'}, 'approve': {'approve', 'link'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
+         'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'}}
+AFTER_JOIN = (3, 8, 15, 30)
+ADDRESS_FIELD = 'WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD'
+ASKERS = 'SecurityAgent|universalAccessAuthWarn|UserNotificationCenter|CoreServicesUIAgent|coreautha'
+
+
+def plan_problems(path):
+    """Every reason the plan cannot be walked, as sentences; [] when it can."""
+    try:
+        plan = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        return ['%s: cannot be read as JSON (%s)' % (path, exc)]
+    if not isinstance(plan, list) or not plan:
+        return ['%s: must be a non-empty JSON list of steps' % path]
+    bad, links = [], set()
+    for n, item in enumerate(plan, 1):
+        kinds = [k for k in KINDS if isinstance(item, dict) and k in item]
+        if len(kinds) != 1:
+            bad.append('step %d: needs exactly one of %s' % (n, ', '.join(KINDS)))
+            continue
+        kind = kinds[0]
+        if set(item) - {'allow_fail'} != KINDS[kind]:
+            bad.append('step %d: "%s" takes exactly %s' % (n, kind, ', '.join(sorted(KINDS[kind]))))
+            continue
+        for key in KINDS[kind]:
+            if key in ('new_chat', 'reopen'):
+                if item[key] is not True:
+                    bad.append('step %d: "%s" must be true' % (n, key))
+            elif not isinstance(item[key], str) or not item[key].strip():
+                bad.append('step %d: "%s" must be a non-empty string' % (n, key))
+        if kind == 'approve':
+            links.add(item['link'])
+        elif kind in ('join', 'gone') and item[kind] not in links:
+            bad.append('step %d: no earlier step publishes the link "%s"' % (n, item[kind]))
+    return bad
+
+
+def links_in(text):
+    """Every RichMeet guest link in TEXT, each once, in order. A host address never matches."""
+    return list(dict.fromkeys(LINK.findall(text)))
+
+
+def asks(reply):
+    """Whether Rich's reply asks the user something: a question mark in its last paragraph or two."""
+    return '?' in '\n'.join([p for p in reply.split('\n\n') if p.strip()][-2:])
+
+
+def page_text(nodes):
+    """The words a page shows, from Safari's accessibility rows: text, headings, buttons and fields."""
+    out = []
+    for n in nodes:
+        if n.get('meta') or n.get('id') == ADDRESS_FIELD:
+            continue
+        for key in ('title', 'value', 'desc'):
+            word = n.get(key)
+            if isinstance(word, str) and word.strip() and word not in ('null', 'undefined'):
+                out.append('%s: %s' % (n.get('role'), ' '.join(word.split())))
+                break
+    return list(dict.fromkeys(out))
+
+
+def join_button(nodes):
+    """The page's own Join button ("Join meeting", "Ask to join"), or None."""
+    return next((n for n in nodes if n.get('role') == 'AXButton'
+                 and re.search(r'\bjoin\b', '%s %s' % (n.get('title'), n.get('desc')), re.I)), None)
+
+
+def name_field(nodes):
+    """The page's name field: a text field that is not Safari's own address field."""
+    return next((n for n in nodes if n.get('role') == 'AXTextField' and n.get('id') != ADDRESS_FIELD
+                 and re.search(r'name', '%s %s %s %s' % (n.get('title'), n.get('desc'), n.get('id'), n.get('value')), re.I)), None)
+
+
+class RichMeetWalk(conversation.ConversationWalk):
+    def __init__(self, a):
+        conversation.adopt_walk.Walk.__init__(self, a)
+        self.company = self.home + '/' + a.company
+        self.plan = json.loads(a.plan.read_text())
+        self.links, self.records, self.last_reply = {}, [], ''
+        self.screen = self.payload + '/screen'
+        self.engine = self.payload + '/engine'
+
+    # --- the screen, watched ------------------------------------------------------------------
+    def watch_screen(self):
+        guest(self.vm, 'mkdir -p {d} && (nohup bash -c {loop} >/dev/null 2>&1 &)'.format(
+            d=shlex.quote(self.screen), loop=shlex.quote(
+                'cd %s; while [ ! -e stop ]; do t=$(date +%%s); screencapture -x -t jpg $t.jpg; '
+                'echo "$t $(pgrep -lx "%s" | tr "\\n" " ")" >> screen.log; sleep 3; done'
+                % (shlex.quote(self.screen), ASKERS))))
+
+    def pull_screen(self):
+        guest(self.vm, 'touch %s/stop; sleep 4' % shlex.quote(self.screen))
+        subprocess.run([str(HERE / 'guest.sh'), self.vm, '--pull', self.screen, str(self.out / 'screen')],
+                       capture_output=True, text=True, timeout=600)
+        frames = sorted((self.out / 'screen').glob('*.jpg'))
+        if frames:  # ocr-find.py and ocr-gate.sh read PNG
+            subprocess.run(['sips', '-s', 'format', 'png', *map(str, frames), '--out', str(self.out / 'screen')],
+                           capture_output=True, check=True, timeout=600)
+            for f in frames:
+                f.unlink()
+        return len(list((self.out / 'screen').glob('*.png')))
+
+    # --- the browser ----------------------------------------------------------------------------
+    def safari(self):
+        for attempt in range(4):
+            try:
+                return [n for n in self.ax('tree', '--depth', '40', app='Safari', timeout=60) if not n.get('meta')]
+            except StepFailed:
+                if attempt == 3:
+                    raise
+                time.sleep(2)
+
+    def look(self, label):
+        self.shot(label + '.png')
+        nodes = self.safari()
+        (self.out / (label + '.tree.jsonl')).write_text(''.join(json.dumps(n) + '\n' for n in nodes))
+        words = page_text(nodes)
+        (self.out / (label + '.txt')).write_text('\n'.join(words) + '\n')
+        return nodes, words
+
+    def answer_browser(self, label):
+        """Safari's camera and microphone question, answered Allow as a guest would. What was asked."""
+        asked = []
+        for _ in range(3):
+            nodes = self.safari()
+            allow = next((n for n in nodes if n.get('role') == 'AXButton' and n.get('title') == 'Allow'), None)
+            if not allow:
+                break
+            asked.append([w for w in page_text(nodes) if re.search(r'camera|microphone', w, re.I)][:4])
+            self.shot('%s-question-%d.png' % (label, len(asked)))
+            self.ax('click', '--title', 'Allow', '--role', 'AXButton', '--first', app='Safari')
+            time.sleep(2)
+        return asked
+
+    def open_link(self, name):
+        guest(self.vm, 'open -a Safari ' + shlex.quote(self.links[name]))
+        time.sleep(4)
+
+    def join(self, item):
+        label = item['shot']
+        self.open_link(item['join'])
+        end, button, nodes = time.monotonic() + 45, None, []
+        asked = []
+        while time.monotonic() < end and not button:
+            asked += self.answer_browser(label)
+            nodes = self.safari()
+            button = join_button(nodes)
+            if not button:
+                time.sleep(2)
+        nodes, before = self.look(label + '-1-check')
+        if not button:
+            raise StepFailed('the page offers no Join within 45 s; it says: ' + json.dumps(before)[:600])
+        remembered = [w for w in before if w == 'AXStaticText: ' + item['as']]
+        if not name_field(nodes) and not remembered and any(n.get('title') == 'Change' for n in nodes):
+            # "Joining as <another guest>": the browser remembers the last one, so this guest presses Change.
+            self.ax('click', '--title', 'Change', '--role', 'AXButton', '--first', app='Safari')
+            time.sleep(1)
+            nodes = self.safari()
+        field, row = name_field(nodes), {'browser_asked': asked, 'before_name': before,
+                                         'join_enabled_without_name': button.get('enabled')}
+        if field:
+            by = ['--id', field['id']] if field.get('id') and field['id'] not in ('null', 'undefined') else \
+                ['--title', field.get('title') or field.get('desc'), '--role', 'AXTextField']
+            conversation.adopt_walk.command([HERE / 'ax.sh', self.vm, 'set the clipboard to "seed"'])
+            self.ax('type', item['as'], *by, '--first', '--replace', app='Safari')
+            time.sleep(1)
+        row['name_asked'] = bool(field)
+        nodes, row['named'] = self.look(label + '-2-named')
+        button = join_button(nodes)
+        self.ax('click', '--title', button.get('title') or button.get('desc'), '--role', 'AXButton', '--first', app='Safari')
+        pressed = time.monotonic()
+        row['after_join'] = {}
+        for at in AFTER_JOIN:
+            time.sleep(max(0, pressed + at - time.monotonic()))
+            if at == AFTER_JOIN[0]:
+                row['browser_asked'] += self.answer_browser(label + '-after')
+            row['after_join'][str(at)] = self.look('%s-3-after-%02ds' % (label, at))[1]
+        return row
+
+    def gone(self, item):
+        self.open_link(item['gone'])
+        time.sleep(4)
+        nodes, words = self.look(item['shot'])
+        if join_button(nodes):
+            raise StepFailed('the canceled link still offers Join')
+        return {'page': words}
+
+    # --- RichOS ----------------------------------------------------------------------------------
+    def told(self, n, text):
+        record = self.run_step(n, {'kind': 'say', 'text': text, 'expect_reply': True})
+        why = conversation.verdict({'kind': 'say', 'text': text, 'expect_reply': True}, record)
+        self.last_reply = record.get('reply') or ''
+        if why:
+            raise StepFailed(why)
+        return {'said': text, 'reply': self.last_reply, 'seconds': record.get('seconds')}
+
+    def approve(self, n, item):
+        turns = []
+        for text in (item['approve'], AGAIN, AGAIN):
+            turns.append(self.told(n, text))
+            found = links_in(self.last_reply)
+            if found:
+                if len(found) > 1:
+                    raise StepFailed('the reply carries %d guest links, not one' % len(found))
+                known = self.links.setdefault(item['link'], found[0])
+                (self.out / 'links.json').write_text(json.dumps(self.links, indent=2) + '\n')
+                if known != found[0]:
+                    raise StepFailed('the link changed from the one kept under "%s"' % item['link'])
+                return {'turns': turns, 'same_link': True}
+        raise StepFailed('no guest link after %d messages; the last reply: %s' % (len(turns), self.last_reply[-500:]))
+
+    def enter(self):
+        """From the home screen to the conversation, as a user goes in, any first-run sheet declined."""
+        end = time.monotonic() + 90
+        while time.monotonic() < end:
+            if self.on_screen('home-enter'):
+                self.ax('click', '--id', 'home-enter', '--first')
+            elif self.present('Not now'):
+                self.press('Not now')
+            elif self.present('Message to Rich', role='AXTextArea'):
+                return
+            time.sleep(2)
+        self.shot('reopen-stuck.png')
+        raise StepFailed('no composer within 90 s of opening RichOS')
+
+    def on_screen(self, dom_id):
+        try:
+            return bool(self.ax('find', '--id', dom_id, '--first'))
+        except StepFailed:
+            return False
+
+    def new_chat(self):
+        title = 'New chat in ' + self.a.company
+        self.wait_for(title)
+        self.wait_idle(self.a.within)
+        self.ax('click', '--title', title, '--first')
+        time.sleep(2)
+        return {'pressed': title}
+
+    def reopen(self):
+        self.wait_idle(self.a.within)
+        state = Path(conversation.adopt_walk.os.environ.get('TESTVM_ROOT', str(Path.home() / '.richos-testvm'))) / 'run' / self.vm
+        old = (state / 'app.pid').read_text().strip()
+        self.ax('click', '--title', 'Quit RichOS', '--role', 'AXMenuItem', '--in', 'menubar', '--first')
+        end = time.monotonic() + 45
+        while guest(self.vm, 'kill -0 %s 2>/dev/null && echo alive || true' % old) == 'alive':
+            if time.monotonic() > end:
+                self.shot('quit-stuck.png')
+                raise StepFailed('RichOS (pid %s) was still running 45 s after Quit' % old)
+            time.sleep(1)
+        started = relaunch(self.vm)
+        self.enter()
+        self.shot('reopened.png')
+        return {'quit_pid': old, 'pid': started['pid']}
+
+    # --- what must never be left up ---------------------------------------------------------------
+    def client(self, action, data):
+        """The engine's own RichMeet client in the guest, on this home's key and records. Its answer,
+        or {'refused': its sentence}."""
+        # In the login session, as keychain.sh does: an ssh session is a security session of its own,
+        # where this home's keychain is locked and the client cannot read the host key (the first
+        # walk of 2026-12-23 left a meeting up exactly that way).
+        command = ('cd / && printf %s {d} | sudo -n launchctl asuser $(id -u) sudo -n -u $(id -un) '
+                   'env HOME={h} RICHOS_APP_STATE={s} {n} {m} {a} 2>&1 || true').format(
+            d=shlex.quote(json.dumps(data)), h=shlex.quote(self.home), s=shlex.quote(self.data + '/engine-state'),
+            n=shlex.quote(self.engine + '/runtime/bin/node'), m=shlex.quote(self.engine + '/scripts/richmeet.mjs'), a=action)
+        said = guest(self.vm, command, 90)
+        try:
+            return json.loads(said.splitlines()[-1])
+        except (ValueError, IndexError):
+            return {'refused': said[-300:]}
+
+    def cleanup(self):
+        """Cancel everything still listed; the page's own status for every link this walk was given."""
+        before = self.client('list', {})
+        rows = [{'title': m.get('title'), 'guests': m.get('guests'),
+                 'cancel': self.client('cancel', {'reference': m['reference'], 'approved': True})}
+                for m in before.get('meetings', [])]
+        left = self.client('list', {}).get('meetings')
+        status = {name: guest(self.vm, 'curl -s -o /dev/null -w "%{http_code}" ' + shlex.quote(link), 60)
+                  for name, link in self.links.items()}
+        result = {'listed': len(before.get('meetings', [])), 'canceled': rows, 'left': None if left is None else len(left),
+                  'link_status_after': status, 'recent': self.client('diagnostics', {}).get('recent')}
+        if 'refused' in before:
+            result['list_refused'] = before['refused']
+        (self.out / 'cleanup.json').write_text(json.dumps(result, indent=2) + '\n')
+        return result
+
+    def step(self, n, item):
+        kind = next(k for k in KINDS if k in item)
+        if kind == 'say':
+            return self.told(n, item['say'])
+        if kind == 'approve':
+            return self.approve(n, item)
+        if kind == 'confirm':
+            return self.told(n, item['confirm']) if asks(self.last_reply) else {'not_sent': 'Rich asked nothing'}
+        if kind == 'browser':
+            return {'page': self.look(item['browser'])[1]}
+        if kind in ('join', 'gone'):
+            return getattr(self, kind)(item)
+        return getattr(self, kind)()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('vm', nargs='?')
+    p.add_argument('--plan', type=Path)
+    p.add_argument('--out', type=Path)
+    p.add_argument('--file', type=Path, action='append', default=[], help="put into the company's folder before the first step")
+    p.add_argument('--company', default='Acme')
+    p.add_argument('--within', type=float, default=300, help='seconds for a reply (default 300)')
+    p.add_argument('--check', type=Path, metavar='FILE', help='check a plan without a guest')
+    a = p.parse_args()
+    if a.check:
+        found = plan_problems(a.check)
+        print('\n'.join(found) if found else 'ok')
+        return 1 if found else 0
+    if not (a.vm and a.plan and a.out):
+        p.error('the VM name (run-walk.py gives it), --plan and --out are required')
+    bad = plan_problems(a.plan) + ['--file %s: no such file' % f for f in a.file if not f.is_file()]
+    if bad:
+        p.error('; '.join(bad))
+    a.memory, a.press_grace = False, 20
+    walk = RichMeetWalk(a)
+    errors = (StepFailed, RuntimeError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired,
+              subprocess.CalledProcessError)
+    ok = True
+    walk.watch_screen()
+    try:
+        walk.setup()
+        if walk.present('Start the questions'):
+            walk.press('Not now')
+        for f in a.file:
+            conversation.adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', f, walk.company + '/' + f.name], 120)
+        for n, item in enumerate(walk.plan, 1):
+            row, began = {'n': n, 'step': item, 'at_ms': walk.clock()}, time.monotonic()
+            try:
+                row['evidence'] = walk.step(n, item)
+                row['outcome'] = 'PASS'
+            except errors as exc:
+                row.update(outcome='FAIL', detail=str(exc)[-900:])
+            row['seconds'] = round(time.monotonic() - began, 1)
+            try:
+                walk.shot('step-%02d.png' % n)
+            except errors as exc:
+                row['shot'] = 'failed: ' + str(exc)[-200:]
+            walk.records.append(row)
+            (a.out / 'steps.json').write_text(json.dumps(walk.records, indent=2) + '\n')
+            print('%d %s: %s (%s s)%s' % (n, next(k for k in KINDS if k in item), row['outcome'], row['seconds'],
+                                          '' if row['outcome'] == 'PASS' else ' - ' + LINK.sub('<link>', row['detail'])[:300]), flush=True)
+            if row['outcome'] == 'FAIL' and not item.get('allow_fail'):
+                ok = False
+                break
+    except errors as exc:
+        print('setup FAILED: ' + str(exc)[:600], flush=True)
+        ok = False
+    finally:
+        try:
+            result = walk.cleanup()
+            print('meetings still listed at the end: %s, canceled now: %d, left: %s'
+                  % (result['listed'], sum(bool(r['cancel'].get('canceled')) for r in result['canceled']), result['left']), flush=True)
+            ok = ok and result['left'] == 0
+        except errors as exc:
+            print('CLEANUP FAILED, a meeting may be left on the service: ' + str(exc)[:300], flush=True)
+            ok = False
+        try:
+            print('screen frames: %d' % walk.pull_screen(), flush=True)
+        except errors as exc:
+            print('screen frames not pulled: ' + str(exc)[:200], flush=True)
+        walk.pull()
+    print('exit %d' % (0 if ok else 1), flush=True)
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

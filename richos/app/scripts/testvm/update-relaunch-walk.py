@@ -240,10 +240,13 @@ class Walk(adopt.Walk):
             self.vm, 'find ' + shlex.quote(self.home) + ' -name "update-timing.log*" -exec cat {} + 2>/dev/null || true',
             60) + '\n')
         end = time.monotonic() + 60
-        while time.monotonic() < end and 'update activated:' not in self.log():
+        # A build that swaps the bundle as it quits writes "update put in place: <old> -> <new>";
+        # one that swaps it at the next launch writes "update activated: <old> -> <new>".
+        done = ('update activated:', 'update put in place: ' + self.facts['version_before'])
+        while time.monotonic() < end and not any(d in self.log() for d in done):
             time.sleep(1)
         log = self.log()
-        line = next((x for x in log.splitlines() if 'update activated:' in x), '')
+        line = next((x for x in log.splitlines() if any(d in x for d in done)), '')
         want = f"{self.facts['version_before']} -> {self.a.expect_version}"
         version = guest(self.vm, '/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" '
                         + shlex.quote(self.dest + '/Contents/Info.plist'))
