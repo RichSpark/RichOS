@@ -35,10 +35,12 @@ pub fn meeting_retry_call(
     let m = meetings(&app)?;
     let filing = crate::call_filing_host::get(&app).ok_or(UNAVAILABLE)?;
     // Do not block the toolbar or queue a duplicate behind an earlier click.
+    let job = m.notes_jobs.clone();
     let (ready, started) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("meeting-retry-call".into())
         .spawn(move || {
+            let _job = job;
             let _marker = match filing.reserve_retry(&call) {
                 Ok(marker) => marker,
                 Err(e) => {

@@ -503,6 +503,12 @@ impl MeetingMonitor {
         matches!(self.phase, Phase::Idle) && self.others.is_empty()
     }
 
+    /// An app is in a call now, followed or waiting, whatever he answered. A calendar prompt
+    /// nobody joined and a problem card with no call behind it are not calls.
+    pub fn in_a_call(&self) -> bool {
+        self.phase.call().is_some() || !self.others.is_empty()
+    }
+
     /// An answered occurrence is no longer an upcoming call. In particular,
     /// do not keep its invitation visible after a deliberate decline.
     pub fn answered_occurrence(&self, event: &str, starts_at: u64) -> bool {
@@ -1216,6 +1222,28 @@ mod tests {
         m.watch(&stopped(10, ZOOM), 5_000);
         m.tick(5_000 + END_GRACE_MS);
         assert!(m.between_calls());
+    }
+
+    #[test]
+    fn a_reminder_nobody_joined_or_a_failed_manual_recording_is_not_a_call() {
+        let mut m = MeetingMonitor::new();
+        assert!(!m.in_a_call());
+        m.scheduled(Scheduled { event_id: "e".into(), title: "Review".into(), starts_at: 1_000, ends_at: 3_600_000, app: None });
+        assert!(m.is_prompting() && !m.in_a_call(), "nobody joined the meeting");
+        m.watch(&started(10, ZOOM, "zoom.us"), 2_000);
+        assert!(m.in_a_call(), "the meeting was joined");
+        m.input(Input::NotThisOne);
+        assert!(m.in_a_call(), "a declined call is still a call");
+        m.watch(&stopped(10, ZOOM), 5_000);
+        m.tick(5_000 + END_GRACE_MS);
+        assert!(!m.in_a_call());
+
+        let mut m = MeetingMonitor::new();
+        m.input(Input::ManualStart);
+        m.input(Input::CaptureEnded);
+        assert!(m.capture_failed() && !m.in_a_call(), "only the failed recording's card is up");
+        m.watch(&started(10, ZOOM, "zoom.us"), 2_000);
+        assert!(m.in_a_call(), "a call behind the card is a call");
     }
 
     #[test]

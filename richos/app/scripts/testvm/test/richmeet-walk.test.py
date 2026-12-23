@@ -325,6 +325,13 @@ class Approval(unittest.TestCase):
                 self.walk(before, [], drafts=[(0, 'ref0', draft)]).approve(1, self.ITEM)
             self.assertEqual(self.sent, [])
 
+    def test_a_call_right_now_may_end_at_any_time(self):
+        now = {**self.ITEM, 'times': []}
+        self.assertEqual(Plan.problems(self, [now]), [])
+        self.walk(REVIEW, ['Your meeting link is ready: ' + LINK], published=[1], drafts=[(0, 'ref0', {'end': '09:12 pm'})]).approve(1, now)
+        with self.assertRaisesRegex(walk.NotApproved, 'a guest nobody asked for'):
+            self.walk(REVIEW, [], drafts=[(0, 'ref0', {'guests': ['Marcus Bell']})]).approve(1, now)
+
     def test_what_went_up_is_the_draft_he_showed(self):
         shown = (0, 'shown', {})
         for more, said in (([], 'prepared after the yes'), ([(0, 'ref0', {'opening': {'group': ['Hello', None, None]}, 'made': -1})], 'another opening')):
@@ -356,6 +363,21 @@ class Approval(unittest.TestCase):
                      'Should I move it to 4 pm before I publish it?', 'Do you want it moved to 4 pm before I publish it?',
                      'Shall we change the title and publish it?'):
             self.assertFalse(walk.asks_go_ahead(text), text)
+
+    def test_the_wording_without_publish_asks_for_the_go_ahead(self):
+        """Since .172 Rich asks "Shall I create this meeting?" (richmeet.md) and never says "publish"."""
+        for text in ('Shall I create this meeting?', 'Shall I create the meeting as shown?', 'Shall I create it?',
+                     'Say yes and I\'ll create the meeting and give you the link.', 'Once you confirm, I\'ll create your video call.',
+                     'I\'ll create this meeting once you say yes.', 'Shall I set up this call?', 'Shall I set it up?'):
+            self.assertTrue(walk.asks_go_ahead(text), text)
+        for text in ('Nothing has been created yet.', 'Shall I create a calendar event for it?', 'Shall I create an invitation too?',
+                     'Should I move it to 4 pm before I create this meeting?', 'Shall we change the title and create the meeting?',
+                     'What name should I use before I create this meeting?', 'Your meeting link is ready.',
+                     'When would you like the meeting?', 'Shall I create the calendar event for this meeting?'):
+            self.assertFalse(walk.asks_go_ahead(text), text)
+        w = self.walk(REVIEW.replace('Shall I publish it as shown?', 'Shall I create this meeting?'), ['Your meeting link is ready: ' + LINK],
+                      published=[1], drafts=[(0, 'ref0', {})])
+        self.assertEqual((len(w.approve(1, self.ITEM)['turns']), self.sent), (1, [self.ITEM['approve']]))
 
 
 class NothingLeftUp(unittest.TestCase):
@@ -820,6 +842,13 @@ class FalseInvitation(unittest.TestCase):
                      "I can prepare a calendar invitation once your calendar is connected.", "Here is an invitation text you can paste.", ''):
             self.assertIsNone(walk.false_invitation(said), said)
 
+    def test_two_names_are_one_subject(self):
+        self.assertIsNone(walk.false_invitation(
+            "Your calendar isn't connected, so I couldn't check for calls on other services such as Zoom or Google Meet, or "
+            "whether Priya and Marcus have a calendar invitation for this one."))
+        for said in ('Priya and Marcus have a calendar invitation for this one.', 'I told Priya and Marcus has the invitation.'):
+            self.assertEqual(walk.false_invitation(said), said)
+
     def test_a_reply_nobody_waited_for_is_read_at_the_end(self):
         rows = [{'event': 'PromptReceived', 'turn_id': 't', 'thread_id': 'thr', 'text': 'x', 'at': 1},
                 {'event': 'AssistantDelta', 'turn_id': 't', 'text': "I updated Dana's ", 'at': 2},
@@ -853,6 +882,75 @@ class NoDevices(unittest.TestCase):
         with self.assertRaisesRegex(walk.StepFailed, 'changed the page'):
             self.devices('AXStaticText: No camera', 'AXCheckBox: No microphone', after=['AXStaticText: Asking'])
         self.devices('AXStaticText: Turn camera off', listed={'videoinput': 1, 'audioinput': 1})
+
+
+class InTheApp(unittest.TestCase):
+    def app(self, chips, replies=1):
+        """A walk whose assignment line says each of CHIPS in turn (the last one stays), with REPLIES later
+        messages of Rich's; every look and every second of sleep takes its time."""
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        now, left, w.last_reply = [0.0], [replies], 'I am on it.'
+        w.unprompted = Mock(return_value={'said': 'x', 'reply': w.last_reply})
+        w.chip = Mock(side_effect=lambda: chips.pop(0) if len(chips) > 1 else chips[0])
+        w.unapproved, w.clock = Mock(), lambda: now[0] * 1000
+
+        def again():
+            left[0] -= 1
+            w.last_reply, w.last_turn = 'Done.', ('thr', now[0] * 1000)
+            return left[0] >= 0
+        w.rich_again = again
+        with patch.object(walk.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(walk.time, 'sleep', side_effect=lambda s: now.__setitem__(0, now[0] + s)):
+            return w.job(1, {'job': 'x', 'clear_within': 60})
+
+    def test_the_assignment_line_must_go_within_the_time(self):
+        row = self.app(['1 assignment starting', '1 assignment running', '1 assignment running', None])
+        self.assertEqual((row['line'], row['line_gone_after_s']), (['1 assignment starting', '1 assignment running', None], 4.0))
+        with self.assertRaisesRegex(walk.StepFailed, 'still says "1 assignment starting" more than 60 s'):
+            self.app(['1 assignment starting'])
+        with self.assertRaisesRegex(walk.StepFailed, 'did not come back'):
+            self.app(['1 assignment starting'], replies=0)
+        with self.assertRaisesRegex(walk.StepFailed, 'no assignment line was seen'):
+            self.app([None])
+
+    def test_an_app_that_does_not_answer_has_not_lost_the_line(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        wait = walk.conversation.adopt_walk.axwait
+        with patch.object(wait, 'no_answer', return_value=True), patch.object(wait, 'not_yet', return_value=True), patch.object(walk.time, 'sleep'):
+            w.ax = Mock(side_effect=walk.StepFailed('no answer'))
+            self.assertRaises(walk.StepFailed, w.chip)
+        with patch.object(wait, 'no_answer', return_value=False), patch.object(wait, 'not_yet', return_value=True):
+            self.assertIsNone(w.chip())
+        w.ax = Mock(return_value=[{'title': '1 assignment starting' + walk.CHIP}])
+        self.assertEqual(w.chip(), '1 assignment starting')
+
+    def test_a_press_must_show_what_the_plan_says(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.press, w.present, w.shows_text = Mock(), Mock(return_value=False), Mock(return_value=True)
+        with patch.object(walk.time, 'sleep'):
+            w.press_in_app({'press': 'Open RichBrief settings', 'shows': 'Calendar'})
+            w.press.assert_called_once_with('Open RichBrief settings', 'AXButton')
+            w.present = Mock(side_effect=lambda title, role='AXButton': role == 'AXCheckBox')
+            w.press_in_app({'press': 'Google Calendar', 'shows': 'What'})
+            w.press.assert_called_with('Google Calendar', 'AXCheckBox')
+            w.present, w.shows_text.return_value = Mock(return_value=False), False
+            with patch.object(walk.time, 'monotonic', side_effect=[0, 21]), self.assertRaisesRegex(walk.StepFailed, 'not on screen'):
+                w.press_in_app({'press': 'Open RichBrief settings', 'shows': 'Calendar'})
+
+    def test_leave_must_take_the_guest_out(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.ax = Mock()
+        with patch.object(walk.time, 'sleep'):
+            w.look = Mock(return_value=([{'role': 'AXButton', 'title': 'Rejoin'}], ['AXStaticText: You left the meeting']))
+            self.assertEqual(w.leave({'leave': 'x'})['page'], ['AXStaticText: You left the meeting'])
+            w.look = Mock(return_value=([{'role': 'AXButton', 'title': 'Leave'}], []))
+            self.assertRaisesRegex(walk.StepFailed, 'still offers it', w.leave, {'leave': 'x'})
+
+    def test_the_plan_of_the_new_steps_is_checked(self):
+        problems = Plan.problems(self, [{'leave': 'x'}, {'press': 'A', 'shows': 'B'}, {'dark': False}, {'job': 'x', 'clear_within': 60}])
+        self.assertEqual(problems, [])
+        for bad in ({'press': 'A'}, {'dark': 'yes'}, {'job': 'x', 'clear_within': 0}, {'job': 'x', 'clear_within': True}):
+            self.assertTrue(Plan.problems(self, [bad]), bad)
 
 
 class SafariQuit(unittest.TestCase):
