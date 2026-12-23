@@ -2,6 +2,26 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.17-nightly.20261223.171
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261223.171)
+
+- Added RichMeet video meetings: ask Rich to host a call for you and up to two guests, now or at a set time; he gives you one link to share and opens your side of the call when you want to start
+- Added an opening your RichMeet guests see while they wait, such as a short title and note, a picture or a silent video, shared by everyone or made for one guest, which Rich shows you for approval before he creates the link
+- Added asking Rich to invite your RichMeet guests through your Google or Outlook calendar if you let him manage its events; otherwise he gives you the link to send yourself
+- Added asking Rich to move or cancel a RichMeet meeting later and to change its guests or opening, even in a new conversation; a moved or changed meeting keeps the same link
+- Added dragging tabs in RichFiles to put them in the order you want
+- Changed long folder names on RichFiles tabs to be cut short so one tab can't fill the row; point to the tab to see the full path
+- Improved RichFiles tabs so the mouse wheel scrolls through them and a number at each end shows how many are out of sight, which you can click to bring them into view
+- Improved the API credits steps in Settings, Claude accounts to say what to pick when you create a key in the Claude Console, including setting Expires to Never so you never have to replace it
+- Fixed conversations you started before an update leaving out what it taught Rich and Stu, so you can ask for a RichMeet call there too (needs Claude Code 2.1.263 or later)
+- Fixed Rich saying he couldn't reach your calendar when you had never connected one; he now shows you where to connect it
+- Fixed the + button and the selected tab's close button sliding out of sight in RichFiles when many tabs are open
+- Fixed RichFiles freezing and then crashing in List view after you moved a file into a folder, then refreshed or came back to its tab
+- Fixed List view in RichFiles jumping sideways when you refreshed or came back to a tab
+- Fixed confusing sentences in several places, such as the Tailscale steps for your phone, the Bust a bug panel and the home screen settings
+- [technical] Added recent RichMeet results, without names or links, to what Rich can put in a bug report you ask for
+
 ## 1.3.16-nightly.20261217.169
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16-nightly.20261217.169)
