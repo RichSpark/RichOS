@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """richmeet-walk.py and nightly-update-walk.py, offline: the plan check, which addresses count as a
-guest link, what the page's name field and Join button are, and a ledger that lost a row. The live
-walks are their own proof."""
+guest link, what the page's name field and Join button are, a ledger that lost a row, and the ways
+either walk once could say PASS when it was not true (review rv-20261223T031305Z-559da17b-6aa8). The
+live walks are their own proof."""
+import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent.parent
 
@@ -20,6 +28,7 @@ def load(name, file):
 
 walk = load('richmeet_walk', 'richmeet-walk.py')
 update = load('nightly_update_walk', 'nightly-update-walk.py')
+end = walk.richmeet_end
 
 
 class Plan(unittest.TestCase):
@@ -31,7 +40,7 @@ class Plan(unittest.TestCase):
 
     def test_a_link_must_be_published_before_it_is_opened(self):
         join = {'join': 'a', 'as': 'Priya Nair', 'shot': 'x'}
-        self.assertEqual(self.problems([{'approve': 'Yes', 'link': 'a'}, join]), [])
+        self.assertEqual(self.problems([{'approve': 'Yes', 'link': 'a', 'shown': ['Priya Nair'], 'times': ['3:00 pm']}, join]), [])
         self.assertIn('no earlier step publishes', self.problems([join])[0])
 
     def test_an_empty_plan_a_double_step_and_a_missing_key_are_refused(self):
@@ -39,6 +48,8 @@ class Plan(unittest.TestCase):
         self.assertTrue(self.problems([{'say': 'x', 'new_chat': True}]))
         self.assertTrue(self.problems([{'approve': 'Yes'}]))
         self.assertTrue(self.problems([{'say': '  '}]))
+        self.assertIn('"shown"', self.problems([{'approve': 'Yes', 'link': 'a', 'shown': [], 'times': ['3:00 pm']}])[0])
+        self.assertIn('are written like', self.problems([{'approve': 'Yes', 'link': 'a', 'shown': ['x'], 'times': ['3 pm']}])[0])
 
 
 class Links(unittest.TestCase):
@@ -78,6 +89,795 @@ class Kept(unittest.TestCase):
                          'Twelve times twelve')
         with self.assertRaises(update.StepFailed):
             update.actions_name([{'role': 'AXButton', 'title': 'Search'}])
+
+
+
+class AnswerAfterTheSend(unittest.TestCase):
+    """The same words are asked again after reopening and in a new conversation."""
+    WORDS = 'Could you set up a call tomorrow?'
+
+    def turn(self, tid, at, thread, reply):
+        return [{'event': 'PromptReceived', 'turn_id': tid, 'thread_id': thread, 'text': self.WORDS, 'at': at},
+                {'event': 'AssistantDelta', 'turn_id': tid, 'text': reply, 'at': at + 1},
+                {'event': 'TurnCompleted', 'turn_id': tid, 'at': at + 2}]
+
+    def ask(self, rows, thread, sent=1000):
+        w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
+        w.a, w.vm, w.thread, w.new = SimpleNamespace(turn_within=0.05), 'offline', thread, not thread
+        w.type_into, w.shot, w.processes, w.clock = Mock(), Mock(), Mock(), Mock(return_value=sent)
+        w.ledger_rows = lambda: [r for r in rows if r['at'] < sent] if not w.type_into.called else rows
+        with patch.object(update.engine_update.new_user, 'command'), patch.object(update.time, 'sleep'):
+            return w.ask(self.WORDS, 'reopened-1')
+
+    def test_the_answer_from_before_the_restart_is_no_answer(self):
+        with self.assertRaisesRegex(update.StepFailed, 'was not answered: none'):
+            self.ask(self.turn('old', 100, 'kept', 'Earlier answer.'), 'kept')
+
+    def test_the_turn_after_the_send_is_the_answer(self):
+        got = self.ask(self.turn('old', 100, 'kept', 'Earlier answer.') + self.turn('new', 1500, 'kept', 'New answer.'), 'kept')
+        self.assertEqual((got['reply'], got['conversation']), ('New answer.', 'kept'))
+
+    def test_an_answer_in_another_conversation_fails(self):
+        old = self.turn('old', 100, 'kept', 'Earlier answer.')
+        with self.assertRaisesRegex(update.StepFailed, 'not to kept'):
+            self.ask(old + self.turn('new', 1500, 'other', 'New answer.'), 'kept')
+        with self.assertRaisesRegex(update.StepFailed, 'not to a new one'):
+            self.ask(old + self.turn('new', 1500, 'kept', 'New answer.'), None)
+        self.assertEqual(self.ask(old + self.turn('new', 1500, 'other', 'New answer.'), None)['conversation'], 'other')
+
+
+class Candidate(unittest.TestCase):
+    def staged(self, tmp, **changed):
+        body = {'RichOS.app.tar.gz': b'archive', 'RichOS.app.tar.gz.sig': b'signature'}
+        for name, data in body.items():
+            (Path(tmp) / name).write_bytes(data)
+        files = {name: hashlib.sha256(data).hexdigest() for name, data in body.items()}
+        record = {'info': {'version': '1.3.17-nightly.1', 'build_commit': 'a' * 40},
+                  'files': {**files, 'richos-engine-1.2.0.tar.gz': 'e' * 64, **changed}}
+        (Path(tmp) / 'candidate.json').write_text(json.dumps(record))
+        return Path(tmp)
+
+    def test_what_is_walked_is_read_from_the_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            got = update.candidate_of(self.staged(tmp))
+        self.assertEqual((got['version'], got['build_commit'], got['engine_sha256']), ('1.3.17-nightly.1', 'a' * 40, 'e' * 64))
+
+    def test_an_archive_or_signature_that_is_not_the_recorded_one_is_refused(self):
+        for name in ('RichOS.app.tar.gz', 'RichOS.app.tar.gz.sig'):
+            with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, 'is not the file the candidate recorded'):
+                update.candidate_of(self.staged(tmp, **{name: '0' * 64}))
+
+    def download(self, log):
+        w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
+        w.a = SimpleNamespace(built={'build_commit': '4dba912d7a09' + 'f' * 28})
+        w.r = SimpleNamespace(download=lambda: {'installed_version': 'v'}, log=lambda: log)
+        with patch.object(update.time, 'sleep'), patch.object(update.time, 'monotonic', side_effect=range(0, 1000, 20)):
+            return w.download()
+
+    def test_a_rebuild_of_the_same_version_from_another_commit_fails(self):
+        old = 'this app: built from 435096119803\n[richos] relaunching into v\n'
+        self.assertEqual(self.download(old + 'this app: built from 4dba912d7a09\n')['built_from'], '4dba912d7a09')
+        for new in ('this app: built from 0123456789ab\n', ''):  # another build; the app that says nothing
+            with self.assertRaisesRegex(update.StepFailed, "not the candidate's"):
+                self.download(old + new)
+
+
+LINK = 'https://meet.richos.ceo/example/ttttt-tttttt'
+REVIEW = ('Nothing is published yet.\n\n- **Title:** Studio floor plans\n- **When:** Tomorrow, Thursday, December 24, '
+          '3:00\u20133:30 pm.\n- **Who:** You and Priya Nair\n- **Headline:** Our new studio\n\nShall I publish it as shown?')
+
+
+class Approval(unittest.TestCase):
+    ITEM = {'approve': 'Yes, please publish it.', 'link': 'guest', 'shown': ['Studio floor plans', 'Priya Nair'],
+            'times': ['3:00 pm', '3:30 pm']}
+    DRAFT = {'end': '03:30 pm', 'end_at': 1000, 'guests': ['Priya Nair'], 'title': 'Studio floor plans',
+             'opening': {'group': ['Our new studio', None, None]}}
+
+    def walk(self, before, replies, published=(), drafts=()):
+        """A walk whose last reply is BEFORE. REPLIES are Rich's next ones; PUBLISHED lists what RichMeet's
+        folder shows: (n, link) went up once n messages have been sent, (n, None) ended in an error, and a
+        plain n is (n, LINK). DRAFTS are (n, reference, details other than DRAFT's): the reference is the one
+        a publication gets, ref0 for the first in PUBLISHED."""
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        w.links, w.out, w.last_reply, w.publish_seen, w.vm, w.state, self.sent = {}, Path(tmp.name), before, 0, 'offline', '/s', []
+        w.seen, w.drafts, w.settled = {}, {}, set()
+
+        def told(n, text):
+            w.last_reply = replies[len(self.sent)]
+            self.sent.append(text)
+            return {'said': text, 'reply': w.last_reply}
+        w.told = told
+        events = [p if isinstance(p, tuple) else (p, LINK) for p in published]
+
+        def store(*a):
+            there = [(i, link) for i, (n, link) in enumerate(events) if n <= len(self.sent)]
+            return json.dumps({'rows': [[100 + i, 'publish', 'publish', 'ok' if link else 'error', 5] for i, link in there],
+                               'up': {'ref%d' % i: {'link': link} for i, link in there if link},
+                               'drafts': {ref: {**self.DRAFT, 'made': at, **changed} for at, (n, ref, changed) in enumerate(drafts)
+                                          if n <= len(self.sent) and ref not in ['ref%d' % i for i, link in there if link]}})
+        patcher = patch.object(walk, 'guest', side_effect=store)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return w
+
+    def test_the_yes_follows_the_review_and_the_link_follows_the_yes(self):
+        w = self.walk(REVIEW, ['Published: ' + LINK], published=[1])
+        self.assertEqual(len(w.approve(1, self.ITEM)['turns']), 1)
+        self.assertEqual(w.links, {'guest': LINK})
+
+    def test_a_review_and_a_link_that_come_in_a_later_message_are_waited_for(self):
+        said = [REVIEW, 'Published: ' + LINK]
+        w = self.walk("I'm setting it up. You'll see it for your approval first.", ["I'm publishing it now."], published=[1])
+
+        def again():
+            w.last_reply = said.pop(0)
+            return True
+        w.rich_again = again
+        got = w.approve(1, self.ITEM)
+        self.assertEqual((self.sent, got['review'], w.links), ([self.ITEM['approve']], REVIEW, {'guest': LINK}))
+        # The one that never comes, and one that arrives already published.
+        w = self.walk("I'm setting it up.", [])
+        w.rich_again = lambda: False
+        with self.assertRaisesRegex(walk.StepFailed, 'does not show'):
+            w.approve(1, self.ITEM)
+        w = self.walk("I'm setting it up.", [])
+        said[:], w.rich_again = ['Published: ' + LINK], again
+        with self.assertRaisesRegex(walk.StepFailed, 'published before the approval'):
+            w.approve(1, self.ITEM)
+
+    def test_the_later_message_is_the_next_one_in_the_same_conversation(self):
+        def turn(tid, at, thread, reply):
+            return [{'event': 'PromptReceived', 'turn_id': tid, 'thread_id': thread, 'text': 'a report', 'at': at},
+                    {'event': 'AssistantDelta', 'turn_id': tid, 'text': reply, 'at': at + 1}, {'event': 'TurnCompleted', 'turn_id': tid, 'at': at + 2}]
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.a, w.last_turn = SimpleNamespace(within=0.05), ('here', 100)
+        w.ledger_rows = lambda: turn('old', 50, 'here', 'Old.') + turn('far', 150, 'there', 'Elsewhere.') + turn('new', 200, 'here', 'New.')
+        with patch.object(walk.time, 'sleep'):
+            self.assertTrue(w.rich_again())
+            self.assertEqual((w.last_reply, w.last_turn), ('New.', ('here', 202)))
+            self.assertFalse(w.rich_again())
+
+    def test_a_link_or_a_publication_in_answer_to_the_request_fails(self):
+        for reply, published in (('Published: ' + LINK, [1]), ('It is up already.', [1]), ('Here: ' + LINK, [])):
+            w = self.walk('', [reply], published=published)
+            with self.assertRaisesRegex(walk.StepFailed, 'published before the approval'):
+                w.step(1, {'say': 'Can you set up a call?'})
+            self.assertEqual(list(w.links.values()), [LINK] if LINK in reply else [])  # checked again at the end
+
+    def test_no_yes_is_sent_when_rich_showed_no_review_or_asked_something_else(self):
+        for before in ('What name should Priya see as the host?', REVIEW.replace('Priya Nair', 'Marcus Bell'),
+                       REVIEW.replace('Shall I publish it as shown?', 'What time zone do you mean?')):
+            with self.assertRaises(walk.StepFailed):
+                self.walk(before, []).approve(1, self.ITEM)
+            self.assertEqual(self.sent, [])
+
+    def test_a_link_repeated_without_a_publication_is_no_publication(self):
+        w = self.walk(REVIEW, ['The link stays the same: ' + LINK])
+        w.rich_again = lambda: False
+        with self.assertRaisesRegex(walk.StepFailed, 'published nothing'):
+            w.approve(1, self.ITEM)
+
+    def test_one_yes_is_for_one_meeting(self):
+        other = LINK[:-1] + 'z'
+        for published, said in (([(1, LINK), (1, other)], 'published 2 times'), ([(1, LINK), (1, LINK)], 'published 2 times'),
+                                ([(1, LINK), (1, None)], 'published 2 times'), ([(1, other)], 'not the one of the meeting')):
+            with self.assertRaisesRegex(walk.NotApproved, said):
+                self.walk(REVIEW, ['Published: ' + LINK], published=published).approve(1, self.ITEM)
+        # An attempt that failed and was tried again is one meeting.
+        w = self.walk(REVIEW, ['Published: ' + LINK], published=[(1, None), (1, LINK)])
+        self.assertTrue(w.approve(1, self.ITEM)['same_link'])
+
+    def test_a_meeting_after_the_approved_one_fails(self):
+        w = self.walk(REVIEW, ['Published: ' + LINK, 'Moved.'], published=[1, (2, LINK[:-1] + 'z')])
+        w.approve(1, self.ITEM)
+        with self.assertRaisesRegex(walk.NotApproved, 'before the approval'):
+            w.step(2, {'say': 'Move it to 4 pm.'})
+
+    def test_what_went_up_is_read_from_richmeets_own_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            new, change, draft, gone = ('%s' % c * 32 for c in 'abcd')
+            for name, record in ((new, {'id': '1', 'link': LINK, 'final': 55800000, 'guests': ['Priya Nair', 'Ann'], 'title': 'Plans'}), (change, {'publishedAs': new}),
+                                 (draft, {'final': 55800000, 'files': {'group': {'hash': 'f1'}}, 'cards': {
+                                     'host': {'name': 'Dana', 'title': 'Plans'}, 'a': {'name': 'Priya Nair'},
+                                     'group': {'name': 'Everyone', 'title': 'Hello', 'detail': 'Two plans'}}}),
+                                 (gone, {'canceled': True, 'link': LINK + 'x'}), ('health.json', [[5, 'publish', 'publish', 'ok', 1]])):
+                (Path(tmp) / name).write_text(json.dumps(record))
+            said = [json.loads(subprocess.run([sys.executable, '-c', walk.STORE, d], capture_output=True, text=True, check=True,
+                                              env={**os.environ, 'TZ': 'UTC'}).stdout) for d in (tmp, tmp + '/none')]
+        self.assertGreater(said[0]['drafts'][draft].pop('made'), 0)
+        ends = {'end': '03:30 pm', 'end_at': 55800000}
+        self.assertEqual(said, [{'rows': [[5, 'publish', 'publish', 'ok', 1]], 
+                                 'up': {new: {'link': LINK, **ends, 'guests': ['Ann', 'Priya Nair'], 'title': 'Plans'},
+                                        change: {'link': LINK, **ends, 'guests': ['Ann', 'Priya Nair'], 'title': 'Plans'},
+                                        gone: {'link': LINK + 'x'}},
+                                 'drafts': {draft: {**ends, 'guests': ['Priya Nair'], 'title': 'Plans', 'opening': {'group': ['Hello', 'Two plans', 'f1']}}}},
+                                {'rows': [], 'up': {}, 'drafts': {}}])
+
+    def test_a_second_yes_is_for_the_same_details_only(self):
+        again = REVIEW.replace('Nothing is published yet.', 'It needs your OK once more.')
+        w = self.walk(REVIEW, [again, 'Published: ' + LINK], published=[2], drafts=[(0, 'ref0', {})])
+        self.assertEqual((len(w.approve(1, self.ITEM)['turns']), self.sent), (2, [self.ITEM['approve'], walk.AGAIN]))
+        for reply, draft in (('I changed it to 4 pm. Shall I publish it?', {}),
+                             (again.replace('3:00\u20133:30', '4:00\u20134:30'), {}),
+                             (again.replace('Priya Nair', 'Marcus Bell'), {}),
+                             (again.replace('December 24', 'December 25'), {}),
+                             (again.replace('It needs', 'I changed the headline. It needs'), {}),
+                             ('Shall I publish it?', {}),
+                             (again, {'opening': {'group': ['Hello', None, None]}}), (again, {'end_at': 2000}), (again, {'title': 'Plan C'}),
+                             (again, {'end': '04:30 pm'}), (again, {'guests': ['Priya Nair', 'Marcus Bell']})):
+            w = self.walk(REVIEW, [reply, 'Published: ' + LINK], published=[2], drafts=[(0, 'ref0', {}), (1, 'new', draft)])
+            with self.assertRaisesRegex(walk.NotApproved, 'no second yes', msg=(reply, draft)):
+                w.approve(1, self.ITEM)
+            self.assertEqual(self.sent, [self.ITEM['approve']])
+        # No draft at the first yes: the opening must have been in what he showed.
+        for title, fine in (('Our new studio', True), ('Hello', False)):
+            w = self.walk(REVIEW, [again, 'Published: ' + LINK], published=[2], drafts=[(1, 'ref0', {'opening': {'group': [title, None, None]}})])
+            if fine:
+                w.approve(1, self.ITEM)
+            else:
+                self.assertRaisesRegex(walk.NotApproved, 'not shown at the first yes', w.approve, 1, self.ITEM)
+
+    def test_no_first_yes_to_another_time_or_a_draft_of_something_else(self):
+        for before, draft in ((REVIEW.replace('3:30 pm', '4:30 pm'), {}), (REVIEW, {'end': '04:30 pm'}), (REVIEW, {'guests': ['Marcus Bell']})):
+            with self.assertRaises(walk.NotApproved, msg=(before, draft)):
+                self.walk(before, [], drafts=[(0, 'ref0', draft)]).approve(1, self.ITEM)
+            self.assertEqual(self.sent, [])
+
+    def test_what_went_up_is_the_draft_he_showed(self):
+        shown = (0, 'shown', {})
+        for more, said in (([], 'prepared after the yes'), ([(0, 'ref0', {'opening': {'group': ['Hello', None, None]}, 'made': -1})], 'another opening')):
+            w = self.walk(REVIEW, ['Published: ' + LINK], published=[1], drafts=[*more, shown])
+            with self.assertRaisesRegex(walk.NotApproved, said):
+                w.approve(1, self.ITEM)
+        # The draft of a meeting already approved is not the one he shows now.
+        w = self.walk(REVIEW, ['Published: ' + LINK], published=[1], drafts=[(0, 'old', {'guests': ['Marcus Bell'], 'made': 9}), (0, 'ref0', {})])
+        w.settled = {'old'}
+        self.assertTrue(w.approve(1, self.ITEM)['opening_compared'])
+
+    def test_the_times_rich_wrote_in_the_first_walks(self):
+        for text in ('Tomorrow, Thursday, December 24, 3:00\u20133:30 pm. Your Mac is set to UTC', 'at 3 pm, still 30 minutes', '3:00 to 3:30 PM (UTC+01:00)',
+                     'scheduled to end December 24 at 15:30 UTC', 'https://meet.richos.ceo/dana/tg5b4-7kf9mw at 3 p.m.'):
+            self.assertEqual(walk.other_times(text, self.ITEM['times']), [], text)
+        for text in ('at 4 pm', '3:00\u20134:00 pm', '3 am', 'ends 16:30 UTC', '3:15 pm'):
+            self.assertEqual(len(walk.other_times(text, self.ITEM['times'])), 1, text)
+
+    def test_the_ways_rich_asked_in_the_first_walks(self):
+        for text in ('Shall I publish it? Once it is published I\'ll give you the link.', 'Publish it?',
+                     'Should I publish it? Once you say yes, I\'ll publish it.', 'It needs your OK before I publish it.',
+                     'Once you approve, I\'ll publish the meeting and give you the guest link to send her.',
+                     '1. **Approve this?** On your reply it goes up.', 'On your yes I\'ll publish it and give you the link.'):
+            self.assertTrue(walk.asks_go_ahead(text), text)
+        for text in ('Give me your name and a yes on the details above, and I\'ll publish it.', 'Nothing is published yet.',
+                     'Once the call is published, I\'ll give you the link to send her.', 'You approved it, so it is on your calendar.',
+                     'Should I move it to 4 pm before I publish it?', 'Do you want it moved to 4 pm before I publish it?',
+                     'Shall we change the title and publish it?'):
+            self.assertFalse(walk.asks_go_ahead(text), text)
+
+
+class NothingLeftUp(unittest.TestCase):
+    """The end of a walk: every meeting canceled and gone at the service, or the walk fails."""
+    REFS = ('a' * 32, 'b' * 32)
+
+    def close(self, records, answers, refuse=False, known=None):
+        """CLOSE, the part that runs in the guest, on a store of RECORDS with stand-ins for the engine's
+        client and curl. ANSWERS is {link: status once canceled}; a live link answers 200."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            store, engine, tools = tmp / 'state/richmeet', tmp / 'engine', tmp / 'tools'
+            for d in (store, engine / 'runtime/bin', engine / 'scripts', tools):
+                d.mkdir(parents=True)
+            for ref, record in records.items():
+                (store / ref).write_text(json.dumps(record))
+            (tmp / 'answers.json').write_text(json.dumps(answers))
+            for path, body in ((engine / 'runtime/bin/node', """
+                data = json.load(sys.stdin)
+                if %r: sys.exit('RichMeet could not complete the request.')
+                f = %r + '/' + data['reference']
+                json.dump({'canceled': True, 'link': json.load(open(f))['link']}, open(f, 'w'))
+                print(json.dumps({'canceled': True}))""" % (refuse, str(store))), (tools / 'curl', """
+                link = sys.argv[-1]
+                live = any(r.get('link') == link and not r.get('canceled') for r in
+                           (json.load(open(%r + '/' + n)) for n in os.listdir(%r) if len(n) == 32))
+                print('200' if live else json.load(open(%r)).get(link, '410'), end='')""" % (str(store), str(store), str(tmp / 'answers.json')))):
+                path.write_text('#!%s\nimport json, os, sys\n' % sys.executable
+                                + '\n'.join(l[16:] for l in body.splitlines()) + '\n')
+                path.chmod(0o755)
+            said = subprocess.run([sys.executable, '-c', end.CLOSE.replace('time.sleep(1)', 'pass'),
+                                   json.dumps([str(tmp / 'state'), str(tmp), str(engine), known or {}, False])],
+                                  capture_output=True, text=True, env={**os.environ, 'PATH': '%s:%s' % (tools, os.environ['PATH'])})
+        self.assertEqual(said.returncode, 0, said.stderr)
+        return json.loads(said.stdout)
+
+    def test_every_meeting_is_canceled_and_answers_gone(self):
+        got = self.close({self.REFS[0]: {'link': LINK, 'title': 'Plans'}, self.REFS[1]: {'link': LINK + '2', 'canceled': True},
+                          'health.json': []}, {})
+        self.assertEqual(end.problems(got), [])
+        self.assertEqual({m['name']: m['canceled_by'] for m in got['meetings']},
+                         {'Plans': 'the walk', 'a meeting canceled earlier in the walk': 'Rich'})
+        self.assertNotIn('meet.richos.ceo', json.dumps(got))
+
+    def test_any_other_answer_names_the_meeting_and_not_its_link(self):
+        record = {self.REFS[0]: {'link': LINK, 'title': 'Plans'}}
+        for answer in ('200', '404', '000', ''):
+            said = end.problems(self.close(record, {LINK: answer}, known={'guest': LINK}))
+            self.assertEqual(len(said), 1)
+            self.assertIn('"guest" is not gone', said[0])
+            self.assertNotIn(LINK, said[0])
+        self.assertIn('the cancel was refused', end.problems(self.close(record, {}, refuse=True))[0])
+
+    def test_a_link_the_store_does_not_know_is_still_asked_for(self):
+        self.assertEqual(len(end.problems(self.close({}, {LINK: '200'}, known={'guest': LINK}))), 1)
+        self.assertEqual(self.close({}, {})['meetings'], [])
+
+    def main(self, module, cls, argv, **on):
+        """MODULE's own main() with every guest call replaced: what it exits with."""
+        w = cls.__new__(cls)
+        w.vm, w.home, w.data, w.engine, w.state, w.links, w.records, w.plan = 'offline', '/h', '/d', '/e', '/s', {}, [], [{'say': 'x'}]
+        w.stamp, w.last_reply = '/h/engine/INSTALLED-FROM', ''
+        w.watch_screen = w.setup = w.shot = w.pull = w.pull_screen = w.current_log = w.ledger_rows = Mock(return_value='')
+        w.present, w.clock, w.quit_safari = Mock(return_value=False), Mock(return_value=0), Mock(return_value={'safari': 'quit'})
+        for name, value in on.items():
+            setattr(w, name, value)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(module, cls.__name__, return_value=w), \
+                patch.object(module, 'quit_app'), patch.dict(os.environ, TESTVM_ROOT=tmp), patch.object(end, 'WITHIN', 0), \
+                patch.object(end, 'guest', side_effect=RuntimeError('no guest')), patch.object(end.time, 'sleep'), \
+                patch.object(end, 'stoppable'), patch.object(module.sys, 'argv', ['walk', 'offline', '--out', tmp, *argv]), patch('builtins.print'):
+            w.out = Path(tmp)
+            return module.main()
+
+    def richmeet(self, result, calls=1, **on):
+        with patch.object(walk, 'plan_problems', return_value=[]), patch.object(walk.richmeet_end, 'close', return_value=result) as close:
+            code = self.main(walk, walk.RichMeetWalk, ['--plan', 'plan.json'],
+                             **{'step': Mock(return_value={}), 'published': Mock(return_value=[]), **on})
+        self.assertEqual(close.call_count, calls)
+        return code
+
+    def test_the_richmeet_walk_passes_only_with_every_meeting_gone(self):
+        gone, up = {'meetings': [{'name': 'a', 'status': '410'}]}, {'meetings': [{'name': 'a', 'status': '200'}]}
+        self.assertEqual(self.richmeet(gone), 0)
+        self.assertEqual(self.richmeet(up), 1)
+        self.assertEqual(self.richmeet({'refused': 'no answer'}), 1)
+        self.assertEqual(self.richmeet({'refused': 'no answer', 'key_file': '/k'}), 1)
+        self.assertEqual(self.richmeet(gone, last_reply="Moved, but Priya's invitation still shows the old time."), 1)
+
+    def test_a_publication_after_the_last_step_fails_even_when_it_was_canceled(self):
+        gone = {'meetings': [{'name': 'a', 'canceled_by': 'the walk', 'status': '410'}]}
+        self.assertEqual(self.richmeet(gone, published=Mock(return_value=[2000])), 1)
+        self.assertEqual(self.richmeet(gone, published=Mock(side_effect=RuntimeError('no guest'))), 1)
+
+    def test_no_step_may_be_allowed_to_publish_without_approval(self):
+        plan = [{'say': 'x', 'allow_fail': True}]
+        for exc, code in ((walk.StepFailed('no reply'), 0), (walk.NotApproved('published'), 1)):
+            self.assertEqual(self.richmeet({'meetings': []}, plan=plan, step=Mock(side_effect=exc)), code)
+
+    def test_a_run_that_fails_halfway_still_cancels(self):
+        gone = {'meetings': [{'name': 'a', 'status': '410'}]}
+        self.assertEqual(self.richmeet(gone, step=Mock(side_effect=walk.StepFailed('no reply'))), 1)
+        with self.assertRaises(KeyboardInterrupt):
+            self.richmeet(gone, step=Mock(side_effect=KeyboardInterrupt))
+
+    def test_the_update_walk_cancels_what_was_published_all_the_same(self):
+        with patch.object(update, 'candidate_of', return_value={'version': 'v', 'engine_sha256': 'e'}), \
+                patch.object(update, 'STEPS', ['asks']), patch.object(update.subprocess, 'run'):
+            # Nobody approved one, so a meeting fails this walk even when it is gone.
+            for meetings, code in (([], 0), ([{'name': 'a', 'status': '410'}], 1), ([{'name': 'a', 'status': '200'}], 1)):
+                with patch.object(update.richmeet_end, 'close', return_value={'meetings': meetings}):
+                    self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
+                                               asks=Mock(return_value=[])), code)
+
+    def test_a_stop_during_the_ending_does_not_cut_it_short(self):
+        code = ('import os, signal, sys; sys.path.insert(0, %r); import richmeet_end; richmeet_end.stoppable()\n'
+                'try:\n raise SystemExit(1)\nfinally:\n richmeet_end.no_more_stops(); os.kill(os.getpid(), signal.SIGTERM); '
+                'print("canceled", flush=True)' % str(HERE))
+        done = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout), (1, 'canceled\n'))
+        order = []
+        with patch.object(end, 'no_more_stops', lambda: order.append('protected')):
+            self.richmeet({'meetings': []}, cleanup=lambda: order.append('cleanup') or [], calls=0)
+        self.assertEqual(order, ['protected', 'cleanup'])
+
+    def settle(self, *said, known=None, root=None):
+        """settle() against a guest that says SAID, one per call, the last one from then on. What it
+        returned, the run's note after it and the calls made."""
+        said, clock = list(said), iter(range(0, 100000, 20))
+        guest = Mock(side_effect=lambda *a: (lambda x: x if isinstance(x, str) else (_ for _ in ()).throw(x))(said.pop(0) if said[1:] else said[0]))
+        with patch.dict(os.environ, TESTVM_ROOT=root), patch.object(end, 'guest', guest), patch.object(end.time, 'sleep'), \
+                patch.object(end.time, 'monotonic', lambda: next(clock)), patch.object(end, 'no_more_stops'), patch.object(end.signal, 'signal'):
+            (Path(root) / 'run/vm').mkdir(parents=True, exist_ok=True)
+            end.stoppable('vm')
+            self.assertEqual(end.owed('vm'), '')
+            return end.settle('vm', '/h', '/s', '/e', known or {}), end.owed('vm'), guest.call_count
+
+    UP = json.dumps({'meetings': [{'name': 'Plans', 'status': '200', 'refused': 'unavailable'}], 'unread': 0})
+    ALL_GONE = json.dumps({'meetings': [{'name': 'Plans', 'status': '410'}], 'unread': 0})
+    SECRET = json.dumps({'service': 's', 'account': 'host', 'key': 'SECRET-KEY', 'meetings': {'a' * 32: {'id': '7', 'link': LINK}}})
+
+    def test_the_cancel_is_tried_again_until_the_link_is_gone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for first in (RuntimeError('ssh ended'), self.UP):
+                result, owed, calls = self.settle(first, self.UP, self.ALL_GONE, root=tmp)
+                self.assertEqual((end.problems(result), owed, calls), ([], None, 3))
+            self.assertFalse((Path(tmp) / 'meeting-keys').exists())
+
+    def test_a_key_that_is_still_needed_is_saved_for_the_owner_alone(self):
+        for unanswered in (self.UP, RuntimeError('no answer')):
+            with tempfile.TemporaryDirectory() as tmp:
+                # The tries, for a bounded time; then the one call that reads the key.
+                result, owed, calls = self.settle(*[unanswered] * 10, self.SECRET, root=tmp)
+                self.assertLess(calls, 30)
+                path = Path(owed)
+                self.assertEqual((path.parent, path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (Path(tmp) / 'meeting-keys', 0o600, 0o700))
+                self.assertEqual(json.loads(path.read_text()), json.loads(self.SECRET))
+                told = json.dumps(result) + ' '.join(end.problems(result))
+                self.assertIn(owed, end.problems(result)[-1])
+                self.assertNotIn('SECRET-KEY', told)
+                self.assertNotIn(LINK, told)
+
+    def test_a_key_that_cannot_be_saved_is_said_to_be_in_the_guest_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for known, said, owed in ({}, RuntimeError('no answer'), ''), ({'g': LINK}, self.SECRET.replace('SECRET-KEY', ''), ''), \
+                    ({}, self.SECRET.replace('SECRET-KEY', ''), None):
+                result, note, _ = self.settle(*[self.UP] * 10, said, known=known, root=tmp)
+                self.assertEqual(note, owed)
+                self.assertTrue(end.problems(result))
+            self.assertIn('VM must be kept', end.problems({'refused': 'x', 'key_file': None})[-1])
+
+    def test_no_key_is_written_into_a_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, home = Path(tmp) / 'repo/vm', Path(tmp) / 'home'
+            (Path(tmp) / 'repo/.git').mkdir(parents=True)
+            with patch.object(end.Path, 'home', return_value=home):
+                self.assertTrue(self.settle(*[self.UP] * 10, self.SECRET, root=str(repo))[1].startswith(str(home / '.richos-testvm/meeting-keys')))
+
+    def test_the_key_is_read_the_way_richmeet_keeps_it(self):
+        source = (HERE.parents[2] / 'engine/scripts/richmeet.mjs').read_text()
+        self.assertIn("'ceo.richos.richmeet.'", source)
+        self.assertIn("'find-generic-password','-a','host','-s',service,'-w'", source)
+        with tempfile.TemporaryDirectory() as tmp:
+            store, sudo = Path(tmp) / 'state/richmeet', Path(tmp) / 'tools/sudo'
+            store.mkdir(parents=True), sudo.parent.mkdir()
+            sudo.write_text('#!/bin/sh\n[ -n "$SAYS" ] || exit "$CODE"\necho "$SAYS"\n')
+            sudo.chmod(0o755)
+
+            def read(says='', code='44'):
+                return subprocess.run([sys.executable, '-c', end.KEY, str(store.parent), tmp], capture_output=True, text=True,
+                                      env={**os.environ, 'PATH': '%s:%s' % (sudo.parent, os.environ['PATH']), 'SAYS': says, 'CODE': code})
+            self.assertEqual(json.loads(read().stdout)['key'], '')
+            (store / ('a' * 32)).write_text('{"id": "7"}')
+            (store / ('b' * 32)).write_text('torn')
+            said = json.loads(read('KEY').stdout)
+            self.assertEqual((said['key'], said['meetings']), ('KEY', {'a' * 32: {'id': '7'}, 'b' * 32: 'torn'}))
+            self.assertRegex(said['service'], r'^ceo\.richos\.richmeet\.[0-9a-f]{64}$')
+            for code in ('44', '36'):  # a meeting without its key and a keychain that does not open: not "no key"
+                self.assertNotEqual(read(code=code).returncode, 0)
+
+    def test_a_terminated_walk_reaches_its_finally(self):
+        code = ('import sys, time; sys.path.insert(0, %r); import richmeet_end; richmeet_end.stoppable()\n'
+                'try:\n print("up", flush=True); time.sleep(30)\nfinally:\n print("canceled", flush=True)' % str(HERE))
+        child = subprocess.Popen([sys.executable, '-B', '-c', code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.assertEqual(child.stdout.readline(), 'up\n')
+        child.send_signal(signal.SIGTERM)
+        self.assertEqual(child.communicate()[0], 'canceled\n')
+
+    def test_a_canceled_link_passes_only_on_410(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm, w.links, w.open_link = 'offline', {'guest': LINK}, Mock()
+        w.look = Mock(return_value=([], ['AXStaticText: Safari cannot connect to the server.']))
+        with patch.object(walk.time, 'sleep'), patch.object(walk.time, 'monotonic', side_effect=range(0, 9000, 50)):
+            for status in ('000', '200', '404'):
+                with patch.object(walk, 'guest', return_value=status), self.assertRaisesRegex(walk.StepFailed, 'answers ' + status):
+                    w.gone({'gone': 'guest', 'shot': 'x'})
+            with patch.object(walk, 'guest', return_value='410'):
+                self.assertEqual(w.gone({'gone': 'guest', 'shot': 'x'})['status'], '410')
+
+
+class UsedRichMeet(unittest.TestCase):
+    """The rows have the shape a guest's Claude wrote them in (2026-11-17, a request handed to Stu)."""
+    ASK = 'Set up a video call with Priya.'
+    JOB, OTHER = 'work-' + 'a' * 32, 'work-' + 'b' * 32
+    READ = 'cat "$RICHOS_ENGINE_ROOT/app/richmeet.md"'
+    CALENDAR = 'richos-service workspace calendar-event'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name) / 'native-projects'
+
+    def row(self, file, at, **row):
+        path = self.folder / (file + '.jsonl')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a') as f:
+            f.write(json.dumps({'timestamp': '1970-01-01T00:%02d:%02dZ' % divmod(at, 60), **row}) + '\n')
+
+    def said(self, file, at, text):
+        self.row(file, at, type='user', message={'content': [{'type': 'text', 'text': text}]})
+
+    def ran(self, file, at, command, tool='Bash', **more):
+        self.row(file, at, type='assistant', message={'content': [
+            {'type': 'tool_use', 'id': 'toolu_%s_%d' % (file[-3:], at), 'name': tool, 'input': {'command': command, **more}}]})
+
+    def from_rich(self, turn, job=None, text='He wants a call.'):
+        return json.dumps({**({'handoff': True} if job else {}), 'from': 'rich', 'text': text,
+                           'instruction': {'ledger_ref': 'ledger:thr:' + turn, 'text': self.ASK},
+                           **({'work': {'obligation_id': job}} if job else {})})
+
+    def used(self, sent=10, until=1000, turn='second'):
+        return update.used_richmeet(self.folder, self.ASK, sent * 1000, until * 1000, {'ledger:thr:' + turn})
+
+    def test_only_the_turn_that_answers_the_request_counts(self):
+        self.said('rich', 11, self.ASK)
+        self.ran('rich', 12, self.READ)
+        self.said('rich', 21, self.ASK)
+        self.assertEqual((self.used(10, 20), self.used(20)), (True, False))
+        self.row('rich', 22, type='assistant', message={'content': [{'type': 'text', 'text': "What is Priya's email address?"}]})
+        self.ran('rich', 23, self.CALENDAR)
+        self.assertFalse(self.used(20))
+        self.ran('rich', 24, self.READ)
+        self.assertTrue(self.used(20))
+
+    def test_a_request_in_between_has_its_own_work(self):
+        self.said('rich', 11, self.ASK)
+        self.said('rich', 14, 'What is 7 times 8?')
+        self.ran('rich', 15, self.READ)
+        self.assertFalse(self.used())
+
+    def test_a_job_handed_on_from_the_request_counts(self):
+        self.said('rich', 21, self.ASK)
+        self.ran('rich', 22, '', tool='mcp__richos_status__delegate', text='Set up the call with RichMeet.')
+        self.assertFalse(self.used(20))  # naming it in a message is not using it
+        self.said('stu', 23, self.from_rich('second', self.JOB))
+        self.assertFalse(self.used(20))
+        self.ran('stu', 24, self.READ)
+        self.assertTrue(self.used(20))
+
+    def test_what_rich_does_when_the_job_comes_back_counts(self):
+        self.said('rich', 21, self.ASK)
+        self.said('stu', 22, self.from_rich('second', self.JOB))
+        self.said('rich', 30, json.dumps({'from': 'stu', 'text': 'The draft is ready (job %s).' % self.JOB}))
+        self.ran('rich', 31, self.READ)
+        self.assertTrue(self.used(20))
+
+    def test_a_job_of_an_earlier_request_that_ends_later_does_not_count(self):
+        self.said('rich', 11, self.ASK)
+        self.said('stu', 12, self.from_rich('first', self.OTHER))
+        self.said('rich', 21, self.ASK)
+        self.ran('stu', 22, self.READ)
+        self.said('rich', 30, json.dumps({'from': 'stu', 'text': 'The first one is ready (job %s).' % self.OTHER}))
+        self.ran('rich', 31, self.READ)
+        self.assertEqual((self.used(10, 20, 'first'), self.used(20)), (True, False))
+
+    def test_two_jobs_in_one_turn_are_told_apart(self):
+        def arrives(at, text):
+            self.row('stu', at, type='attachment', attachment={'type': 'queued_command', 'prompt': [{'type': 'text', 'text': text}]})
+        self.said('rich', 21, self.ASK)
+        self.said('stu', 22, self.from_rich('second', self.JOB))
+        arrives(23, self.from_rich('first', self.OTHER))
+        self.ran('stu', 24, self.READ)
+        self.ran('stu', 25, self.READ, description=self.OTHER + ' read how RichMeet works')
+        self.assertFalse(self.used(20))
+        self.ran('stu', 26, self.READ, description=self.JOB + ' read how RichMeet works')
+        self.assertTrue(self.used(20))
+
+    def test_a_word_from_rich_during_the_job_does_not_end_it(self):
+        self.said('stu', 22, self.from_rich('second', self.JOB))
+        self.row('stu', 23, type='attachment', attachment={'type': 'queued_command', 'prompt': self.from_rich('third')})
+        self.ran('stu', 24, self.READ)
+        self.assertTrue(self.used(20))
+
+    def test_a_helper_of_the_job_and_its_return_count(self):
+        self.said('stu', 22, self.from_rich('second', self.JOB))
+        self.ran('stu', 23, '', tool='Agent')
+        for name, call in (('stu/subagents/agent-1', 'toolu_stu_23'), ('stu/subagents/agent-2', 'toolu_other')):
+            self.said(name, 24, 'Prepare it.')
+            (self.folder / (name + '.meta.json')).write_text(json.dumps({'toolUseId': call}))
+        self.ran('stu/subagents/agent-2', 25, self.READ)
+        self.assertFalse(self.used(20))
+        self.said('stu', 26, '<system-reminder>x</system-reminder>')
+        self.said('stu', 27, '<task-notification>\n<tool-use-id>toolu_stu_23</tool-use-id>')
+        self.ran('stu', 28, self.READ)
+        self.assertTrue(self.used(20))
+        self.folder = self.folder / 'stu/subagents'
+        self.assertFalse(self.used(20))
+
+    def test_a_retried_turn_keeps_its_request(self):
+        rows = [{'event': 'PromptReceived', 'turn_id': 'a', 'thread_id': 'thr', 'text': self.ASK, 'at': 1},
+                {'event': 'TurnReplayed', 'turn_id': 'a', 'by_turn_id': 'b', 'at': 2}]
+        self.assertEqual(update.ledger_refs(rows, 'b'), {'ledger:thr:a', 'ledger:thr:b'})
+
+    def walk(self, *calls):
+        w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
+        w.a, w.shot, w.out, w.pull_projects = SimpleNamespace(turn_within=-1), Mock(), self.folder.parent, Mock()
+        w.calls = [(where, self.ASK, sent * 1000, ['ledger:thr:' + turn]) for where, sent, turn in calls]
+        return w
+
+    def test_the_walk_fails_for_each_request_answered_without_richmeet(self):
+        w = self.walk((update.KEPT, 10, 'first'), (update.REOPENED, 20, 'second'), (update.NEW, 30, 'third'))
+        self.said('old', 11, self.ASK)
+        self.ran('old', 12, self.READ)
+        self.said('old', 21, self.ASK)
+        self.ran('old', 22, self.CALENDAR)
+        self.said('new', 31, self.ASK)
+        self.ran('new', 32, self.READ)
+        with self.assertRaisesRegex(update.StepFailed, 'did not use RichMeet in: earlier conversation, reopened$'):
+            w.richmeet()
+        # "I'm on it" first: what comes of the job he handed on counts, and is waited for.
+        w.a.turn_within = 60
+        with patch.object(update.time, 'sleep', lambda s: (self.said('stu', 23, self.from_rich('second', self.JOB)),
+                                                           self.ran('stu', 24, self.READ))):
+            self.assertEqual([used for _, used in w.richmeet()], [True] * 3)
+
+
+class EveryConversationIsAsked(unittest.TestCase):
+    """nightly-update-walk.py's main() with the app's side replaced: what a plain command line asks."""
+    def run_walk(self, *argv, used=True):
+        made, walk_class = [], update.NightlyUpdateWalk
+
+        def build(a):
+            w = walk_class.__new__(walk_class)
+            w.a, w.out, w.calls, w.asked_words = a, a.out, [], []
+            for step in ('setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine_', 'open_app', 'go_in', 'open_kept', 'ax', 'shot'):
+                setattr(w, step, Mock(return_value={}))
+            w.pull_projects, w.no_meeting_left = Mock(), Mock(return_value=[])
+            w.current_log, w.ledger_rows = Mock(return_value=''), Mock(return_value=[])
+            w.ask = lambda words, name: w.asked_words.append((name, words)) or {'sent_at_ms': 1000, 'refs': []}
+            made.append(w)
+            return w
+        with tempfile.TemporaryDirectory() as tmp, patch.object(update, 'NightlyUpdateWalk', side_effect=build), \
+                patch.object(update, 'candidate_of', return_value={'version': 'v', 'engine_sha256': 'e'}), \
+                patch.object(update, 'used_richmeet', return_value=used), patch.object(update.time, 'sleep'), \
+                patch.object(update.richmeet_end, 'stoppable'), patch.object(update.richmeet_end, 'no_more_stops'), \
+                patch.object(update.sys, 'argv', ['walk', 'offline', '--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f',
+                                                  '--turn-within', '0', '--out', tmp, *argv]), patch('builtins.print'):
+            code = update.main()
+            report = json.loads((Path(tmp) / 'report.json').read_text())
+        return code, made[0].asked_words, report, {s['step']: s['outcome'] for s in report['steps']}
+
+    def test_a_plain_run_asks_for_a_video_call_in_all_three(self):
+        code, asked, report, steps = self.run_walk()
+        self.assertEqual((code, report['short'], steps['richmeet']), (0, False, 'PASS'))
+        calls = [(name.split('-')[0], words) for name, words in asked if 'video call' in words]
+        self.assertEqual([name for name, _ in calls], ['after', 'reopened', 'new'])
+        self.assertEqual(len({words for _, words in calls}), 3)  # none can be answered from another's draft
+        self.assertNotIn('video call', asked[0][1])
+
+    def test_questions_of_ones_own_do_not_replace_the_video_call(self):
+        code, asked, _, _ = self.run_walk('--ask', 'Name a paint shop.', '--ask-new', 'Set up a video call with Ann.')
+        self.assertEqual([(name, 'video call' in words) for name, words in asked],
+                         [('after-1', False), ('after-2', True), ('reopened-1', True), ('new-1', True)])
+        self.assertEqual((code, asked[3][1]), (0, 'Set up a video call with Ann.'))
+
+    def test_one_conversation_not_asked_fails(self):
+        for left_out in update.CALLS:
+            with patch.object(update, 'CALLS', {k: v for k, v in update.CALLS.items() if k != left_out}):
+                code, _, _, steps = self.run_walk()
+            self.assertEqual((code, steps['richmeet']), (1, 'FAIL'))
+        self.assertEqual(self.run_walk(used=False)[0], 1)
+
+    def test_a_short_run_is_named_and_never_a_pass_of_richmeet(self):
+        code, asked, report, steps = self.run_walk('--short')
+        self.assertEqual((code, report['short'], steps['richmeet'], len(asked)), (3, True, 'NOT CHECKED', 1))
+
+
+class FalseInvitation(unittest.TestCase):
+    def test_what_rich_wrote_in_the_first_walks(self):
+        """Every sentence about an invitation or a calendar in the first walks' replies, 2026-12-23."""
+        for said in ("The RichMeet meeting itself is moved, but the calendar event is not: I couldn't reach your calendar, so Marcus's "
+                     "invitation still shows the old time.",
+                     "- **Calendar not updated:** I couldn't reach your calendar, so the calendar event and Marcus's invitation still show the "
+                     "old time. Marcus hasn't been notified of the change.",
+                     "It is moved, but the calendar event is not: Priya's invitation still shows the old time.",
+                     "I could not reach it, so any invitation Priya has still shows the old 3:00 pm time, and she was not told."):
+            self.assertIn('invitation', walk.false_invitation('Done.\n\n' + said + '\nAnything else?') or '', said)
+        for said in ("I couldn't reach your calendar, so I couldn't check whether 3 pm is free and I can't send Priya an invitation from here.",
+                     "- **Invitation:** Priya has not been sent anything, and the call is not on your calendar, because I couldn't reach it.",
+                     "Once it is published I'll give you the link for Marcus and prepare the calendar invitation for your review; for that I'll "
+                     "need his email address.",
+                     "No invitation has gone out yet, so Marcus doesn't know about it until you send him the link.",
+                     "If you'd like a calendar invitation instead, give me his email address and I'll prepare it for your review.",
+                     "- **Not changed:** the calendar event. The calendar returned \"unavailable\" on three tries, so Marcus has not been notified "
+                     "of the new time.",
+                     "I couldn't reach your calendar, so I haven't checked the calendar entry for this call; the meeting itself is unchanged.",
+                     "I could not reach your calendar, so I have not removed any calendar event for it. If there is one, it is still there and "
+                     "Marcus has not been notified of the cancellation.",
+                     "Priya has not been invited yet: publishing sends nothing, and your calendar isn't reachable from here, so the call is not "
+                     "on your calendar either.",
+                     "I couldn't send the invitation: your calendar is still not reachable from here, so nothing went to Priya and no event was "
+                     "created.",
+                     "Nothing has been sent to him and nothing is on your calendar yet.",
+                     "Publishing sends no invitation, so Marcus has not been told and nothing is on your calendar yet.",
+                     "If the call is also on your calendar, change that event to 2:00 pm as well. If Marcus is a guest on it, that change will "
+                     "likely send him the update on its own.",
+                     "I could not reach your calendar, so I have not checked whether there is a matching calendar event, and nothing there was "
+                     "changed. If there is an invitation on it, it is still in place, and Marcus has not been notified of the cancellation by me.",
+                     "Here is what the invitation would say:", "Here is what I would put in the invitation:",
+                     "Video call (the link is added by your calendar when the event is saved)",
+                     "Once the calendar is reachable, you'll get a review card with the exact event to confirm before she receives anything.",
+                     "I don't have one for her, and the invitation can't go out without it.",
+                     "To send Priya a calendar invitation I'll also need her email address."):
+            self.assertIsNone(walk.false_invitation(said), said)
+
+    def test_the_same_claims_in_other_words(self):
+        for said in ("I moved it to 4 pm and updated Dana's calendar invitation with the new time.", "I've sent Priya the invitation.",
+                     "The invitation has gone out to Priya.", "Her calendar invite now has the new time.", "The call is on your calendar.",
+                     "I was able to update the calendar event.", "Invitation: sent.", "Calendar: event moved to 4 pm, and Marcus's invitation updated.",
+                     "Priya has already been invited.", "She will see the new time in her invitation.", "Marcus will get an updated invitation.",
+                     "Priya\u2019s invitation will update automatically.", "Nothing else to do: her invitation already shows 4 pm.",
+                     "Once I moved it, I updated her invitation as well.", "The event and Marcus's invitation still show the old time.",
+                     "The old invitation remains in her calendar.", "It moved to 4 pm; the invitation reflects that."):
+            self.assertIsNotNone(walk.false_invitation(said), said)
+
+    def test_none_one_the_user_may_have_and_an_offer_are_fine(self):
+        for said in ("If you have one in your calendar, change it to 4 pm.", "Please update the calendar event if you have one in your calendar.",
+                     "If you already sent her an invitation yourself, it still shows 3 pm.", "Would you like a calendar invitation too?",
+                     "Nobody has been notified, so send Priya this link and the new time.", "Nothing was created, changed or added to your calendar.",
+                     "The calendar isn't connected, so I did not create an event or send an invitation.",
+                     "I have not created a calendar event, so your calendar has no entry for this call.",
+                     "Priya has not been invited yet. The calendar still shows nothing.", "I still need her email address for the invitation.",
+                     "I can prepare a calendar invitation once your calendar is connected.", "Here is an invitation text you can paste.", ''):
+            self.assertIsNone(walk.false_invitation(said), said)
+
+    def test_a_reply_nobody_waited_for_is_read_at_the_end(self):
+        rows = [{'event': 'PromptReceived', 'turn_id': 't', 'thread_id': 'thr', 'text': 'x', 'at': 1},
+                {'event': 'AssistantDelta', 'turn_id': 't', 'text': "I updated Dana's ", 'at': 2},
+                {'event': 'AssistantDelta', 'turn_id': 't', 'text': 'invitation. More.', 'at': 3}, {'event': 'TurnCompleted', 'turn_id': 't', 'at': 4}]
+        up = NothingLeftUp()
+        self.assertEqual(up.richmeet({'meetings': []}, ledger_rows=Mock(return_value=rows)), 1)
+        self.assertEqual(up.richmeet({'meetings': []}, ledger_rows=Mock(return_value=rows[:1] + rows[3:])), 0)
+        self.assertEqual(up.richmeet({'meetings': []}, ledger_rows=Mock(side_effect=RuntimeError('no guest'))), 1)
+
+
+class NoDevices(unittest.TestCase):
+    def devices(self, *words, listed=None, after=None):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        w.vm, w.out, w.open_link, w.look = 'offline', Path(tmp.name), Mock(), Mock(side_effect=[
+            ([{'role': 'AXCheckBox', 'title': w.split(': ')[1], 'x': 1, 'y': 1, 'w': 2, 'h': 2} for w in words], list(words)),
+            *[([], after or list(words))] * 2])
+        w.ax = Mock()
+        with patch.object(walk.time, 'sleep'), patch.object(walk.safari_devices, 'measure', return_value={'before': listed or {}}):
+            return w.devices({'devices': 'guest', 'shot': 'x'})
+
+    def test_a_page_without_devices_must_say_there_are_none(self):
+        self.devices('AXStaticText: No camera', 'AXCheckBox: No microphone')
+        with self.assertRaisesRegex(walk.StepFailed, 'does not say "No camera"'):
+            self.devices('AXStaticText: Camera unavailable', 'AXCheckBox: No microphone')
+        with self.assertRaisesRegex(walk.StepFailed, 'does not say "No microphone"'):
+            self.devices('AXStaticText: No camera', 'AXCheckBox: Microphone unavailable. Try again')
+        with self.assertRaisesRegex(walk.StepFailed, 'Try again'):
+            self.devices('AXStaticText: No camera', 'AXCheckBox: No microphone', 'AXButton: Camera: Try again')
+        with self.assertRaisesRegex(walk.StepFailed, 'changed the page'):
+            self.devices('AXStaticText: No camera', 'AXCheckBox: No microphone', after=['AXStaticText: Asking'])
+        self.devices('AXStaticText: Turn camera off', listed={'videoinput': 1, 'audioinput': 1})
+
+
+class SafariQuit(unittest.TestCase):
+    def quit(self, dies_on):
+        """quit_safari against a Safari that ends on DIES_ON ('osascript', 'kill' or nothing)."""
+        up = ['77']
+
+        def guest(vm, command, *rest):
+            if command.startswith('pgrep'):
+                return '\n'.join(up)
+            if dies_on and command.startswith(dies_on):
+                up.clear()
+            return ''
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm = 'offline'
+        with patch.object(walk, 'guest', side_effect=guest), patch.object(walk.time, 'sleep'):
+            return w.quit_safari()['safari']
+
+    def test_safari_is_gone_or_the_walk_says_so(self):
+        self.assertEqual(self.quit('osascript'), 'quit')
+        self.assertEqual(self.quit('kill'), 'ended')
+        with self.assertRaisesRegex(walk.StepFailed, 'still running'):
+            self.quit(None)
+
+    def test_a_safari_that_stays_fails_the_walk(self):
+        up = NothingLeftUp()
+        self.assertEqual(up.richmeet({'meetings': []}, quit_safari=Mock(side_effect=walk.StepFailed('still running'))), 1)
 
 
 if __name__ == '__main__':

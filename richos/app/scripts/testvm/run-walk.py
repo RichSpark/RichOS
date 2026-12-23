@@ -33,6 +33,7 @@ import sys
 import uuid
 from slots import guest_ram_mb, guest_slot
 from relaunch import guest
+import richmeet_end
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'engine/scripts/lib'))
@@ -75,6 +76,17 @@ def boot_argv(vm,bundle,home,engine,tailnet,new_user=False,audio=False):
     # A first run as a new user has it: HOME only, no harness login, claude path or engine (run.sh).
     if new_user:argv.append('--new-user')
     return argv
+
+
+def meeting_left(vm,key_file):
+    """The sentence that says a RichMeet meeting of this run may still be up and where its key is. Without a
+    saved key the stopped VM holds the only one, so it is renamed out of the clones reap.sh deletes."""
+    if key_file:where='the key that cancels it is in '+key_file+' (the owner alone can read it)'
+    else:
+        kept='meeting-key-'+vm
+        done=subprocess.run(['bash','-c','. "$1/lib.sh" && "$TART_BIN" rename "$2" "$3"','-',str(HERE),vm,kept],capture_output=True,text=True,timeout=60)
+        where='its key could not be saved, so the stopped VM is kept as '+(kept if done.returncode==0 else vm+' (not renamed: reap.sh --apply would delete it)')
+    return 'a RichMeet meeting of this run may still be up; '+where+'. Cancel it, then remove what was kept.'
 
 
 def main():
@@ -176,7 +188,7 @@ def main():
             result.update(execution='completed',scenario_exit=rc)
             return rc
         finally:
-            cleanup_start=time.monotonic()
+            cleanup_start=time.monotonic();owed=None
             # Block repeated interruptions while the owned clone is being removed.
             for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):signal.signal(sig,signal.SIG_IGN)
             try:
@@ -189,20 +201,25 @@ def main():
                         except RuntimeError:
                             if child.poll() is None:raise
                         else:
-                            left=proc_tree.finish_scope(child,active_tree)
+                            # 600 s and not the default 8: a RichMeet walk cancels its meetings on
+                            # SIGTERM and saves the key when it cannot (richmeet_end.settle).
+                            # A command that ends at once, as most do, is not waited for.
+                            left=proc_tree.finish_scope(child,active_tree,grace=600)
                             if left:raise RuntimeError('active walk command remains: '+str(left))
                     if state.exists():
+                        owed=richmeet_end.owed(vm)
                         # restore_signals=False: stop.sh inherits this process's ignored SIGPIPE (and the
                         # interruptions ignored above), so a caller that died and took this script's
                         # stderr pipe with it cannot kill the cleanup halfway (2026-09-27: two clones
                         # were left stopped but undeleted exactly that way).
-                        subprocess.run([str(HERE/'stop.sh'),vm],check=True,timeout=120,restore_signals=False)
+                        subprocess.run([str(HERE/'stop.sh'),vm,*(['--keep-vm'] if owed=='' else [])],check=True,timeout=120,restore_signals=False)
                         if state.exists():raise RuntimeError('VM state remains after cleanup: '+str(state))
                 finally:
                     # Preserve graceful guest shutdown before ending boot-owned helpers.
                     # The host tree is still ended if stop.sh fails; the slot stays held.
                     left=proc_tree.finish_scope(child,tracker) if child else []
                     if left:raise RuntimeError('walk cleanup left owned processes: '+str(left))
+                if owed is not None:raise RuntimeError(meeting_left(vm,owed))
                 result['cleanup_complete']=True
             except Exception as exc:
                 result.update(cleanup_complete=False,cleanup_error=str(exc))

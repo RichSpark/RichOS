@@ -2009,7 +2009,7 @@ t "conversation walk: steps, turn matching, app notices never hold a step, actor
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/conversation-walk.test.py" >"$TMP/conversation-walk.log" 2>&1; ok $? "$(cat "$TMP/conversation-walk.log")"
 t_done
 
-t "RichMeet walk and nightly update walk: a plan, a guest link, the page's name field and Join, a ledger that lost a row"
+t "RichMeet walk and nightly update walk: a plan, a guest link, the page's name field and Join, a ledger that lost a row; an old answer, a link before the yes, a meeting left up, another build and a Safari still open all fail"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/richmeet-walk.test.py" >"$TMP/richmeet-walk.log" 2>&1; ok $? "$(cat "$TMP/richmeet-walk.log")"
 t_done
 

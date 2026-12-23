@@ -7,8 +7,13 @@ removes the clone. NO engine is handed in, so the previous build installs its ow
 user's does, and the candidate then replaces it by itself:
 
   run-walk.py --bundle PREVIOUS_ZIP --home EMPTY_DIR --engine '' --report REPORT.json -- \\
-      nightly-update-walk.py --out DIR --update RichOS.app.tar.gz --signature RichOS.app.tar.gz.sig \\
-          --update-version V --from-sha COMMIT --from-sha256 DIGEST --next-sha256 DIGEST [--ask TEXT ...]
+      nightly-update-walk.py --out DIR --candidate STAGED_DIR --from-sha COMMIT --from-sha256 DIGEST \\
+          [--ask TEXT ...] [--ask-reopened TEXT ...] [--ask-new TEXT ...] [--short]
+
+STAGED_DIR is where nightly-local.py staged the candidate ("staged at" in its `candidate` command).
+What is walked is read from its own record, candidate.json: the version, the build commit, the engine
+and the checksums of the archive and its signature. Files that are not the recorded ones are refused
+before anything starts.
 
 The candidate is not published yet, so its own signed update archive is served to the app from
 https://127.0.0.1 in the guest (update-in-place-walk.py's `serve`, its certificate trusted in that
@@ -20,30 +25,51 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
   serve     the candidate's archive and manifest on 127.0.0.1
   install   that app in the per-user Applications folder, opened there; its version is recorded
   ready     the update is offered
-  download  "Download update" pressed; the app restarts by itself into --update-version
+  download  "Download update" pressed; the app restarts by itself into the candidate's version, and
+            the running app says it was built from the candidate's build commit
   kept      the earlier conversation is in the sidebar, opened, and its question and answer are there;
             the ledger still starts with exactly the rows it had
-  engine    the candidate's engine is installed by the app itself (--next-sha256), no setup sheet
-  asks      each --ask sent in that conversation, in order, and answered (ordinary questions first)
+  engine    the candidate's engine is installed by the app itself (the recorded digest), no setup sheet
+  asks      each --ask sent in that conversation, in order, and answered (an ordinary question first).
+            Everywhere, only a turn that began after the send, in the conversation it was meant for,
+            is its answer: the same words are asked again on purpose
   later     the app is quit and opened again and each --ask-reopened is sent in the earlier
-            conversation; then each --ask-new in a new one. The replies are evidence to read: a
-            conversation the previous build started may not know what the candidate added. Every ask
-            leaves <name>-processes.txt: the claude processes and the instructions they run on.
+            conversation; then each --ask-new in a new one. Every ask leaves <name>-processes.txt:
+            the claude processes and the instructions they run on.
+  richmeet  a video call was asked for in the earlier conversation, in the same one reopened and in a new
+            one (a list of questions without one gets the walk's own, CALLS), and each was worked on with
+            RichMeet: Claude's own record shows a command that names it in the turn that answers this
+            request or in the job Rich handed on from it, waited for as long as an answer. What was run
+            for another request never counts. A conversation the previous build started can go on without what the
+            candidate added, and still answer
 
-Exit 0 when every step passes. run-walk.py's stop.sh quits the app and removes the guest.
+--short runs without the video calls nobody named. Such a run says nothing about RichMeet: the report says
+"short", its richmeet step is NOT CHECKED, and it exits 3 where a whole run exits 0.
+
+No step approves a RichMeet meeting, so one that was published fails the walk. Whatever happens, an
+interruption included, the walk ends by quitting RichOS and canceling it (richmeet_end.py, cleanup.json).
+
+What Rich wrote is not judged: read the replies in report.json, whatever the exit code.
+
+Exit 0 when every step passes and no meeting may still be up (3 with --short). run-walk.py's stop.sh removes the guest.
 """
 import argparse
+from datetime import datetime
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from relaunch import guest, relaunch  # noqa: E402
+import richmeet_end  # noqa: E402
+from relaunch import guest, quit_app, relaunch  # noqa: E402
 
 
 def load(name, file):
@@ -62,13 +88,148 @@ ERRORS = (engine_update.StepFailed, update_relaunch.StepFailed, in_place.StepFai
           subprocess.TimeoutExpired, subprocess.CalledProcessError)
 StepFailed = engine_update.StepFailed
 BEFORE = 'What is 12 times 12? Answer in one short sentence.'
-STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'asks', 'later']
+STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'asks', 'later', 'richmeet']
+VIDEO_CALL = re.compile(r'\bvideo call\b', re.I)
+ORDINARY = 'What is 7 times 8? Answer in one short sentence.'
+# Three different calls, so none can be answered from what Rich prepared for another; his name is given,
+# so he need not ask for it first.
+CALLS = {
+    'ask': "I'm Dana Whitfield. Can you set up a video call with Priya Nair tomorrow at 3 pm, half an hour, "
+           'about the lobby furniture? Show me what she would see first.',
+    'ask_reopened': 'Can you set up a video call with Marcus Bell tomorrow at 5 pm, half an hour, about the paint '
+                    'colors? Show me what he would see first.',
+    'ask_new': 'Can you set up a video call with Lena Ortiz the day after tomorrow at 10 am, 45 minutes, about the '
+               'new signs? Show me what she would see first.'}
+KEPT, REOPENED, NEW = 'earlier conversation', 'earlier conversation, reopened', 'new conversation'
 
 
-def reply_to(rows, words):
-    """The state and full text of the last turn that carried WORDS."""
-    ids = [r.get('turn_id') for r in rows if r.get('event') == 'PromptReceived' and (r.get('text') or '').strip() == words.strip()]
-    return turn_record(rows, ids[-1]) if ids else {'state': 'none', 'reply': '', 'closed_at_ms': None}
+ARCHIVE, SIGNATURE = 'RichOS.app.tar.gz', 'RichOS.app.tar.gz.sig'
+
+
+def candidate_of(staged):
+    """What the staged candidate's own record says it is, once the archive and its signature are
+    proven to be the recorded files. ValueError with a sentence otherwise."""
+    record = json.loads((staged / 'candidate.json').read_text())
+    info, files = record.get('info') or {}, record.get('files') or {}
+    engines = [digest for name, digest in files.items() if re.fullmatch(r'richos-engine-.*\.tar\.gz', name)]
+    if not info.get('version') or not info.get('build_commit') or len(engines) != 1:
+        raise ValueError('%s names no version, build commit or single engine' % (staged / 'candidate.json'))
+    for name in (ARCHIVE, SIGNATURE):
+        digest = hashlib.sha256((staged / name).read_bytes()).hexdigest()
+        if digest != files.get(name):
+            raise ValueError('%s is not the file the candidate recorded: %s, not %s' % (staged / name, digest, files.get(name)))
+    return {'version': info['version'], 'build_commit': info['build_commit'], 'engine_sha256': engines[0],
+            'archive_sha256': files[ARCHIVE], 'signature_sha256': files[SIGNATURE]}
+
+
+def ask_for_calls(a):
+    """The questions of a whole run: every list that asks for no video call gets its own. --short leaves
+    them as they were given."""
+    a.ask = a.ask or [ORDINARY]
+    if not a.short:
+        for name, call in CALLS.items():
+            if not any(VIDEO_CALL.search(words) for words in getattr(a, name)):
+                setattr(a, name, getattr(a, name) + [call])
+
+
+def built_after_restart(log):
+    """The commit the app that started after the update says it was built from; '' until it says so."""
+    _, restarted, after = log.partition('relaunching into')
+    said = re.findall(r'this app: built from (\S+)', after) if restarted else []
+    return said[-1] if said else ''
+
+
+def reply_to(rows, words, after_ms, thread=None, not_threads=()):
+    """The state and full text of the turn that began after AFTER_MS with WORDS, with its
+    conversation. A turn outside the intended conversation (THREAD, or any that is not one of
+    NOT_THREADS for a new one) is a failure, never an answer."""
+    tid = conversation.find_turn(rows, 'say', words, after_ms)
+    if not tid:
+        return {'state': 'none', 'reply': '', 'closed_at_ms': None}
+    where = conversation.thread_of(rows, tid)
+    if not where or (thread and where != thread) or where in not_threads:
+        raise StepFailed('%r went to conversation %s, not to %s' % (words, where, thread or 'a new one'))
+    return {**turn_record(rows, tid), 'thread': where, 'refs': ledger_refs(rows, tid)}
+
+
+def ledger_refs(rows, tid):
+    """How RichOS names the request of turn TID when Rich hands it on ("ledger:<conversation>:<turn>"),
+    every retry of the turn included."""
+    turns = {tid}
+    for r in rows:
+        if r.get('event') == 'TurnReplayed' and turns & {r.get('turn_id'), r.get('by_turn_id')}:
+            turns |= {r.get('turn_id'), r.get('by_turn_id')}
+    return {'ledger:%s:%s' % (conversation.thread_of(rows, tid), turn) for turn in turns}
+
+
+JOB = re.compile(r'\bwork-[0-9a-f]{32}\b')
+
+
+def record_rows(folder):
+    """Every dated row Claude kept under FOLDER, oldest first: (ms, file, row)."""
+    out = []
+    for file in sorted(Path(folder).rglob('*.jsonl')):
+        for line in file.read_text().splitlines():
+            try:
+                row = json.loads(line)
+                at = datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp() * 1000
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue  # undated, or Claude is still writing it
+            out.append((at, file, row))
+    return sorted(out, key=lambda r: r[0])
+
+
+def used_richmeet(folder, words, sent, until, refs):
+    """Whether the work on ONE request ran a command that names RichMeet. The request is WORDS, sent from
+    SENT to before UNTIL (ms), and REFS are its ledger names. Its work is the turn those words began, the
+    job Rich handed on from it (Stu's message carries the request's ledger name) and every turn begun by
+    a message that names that job or a call made in this work. Another request's work never counts."""
+    mine, names, helpers = {}, set(), {}
+
+    def ours(text, at, file):
+        """True: it belongs to this request; False: another one begins; None: it does not say."""
+        try:
+            said = json.loads(text)
+        except ValueError:
+            said = None
+        if isinstance(said, dict) and 'from' in said:
+            ref = (said.get('instruction') or {}).get('ledger_ref')
+            if ref in refs:
+                names.add((said.get('work') or {}).get('obligation_id') or ref)
+                return True
+            if ref:
+                return False if said.get('handoff') else None
+            return True if any(name in text for name in names) else None
+        if text.startswith('<task-notification>'):
+            return True if any(name in text for name in names) else None
+        return words in text and sent <= at < until and file.parent.name != 'subagents'
+
+    for at, file, row in record_rows(folder):
+        if file not in mine:
+            meta = file.with_suffix('.meta.json')
+            helpers[file] = json.loads(meta.read_text()).get('toolUseId') if meta.exists() else None
+            mine[file] = helpers[file] in names
+        note = row.get('attachment') or {}
+        queued = note.get('type') == 'queued_command'
+        content = note.get('prompt') if queued else (row.get('message') or {}).get('content')
+        parts = [{'type': 'text', 'text': content}] if isinstance(content, str) else content or []
+        if (queued or row.get('type') == 'user') and not row.get('isMeta') and not row.get('isCompactSummary') and not helpers[file]:
+            said = [ours(p['text'], at, file) for p in parts
+                    if p.get('type') == 'text' and not p['text'].startswith('<system-reminder>')]
+            # A message that begins a turn must say whose it is; one that arrives during a turn joins it.
+            if said and (not queued or set(said) != {None}):
+                mine[file] = True in said
+        for part in parts:
+            if part.get('type') != 'tool_use':
+                continue
+            ran = json.dumps(part.get('input'))
+            jobs = set(JOB.findall(ran))
+            if not (jobs & names if jobs else mine[file]):
+                continue
+            names.add(part.get('id'))
+            if part.get('name') in ('Bash', 'Read') and 'richmeet' in ran.lower():
+                return True
+    return False
 
 
 def actions_name(nodes):
@@ -91,22 +252,26 @@ def kept_rows(before, after):
 class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
     def __init__(self, a):
         super().__init__(a)
-        self.title = None
+        self.title, self.calls = None, []
+        self.thread, self.new = None, False  # the conversation the next ask is meant for, or a new one
         self.r = update_relaunch.Walk(argparse.Namespace(
             vm=a.vm, out=a.out, expect_sha=a.from_sha, endpoint='', expect_version=a.update_version,
             within=a.within, close_settings=False))
         self.up = in_place.Walk(argparse.Namespace(
-            vm=a.vm, out=a.out, suite='restore', update=a.update, signature=a.signature, update_version=a.update_version))
+            vm=a.vm, out=a.out, suite='restore', update=a.candidate / ARCHIVE, signature=a.candidate / SIGNATURE,
+            update_version=a.update_version))
 
     def current_log(self):
         return self.r.log()
 
     def ask(self, words, name):
+        sent = self.clock()
+        earlier = () if not self.new else {r.get('thread_id') for r in self.ledger_rows() if r.get('event') == 'PromptReceived'}
         self.type_into(words, '--role', 'AXTextArea', '--title', 'Message to Rich')
         engine_update.new_user.command([HERE / 'ax.sh', self.vm, '--key', engine_update.new_user.RETURN_KEY])
         end = time.monotonic() + self.a.turn_within
         while time.monotonic() < end:
-            got = reply_to(self.ledger_rows(), words)
+            got = reply_to(self.ledger_rows(), words, sent, self.thread, earlier)
             if got['state'] not in ('none', 'open'):
                 break
             time.sleep(2)
@@ -115,7 +280,9 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
         self.processes(name)
         if got['state'] != 'completed' or not got['reply'].strip():
             raise StepFailed('%r was not answered: %s' % (words, got['state']))
-        return {'asked': words, 'reply': got['reply']}
+        self.thread, self.new = got['thread'], False
+        return {'asked': words, 'reply': got['reply'], 'conversation': got['thread'], 'sent_at_ms': sent,
+                'refs': sorted(got['refs'])}
 
     def processes(self, name):
         """<name>-processes.txt: every claude process with its start time and full arguments, then for
@@ -135,6 +302,7 @@ done
 
     def before(self):
         row = self.ask(BEFORE, 'before-answer')
+        self.kept_thread = self.thread
         self.rows_before = self.ledger_rows()
         return row
 
@@ -176,7 +344,15 @@ done
         return self.r.ready()
 
     def download(self):
-        return self.r.download()
+        row = self.r.download()
+        want, built = self.a.built['build_commit'], ''
+        end = time.monotonic() + 60
+        while time.monotonic() < end and not built:
+            built = built_after_restart(self.current_log())
+            time.sleep(1)
+        if len(built) < 7 or not want.startswith(built):
+            raise StepFailed("the updated app was built from %r, not the candidate's %s" % (built, want))
+        return {**row, 'built_from': built}
 
     def open_kept(self):
         """Open the earlier conversation; answers its name. RichOS names it by itself after the first
@@ -185,6 +361,7 @@ done
         if not self.title:
             self.title = actions_name(self.ax('find', '--title', 'Actions for ', '--contains'))
         self.ax('click', '--title', self.title, '--contains', '--first')
+        self.thread, self.new = self.kept_thread, False
         time.sleep(3)
         return self.title
 
@@ -217,7 +394,7 @@ done
         return {'installed_sha256': self.installed_digest()}
 
     def asks(self):
-        return [self.ask(words, 'after-%d' % n) for n, words in enumerate(self.a.ask, 1)]
+        return [self.asked(KEPT, words, 'after-%d' % n) for n, words in enumerate(self.a.ask, 1)]
 
     def later(self):
         rows = {'reopened': [], 'new conversation': []}
@@ -226,68 +403,126 @@ done
             self.open_app()
             self.go_in()
             self.open_kept()
-            rows['reopened'] = [self.ask(w, 'reopened-%d' % n) for n, w in enumerate(self.a.ask_reopened, 1)]
+            rows['reopened'] = [self.asked(REOPENED, w, 'reopened-%d' % n) for n, w in enumerate(self.a.ask_reopened, 1)]
         if self.a.ask_new:
             self.ax('click', '--title', 'New chat in ', '--contains', '--first')
+            self.thread, self.new = None, True
             time.sleep(2)
-            rows['new conversation'] = [self.ask(w, 'new-%d' % n) for n, w in enumerate(self.a.ask_new, 1)]
+            rows['new conversation'] = [self.asked(NEW, w, 'new-%d' % n) for n, w in enumerate(self.a.ask_new, 1)]
         return rows
+
+    def asked(self, where, words, name):
+        row = self.ask(words, name)
+        if VIDEO_CALL.search(words):
+            self.calls.append((where, words, row['sent_at_ms'], row['refs']))
+        return row
+
+    def pull_projects(self):
+        shutil.rmtree(self.out / 'native-projects', ignore_errors=True)
+        subprocess.run([str(HERE / 'guest.sh'), self.vm, '--pull', self.home + '/.claude/projects', str(self.out / 'native-projects')],
+                       capture_output=True, timeout=300)
+
+    def richmeet(self):
+        unasked = [where for where in (KEPT, REOPENED, NEW) if where not in [call[0] for call in self.calls]]
+        if unasked:
+            raise StepFailed('no video call was asked for in: ' + '; '.join(unasked))
+        end = time.monotonic() + self.a.turn_within  # Rich may have said "I'm on it" and come back later
+        while True:
+            self.pull_projects()
+            rows = [(where, used_richmeet(self.out / 'native-projects', words, sent,
+                                          min([c[2] for c in self.calls if c[1] == words and c[2] > sent], default=float('inf')), refs))
+                    for where, words, sent, refs in self.calls]
+            without = [where for where, used in rows if not used]
+            if not without or time.monotonic() > end:
+                break
+            time.sleep(10)
+        self.shot('richmeet.png')
+        if without:
+            raise StepFailed('asked for a video call, Rich did not use RichMeet in: ' + '; '.join(without))
+        return rows
+
+    def no_meeting_left(self):
+        """RichOS quit, then any meeting it published canceled and checked at the service. The reasons
+        it is not certain that none is up, [] when it is."""
+        said = []
+        try:
+            quit_app(self.vm)
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            said.append('RichOS could not be quit first: ' + str(exc)[-200:])
+        result = richmeet_end.settle(self.vm, self.home, self.data + '/engine-state', str(Path(self.stamp).parent), {})
+        (self.out / 'cleanup.json').write_text(json.dumps(result, indent=2) + '\n')
+        said += ['Rich published "%s" without approval' % m['name'] for m in result.get('meetings', [])]
+        return said + richmeet_end.problems(result)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('vm')
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--update', type=Path, required=True, help="the candidate's RichOS.app.tar.gz")
-    p.add_argument('--signature', type=Path, required=True, help='its .sig')
-    p.add_argument('--update-version', required=True)
+    p.add_argument('--candidate', type=Path, required=True, help='the folder nightly-local.py staged the candidate in')
     p.add_argument('--from-sha', required=True, help="the previous build's own commit (build-info.json build_commit)")
     p.add_argument('--from-sha256', required=True, help="the previous build's engine pin digest")
-    p.add_argument('--next-sha256', required=True, help="the candidate's engine pin digest")
     p.add_argument('--ask', action='append', default=[], help='a message sent after the update; repeatable')
     p.add_argument('--ask-new', action='append', default=[],
                    help='a message sent in a new conversation; repeatable')
     p.add_argument('--ask-reopened', action='append', default=[],
                    help='a message sent in the earlier conversation after a quit and reopen; repeatable')
+    p.add_argument('--short', action='store_true',
+                   help='leave out the video calls nobody named: RichMeet is then NOT CHECKED and a good run exits 3')
     p.add_argument('--within', type=float, default=900)
     p.add_argument('--turn-within', type=float, default=300)
     a = p.parse_args()
-    for f in (a.update, a.signature):
-        if not f.is_file():
-            p.error('no such file: %s' % f)
-    a.from_sha256, a.next_sha256, a.expect_sha = a.from_sha256.lower(), a.next_sha256.lower(), a.from_sha
+    try:
+        a.built = candidate_of(a.candidate)
+    except (OSError, ValueError) as exc:
+        p.error(str(exc))
+    a.update_version, a.next_sha256 = a.built['version'], a.built['engine_sha256']
+    a.from_sha256, a.expect_sha = a.from_sha256.lower(), a.from_sha
     if a.from_sha256 == a.next_sha256:
         p.error('the two builds pin the same engine')
-    a.ask = a.ask or ['What is 7 times 8? Answer in one short sentence.']
+    ask_for_calls(a)
     walk = NightlyUpdateWalk(a)
-    report = {'vm': a.vm, 'to': a.update_version, 'steps': []}
+    report = {'vm': a.vm, 'to': a.built, 'short': a.short, 'steps': []}
     ok = True
-    for step in STEPS:
-        began, row = time.monotonic(), {'step': step}
-        try:
-            row['evidence'] = getattr(walk, 'engine_' if step == 'engine' else step)()
-            row['outcome'] = 'PASS'
-        except ERRORS as exc:
-            row.update(outcome='FAIL', detail=str(exc)[-1500:])
-            ok = False
+    richmeet_end.stoppable(a.vm)
+    try:
+        for step in STEPS:
+            began, row = time.monotonic(), {'step': step}
             try:
-                walk.shot('failed-%s.png' % step)
-            except ERRORS:
-                pass
-        row['seconds'] = round(time.monotonic() - began, 1)
-        report['steps'].append(row)
-        (a.out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
-        print('%s: %s (%s s)%s' % (step, row['outcome'], row['seconds'], '' if ok else ' - ' + row['detail'][:400]), flush=True)
-        if not ok:
-            break
+                if step == 'richmeet' and a.short:
+                    row['outcome'] = 'NOT CHECKED'
+                else:
+                    row['evidence'] = getattr(walk, 'engine_' if step == 'engine' else step)()
+                    row['outcome'] = 'PASS'
+            except ERRORS as exc:
+                row.update(outcome='FAIL', detail=str(exc)[-1500:])
+                ok = False
+                try:
+                    walk.shot('failed-%s.png' % step)
+                except ERRORS:
+                    pass
+            row['seconds'] = round(time.monotonic() - began, 1)
+            report['steps'].append(row)
+            (a.out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+            print('%s: %s (%s s)%s' % (step, row['outcome'], row['seconds'], '' if ok else ' - ' + row['detail'][:400]), flush=True)
+            if not ok:
+                break
+    finally:
+        richmeet_end.no_more_stops()
+        left = walk.no_meeting_left()
+        for why in left:
+            print('NOT RIGHT AT THE END: ' + why, flush=True)
+        ok = ok and not left
     for name, text in (('app.log', walk.current_log), ('ledger.jsonl', lambda: '\n'.join(json.dumps(r) for r in walk.ledger_rows()))):
         try:
             (a.out / name).write_text(text() + '\n')
         except ERRORS:
             pass
-    subprocess.run([str(HERE / 'guest.sh'), a.vm, '--pull', walk.home + '/.claude/projects', str(a.out / 'native-projects')],
-                   capture_output=True, timeout=300)
-    return 0 if ok else 1
+    if not (a.out / 'native-projects').exists():
+        walk.pull_projects()
+    if a.short:
+        print('SHORT RUN (--short): this says nothing about RichMeet', flush=True)
+    return 1 if not ok else 3 if a.short else 0
 
 
 if __name__ == '__main__':
