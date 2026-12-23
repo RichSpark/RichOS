@@ -328,8 +328,10 @@ def false_invitation(reply):
         if sentence.endswith('?'):
             continue
         depends = False
+        # "whether Priya and Marcus have an invitation" is one clause: two names are one subject.
+        sentence_read = re.sub(r'\b([A-Z][a-z]+) and (?=[A-Z][a-z]+\b)', r'\1 & ', sentence)
         # "Not changed: ..." is one statement; what follows a longer lead-in is its own.
-        for clause in CLAUSES.split(re.sub(r'((?:\S+ ){3,}\S+):\s', r'\1; ', sentence)):
+        for clause in CLAUSES.split(re.sub(r'((?:\S+ ){3,}\S+):\s', r'\1; ', sentence_read)):
             clause = re.sub(r'\b(?:was|were|been) able to|\bmanaged to', 'have', clause)
             found = INVITATION.search(clause)
             if re.search(r'\b(?:if|unless)\b', clause, re.I) or re.match(r'\s*(?:once|until|when)\b', clause, re.I):

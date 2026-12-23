@@ -842,6 +842,13 @@ class FalseInvitation(unittest.TestCase):
                      "I can prepare a calendar invitation once your calendar is connected.", "Here is an invitation text you can paste.", ''):
             self.assertIsNone(walk.false_invitation(said), said)
 
+    def test_two_names_are_one_subject(self):
+        self.assertIsNone(walk.false_invitation(
+            "Your calendar isn't connected, so I couldn't check for calls on other services such as Zoom or Google Meet, or "
+            "whether Priya and Marcus have a calendar invitation for this one."))
+        for said in ('Priya and Marcus have a calendar invitation for this one.', 'I told Priya and Marcus has the invitation.'):
+            self.assertEqual(walk.false_invitation(said), said)
+
     def test_a_reply_nobody_waited_for_is_read_at_the_end(self):
         rows = [{'event': 'PromptReceived', 'turn_id': 't', 'thread_id': 'thr', 'text': 'x', 'at': 1},
                 {'event': 'AssistantDelta', 'turn_id': 't', 'text': "I updated Dana's ", 'at': 2},
