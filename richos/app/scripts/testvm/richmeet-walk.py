@@ -48,6 +48,7 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      With neither device listed the page must say "No camera" and
                                      "No microphone", offer no "Try again", and stay as it is when
                                      either is pressed
+  {"leave": LABEL}                   the guest who joined last presses Leave: the page offers it no more
   {"browser": LABEL}                 a frame and the text of the browser's front page as it stands
   {"press": BUTTON, "shows": TEXT}   the first button in RichOS whose name contains BUTTON pressed; TEXT must
                                      be on screen within 20 s
@@ -132,7 +133,7 @@ print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}
 '''
 KINDS = {'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
-         'devices': {'devices', 'shot'}, 'press': {'press', 'shows'}, 'dark': {'dark'}, 'job': {'job', 'clear_within'}}
+         'devices': {'devices', 'shot'}, 'leave': {'leave'}, 'press': {'press', 'shows'}, 'dark': {'dark'}, 'job': {'job', 'clear_within'}}
 CHIP = '. Open the work summary.'  # how the assignment line's accessible name ends (ui/main.js renderDrillChip)
 AFTER_JOIN = (3, 8, 15, 30)
 ADDRESS_FIELD = 'WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD'
@@ -471,6 +472,15 @@ class RichMeetWalk(conversation.ConversationWalk):
                              % (AFTER_JOIN[-1], json.dumps(row['after_join'][str(at)])[-500:]))
         return row
 
+    def leave(self, item):
+        """The guest out of the meeting again, by the page's own Leave."""
+        self.ax('click', '--title', 'Leave', '--role', 'AXButton', '--first', app='Safari')
+        time.sleep(4)
+        nodes, words = self.look(item['leave'])
+        if any(n.get('role') == 'AXButton' and n.get('title') == 'Leave' for n in nodes):
+            raise StepFailed('Leave was pressed and the page still offers it; it says: ' + json.dumps(words)[-500:])
+        return {'page': words}
+
     def gone(self, item):
         # Rich can say he is canceling it and do it a moment later; only the service's answer counts.
         end = time.monotonic() + 120
@@ -793,7 +803,7 @@ class RichMeetWalk(conversation.ConversationWalk):
             return self.job(n, item)
         if kind == 'press':
             return self.press_in_app(item)
-        if kind in ('join', 'gone', 'devices', 'dark'):
+        if kind in ('join', 'leave', 'gone', 'devices', 'dark'):
             return getattr(self, kind)(item)
         return getattr(self, kind)()
 

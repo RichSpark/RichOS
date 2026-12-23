@@ -926,8 +926,17 @@ class InTheApp(unittest.TestCase):
             with patch.object(walk.time, 'monotonic', side_effect=[0, 21]), self.assertRaisesRegex(walk.StepFailed, 'not on screen'):
                 w.press_in_app({'press': 'Open RichBrief settings', 'shows': 'Calendar'})
 
-    def test_the_plan_of_the_three_steps_is_checked(self):
-        problems = Plan.problems(self, [{'press': 'A', 'shows': 'B'}, {'dark': False}, {'job': 'x', 'clear_within': 60}])
+    def test_leave_must_take_the_guest_out(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.ax = Mock()
+        with patch.object(walk.time, 'sleep'):
+            w.look = Mock(return_value=([{'role': 'AXButton', 'title': 'Rejoin'}], ['AXStaticText: You left the meeting']))
+            self.assertEqual(w.leave({'leave': 'x'})['page'], ['AXStaticText: You left the meeting'])
+            w.look = Mock(return_value=([{'role': 'AXButton', 'title': 'Leave'}], []))
+            self.assertRaisesRegex(walk.StepFailed, 'still offers it', w.leave, {'leave': 'x'})
+
+    def test_the_plan_of_the_new_steps_is_checked(self):
+        problems = Plan.problems(self, [{'leave': 'x'}, {'press': 'A', 'shows': 'B'}, {'dark': False}, {'job': 'x', 'clear_within': 60}])
         self.assertEqual(problems, [])
         for bad in ({'press': 'A'}, {'dark': 'yes'}, {'job': 'x', 'clear_within': 0}, {'job': 'x', 'clear_within': True}):
             self.assertTrue(Plan.problems(self, [bad]), bad)
