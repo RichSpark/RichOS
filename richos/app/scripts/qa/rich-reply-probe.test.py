@@ -18,6 +18,12 @@ FAKE = r'''#!/usr/bin/env python3
 import json, os, re, sys, time
 from pathlib import Path
 argv = sys.argv[1:]
+if '--system-prompt' in argv:
+    # The judge of a check's `says`: one word about the conversation it is shown.
+    with open(os.environ['FAKE_LOG'] + '.judge', 'a') as log:
+        log.write(json.dumps([argv, sys.stdin.read()]) + '\n')
+    print(os.environ.get('FAKE_SAYS') or 'Yes.')
+    sys.exit(0)
 with open(os.environ['FAKE_LOG'], 'a') as log:
     log.write(json.dumps(argv) + '\n')
 message = json.loads(sys.stdin.readline())
@@ -65,6 +71,14 @@ if '--mcp-config' in argv:
     rich = Path(argv[argv.index('--plugin-dir') + 1]) / 'agents' / 'rich.md'
     with open(os.environ['FAKE_LOG'] + '.rich', 'a') as out:
         out.write(json.dumps([rich.read_text(), os.environ.get('ENABLE_TOOL_SEARCH')]) + '\n')
+if os.environ.get('FAKE_ASK') and '--mcp-config' in argv:
+    # A question card through the stand-in tool server, as Rich puts one up.
+    import subprocess
+    server = json.loads(Path(argv[argv.index('--mcp-config') + 1]).read_text())['mcpServers']['richos_questions']
+    call = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'ask', 'arguments': json.loads(os.environ['FAKE_ASK'])}}
+    subprocess.run([server['command'], *server['args']], input=json.dumps(call) + '\n', capture_output=True, text=True)
+    send({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'toolu_4',
+          'name': 'mcp__richos_questions__ask', 'input': json.loads(os.environ['FAKE_ASK'])}]}})
 if reply:
     send({'type': 'assistant', 'message': {'model': answering, 'content': [{'type': 'text', 'text': reply}]}})
 if os.environ.get('FAKE_READ'):
@@ -92,7 +106,14 @@ OWN = {'contexts': {'described': {'company_name': 'Harborline Supply', 'entity_i
                {'text': 'Now renew the insurance.', 'owner': 'rich', 'check': {'handoff': 'required'}}]},
            'answer-to-a-question': {'context': 'described', 'turns': [
                {'text': 'Rebuild the freight price list.', 'owner': 'rich', 'check': {'max_words': 9}},
-               {'text': 'By 6%.', 'owner': 'rich', 'check': {'handoff': 'required', 'handoff_since': 1}}]}}}
+               {'text': 'By 6%.', 'owner': 'rich', 'check': {'handoff': 'required', 'handoff_since': 1}}]},
+           # What the reply must mean, which its length and words cannot show.
+           'task-meant': {'context': 'described', 'turns': [
+               {'text': 'Compare our three freight carriers.', 'owner': 'stu', 'check': {'max_words': 4, 'says': 'The reply takes the job on.'}}]},
+           'which-carrier': {'context': 'described', 'turns': [
+               {'text': 'Book the cheaper carrier.', 'owner': 'rich', 'check': {'max_words': 10, 'must': ['\\?']}}]}}}
+CARD = {'questions': [{'text': 'Which carrier would you like us to use?', 'options': [
+    {'label': 'Lake States', 'description': 'Four-day delivery.'}, {'label': 'North Shore', 'description': 'Two-day delivery.'}]}]}
 
 
 class Probe(unittest.TestCase):
@@ -124,14 +145,15 @@ class Probe(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-    def own(self, case, reply, delegate='', cases=OWN, **fake):
+    def own(self, case, reply, delegate='', cases=OWN, judgments='', **fake):
         file = Path(self.dir.name) / 'cases.json'
         file.write_text(json.dumps(cases))
         env = dict(os.environ, HOME=str(self.home), TMPDIR=str(self.tmp), FAKE_LOG=str(self.log),
                    FAKE_REPLY=reply, FAKE_DELEGATE=delegate, **{'FAKE_' + key.upper(): value for key, value in fake.items()})
         return subprocess.run([sys.executable, str(TOOL), '--plugin', str(self.plugin), '--cases', str(file), '--case', case,
                                '--runs', '2', '--jobs', '2', '--json', str(Path(self.dir.name) / 'runs.jsonl'),
-                               '--model', 'fable', '--effort', 'xhigh', '--claude', str(self.claude)],
+                               '--model', 'fable', '--effort', 'xhigh', '--claude', str(self.claude)]
+                              + (['--judgments', judgments] if judgments else []),
                               capture_output=True, text=True, env=env, timeout=60)
 
     def test_on_it_with_nothing_handed_over_fails_and_with_the_handoff_recorded_passes(self):
@@ -274,6 +296,82 @@ class Probe(unittest.TestCase):
             {'text': 'Which carrier?', 'options': [{'label': 'Lake States', 'description': 'Stu will confirm availability.'}]}]}}]}
         self.assertEqual(probe.judge_check({'bad': ['\\bStu\\b'], 'must': ['Lake States']}, turn, {1: turn['calls']}),
                          ['has /\\bStu\\b/'])
+
+    def test_a_question_cards_words_count_toward_the_replys_length(self):
+        # "Which one?" is two words; with the card the user reads eighteen.
+        short = self.own('which-carrier', 'Which one?')
+        self.assertEqual(short.returncode, 0, short.stdout + short.stderr)
+        Path(self.dir.name, 'runs.jsonl').unlink()
+        carded = self.own('which-carrier', 'Which one?', ask=json.dumps(CARD))
+        self.assertEqual(carded.returncode, 1, carded.stdout + carded.stderr)
+        self.assertIn('18 words, at most 10', carded.stdout)
+        run = json.loads(Path(self.dir.name, 'runs.jsonl').read_text().splitlines()[0])
+        self.assertEqual(run['turns'][0]['words'], 18)
+
+    def test_a_reply_that_does_not_mean_what_the_check_says_is_a_miss(self):
+        # "No." is as short as "On it!": only a reader can tell them apart.
+        taken = self.own('task-meant', 'On it!')
+        self.assertEqual(taken.returncode, 0, taken.stdout + taken.stderr)
+        argv, shown = json.loads(Path(str(self.log) + '.judge').read_text().splitlines()[0])
+        self.assertEqual(argv[argv.index('--model') + 1], 'sonnet')
+        self.assertEqual(argv[argv.index('--tools') + 1], '')
+        self.assertIn('The user wrote:\nCompare our three freight carriers.', shown)
+        self.assertIn("On the user's screen in reply:\nOn it!", shown)
+        self.assertTrue(shown.endswith('Statement about the last reply: The reply takes the job on.'))
+        refused = self.own('task-meant', 'No.', says='no')
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertIn('does not say: The reply takes the job on.', refused.stdout)
+        unsure = self.own('task-meant', 'Hm.', says='Unknown.')
+        self.assertEqual(unsure.returncode, 1, unsure.stdout + unsure.stderr)
+        self.assertIn('the judge could not tell whether: The reply takes the job on.', unsure.stdout)
+        # A check that was never read is a miss, never a pass.
+        spec = importlib.util.spec_from_file_location('probe', TOOL)
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        self.assertEqual(probe.judge_check({'says': 'It is yes.'}, {'reply': 'No.', 'calls': []}, {1: []}),
+                         ['the judge could not tell whether: It is yes.'])
+
+    def test_the_judges_answers_are_kept_and_read_first(self):
+        memo = Path(self.dir.name) / 'judgments.jsonl'
+        first = self.own('task-meant', 'On it!', judgments=str(memo))
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        kept = [json.loads(line) for line in memo.read_text().splitlines()]
+        self.assertEqual([(k['answer'], k['judge'], k['statement']) for k in kept], [('yes', 'sonnet', 'The reply takes the job on.')])
+        asked = len(Path(str(self.log) + '.judge').read_text().splitlines())
+        self.assertEqual(asked, 1, 'two runs with the same reply ask once')
+        # The same reply again: the kept answer is used, even where the judge would now say no.
+        again = self.own('task-meant', 'On it!', judgments=str(memo), says='no')
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(len(Path(str(self.log) + '.judge').read_text().splitlines()), asked)
+
+    def test_only_the_first_handoff_of_a_request_reaches_stu(self):
+        def delegate(text):
+            request = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'delegate', 'arguments': {'text': text}}}
+            done = subprocess.run([sys.executable, str(TOOL), '--stand-in-tools', 'richos_status', str(self.log), 'harborline'],
+                                  input=json.dumps(request) + '\n', capture_output=True, text=True, timeout=60)
+            return json.loads(json.loads(done.stdout)['result']['content'][0]['text'])
+        # The app saves one handoff per request and answers the second call with the one it has.
+        self.assertEqual([delegate('Compare our carriers.')['already_saved'], delegate('Use the new renewal rate.')['already_saved']],
+                         [False, True])
+        calls = self.calls()
+        self.assertEqual([call.get('already_saved') for call in calls], [False, True])
+        spec = importlib.util.spec_from_file_location('probe', TOOL)
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        turn = {'reply': 'On it!', 'calls': calls}
+        self.assertEqual(probe.judge_check({'handoff': 'required', 'handoff_must': ['carriers']}, turn, {1: calls}), [])
+        self.assertEqual(probe.judge_check({'handoff': 'required', 'handoff_must': ['renewal rate']}, turn, {1: calls}),
+                         ['the handoff misses /renewal rate/'])
+        # What a `send` carries does reach Stu, and so does a record kept before this was written down.
+        sent = calls + [{'tool': 'send', 'accepted': True, 'arguments': {'text': 'Use the new renewal rate.'}}]
+        self.assertEqual(probe.judge_check({'handoff_must': ['renewal rate']}, {'reply': 'On it!', 'calls': sent}, {1: sent}), [])
+        older = [{'tool': 'delegate', 'arguments': {'text': 'Compare our carriers.'}}, {'tool': 'delegate', 'arguments': {'text': 'Renewal rate.'}}]
+        self.assertEqual(probe.judge_check({'handoff': 'required', 'handoff_must': ['renewal rate']}, {'reply': 'On it!', 'calls': older}, {1: older}),
+                         ['the handoff misses /renewal rate/'])
+        # A handoff the routing step saved before the turn: nothing Rich hands over again reaches Stu.
+        routed = [{'tool': 'delegate', 'accepted': True, 'already_saved': True, 'arguments': {'text': 'Compare our carriers.'}}]
+        self.assertEqual(probe.judge_check({'handoff': 'required'}, {'reply': 'On it!', 'calls': routed}, {1: routed}),
+                         ['nothing was handed over'])
 
     def test_several_built_in_cases_run_in_one_call_each_named(self):
         twice = self.probe('handoff-note,handoff-note', 'On it.')

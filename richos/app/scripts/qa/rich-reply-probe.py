@@ -5,6 +5,7 @@
                       [--claude PATH] [--keep DIR]
   rich-reply-probe.py --plugin DIR --cases FILE [--case NAME[,NAME...]] [--runs N] [--jobs N]
                       [--model ALIAS] [--effort LEVEL] [--json FILE] [--claude PATH] [--keep DIR]
+                      [--judge ALIAS] [--judgments FILE]
 
 Rich's behavior lives in instruction files (`engine/app/agents/rich.md`, CEO §124), so a defect
 in what he writes is fixed in that text and proved against the real model, not in app code. This
@@ -46,6 +47,7 @@ repository. Its shape:
                  "owner": "rich",          "stu": the routing step saved the handoff before the turn
                  "from": "user",           "stu": the text arrives as Stu's report to Rich
                  "check": {"max_words": 15, "min_words": 1, "must": ["regex"], "bad": ["regex"],
+                           "says": "The reply takes the job on.",
                            "handoff": "required", "handoff_since": 1, "handoff_must": ["regex"]}}]}}}
 
 These runs get stand-ins for the app's own tools (`delegate`, `send`, `background_work`, `ask`
@@ -54,10 +56,22 @@ and the onboarding saves), which answer in the real tools' shape and record ever
 when a `delegate` call the stand-in accepted (the app refuses an empty one) was made in this
 turn, or since turn `handoff_since` when the request began in an earlier turn of the
 conversation; a handoff made for an earlier, different request never counts. `"forbidden"`
-fails when one was made in this turn. `handoff_must` is matched against everything handed or
-sent to Stu in those turns; `must` and `bad` against the reply and any question card Rich put
-up, its options included; the word limits count the reply. A checked reply with no words and no card on screen is a
-miss, whatever was handed over. A turn with no check is played and not judged. They run
+fails when one was made in this turn. `handoff_must` is matched against what reached Stu in
+those turns: every `send`, and of a turn's `delegate` calls the first one only, because the app
+saves one handoff per request and answers a second call with the one it has (`already_saved`),
+as it does for a request the routing step saved. `must` and `bad` are matched against what the
+user sees, the reply and any question card Rich put up with its options, and the word limits
+count the same. A checked reply with no words and no card on screen is a miss, whatever was
+handed over.
+
+Words and patterns cannot tell "On it!" from "No.", or "Use affect." from "Use effect, never
+affect.": `says` is a statement that must be true of the reply, read by a model (--judge,
+Sonnet unless named) that is shown the conversation as the user saw it and answers yes, no or
+unknown. Only yes passes; read the misses, a judge can be wrong. --judgments FILE keeps every
+answer and is read first, so a kept run judged again asks nothing twice and can be judged again
+later without a model.
+
+A turn with no check is played and not judged. They run
 without Bash and cannot read `~/myrichos`: this Mac is not the user's. --jobs runs that many
 conversations at once and --json appends one line per run with every reply, its length, the
 tool calls and, read from Claude Code's own record of the session, the model and effort that
@@ -83,6 +97,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -232,8 +247,8 @@ def stand_in_answer(name, arguments, already_saved, entity):
 
 def stand_in_server(server, log, entity='company'):
     """`--stand-in-tools SERVER LOG [ENTITY]`: one of the app's tool servers over stdio, every call
-    appended to LOG with whether it was accepted. A file LOG.saved means the routing step saved
-    this turn's handoff already."""
+    appended to LOG with whether it was accepted. A file LOG.saved means this turn's handoff is
+    saved already, by the routing step or by an earlier `delegate` call of the turn."""
     for line in sys.stdin:
         try:
             message = json.loads(line)
@@ -249,10 +264,16 @@ def stand_in_server(server, log, entity='company'):
             result = {'tools': STAND_INS[server]}
         elif method == 'tools/call':
             name, arguments = message['params']['name'], message['params'].get('arguments') or {}
-            answer = stand_in_answer(name, arguments, Path(log + '.saved').exists(), entity)
+            already_saved = Path(log + '.saved').exists()
+            answer = stand_in_answer(name, arguments, already_saved, entity)
             refused = isinstance(answer, str)
+            call = {'server': server, 'tool': name, 'arguments': arguments, 'accepted': not refused}
+            if name == 'delegate' and not refused:
+                # One handoff per request (session_tools.rs find_handoff): the next call gets this one back.
+                call['already_saved'] = already_saved
+                Path(log + '.saved').write_text('')
             with open(log, 'a') as out:
-                out.write(json.dumps({'server': server, 'tool': name, 'arguments': arguments, 'accepted': not refused}) + '\n')
+                out.write(json.dumps(call) + '\n')
             result = {'isError': refused, 'content': [{'type': 'text', 'text': answer if refused else json.dumps(answer)}]}
         else:
             result = {}
@@ -272,10 +293,10 @@ def load_cases(path):
         for turn in turns:
             check = turn.get('check') or {}
             unknown = (set(turn) - {'text', 'owner', 'from', 'check'}) | (
-                set(check) - {'max_words', 'min_words', 'must', 'bad', 'handoff', 'handoff_since', 'handoff_must'})
+                set(check) - {'max_words', 'min_words', 'must', 'bad', 'says', 'handoff', 'handoff_since', 'handoff_must'})
             if unknown or not isinstance(turn.get('text'), str) or turn.get('owner', 'rich') not in ('rich', 'stu') \
                     or turn.get('from', 'user') not in ('user', 'stu') or check.get('handoff') not in (None, 'required', 'forbidden') \
-                    or not isinstance(check.get('handoff_since', 1), int):
+                    or not isinstance(check.get('handoff_since', 1), int) or not isinstance(check.get('says', ''), str):
                 raise ValueError(f'{name}: a turn is not in the shape the usage text gives {sorted(unknown)}')
             for pattern in check.get('must', []) + check.get('bad', []) + check.get('handoff_must', []):
                 re.compile(pattern)
@@ -395,16 +416,95 @@ def word_count(reply):
     return len(re.findall(r'\S*\w\S*', reply))
 
 
-def judge_check(check, turn, calls_by_turn):
-    """Why a reply misses its check, as a list (empty: it passes). CALLS_BY_TURN is the
-    stand-in tool calls of each turn so far, by turn number; the turn's own are in turn['calls']."""
-    # A question card shows its question and each option's label and description.
+def on_screen(turn):
+    """What the user sees of a turn: the reply and every question card Rich put up, each with its
+    question and each option's label and description (ui/questions.js)."""
     cards = ['\n'.join([str(q.get('text', ''))] + [f"{o.get('label', '')}: {o.get('description', '')}" for o in q.get('options') or []
                                                    if isinstance(o, dict)])
-             for call in turn['calls'] if call['tool'] == 'ask' for q in call['arguments'].get('questions', []) if isinstance(q, dict)]
-    screen = '\n'.join([turn['reply']] + cards)
-    words, why = word_count(turn['reply']), []
-    if not words and not any(card.strip() for card in cards):
+             for call in turn['calls'] if call['tool'] == 'ask' and call.get('accepted', True)
+             for q in call['arguments'].get('questions', []) if isinstance(q, dict)]
+    return '\n'.join([turn['reply']] + cards).strip()
+
+
+def reached_stu(calls):
+    """The calls of one turn whose text reaches Stu: every `send`, and the first `delegate` unless
+    the handoff was saved before it. The app answers a second `delegate` for the same request with
+    the handoff it has, so what the second one carried reaches nobody."""
+    reached, first = [], True
+    for call in calls:
+        if not call.get('accepted', True) or not str(call['arguments'].get('text', '')).strip():
+            continue
+        if call['tool'] == 'send' or (call['tool'] == 'delegate' and first and not call.get('already_saved')):
+            reached.append(call)
+        first = first and call['tool'] != 'delegate'
+    return reached
+
+
+def as_seen(record):
+    """The conversation of RECORD's turns as the user saw it, for the model that reads a `says`."""
+    return '\n\n---\n\n'.join(
+        ('The team reported to the assistant (the user does not see this report)' if entry.get('from') == 'stu' else 'The user wrote')
+        + f':\n{entry["text"]}\n\nOn the user\'s screen in reply:\n{on_screen(entry) or "(nothing)"}' for entry in record)
+
+
+READER = ('You are shown a conversation between a user and their assistant and one statement about the '
+          "assistant's LAST reply. Answer with one word: yes when the statement is true of that reply, no when "
+          'it is false, unknown when the reply does not let you tell.')
+
+
+class Reader:
+    """A check's `says`, read by a model: yes, no or unknown. Answers are kept in MEMO (one JSON
+    line each) and read from it first, so the same reply is never read twice."""
+
+    def __init__(self, claude, model, memo=None):
+        self.claude, self.model, self.memo, self.lock, self.known = claude, model, memo, threading.Lock(), {}
+        if memo and Path(memo).is_file():
+            self.known = {row['key']: row['answer'] for row in map(json.loads, Path(memo).read_text().splitlines())}
+
+    def __call__(self, statement, conversation):
+        key = hashlib.sha256('\n'.join([self.model, statement, conversation]).encode()).hexdigest()
+        with self.lock:
+            known = self.known.get(key)
+            if known is None:   # mine to ask; a run that asks the same meanwhile waits for this answer
+                asking = self.known[key] = concurrent.futures.Future()
+        if known is not None:
+            return known if isinstance(known, str) else known.result()
+        try:
+            answer = self.ask(statement, conversation)
+        except Exception as error:
+            with self.lock:
+                del self.known[key]
+            asking.set_exception(error)
+            raise
+        with self.lock:
+            self.known[key] = answer
+            if self.memo:
+                with open(self.memo, 'a') as out:
+                    out.write(json.dumps({'key': key, 'answer': answer, 'judge': self.model, 'statement': statement}) + '\n')
+        asking.set_result(answer)
+        return answer
+
+    def ask(self, statement, conversation):
+        try:
+            done = subprocess.run([self.claude, '--print', '--model', self.model, '--setting-sources', '', '--tools', '',
+                                   '--disable-slash-commands', '--no-session-persistence', '--system-prompt', READER],
+                                  input=f'{conversation}\n\n---\n\nStatement about the last reply: {statement}',
+                                  capture_output=True, text=True, cwd=tempfile.gettempdir(), timeout=300)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError('the judge gave no answer in 300 s')
+        word = re.sub(r'\W', '', (done.stdout.split() or [''])[0]).lower()
+        if done.returncode or not word:
+            raise RuntimeError(f'the judge gave no answer ({(done.stderr or done.stdout).strip()[-200:]})')
+        return word if word in ('yes', 'no') else 'unknown'
+
+
+def judge_check(check, turn, calls_by_turn, said=None):
+    """Why a reply misses its check, as a list (empty: it passes). CALLS_BY_TURN is the
+    stand-in tool calls of each turn so far, by turn number; the turn's own are in turn['calls'].
+    SAID is the Reader's answer to the check's `says`."""
+    screen = on_screen(turn)
+    words, why = word_count(screen), []
+    if not words:
         why.append('nothing on screen')
     if words > check.get('max_words', words):
         why.append(f'{words} words, at most {check["max_words"]}')
@@ -412,11 +512,12 @@ def judge_check(check, turn, calls_by_turn):
         why.append(f'{words} words, at least {check["min_words"]}')
     why += [f'missing /{pattern}/' for pattern in check.get('must', []) if not re.search(pattern, screen, re.I)]
     why += [f'has /{pattern}/' for pattern in check.get('bad', []) if re.search(pattern, screen, re.I)]
-    # Only what reached Stu for THIS request: accepted calls with text, from the turn the
-    # request began in (this one unless the check says an earlier one).
+    if check.get('says') and said != 'yes':
+        why.append(('does not say: ' if said == 'no' else 'the judge could not tell whether: ') + check['says'])
+    # Only what reached Stu for THIS request, from the turn the request began in (this one unless
+    # the check says an earlier one).
     this = max(calls_by_turn, default=0)
-    handed = [call for number, calls in calls_by_turn.items() if number >= check.get('handoff_since', this) for call in calls
-              if call['tool'] in ('delegate', 'send') and call.get('accepted', True) and str(call['arguments'].get('text', '')).strip()]
+    handed = [call for number, calls in calls_by_turn.items() if number >= check.get('handoff_since', this) for call in reached_stu(calls)]
     if check.get('handoff') == 'required' and not any(call['tool'] == 'delegate' for call in handed):
         why.append('nothing was handed over')
     if check.get('handoff') == 'forbidden' and any(call['tool'] == 'delegate' for call in turn['calls']):
@@ -493,7 +594,7 @@ def run_case(args, case, root, n, name=''):
             played['calls'], seen = calls[seen:], len(calls)
             calls_by_turn[index + 1] = played['calls']
             entry = {'turn': index + 1, 'from': sender, 'owner': owner, 'text': turn['text'], 'reply': played['reply'],
-                     'words': word_count(played['reply']), 'tools': played['tools'], 'calls': played['calls'],
+                     'words': word_count(on_screen(played)), 'tools': played['tools'], 'calls': played['calls'],
                      'model': played['model'], 'seconds': played['seconds'], 'first_words_seconds': played['first_words_seconds']}
             if case.get('own'):
                 wrong = [m for m in played['answered_by'] if args.model.lower() not in m.lower()]
@@ -506,7 +607,8 @@ def run_case(args, case, root, n, name=''):
                     raise RuntimeError('Rich wrote nothing')
                 shown = ''.join('[Bash] %s\n' % c for c in played['commands']) + played['reply']
                 if turn.get('check'):
-                    entry['why'] = judge_check(turn['check'], played, calls_by_turn)
+                    said = args.reader(turn['check']['says'], as_seen(record)) if turn['check'].get('says') else None
+                    entry['why'] = judge_check(turn['check'], played, calls_by_turn, said)
                     shown = f'(turn {index + 1}, {entry["words"]} words{"; " + "; ".join(entry["why"]) if entry["why"] else ""}) ' + shown
                     verdict = ('FAIL' if entry['why'] or (verdict and verdict[0] == 'FAIL') else 'PASS',
                                shown if entry['why'] or not verdict or verdict[0] == 'PASS' else verdict[1])
@@ -534,6 +636,8 @@ def main():
     parser.add_argument('--effort', default='low')
     parser.add_argument('--claude', default=shutil.which('claude'))
     parser.add_argument('--keep', help='copy each run\'s session transcripts here')
+    parser.add_argument('--judge', default='sonnet', help='the model that reads a check\'s "says" (--cases only)')
+    parser.add_argument('--judgments', help='keep the judge\'s answers here and read them from here first (--cases only)')
     args = parser.parse_args()
     if not args.claude or not os.access(args.claude, os.X_OK):
         print('rich-reply-probe: no claude executable (use --claude)', file=sys.stderr)
@@ -541,6 +645,7 @@ def main():
     if not (Path(args.plugin) / 'agents' / 'rich.md').is_file():
         print(f'rich-reply-probe: {args.plugin} has no agents/rich.md', file=sys.stderr)
         return 2
+    args.reader = Reader(args.claude, args.judge, args.judgments)
     cases = CASES
     if args.cases:
         try:
