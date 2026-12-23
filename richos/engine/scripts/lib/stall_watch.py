@@ -1380,11 +1380,14 @@ def announce(state, stalls, problems, now, th, keep=""):
 #
 # WHAT IS DUE, every rule from the design and its review (Sage, richos-hq
 # 8ba32b71), and why:
+#   WHOSE: only the rows escalations.read_rows gives this process. In the app that
+#   is this conversation's own, whichever of its sessions raised them, plus host cleanup.
 #   FIRST WAKE, once per delivery key, when all of these hold:
 #     - raised (or reopened by an expired ack) AFTER this session started.
 #       The SessionStart block and the Stop hook own the backlog; a block over
 #       the host's 10,000-character cap would otherwise wake the lead at once
-#       and then every minute until it drained (Sage 6a).
+#       and then every minute until it drained (Sage 6a). In the app the host
+#       cleanup alarm has no notice of its own, so its backlog is told here.
 #     - it has not already reached this session's model
 #       (escalations.reached_scan / has_reached over the host transcript: the
 #       SessionStart block, a Stop delivery, an earlier monitor event).
@@ -1549,9 +1552,9 @@ def _esc_owner(src, reg, e, sid, cache):
         if any(w.get("path") and os.path.realpath(w["path"]) == real for w in r.get("workspaces") or []):
             matches.append(r)
     if len(matches) != 1:
-        # In the app another chat's registry partition holds neither the worktree nor the name:
-        # the session the row was raised in decides, while it runs (2026-10-30, second review
-        # of 5881747e5: chat B was told chat A's wait). An ended owner's row is still told here.
+        # No registration matches: the session the row was raised in decides, while it runs. An
+        # ended owner's row is still told here. (Another app conversation's row never gets this
+        # far, running or ended: escalations.read_rows.)
         owner = str(e.get("session_id") or "")
         if not owner or os.sep in owner:
             return "unknown"
@@ -1699,8 +1702,12 @@ def escalation_watch(src, now, sid, prev, th):
         w = woken.get(k)
         if w is None:
             since = _esc_since(e)
-            if since is None or since < start:
-                continue                   # the backlog: SessionStart's and the Stop hook's
+            # The backlog is SessionStart's and the Stop hook's, except this Mac's cleanup alarm
+            # in the app: no notice tells it there, so the one lead chosen above is told here,
+            # an alarm raised while RichOS was closed included.
+            if since is None or (since < start and not (
+                    e.get("teammate") == escalations.CLEANUP_ALARM and os.environ.get(host_child.LEAD_ENV))):
+                continue
             if escalations.has_reached(e, baseline, delivered):
                 woken[k] = {"first": now, "last": now, "count": 0, "bucket": e.get("bucket"),
                             "by": "reached the model before this monitor told it"}

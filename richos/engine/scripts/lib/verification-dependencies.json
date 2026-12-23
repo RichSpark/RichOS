@@ -4440,8 +4440,8 @@
     },
     "scripts/lib/escalations.py": {
       "source": "scripts/lib/escalations.py",
-      "sha256": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
-      "evidence": "All commands read/write JSONL ledger rows and render strings using standard-library code. Ledger, actor and session paths come from explicit arguments/environment; the fields command reads only the JSON file named by --file. No orchestration.config reader, subprocess or engine import.",
+      "sha256": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
+      "evidence": "All commands read/write JSONL ledger rows and render strings using standard-library code. Ledger, actor and session paths come from explicit arguments/environment; the fields command reads only the JSON file named by --file. No orchestration.config reader, subprocess or engine import. Renewed 2026-12-23 (a row belongs to its app conversation): read_rows also takes the caller's conversation from the environment (RICHOS_APP_ENTITY, RICHOS_APP_THREAD, RICHOS_APP_STATE) and, for a row that names no conversation, reads the host's evidence/<session>/binding.json as data under RICHOS_APP_STATE or the app's folder under HOME. No configuration key, import or subprocess is added.",
       "keys": [],
       "edges": []
     },
@@ -14669,8 +14669,8 @@
     },
     "scripts/lib/stall_watch.py#review-watch-helpers": {
       "source": "scripts/lib/stall_watch.py",
-      "sha256": "db436a744723580f6aad55343fce2a4241d8a9a520d9d3f5a61406c4e5ca841c",
-      "evidence": "Added 2026-10-09 (second review slice 4) for review_watch.py, which imports this module and uses its helpers; the --notice path stays bound by scripts/lib/stall_watch.py#notice. Module load: standard-library imports, the sibling imports resource_waits and escalations (neither reads configuration at import), constants. Helpers review_watch.py calls: hhmm, _env_float, _read_json/_write_json (JSON state files it names), _load (a module by fixed path, None when absent), Sources(engine_root) (loads mega-lander/workspaces.py by fixed path, loads richos/app/scripts/lib/proof_slots.py beside the engine without calling it, imports sibling agent_hold.py without calling it; reserve.py is loaded only by cpu_busy, which review_watch never calls), thresholds (environment STALL_WATCH_SILENT_MINUTES, STALL_WATCH_SELF_WAIT_MINUTES, STALL_WATCH_REPEAT_MINUTES and, through resource_waits.wait_minutes, RICHOS_RESOURCE_WAIT_MINUTES), _git_last_commit (git log -1 in the workspace), _transcript (workspaces.platform_agent_transcript), _try_lock/lock_held (flock on a named file), and in the monitor loop only session_alive_check (ps) and _nap. No orchestration.config read and no engine execution. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive.",
+      "sha256": "88de7909e7cf6e8d12daddfefbf8b608ba79726ac03509831cda03f3a711f13e",
+      "evidence": "Added 2026-10-09 (second review slice 4) for review_watch.py, which imports this module and uses its helpers; the --notice path stays bound by scripts/lib/stall_watch.py#notice. Module load: standard-library imports, the sibling imports resource_waits and escalations (neither reads configuration at import), constants. Helpers review_watch.py calls: hhmm, _env_float, _read_json/_write_json (JSON state files it names), _load (a module by fixed path, None when absent), Sources(engine_root) (loads mega-lander/workspaces.py by fixed path, loads richos/app/scripts/lib/proof_slots.py beside the engine without calling it, imports sibling agent_hold.py without calling it; reserve.py is loaded only by cpu_busy, which review_watch never calls), thresholds (environment STALL_WATCH_SILENT_MINUTES, STALL_WATCH_SELF_WAIT_MINUTES, STALL_WATCH_REPEAT_MINUTES and, through resource_waits.wait_minutes, RICHOS_RESOURCE_WAIT_MINUTES), _git_last_commit (git log -1 in the workspace), _transcript (workspaces.platform_agent_transcript), _try_lock/lock_held (flock on a named file), and in the monitor loop only session_alive_check (ps) and _nap. No orchestration.config read and no engine execution. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it.",
       "keys": [],
       "edges": [
         {
@@ -16452,8 +16452,8 @@
     },
     "scripts/lib/stall_watch.py#notice": {
       "source": "scripts/lib/stall_watch.py",
-      "sha256": "db436a744723580f6aad55343fce2a4241d8a9a520d9d3f5a61406c4e5ca841c",
-      "evidence": "--notice parses arguments and prints fixed text; its numbers are this file's constants or the STALL_WATCH_* and RICHOS_RESOURCE_WAIT_MINUTES environment overrides. It returns before the registry, the slot line or the CPU sampler is loaded. The module imports resource_waits.py, which reads no configuration at import. Renewed 2026-10-01: the module also imports escalations.py (the ESCALATION watch), which reads no configuration at import; --notice prints fixed text about it and reads neither the ledger nor any transcript. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive.",
+      "sha256": "88de7909e7cf6e8d12daddfefbf8b608ba79726ac03509831cda03f3a711f13e",
+      "evidence": "--notice parses arguments and prints fixed text; its numbers are this file's constants or the STALL_WATCH_* and RICHOS_RESOURCE_WAIT_MINUTES environment overrides. It returns before the registry, the slot line or the CPU sampler is loaded. The module imports resource_waits.py, which reads no configuration at import. Renewed 2026-10-01: the module also imports escalations.py (the ESCALATION watch), which reads no configuration at import; --notice prints fixed text about it and reads neither the ledger nor any transcript. Renewed 2026-10-20 (his team's watchers in the app): the module also imports host_child.py, which reads no configuration at import; only the --monitor --host-json path calls it (the environment RICHOS_WATCH_HOST and RICHOS_WATCH_LEAD and the lead file the latter names). Renewed 2026-10-31 (two-day cleanup O1.2): _silent reads the app gate's pause records under RICHOS_APP_STATE/quota-waits (app_quota_waits); neither --notice nor any helper review_watch.py calls reaches it. The terminal keep-alive helper imports only standard-library modules. These entry points do not read its monitor state or evaluate a keep-alive. Renewed 2026-12-23: escalation_watch tells the host cleanup alarm's backlog under RICHOS_WATCH_LEAD; neither --notice nor any helper review_watch.py calls reaches it.",
       "keys": [],
       "edges": [
         {
@@ -18248,7 +18248,7 @@
         "scripts/hooks/snapshot-agent-definitions.sh": "37080a33015c780667bacc7b8c92340da55bcd2a5022b2f37c3c5991003e7f3f",
         "scripts/hooks/session-start-escalations.sh": "ab5ded2d505e2b61f489b69bcfae85e017c005bfaa06c65e1bc4c4d9d6cea9ea",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
+        "scripts/lib/escalations.py": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
         "scripts/hooks/snapshot-enforcing-hooks.sh": "d28c6b04b151715df3d6b286784df5b83b95eb6f7ce1be8ffdd48fa9a2ab45da",
         "scripts/hooks/session-start-ci-surface.sh": "4008c254ef4c8ea491b6e59ba13c4c9abf7c67a777eb94e1b19a62a8a72dddbf",
         "scripts/lib/ci_pause.py": "f41e86ea2b1aaa036c92eb44ddcb2fe2a6880724162561a5e31b84d556758693",
@@ -18325,7 +18325,7 @@
         "scripts/hooks/session-start-stdin.test.sh": "7fe7fa956e36b6d93e4ed748fd4c57a96199cbde01bbce0d12567513d2fecd5f",
         "scripts/hooks/session-start-escalations.sh": "ab5ded2d505e2b61f489b69bcfae85e017c005bfaa06c65e1bc4c4d9d6cea9ea",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
+        "scripts/lib/escalations.py": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
         "scripts/hooks/snapshot-enforcing-hooks.sh": "d28c6b04b151715df3d6b286784df5b83b95eb6f7ce1be8ffdd48fa9a2ab45da",
         "scripts/hooks/session-start-ci-surface.sh": "4008c254ef4c8ea491b6e59ba13c4c9abf7c67a777eb94e1b19a62a8a72dddbf",
         "scripts/lib/ci_pause.py": "f41e86ea2b1aaa036c92eb44ddcb2fe2a6880724162561a5e31b84d556758693",
@@ -18530,7 +18530,7 @@
         "scripts/lib/ci-surface.py": "1f9db70f27901ad81502a653ef2bcf9e1a37a6cfde96ba4d69fe451bc38f23f4",
         "scripts/escalate.sh": "b3c8b3e5207d14ea166e6b39cf9bddf81895bd95374c472ecc62d7c6dad54b4a",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
+        "scripts/lib/escalations.py": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
         "scripts/owned-state-checks/staging-current.sh": "f1de2edf6f6a329bbcf0a8684bf998cad00f26d6f09ff79edc0538957ba677e9",
         "scripts/unlanded-branches-lint.sh": "c65f6be6da126b18127b28f36860c213c9649e843831ae4c0ee1f393cc52971f",
         "scripts/owned-state-checks/registered-executables.py": "cc79f6eed01ccc73a862f201bfae2257d7f36e305c183a6d3095a3a2b6202421",
@@ -19207,7 +19207,7 @@
         "scripts/lib/ci-surface.py": "1f9db70f27901ad81502a653ef2bcf9e1a37a6cfde96ba4d69fe451bc38f23f4",
         "scripts/escalate.sh": "b3c8b3e5207d14ea166e6b39cf9bddf81895bd95374c472ecc62d7c6dad54b4a",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
-        "scripts/lib/escalations.py": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
+        "scripts/lib/escalations.py": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
         "scripts/owned-state-checks/staging-current.sh": "f1de2edf6f6a329bbcf0a8684bf998cad00f26d6f09ff79edc0538957ba677e9",
         "scripts/unlanded-branches-lint.sh": "c65f6be6da126b18127b28f36860c213c9649e843831ae4c0ee1f393cc52971f",
         "scripts/lib/unlanded-branches.py": "2aa9d32b80809d78c10c9571a91c4bdbb58c7cf22197b6398fd1239b481b1810",
@@ -19508,7 +19508,7 @@
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
         "scripts/lib/cpu_guard.py": "a2ffcb1538ddd47a523a74a7fff453e7911c798c0b585f77ac2b303a600759a0",
         "scripts/hooks/owned-state.test.sh": "487d91383cd87f56a5e0b7c5a186aa4ba31a167a3e6559661b1df7f8a6562a5a",
-        "scripts/lib/escalations.py": "71dae88f354ed235bd9f7552e63941ac55841467eb396c2faf9db423cc628022",
+        "scripts/lib/escalations.py": "f0e97215fe9bec5f8f2948036d9804d3bd66f3982f594380836da3af0aae6b43",
         "scripts/escalate.sh": "b3c8b3e5207d14ea166e6b39cf9bddf81895bd95374c472ecc62d7c6dad54b4a",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",

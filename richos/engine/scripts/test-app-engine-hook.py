@@ -2,6 +2,7 @@
 """Synthetic tests of the exact desktop wrapper and canonical Stop analyzer."""
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -718,6 +720,133 @@ class DesktopHooks(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
         self.assertIn("A CLAIM IN THE FINAL MESSAGE CONTRADICTS THE REPOSITORY", result.stderr)
         self.assertIn("Worker is fixing", result.stderr)
+
+
+class NoticesBelongToTheirConversation(unittest.TestCase):
+    """A notice reaches only the conversation it belongs to (2026-12-23: a conversation of one
+    company was told, at a turn end, two escalations of a terminal session's teammate, and its
+    Rich tried to close them). Everything here goes through the real writer, the real Stop hook
+    and the real commands, over one HOME, as on one Mac."""
+
+    def setUp(self):
+        DesktopHooks.setUp(self)
+        for name in [n for n in self.env if n.startswith(("RICHOS_", "CLAUDE", "STALL_WATCH_"))
+                     and n not in ("CLAUDE_CONFIG_DIR",)]:
+            self.env.pop(name)
+        self.terminal = dict(self.env, CLAUDE_CONFIG_DIR=str(self.root / "home/.claude"))
+        self.acme = self.lease("acme", "thr_a", "11111111-aaaa-4000-8000-000000000001")
+        self.globex = self.lease("globex", "thr_b", "22222222-bbbb-4000-8000-000000000002")
+
+    def lease(self, entity, thread, session):
+        """The names engine_profile.rs `configure` puts on a lease, and the host's session binding."""
+        state = self.root / "home/Library/Application Support/com.richos.app/engine-state"
+        partition = hashlib.sha256(json.dumps([entity, thread], separators=(",", ":")).encode()).hexdigest()
+        bound = state / "evidence" / session
+        bound.mkdir(parents=True)
+        (bound / "binding.json").write_text(json.dumps(
+            {"session_id": session, "role": "rich", "entity_id": entity, "thread_id": thread}))
+        return {**self.env, "RICHOS_APP_STATE": str(state), "RICHOS_APP_SCOPE": str(self.scope),
+                "RICHOS_APP_ENTITY": entity, "RICHOS_APP_THREAD": thread, "RICHOS_SESSION_ID": session,
+                "RICHOS_WORKSPACES_DIR": str(state / "workspaces" / partition),
+                "RICHOS_AGENT_HOLD_DIR": str(state / "agent-hold"), "STALL_WATCH_STATE_DIR": str(state / "stall-watch"),
+                "RICHOS_ENGINE_ROOT": str(ENGINE), "RICHOS_ENTITY_ROOT": str(self.coordination),
+                "RICHOS_SA_ENTITY_ROOT": str(self.coordination), "RICHOS_SA_TEAMS_DIR": str(state / "teams"),
+                "CLAUDE_PROJECT_DIR": str(self.coordination)}
+
+    def escalate(self, env, *args):
+        return subprocess.run(["/bin/bash", str(ENGINE / "scripts/escalate.sh"), *args], env=env, text=True,
+                              capture_output=True, cwd=self.root, timeout=30)
+
+    def raised(self, env, teammate, title, **extra):
+        """A teammate's own Bash call: the lease's names plus the tags agent_hold.py exports."""
+        worker = dict(env, RICHOS_AGENT_OWNER="a0123456789abcdef", **extra)
+        if env.get("RICHOS_SESSION_ID"):
+            worker["RICHOS_AGENT_SESSION"] = env["RICHOS_SESSION_ID"]
+        done = self.escalate(worker, "raise", "--title", title, "--state", "proceeding", "--teammate", teammate,
+                             "--question", "Which of the two should " + title + " use?", "--worktree", str(self.root),
+                             "--no-record")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return next(word for word in done.stdout.split() if word.startswith("esc-"))
+
+    def turn_end(self, env, session=None):
+        """Everything one app turn end puts into the conversation, for the lead and the person."""
+        session = session or env["RICHOS_SESSION_ID"]
+        payload = {"session_id": session, "transcript_path": str(self.root / (session + ".jsonl")),
+                   "cwd": str(self.coordination), "prompt_id": "turn-1", "permission_mode": "bypassPermissions",
+                   "hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": "Done.",
+                   "background_tasks": [], "session_crons": []}
+        done = subprocess.run([sys.executable, str(ENGINE / "scripts/app-engine-hook.py")], input=json.dumps(payload),
+                              text=True, capture_output=True, env=env, timeout=60)
+        self.assertIn(done.returncode, (0, 2), done.stderr)
+        return done.stdout + (done.stderr if done.returncode == 2 else "")
+
+    def session_start(self, env, session):
+        done = subprocess.run(["/bin/bash", str(ENGINE / "scripts/hooks/session-start-escalations.sh")],
+                              input=json.dumps({"session_id": session, "hook_event_name": "SessionStart",
+                                                "source": "startup", "cwd": str(self.coordination)}),
+                              text=True, capture_output=True, timeout=30,
+                              env=dict(env, RICHOS_ENTITY_ROOT=str(self.coordination)))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_each_conversation_gets_its_own_escalations_and_no_other(self):
+        ids = {"acme": self.raised(self.acme, "worker-a", "the invoice draft"),
+               "globex": self.raised(self.globex, "worker-b", "the launch plan"),
+               "terminal": self.raised(self.terminal, "worker-t", "the release walk", CLAUDE_SESSION_ID="terminal-1")}
+
+        def only(owner, text, where):
+            self.assertIn(ids[owner], text, "%s: its own escalation is missing" % where)
+            for other in set(ids) - {owner}:
+                self.assertNotIn(ids[other], text, "%s was given the escalation of %s" % (where, other))
+            for name in {"worker-a", "worker-b", "worker-t"} - {{"acme": "worker-a", "globex": "worker-b",
+                                                                "terminal": "worker-t"}[owner]}:
+                self.assertNotIn(name, text, where)
+
+        for owner, env in (("acme", self.acme), ("globex", self.globex)):
+            only(owner, self.turn_end(env), owner + " at its turn end")
+            only(owner, self.session_start(env, env["RICHOS_SESSION_ID"]), owner + " at session start")
+            only(owner, self.escalate(env, "list").stdout, owner + " in the list")
+            # Its Rich closes its own and nobody else's, and is not shown a foreign one either.
+            for other in set(ids) - {owner}:
+                for command in (("show", ids[other]), ("ack", ids[other], "--disposition", "x" * 40)):
+                    refused = self.escalate(env, *command)
+                    self.assertEqual((refused.returncode, refused.stdout), (2, ""), refused.stderr)
+        # The terminal's next session still gets what the last one left, and no conversation's row.
+        only("terminal", self.session_start(self.terminal, "terminal-2"), "a later terminal session")
+        only("terminal", self.escalate(self.terminal, "list").stdout, "the terminal's list")
+        self.assertEqual(self.escalate(self.terminal, "ack", ids["acme"], "--disposition", "x" * 40).returncode, 2)
+        ledger = (self.root / "home/.claude/state/escalations.jsonl").read_text()
+        self.assertNotIn("EscalationAck", ledger)
+        for owner, env in (("acme", self.acme), ("globex", self.globex), ("terminal", self.terminal)):
+            closed = self.escalate(env, "ack", ids[owner], "--disposition", "Answered: use the second one of the two.")
+            self.assertEqual(closed.returncode, 0, closed.stderr)
+
+    def test_an_escalation_is_still_there_for_its_conversation_in_a_new_session(self):
+        """RichOS restarted, or the thread went on in a new session: another session id, the
+        same company and thread. Rows written before the ledger named the conversation too."""
+        new = self.raised(self.acme, "worker-a", "the invoice draft")
+        old = self.raised(self.acme, "worker-a", "the older question")
+        ledger = self.root / "home/.claude/state/escalations.jsonl"
+        rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+        for row in rows:
+            if row["id"] == old:
+                row.pop("conversation", None)
+        ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        again = dict(self.acme, RICHOS_SESSION_ID="33333333-aaaa-4000-8000-000000000003")
+        told = self.turn_end(again)
+        self.assertIn(new, told)
+        self.assertIn(old, told)
+        self.assertNotIn("esc-", self.turn_end(self.globex))
+        self.assertNotIn("esc-", self.escalate(self.terminal, "list").stdout)
+
+    def test_the_cleanup_alarm_is_no_conversations_notice_but_its_lead_can_close_it(self):
+        """stall_watch.py tells it to one live app lead (stall-watch.test.sh, HostCleanupOwner)."""
+        alarm = self.raised(self.terminal, "scratch-reaper", "the scheduled cleanup")
+        self.assertNotIn(alarm, self.turn_end(self.globex))
+        self.assertIn(alarm, self.session_start(self.terminal, "terminal-2"))
+        self.assertEqual(self.escalate(self.acme, "show", alarm).returncode, 0)
+        closed = self.escalate(self.acme, "ack", alarm, "--disposition", "Repaired; the next scheduled run is healthy.")
+        self.assertEqual(closed.returncode, 0, closed.stderr)
 
 
 if __name__ == "__main__":

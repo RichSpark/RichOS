@@ -443,6 +443,14 @@ class HostCleanupOwner(unittest.TestCase):
         self.live['older']='ended'
         self.assertTrue(self.look('newer')[0])
 
+    def test_an_issue_raised_while_richos_was_closed_still_reaches_the_one_lead(self):
+        """No turn-end or session-start notice tells it in the app, so the watcher tells its backlog too."""
+        later={'session_start':1793192400}
+        self.assertTrue(self.look('older',later)[0])
+        self.assertEqual(self.look('newer',later)[0],[])
+        self.issue=dict(self.issue,teammate='worker-a')
+        self.assertEqual(self.look('older',later)[0],[])
+
     def test_already_duplicated_notices_do_not_repeat_in_the_other_conversation(self):
         key=stall_watch.escalations.delivery_key(self.issue)
         old={'session_start':1,'woken':{key:{'first':1,'last':1,'count':1,'bucket':'new'}}}
@@ -620,7 +628,9 @@ check "R02  a ledger wait raised in chat A is told in chat A and never in chat B
 # recorded none and chat B was still woken (second review of 2c4842f14).
 new_state r3a
 R3_LEDGER="$SB/esc-r3.jsonl"
-R3_ROW="$(env -u CLAUDE_SESSION_ID RICHOS_ESCALATION_LEDGER="$R3_LEDGER" RICHOS_AGENT_SESSION="$SID" \
+R3A=(RICHOS_APP_ENTITY=company-a RICHOS_APP_THREAD=thread-a)
+R3B=(RICHOS_APP_ENTITY=company-b RICHOS_APP_THREAD=thread-b)
+R3_ROW="$(env -u CLAUDE_SESSION_ID "${R3A[@]}" RICHOS_ESCALATION_LEDGER="$R3_LEDGER" RICHOS_AGENT_SESSION="$SID" \
     python3 "$ENGINE/scripts/lib/escalations.py" raise --teammate echo-opus-wait \
     --worktree "$SB/repos/echo-opus-wait" --branch cc/echo-opus-wait --repo fixture --state proceeding \
     --title "Waiting for the test VM" --question "the test VM is held; when is it free" 2>&1)"
@@ -629,8 +639,8 @@ R3NOW=$(( $(date +%s) + 1500 ))
 # chat B finds chat A's session record there (workspaces.other_registries).
 R3H="$SB/r3-home"; mkdir -p "$R3H/state/workspaces"
 ln -s "$RICHOS_WORKSPACES_DIR" "$R3H/state/workspaces/chat-a"; ln -s "$REG_B" "$R3H/state/workspaces/chat-b"
-OUT_A="$(RICHOS_ESCALATION_LEDGER="$R3_LEDGER" STALL_WATCH_NOW=$R3NOW bash "$SW" --tick 2>&1)"
-OUT_B="$(RICHOS_ESCALATION_LEDGER="$R3_LEDGER" RICHOS_SESSION_ID="$SID_B" RICHOS_WORKSPACES_DIR="$REG_B" \
+OUT_A="$(env "${R3A[@]}" RICHOS_ESCALATION_LEDGER="$R3_LEDGER" STALL_WATCH_NOW=$R3NOW bash "$SW" --tick 2>&1)"
+OUT_B="$(env "${R3B[@]}" RICHOS_ESCALATION_LEDGER="$R3_LEDGER" RICHOS_SESSION_ID="$SID_B" RICHOS_WORKSPACES_DIR="$REG_B" \
          HOME="$R3H" RICHOS_APP_STATE="$R3H/state" \
          STALL_WATCH_STATE_DIR="$SB/state-r3b" STALL_WATCH_NOW=$R3NOW bash "$SW" --tick 2>&1)"
 check "R03  a wait raised by the real writer in the app is told in its own chat and never in another (neither as a WAIT nor as an escalation)" \
@@ -638,7 +648,10 @@ check "R03  a wait raised by the real writer in the app is told in its own chat 
         && has "$OUT_A" "Waiting for the test VM" \
         && ! has "$OUT_B" "[WAIT] echo-opus-wait" && ! has "$OUT_B" "Waiting for the test VM"; echo $?)" \
     "raise=$R3_ROW | ledger=$(cat "$R3_LEDGER" 2>&1) | chat A=$OUT_A | chat B=$OUT_B"
-# R03b: chat A has ended (its session record says so): chat B takes the escalation over.
+# R03b: chat A has ended (its session record says so). Its escalation waits for chat A: chat B
+# is another company's conversation and is never told it (2026-12-23), and a terminal is not
+# either; chat A's next session is told it (R03c). A terminal's own row still goes on to the
+# next terminal session (R03d).
 R3E="$SB/r3-home-ended"; mkdir -p "$R3E/state/workspaces/chat-a/sessions"
 ln -s "$REG_B" "$R3E/state/workspaces/chat-b"
 python3 - "$RICHOS_WORKSPACES_DIR/sessions/$SID.json" "$R3E/state/workspaces/chat-a/sessions/$SID.json" <<'PY'
@@ -647,11 +660,29 @@ rec = json.load(open(sys.argv[1]))
 rec["ended_at"] = "2026-10-30T08:00:00Z"
 json.dump(rec, open(sys.argv[2], "w"))
 PY
-OUT_B="$(RICHOS_ESCALATION_LEDGER="$R3_LEDGER" RICHOS_SESSION_ID="$SID_B" RICHOS_WORKSPACES_DIR="$REG_B" \
-         HOME="$R3E" RICHOS_APP_STATE="$R3E/state" \
-         STALL_WATCH_STATE_DIR="$SB/state-r3e" STALL_WATCH_NOW=$R3NOW bash "$SW" --tick 2>&1)"
-check "R03b the owning chat has ended: another chat is told its escalation" \
-    "$( has "$OUT_B" "Waiting for the test VM"; echo $?)" "chat B=$OUT_B"
+r3_look() { # <state dir name> [NAME=value ...]: one look of a session that never held the row
+    local state="$1"; shift
+    env RICHOS_ESCALATION_LEDGER="$R3_LEDGER" RICHOS_SESSION_ID="$SID_B" RICHOS_WORKSPACES_DIR="$REG_B" \
+        HOME="$R3E" STALL_WATCH_STATE_DIR="$SB/state-$state" STALL_WATCH_NOW=$R3NOW "$@" bash "$SW" --tick 2>&1
+}
+OUT_B="$(r3_look r3e "${R3B[@]}" RICHOS_APP_STATE="$R3E/state")"
+OUT_T="$(r3_look r3t)"
+check "R03b the owning chat has ended: no other chat and no terminal is told its escalation" \
+    "$( ! has "$OUT_B" "Waiting for the test VM" && ! has "$OUT_T" "Waiting for the test VM"; echo $?)" \
+    "chat B=$OUT_B | terminal=$OUT_T"
+OUT_A="$(r3_look r3n "${R3A[@]}" RICHOS_APP_STATE="$R3E/state")"
+check "R03c the same conversation in a new session is told it" \
+    "$( has "$OUT_A" "Waiting for the test VM"; echo $?)" "chat A again=$OUT_A"
+R3_LEDGER="$SB/esc-r3t.jsonl"
+env -u CLAUDE_SESSION_ID RICHOS_ESCALATION_LEDGER="$R3_LEDGER" RICHOS_AGENT_SESSION="$SID" \
+    python3 "$ENGINE/scripts/lib/escalations.py" raise --teammate echo-opus-wait \
+    --worktree "$SB/repos/echo-opus-wait" --state proceeding \
+    --title "Raised in a terminal" --question "which of the two should this use" >/dev/null 2>&1
+OUT_T="$(r3_look r3u)"
+OUT_B="$(r3_look r3v "${R3B[@]}" RICHOS_APP_STATE="$R3E/state")"
+check "R03d a terminal's row goes on to the next terminal session and to no app conversation" \
+    "$( has "$OUT_T" "Raised in a terminal" && ! has "$OUT_B" "Raised in a terminal"; echo $?)" \
+    "terminal=$OUT_T | chat B=$OUT_B"
 
 # --- W: other recorded waits ---------------------------------------------------
 new_registry w; new_state w

@@ -81,8 +81,33 @@ ledger would have hidden this defect rather than fixed it.
 Repository scoping is refused for the same class of reason. A femcboost seat
 landing work in richos worktrees is the NORMAL shape of this operation, not an
 edge; a notice that only reported escalations raised in the seat's own
-repository would hide the common case. Every outstanding escalation is
-reported, wherever it was raised. The volume that justifies this: two in a week.
+repository would hide the common case.
+
+===========================================================================
+WHOSE ESCALATION IT IS — one ledger, and each reader gets only its own
+===========================================================================
+The RichOS app keeps many conversations on one Mac, for different companies,
+and writes to this same ledger. Until 2026-12-23 every outstanding row went to
+every session, so a conversation of one company was told what a terminal
+session's worker had raised, and its lead tried to close it.
+
+A row raised in the app carries `conversation`: a digest of the company and
+thread the host launched the lease for (conversation_id), the same digest that
+names the conversation's workspace partition. It is not the session: the thread
+stays the same when RichOS restarts or the conversation goes on in a new
+session, so the row is still there for it. read_rows() is where the rule holds,
+for every reader at once:
+
+  in an app conversation  its own rows, whichever of its sessions raised them,
+                          and nothing else. Not a row it cannot attribute.
+  in a terminal           every row that no app conversation owns, so a later
+                          terminal session still gets what an earlier one left
+                          unanswered (the two days above).
+
+`ack` and `show` refuse a row the caller cannot see. The ONE exception is this
+Mac's own cleanup alarm (CLEANUP_ALARM), which no conversation raised: an app
+process can read and close it, and only stall_watch.py tells it there, to one
+live app lead. The turn-end and session-start notices leave it out in the app.
 
 ===========================================================================
 WHAT AN ESCALATION IS, AND THE FIELD THAT SEPARATES IT FROM A STALL
@@ -149,7 +174,7 @@ state change:
                       than the incident that caused this file to exist.
 
 Plus: the notice ledger is keyed per SESSION, so every new session re-announces
-every outstanding escalation from scratch. Silence about an escalation is only
+every outstanding escalation it owns from scratch. Silence about an escalation is only
 ever "still what I told you this session".
 
 ===========================================================================
@@ -175,7 +200,7 @@ DISPOSITION of at least 30 characters saying what was decided or done, because
 an ack with no disposition is a dismissal wearing a ledger row — the exact
 shape of the 251 waivers.
 
-Anyone can write an ack. Nothing here checks that the disposition is TRUE; a
+Anyone who can see the row can write an ack. Nothing here checks that the disposition is TRUE; a
 string match is not comprehension and this engine does not pretend otherwise.
 What is engineered out is an escalation that is never seen AT ALL, which is the
 failure that happened.
@@ -263,8 +288,79 @@ def ledger_path():
     return os.path.join(os.path.expanduser("~"), ".claude", "state", "escalations.jsonl")
 
 
+# This Mac's own cleanup alarm (disk-watchdog.py raises it). No conversation owns it.
+CLEANUP_ALARM = "scratch-reaper"
+
+
+def conversation_id(entity, thread):
+    """One app conversation, the same across its sessions and across restarts: the digest
+    that names its workspace partition (engine_profile.rs workspace_state, app.py folder)."""
+    return hashlib.sha256(json.dumps([entity, thread], separators=(",", ":"),
+                                     ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def conversation():
+    """The app conversation this process runs in, "" in an app process that names none,
+    None in a terminal. The app sets these names on every lease and nothing else does
+    (engine_profile.rs configure); a worker's commands and every hook inherit them."""
+    entity = (os.environ.get("RICHOS_APP_ENTITY") or "").strip()
+    thread = (os.environ.get("RICHOS_APP_THREAD") or "").strip()
+    if entity and thread:
+        return conversation_id(entity, thread)
+    return "" if thread or (os.environ.get("RICHOS_APP_STATE") or "").strip() else None
+
+
+def conversation_of(row, seen=None):
+    """The app conversation that owns this row, or "" when none does. A row written before
+    `conversation` existed is attributed through the host's own record of its session."""
+    if row.get("conversation"):
+        return str(row["conversation"])
+    sid = str(row.get("session_id") or "")
+    if not sid or os.sep in sid or sid.startswith("."):
+        return ""
+    seen = {} if seen is None else seen
+    if sid not in seen:
+        seen[sid] = ""
+        for state in (os.environ.get("RICHOS_APP_STATE") or "",
+                      os.path.join(os.path.expanduser("~"), "Library", "Application Support",
+                                   "com.richos.app", "engine-state")):
+            try:
+                with open(os.path.join(state, "evidence", sid, "binding.json"), encoding="utf-8") as fh:
+                    bound = json.load(fh)
+                seen[sid] = conversation_id(bound["entity_id"], bound["thread_id"])
+                break
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    return seen[sid]
+
+
+def visible(row, seen=None):
+    """May this process see (and close) this escalation? See WHOSE ESCALATION IT IS."""
+    here, owner = conversation(), conversation_of(row, seen)
+    if here is None:
+        return not owner
+    return bool(here and owner == here) or row.get("teammate") == CLEANUP_ALARM
+
+
 def read_rows(path=None):
-    """Every row, in file order. A malformed line is SKIPPED and COUNTED.
+    """The rows this process may see, in file order (see `visible`), as read_all gives them."""
+    rows, bad = read_all(path)
+    if rows is not None:
+        seen = {}
+        rows = [r for r in rows if r.get("event") != "Escalation" or visible(r, seen)]
+    return rows, bad
+
+
+def notice_rows(rows):
+    """What the turn-end and session-start notices may tell: in the app the cleanup alarm
+    is stall_watch.py's to tell, to one lead."""
+    if conversation() is None:
+        return rows
+    return [r for r in rows if r.get("teammate") != CLEANUP_ALARM]
+
+
+def read_all(path=None):
+    """Every row of every owner, in file order. A malformed line is SKIPPED and COUNTED.
 
     Returns (rows, malformed_count), or (None, 0) when the ledger exists and
     cannot be read. UNREADABLE IS NOT EMPTY: a reader that returned an empty
@@ -473,7 +569,7 @@ def build_row(args, when=None):
         "tried": (args.tried or "").strip(),
         "meanwhile": (args.meanwhile or "").strip(),
         "record": (args.record or "").strip(),
-        # The chat that owns this row, in stall_watch's order: a worker's session tag
+        # The session that raised this row, in stall_watch's order: a worker's session tag
         # (agent_hold exports it on every worker Bash call), the app lead's session, then the
         # terminal's. Without it a wait raised in the app woke every chat.
         "session_id": (args.session or os.environ.get("RICHOS_AGENT_SESSION", "")
@@ -481,6 +577,9 @@ def build_row(args, when=None):
                        or os.environ.get("CLAUDE_SESSION_ID", "") or "").strip(),
         "actor": _actor(),
     }
+    owner = conversation()
+    if owner and teammate != CLEANUP_ALARM:
+        row["conversation"] = owner
     needs = (getattr(args, "needs", "") or "").strip()
     if needs:
         # Only when given: a row without it is exactly the row it always was.
@@ -1099,6 +1198,15 @@ def cmd_raise(args):
     return 0
 
 
+def refuse_foreign(rows, rid):
+    """Say so and return True when `rid` belongs to somebody else (`visible`)."""
+    if any(r.get("event") == "Escalation" and str(r.get("id")) == rid and not visible(r) for r in rows):
+        sys.stderr.write("escalations: %s was not raised by this conversation's teammates. It is not "
+                         "yours to read or close. Nothing appended.\n" % rid)
+        return True
+    return False
+
+
 def cmd_ack(args):
     d = (args.disposition or "").strip()
     if len(d) < MIN_DISPOSITION:
@@ -1107,9 +1215,11 @@ def cmd_ack(args):
             "DECIDED or DID. An acknowledgement with no disposition is a dismissal wearing a "
             "ledger row.\n" % (len(d), MIN_DISPOSITION))
         return 2
-    rows, bad = read_rows()
+    rows, bad = read_all()
     if rows is None:
         sys.stderr.write("escalations: the ledger at %s could not be read.\n" % ledger_path())
+        return 2
+    if refuse_foreign(rows, args.id):
         return 2
     live = dict((e["id"], e) for e in outstanding(rows))
     known = set(str(r.get("id")) for r in rows if r.get("event") == "Escalation")
@@ -1182,9 +1292,9 @@ def cmd_list(args):
         print(json.dumps({"ledger": ledger_path(), "malformed": bad,
                           "outstanding": outstanding(rows)}, indent=1))
     elif args.format == "hook-summary":
-        sys.stdout.write(render_hook_summary(rows, bad))
+        sys.stdout.write(render_hook_summary(notice_rows(rows), bad))
     elif args.format == "session-context":
-        sys.stdout.write(render_session_context(rows, bad))
+        sys.stdout.write(render_session_context(notice_rows(rows), bad))
     else:
         print(render_text(rows, bad))
     return 1 if outstanding(rows) else 0
@@ -1207,7 +1317,7 @@ def cmd_deliver(args):
     if rows is None:
         sys.stderr.write("escalations: the ledger at %s could not be read.\n" % ledger_path())
         return 2
-    context, note = deliver(payload, args.state_dir, rows)
+    context, note = deliver(payload, args.state_dir, notice_rows(rows))
     out = merge_stop_output(os.environ.get("ESCALATIONS_OPERATOR_JSON", ""), context, note)
     if out:
         print(out)
@@ -1215,9 +1325,11 @@ def cmd_deliver(args):
 
 
 def cmd_show(args):
-    rows, bad = read_rows()
+    rows, bad = read_all()
     if rows is None:
         sys.stderr.write("escalations: the ledger at %s could not be read.\n" % ledger_path())
+        return 2
+    if refuse_foreign(rows, args.id):
         return 2
     hits = [r for r in rows if r.get("event") == "Escalation" and str(r.get("id")) == args.id]
     if not hits:
