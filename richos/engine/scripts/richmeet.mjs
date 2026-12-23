@@ -1,0 +1,222 @@
+// RichMeet host client. Only the guest address belongs in calendar events.
+import {createHash, createPublicKey, randomBytes} from 'node:crypto'
+import {execFileSync} from 'node:child_process'
+import {mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync} from 'node:fs'
+import {join, isAbsolute, extname} from 'node:path'
+import {fileURLToPath, pathToFileURL} from 'node:url'
+
+const origin = 'https://meet.richos.ceo'
+const bin = fileURLToPath(new URL('../runtime/bin/', import.meta.url))
+const key = fileURLToPath(new URL('./richmeet_key.py', import.meta.url))
+const random = () => randomBytes(24).toString('base64url')
+const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+const valid = value => typeof value === 'string' && /^[\w-]{32}$/.test(value)
+const max = 50 * 1024 ** 2
+class Refusal extends Error {}
+function check(condition, reason = 'Invalid meeting details.') {
+  if (!condition) throw new Refusal(reason)
+}
+function invoke(action, input) {
+  return execFileSync(join(bin, 'python3'), ['-B', key, action],
+    {input, encoding:'utf8', timeout:30000, stdio:['pipe','pipe','pipe']}).trim()
+}
+
+async function request(action, data) {
+  const point = Buffer.from(invoke(action === 'claim' ? 'init' : 'public'), 'base64')
+  check(point.length === 65 && point[0] === 4)
+  const publicKey = createPublicKey({format:'jwk', key:{kty:'EC', crv:'P-256',
+    x:point.subarray(1,33).toString('base64url'), y:point.subarray(33).toString('base64url')}})
+    .export({type:'spki', format:'der'}).toString('base64url')
+  const path = '/api/' + action
+  const body = JSON.stringify(data)
+  const time = String(Date.now()), nonce = random()
+  const signed = ['RICHMEET-HOST-V2', origin, time, nonce, 'POST', path, digest(body)].join('\n')
+  const signature = Buffer.from(invoke('sign', signed), 'base64').toString('base64url')
+  const response = await fetch(origin + path, {
+    method:'POST', redirect:'error', signal:AbortSignal.timeout(20000), body,
+    headers:{'Content-Type':'application/json','X-Public':publicKey,'X-Nonce':nonce,
+      'X-Time':time,'X-Signature':signature}
+  })
+  if (!response.ok) {
+    const limits = new Map([
+      ['count','End an unused meeting before creating another.'],
+      ['date','Choose an end date within 18 months.'],
+      ['storage','Media storage is full. You can still use a text opening.'],
+      ['account','Free some space or use a text opening.'],
+      ['ended','This meeting has ended.']
+    ])
+    throw new Refusal(limits.get(response.headers.get('X-RichMeet-Limit')) ||
+      (response.status === 429 ? 'RichMeet is busy. Please try again later.' :
+        'RichMeet could not complete the request. Retry with the same meeting reference.'))
+  }
+  return response.json()
+}
+
+function directory(path) {
+  mkdirSync(path, {recursive:true, mode:0o700})
+  const stat = lstatSync(path)
+  check(stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o077), 'Private meeting folder unavailable.')
+  return path
+}
+function save(path, data) {
+  const tmp = path + '.' + random()
+  writeFileSync(tmp, JSON.stringify(data), {mode:0o600, flag:'wx'})
+  renameSync(tmp, path)
+}
+function recovery(root) {
+  const path = join(root, 'recovery')
+  try { writeFileSync(path, random(), {flag:'wx', mode:0o600}) }
+  catch (error) { if (error.code !== 'EEXIST') throw error }
+  const stat = lstatSync(path)
+  check(stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077))
+  const code = readFileSync(path, 'utf8')
+  check(valid(code))
+  return digest(code)
+}
+
+function fileBytes(path) {
+  const stat = lstatSync(path)
+  check(stat.isFile() && stat.size > 0 && stat.size <= max, 'Choose a local file up to 50 MB.')
+  return readFileSync(path)
+}
+function text(value, size = 48) {
+  check(typeof value === 'string' && value.trim() && value.length <= size)
+  return value.trim()
+}
+function prepare(input, root) {
+  const final = Date.parse(input.end)
+  check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
+  const guests = input.guests ?? []
+  check(Array.isArray(guests) && guests.length <= 2, 'Invite up to two guests.')
+  const host = {name:text(input.name), title:text(input.title,96)}
+  const firstName = text(input.firstName ?? host.name.split(/\s+/)[0])
+  check(/^\p{L}[\p{L}\p{M}'’. -]*$/u.test(firstName))
+  const cards = {host}, files = {}
+  let total = 0
+  function add(slot, name, opening) {
+    const card = cards[slot] = {name, personal:slot !== 'group' && !!opening}
+    if (!opening) return
+    card.title = text(opening.title,96)
+    if (opening.detail) card.detail = text(opening.detail,260)
+    if (!opening.file) return
+    check(isAbsolute(opening.file))
+    const type = new Map([['.png','image/png'],['.webp','image/webp'],['.jpeg','image/jpeg'],
+      ['.jpg','image/jpeg'],['.mp4','video/mp4']]).get(extname(opening.file).toLowerCase())
+    check(type, 'Use a PNG, WebP, JPEG or MP4.')
+    const bytes = fileBytes(opening.file)
+    total += bytes.length
+    check(total <= max, 'Use up to 50 MB of openings in total.')
+    files[slot] = {file:opening.file, type, hash:digest(bytes)}
+  }
+  check(input.opening)
+  add('group', 'Everyone', input.opening)
+  guests.forEach((guest,i) => add(['a','b'][i], text(guest.name), guest.opening))
+  const reference = random()
+  save(join(root,reference), {firstName, final, cards, files, operation:random()})
+  return {reference, firstName, end:input.end, cards,
+    media:Object.fromEntries(Object.entries(files).map(([k,v]) => [k,v.file]))}
+}
+
+async function upload(id, slot, source, dir, using, send) {
+  const {file, type, hash} = source
+  let body = fileBytes(file)
+  check(digest(body) === hash, 'The opening has changed. Review it again.')
+  if (type === 'video/mp4') {
+    const output = join(dir, random()+'.mp4')
+    try {
+      execFileSync(join(bin,'ffmpeg'), ['-v','error','-nostdin','-protocol_whitelist','file','-f','mov',
+        '-i',file,'-map','0:v:0','-an','-c:v','copy','-movflags','+faststart','-map_metadata','-1','-map_chapters','-1',output],
+        {timeout:90000,stdio:'ignore'})
+      body = fileBytes(output)
+      check(digest(fileBytes(file)) === hash, 'The video has changed. Review it again.')
+    } finally { rmSync(output,{force:true}) }
+  }
+  const checksum = digest(body)
+  const permit = await send('upload',{id, slot:digest(slot), hash:checksum, size:body.length,
+    operation:digest(slot+checksum), type, using})
+  if (!permit.ready) {
+    const put = await fetch(origin+'/upload',{method:'PUT', body, redirect:'error',
+      signal:AbortSignal.timeout(120000), headers:{Authorization:'Bearer '+permit.token,'Content-Type':type}})
+    check(put.ok, 'The opening could not be uploaded. Check the file and retry this meeting.')
+  }
+  return permit.asset
+}
+
+const stages = ['prepare','publish','open','claim','create','upload','ticket']
+function history(dir) {
+  try {
+    const path = join(dir,'health.json')
+    if (lstatSync(path).size > 16384) return []
+    return JSON.parse(readFileSync(path,'utf8')).filter(row =>
+      Array.isArray(row) && row.length === 5 && Number.isSafeInteger(row[0]) &&
+      stages.includes(row[1]) && stages.includes(row[2]) && ['ok','refused','error'].includes(row[3]) &&
+      Number.isSafeInteger(row[4])).slice(-63)
+  } catch { return [] }
+}
+
+export async function meeting(action, input, send = request, open = invoke) {
+  check(isAbsolute(process.env.RICHOS_APP_STATE || ''), 'Use RichMeet from RichOS.')
+  const dir = directory(join(process.env.RICHOS_APP_STATE,'richmeet'))
+  if (action === 'diagnostics') return {version:2, recent:history(dir)}
+  check(['prepare','publish','open'].includes(action))
+  const start = performance.now()
+  let stage = action, outcome = 'ok'
+  try {
+    return await run(action,input,async (name,data) => {
+      stage = name
+      const result = await send(name,data)
+      stage = action
+      return result
+    },open,dir)
+  } catch (error) {
+    outcome = error instanceof Refusal ? 'refused' : 'error'
+    throw error
+  } finally {
+    const row = [Date.now(),action,stage,outcome,Math.round(performance.now()-start)]
+    try { save(join(dir,'health.json'),[...history(dir),row]) } catch {}
+  }
+}
+
+async function run(action,input,send,open,dir) {
+  if (action === 'prepare') return prepare(input,dir)
+  const {reference} = input
+  check(valid(reference))
+  const path = join(dir,reference)
+  const item = JSON.parse(readFileSync(path,'utf8'))
+  if (action === 'open') {
+    check(item.link && item.id, 'Publish the meeting first.')
+    const {ticket} = await send('ticket',{id:item.id})
+    check(valid(ticket))
+    open('open',origin+'/host#'+ticket)
+    return {opened:true}
+  }
+  check(action === 'publish' && input.approved === true, 'Review and approve the meeting first.')
+  if (!item.link) {
+    const {firstName, final, operation, cards, files} = item
+    check(final > Date.now(), 'The scheduled end has passed.')
+    for (const source of Object.values(files))
+      check(digest(fileBytes(source.file)) === source.hash, 'An opening changed. Review it again.')
+    await send('claim',{firstName,recovery:recovery(dir)})
+    const {id} = await send('create',{operation,final})
+    const using = []
+    for (const [slot,source] of Object.entries(files)) {
+      const asset = await upload(id,slot,source,dir,using,send)
+      cards[slot].asset = asset
+      using.push(asset)
+    }
+    const data = {id,final,version:0,cards}
+    const result = await send('publish',{...data,operation:digest(JSON.stringify(data))})
+    check(/^\/[^/?#\\]+\/[a-z0-9]{5}-[a-z0-9]{6}$/.test(result.path))
+    item.link = origin + result.path
+    save(path,{id,link:item.link})
+  }
+  return {reference,link:item.link}
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try { console.log(JSON.stringify(await meeting(process.argv[2],JSON.parse(readFileSync(0,'utf8'))))) }
+  catch (error) {
+    console.error(error instanceof Refusal ? error.message : 'RichMeet could not complete the request. Check the meeting details, connection and Mac Keychain.')
+    process.exitCode = 1
+  }
+}

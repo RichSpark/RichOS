@@ -83,7 +83,7 @@ def main(action):
         return
     body = sys.stdin.buffer.read(1024)
     if action == 'sign' and re.fullmatch(
-            rb'RICHMEET-HOST-V1\n[0-9]{1,16}\n[\w-]{32}\nPOST\n/api/(claim|recover|create|publish|move|upload|ticket)\n[a-f0-9]{64}', body):
+            rb'RICHMEET-HOST-V2\nhttps://meet\.richos\.ceo\n[0-9]{1,16}\n[\w-]{32}\nPOST\n/api/(claim|recover|create|publish|move|upload|ticket)\n[a-f0-9]{64}', body):
         sign = bind(SEC, 'SecKeyCreateSignature', P, P, P, P, P)
         print(encode(sign(key(False), sec('KeyAlgorithmECDSASignatureMessageX962SHA256'), data(body), None)))
         return
