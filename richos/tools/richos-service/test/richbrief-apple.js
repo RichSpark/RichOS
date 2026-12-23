@@ -8,7 +8,7 @@ import {memorySecretBackend} from '../lib/workspace/keychain.js';
 const root = fs.mkdtempSync(path.join(os.tmpdir(),'apple-'));
 try {
   const env = {RICHOS_APP_SCOPE:path.join(root,'scope.json'),RICHOS_APP_STATE:path.join(root,'state'),RICHOS_CALENDAR_CORPUS:root};
-  const zone = path.join(root,'ceo/evidence/unfiled/richbrief-calendar/1');
+  const zone = path.join(root,'richbrief-calendars','1');
   fs.mkdirSync(zone,{recursive:true});
   fs.writeFileSync(env.RICHOS_APP_SCOPE,JSON.stringify({version:1,actions_allowed:true,binding:{
     audience:'ceo',thread_id:'chat',turn_id:'one',entity_id:'co'},user_instruction:{sha256:'abc',ledger_ref:'ledger:chat:one'}}));

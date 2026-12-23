@@ -1,7 +1,7 @@
 import { appleEvent } from './richbrief-apple.js';
 import { outlookEvent } from './richbrief-microsoft.js';
 // RichBrief actions from a live CEO conversation. The app selects the account,
-// corpus and turn. A missed write approval never replaces the sync credential.
+// private app state and turn. A missed write approval never replaces the sync credential.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -35,7 +35,9 @@ function active(env, review) {
   const { help } = JSON.parse(preferences,
     (key, value, context) => key === 'calendarSlot' ? context.source : value);
   if (help?.calendarOff !== false || !/^[1-9][0-9]{0,19}$/.test(help.calendarSlot)) return { disconnected:true };
-  const zone = path.join(env.RICHOS_CALENDAR_CORPUS, 'ceo/evidence/unfiled/richbrief-calendar', help.calendarSlot);
+  const zone = path.resolve(env.RICHOS_APP_STATE, '..', 'richbrief-calendars', help.calendarSlot);
+  if (!fs.existsSync(zone)) return { disconnected:true };
+  if (fs.realpathSync(zone) !== path.join(fs.realpathSync(path.resolve(env.RICHOS_APP_STATE,'..')), 'richbrief-calendars', help.calendarSlot)) return null;
   const google = loadClientConfig(path.join(zone, '_oauth_client.json'));
   const microsoft = loadClientConfig(path.join(zone, '_oauth_client_microsoft.json'));
   const apple = loadClientConfig(path.join(zone, '_apple_calendar.json'));

@@ -95,7 +95,7 @@ pub(super) fn current(zone: &Path, invite: &meeting_calendar::Invite) -> bool {
 // independent second set of parameters supplied by the conversation.
 pub(super) fn apply(m: &Meetings, bytes: &[u8]) -> Option<Value> {
     let review: Value = serde_json::from_slice(bytes).ok()?;
-    let (slot, zone) = m.selected_zone();
+    let (slot, zone) = m.selected_zone()?;
     let mut input = selection(&zone)?;
     let proposal = &review["proposal"];
     if slot == 0
@@ -156,7 +156,7 @@ fn guest_status(requested: &Value, event: &Value) -> Option<Value> {
 }
 
 pub(super) fn check_guests(m: &Meetings, review: &Value, receipt: &Value) -> Option<Value> {
-    let (slot, zone) = m.selected_zone();
+    let (slot, zone) = m.selected_zone()?;
     let proposal = &review["proposal"];
     if slot == 0 || review["zone"].as_str()? != zone.to_str()? || proposal["action"] != "create" {
         return None;

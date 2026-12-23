@@ -151,12 +151,11 @@ pub(super) fn diagnostic(c: &Connection) {
     crate::launch_timing::keep(&format!("[richos] RichBrief calendar: {event}"));
 }
 
-fn zone_for(root: &Path, slot: u64) -> PathBuf {
+fn zone_for(marker: &Path, slot: u64, corpus: impl FnOnce() -> PathBuf) -> Option<PathBuf> {
     if slot == 0 {
-        meeting_calendar::workspace_zone(root)
+        Some(meeting_calendar::workspace_zone(&corpus()))
     } else {
-        root.join("ceo/evidence/unfiled/richbrief-calendar")
-            .join(slot.to_string())
+        super::calendar_store::private_zone(marker, slot).ok()
     }
 }
 
@@ -176,9 +175,9 @@ pub(super) fn available(service: &Path) -> bool {
 }
 
 impl Meetings {
-    pub(super) fn selected_zone(&self) -> (u64, PathBuf) {
+    pub(super) fn selected_zone(&self) -> Option<(u64, PathBuf)> {
         let slot = self.inner.lock().unwrap().help.calendar_slot;
-        (slot, zone_for(&self.corpus_root(), slot))
+        Some((slot, zone_for(&self.marker, slot, || self.corpus_root())?))
     }
 
     pub(super) fn select_service(command: &mut Command, slot: u64, zone: &Path) {
@@ -193,9 +192,8 @@ impl Meetings {
     // A process holds no app lock while waiting for a browser or network. Cancel
     // invalidates the generation before returning to the UI. A late result loses.
     pub(super) fn connect_worker(&self, id: u64, slot: u64, consent: bool) {
-        let zone = zone_for(&self.corpus_root(), slot);
-        let stage = self
-            .run_connection(id, slot, &zone, consent)
+        let zone = super::calendar_store::private_zone(&self.marker, slot).ok();
+        let stage = zone.as_ref().and_then(|zone| self.run_connection(id, slot, zone, consent))
             .unwrap_or(Stage::Failed);
         let _gate = self.calendar_commit.lock().unwrap();
         let mut inner = self.inner.lock().unwrap();
@@ -229,12 +227,15 @@ impl Meetings {
                 return self.connect_worker(id, next, true);
             }
         }
+        let previous = inner.help.calendar_slot;
         let mut outcome = stage;
         if stage == Stage::Ready {
-            let accounts = meeting_calendar::calendar_accounts(&zone);
+            let accounts = meeting_calendar::calendar_accounts(zone.as_deref().expect("ready connection"));
             let help = Help {
                 calendar_off: false,
                 calendar_slot: slot,
+                calendar_private: true,
+                calendar_reselect_apple: false,
                 calendar_can_edit: inner.connect.manage && inner.connect.granted,
                 calendar_edit_granted: inner.connect.granted,
                 ..inner.help
@@ -283,6 +284,11 @@ impl Meetings {
         drop(inner);
         self.apply(actions);
         if outcome == Stage::Ready {
+            if previous != 0 && previous != slot {
+                let _sync = self.calendar_sync.lock().unwrap();
+                logged("clearing replaced calendar downloads", super::calendar_store::clear(&self.marker, previous));
+            }
+            let zone = zone.expect("ready connection");
             // Publish the first pull immediately, even if the prior account is still polling.
             let rows = meeting_calendar::cached_meetings(&zone, &meeting_calendar::connected_vendors(&zone), &BTreeMap::new());
             if let Some(filing) = crate::call_filing_host::get(&self.app) {
@@ -596,6 +602,8 @@ pub(super) fn resume_apple(m: &Meetings) -> Option<(u64, bool)> {
 }
 
 pub(super) fn start(m: Arc<Meetings>, action: &str) -> Result<MeetingState, String> {
+    // A reconnect must not start repopulating a slot while Disconnect clears it.
+    let _gate = m.calendar_commit.lock().unwrap();
     if action == "apple-resume" {
         if m.inner.lock().unwrap().calendar_recovery.contains_key("apple") {
             let _wake = m.calendar_requests.send(None);
@@ -906,11 +914,13 @@ mod tests {
         assert!(!legacy.calendar_can_edit);
         assert_eq!(serde_json::to_value(read).unwrap()["calendarCanEdit"], true);
         assert_eq!(
-            zone_for(corpus, 0),
+            zone_for(corpus, 0, || corpus.to_owned()).unwrap(),
             meeting_calendar::workspace_zone(corpus)
         );
-        assert!(!zone_for(corpus, 123).starts_with(zone_for(corpus, 0)));
-        assert_ne!(zone_for(corpus, 123), zone_for(corpus, 124));
+        let data = tempfile::tempdir().unwrap();
+        let slot = |n| zone_for(&data.path().join("meeting-notes.json"), n, || panic!("managed slot read the corpus")).unwrap();
+        assert_ne!(slot(123), slot(124));
+        assert!(slot(123).starts_with(data.path()));
         let c = Connection {
             slot: 123,
             attempt: 9,

@@ -698,7 +698,7 @@ fn invite_current(
 }
 
 fn invitations(m: &Meetings) -> Vec<meeting_calendar::Invite> {
-    let (slot, zone) = m.selected_zone();
+    let Some((slot, zone)) = m.selected_zone() else { return vec![] };
     {
         let inner = m.inner.lock().unwrap();
         if inner.help.calendar_off || inner.help.calendar_slot != slot || super::calendar::expired(&inner) { return vec![]; }
@@ -1250,7 +1250,7 @@ impl Meetings {
             return false;
         }
         if invite.vendor == "apple" {
-            let (slot, zone) = self.selected_zone();
+            let Some((slot, zone)) = self.selected_zone() else { return false };
             return slot != 0 && super::apple::current(&zone, invite) && invitations(self).contains(invite);
         }
         let Some(service) = service_cli() else {
@@ -1270,10 +1270,11 @@ impl Meetings {
                 &invite.id,
             ])
             .stdout(Stdio::piped());
-        let (slot, zone) = self.selected_zone();
+        let Some((slot, zone)) = self.selected_zone() else { return false };
         if slot != 0 && !super::calendar::available(&service) { return false; }
         Meetings::select_service(&mut command, slot, &zone);
-        let Ok((status, output)) = run_bounded_line(command, CALENDAR_SYNC_DEADLINE, |_| {}) else {
+        let _sync = (slot != 0).then(|| self.calendar_sync.lock().unwrap());
+        let Ok((status, output)) = run_until(command, CALENDAR_SYNC_DEADLINE, || self.sync_active(slot), |_| {}) else {
             return false;
         };
         status.success()
