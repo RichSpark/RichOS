@@ -153,8 +153,8 @@ async function upload(id, slot, source, dir, using, send) {
     // with auto-rotation before writing new pixels without source metadata.
     writeFileSync(copy,body,{flag:'wx',mode:0o600})
     execFileSync(join(bin,'ffmpeg'), ['-v','error','-nostdin','-protocol_whitelist','file','-f',format,
-      '-i',copy,'-map','0:v:0','-an','-map_metadata','-1','-map_chapters','-1',
-      ...(movie ? ['-c:v','copy','-movflags','+faststart'] : ['-frames:v','1','-c:v','png','-pix_fmt','rgba']),
+      '-i',copy,'-map','0:v:0','-an','-map_metadata','-1','-map_metadata:s:v','-1','-map_chapters','-1',
+      ...(movie ? ['-c:v','copy','-movflags','+faststart'] : ['-vf','sidedata=mode=delete','-frames:v','1','-c:v','png','-pix_fmt','rgba']),
       output],{timeout:90000,stdio:'ignore'})
     body = fileBytes(output)
     if (!movie) type = 'image/png'
