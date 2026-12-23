@@ -1746,7 +1746,7 @@ impl Meetings {
         for (first, failed) in calls {
             let Some(facts) = meeting_notes::read_facts(&first) else { continue };
             eprintln!("[richos] call filing: taking up a held call a previous launch left unfiled");
-            filing.held_notes_ready(&first, &facts, failed);
+            filing.held_notes_ready(&first, &facts, failed, self.notes_jobs.clone());
         }
     }
 
@@ -2147,7 +2147,7 @@ impl Meetings {
     fn finish_job(&self, first:&Path, facts:&MeetingFacts, failed:bool) {
         if let Some(calls) = crate::call_filing_host::get(&self.app) {
             if held(facts) {
-                calls.held_notes_ready(first, facts, failed);
+                calls.held_notes_ready(first, facts, failed, self.notes_jobs.clone());
             } else {
                 calls.filed(first, facts, failed);
                 if !failed {
