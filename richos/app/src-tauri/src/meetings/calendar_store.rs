@@ -88,6 +88,14 @@ fn legacy(corpus: &Path, slot: u64) -> io::Result<PathBuf> {
 // settings, unrelated files and every other slot alone.
 fn clear_legacy(corpus: &Path, slot: u64) -> io::Result<()> {
     let zone = legacy(corpus, slot)?;
+    // A normal installation may use a loro-root pointer. A new private
+    // calendar has no legacy slot under it. Check for absence without
+    // authorizing any deletion through a redirect or hiding other errors.
+    match fs::symlink_metadata(&zone) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(_) => (),
+    }
     if !existing_directory(&zone)? {
         return Ok(());
     }
@@ -299,6 +307,28 @@ mod tests {
         fs::create_dir_all(&apple).unwrap();
         fs::write(apple.join(meeting_calendar::APPLE_SNAPSHOT), "{}").unwrap();
         assert_eq!(upgrade(&marker, tmp.path(), 32, None), Some(true));
+    }
+
+    #[test]
+    fn private_downloads_clear_when_the_corpus_pointer_has_no_legacy_slot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let corpus = tmp.path().join("loro-root");
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        std::os::unix::fs::symlink(&repo, &corpus).unwrap();
+        let marker = tmp.path().join("meeting-notes.json");
+        let zone = private_zone(&marker, 202).unwrap();
+        let downloads = zone.join("google/calendar");
+        fs::create_dir_all(&downloads).unwrap();
+        fs::write(downloads.join("fixture.json"), "{}").unwrap();
+        let result = retire(&marker, &corpus, 202);
+        assert!(!downloads.exists());
+        result.unwrap();
+        // A pointer to a populated legacy tree must not grant deletion.
+        let old = legacy(&repo, 202).unwrap().join("google/calendar");
+        fs::create_dir_all(&old).unwrap();
+        assert!(retire(&marker, &corpus, 202).is_err());
+        assert!(old.is_dir());
     }
 
     #[test]
