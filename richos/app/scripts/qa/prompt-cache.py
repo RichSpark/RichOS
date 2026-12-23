@@ -60,7 +60,7 @@ def system_text(row):
 
 def requests_in(file, says=None):
     """Every model request of one conversation file, in the order they were sent."""
-    rows, words, sent, snapshot, shapes, refs = {}, '', None, None, {}, {}
+    rows, words, snapshot, shapes, refs, times = {}, '', None, {}, {}, {}
     for line in file.read_text().splitlines():
         try:
             row = json.loads(line)
@@ -73,19 +73,21 @@ def requests_in(file, says=None):
                 shapes[row['shapeHash']] = system
         if row.get('type') == 'api-request':
             refs[row.get('id')] = row.get('shapeHash')
+            times[row.get('id')] = row.get('timestamp')
         if row.get('type') == 'user' and not row.get('isMeta'):
             words = text_of((row.get('message') or {}).get('content')) or words
         message = row.get('message') or {}
         usage = message.get('usage')
         if row.get('type') != 'assistant' or not usage or message.get('model') == '<synthetic>':
             continue
-        sent = shapes.get(refs.get(row.get('requestRef')), snapshot)
+        shape = refs.get(row.get('requestRef'))
+        sent = shapes.get(shape) if shape else snapshot  # a shape the record lacks stays unknown
         known = rows.get(message.get('id'))
         if known:  # a streamed message repeats itself; its last row has the final figures
             known.update({side: int(usage.get(side) or 0) for side in SIDES})
             continue
         rows[message.get('id')] = {
-            'conversation': file.stem[:8], 'at': row['timestamp'], 'words': words, 'kept_for': row.get('promptCacheRequested'),
+            'conversation': file.stem[:8], 'at': times.get(row.get('requestRef')) or row['timestamp'], 'words': words, 'kept_for': row.get('promptCacheRequested'),
             **{side: int(usage.get(side) or 0) for side in SIDES},
             'instructions': hashlib.sha256(sent.encode()).hexdigest()[:8] if sent else None,
             'characters': len(sent) if sent else None, 'says': says.lower() in sent.lower() if says and sent else None}

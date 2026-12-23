@@ -908,6 +908,16 @@ t "claude sync: the guest's claude is a link to its version, as the installer le
   reset_guest_claude
   env "TESTVM_HOST_CLAUDE=$TMP/hostbin/claude" "TESTVM_GUEST_PUT=$TMP/guest-put.sh" STUB_LINK_REFUSES=1 STUB_CLAUDE_SHA="$HSHA" STUB_CLAUDE_VERSION=2.1.277 "$TESTVM_DIR/claude-sync.sh" richos-test-a >/dev/null 2>"$TMP/link.err"; no $? "a link that was not made must not exit 0"
   has "$(cat "$TMP/link.err")" "REFUSED"
+  # A working link spelled relative is left as it is, and --check tells it from a plain file.
+  reset_guest_claude
+  printf '../share/claude/versions/2.1.277' > "$STUB_GUEST_FS/claude-state.link"
+  for how in "" --check; do
+    env "TESTVM_HOST_CLAUDE=$TMP/hostbin/claude" STUB_CLAUDE_SHA="$HSHA" STUB_CLAUDE_VERSION=2.1.277 "$TESTVM_DIR/claude-sync.sh" ${how:+"$how"} richos-test-a >/dev/null 2>&1; ok $?
+    eq "$(cat "$STUB_GUEST_FS/claude-state.link")" "../share/claude/versions/2.1.277"
+  done
+  reset_guest_claude
+  env "TESTVM_HOST_CLAUDE=$TMP/hostbin/claude" STUB_CLAUDE_SHA="$HSHA" STUB_CLAUDE_VERSION=2.1.277 "$TESTVM_DIR/claude-sync.sh" --check richos-test-a >/dev/null 2>"$TMP/plain.err"; no $? "--check must name a plain file"
+  has "$(cat "$TMP/plain.err")" "is not the installer's link"
 t_done
 
 t "claude sync: a guest with NO claude gets one"

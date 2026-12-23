@@ -62,9 +62,9 @@
 #   NT1-NT3 native-transcript: a worker's tool call and its result on the session's clock,
 #           a streamed call printed once, a --tool filter that keeps nothing exits 1; a
 #           missing root or a folder of non-JSON rows refused, exit 2
-#   PC1-PC4 prompt-cache: each answer's cache reads and writes off Claude's record, a streamed
+#   PC1-PC5 prompt-cache: each answer's cache reads and writes off Claude's record, a streamed
 #           answer counted once; an answer that writes its whole prompt again exits 1, new
-#           instructions are marked and not judged, a record without a request is refused
+#           or unrecorded instructions are marked and not judged, a record without a request is refused
 #   HS1-HS3 hidden-send-try: tap Send, Home, Wi-Fi off, release, Wi-Fi on in order
 #           against a scripted adb; Wi-Fi put back on when the switch failed half
 #           way; a malformed Send position refused; HS6-HS7 a debuggable build or a
@@ -1249,7 +1249,7 @@ echo "=== PC. prompt-cache: what every answer read from the prompt cache and wro
 mkdir -p "$TMP/pc/proj/sess2222/subagents" "$TMP/pc-again" "$TMP/pc-none"
 pc_request() { # id minute read written new shape words
   printf '{"type":"user","timestamp":"2026-12-23T10:0%s:00.000Z","message":{"role":"user","content":"%s"}}\n' "$2" "$7"
-  printf '{"type":"api-request","id":"r-%s","shapeHash":"%s"}\n' "$1" "$6"
+  printf '{"type":"api-request","timestamp":"2026-12-23T10:0%s:01.000Z","id":"r-%s","shapeHash":"%s"}\n' "$2" "$1" "$6"
   for _ in 1 2; do
     printf '{"type":"assistant","timestamp":"2026-12-23T10:0%s:05.000Z","requestRef":"r-%s","promptCacheRequested":"5m","message":{"id":"%s","model":"m","content":[],"usage":{"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s,"input_tokens":%s}}}\n' "$2" "$1" "$1" "$3" "$4" "$5"
   done
@@ -1260,7 +1260,7 @@ pc_shape() { printf '{"type":"api-request-shape","shapeHash":"%s","shape":{"syst
 } > "$TMP/pc/proj/sess2222.jsonl"
 cp "$TMP/pc/proj/sess2222.jsonl" "$TMP/pc/proj/sess2222/subagents/agent-x.jsonl"
 run python3 "$QA/prompt-cache.py" "$TMP/pc" --says richmeet
-if [ "$CODE" = 0 ] && [ "$(grep -c ' read ' <<< "$OUT")" = 5 ] && grep -q '10:02:05  +60 .*read 1000 .*94.8%.*DOES NOT SAY IT  Second words' <<< "$OUT" \
+if [ "$CODE" = 0 ] && [ "$(grep -c ' read ' <<< "$OUT")" = 5 ] && grep -q '10:02:01  +60 .*read 1000 .*94.8%.*DOES NOT SAY IT  Second words' <<< "$OUT" \
    && grep -q 'says it  Fourth words' <<< "$OUT" && grep -q '^2 of 2 judged' <<< "$OUT"; then
   ok "PC1 one line per answer with its figures, a streamed answer once, helpers left out"
 else
@@ -1273,7 +1273,10 @@ else
 fi
 { pc_shape s1 "Same instructions"; pc_request a 1 0 1000 5 s1 "One"; pc_request b 2 0 1050 5 s1 "Two"; } > "$TMP/pc-again/sess3333.jsonl"
 run python3 "$QA/prompt-cache.py" "$TMP/pc-again"
-expect "PC3 an answer that writes its whole prompt again exits 1 and is named" 1 "not: sess3333 10:02:05 (0%)"
+expect "PC3 an answer that writes its whole prompt again exits 1 and is named" 1 "not: sess3333 10:02:01 (0%)"
+{ pc_shape s1 "Says RichMeet"; pc_request a 1 0 1000 5 s1 "One"; pc_request b 2 1000 50 5 lost "Two"; } > "$TMP/pc-lost.jsonl"
+run python3 "$QA/prompt-cache.py" "$TMP/pc-lost.jsonl" --says richmeet
+expect "PC5 instructions the record does not hold are never taken from the request before" 2 "instructions not recorded  Two"
 pc_shape s1 "Nothing asked" > "$TMP/pc-none/sess4444.jsonl"
 run python3 "$QA/prompt-cache.py" "$TMP/pc-none"
 expect "PC4 a record without a request is refused, exit 2" 2 "holds no model request"
