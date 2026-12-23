@@ -203,7 +203,7 @@ class Candidate(unittest.TestCase):
 
     def download(self, log):
         w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
-        w.a = SimpleNamespace(built={'build_commit': '4dba912d7a09' + 'f' * 28})
+        w.a = SimpleNamespace(built={'build_commit': '4dba912d7a09' + 'f' * 28}, richmeet_call=None)
         w.r = SimpleNamespace(download=lambda: {'installed_version': 'v'}, log=lambda: log)
         with patch.object(update.time, 'sleep'), patch.object(update.time, 'monotonic', side_effect=range(0, 1000, 20)):
             return w.download()
