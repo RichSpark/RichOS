@@ -1,0 +1,350 @@
+// RichMeet host client. Only the guest address belongs in calendar events.
+import {createHash, createPublicKey, createPrivateKey, generateKeyPairSync, sign, randomBytes} from 'node:crypto'
+import {execFileSync} from 'node:child_process'
+import {mkdirSync, realpathSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync} from 'node:fs'
+import {join, isAbsolute, extname} from 'node:path'
+import {fileURLToPath, pathToFileURL} from 'node:url'
+
+const origin = 'https://meet.richos.ceo'
+const bin = fileURLToPath(new URL('../runtime/bin/', import.meta.url))
+const key = fileURLToPath(new URL('./richmeet_key.py', import.meta.url))
+const random = () => randomBytes(24).toString('base64url')
+const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+const valid = value => typeof value === 'string' && /^[\w-]{32}$/.test(value)
+const max = 50 * 1024 ** 2
+class Refusal extends Error {}
+function check(condition, reason = 'Invalid meeting details.') {
+  if (!condition) throw new Refusal(reason)
+}
+function invoke(action, input) {
+  return execFileSync(join(bin, 'python3'), ['-B', key, action],
+    {input, encoding:'utf8', timeout:30000, stdio:['pipe','pipe','pipe']}).trim()
+}
+
+// Use the stable macOS tool identity across runtime upgrades. Service and
+// password use restricted alphabets because the interactive tool reads stdin.
+function hostKey(create) {
+  const service = 'ceo.richos.richmeet.' + digest(realpathSync(process.env.RICHOS_APP_STATE))
+  const security = (args,input) => execFileSync('/usr/bin/security', args, {
+    timeout:5000,killSignal:'SIGKILL',stdio:['pipe','pipe','pipe'],encoding:'utf8',input
+  }).trim()
+  const read = () => security(['find-generic-password','-a','host','-s',service,'-w'])
+  let encoded
+  try { encoded = read() }
+  catch (error) {
+    if (error.status !== 44 || !create) throw error
+    const key = generateKeyPairSync('ec',{namedCurve:'prime256v1'}).privateKey
+    const password = key.export({format:'der',type:'pkcs8'}).toString('base64url')
+    // Never overwrite a key another first-use request might have just saved.
+    try { security(['-i'],'add-generic-password -a host -s '+service+' -w '+password+'\n') }
+    catch (failure) { if (failure.status !== 45) throw failure }
+    encoded = read()
+  }
+  return createPrivateKey({key:Buffer.from(encoded,'base64url'),format:'der',type:'pkcs8'})
+}
+
+async function request(action, data) {
+  const privateKey = hostKey(action === 'claim')
+  const publicKey = createPublicKey(privateKey).export({type:'spki',format:'der'}).toString('base64url')
+  const path = '/api/' + action
+  const body = JSON.stringify(data)
+  const time = String(Date.now()), nonce = random()
+  const signed = ['RICHMEET-HOST-V2', origin, time, nonce, 'POST', path, digest(body)].join('\n')
+  const signature = sign('sha256',Buffer.from(signed),privateKey).toString('base64url')
+  const response = await fetch(origin + path, {
+    method:'POST', redirect:'error', signal:AbortSignal.timeout(20000), body,
+    headers:{'Content-Type':'application/json','X-Public':publicKey,'X-Nonce':nonce,
+      'X-Time':time,'X-Signature':signature}
+  })
+  if (!response.ok) {
+    if (action === 'cancel' && response.status === 409)
+      throw new Refusal('The meeting is in progress. End it from the host page.')
+    const limits = new Map([
+      ['claims','This network has reached today’s new host limit.'],
+      ['daily','The daily request limit has been reached. Try again after midnight UTC.'],
+      ['minute','Too many requests. Try again in a minute.'],
+      ['count','End an unused meeting before creating another.'],
+      ['date','Choose an end date within 18 months.'],
+      ['storage','Media storage is full. You can still use a text opening.'],
+      ['account','Free some space or use a text opening.'],
+      ['ended','This meeting has ended.']
+    ])
+    throw new Refusal(limits.get(response.headers.get('X-RichMeet-Limit')) ||
+      (response.status === 429 ? 'RichMeet is busy. Please try again later.' :
+        'RichMeet could not complete the request. Retry with the same meeting reference.'))
+  }
+  return response.json()
+}
+
+function directory(path) {
+  mkdirSync(path, {recursive:true, mode:0o700})
+  const stat = lstatSync(path)
+  check(stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o077), 'Private meeting folder unavailable.')
+  return path
+}
+function save(path, data) {
+  const tmp = path + '.' + random()
+  writeFileSync(tmp, JSON.stringify(data), {mode:0o600, flag:'wx'})
+  renameSync(tmp, path)
+}
+function recovery(root) {
+  const path = join(root, 'recovery')
+  try { writeFileSync(path, random(), {flag:'wx', mode:0o600}) }
+  catch (error) { if (error.code !== 'EEXIST') throw error }
+  const stat = lstatSync(path)
+  check(stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077))
+  const code = readFileSync(path, 'utf8')
+  check(valid(code))
+  return digest(code)
+}
+
+function fileBytes(path) {
+  const stat = lstatSync(path)
+  check(stat.isFile() && stat.size > 0 && stat.size <= max, 'Choose a local file up to 50 MB.')
+  return readFileSync(path)
+}
+function text(value, size = 48) {
+  check(typeof value === 'string' && value.trim() && value.length <= size)
+  return value.trim()
+}
+function prepare(input, root, revision, preview = render, current = {}) {
+  const final = Date.parse(input.end)
+  check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
+  const guests = input.guests ?? []
+  check(Array.isArray(guests) && guests.length <= 2, 'Invite up to two guests.')
+  const host = {name:text(input.name), title:text(input.title,96)}
+  const firstName = text(input.firstName ?? host.name.split(/\s+/)[0])
+  check(/^\p{L}[\p{L}\p{M}'’. -]*$/u.test(firstName))
+  const cards = revision ? {} : {host}, files = {}
+  let total = 0
+  function add(slot, name, opening) {
+    const card = cards[slot] = {name, personal:slot !== 'group' && !!opening}
+    if (!opening) return
+    const old = current[slot]
+    card.title = text(opening.title ?? old?.title,96)
+    const detail = Object.hasOwn(opening,'detail') ? opening.detail : old?.detail
+    if (detail) card.detail = text(detail,260)
+    if (!Object.hasOwn(opening,'file') && old?.asset) {
+      check(!(old.files?.length > 1 || old.line),'Edit this slideshow or caption in the browser to keep it intact.')
+      card.asset = old.asset
+      card.files = old.files
+      card.quiet = old.quiet
+    }
+    if (!Object.hasOwn(opening,'file') || opening.file === null) return
+    check(typeof opening.file === 'string' && isAbsolute(opening.file))
+    const type = new Map([['.png','image/png'],['.webp','image/webp'],['.jpeg','image/jpeg'],
+      ['.jpg','image/jpeg'],['.mp4','video/mp4']]).get(extname(opening.file).toLowerCase())
+    check(type, 'Use a PNG, WebP, JPEG or MP4.')
+    const bytes = fileBytes(opening.file)
+    total += preview({file:opening.file,type,hash:digest(bytes)},root).body.length
+    check(total <= max, 'Use up to 50 MB of openings in total.')
+    files[slot] = {file:opening.file, type, hash:digest(bytes)}
+  }
+  check(input.opening || (revision && guests.length))
+  if (input.opening) add('group', 'Everyone', input.opening)
+  const names = new Set()
+  guests.forEach((guest,i) => {
+    const name = text(guest.name)
+    check(!names.has(name),'Use a distinct full name for each guest.')
+    names.add(name)
+    if (!revision) return add(['a','b'][i],name,guest.opening)
+    const matches = Object.entries(revision.names).filter(([,v])=>v === name)
+    check(matches.length <= 1, 'Choose the guest in the browser.')
+    if (guest.add === true) check(!matches.length && !guest.remove,'This guest is already listed or marked for removal.')
+    else check(matches.length === 1,'Use an exact guest name. Current guests: '+JSON.stringify(Object.values(revision.names)))
+    const slot = matches[0]?.[0] ?? ('guest'+digest(random()).slice(0,32))
+    if (guest.remove === true) {
+      check(matches.length === 1)
+      cards[slot] = null
+      delete revision.names[slot]
+    } else {
+      if (matches.length && !Object.hasOwn(guest,'opening')) return
+      add(slot,name,guest.opening)
+      revision.names[slot] = name
+    }
+  })
+  if (revision) check(Object.keys(revision.names).length <= 2,'Invite up to two guests.')
+  check(Object.keys(cards).length,'Choose an opening or guest to change.')
+  const reference = random()
+  save(join(root,reference), {firstName, final, cards, files, operation:random(), revision})
+  return {reference, firstName, end:input.end, cards, browserDraft:!!revision?.draft,
+    media:Object.fromEntries(Object.entries(files).map(([k,v]) => [k,v.file]))}
+}
+
+function render(source, dir) {
+  let {file, type, hash} = source
+  let body = fileBytes(file)
+  check(digest(body) === hash, 'The opening has changed. Review it again.')
+  const movie = type === 'video/mp4'
+  const format = movie ? 'mov' : 'image2pipe'
+  let output
+  const copy = join(dir,random()+'.source')
+  try {
+    // Work only on the exact bytes that were reviewed. Decode still images
+    // with auto-rotation before writing new pixels without source metadata.
+    writeFileSync(copy,body,{flag:'wx',mode:0o600})
+    const ffmpeg = join(bin,'ffmpeg')
+    const input = ['-v','error','-nostdin','-protocol_whitelist','file','-f',format,'-i',copy]
+    // Reduce the alpha plane to its minimum in ffmpeg, including single-pixel transparency.
+    const transparency = !movie && type !== 'image/jpeg' && !/^lavfi\.signalstats\.YMIN=255$/m.test(execFileSync(ffmpeg,[...input,
+      '-vf','format=rgba,alphaextract,scale=in_range=full:out_range=full,format=yuv444p,' +
+      'signalstats,metadata=mode=print:key=lavfi.signalstats.YMIN:file=-','-frames:v','1','-f','null','-'],
+      {timeout:30000,encoding:'utf8',stdio:['ignore','pipe','ignore']}))
+    output = join(dir, random()+(movie ? '.mp4' : transparency ? '.png' : '.jpg'))
+    const image = transparency ? ['-c:v','png','-pix_fmt','rgba'] : ['-c:v','mjpeg','-q:v','2']
+    execFileSync(ffmpeg, [...input,'-map','0:v:0','-an','-map_metadata','-1','-map_metadata:s:v','-1','-map_chapters','-1',
+      ...(movie ? ['-c:v','copy','-movflags','+faststart'] : ['-vf','sidedata=mode=delete','-frames:v','1',...image]),
+      output],{timeout:90000,stdio:'ignore'})
+    body = fileBytes(output)
+    return {body,type:movie ? type : transparency ? 'image/png' : 'image/jpeg'}
+  } finally { if (output) rmSync(output,{force:true}); rmSync(copy,{force:true}) }
+}
+
+async function upload(id, slot, source, dir, using, send) {
+  const {body,type} = render(source,dir)
+  const checksum = digest(body)
+  const permit = await send('upload',{id, slot:digest(slot), hash:checksum, size:body.length,
+    operation:digest(slot+checksum), type, using})
+  if (!permit.ready) {
+    const put = await fetch(origin+'/upload',{method:'PUT', body, redirect:'error',
+      signal:AbortSignal.timeout(120000), headers:{Authorization:'Bearer '+permit.token,'Content-Type':type}})
+    check(put.ok, 'The opening could not be uploaded. Check the file and retry this meeting.')
+  }
+  return permit.asset
+}
+
+const actions = ['prepare','publish','open','list','move','change','cancel']
+const stages = [...actions,'details','claim','create','upload','ticket']
+function history(dir) {
+  try {
+    const path = join(dir,'health.json')
+    if (lstatSync(path).size > 16384) return []
+    return JSON.parse(readFileSync(path,'utf8')).filter(row =>
+      Array.isArray(row) && row.length === 5 && Number.isSafeInteger(row[0]) &&
+      stages.includes(row[1]) && stages.includes(row[2]) && ['ok','refused','error'].includes(row[3]) &&
+      Number.isSafeInteger(row[4])).slice(-63)
+  } catch { return [] }
+}
+
+export async function meeting(action, input, send = request, open = invoke, preview = render) {
+  check(isAbsolute(process.env.RICHOS_APP_STATE || ''), 'Use RichMeet from RichOS.')
+  const dir = directory(join(process.env.RICHOS_APP_STATE,'richmeet'))
+  if (action === 'diagnostics') return {version:2, recent:history(dir)}
+  check(actions.includes(action))
+  const start = performance.now()
+  let stage = action, outcome = 'ok'
+  try {
+    return await run(action,input,async (name,data) => {
+      stage = name
+      const result = await send(name,data)
+      stage = action
+      return result
+    },open,dir,preview)
+  } catch (error) {
+    outcome = error instanceof Refusal ? 'refused' : 'error'
+    throw error
+  } finally {
+    const row = [Date.now(),action,stage,outcome,Math.round(performance.now()-start)]
+    try { save(join(dir,'health.json'),[...history(dir),row]) } catch {}
+  }
+}
+
+async function run(action,input,send,open,dir,preview) {
+  if (action === 'prepare') return prepare(input,dir,undefined,preview)
+  const read = reference => {
+    check(valid(reference))
+    return JSON.parse(readFileSync(join(dir,reference),'utf8'))
+  }
+  function records() {
+    return readdirSync(dir).filter(valid).flatMap(reference => {
+      const {link,title,guests,final,canceled} = read(reference)
+      if (!link || canceled || !Number.isSafeInteger(final) || !Number.isFinite(new Date(final).getTime()) || final + 86400000 < Date.now()) return []
+      return [{reference,link,title,guests,end:new Date(final).toISOString()}]
+    }).sort((a,b) => a.end.localeCompare(b.end))
+  }
+  if (action === 'list') return {meetings:records()}
+  let reference = input.reference ?? records().find(row => row.link === input.link)?.reference
+  check(valid(reference),'No matching meeting on this Mac.')
+  let item = read(reference)
+  if (item.publishedAs) {
+    reference = item.publishedAs
+    item = read(reference)
+  }
+  check(!input.link || input.link === item.link)
+  const path = join(dir,reference)
+  if (item.canceled && action === 'cancel') return {canceled:true}
+  check(!item.canceled,'This meeting was canceled.')
+  if (['change','move','cancel'].includes(action)) {
+    check(item.link && item.id,'Publish the meeting first.')
+    const {id,link} = item
+    if (action === 'change') {
+      const {version,final,cards,draft} = await send('details',{id})
+      const names = Object.fromEntries(Object.entries(cards).filter(([k,v])=>!['group','host'].includes(k)&&v.name)
+        .map(([k,v])=>[k,v.name]))
+      save(path,{...item,final,guests:Object.values(names)})
+      return prepare({...input,name:cards.host.name,title:cards.host.title,end:new Date(final).toISOString()},
+        dir, {reference,id,version,names,draft,host:cards.host.name,title:cards.host.title},preview,cards)
+    }
+    check(input.approved === true,'Review the change first.')
+    if (action === 'cancel') {
+      await send('cancel',{id})
+      save(path,{canceled:true,link})
+      return {canceled:true}
+    }
+    const final = Date.parse(input.end)
+    check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
+    const moved = await send('move',{id,final,operation:random()})
+    save(path,{...item,final:moved.final})
+    const details = await send('details',{id}).catch(()=>moved)
+    if (details.final !== moved.final) save(path,{...item,final:details.final})
+    return {reference,link,end:new Date(details.final).toISOString()}
+  }
+  if (action === 'open') {
+    check(item.link && item.id, 'Publish the meeting first.')
+    const {ticket} = await send('ticket',{id:item.id})
+    check(valid(ticket))
+    open('open',origin+'/host#'+ticket)
+    return {opened:true}
+  }
+  check(action === 'publish' && input.approved === true, 'Review and approve the meeting first.')
+  if (!item.link) {
+    const {firstName, final, operation, cards, files} = item
+    check(final > Date.now(), 'The scheduled end has passed.')
+    for (const source of Object.values(files))
+      check(digest(fileBytes(source.file)) === source.hash, 'An opening changed. Review it again.')
+    const revision = item.revision
+    if (revision) {
+      check(!revision.draft || input.replaceDraft === true,'Confirm replacement of pending browser edits first.')
+      const current = read(revision.reference)
+      check(!current.canceled && current.id === revision.id && current.final === final,
+        'This meeting changed. Prepare the opening again.')
+    } else await send('claim',{firstName,recovery:recovery(dir)})
+    const {id} = revision ?? await send('create',{operation,final})
+    const using = []
+    for (const [slot,source] of Object.entries(files)) {
+      const asset = await upload(id,slot,source,dir,using,send)
+      cards[slot].asset = asset
+      using.push(asset)
+    }
+    const data = {id,version:revision?.version ?? 0,cards,...(revision ? {partial:true,replaceDraft:revision.draft} : {final})}
+    const result = await send('publish',{...data,operation:digest(JSON.stringify(data))})
+    check(/^\/[^/?#\\]+\/[a-z0-9]{5}-[a-z0-9]{6}$/.test(result.path))
+    item.link = origin + result.path
+    const record = {id,link:item.link,final,title:revision?.title ?? cards.host.title,host:revision?.host ?? cards.host.name,
+      guests:revision ? Object.values(revision.names) : [cards.a,cards.b].filter(Boolean).map(c=>c.name)}
+    if (revision) {
+      reference = revision.reference
+      save(join(dir,reference),record)
+      save(path,{publishedAs:reference})
+    } else save(path,record)
+  }
+  return {reference,link:item.link}
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try { console.log(JSON.stringify(await meeting(process.argv[2],JSON.parse(readFileSync(0,'utf8'))))) }
+  catch (error) {
+    console.error(error instanceof Refusal ? error.message : 'RichMeet could not complete the request. Check the meeting details, connection and Mac Keychain.')
+    process.exitCode = 1
+  }
+}

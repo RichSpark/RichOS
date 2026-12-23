@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Exercise scripts/richmeet_key.py without creating a key or opening a browser.
+set -euo pipefail
+cd "$(dirname "$0")"
+python3 -B - <<'PY'
+from pathlib import Path
+import subprocess, sys
+helper = Path("richmeet_key.py")
+compile(helper.read_bytes(), str(helper), "exec")
+if sys.platform == "darwin":
+    for action, value in (("open", "https://example.org/host#" + "A"*32),
+                          ("sign", "RICHMEET-HOST-V2\nhttps://example.org\n123\n" + "A"*32 + "\nPOST\n/api/create\n" + "0"*64)):
+        result = subprocess.run([sys.executable, "-B", str(helper), action],
+                                input=value, text=True, capture_output=True, timeout=5)
+        assert result.returncode and not result.stdout
+        assert result.stderr.strip() == "RichMeet could not complete the Mac request."
+PY
+
+# scripts/richmeet.mjs client contract with no network or UI.
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {mkdtempSync, writeFileSync, rmSync, statSync} from 'node:fs'
+import {meeting} from './richmeet.mjs'
+const root = mkdtempSync(join(tmpdir(),'meet-'))
+process.env.RICHOS_APP_STATE = root
+const path = join(root,'review.png')
+const spec = {name:'Example Host',title:'Planning',end:new Date(Date.now()+3600000).toISOString(),
+  opening:{title:'Agenda'},guests:[{name:'Pat',opening:{title:'Welcome'}},{name:'Sam'}]}
+const calls = []
+let first, fail = true, final = Date.parse(spec.end)
+const send = async (step,data) => {
+  calls.push(step)
+  if(step === 'claim') assert.match(data.recovery,/^[a-f0-9]{64}$/)
+  if(step === 'create'){
+    first ??= data.operation
+    assert.equal(first,data.operation)
+    return {id:'id'}
+  }
+  if(step === 'publish'){
+    if(data.partial){assert.ok(!data.cards.b);return {path:'/example/qqqqq-wwwwww'}}
+    assert.equal(data.cards.a.personal,true)
+    assert.equal(data.cards.b.personal,false)
+    if(fail){fail=false;throw Error('Lost reply')}
+    return {path:'/example/qqqqq-wwwwww'}
+  }
+  if(step === 'move') {
+    final=data.final
+    return {final}
+  }
+  if(step === 'details' && data.id === 'id' && calls.at(-2)==='move') throw Error('Lost readback')
+  if(step === 'details') return {version:1,final,cards:{host:{name:spec.name,title:spec.title},group:{name:'Everyone',asset:'photo',detail:'Keep this'},a:{name:'Pat'},b:{name:'Sam'}}}
+  if(step === 'ticket')return {ticket:'s'.repeat(32)}
+}
+try {
+  await assert.rejects(meeting('prepare',{...spec,guests:[{},{},{}]},send))
+  const {reference} = await meeting('prepare',spec,send)
+  await assert.rejects(meeting('publish',{reference},send))
+  await assert.rejects(meeting('open',{reference},send))
+  writeFileSync(path,'first')
+  const media = await meeting('prepare',{...spec,opening:{title:'Show',file:path}},send,undefined,()=>({body:Buffer.from('fixture')}))
+  writeFileSync(path,'changed')
+  await assert.rejects(meeting('publish',{reference:media.reference,approved:true},send),/changed/)
+  assert.deepEqual(calls,[])
+  const approved = {reference,approved:true}
+  await assert.rejects(meeting('publish',approved,send),/Lost reply/)
+  const published = await meeting('publish',approved,send)
+  assert.equal(published.link,'https://meet.richos.ceo/example/qqqqq-wwwwww')
+  assert.deepEqual(await meeting('publish',approved,send),published)
+  assert.equal(calls.filter(v=>v==='create').length,2)
+  assert.equal(statSync(join(root,'richmeet','recovery')).mode & 0o777,0o600)
+  const result = await meeting('open',{reference},send,(action,url)=>{
+    assert.equal(action,'open')
+    assert.equal(url,'https://meet.richos.ceo/host#'+'s'.repeat(32))
+  })
+  assert.deepEqual(result,{opened:true})
+  const {link} = published
+  assert.deepEqual((await meeting('list',{},send)).meetings[0].guests,['Pat','Sam'])
+  assert.deepEqual(await meeting('open',{link},send,()=>{}),{opened:true})
+  await assert.rejects(meeting('change',{link,guests:[{name:'Patty'}]},send),/Pat.*Sam/)
+  await assert.rejects(meeting('change',{link,guests:[{name:'Lee',add:true}]},send),/two guests/)
+  const replace = await meeting('change',{link,guests:[{name:'Sam',remove:true},{name:'Lee',add:true}]},send)
+  assert.ok(Object.values(replace.cards).some(c=>c?.name==='Lee'))
+  const clear = await meeting('change',{link,opening:{title:'Text',file:null,detail:null}},send)
+  assert.ok(!clear.cards.group.asset && !clear.cards.group.detail)
+  const change = await meeting('change',{link,opening:{title:'New agenda'},guests:spec.guests},send)
+  assert.equal(change.cards.group.asset,'photo')
+  assert.equal(change.cards.group.detail,'Keep this')
+  assert.equal((await meeting('publish',{reference:change.reference,approved:true},send)).link,link)
+  assert.equal((await meeting('list',{},send)).meetings.length,1)
+  const end = new Date(Date.now()+7200000).toISOString()
+  await assert.rejects(meeting('move',{link,end},send))
+  assert.equal((await meeting('move',{link,end,approved:true},send)).link,link)
+  assert.equal((await meeting('list',{},send)).meetings[0].end,end)
+  await assert.rejects(meeting('cancel',{link},send))
+  assert.deepEqual(await meeting('cancel',{link,approved:true},send),{canceled:true})
+  await assert.rejects(meeting('open',{reference},send))
+  assert.equal((await meeting('list',{},send)).meetings.length,0)
+  const health = await meeting('diagnostics',{})
+  assert.ok(health.recent.some(row=>row[2]==='publish' && row[3]==='error'))
+  assert.doesNotMatch(JSON.stringify(health),/Example|Pat|\/host|ssss|Planning/)
+} finally { rmSync(root,{force:true,recursive:true}) }
+JS

@@ -44,6 +44,10 @@ When the user requests a public bug report or feature idea, check their account 
 After an interruption or uncertain delivery, reconcile the saved work and actual effects before continuing. A previous delivery attempt identifies the native session that may already have acted. Inspect that evidence before repeating effects.
 
 
+## RichMeet
+
+When asked to host or arrange a video meeting for up to three people including the host, use RichMeet unless the user has chosen another provider. Respect that choice. When arranging, starting, moving, changing or canceling a call, read `$RICHOS_ENGINE_ROOT/app/richmeet.md`. Check for an existing RichMeet meeting before changing its calendar event, even in a new conversation.
+
 ## Executive continuity
 
 Use the scoped continuity checkpoint when you make or change a real commitment, priority, deadline, blocker or unresolved decision that has no existing assignment, question or other owner record. Before promising future work, save the next action and what would settle it. Check the accepted result and reuse the item ID when updating it. When you say you saved a follow-up in ECS, name it as ECS item `<item ID>` in the same sentence. Ordinary replies need no receipt.
