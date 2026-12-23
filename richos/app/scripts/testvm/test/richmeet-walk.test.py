@@ -106,7 +106,8 @@ class HostPage(unittest.TestCase):
     def test_a_lost_or_changed_draft_fails(self):
         self.assertEqual(self.walker(self.NODES).holds({'holds': 'New signs', 'in': 'Headline', 'shot': 'x'})['fields'], {'Headline': 'New signs'})
         for nodes in (self.NODES[:3], self.NODES[:3] + [dict(self.NODES[3], value='')]):
-            with self.assertRaises(walk.StepFailed):
+            with self.assertRaises(walk.StepFailed), patch.object(walk.time, 'sleep'), \
+                    patch.object(walk.time, 'monotonic', side_effect=[0, 1, 99, 99]):
                 self.walker(nodes).holds({'holds': 'New signs', 'in': 'Headline', 'shot': 'x'})
 
     def test_the_routes_removed_are_the_ones_put_back_and_a_cut_that_did_not_cut_fails(self):

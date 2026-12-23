@@ -56,7 +56,8 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      (the host page takes 15 s to say that it could not save)
   {"page_type": TEXT, "into": FIELD} TEXT typed into that page's field FIELD, in place of what it held
   {"holds": TEXT, "in": FIELD, "shot": LABEL}
-                                     that field is there and still holds exactly TEXT
+                                     that field holds exactly TEXT, waited for up to 45 s (the page
+                                     may still be connecting again); how long it took is recorded
   {"internet": true or false}        false: the guest loses its way to the internet, as when its network
                                      drops (netcut-walk.py says why the route), and 20 s pass. true: it is
                                      back and RichMeet answers. The walk's end always puts it back first
@@ -585,12 +586,16 @@ class RichMeetWalk(conversation.ConversationWalk):
         return {'fields': page_fields(self.safari())}
 
     def holds(self, item):
+        began = time.monotonic()
+        while page_fields(self.safari()).get(item['in']) != item['holds'] and time.monotonic() - began < 45:
+            time.sleep(1)
+        waited = round(time.monotonic() - began, 1)
         nodes, words = self.look(item['shot'])
         fields = page_fields(nodes)
         if fields.get(item['in']) != item['holds']:
             raise StepFailed('the field "%s" holds %s, not %s; the page says: %s' % (
                 item['in'], json.dumps(fields.get(item['in'])), json.dumps(item['holds']), json.dumps(words)[-600:]))
-        return {'fields': fields, 'page': words}
+        return {'fields': fields, 'page': words, 'after_s': waited}
 
     def richmeet_answers(self):
         return guest(self.vm, 'curl -s -o /dev/null --max-time 10 -w "%{http_code}" https://meet.richos.ceo/version || true', 30)
