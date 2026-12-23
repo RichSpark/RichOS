@@ -61,6 +61,15 @@ const send = async (step,data) => {
 }
 try {
   await assert.rejects(meeting('prepare',{...spec,guests:[{},{},{}]},send))
+  for (const opening of [undefined,{quiet:true}]) {
+    const welcome = await meeting('prepare',{...spec,opening},send)
+    assert.deepEqual(welcome.cards.group,{name:'Everyone',personal:false,quiet:true})
+    assert.equal(welcome.cards.a.title,'Welcome')
+    assert.equal(welcome.cards.b.personal,false)
+  }
+  const privateWelcome = await meeting('prepare',{...spec,guests:[{name:'Pat',opening:{quiet:true}}]},send)
+  assert.deepEqual(privateWelcome.cards.a,{name:'Pat',personal:true,quiet:true})
+  await assert.rejects(meeting('prepare',{...spec,opening:{quiet:true,title:'Conflicting note'}},send))
   const legacy = await meeting('prepare',{...spec,start:undefined},send)
   assert.equal(legacy.start,undefined)
   const {reference,start} = await meeting('prepare',spec,send)
@@ -118,6 +127,8 @@ try {
   await assert.rejects(meeting('change',{link,guests:[{name:'Lee',add:true}]},send),/two guests/)
   const replace = await meeting('change',{link,guests:[{name:'Sam',remove:true},{name:'Lee',add:true}]},send)
   assert.ok(Object.values(replace.cards).some(c=>c?.name==='Lee'))
+  const welcomeOnly = await meeting('change',{link,opening:{quiet:true}},send)
+  assert.deepEqual(welcomeOnly.cards.group,{name:'Everyone',personal:false,quiet:true})
   const clear = await meeting('change',{link,opening:{title:'Text',file:null,detail:null}},send)
   assert.ok(!clear.cards.group.asset && !clear.cards.group.detail)
   const change = await meeting('change',{link,opening:{title:'New agenda'},guests:spec.guests},send)

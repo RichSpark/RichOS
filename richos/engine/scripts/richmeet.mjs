@@ -145,6 +145,11 @@ function prepare(input, root, revision, preview = render, current = {}) {
   function add(slot, name, opening) {
     const card = cards[slot] = {name, personal:slot !== 'group' && !!opening}
     if (!opening) return
+    if (opening.quiet === true) {
+      check(Object.keys(opening).length === 1, 'Choose the quiet welcome or an opening.')
+      card.quiet = true
+      return
+    }
     const old = current[slot]
     card.title = text(opening.title ?? old?.title,96)
     const detail = Object.hasOwn(opening,'detail') ? opening.detail : old?.detail
@@ -166,8 +171,8 @@ function prepare(input, root, revision, preview = render, current = {}) {
     files[slot] = {file:opening.file, type, hash:digest(bytes)}
   }
   if (revision && host.title !== revision.title) cards.host = {...current.host,title:host.title}
-  check(input.opening || (revision && (guests.length || cards.host)), 'Choose a new meeting title, opening or guest to change.')
-  if (input.opening) add('group', 'Everyone', input.opening)
+  check(!revision || input.opening || guests.length || cards.host, 'Choose a new meeting title, opening or guest to change.')
+  if (!revision || input.opening) add('group', 'Everyone', input.opening ?? {quiet:true})
   const names = new Set()
   guests.forEach((guest,i) => {
     const name = text(guest.name)
