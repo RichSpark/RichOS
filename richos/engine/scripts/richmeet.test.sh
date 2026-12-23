@@ -37,6 +37,7 @@ let update
 let first, fail = true, final = Date.parse(spec.end)
 const send = async (step,data) => {
   calls.push(step)
+  if(step === 'list') return {active:['id']}
   if(step === 'claim') assert.match(data.recovery,/^[a-f0-9]{64}$/)
   if(step === 'create'){
     first ??= data.operation
@@ -86,6 +87,18 @@ try {
   })
   assert.deepEqual(result,{opened:true})
   const {link} = published
+  let queries = 0
+  const ended = async name => {
+    assert.equal(name,'list')
+    queries++
+    return {active:[]}
+  }
+  assert.deepEqual(await meeting('list',{},ended), {meetings:[]})
+  assert.equal(queries,1)
+  await assert.rejects(meeting('publish',approved,ended),/ended/)
+  await assert.rejects(meeting('list',{},async()=>{throw Error('offline')}))
+  await assert.rejects(meeting('list',{},async()=>({})))
+  assert.doesNotMatch(JSON.stringify(await meeting('list',{},send)),/"id":/)
   assert.deepEqual((await meeting('list',{},send)).meetings[0].guests,['Pat','Sam'])
   assert.deepEqual(await meeting('open',{link},send,()=>{}),{opened:true})
   await assert.rejects(meeting('change',{link,guests:[{name:'Patty'}]},send),/Pat.*Sam/)

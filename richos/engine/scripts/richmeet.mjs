@@ -267,12 +267,22 @@ async function run(action,input,send,open,dir,preview) {
   }
   function records() {
     return readdirSync(dir).filter(valid).flatMap(reference => {
-      const {link,title,guests,start,final,canceled} = read(reference)
+      const {id,link,title,guests,start,final,canceled} = read(reference)
       if (!link || canceled || !Number.isSafeInteger(final) || !Number.isFinite(new Date(final).getTime()) || final + 86400000 < Date.now()) return []
-      return [{reference,link,title,guests,start,end:new Date(final).toISOString()}]
+      return [{id,reference,link,title,guests,start,end:new Date(final).toISOString()}]
     }).sort((a,b) => (a.start ?? a.end).localeCompare(b.start ?? b.end))
   }
-  if (action === 'list') return {meetings:records()}
+  async function activeMeetings() {
+    const {active} = await send('list',{})
+    check(Array.isArray(active) && active.every(id=>typeof id === 'string'), 'Could not verify active calls. Please try again.')
+    return new Set(active)
+  }
+  if (action === 'list') {
+    const local = records()
+    if (!local.length) return {meetings:[]}
+    const active = await activeMeetings()
+    return {meetings:local.flatMap(({id,...row})=>active.has(id) ? [row] : [])}
+  }
   let reference = input.reference ?? records().find(row => row.link === input.link)?.reference
   check(valid(reference),'No matching meeting on this Mac.')
   let item = read(reference)
@@ -320,6 +330,7 @@ async function run(action,input,send,open,dir,preview) {
     return {opened:true}
   }
   check(action === 'publish' && input.approved === true, 'Review and approve the meeting first.')
+  if (item.link) check((await activeMeetings()).has(item.id),'This meeting has ended.')
   if (!item.link) {
     const {firstName, final, operation, cards, files} = item
     check(final > Date.now(), 'The scheduled end has passed.')
