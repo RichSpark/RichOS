@@ -178,6 +178,7 @@ try {
     return result;
   };
   assert.equal((await exercise({action:'list',...time},'ready')).events[0].title,'Planning');
+  assert.equal((await exercise({action:'list',...time},'ready')).canInvite,true);
   await exercise({...edit,id:'../primary'},'invalid');
   await exercise({...create,end:time.start},'invalid');
   await exercise({...create,extra:true},'invalid');
@@ -200,8 +201,10 @@ try {
   const partial = slot.replace('610','611');
   await run(path.relative(root,zone.replace(slot,partial)),true,'partial','ready');
   fs.writeFileSync(marker,selected.replace(slot,partial));
+  assert.equal((await exercise({action:'list',...time},'ready')).canInvite,false);
   for (const action of [create, edit, cancel]) await exercise(action,'read-only');
   fs.writeFileSync(marker,selected.replace('true','false'));
+  assert.equal((await exercise({action:'list',...time},'ready')).canInvite,false);
   for (const action of [create, edit, cancel]) await exercise(action,'read-only');
   fs.writeFileSync(marker,selected);
   assert.equal(writes.length,0);
@@ -296,6 +299,7 @@ try {
   fs.mkdirSync(marker);
   assert.equal((await prepareCalendarEvent(edit,opts)).stage,'unavailable');
   fs.rmdirSync(marker);
+  assert.equal((await prepareCalendarEvent({action:'list',...time},opts)).canInvite,false);
   assert.deepEqual(await prepareCalendarEvent(edit,opts),{stage:'inactive',control:'`brief-calendar disconnected`'});
   console.log('PASS only missing calendar preferences count as disconnected on first use');
   console.log('PASS stale edit requires fresh approval, latest If-Match and disconnected guidance');

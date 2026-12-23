@@ -69,7 +69,7 @@ export async function outlookEvent(r, {selected, backend, service, request, appr
     const res = await request(graph+'/calendarView?'+query,{headers});
     if (!res.ok || !stillActive()) return {stage:'unavailable'};
     const page = await res.json();
-    return {stage:'ready',account,events:page.value.filter(e=>!e.isCancelled).map(details),more:!!page['@odata.nextLink']};
+    return {stage:'ready',account,canInvite:writable(),events:page.value.filter(e=>!e.isCancelled).map(details),more:!!page['@odata.nextLink']};
   }
   if (!writable()) return {stage:'read-only'};
   const creating = r.action === 'create', cancel = r.action === 'cancel';

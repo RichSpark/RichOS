@@ -117,6 +117,7 @@ async function exerciseEvents(mode, backend) {
   };
   const opts = {env,backend,http};
   const list = await calendarEvent({action:'list',...time},opts);
+  assert.equal(list.canInvite,mode !== 'read' && mode !== 'excess');
   assert.equal(list.events[0].start,'2027-02-02T09:00:00.000Z');
   assert.equal((await calendarEvent({...edit,id:'../events'},opts)).stage,'invalid');
   if (mode === 'read' || mode === 'excess') {
@@ -134,6 +135,7 @@ async function exerciseEvents(mode, backend) {
   assert.equal(record.proposal.vendor,'microsoft');
   assert.equal((await calendarEvent(create,opts)).stage,'declined');
   select(false);
+  assert.equal((await calendarEvent({action:'list',...time},opts)).canInvite,false);
   assert.equal((await submitCalendarReview(record,opts)).stage,'read-only');
   select(true);
   assert.equal(writes.length,0);
