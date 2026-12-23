@@ -59,7 +59,7 @@ def allow(vm):
     guest(vm, "sqlite3 -cmd '.timeout 10000' \"$HOME/Library/Application Support/com.apple.TCC/TCC.db\" " + shlex.quote(row)
           + '; sudo -n killall tccd 2>/dev/null; sleep 1; '
           'for domain in com.apple.Safari com.apple.Safari.SandboxBroker '
-          '"$HOME/Library/Containers/com.apple.Safari/Data/Library/Preferences/com.apple.Safari"; do '
+          '"$HOME/Library/Containers/com.apple.Safari/Data/Library/Preferences/com.apple.Safari"; do '  # foreign-app-data-exempt: executed only inside the disposable test VM guest (over ssh, guest()), never on a host
           'for key in AllowJavaScriptFromAppleEvents IncludeDevelopMenu ShowDevelopMenu; do '
           'defaults write "$domain" $key -bool true || true; done; done; true')
 
