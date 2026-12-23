@@ -64,8 +64,11 @@ async function run() {
       for(let n=0;n<240;n++){
         const advance=await fetch('/next-'+phase,{cache:'no-store'})
         if(advance.ok)break
+        if(n===239) throw Error('timeout')
         await delay(500)
       }
+      if (local.connectionState!=='connected' || mic.readyState!=='live' ||
+          mic.enabled !== (phase!=='muted')) throw Error('track')
     }
   } finally {
     local.close()
@@ -74,7 +77,7 @@ async function run() {
   }
   await report('ended')
 }
-run().catch(e=>report('failed-'+(['input','gather','connect','track'].includes(e.message)?e.message:'browser')))
+run().catch(e=>report('failed-'+(['input','gather','connect','track','timeout'].includes(e.message)?e.message:'browser')))
 </script>"""
 
 
@@ -103,9 +106,12 @@ def main():
     p.add_argument('--media-js', required=True, type=Path)
     p.add_argument('--out', required=True, type=Path)
     p.add_argument('--browser', choices=['Chrome', 'Safari'])
-    a = p.parse_args()
+    exercise(p.parse_args())
+
+
+def exercise(a, on_phase=None, app=None, app_log_path=None):
     if not re.fullmatch(r'walk-[0-9a-f]{12}', a.vm):
-        p.error('requires a disposable run-walk guest')
+        raise ValueError('requires a disposable run-walk guest')
     a.out.mkdir(parents=True, exist_ok=True)
     spec = importlib.util.spec_from_file_location('browser_page', HERE / 'browser-page-walk.py')
     browser = importlib.util.module_from_spec(spec)
@@ -113,7 +119,7 @@ def main():
     walk = browser.Walk(a)
     g = walk.g
     q = shlex.quote
-    app_log = q(walk.payload + '/app.log')
+    app_log = q(app_log_path or walk.payload + '/app.log')
     marker = g('grep -m1 "meeting notes: companion" ' + app_log)
     companion = marker.split('meeting notes: companion', 1)[1].strip().split('/Contents/MacOS/')[0]
     watcher = q(companion + '/Contents/MacOS/richos-companion')
@@ -137,7 +143,7 @@ def main():
     g('cd ' + q(site) + ' && printf %s ' + q(PAGE) + ' > index.html')
     g('cd ' + q(site) + '; nohup python3 -u -m http.server 18791 --bind 127.0.0.1 >>../mic.log 2>&1 </dev/null &')
     g('curl -fsS --retry 4 --retry-connrefused http://127.0.0.1:18791/ >/dev/null')
-    bundle = g('find ' + q(walk.payload) + ' -maxdepth 1 -name "*.app" -type d -print').splitlines()
+    bundle = [app] if app else g('find ' + q(walk.payload) + ' -maxdepth 1 -name "*.app" -type d -print').splitlines()
     if len(bundle) != 1:
         raise RuntimeError('Expected one signed application in the guest payload')
     result = {'app': bundle_identity(g, bundle[0]),
@@ -178,6 +184,8 @@ def main():
         info['before'] = sample()
         if info['before']:
             raise RuntimeError('Another guest input was active before the test')
+        if on_phase:
+            on_phase('before', info)
         print(name, 'starting', flush=True)
         try:
             g('open -a ' + q(app) + ' http://127.0.0.1:18791/')
@@ -197,16 +205,23 @@ def main():
                     if phase == 'live':
                         permission(app)
                     time.sleep(1)
+                # Let the updater walk start the restart-notice capture as
+                # soon as the browser confirms it closed the call.
+                if phase == 'ended' and on_phase:
+                    on_phase(phase, info)
                 time.sleep(12 if phase == 'muted' else 3)
                 info[phase] = sample()
                 print(name, phase, info[phase], flush=True)
                 report()
                 if phase != 'ended':
+                    if on_phase:
+                        on_phase(phase, info)
                     g(root + 'touch next-' + phase)
             checked_inputs(info)
         finally:
             g('osascript -e ' + q('tell application "' + app + '" to quit') + ' || true')
         report()
+    return result
 
 
 if __name__ == '__main__':

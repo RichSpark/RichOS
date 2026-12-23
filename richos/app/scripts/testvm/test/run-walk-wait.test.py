@@ -74,6 +74,11 @@ outcome, said = main_with(command=('/nonexistent/walk.py',))
 check('a command that cannot run is refused before a slot is asked for',
       outcome == 'exit 2' and not asked and 'not an executable file' in said, (outcome, asked, said))
 asked.clear()
+for option in [('--richmeet-call', 'media.js'), ('--richmeet-call=media.js',)]:
+    outcome, said = main_with('--audio', command=(str(HERE / 'nightly-update-walk.py'), *option))
+    check('the update call refuses host audio before a guest slot ' + str(option),
+          outcome == 'exit 2' and not asked and 'never --audio' in said, (outcome, asked, said))
+    asked.clear()
 outcome, said = main_with('--no-app')
 check('--no-app beside --bundle is refused before a slot is asked for',
       outcome == 'exit 2' and not asked and 'exactly one' in said, (outcome, asked, said))

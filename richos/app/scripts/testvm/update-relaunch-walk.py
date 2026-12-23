@@ -171,7 +171,9 @@ class Walk(adopt.Walk):
         return {'frame': frame, 'composer': value}
 
     def download(self):
-        old = str(self.facts['pid_before'])
+        return self.finish_download(self.begin_download())
+
+    def begin_download(self):
         self.press('is available', role=CUE_ROLE)
         self.wait_for('Download update', seconds=20)
         pressed = time.monotonic()
@@ -180,6 +182,10 @@ class Walk(adopt.Walk):
             # --close-settings: the menu is shut right after the press, the way a user clicks away,
             # so the frames show what the window says with Settings closed (round 91's pill).
             command([HERE / 'ax.sh', self.vm, '--key', '53'], 60)
+        return pressed
+
+    def finish_download(self, pressed):
+        old = str(self.facts['pid_before'])
         # 1. THE NOTICE. It is on screen for three seconds once the download is verified and
         #    staged, then the app writes "relaunching into" and quits. A frame of the guest's
         #    screen is taken on every turn of this loop (a screen capture, which does not wait
