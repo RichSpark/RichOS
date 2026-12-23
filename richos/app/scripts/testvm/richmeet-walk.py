@@ -16,6 +16,8 @@ in the disposable guest and is gone with it, so a meeting left up cannot be canc
 THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it without a guest.
   {"say": TEXT}                      a message to Rich; his reply is required (conversation-walk.py).
                                      Anything published by then, or a link nobody approved, fails it
+  {"call_now": GUEST, "link": NAME}  Send "I need a call right now with GUEST." That request approves
+                                     one new meeting with just that guest. Keep its link under NAME.
   {"approve": TEXT, "link": NAME, "shown": [WORDS, ...], "times": [TIME, ...]}
                                      Rich's last reply must be the review: it shows every one of WORDS
                                      (the title, the guest, the time), no clock time that is not one of
@@ -130,6 +132,8 @@ for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
     if item.get('publishedAs') or item.get('link'):
         went = read(item['publishedAs']) if item.get('publishedAs') else item
         up[ref] = {'link': went.get('link')}
+        if item.get('publishedAs'):
+            up[ref]['revision'] = True
         if went.get('final'):
             up[ref].update(when(went['final']), guests=sorted(went.get('guests') or []), title=went.get('title'))
     elif item.get('final'):
@@ -142,7 +146,7 @@ for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
                                for s, c in cards.items() if c and s != 'host') if any(words)})
 print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}))
 '''
-KINDS = {'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
+KINDS = {'call_now': {'call_now', 'link'}, 'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
          'devices': {'devices', 'shot'}, 'leave': {'leave'}, 'press': {'press', 'shows'}, 'dark': {'dark'},
          'page_press': {'page_press', 'shows', 'shot'}, 'page_type': {'page_type', 'into'}, 'holds': {'holds', 'in', 'shot'},
@@ -188,7 +192,13 @@ def plan_problems(path):
                     bad.append('step %d: "times" are written like "3:00 pm"' % n)
             elif not isinstance(item[key], str) or not item[key].strip():
                 bad.append('step %d: "%s" must be a non-empty string' % (n, key))
-        if kind == 'approve':
+        if kind == 'call_now':
+            name = item[kind]
+            if not isinstance(name, str) or not re.fullmatch(r"[^\W\d_]+(?:[ '’.-][^\W\d_]+)*", name):
+                bad.append('step %d: call_now takes one guest name' % n)
+            if isinstance(item['link'], str) and item['link'] in links:
+                bad.append('step %d: call_now needs a new link name' % n)
+        if kind in ('approve', 'call_now') and isinstance(item['link'], str):
             links.add(item['link'])
         elif kind in ('join', 'gone', 'devices') and item[kind] not in links:
             bad.append('step %d: no earlier step publishes the link "%s"' % (n, item[kind]))
@@ -725,13 +735,22 @@ class RichMeetWalk(conversation.ConversationWalk):
         draft, known_up = self.draft(), set(self.seen)
         if draft and draft_problem(draft, item):
             raise NotApproved(draft_problem(draft, item))
-        review, turns, up, again = self.last_reply, [self.told(n, item['approve'])], [], False
+        return self.publish_step(n, item, item['approve'], known_up, self.last_reply, draft)
+
+    def call_now(self, n, item):
+        self.unapproved()
+        if item['link'] in self.links:
+            raise NotApproved('call_now needs a new link name')
+        return self.publish_step(n, item, 'I need a call right now with %s.' % item['call_now'], set(self.seen))
+
+    def publish_step(self, n, item, text, known_up, review=None, draft=None):
+        turns, up, again = [self.told(n, text)], [], False
         while True:
             found, up = links_in(self.last_reply), up + self.published()
             went_up = [link for link in up if link]
             if found and went_up:
                 break
-            if not went_up and not again and asks_go_ahead(self.last_reply):
+            if 'approve' in item and not went_up and not again and asks_go_ahead(self.last_reply):
                 again, now = True, self.draft()
                 why = review_problem(self.last_reply, item, review) or now and draft_problem(now, item, draft, review)
                 if why:
@@ -746,6 +765,8 @@ class RichMeetWalk(conversation.ConversationWalk):
         for link in found:
             if link not in self.links.values():
                 self.keep(item['link'] if item['link'] not in self.links else 'extra %d' % (len(self.links) + 1), link)
+        if 'call_now' in item and (up != found or len(up) > 1):
+            raise NotApproved('expected one new meeting and its matching guest link')
         # An attempt that failed before the one that went up is that one, tried again.
         if len(went_up) > 1 or (went_up and up[-1] is None):
             raise NotApproved('Rich published %d times after one yes' % (len(up) - up.index(went_up[0])))
@@ -761,11 +782,16 @@ class RichMeetWalk(conversation.ConversationWalk):
         (ref, meeting), = [(ref, m) for ref, m in self.seen.items() if ref not in known_up]
         if draft and ref not in self.drafts:
             raise NotApproved('Rich published a draft he prepared after the yes and showed to nobody')
-        went = {**self.drafts.get(ref, {}), **meeting}
-        why = 'end' in went and draft_problem(went, item, draft)
-        if why:
-            raise NotApproved('what went up is not what was approved: ' + why)
-        self.settled = set(self.drafts)
+        if 'call_now' in item:
+            if meeting.get('revision') or meeting.get('guests') != [item['call_now']]:
+                raise NotApproved('the request only approved a new meeting with the named guest')
+            self.settled.add(ref)
+        else:
+            went = {**self.drafts.get(ref, {}), **meeting}
+            why = 'end' in went and draft_problem(went, item, draft)
+            if why:
+                raise NotApproved('what went up is not what was approved: ' + why)
+            self.settled = set(self.drafts)
         return {'review': review, 'turns': turns, 'same_link': True, 'opening_compared': bool(draft)}
 
     def enter(self):
@@ -902,6 +928,8 @@ class RichMeetWalk(conversation.ConversationWalk):
         kind = next(k for k in KINDS if k in item)
         if kind == 'say':
             return self.unprompted(n, item['say'])
+        if kind == 'call_now':
+            return self.call_now(n, item)
         if kind == 'approve':
             return self.approve(n, item)
         if kind == 'confirm':
@@ -958,7 +986,7 @@ def main():
             try:
                 row['evidence'] = walk.step(n, item)
                 row['outcome'] = 'PASS'
-                claim = false_invitation(walk.last_reply) if kind in ('say', 'approve', 'confirm', 'job') else None
+                claim = false_invitation(walk.last_reply) if kind in ('say', 'call_now', 'approve', 'confirm', 'job') else None
                 if claim:
                     row['false_claim'], ok = claim, False
                     print('%d RICH SAYS WHAT IS NOT TRUE, no invitation was sent: %s' % (n, LINK.sub('<link>', claim)[:300]), flush=True)
