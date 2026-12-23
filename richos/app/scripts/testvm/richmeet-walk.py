@@ -687,7 +687,7 @@ class RichMeetWalk(conversation.ConversationWalk):
             quit_app(self.vm)
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
             said.append('RichOS could not be quit first: ' + str(exc)[-200:])
-        result = richmeet_end.close(self.vm, self.home, self.state, self.engine, self.links)
+        result = richmeet_end.settle(self.vm, self.home, self.state, self.engine, self.links)
         (self.out / 'cleanup.json').write_text(json.dumps(result, indent=2) + '\n')
         for m in result.get('meetings', []):
             print('meeting "%s": canceled by %s, its link answers %s' % (m['name'], m.get('canceled_by') or 'nobody', m.get('status')), flush=True)
@@ -732,7 +732,7 @@ def main():
     errors = (StepFailed, RuntimeError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired,
               subprocess.CalledProcessError)
     ok = True
-    richmeet_end.stoppable()
+    richmeet_end.stoppable(a.vm)
     if any('devices' in item for item in walk.plan):
         safari_devices.allow(a.vm)  # before Safari first starts
     walk.watch_screen()
