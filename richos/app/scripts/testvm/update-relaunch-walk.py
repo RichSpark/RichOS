@@ -51,6 +51,7 @@ import subprocess
 import sys
 import time
 
+NOTICE = '[Rr]estarting into RichOS|[Rr]estart into it in a moment'
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from relaunch import guest, relaunch  # noqa: E402
@@ -218,7 +219,7 @@ class Walk(adopt.Walk):
         # and the row's "Nothing is running, so RichOS will restart into it in a moment." The OCR
         # match is case-sensitive, and the old lowercase "restarting" matched neither (the nightly
         # 41 walk, walk-99fb46933c29: frames 5 and 6 show the row's sentence, 0 of 7 hits).
-        hits = subprocess.run([str(HERE.parent / 'qa' / 'ocr-find.sh'), '[Rr]estart(ing)? into', str(frames),
+        hits = subprocess.run([str(HERE.parent / 'qa' / 'ocr-find.sh'), NOTICE, str(frames),
                                '--quiet'], capture_output=True, text=True, timeout=300)
         notice = [Path(x.split()[1]).name for x in hits.stdout.splitlines() if x.startswith('HIT')]
         if notice:

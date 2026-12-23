@@ -56,7 +56,7 @@ class Update(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         w = self.w = object.__new__(nightly.NightlyUpdateWalk)
         self.candidate = dict(version='next', archive_sha256='ab' * 32)
-        w.a = SimpleNamespace(vm='guest', out=Path(temp.name), richmeet_call=Path('media.js'),
+        w.a = SimpleNamespace(vm='guest', out=Path(temp.name), richmeet_call=Path('media.js'), call_timing="download",
                               built=dict(self.candidate, build_commit='abcde123'))
         w.r = Mock(home='/guest', dest='/guest/Applications/RichOS.app',
                    facts=dict(pid_before=71, version_before='old'))
@@ -86,7 +86,8 @@ class Update(unittest.TestCase):
             return 'yes'
         if cmd.startswith('touch '):
             self.events.append('release')
-            self.receipt = self.candidate.copy()
+            if self.w.a.call_timing != 'legacy-download':
+                self.receipt = self.candidate.copy()
         if cmd.startswith('osascript '):
             self.assertIn('(first process whose unix id is 71)', cmd)
         if cmd.startswith('ps -p 71 '):
@@ -102,7 +103,13 @@ class Update(unittest.TestCase):
 
     def exercise(self, args, on_phase, **kw):
         args.out.mkdir()
-        for phase in ('before', 'live', 'muted', 'resumed', 'ended'):
+        if getattr(args, 'prepared_path', None):
+            self.events.append('armed')
+            on_phase('armed', {})
+        else:
+            self.events.append('before')
+            on_phase('before', {})
+        for phase in ('live', 'muted', 'resumed', 'ended'):
             self.events.append(phase)
             if phase == 'muted':
                 self.change()
@@ -130,6 +137,34 @@ class Update(unittest.TestCase):
         self.assertEqual(self.w.up.journal, '/guest/Applications/.richos-updater')
         self.assertEqual([h['pid'] for h in result['holds']], [71, 71, 71])
         self.assertEqual(result['built_from'], 'abcde12')
+
+    def test_notice_excludes_waiting_row(self):
+        pattern = nightly.update_relaunch.NOTICE
+        self.assertNotRegex('RichOS will restart into this update as soon as that work is done.', pattern)
+        self.assertRegex('Restarting into RichOS 1.2', pattern)
+        self.assertRegex('Nothing is running, so RichOS will restart into it in a moment.', pattern)
+
+    def test_call_after_preparation_uses_one_press(self):
+        self.w.a.call_timing = 'prepared'
+        self.reason = 'RichOS next is ready. A RichMeet call is in progress.'
+        result = self.run_call()
+        self.assertEqual(self.events, ['armed', 'press', 'request', 'release', 'live',
+                                       'muted', 'resumed', 'ended', 'restart'])
+        self.assertFalse(result['requires_second_press'])
+
+    def test_legacy_download_requires_second_press_after_hangup(self):
+        self.w.a.call_timing = 'legacy-download'
+        self.reason = 'RichOS next is ready to install. A call is in progress.'
+        self.w.r.download.side_effect = lambda: self.finish(self.w.r.begin_download())
+        result = self.run_call()
+        self.assertTrue(result['requires_second_press'])
+        self.assertEqual(self.events[-3:], ['ended', 'press', 'restart'])
+        self.assertFalse(result['holds'][0]['prepared'])
+
+    def test_a_discarded_download_must_fail_the_normal_walk(self):
+        self.reason = 'RichOS next is ready to install. A call is in progress.'
+        with self.assertRaisesRegex(nightly.StepFailed, 'waiting for the call'):
+            self.run_call()
 
     def test_prior_receipt_cannot_pass(self):
         self.receipt = self.candidate

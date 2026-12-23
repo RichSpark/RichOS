@@ -26,9 +26,11 @@ PAGE = r"""<!doctype html><title>Microphone input check</title>
 import {Devices} from './media.js'
 const report = state => fetch('/probe-' + state, {cache:'no-store'})
 const delay = ms => new Promise(resolve=>setTimeout(resolve,ms))
-async function run() {
+async function run(warm = false) {
   const devices = new Devices(()=>{},()=>{})
   const local = new RTCPeerConnection(), remote = new RTCPeerConnection()
+  const playback = new Audio()
+  remote.ontrack = ({track}) => { playback.srcObject = new MediaStream([track]) }
   try {
     await devices.enable('mic')
     const mic = devices.real.mic
@@ -56,7 +58,10 @@ async function run() {
       await report('diagnosis-'+describe(local)+'-'+describe(remote))
       throw Error('connect')
     }
+    await playback.play()
+    if(warm)return
     for(const phase of ['live','muted','resumed']) {
+      if(playback.paused || !playback.srcObject?.active)throw Error('playback')
       if (phase !== 'live') devices.toggle('mic')
       if (local.connectionState!=='connected' || mic.readyState!=='live' ||
           mic.enabled !== (phase!=='muted')) throw Error('track')
@@ -71,14 +76,44 @@ async function run() {
           mic.enabled !== (phase!=='muted')) throw Error('track')
     }
   } finally {
+    playback.pause()
+    playback.srcObject=null
     local.close()
     remote.close()
     devices.close()
   }
   await report('ended')
 }
-run().catch(e=>report('failed-'+(['input','gather','connect','track','timeout'].includes(e.message)?e.message:'browser')))
+async function start() {
+  if(location.search==='?prepared'){
+    await run(true)
+    await report('armed')
+    const start = await fetch('/next-armed',{cache:'no-store'})
+    if(!start.ok)throw Error('timeout')
+  }
+  await run()
+}
+start().catch(e=>report('failed-'+(['input','gather','connect','track','timeout','playback'].includes(e.message)?e.message:'browser')))
 </script>"""
+
+
+# This guest-only server exposes a single bit. It cannot serve the receipt.
+WAIT_FOR_PREPARED = """
+import http.server, sys, time
+from pathlib import Path
+class CallPage(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != '/next-armed':
+            return super().do_GET()
+        end = time.monotonic() + 120
+        while not Path(sys.argv[1]).is_file():
+            if time.monotonic() >= end:
+                return self.send_error(504)
+            time.sleep(0.04)
+        self.send_response(204)
+        self.end_headers()
+http.server.ThreadingHTTPServer(('127.0.0.1',18791),CallPage).serve_forever()
+"""
 
 
 def checked_inputs(info):
@@ -141,7 +176,9 @@ def exercise(a, on_phase=None, app=None, app_log_path=None):
     print('Virtual devices ready', flush=True)
     push(a.media_js, site + '/media.js')
     g('cd ' + q(site) + ' && printf %s ' + q(PAGE) + ' > index.html')
-    g('cd ' + q(site) + '; nohup python3 -u -m http.server 18791 --bind 127.0.0.1 >>../mic.log 2>&1 </dev/null &')
+    prepared = getattr(a, 'prepared_path', None)
+    server = ('-c ' + q(WAIT_FOR_PREPARED) + ' ' + q(prepared)) if prepared else '-m http.server 18791 --bind 127.0.0.1'
+    g('cd ' + q(site) + '; nohup python3 -u ' + server + ' >>../mic.log 2>&1 </dev/null &')
     g('curl -fsS --retry 4 --retry-connrefused http://127.0.0.1:18791/ >/dev/null')
     bundle = [app] if app else g('find ' + q(walk.payload) + ' -maxdepth 1 -name "*.app" -type d -print').splitlines()
     if len(bundle) != 1:
@@ -184,12 +221,13 @@ def exercise(a, on_phase=None, app=None, app_log_path=None):
         info['before'] = sample()
         if info['before']:
             raise RuntimeError('Another guest input was active before the test')
-        if on_phase:
+        if on_phase and not prepared:
             on_phase('before', info)
         print(name, 'starting', flush=True)
         try:
-            g('open -a ' + q(app) + ' http://127.0.0.1:18791/')
-            for phase in ['live', 'muted', 'resumed', 'ended']:
+            g('open -a ' + q(app) + ' ' + q('http://127.0.0.1:18791/' + ('?prepared' if prepared else '')))
+            phases = ['live', 'muted', 'resumed', 'ended']
+            for phase in (['armed'] if prepared else []) + phases:
                 deadline = time.monotonic() + 85
                 while True:
                     replies = g('grep "GET /probe-" ' + log + ' || true')
@@ -202,7 +240,7 @@ def exercise(a, on_phase=None, app=None, app_log_path=None):
                         raise RuntimeError(f'{name} did not reach {phase} ({reason})')
                     if '/probe-' + phase in replies:
                         break
-                    if phase == 'live':
+                    if phase in ('live', 'armed'):
                         permission(app)
                     time.sleep(1)
                 # Let the updater walk start the restart-notice capture as
@@ -213,7 +251,11 @@ def exercise(a, on_phase=None, app=None, app_log_path=None):
                 info[phase] = sample()
                 print(name, phase, info[phase], flush=True)
                 report()
-                if phase != 'ended':
+                if phase == 'armed':
+                    if info[phase]:
+                        raise RuntimeError('Safari kept the microphone after warmup')
+                    on_phase(phase, info)
+                elif phase != 'ended':
                     if on_phase:
                         on_phase(phase, info)
                     g(root + 'touch next-' + phase)
