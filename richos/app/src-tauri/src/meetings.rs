@@ -575,6 +575,9 @@ pub struct Meetings {
     notices: Mutex<Option<notices::Notices>>,
     briefing: Mutex<briefing::Briefing>,
     review: Mutex<Option<serde_json::Value>>,
+    // Each queued or running notes job holds a clone through its last write.
+    // Counting the jobs also covers the gap before the serial notes worker starts.
+    notes_jobs: Arc<()>,
     inner: Mutex<Inner>,
     gaps: Mutex<gaps::Gaps>,
 }
@@ -622,6 +625,7 @@ pub fn start(app: &AppHandle) {
         calendar_commit: Mutex::new(()),
         calendar_sync: Mutex::new(()),
         ask: Mutex::new(None),
+        notes_jobs: Arc::new(()),
         inner: Mutex::new(Inner {
             monitor,
             view: PanelView::Hidden,
@@ -673,6 +677,7 @@ pub fn start(app: &AppHandle) {
     // rv-20261211T014840Z-aec07559-0fae #2): found at the same moment, so a call the notes above
     // finish is filed by finishing them, never taken up twice.
     let unfiled = call_filing::unfinished_filing(&meetings.corpus_root());
+    let jobs = (!unfinished.is_empty() || !unfiled.is_empty()).then(|| meetings.notes_jobs.clone());
     let resume = meetings.clone();
     std::thread::Builder::new().name("meeting-resume".into()).spawn(move || {
         let retries = meeting_notes::saved_retries(&resume.corpus_root());
@@ -680,6 +685,7 @@ pub fn start(app: &AppHandle) {
         resume.publish_state();
         resume.resume_unfinished(unfinished);
         resume.resume_filing(unfiled);
+        drop(jobs);
         // Calls processed before this launch, or before RichOS kept one compressed copy of a
         // processed call's audio, still holding their WAV files.
         for dir in meeting_notes::sessions_with_wav_audio(&resume.corpus_root()) {
@@ -1555,6 +1561,8 @@ impl Meetings {
     /// The capture process ended. After a stop this is the normal end; otherwise the recording
     /// ended by itself, and the monitor is told so the call does not prompt again.
     fn capture_exited(&self, pid: u32, code: Option<i32>, live: Option<Child>, exited_at: u64) {
+        // Take the hold before removing a recording from capture or draining.
+        let job = self.notes_jobs.clone();
         let (finished, current) = {
             let mut guard = self.inner.lock().unwrap();
             let inner = &mut *guard;
@@ -1604,7 +1612,7 @@ impl Meetings {
         }
         if saved {
             let generation = finished.receipt.filter(|_| clean);
-            self.recording_closed(finished, live, generation, if clean { exited_at } else { stopped.unwrap_or(exited_at) });
+            self.recording_closed(finished, live, job, generation, if clean { exited_at } else { stopped.unwrap_or(exited_at) });
         } else {
             if finished.continues.is_none() {
                 let start = finished.retry_after.map_or(finished.started_at, |(start, _)| start);
@@ -1667,7 +1675,7 @@ impl Meetings {
 
     /// A recording is closed on disk: write down what the app knows about it (`meeting.json`),
     /// then prepare the notes on that recording.
-    fn recording_closed(&self, run: CaptureRun, live: Option<Child>, generation:Option<u64>, exited_at: u64) {
+    fn recording_closed(&self, run: CaptureRun, live: Option<Child>, job: Arc<()>, generation:Option<u64>, exited_at: u64) {
         let Some(dir) = run.dir.clone() else {
             finish_live_transcription(live);
             eprintln!("[richos] meeting notes: the recorder closed without naming its session");
@@ -1694,6 +1702,7 @@ impl Meetings {
         std::thread::Builder::new()
             .name("meeting-notes".into())
             .spawn(move || {
+                let _job = job;
                 if let Some(number) = generation {
                     me.show_saved(&dir,&facts,number);
                 }
@@ -1737,7 +1746,7 @@ impl Meetings {
         for (first, failed) in calls {
             let Some(facts) = meeting_notes::read_facts(&first) else { continue };
             eprintln!("[richos] call filing: taking up a held call a previous launch left unfiled");
-            filing.held_notes_ready(&first, &facts, failed);
+            filing.held_notes_ready(&first, &facts, failed, self.notes_jobs.clone());
         }
     }
 
@@ -1799,9 +1808,11 @@ impl Meetings {
         // Removing the action claims this one retry. Two clicks cannot queue two jobs.
         self.inner.lock().unwrap().retry_turns.remove(&turn).ok_or(UNAVAILABLE)?;
         self.publish_state();
+        let job = self.notes_jobs.clone();
         let (worker, saved) = (self.clone(), dir.clone());
         if let Err(e) = std::thread::Builder::new().name("meeting-notes-retry".into())
             .spawn(move || {
+                let _job = job;
                 worker.run_notes(&saved, &zone, facts, Some(retry));
                 store_audio(&saved, &worker.corpus_root());
             })
@@ -2136,7 +2147,7 @@ impl Meetings {
     fn finish_job(&self, first:&Path, facts:&MeetingFacts, failed:bool) {
         if let Some(calls) = crate::call_filing_host::get(&self.app) {
             if held(facts) {
-                calls.held_notes_ready(first, facts, failed);
+                calls.held_notes_ready(first, facts, failed, self.notes_jobs.clone());
             } else {
                 calls.filed(first, facts, failed);
                 if !failed {
@@ -2513,6 +2524,22 @@ fn logged<T, E: std::fmt::Display>(what: &str, result: Result<T, E>) {
     if let Err(e) = result {
         eprintln!("[richos] meeting notes: {what} failed: {e}");
     }
+}
+
+pub(crate) fn meeting_hold(audio: bool, monitor: &MeetingMonitor, notes: &Arc<()>) -> Option<&'static str> {
+    // The monitor records from the click on, before the recorder has started.
+    if audio || monitor.is_recording() { Some("RichBrief is recording or saving a call.") }
+    else if monitor.in_a_call() { Some("A call is in progress.") }
+    else if Arc::strong_count(notes) > 1 { Some("RichBrief is preparing your meeting notes.") }
+    else { None }
+}
+
+pub(crate) fn update_hold(app: &AppHandle) -> Option<&'static str> {
+    let m = app.try_state::<Arc<Meetings>>()?;
+    let Ok(inner) = m.inner.try_lock() else {
+        return Some("RichOS is checking whether your meeting has finished.");
+    };
+    meeting_hold(inner.audio_busy(), &inner.monitor, &m.notes_jobs)
 }
 
 fn meetings(app: &AppHandle) -> Result<Arc<Meetings>, String> {

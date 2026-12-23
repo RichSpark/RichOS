@@ -63,6 +63,15 @@ impl Drop for Retrying<'_> {
         self.0.retrying.lock().unwrap().remove(&self.1);
     }
 }
+
+/// File a finished call on a thread of its own, holding an update until it is done.
+fn file_in_background(job: Arc<()>, file: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new().name("call-filing".into()).spawn(move || {
+        let _job = job;
+        file();
+    }).ok();
+}
+
 impl CallFiling {
     // A failure can be retried before the first visit to Your calls.
     pub(crate) fn retry_history(&self) -> Result<(), String> {
@@ -460,7 +469,8 @@ impl CallFiling {
 
     /// A held call, or one he said is not a company call: its notes are ready (or could not be
     /// made). It stays in his own area. A held call is then read and filed, or asked about.
-    pub fn held_notes_ready(self: &Arc<Self>, first: &Path, facts: &MeetingFacts, failed: bool) {
+    /// `job` is the caller's hold on an update: filing keeps it until its last write.
+    pub fn held_notes_ready(self: &Arc<Self>, first: &Path, facts: &MeetingFacts, failed: bool, job: Arc<()>) {
         let filing = facts.filing.clone().unwrap_or_default();
         let personal = filing.home == Some(Home::Personal);
         self.record(first, facts, |call| {
@@ -483,7 +493,7 @@ impl CallFiling {
         let me = self.clone();
         let (id, two) = (call_id(first), filing.two.is_some());
         let brief = first.join(meeting_notes::BRIEF_FILE);
-        std::thread::Builder::new().name("call-filing".into()).spawn(move || {
+        file_in_background(job, move || {
             // Rung 7: only when the invitation did not name two companies, and there are notes.
             let guess = if two || failed { None } else { me.read_what_was_said(&brief) };
             match guess {
@@ -496,7 +506,7 @@ impl CallFiling {
                 }
                 None => me.ask(&id),
             }
-        }).ok();
+        });
     }
 
     /// Rich reads the notes, given each company's name and one-line description and nothing
@@ -1653,6 +1663,26 @@ mod tests {
         assert_eq!(weak["reason"], "I couldn’t reliably match this invitation to an earlier call.");
         up.chosen.insert("event".into(), Some(Home::Personal));
         assert!(read(up.earlier(Some("event"), &both))["company"].is_null());
+    }
+
+    #[test]
+    fn a_call_being_filed_holds_the_update_until_it_is_filed() {
+        let jobs = Arc::new(());
+        let (started, filing) = std::sync::mpsc::channel();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        file_in_background(jobs.clone(), move || {
+            started.send(()).unwrap();
+            finished.recv().unwrap();
+        });
+        // The notes job that started the filing has ended; the filing runs on.
+        filing.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(Arc::strong_count(&jobs), 2, "an update may restart RichOS while the call is being filed");
+        finish.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while Arc::strong_count(&jobs) > 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(Arc::strong_count(&jobs), 1, "the hold outlived the filing");
     }
 
     #[test]
