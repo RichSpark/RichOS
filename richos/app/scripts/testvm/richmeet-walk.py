@@ -16,17 +16,22 @@ in the disposable guest and is gone with it, so a meeting left up cannot be canc
 THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it without a guest.
   {"say": TEXT}                      a message to Rich; his reply is required (conversation-walk.py).
                                      Anything published by then, or a link nobody approved, fails it
-  {"approve": TEXT, "link": NAME, "shown": [WORDS, ...]}
+  {"approve": TEXT, "link": NAME, "shown": [WORDS, ...], "times": [TIME, ...]}
                                      Rich's last reply must be the review: it shows every one of WORDS
-                                     (the title, the guest, the time) and asks for the go-ahead. When it
+                                     (the title, the guest, the time), no clock time that is not one of
+                                     TIMES (its start and end, "3:00 pm") and asks for the go-ahead. The
+                                     draft RichMeet holds must have no other guest and no other end. When it
                                      only says he is on it, the review he comes back with is waited for;
                                      so is the link, after the yes. Only with the review on screen is
                                      TEXT sent, and "Yes, go ahead." once more if Rich asks for
-                                     the go-ahead again. One yes is for one meeting: RichMeet must
-                                     then have published exactly one, the one whose guest link the
-                                     reply carries, kept under NAME; it must equal the one NAME
-                                     already holds. A publication nobody approved, whenever it
-                                     comes, fails the walk, "allow_fail" or not
+                                     the go-ahead again: only when he shows all of that again, and
+                                     neither he nor the draft has another day, guest or opening than
+                                     at the first yes. One yes is for one meeting: RichMeet must
+                                     then have published exactly one, the draft he showed, the one
+                                     whose guest link the reply carries, kept under NAME; it must
+                                     equal the one NAME already holds. A yes to other details, or a
+                                     publication nobody approved, whenever it comes, fails the walk,
+                                     "allow_fail" or not
   {"confirm": TEXT}                  sent only when Rich's last reply asked something
   {"new_chat": true}                 a new conversation in the company
   {"reopen": true}                   RichOS quit from its own menu, gone, and opened again
@@ -86,24 +91,37 @@ StepFailed = conversation.StepFailed
 
 LINK = richmeet_end.LINK
 AGAIN = 'Yes, go ahead.'
-# Run IN THE GUEST: what RichMeet's own folder says went up. argv: that folder. Every publication leaves
-# one record of its own, a new meeting its link and a change to one the reference it was published as;
-# both outlive a cancel. An attempt that ended in an error leaves only its row in health.json.
+# Run IN THE GUEST: what RichMeet's own folder holds. argv: that folder. Every publication leaves one
+# record of its own, a new meeting its link and a change to one the reference it was published as;
+# both outlive a cancel. An attempt that ended in an error leaves only its row in health.json. A
+# prepared meeting not yet published is a draft, and every draft is a file of its own.
 STORE = r'''
-import json, os, re, sys
+import json, os, re, sys, time
 def read(name):
     try:
         return json.load(open(os.path.join(sys.argv[1], name)))
     except (OSError, ValueError):
         return {}
-up = {}
+def when(final):
+    return {'end': time.strftime('%I:%M %p', time.localtime(final / 1000)).lower(), 'end_at': final}
+up, drafts = {}, {}
 for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []:
     item = read(ref) if re.fullmatch(r'[\w-]{32}', ref) else {}
     if item.get('publishedAs') or item.get('link'):
-        up[ref] = read(item['publishedAs']).get('link') if item.get('publishedAs') else item['link']
-print(json.dumps({'rows': read('health.json') or [], 'up': up}))
+        went = read(item['publishedAs']) if item.get('publishedAs') else item
+        up[ref] = {'link': went.get('link')}
+        if went.get('final'):
+            up[ref].update(when(went['final']), guests=sorted(went.get('guests') or []))
+    elif item.get('final'):
+        cards, files = item.get('cards') or {}, item.get('files') or {}
+        names = (item.get('revision') or {}).get('names') or {s: cards[s]['name'] for s in ('a', 'b') if cards.get(s)}
+        drafts[ref] = dict(when(item['final']), made=os.stat(os.path.join(sys.argv[1], ref)).st_mtime, guests=sorted(names.values()),
+                           opening={s: words for s, words in (
+                               (s, [c.get('title'), c.get('detail'), (files.get(s) or {}).get('hash') or c.get('asset')])
+                               for s, c in cards.items() if c and s != 'host') if any(words)})
+print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}))
 '''
-KINDS = {'say': {'say'}, 'approve': {'approve', 'link', 'shown'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
+KINDS = {'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
          'devices': {'devices', 'shot'}}
 AFTER_JOIN = (3, 8, 15, 30)
@@ -133,9 +151,11 @@ def plan_problems(path):
             if key in ('new_chat', 'reopen'):
                 if item[key] is not True:
                     bad.append('step %d: "%s" must be true' % (n, key))
-            elif key == 'shown':
+            elif key in ('shown', 'times'):
                 if not isinstance(item[key], list) or not item[key] or not all(isinstance(w, str) and w.strip() for w in item[key]):
-                    bad.append('step %d: "shown" must be a non-empty list of the words the review must show' % n)
+                    bad.append('step %d: "%s" must be a non-empty list of the words the review must show' % (n, key))
+                elif key == 'times' and not all(re.fullmatch(r'\d{1,2}:\d\d [ap]m', w) for w in item[key]):
+                    bad.append('step %d: "times" are written like "3:00 pm"' % n)
             elif not isinstance(item[key], str) or not item[key].strip():
                 bad.append('step %d: "%s" must be a non-empty string' % (n, key))
         if kind == 'approve':
@@ -168,14 +188,67 @@ def asks_go_ahead(reply):
                for part in re.findall(r'[^.?!\n]+[.?!]?', reply))
 
 
-def review_problem(reply, shown):
-    """None when REPLY is the review of a meeting that shows every one of SHOWN and asks for the
-    go-ahead, else the sentence saying what it lacks."""
-    missing = [w for w in shown if w.lower() not in ' '.join(reply.split()).lower()]
+def plain(text):
+    """TEXT as compared: no Markdown marks, straight quotes, single spaces, lower case."""
+    return ' '.join(re.sub(r'[*_`>]', ' ', text.replace('\u2019', "'").replace('\u2018', "'")).split()).lower()
+
+
+def other_times(text, times):
+    """The clock times in TEXT that are none of TIMES. One without am or pm ("3:00" in "3:00-3:30 pm",
+    "15:30 UTC") may be either."""
+    def minutes(hour, minute, half):
+        hour, minute = int(hour), int(minute or 0)
+        both = [hour * 60 + minute, (hour % 12) * 60 + minute, (hour % 12 + 12) * 60 + minute]
+        return {both[1]} if half == 'a' else {both[2]} if half == 'p' else set(both)
+    clock = re.compile(r'(?<![\d:])(?<!UTC[+-])(?<!GMT[+-])(\d{1,2})(?::(\d\d))?(?!\d)(?:\s*([ap])\.?m\b)?', re.I)
+    asked = set().union(*[minutes(*m.groups()) for t in times for m in [clock.match(t.lower())]])
+    return [m.group().strip() for m in clock.finditer(text)
+            if (m.group(2) or m.group(3)) and not minutes(m.group(1), m.group(2), (m.group(3) or '').lower()) & asked]
+
+
+def dates(text):
+    return {(m[0][:3].lower(), int(m[1])) for m in re.findall(
+        r'\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? (\d{1,2})\b', text)}
+
+
+def review_problem(reply, item, review=None):
+    """None when REPLY is the review of the meeting ITEM asks for, with nothing else than was asked, and
+    asks for the go-ahead; else the sentence saying what is wrong. REVIEW is the one already answered
+    with a yes: a second yes is for the same meeting only."""
+    missing = [w for w in item['shown'] if plain(w) not in plain(reply)]
     if missing:
         return 'Rich\'s reply before the yes does not show ' + ', '.join(json.dumps(w) for w in missing)
+    wrong = other_times(reply, item['times'])
+    if wrong:
+        return 'Rich\'s reply before the yes shows another time than was asked for: ' + ', '.join(wrong)
+    if review and dates(review) and dates(reply) - dates(review):
+        return 'Rich shows another day than at the first yes'
+    changed = [s for s in re.findall(r'[^.?!\n]+', reply) if review and re.search(
+        r'\b(chang|updat|mov|renam|reword|replac|swap|switch|adjust|edit|revis)\w*ed\b|\bnow (reads|says|shows)\b', s, re.I)
+        and not re.search(r"\b(no|not|nothing|never)\b|n['\u2019]t\b", s, re.I)]
+    if changed:
+        return 'Rich says something is different from what the first yes was for: ' + changed[0].strip()
     if not asks_go_ahead(reply):
         return 'Rich did not ask for the go-ahead to publish; he wrote: ' + reply[-400:]
+    return None
+
+
+def draft_problem(draft, item, before=None, review=None):
+    """None when DRAFT, what RichMeet holds or has published, is the meeting ITEM asks for. BEFORE is the
+    draft at the first yes, REVIEW what Rich showed then: it must still be that one."""
+    others = [g for g in draft['guests'] if not any(plain(g) in plain(w) for w in item['shown'])]
+    if others:
+        return 'the meeting has a guest nobody asked for: ' + ', '.join(others)
+    if other_times(draft['end'], item['times']):
+        return 'the meeting ends at %s, which nobody asked for' % draft['end']
+    if before:
+        for key, what in (('end_at', 'end'), ('guests', 'guest list'), ('opening', 'opening')):
+            if draft.get(key) != before[key]:
+                return 'the meeting has another %s than at the first yes' % what
+    elif review:
+        new = [w for words in (draft.get('opening') or {}).values() for w in words[:2] if w and plain(w) not in plain(review)]
+        if new:
+            return 'the opening was not shown at the first yes: ' + json.dumps(new[0])
     return None
 
 
@@ -218,7 +291,7 @@ def name_field(nodes):
 
 
 class NotApproved(StepFailed):
-    """Something went up that nobody approved: no step may be allowed to fail that way."""
+    """Something else than was approved went up or was put to the user: no step may be allowed to fail so."""
 
 
 class RichMeetWalk(conversation.ConversationWalk):
@@ -231,7 +304,8 @@ class RichMeetWalk(conversation.ConversationWalk):
         self.engine = self.payload + '/engine'
         self.state = self.data + '/engine-state'
         self.last_turn = None  # (its conversation, when it closed) of Rich's last reply
-        self.seen, self.publish_seen = set(), 0  # the publications already accounted for; the last attempt, guest ms
+        self.seen, self.publish_seen = {}, 0  # the publications already accounted for; the last attempt, guest ms
+        self.drafts, self.settled = {}, set()  # every draft seen, by reference; those of meetings already approved
 
     # --- the screen, watched ------------------------------------------------------------------
     def watch_screen(self):
@@ -424,12 +498,22 @@ class RichMeetWalk(conversation.ConversationWalk):
         self.unapproved()
         return row
 
+    def store(self):
+        now = json.loads(guest(self.vm, 'python3 -c %s %s' % (shlex.quote(STORE), shlex.quote(self.state + '/richmeet'))))
+        self.drafts.update(now['drafts'])
+        return now
+
+    def draft(self):
+        """The draft Rich prepared last for the meeting being arranged; None when there is none yet."""
+        mine = [d for ref, d in self.store()['drafts'].items() if ref not in self.settled]
+        return max(mine, key=lambda d: d['made'], default=None)
+
     def published(self):
         """The link of every publication since this was last asked; None for an attempt that ended in an
         error with no publication after it, which may have put one up all the same."""
-        now = json.loads(guest(self.vm, 'python3 -c %s %s' % (shlex.quote(STORE), shlex.quote(self.state + '/richmeet'))))
-        found = [link for ref, link in now['up'].items() if ref not in self.seen]
-        self.seen |= set(now['up'])
+        now = self.store()
+        found = [up['link'] for ref, up in now['up'].items() if ref not in self.seen]
+        self.seen.update(now['up'])
         tried = attempts_after(now['rows'], self.publish_seen)
         self.publish_seen = max([self.publish_seen, *[at for at, _ in tried]])
         return found + [None] * bool(tried and tried[-1][1] == 'error')
@@ -450,11 +534,14 @@ class RichMeetWalk(conversation.ConversationWalk):
     def approve(self, n, item):
         while True:
             self.unapproved()  # with what went up after the last reply had ended
-            why = review_problem(self.last_reply, item['shown'])
+            why = review_problem(self.last_reply, item)
             if not why:
                 break
             if asks(self.last_reply) or not self.rich_again():
-                raise StepFailed(why)
+                raise NotApproved(why)
+        draft, known_up = self.draft(), set(self.seen)
+        if draft and draft_problem(draft, item):
+            raise NotApproved(draft_problem(draft, item))
         review, turns, up, again = self.last_reply, [self.told(n, item['approve'])], [], False
         while True:
             found, up = links_in(self.last_reply), up + self.published()
@@ -462,7 +549,11 @@ class RichMeetWalk(conversation.ConversationWalk):
             if found and went_up:
                 break
             if not went_up and not again and asks_go_ahead(self.last_reply):
-                again = True
+                again, now = True, self.draft()
+                why = review_problem(self.last_reply, item, review) or now and draft_problem(now, item, draft, review)
+                if why:
+                    raise NotApproved('no second yes: ' + why)
+                draft = now
                 turns.append(self.told(n, AGAIN))
             elif not asks(self.last_reply) and self.rich_again():
                 turns.append({'said': None, 'reply': self.last_reply})
@@ -484,7 +575,15 @@ class RichMeetWalk(conversation.ConversationWalk):
             raise StepFailed('Rich gave the link but RichMeet has published nothing since the yes')
         if went_up != found:
             raise NotApproved('the link Rich gave is not the one of the meeting that went up')
-        return {'review': review, 'turns': turns, 'same_link': True}
+        (ref, meeting), = [(ref, m) for ref, m in self.seen.items() if ref not in known_up]
+        if draft and ref not in self.drafts:
+            raise NotApproved('Rich published a draft he prepared after the yes and showed to nobody')
+        went = {**self.drafts.get(ref, {}), **meeting}
+        why = 'end' in went and draft_problem(went, item, draft)
+        if why:
+            raise NotApproved('what went up is not what was approved: ' + why)
+        self.settled = set(self.drafts)
+        return {'review': review, 'turns': turns, 'same_link': True, 'opening_compared': bool(draft)}
 
     def enter(self):
         """From the home screen to the conversation, as a user goes in, any first-run sheet declined."""

@@ -40,7 +40,7 @@ class Plan(unittest.TestCase):
 
     def test_a_link_must_be_published_before_it_is_opened(self):
         join = {'join': 'a', 'as': 'Priya Nair', 'shot': 'x'}
-        self.assertEqual(self.problems([{'approve': 'Yes', 'link': 'a', 'shown': ['Priya Nair']}, join]), [])
+        self.assertEqual(self.problems([{'approve': 'Yes', 'link': 'a', 'shown': ['Priya Nair'], 'times': ['3:00 pm']}, join]), [])
         self.assertIn('no earlier step publishes', self.problems([join])[0])
 
     def test_an_empty_plan_a_double_step_and_a_missing_key_are_refused(self):
@@ -48,7 +48,8 @@ class Plan(unittest.TestCase):
         self.assertTrue(self.problems([{'say': 'x', 'new_chat': True}]))
         self.assertTrue(self.problems([{'approve': 'Yes'}]))
         self.assertTrue(self.problems([{'say': '  '}]))
-        self.assertIn('"shown"', self.problems([{'approve': 'Yes', 'link': 'a', 'shown': []}])[0])
+        self.assertIn('"shown"', self.problems([{'approve': 'Yes', 'link': 'a', 'shown': [], 'times': ['3:00 pm']}])[0])
+        self.assertIn('are written like', self.problems([{'approve': 'Yes', 'link': 'a', 'shown': ['x'], 'times': ['3 pm']}])[0])
 
 
 class Links(unittest.TestCase):
@@ -162,22 +163,25 @@ class Candidate(unittest.TestCase):
 
 
 LINK = 'https://meet.richos.ceo/example/ttttt-tttttt'
-REVIEW = ('Nothing is published yet.\n\n- **Title:** Studio floor plans\n- **Who:** You and Priya Nair\n\n'
-          'Shall I publish it as shown?')
+REVIEW = ('Nothing is published yet.\n\n- **Title:** Studio floor plans\n- **When:** Tomorrow, Thursday, December 24, '
+          '3:00\u20133:30 pm.\n- **Who:** You and Priya Nair\n- **Headline:** Our new studio\n\nShall I publish it as shown?')
 
 
 class Approval(unittest.TestCase):
-    ITEM = {'approve': 'Yes, please publish it.', 'link': 'guest', 'shown': ['Studio floor plans', 'Priya Nair']}
+    ITEM = {'approve': 'Yes, please publish it.', 'link': 'guest', 'shown': ['Studio floor plans', 'Priya Nair'],
+            'times': ['3:00 pm', '3:30 pm']}
+    DRAFT = {'end': '03:30 pm', 'end_at': 1000, 'guests': ['Priya Nair'], 'opening': {'group': ['Our new studio', None, None]}}
 
-    def walk(self, before, replies, published=()):
+    def walk(self, before, replies, published=(), drafts=()):
         """A walk whose last reply is BEFORE. REPLIES are Rich's next ones; PUBLISHED lists what RichMeet's
         folder shows: (n, link) went up once n messages have been sent, (n, None) ended in an error, and a
-        plain n is (n, LINK)."""
+        plain n is (n, LINK). DRAFTS are (n, reference, details other than DRAFT's): the reference is the one
+        a publication gets, ref0 for the first in PUBLISHED."""
         w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         w.links, w.out, w.last_reply, w.publish_seen, w.vm, w.state, self.sent = {}, Path(tmp.name), before, 0, 'offline', '/s', []
-        w.seen = set()
+        w.seen, w.drafts, w.settled = {}, {}, set()
 
         def told(n, text):
             w.last_reply = replies[len(self.sent)]
@@ -189,7 +193,9 @@ class Approval(unittest.TestCase):
         def store(*a):
             there = [(i, link) for i, (n, link) in enumerate(events) if n <= len(self.sent)]
             return json.dumps({'rows': [[100 + i, 'publish', 'publish', 'ok' if link else 'error', 5] for i, link in there],
-                               'up': {'ref%d' % i: link for i, link in there if link}})
+                               'up': {'ref%d' % i: {'link': link} for i, link in there if link},
+                               'drafts': {ref: {**self.DRAFT, 'made': at, **changed} for at, (n, ref, changed) in enumerate(drafts)
+                                          if n <= len(self.sent) and ref not in ['ref%d' % i for i, link in there if link]}})
         patcher = patch.object(walk, 'guest', side_effect=store)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -271,13 +277,69 @@ class Approval(unittest.TestCase):
     def test_what_went_up_is_read_from_richmeets_own_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             new, change, draft, gone = ('%s' % c * 32 for c in 'abcd')
-            for name, record in ((new, {'id': '1', 'link': LINK}), (change, {'publishedAs': new}), (draft, {'final': 1, 'cards': {}}),
+            for name, record in ((new, {'id': '1', 'link': LINK, 'final': 55800000, 'guests': ['Priya Nair', 'Ann']}), (change, {'publishedAs': new}),
+                                 (draft, {'final': 55800000, 'files': {'group': {'hash': 'f1'}}, 'cards': {
+                                     'host': {'name': 'Dana', 'title': 'Plans'}, 'a': {'name': 'Priya Nair'},
+                                     'group': {'name': 'Everyone', 'title': 'Hello', 'detail': 'Two plans'}}}),
                                  (gone, {'canceled': True, 'link': LINK + 'x'}), ('health.json', [[5, 'publish', 'publish', 'ok', 1]])):
                 (Path(tmp) / name).write_text(json.dumps(record))
-            said = [json.loads(subprocess.run([sys.executable, '-c', walk.STORE, d], capture_output=True, text=True, check=True).stdout)
-                    for d in (tmp, tmp + '/none')]
-        self.assertEqual(said, [{'rows': [[5, 'publish', 'publish', 'ok', 1]], 'up': {new: LINK, change: LINK, gone: LINK + 'x'}},
-                                {'rows': [], 'up': {}}])
+            said = [json.loads(subprocess.run([sys.executable, '-c', walk.STORE, d], capture_output=True, text=True, check=True,
+                                              env={**os.environ, 'TZ': 'UTC'}).stdout) for d in (tmp, tmp + '/none')]
+        self.assertGreater(said[0]['drafts'][draft].pop('made'), 0)
+        ends = {'end': '03:30 pm', 'end_at': 55800000}
+        self.assertEqual(said, [{'rows': [[5, 'publish', 'publish', 'ok', 1]], 
+                                 'up': {new: {'link': LINK, **ends, 'guests': ['Ann', 'Priya Nair']},
+                                        change: {'link': LINK, **ends, 'guests': ['Ann', 'Priya Nair']}, gone: {'link': LINK + 'x'}},
+                                 'drafts': {draft: {**ends, 'guests': ['Priya Nair'], 'opening': {'group': ['Hello', 'Two plans', 'f1']}}}},
+                                {'rows': [], 'up': {}, 'drafts': {}}])
+
+    def test_a_second_yes_is_for_the_same_details_only(self):
+        again = REVIEW.replace('Nothing is published yet.', 'It needs your OK once more.')
+        w = self.walk(REVIEW, [again, 'Published: ' + LINK], published=[2], drafts=[(0, 'ref0', {})])
+        self.assertEqual((len(w.approve(1, self.ITEM)['turns']), self.sent), (2, [self.ITEM['approve'], walk.AGAIN]))
+        for reply, draft in (('I changed it to 4 pm. Shall I publish it?', {}),
+                             (again.replace('3:00\u20133:30', '4:00\u20134:30'), {}),
+                             (again.replace('Priya Nair', 'Marcus Bell'), {}),
+                             (again.replace('December 24', 'December 25'), {}),
+                             (again.replace('It needs', 'I changed the headline. It needs'), {}),
+                             ('Shall I publish it?', {}),
+                             (again, {'opening': {'group': ['Hello', None, None]}}), (again, {'end_at': 2000}),
+                             (again, {'end': '04:30 pm'}), (again, {'guests': ['Priya Nair', 'Marcus Bell']})):
+            w = self.walk(REVIEW, [reply, 'Published: ' + LINK], published=[2], drafts=[(0, 'ref0', {}), (1, 'new', draft)])
+            with self.assertRaisesRegex(walk.NotApproved, 'no second yes', msg=(reply, draft)):
+                w.approve(1, self.ITEM)
+            self.assertEqual(self.sent, [self.ITEM['approve']])
+        # No draft at the first yes: the opening must have been in what he showed.
+        for title, fine in (('Our new studio', True), ('Hello', False)):
+            w = self.walk(REVIEW, [again, 'Published: ' + LINK], published=[2], drafts=[(1, 'ref0', {'opening': {'group': [title, None, None]}})])
+            if fine:
+                w.approve(1, self.ITEM)
+            else:
+                self.assertRaisesRegex(walk.NotApproved, 'not shown at the first yes', w.approve, 1, self.ITEM)
+
+    def test_no_first_yes_to_another_time_or_a_draft_of_something_else(self):
+        for before, draft in ((REVIEW.replace('3:30 pm', '4:30 pm'), {}), (REVIEW, {'end': '04:30 pm'}), (REVIEW, {'guests': ['Marcus Bell']})):
+            with self.assertRaises(walk.NotApproved, msg=(before, draft)):
+                self.walk(before, [], drafts=[(0, 'ref0', draft)]).approve(1, self.ITEM)
+            self.assertEqual(self.sent, [])
+
+    def test_what_went_up_is_the_draft_he_showed(self):
+        shown = (0, 'shown', {})
+        for more, said in (([], 'prepared after the yes'), ([(0, 'ref0', {'opening': {'group': ['Hello', None, None]}, 'made': -1})], 'another opening')):
+            w = self.walk(REVIEW, ['Published: ' + LINK], published=[1], drafts=[*more, shown])
+            with self.assertRaisesRegex(walk.NotApproved, said):
+                w.approve(1, self.ITEM)
+        # The draft of a meeting already approved is not the one he shows now.
+        w = self.walk(REVIEW, ['Published: ' + LINK], published=[1], drafts=[(0, 'old', {'guests': ['Marcus Bell'], 'made': 9}), (0, 'ref0', {})])
+        w.settled = {'old'}
+        self.assertTrue(w.approve(1, self.ITEM)['opening_compared'])
+
+    def test_the_times_rich_wrote_in_the_first_walks(self):
+        for text in ('Tomorrow, Thursday, December 24, 3:00\u20133:30 pm. Your Mac is set to UTC', 'at 3 pm, still 30 minutes', '3:00 to 3:30 PM (UTC+01:00)',
+                     'scheduled to end December 24 at 15:30 UTC', 'https://meet.richos.ceo/dana/tg5b4-7kf9mw at 3 p.m.'):
+            self.assertEqual(walk.other_times(text, self.ITEM['times']), [], text)
+        for text in ('at 4 pm', '3:00\u20134:00 pm', '3 am', 'ends 16:30 UTC', '3:15 pm'):
+            self.assertEqual(len(walk.other_times(text, self.ITEM['times'])), 1, text)
 
     def test_the_ways_rich_asked_in_the_first_walks(self):
         for text in ('Shall I publish it? Once it is published I\'ll give you the link.', 'Publish it?',
