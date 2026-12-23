@@ -52,7 +52,7 @@ async function request(action, data) {
   const signed = ['RICHMEET-HOST-V2', origin, time, nonce, 'POST', path, digest(body)].join('\n')
   const signature = sign('sha256',Buffer.from(signed),privateKey).toString('base64url')
   const response = await fetch(origin + path, {
-    method:'POST', redirect:'error', signal:AbortSignal.timeout(20000), body,
+    method:'POST', redirect:'error', signal:AbortSignal.timeout(action==='activity'?2500:20000), body,
     headers:{'Content-Type':'application/json','X-Public':publicKey,'X-Nonce':nonce,
       'X-Time':time,'X-Signature':signature}
   })
@@ -244,7 +244,7 @@ async function upload(id, slot, source, dir, using, send) {
   return permit.asset
 }
 
-const actions = ['prepare','publish','open','list','move','change','cancel']
+const actions = ['prepare','publish','open','list','activity','move','change','cancel']
 const stages = [...actions,'details','claim','create','upload','ticket']
 function history(dir) {
   try {
@@ -276,7 +276,12 @@ export async function meeting(action, input, send = request, open = invoke, prev
     throw error
   } finally {
     const row = [Date.now(),action,stage,outcome,Math.round(performance.now()-start)]
-    try { save(join(dir,'health.json'),[...history(dir),row]) } catch {}
+    try {
+      const prior=history(dir)
+      // One long call must not evict diagnostic history from real operations.
+      const keep=action==='activity'?prior.filter(entry=>entry[1]!=='activity'):prior
+      save(join(dir,'health.json'),[...keep,row])
+    } catch {}
   }
 }
 
@@ -297,6 +302,14 @@ async function run(action,input,send,open,dir,preview) {
     const {active} = await send('list',{})
     check(Array.isArray(active) && active.every(id=>typeof id === 'string'), 'Could not verify active calls. Please try again.')
     return new Set(active)
+  }
+  // Only the update gate asks this question. Keep names, links, meeting
+  // references and times off the wire and out of the result.
+  if (action === 'activity') {
+    if (!records().length) return {busy:false}
+    const {busy} = await send('activity',{})
+    check(typeof busy === 'boolean')
+    return {busy}
   }
   if (action === 'list') {
     const local = records()
