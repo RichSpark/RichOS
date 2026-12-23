@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """richmeet-walk.py and nightly-update-walk.py, offline: the plan check, which addresses count as a
-guest link, what the page's name field and Join button are, and a ledger that lost a row. The live
-walks are their own proof."""
+guest link, what the page's name field and Join button are, a ledger that lost a row, and the ways
+either walk once could say PASS when it was not true (review rv-20261223T031305Z-559da17b-6aa8). The
+live walks are their own proof."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent.parent
 
@@ -20,6 +27,7 @@ def load(name, file):
 
 walk = load('richmeet_walk', 'richmeet-walk.py')
 update = load('nightly_update_walk', 'nightly-update-walk.py')
+end = walk.richmeet_end
 
 
 class Plan(unittest.TestCase):
@@ -78,6 +86,125 @@ class Kept(unittest.TestCase):
                          'Twelve times twelve')
         with self.assertRaises(update.StepFailed):
             update.actions_name([{'role': 'AXButton', 'title': 'Search'}])
+
+
+
+LINK = 'https://meet.richos.ceo/example/ttttt-tttttt'
+
+
+class NothingLeftUp(unittest.TestCase):
+    """The end of a walk: every meeting canceled and gone at the service, or the walk fails."""
+    REFS = ('a' * 32, 'b' * 32)
+
+    def close(self, records, answers, refuse=False, known=None):
+        """CLOSE, the part that runs in the guest, on a store of RECORDS with stand-ins for the engine's
+        client and curl. ANSWERS is {link: status once canceled}; a live link answers 200."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            store, engine, tools = tmp / 'state/richmeet', tmp / 'engine', tmp / 'tools'
+            for d in (store, engine / 'runtime/bin', engine / 'scripts', tools):
+                d.mkdir(parents=True)
+            for ref, record in records.items():
+                (store / ref).write_text(json.dumps(record))
+            (tmp / 'answers.json').write_text(json.dumps(answers))
+            for path, body in ((engine / 'runtime/bin/node', """
+                data = json.load(sys.stdin)
+                if %r: sys.exit('RichMeet could not complete the request.')
+                f = %r + '/' + data['reference']
+                json.dump({'canceled': True, 'link': json.load(open(f))['link']}, open(f, 'w'))
+                print(json.dumps({'canceled': True}))""" % (refuse, str(store))), (tools / 'curl', """
+                link = sys.argv[-1]
+                live = any(r.get('link') == link and not r.get('canceled') for r in
+                           (json.load(open(%r + '/' + n)) for n in os.listdir(%r) if len(n) == 32))
+                print('200' if live else json.load(open(%r)).get(link, '410'), end='')""" % (str(store), str(store), str(tmp / 'answers.json')))):
+                path.write_text('#!%s\nimport json, os, sys\n' % sys.executable
+                                + '\n'.join(l[16:] for l in body.splitlines()) + '\n')
+                path.chmod(0o755)
+            said = subprocess.run([sys.executable, '-c', end.CLOSE.replace('time.sleep(1)', 'pass'),
+                                   json.dumps([str(tmp / 'state'), str(tmp), str(engine), known or {}, False])],
+                                  capture_output=True, text=True, env={**os.environ, 'PATH': '%s:%s' % (tools, os.environ['PATH'])})
+        self.assertEqual(said.returncode, 0, said.stderr)
+        return json.loads(said.stdout)
+
+    def test_every_meeting_is_canceled_and_answers_gone(self):
+        got = self.close({self.REFS[0]: {'link': LINK, 'title': 'Plans'}, self.REFS[1]: {'link': LINK + '2', 'canceled': True},
+                          'health.json': []}, {})
+        self.assertEqual(end.problems(got), [])
+        self.assertEqual({m['name']: m['canceled_by'] for m in got['meetings']},
+                         {'Plans': 'the walk', 'a meeting canceled earlier in the walk': 'Rich'})
+        self.assertNotIn('meet.richos.ceo', json.dumps(got))
+
+    def test_any_other_answer_names_the_meeting_and_not_its_link(self):
+        record = {self.REFS[0]: {'link': LINK, 'title': 'Plans'}}
+        for answer in ('200', '404', '000', ''):
+            said = end.problems(self.close(record, {LINK: answer}, known={'guest': LINK}))
+            self.assertEqual(len(said), 1)
+            self.assertIn('"guest" is not gone', said[0])
+            self.assertNotIn(LINK, said[0])
+        self.assertIn('the cancel was refused', end.problems(self.close(record, {}, refuse=True))[0])
+
+    def test_a_link_the_store_does_not_know_is_still_asked_for(self):
+        self.assertEqual(len(end.problems(self.close({}, {LINK: '200'}, known={'guest': LINK}))), 1)
+        self.assertEqual(self.close({}, {})['meetings'], [])
+
+    def main(self, module, cls, argv, **on):
+        """MODULE's own main() with every guest call replaced: what it exits with."""
+        w = cls.__new__(cls)
+        w.vm, w.home, w.data, w.engine, w.state, w.links, w.records, w.plan = 'offline', '/h', '/d', '/e', '/s', {}, [], [{'say': 'x'}]
+        w.stamp = '/h/engine/INSTALLED-FROM'
+        w.watch_screen = w.setup = w.shot = w.pull = w.pull_screen = w.current_log = w.ledger_rows = Mock(return_value='')
+        w.present, w.clock, w.quit_safari = Mock(return_value=False), Mock(return_value=0), Mock(return_value={'safari': 'quit'})
+        for name, value in on.items():
+            setattr(w, name, value)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(module, cls.__name__, return_value=w), \
+                patch.object(module, 'quit_app'), patch.object(module.richmeet_end, 'stoppable'), \
+                patch.object(module.sys, 'argv', ['walk', 'offline', '--out', tmp, *argv]), patch('builtins.print'):
+            w.out = Path(tmp)
+            return module.main()
+
+    def richmeet(self, result, **on):
+        with patch.object(walk, 'plan_problems', return_value=[]), patch.object(walk.richmeet_end, 'close', return_value=result) as close:
+            code = self.main(walk, walk.RichMeetWalk, ['--plan', 'plan.json'], **{'step': Mock(return_value={}), **on})
+        self.assertEqual(close.call_count, 1)
+        return code
+
+    def test_the_richmeet_walk_passes_only_with_every_meeting_gone(self):
+        gone, up = {'meetings': [{'name': 'a', 'status': '410'}]}, {'meetings': [{'name': 'a', 'status': '200'}]}
+        self.assertEqual(self.richmeet(gone), 0)
+        self.assertEqual(self.richmeet(up), 1)
+        self.assertEqual(self.richmeet({'refused': 'no answer'}), 1)
+
+    def test_a_run_that_fails_halfway_still_cancels(self):
+        gone = {'meetings': [{'name': 'a', 'status': '410'}]}
+        self.assertEqual(self.richmeet(gone, step=Mock(side_effect=walk.StepFailed('no reply'))), 1)
+        with self.assertRaises(KeyboardInterrupt):
+            self.richmeet(gone, step=Mock(side_effect=KeyboardInterrupt))
+
+    def test_the_update_walk_cancels_what_was_published_all_the_same(self):
+        with patch.object(update, 'STEPS', ['asks']), patch.object(update.subprocess, 'run'):
+            for status, code in (('410', 0), ('200', 1)):
+                with patch.object(update.richmeet_end, 'close', return_value={'meetings': [{'name': 'a', 'status': status}]}):
+                    self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--update', __file__, '--signature', __file__, '--update-version', 'v', '--from-sha', 'a', '--from-sha256', 'f', '--next-sha256', 'e'],
+                                               asks=Mock(return_value=[])), code)
+
+    def test_a_terminated_walk_reaches_its_finally(self):
+        code = ('import sys, time; sys.path.insert(0, %r); import richmeet_end; richmeet_end.stoppable()\n'
+                'try:\n print("up", flush=True); time.sleep(30)\nfinally:\n print("canceled", flush=True)' % str(HERE))
+        child = subprocess.Popen([sys.executable, '-B', '-c', code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.assertEqual(child.stdout.readline(), 'up\n')
+        child.send_signal(signal.SIGTERM)
+        self.assertEqual(child.communicate()[0], 'canceled\n')
+
+    def test_a_canceled_link_passes_only_on_410(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm, w.links, w.open_link = 'offline', {'guest': LINK}, Mock()
+        w.look = Mock(return_value=([], ['AXStaticText: Safari cannot connect to the server.']))
+        with patch.object(walk.time, 'sleep'):
+            for status in ('000', '200', '404'):
+                with patch.object(walk, 'guest', return_value=status), self.assertRaisesRegex(walk.StepFailed, 'answers ' + status):
+                    w.gone({'gone': 'guest', 'shot': 'x'})
+            with patch.object(walk, 'guest', return_value='410'):
+                self.assertEqual(w.gone({'gone': 'guest', 'shot': 'x'})['status'], '410')
 
 
 if __name__ == '__main__':

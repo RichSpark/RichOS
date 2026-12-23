@@ -30,7 +30,10 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
             conversation the previous build started may not know what the candidate added. Every ask
             leaves <name>-processes.txt: the claude processes and the instructions they run on.
 
-Exit 0 when every step passes. run-walk.py's stop.sh quits the app and removes the guest.
+No step approves a RichMeet meeting. Whatever happens, an interruption included, the walk ends by
+quitting RichOS and canceling any meeting it published all the same (richmeet_end.py, cleanup.json).
+
+Exit 0 when every step passes and no meeting may still be up. run-walk.py's stop.sh removes the guest.
 """
 import argparse
 import importlib.util
@@ -43,7 +46,8 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from relaunch import guest, relaunch  # noqa: E402
+import richmeet_end  # noqa: E402
+from relaunch import guest, quit_app, relaunch  # noqa: E402
 
 
 def load(name, file):
@@ -233,6 +237,18 @@ done
             rows['new conversation'] = [self.ask(w, 'new-%d' % n) for n, w in enumerate(self.a.ask_new, 1)]
         return rows
 
+    def no_meeting_left(self):
+        """RichOS quit, then any meeting it published canceled and checked at the service. The reasons
+        it is not certain that none is up, [] when it is."""
+        said = []
+        try:
+            quit_app(self.vm)
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            said.append('RichOS could not be quit first: ' + str(exc)[-200:])
+        result = richmeet_end.close(self.vm, self.home, self.data + '/engine-state', str(Path(self.stamp).parent), {})
+        (self.out / 'cleanup.json').write_text(json.dumps(result, indent=2) + '\n')
+        return said + richmeet_end.problems(result)
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -262,24 +278,31 @@ def main():
     walk = NightlyUpdateWalk(a)
     report = {'vm': a.vm, 'to': a.update_version, 'steps': []}
     ok = True
-    for step in STEPS:
-        began, row = time.monotonic(), {'step': step}
-        try:
-            row['evidence'] = getattr(walk, 'engine_' if step == 'engine' else step)()
-            row['outcome'] = 'PASS'
-        except ERRORS as exc:
-            row.update(outcome='FAIL', detail=str(exc)[-1500:])
-            ok = False
+    richmeet_end.stoppable()
+    try:
+        for step in STEPS:
+            began, row = time.monotonic(), {'step': step}
             try:
-                walk.shot('failed-%s.png' % step)
-            except ERRORS:
-                pass
-        row['seconds'] = round(time.monotonic() - began, 1)
-        report['steps'].append(row)
-        (a.out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
-        print('%s: %s (%s s)%s' % (step, row['outcome'], row['seconds'], '' if ok else ' - ' + row['detail'][:400]), flush=True)
-        if not ok:
-            break
+                row['evidence'] = getattr(walk, 'engine_' if step == 'engine' else step)()
+                row['outcome'] = 'PASS'
+            except ERRORS as exc:
+                row.update(outcome='FAIL', detail=str(exc)[-1500:])
+                ok = False
+                try:
+                    walk.shot('failed-%s.png' % step)
+                except ERRORS:
+                    pass
+            row['seconds'] = round(time.monotonic() - began, 1)
+            report['steps'].append(row)
+            (a.out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+            print('%s: %s (%s s)%s' % (step, row['outcome'], row['seconds'], '' if ok else ' - ' + row['detail'][:400]), flush=True)
+            if not ok:
+                break
+    finally:
+        left = walk.no_meeting_left()
+        for why in left:
+            print('A MEETING MAY STILL BE UP: ' + why, flush=True)
+        ok = ok and not left
     for name, text in (('app.log', walk.current_log), ('ledger.jsonl', lambda: '\n'.join(json.dumps(r) for r in walk.ledger_rows()))):
         try:
             (a.out / name).write_text(text() + '\n')

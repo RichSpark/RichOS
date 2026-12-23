@@ -8,9 +8,10 @@ removes the clone (it passes the owned VM name as the first argument):
       richmeet-walk.py --plan plan.json --out DIR [--file picture.png ...]
 
 The meetings are created on the REAL service (meet.richos.ceo): invented people and harmless
-content only. Whatever happens, the walk ends by canceling every meeting this guest's RichOS still
-lists, with the engine's own client, and says so in cleanup.json. The host key is made in the
-disposable guest and is gone with it, so a meeting this walk leaves up cannot be canceled later.
+content only. Whatever happens, an interruption included, the walk ends by quitting RichOS, canceling
+every meeting this guest's RichOS published, with the engine's own client, and asking the service for
+each link: only its own "gone" (HTTP 410) passes (richmeet_end.py, cleanup.json). The host key is made
+in the disposable guest and is gone with it, so a meeting left up cannot be canceled later.
 
 THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it without a guest.
   {"say": TEXT}                      a message to Rich; his reply is required (conversation-walk.py)
@@ -25,7 +26,8 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      answered Allow when it comes, the name typed (Change pressed
                                      first when the browser remembers another guest), Join pressed; the page's text and a frame before the
                                      name, after it and 3, 8, 15 and 30 s after Join
-  {"gone": NAME, "shot": LABEL}      the link opened again: the page must offer no Join
+  {"gone": NAME, "shot": LABEL}      the link opened again: the service must answer 410 and the page
+                                     offer no Join
   {"browser": LABEL}                 a frame and the text of the browser's front page as it stands
 Any step takes "allow_fail": true: a failure is recorded and the walk goes on.
 
@@ -35,7 +37,7 @@ Read them with qa/ocr-find.py. A link never goes into stdout: links.json in --ou
 that file is never committed.
 
 Safari is read through Accessibility, as a person's screen shows it; nothing is injected in the page.
-Exit 0 only when every step that was not allowed to fail passed and every meeting was canceled.
+Exit 0 only when every step that was not allowed to fail passed and every meeting is gone.
 """
 import argparse
 import importlib.util
@@ -49,14 +51,21 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from relaunch import guest, relaunch  # noqa: E402
+import richmeet_end  # noqa: E402
+from relaunch import guest, quit_app, relaunch  # noqa: E402
 
-_spec = importlib.util.spec_from_file_location('conversation_walk', HERE / 'conversation-walk.py')
-conversation = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(conversation)
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, HERE / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+conversation = load('conversation_walk', 'conversation-walk.py')
 StepFailed = conversation.StepFailed
 
-LINK = re.compile(r'https://meet\.richos\.ceo/[^/\s?#)\]>"\'*`]+/[a-z0-9]{5}-[a-z0-9]{6}\b')
+LINK = richmeet_end.LINK
 AGAIN = 'Yes, go ahead.'
 KINDS = {'say': {'say'}, 'approve': {'approve', 'link'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'}}
@@ -140,6 +149,7 @@ class RichMeetWalk(conversation.ConversationWalk):
         self.links, self.records, self.last_reply = {}, [], ''
         self.screen = self.payload + '/screen'
         self.engine = self.payload + '/engine'
+        self.state = self.data + '/engine-state'
 
     # --- the screen, watched ------------------------------------------------------------------
     def watch_screen(self):
@@ -242,9 +252,13 @@ class RichMeetWalk(conversation.ConversationWalk):
         self.open_link(item['gone'])
         time.sleep(4)
         nodes, words = self.look(item['shot'])
+        status = guest(self.vm, 'curl -s -o /dev/null --max-time 20 -w "%{http_code}" ' + shlex.quote(self.links[item['gone']])
+                       + ' || true', 60)
+        if status != richmeet_end.GONE:
+            raise StepFailed('the canceled link answers %s, not %s' % (status, richmeet_end.GONE))
         if join_button(nodes):
             raise StepFailed('the canceled link still offers Join')
-        return {'page': words}
+        return {'status': status, 'page': words}
 
     # --- RichOS ----------------------------------------------------------------------------------
     def told(self, n, text):
@@ -315,37 +329,19 @@ class RichMeetWalk(conversation.ConversationWalk):
         return {'quit_pid': old, 'pid': started['pid']}
 
     # --- what must never be left up ---------------------------------------------------------------
-    def client(self, action, data):
-        """The engine's own RichMeet client in the guest, on this home's key and records. Its answer,
-        or {'refused': its sentence}."""
-        # In the login session, as keychain.sh does: an ssh session is a security session of its own,
-        # where this home's keychain is locked and the client cannot read the host key (the first
-        # walk of 2026-12-23 left a meeting up exactly that way).
-        command = ('cd / && printf %s {d} | sudo -n launchctl asuser $(id -u) sudo -n -u $(id -un) '
-                   'env HOME={h} RICHOS_APP_STATE={s} {n} {m} {a} 2>&1 || true').format(
-            d=shlex.quote(json.dumps(data)), h=shlex.quote(self.home), s=shlex.quote(self.data + '/engine-state'),
-            n=shlex.quote(self.engine + '/runtime/bin/node'), m=shlex.quote(self.engine + '/scripts/richmeet.mjs'), a=action)
-        said = guest(self.vm, command, 90)
-        try:
-            return json.loads(said.splitlines()[-1])
-        except (ValueError, IndexError):
-            return {'refused': said[-300:]}
-
     def cleanup(self):
-        """Cancel everything still listed; the page's own status for every link this walk was given."""
-        before = self.client('list', {})
-        rows = [{'title': m.get('title'), 'guests': m.get('guests'),
-                 'cancel': self.client('cancel', {'reference': m['reference'], 'approved': True})}
-                for m in before.get('meetings', [])]
-        left = self.client('list', {}).get('meetings')
-        status = {name: guest(self.vm, 'curl -s -o /dev/null -w "%{http_code}" ' + shlex.quote(link), 60)
-                  for name, link in self.links.items()}
-        result = {'listed': len(before.get('meetings', [])), 'canceled': rows, 'left': None if left is None else len(left),
-                  'link_status_after': status, 'recent': self.client('diagnostics', {}).get('recent')}
-        if 'refused' in before:
-            result['list_refused'] = before['refused']
+        """RichOS quit, so nothing more is published, then every meeting canceled and checked at the
+        service. The reasons it is not certain that none is up, [] when it is."""
+        said = []
+        try:
+            quit_app(self.vm)
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            said.append('RichOS could not be quit first: ' + str(exc)[-200:])
+        result = richmeet_end.close(self.vm, self.home, self.state, self.engine, self.links)
         (self.out / 'cleanup.json').write_text(json.dumps(result, indent=2) + '\n')
-        return result
+        for m in result.get('meetings', []):
+            print('meeting "%s": canceled by %s, its link answers %s' % (m['name'], m.get('canceled_by') or 'nobody', m.get('status')), flush=True)
+        return said + richmeet_end.problems(result)
 
     def step(self, n, item):
         kind = next(k for k in KINDS if k in item)
@@ -386,6 +382,7 @@ def main():
     errors = (StepFailed, RuntimeError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired,
               subprocess.CalledProcessError)
     ok = True
+    richmeet_end.stoppable()
     walk.watch_screen()
     try:
         walk.setup()
@@ -417,13 +414,12 @@ def main():
         ok = False
     finally:
         try:
-            result = walk.cleanup()
-            print('meetings still listed at the end: %s, canceled now: %d, left: %s'
-                  % (result['listed'], sum(bool(r['cancel'].get('canceled')) for r in result['canceled']), result['left']), flush=True)
-            ok = ok and result['left'] == 0
+            left = walk.cleanup()
         except errors as exc:
-            print('CLEANUP FAILED, a meeting may be left on the service: ' + str(exc)[:300], flush=True)
-            ok = False
+            left = ['the cleanup itself failed: ' + LINK.sub('<link>', str(exc))[:300]]
+        for why in left:
+            print('A MEETING MAY STILL BE UP: ' + why, flush=True)
+        ok = ok and not left
         try:
             print('screen frames: %d' % walk.pull_screen(), flush=True)
         except errors as exc:

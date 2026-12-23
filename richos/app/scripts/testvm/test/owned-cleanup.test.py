@@ -108,7 +108,7 @@ sys.exit(0)
                 class Tracker:
                     def __init__(self,root,scope):self.root=root;self.scope=scope
                     def refresh(self,**kwargs):pass
-                def finish(child,tracker):
+                def finish(child,tracker,**kwargs):
                     if tracker.root==child.pid:
                         self.assertEqual(tracker.scope,command_scopes[-1].split(':')[-1])
                         if phase=='scenario':self.assertNotIn(tracker.scope,command_scopes[0].split(':'))

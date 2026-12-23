@@ -189,7 +189,10 @@ def main():
                         except RuntimeError:
                             if child.poll() is None:raise
                         else:
-                            left=proc_tree.finish_scope(child,active_tree)
+                            # 30 s and not the default 8: a RichMeet walk cancels its meetings on
+                            # SIGTERM (richmeet_end.py), the key that can being deleted right after.
+                            # A command that ends at once, as most do, is not waited for.
+                            left=proc_tree.finish_scope(child,active_tree,grace=30)
                             if left:raise RuntimeError('active walk command remains: '+str(left))
                     if state.exists():
                         # restore_signals=False: stop.sh inherits this process's ignored SIGPIPE (and the
