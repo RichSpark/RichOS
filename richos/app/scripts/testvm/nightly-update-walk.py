@@ -24,7 +24,9 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
   kept      the earlier conversation is in the sidebar, opened, and its question and answer are there;
             the ledger still starts with exactly the rows it had
   engine    the candidate's engine is installed by the app itself (--next-sha256), no setup sheet
-  asks      each --ask sent in that conversation, in order, and answered (ordinary questions first)
+  asks      each --ask sent in that conversation, in order, and answered (ordinary questions first).
+            Everywhere, only a turn that began after the send, in the conversation it was meant for,
+            is its answer: the same words are asked again on purpose
   later     the app is quit and opened again and each --ask-reopened is sent in the earlier
             conversation; then each --ask-new in a new one. The replies are evidence to read: a
             conversation the previous build started may not know what the candidate added. Every ask
@@ -69,10 +71,27 @@ BEFORE = 'What is 12 times 12? Answer in one short sentence.'
 STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'asks', 'later']
 
 
-def reply_to(rows, words):
-    """The state and full text of the last turn that carried WORDS."""
-    ids = [r.get('turn_id') for r in rows if r.get('event') == 'PromptReceived' and (r.get('text') or '').strip() == words.strip()]
-    return turn_record(rows, ids[-1]) if ids else {'state': 'none', 'reply': '', 'closed_at_ms': None}
+def thread_of(rows, tid):
+    """The conversation turn TID belongs to. An overload retry has the original's (TurnReplayed)."""
+    for r in rows:
+        if r.get('event') == 'PromptReceived' and r.get('turn_id') == tid:
+            return r.get('thread_id')
+        if r.get('event') == 'TurnReplayed' and r.get('by_turn_id') == tid:
+            return thread_of(rows, r.get('turn_id'))
+    return None
+
+
+def reply_to(rows, words, after_ms, thread=None, not_threads=()):
+    """The state and full text of the turn that began after AFTER_MS with WORDS, with its
+    conversation. A turn outside the intended conversation (THREAD, or any that is not one of
+    NOT_THREADS for a new one) is a failure, never an answer."""
+    tid = conversation.find_turn(rows, 'say', words, after_ms)
+    if not tid:
+        return {'state': 'none', 'reply': '', 'closed_at_ms': None}
+    where = thread_of(rows, tid)
+    if not where or (thread and where != thread) or where in not_threads:
+        raise StepFailed('%r went to conversation %s, not to %s' % (words, where, thread or 'a new one'))
+    return {**turn_record(rows, tid), 'thread': where}
 
 
 def actions_name(nodes):
@@ -96,6 +115,7 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
     def __init__(self, a):
         super().__init__(a)
         self.title = None
+        self.thread, self.new = None, False  # the conversation the next ask is meant for, or a new one
         self.r = update_relaunch.Walk(argparse.Namespace(
             vm=a.vm, out=a.out, expect_sha=a.from_sha, endpoint='', expect_version=a.update_version,
             within=a.within, close_settings=False))
@@ -106,11 +126,13 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
         return self.r.log()
 
     def ask(self, words, name):
+        sent = self.clock()
+        earlier = () if not self.new else {r.get('thread_id') for r in self.ledger_rows() if r.get('event') == 'PromptReceived'}
         self.type_into(words, '--role', 'AXTextArea', '--title', 'Message to Rich')
         engine_update.new_user.command([HERE / 'ax.sh', self.vm, '--key', engine_update.new_user.RETURN_KEY])
         end = time.monotonic() + self.a.turn_within
         while time.monotonic() < end:
-            got = reply_to(self.ledger_rows(), words)
+            got = reply_to(self.ledger_rows(), words, sent, self.thread, earlier)
             if got['state'] not in ('none', 'open'):
                 break
             time.sleep(2)
@@ -119,7 +141,8 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
         self.processes(name)
         if got['state'] != 'completed' or not got['reply'].strip():
             raise StepFailed('%r was not answered: %s' % (words, got['state']))
-        return {'asked': words, 'reply': got['reply']}
+        self.thread, self.new = got['thread'], False
+        return {'asked': words, 'reply': got['reply'], 'conversation': got['thread'], 'sent_at_ms': sent}
 
     def processes(self, name):
         """<name>-processes.txt: every claude process with its start time and full arguments, then for
@@ -139,6 +162,7 @@ done
 
     def before(self):
         row = self.ask(BEFORE, 'before-answer')
+        self.kept_thread = self.thread
         self.rows_before = self.ledger_rows()
         return row
 
@@ -189,6 +213,7 @@ done
         if not self.title:
             self.title = actions_name(self.ax('find', '--title', 'Actions for ', '--contains'))
         self.ax('click', '--title', self.title, '--contains', '--first')
+        self.thread, self.new = self.kept_thread, False
         time.sleep(3)
         return self.title
 
@@ -233,6 +258,7 @@ done
             rows['reopened'] = [self.ask(w, 'reopened-%d' % n) for n, w in enumerate(self.a.ask_reopened, 1)]
         if self.a.ask_new:
             self.ax('click', '--title', 'New chat in ', '--contains', '--first')
+            self.thread, self.new = None, True
             time.sleep(2)
             rows['new conversation'] = [self.ask(w, 'new-%d' % n) for n, w in enumerate(self.a.ask_new, 1)]
         return rows

@@ -90,6 +90,40 @@ class Kept(unittest.TestCase):
 
 
 
+class AnswerAfterTheSend(unittest.TestCase):
+    """The same words are asked again after reopening and in a new conversation."""
+    WORDS = 'Could you set up a call tomorrow?'
+
+    def turn(self, tid, at, thread, reply):
+        return [{'event': 'PromptReceived', 'turn_id': tid, 'thread_id': thread, 'text': self.WORDS, 'at': at},
+                {'event': 'AssistantDelta', 'turn_id': tid, 'text': reply, 'at': at + 1},
+                {'event': 'TurnCompleted', 'turn_id': tid, 'at': at + 2}]
+
+    def ask(self, rows, thread, sent=1000):
+        w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
+        w.a, w.vm, w.thread, w.new = SimpleNamespace(turn_within=0.05), 'offline', thread, not thread
+        w.type_into, w.shot, w.processes, w.clock = Mock(), Mock(), Mock(), Mock(return_value=sent)
+        w.ledger_rows = lambda: [r for r in rows if r['at'] < sent] if not w.type_into.called else rows
+        with patch.object(update.engine_update.new_user, 'command'), patch.object(update.time, 'sleep'):
+            return w.ask(self.WORDS, 'reopened-1')
+
+    def test_the_answer_from_before_the_restart_is_no_answer(self):
+        with self.assertRaisesRegex(update.StepFailed, 'was not answered: none'):
+            self.ask(self.turn('old', 100, 'kept', 'Earlier answer.'), 'kept')
+
+    def test_the_turn_after_the_send_is_the_answer(self):
+        got = self.ask(self.turn('old', 100, 'kept', 'Earlier answer.') + self.turn('new', 1500, 'kept', 'New answer.'), 'kept')
+        self.assertEqual((got['reply'], got['conversation']), ('New answer.', 'kept'))
+
+    def test_an_answer_in_another_conversation_fails(self):
+        old = self.turn('old', 100, 'kept', 'Earlier answer.')
+        with self.assertRaisesRegex(update.StepFailed, 'not to kept'):
+            self.ask(old + self.turn('new', 1500, 'other', 'New answer.'), 'kept')
+        with self.assertRaisesRegex(update.StepFailed, 'not to a new one'):
+            self.ask(old + self.turn('new', 1500, 'kept', 'New answer.'), None)
+        self.assertEqual(self.ask(old + self.turn('new', 1500, 'other', 'New answer.'), None)['conversation'], 'other')
+
+
 LINK = 'https://meet.richos.ceo/example/ttttt-tttttt'
 REVIEW = ('Nothing is published yet.\n\n- **Title:** Studio floor plans\n- **Who:** You and Priya Nair\n\n'
           'Shall I publish it as shown?')
