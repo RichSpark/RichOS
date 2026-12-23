@@ -387,7 +387,7 @@ pub fn event_from_live(name: &str, payload: &Value, cursor: u64) -> Option<(&'st
                 "cursor": cursor,
                 "role": "rich",
                 "kind": "text",
-                "text": payload.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+                "text": phone_reply(payload.get("text").and_then(|v| v.as_str()).unwrap_or("")),
                 "created_at": iso8601(at),
                 "client_id": Value::Null,
                 "has_audio": false,
@@ -462,6 +462,24 @@ mod tests {
         for text in ["Keep `brief-calendar settings` verbatim.", "`brief-calendar bad`", "`other code`"] {
             assert_eq!(row("rich_message", text.to_owned()), text);
         }
+    }
+
+    #[test]
+    fn completed_live_replies_match_history_for_calendar_actions_and_sources() {
+        let review = format!("brief-calendar {}", "ab".repeat(32));
+        let mut differences = Vec::new();
+        for control in [
+            "brief-calendar settings", "brief-calendar disconnected", "brief-calendar read-only",
+            &review, "meeting-source 2026-11-11T11-00-00Z--system--call 3 02:04",
+        ] {
+            let text = format!("Here is the link.\n\n`{control}`");
+            let history = row_from_item(&json!({"kind":"rich_message","id":"r","text":text})).unwrap();
+            let (_, completed) = live("rich://message-completed", json!({"text":text}));
+            if completed["text"] != history["text"] {
+                differences.push(control);
+            }
+        }
+        assert!(differences.is_empty(), "live and history differ for {differences:?}");
     }
 
     #[test]
