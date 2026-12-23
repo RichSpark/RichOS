@@ -54,7 +54,7 @@ const time = input => ({dateTime:new Date(input).toISOString().slice(0,-1), time
 
 // Use the default calendar for both lookup and mutation. Never interpret an
 // event identifier supplied by the conversation as a Graph path or URL.
-export async function outlookEvent(r, {selected, backend, service, request, approve, review, stillActive}) {
+export async function outlookEvent(r, {selected, backend, service, request, approve, review, stillActive, joining}) {
   const {account, clientId} = selected;
   const tm = outlookManager({backend,service,account,clientId,http:request});
   const permission = () => calendarPermission(tm.load()?.scope);
@@ -85,6 +85,7 @@ export async function outlookEvent(r, {selected, backend, service, request, appr
         before.recurrence || before.hideAttendees) return {stage:'unsupported'};
   }
   const body = {};
+  if (joining) body.body = {contentType:'text',content:joining};
   if (r.title) body.subject = r.title.trim();
   if (r.location) body.location = {displayName:r.location.trim()};
   if (r.start) { body.start = time(r.start); body.end = time(r.end); }
@@ -94,7 +95,7 @@ export async function outlookEvent(r, {selected, backend, service, request, appr
   const event = details({...before,...body});
   if (event.guests.some(g=>!g)) return {stage:'unsupported'};
   const guests = event.guests.filter(g=>g.toLowerCase() !== account);
-  const proposal = {vendor:'microsoft',account,action:r.action,before:before && details(before),event,guests};
+  const proposal = {vendor:'microsoft',account,...(joining && {joining}),action:r.action,before:before && details(before),event,guests};
   if (!stillActive()) return {stage:'inactive'};
   if (before && before['@odata.etag'] !== r.etag) return {stage:'changed',current:proposal,selected};
   if (typeof approve !== 'function' || await approve(proposal, selected) !== true) return {stage:'declined'};

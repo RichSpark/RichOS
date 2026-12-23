@@ -87,6 +87,22 @@ function save(path, data) {
   writeFileSync(tmp, JSON.stringify(data), {mode:0o600, flag:'wx'})
   renameSync(tmp, path)
 }
+// One local hint for the next browser prompt. Never store the browser ticket.
+function rememberLaunch(dir,reference) {
+  const path = join(dir,'launch.json')
+  try {
+    const company = JSON.parse(readFileSync(process.env.RICHOS_APP_SCOPE,'utf8')).binding.entity_id
+    check(typeof company === 'string' && company.length > 0)
+    const at = Date.now()
+    let last
+    try { last = JSON.parse(readFileSync(path,'utf8')) } catch {}
+    const conflict = last && at - last.at < 120000 && (last.reference !== reference || last.company !== company)
+    save(path,conflict ? {at} : {at,company,reference})
+  } catch {
+    try { rmSync(path,{force:true}) } catch {}
+  }
+}
+
 function recovery(root) {
   const path = join(root, 'recovery')
   try { writeFileSync(path, random(), {flag:'wx', mode:0o600}) }
@@ -129,6 +145,11 @@ function prepare(input, root, revision, preview = render, current = {}) {
   function add(slot, name, opening) {
     const card = cards[slot] = {name, personal:slot !== 'group' && !!opening}
     if (!opening) return
+    if (opening.quiet === true) {
+      check(Object.keys(opening).length === 1, 'Choose the quiet welcome or an opening.')
+      card.quiet = true
+      return
+    }
     const old = current[slot]
     card.title = text(opening.title ?? old?.title,96)
     const detail = Object.hasOwn(opening,'detail') ? opening.detail : old?.detail
@@ -150,8 +171,8 @@ function prepare(input, root, revision, preview = render, current = {}) {
     files[slot] = {file:opening.file, type, hash:digest(bytes)}
   }
   if (revision && host.title !== revision.title) cards.host = {...current.host,title:host.title}
-  check(input.opening || (revision && (guests.length || cards.host)), 'Choose a new meeting title, opening or guest to change.')
-  if (input.opening) add('group', 'Everyone', input.opening)
+  check(!revision || input.opening || guests.length || cards.host, 'Choose a new meeting title, opening or guest to change.')
+  if (!revision || input.opening) add('group', 'Everyone', input.opening ?? {quiet:true})
   const names = new Set()
   guests.forEach((guest,i) => {
     const name = text(guest.name)
@@ -267,12 +288,22 @@ async function run(action,input,send,open,dir,preview) {
   }
   function records() {
     return readdirSync(dir).filter(valid).flatMap(reference => {
-      const {link,title,guests,start,final,canceled} = read(reference)
+      const {id,link,title,guests,start,final,canceled} = read(reference)
       if (!link || canceled || !Number.isSafeInteger(final) || !Number.isFinite(new Date(final).getTime()) || final + 86400000 < Date.now()) return []
-      return [{reference,link,title,guests,start,end:new Date(final).toISOString()}]
+      return [{id,reference,link,title,guests,start,end:new Date(final).toISOString()}]
     }).sort((a,b) => (a.start ?? a.end).localeCompare(b.start ?? b.end))
   }
-  if (action === 'list') return {meetings:records()}
+  async function activeMeetings() {
+    const {active} = await send('list',{})
+    check(Array.isArray(active) && active.every(id=>typeof id === 'string'), 'Could not verify active calls. Please try again.')
+    return new Set(active)
+  }
+  if (action === 'list') {
+    const local = records()
+    if (!local.length) return {meetings:[]}
+    const active = await activeMeetings()
+    return {meetings:local.flatMap(({id,...row})=>active.has(id) ? [row] : [])}
+  }
   let reference = input.reference ?? records().find(row => row.link === input.link)?.reference
   check(valid(reference),'No matching meeting on this Mac.')
   let item = read(reference)
@@ -282,7 +313,7 @@ async function run(action,input,send,open,dir,preview) {
   }
   check(!input.link || input.link === item.link)
   const path = join(dir,reference)
-  if (item.canceled && action === 'cancel') return {canceled:true}
+  if (item.canceled && action === 'cancel') return {canceled:true,guests:item.guests ?? []}
   check(!item.canceled,'This meeting was canceled.')
   if (['change','move','cancel'].includes(action)) {
     check(item.link && item.id,'Publish the meeting first.')
@@ -299,8 +330,8 @@ async function run(action,input,send,open,dir,preview) {
     check(input.approved === true,'Review the change first.')
     if (action === 'cancel') {
       await send('cancel',{id})
-      save(path,{canceled:true,link})
-      return {canceled:true}
+      save(path,{canceled:true,link,guests:item.guests})
+      return {canceled:true,guests:item.guests ?? []}
     }
     const final = Date.parse(input.end)
     check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
@@ -317,9 +348,11 @@ async function run(action,input,send,open,dir,preview) {
     const {ticket} = await send('ticket',{id:item.id})
     check(valid(ticket))
     open('open',origin+'/host#'+ticket)
+    rememberLaunch(dir,reference)
     return {opened:true}
   }
   check(action === 'publish' && input.approved === true, 'Review and approve the meeting first.')
+  if (item.link) check((await activeMeetings()).has(item.id),'This meeting has ended.')
   if (!item.link) {
     const {firstName, final, operation, cards, files} = item
     check(final > Date.now(), 'The scheduled end has passed.')

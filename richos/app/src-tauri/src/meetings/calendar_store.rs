@@ -84,9 +84,9 @@ fn legacy(corpus: &Path, slot: u64) -> io::Result<PathBuf> {
         .join(slot.to_string()))
 }
 
-// Only an explicit Disconnect may touch the old location. Leave account
+// Only an explicit Disconnect or replacement may touch the old location. Leave account
 // settings, unrelated files and every other slot alone.
-pub(super) fn clear_legacy(corpus: &Path, slot: u64) -> io::Result<()> {
+fn clear_legacy(corpus: &Path, slot: u64) -> io::Result<()> {
     let zone = legacy(corpus, slot)?;
     if !existing_directory(&zone)? {
         return Ok(());
@@ -104,6 +104,11 @@ pub(super) fn clear_legacy(corpus: &Path, slot: u64) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+pub(super) fn retire(marker: &Path, corpus: &Path, slot: u64) -> io::Result<()> {
+    // Attempt both locations even if one cannot be cleared.
+    clear(marker, slot).and(clear_legacy(corpus, slot))
 }
 
 impl Meetings {
@@ -297,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn replacement_clears_previous_private_cache_and_only_disconnect_clears_old_events() {
+    fn replacement_and_disconnect_clear_only_their_own_slot() {
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("meeting-notes.json");
         let before = private_zone(&marker, 101).unwrap();
@@ -313,12 +318,17 @@ mod tests {
             fs::write(dir.join("_oauth_client.json"), "binding").unwrap();
         }
         fs::write(old.join("notes.txt"), "not downloaded").unwrap();
-        clear(&marker, 101).unwrap();
+        retire(&marker, tmp.path(), 101).unwrap();
+        assert!(!other.join("google/calendar/item.json").exists());
+        assert!(!other.join("microsoft/calendar/item.json").exists());
+        assert!(other.join("_oauth_client.json").exists());
         assert!(!before.join("google/calendar").exists());
         assert!(after.join("google/calendar").exists());
         assert!(old.join("google/calendar").exists());
-        clear(&marker, 202).unwrap();
-        clear_legacy(tmp.path(), 202).unwrap();
+        // Disconnecting 202 cannot remove any new data in the unselected slot.
+        fs::create_dir_all(other.join("google/calendar")).unwrap();
+        fs::write(other.join("google/calendar/item.json"), "unrelated").unwrap();
+        retire(&marker, tmp.path(), 202).unwrap();
         assert!(!after.join("microsoft/calendar").exists());
         assert!(!old.join("google/calendar").exists());
         assert!(old.join("notes.txt").exists());

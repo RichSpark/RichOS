@@ -161,7 +161,7 @@ try {
   const save = s => fs.writeFileSync(env.RICHOS_APP_SCOPE,JSON.stringify(s));
   save(scope);
   const time = {start:'2027-03-01T10:00:00Z',end:'2027-03-01T11:00:00Z'};
-  const create = {action:'create',title:'Board meeting',...time,guests:['dana@example.test']};
+  const create = {action:'create',title:'Board meeting',location:'https://meet.richos.ceo/alex/tg5b4-7kf9mx',...time,guests:['dana@example.test']};
   const original = {id:'abc123',etag:'"123"',start:{dateTime:time.start},end:{dateTime:time.end},
     summary:'Planning',organizer:{self:true,email:account}};
   const reference = {id:original.id,etag:original.etag};
@@ -232,6 +232,7 @@ try {
   await exercise(edit,'ready');
   await exercise(cancel,'ready');
   assert.deepEqual(writes.map(x=>x.method),['POST','PATCH','DELETE']);
+  assert.equal(writes[0].body.description,'Open the RichMeet link to join the video call in your browser.');
   assert.deepEqual(writes[0].body.attendees,[{email:create.guests[0]}]);
   assert.deepEqual(writes[1].body,{summary:edit.title});
   assert.equal(writes[1].headers['If-Match'],edit.etag);
@@ -246,6 +247,10 @@ try {
   mode='duplicate';
   stored={...original,...writes[4].body,status:'confirmed',start:{dateTime:'2027-03-01T11:00:00+01:00'}};
   assert.equal((await exercise(create,'ready')).event.id,stored.id);
+  const description=stored.description;
+  delete stored.description;
+  await exercise(create,'changed');
+  stored.description=description;
   stored.attendees.unshift({email:account.toUpperCase(),self:true,organizer:true});
   assert.equal((await exercise(create,'ready')).event.id,stored.id);
   stored.attendees.push({email:'extra@example.test',organizer:true});
@@ -253,6 +258,8 @@ try {
   stored.attendees.pop();
   await exercise({...create,guests:['other@example.test']},'changed');
   await exercise({...create,location:'Other room'},'changed');
+  for (const location of ['Other room','https://meet.richos.ceo.example/room','https://meet.richos.ceo/host#secret'])
+    await exercise({...create,location},'declined',{approve:proposal=>{assert.equal(proposal.joining,undefined);return false;}});
   stored.status='cancelled';
   await exercise(create,'changed');
   stored.missing=true;

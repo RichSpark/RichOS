@@ -2115,6 +2115,7 @@ module.exports = [
   {s: "RichCleaner lives here", c: "INFORMATIONAL", why: "Round 70: the label beside RichCleaner's rail item while its tile is pointed at."},
   {s: "RichFiles lives here", c: "INFORMATIONAL", why: "Round 70: the label beside RichFiles' rail item while its tile is pointed at."},
   {s: "RichBrief · what you will see", c: "INFORMATIONAL", why: "Round 70: the head of RichBrief's prompt preview, shown while its tile is pointed at. A picture of the prompt; it takes no clicks."},
+  {s: "Call detected in {app}.", c: "INFORMATIONAL", why: "Identifies the application when a recent meeting title is unavailable. The existing prompt supplies the recording choices."},
   {s: "Call detected in Zoom.", c: "INFORMATIONAL", why: "Round 70: the preview's title, the meeting panel's own words for a detected call (meeting-panel.js). A picture; it takes no clicks."},
   {s: "Or just say it: press", c: "FRAGMENT", why: "Round 70, step 8: the line above the message box when Rich comes back with his questions and RichScribe works, up to the key's cap; Talk now ends it."},
   {s: "your RichScribe key", c: "FRAGMENT", why: "Round 70: the key's name in 'Press <key> and talk.' when RichScribe's state has not been read yet; said when Try it here or Talk now could not start the bar."},

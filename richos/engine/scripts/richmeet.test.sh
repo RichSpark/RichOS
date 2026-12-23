@@ -21,7 +21,7 @@ node --input-type=module <<'JS'
 import assert from 'node:assert/strict'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {mkdtempSync, writeFileSync, rmSync, statSync} from 'node:fs'
+import {mkdtempSync, readFileSync, writeFileSync, rmSync, statSync} from 'node:fs'
 import {meeting} from './richmeet.mjs'
 import childProcess from 'node:child_process'
 import {syncBuiltinESMExports} from 'node:module'
@@ -37,6 +37,7 @@ let update
 let first, fail = true, final = Date.parse(spec.end)
 const send = async (step,data) => {
   calls.push(step)
+  if(step === 'list') return {active:['id']}
   if(step === 'claim') assert.match(data.recovery,/^[a-f0-9]{64}$/)
   if(step === 'create'){
     first ??= data.operation
@@ -60,6 +61,15 @@ const send = async (step,data) => {
 }
 try {
   await assert.rejects(meeting('prepare',{...spec,guests:[{},{},{}]},send))
+  for (const opening of [undefined,{quiet:true}]) {
+    const welcome = await meeting('prepare',{...spec,opening},send)
+    assert.deepEqual(welcome.cards.group,{name:'Everyone',personal:false,quiet:true})
+    assert.equal(welcome.cards.a.title,'Welcome')
+    assert.equal(welcome.cards.b.personal,false)
+  }
+  const privateWelcome = await meeting('prepare',{...spec,guests:[{name:'Pat',opening:{quiet:true}}]},send)
+  assert.deepEqual(privateWelcome.cards.a,{name:'Pat',personal:true,quiet:true})
+  await assert.rejects(meeting('prepare',{...spec,opening:{quiet:true,title:'Conflicting note'}},send))
   const legacy = await meeting('prepare',{...spec,start:undefined},send)
   assert.equal(legacy.start,undefined)
   const {reference,start} = await meeting('prepare',spec,send)
@@ -80,18 +90,45 @@ try {
   assert.deepEqual(await meeting('publish',approved,send),published)
   assert.equal(calls.filter(v=>v==='create').length,2)
   assert.equal(statSync(join(root,'richmeet','recovery')).mode & 0o777,0o600)
+  const hint = join(root,'richmeet','launch.json')
+  process.env.RICHOS_APP_SCOPE = join(root,'scope.json')
+  writeFileSync(process.env.RICHOS_APP_SCOPE, JSON.stringify({binding:{entity_id:'example'}}))
   const result = await meeting('open',{reference},send,(action,url)=>{
     assert.equal(action,'open')
     assert.equal(url,'https://meet.richos.ceo/host#'+'s'.repeat(32))
   })
   assert.deepEqual(result,{opened:true})
+  const launch = JSON.parse(readFileSync(hint,'utf8'))
+  assert.deepEqual(launch,{at:launch.at,company:'example',reference})
+  assert.ok(launch.at <= Date.now())
+  assert.equal(statSync(hint).mode & 0o777,0o600)
+  writeFileSync(hint,JSON.stringify({...launch,reference:'x'.repeat(32)}))
+  await meeting('open',{reference},send,()=>{})
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(hint,'utf8'))),['at'])
+  writeFileSync(process.env.RICHOS_APP_SCOPE,'{}')
+  await meeting('open',{reference},send,()=>{})
+  assert.throws(()=>statSync(hint),{code:'ENOENT'})
   const {link} = published
+  let queries = 0
+  const ended = async name => {
+    assert.equal(name,'list')
+    queries++
+    return {active:[]}
+  }
+  assert.deepEqual(await meeting('list',{},ended), {meetings:[]})
+  assert.equal(queries,1)
+  await assert.rejects(meeting('publish',approved,ended),/ended/)
+  await assert.rejects(meeting('list',{},async()=>{throw Error('offline')}))
+  await assert.rejects(meeting('list',{},async()=>({})))
+  assert.doesNotMatch(JSON.stringify(await meeting('list',{},send)),/"id":/)
   assert.deepEqual((await meeting('list',{},send)).meetings[0].guests,['Pat','Sam'])
   assert.deepEqual(await meeting('open',{link},send,()=>{}),{opened:true})
   await assert.rejects(meeting('change',{link,guests:[{name:'Patty'}]},send),/Pat.*Sam/)
   await assert.rejects(meeting('change',{link,guests:[{name:'Lee',add:true}]},send),/two guests/)
   const replace = await meeting('change',{link,guests:[{name:'Sam',remove:true},{name:'Lee',add:true}]},send)
   assert.ok(Object.values(replace.cards).some(c=>c?.name==='Lee'))
+  const welcomeOnly = await meeting('change',{link,opening:{quiet:true}},send)
+  assert.deepEqual(welcomeOnly.cards.group,{name:'Everyone',personal:false,quiet:true})
   const clear = await meeting('change',{link,opening:{title:'Text',file:null,detail:null}},send)
   assert.ok(!clear.cards.group.asset && !clear.cards.group.detail)
   const change = await meeting('change',{link,opening:{title:'New agenda'},guests:spec.guests},send)
@@ -130,7 +167,7 @@ try {
   assert.equal((await meeting('list',{},send)).meetings[0].start,undefined)
   assert.equal((await meeting('list',{},send)).meetings[0].end,later)
   await assert.rejects(meeting('cancel',{link},send))
-  assert.deepEqual(await meeting('cancel',{link,approved:true},send),{canceled:true})
+  for (const target of [{link},{reference}]) assert.deepEqual(await meeting('cancel',{...target,approved:true},send),{canceled:true,guests:['Pat','Sam']})
   await assert.rejects(meeting('open',{reference},send))
   assert.equal((await meeting('list',{},send)).meetings.length,0)
   const health = await meeting('diagnostics',{})

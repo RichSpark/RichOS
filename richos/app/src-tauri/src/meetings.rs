@@ -25,6 +25,7 @@
 //! [`Meetings::recording_closed`]'s job.
 
 mod beside;
+mod richmeet;
 mod apple;
 mod calendar;
 mod calendar_store;
@@ -171,6 +172,12 @@ struct Help {
     apple_resume: Option<calendar::AppleResume>,
     count_after: u64,
     count_shown: Option<u64>,
+}
+
+impl Help {
+    fn show_apple_reselection(self) -> bool {
+        self.calendar_reselect_apple && !self.calendar_off
+    }
 }
 
 fn save_preferences(marker: &Path, seen: bool, paused: bool, help: Help) -> std::io::Result<()> {
@@ -1023,7 +1030,13 @@ impl Meetings {
                     let view = match kind {
                         PromptKind::Unscheduled { app } => {
                             self.inner.lock().unwrap().prompt_event = Some(None);
-                            PanelView::Prompt { title: format!("Call detected in {}.", friendly_app(&app)), sub: None, filing: self.prompt_line(None) }
+                            let app = friendly_app(&app);
+                            let hint = richmeet::take(&self.marker, &app, self.active_scope().0.as_deref(), now_millis());
+                            let (title, sub) = match hint {
+                                Some(title) => (title, Some("RichMeet".into())),
+                                None => (format!("Call detected in {app}."), None),
+                            };
+                            PanelView::Prompt { title, sub, filing: self.prompt_line(None) }
                         }
                         PromptKind::Scheduled { title, starts_at, event_id } => {
                             let filing = self.prompt_line(Some(&event_id));
@@ -1135,7 +1148,7 @@ impl Meetings {
             // the first explicit read. Opening the page reads and claims it.
             return_to_calendar: inner.return_to_calendar,
             calendar_managed: inner.help.calendar_slot != 0,
-            calendar_reselect_apple: inner.help.calendar_reselect_apple,
+            calendar_reselect_apple: inner.help.show_apple_reselection(),
             calendar_can_edit: inner.help.calendar_can_edit,
             calendar_edit_granted: inner.help.calendar_edit_granted || inner.help.calendar_can_edit,
             calendar_recovery: inner.calendar_recovery.iter().flat_map(|(vendor, accounts)| {
@@ -3034,8 +3047,7 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
     };
     let cleanup = if !enabled && slot != 0 {
         let _sync = m.calendar_sync.lock().unwrap();
-        let private = calendar_store::clear(&m.marker, slot);
-        private.and(calendar_store::clear_legacy(&m.corpus_root(), slot))
+        calendar_store::retire(&m.marker, &m.corpus_root(), slot)
     } else { Ok(()) };
     drop(gate);
     m.apply(actions);

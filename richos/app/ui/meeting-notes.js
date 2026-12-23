@@ -1654,6 +1654,10 @@
     function settings() {
       button(part(host,"p","","rb-acts"),"Open RichBrief settings",returnToCalendar);
     }
+    if (id === "settings") {
+      settings();
+      return;
+    }
     if (id === "read-only" || id === "disconnected") {
       const account = st?.calendarAccounts?.[0];
       if (id === "disconnected" || !account || st?.calendarOff) {
@@ -1797,8 +1801,9 @@
       }
       function lines(e) {
         const list = [];
-        if (rename || relocate) list.push(e.title || "Untitled event");
+        if (rename || relocate || (create && proposal.joining)) list.push(e.title || "Untitled event");
         if (relocate || e.location) list.push(e.location || "No location");
+        if (create && proposal.joining) list.push(proposal.joining);
         if (create || cancel || moving) list.push(...calendarWhen(e));
         return list.length ? list : [e.title || title];
       }

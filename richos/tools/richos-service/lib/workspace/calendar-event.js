@@ -99,10 +99,12 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
     const { zone, account, clientId } = selected;
     const service = calendarService(zone);
     const request = (url, init) => http(url, {...init, redirect:'error', signal: AbortSignal.timeout(20000)});
+    const joining = r.action === 'create' && /^https:\/\/meet\.richos\.ceo\/[^/?#\s]+\/[a-z1-9]{5}-[a-z1-9]{6}$/.test(r.location?.trim())
+      ? 'Open the RichMeet link to join the video call in your browser.' : undefined;
     if (selected.vendor === 'apple') return await appleEvent(r, {selected,approve,stillActive,
       snapshot:loadClientConfig(path.join(zone,'_apple_calendar.json'))});
     if (selected.vendor === 'microsoft') return await outlookEvent(r,
-      {selected,backend,service,request,approve,review,stillActive});
+      {selected,backend,service,request,approve,review,stillActive,joining});
     const opts = { backend, service, accountId:account, config:{clientId, scopes}, http:request };
     const reader = new TokenManager(opts);
     const grants = parseGrantedScopes(reader.load()?.scope);
@@ -131,6 +133,7 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
           (before.eventType && before.eventType !== 'default')) return {stage:'unsupported'};
     }
     const body = {};
+    if (joining) body.description = joining;
     if (r.title) body.summary = r.title.trim();
     if (r.location) body.location = r.location.trim();
     if (r.start) { body.start = {dateTime:r.start}; body.end = {dateTime:r.end}; }
@@ -139,7 +142,7 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
       body.summary,body.start,body.end])).digest('hex');
     const event = summary({...before,...body});
     const guests = event.guests.filter(g => g && g !== account);
-    const proposal = {account, action:r.action, before:before && summary(before), event, guests};
+    const proposal = {account, ...(joining && {joining}), action:r.action, before:before && summary(before), event, guests};
     if (!stillActive()) return {stage:'inactive'};
     // A different Google version can only be shown for another approval.
     if (before && before.etag !== r.etag) return {stage:'changed', current:proposal, selected};
@@ -165,7 +168,7 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
         .filter(email => email !== account.toLowerCase()).sort();
       const matches = found.id === body.id && found.status === 'confirmed' &&
         found.organizer?.self && !found.recurrence && !found.attendeesOmitted &&
-        found.summary === body.summary && (found.location || '') === (body.location || '') &&
+        (!joining || found.description === joining) && found.summary === body.summary && (found.location || '') === (body.location || '') &&
         Date.parse(found.start?.dateTime) === Date.parse(body.start.dateTime) &&
         Date.parse(found.end?.dateTime) === Date.parse(body.end.dateTime) &&
         JSON.stringify(guestEmails(found)) === JSON.stringify(guestEmails(body));
