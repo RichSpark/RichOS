@@ -10373,10 +10373,10 @@ window.RichBriefOpenThread = async thread => {
 };
 // Keep the handoff local to the button that started it. Navigation, another
 // request or switching companies must never redirect a delayed OAuth result.
-window.RichBriefCalendarReturn = thread => {
+window.RichBriefCalendarReturn = (thread, request) => {
   const ticket = navTicket, model = timelineModel, turns = model.turns.size;
   const entity = activeContext?.entity_id;
-  const current = () => thread && thread === window.RichBriefThread() && !draftEntityId &&
+  const current = () => request && thread && thread === window.RichBriefThread() && !draftEntityId &&
     ticket === navTicket && entity === activeContext?.entity_id && model === timelineModel &&
     turns === model.turns.size && !anyLiveTurn() && !sendBlockedReason;
   return canEdit => {
@@ -10386,7 +10386,7 @@ window.RichBriefCalendarReturn = thread => {
     const access = canEdit ? "changes require separate approval" : "read only";
     // This is a button result. It carries neither account details nor consent.
     void send("RichBrief connected the calendar (" + access + "). Continue the calendar request from this conversation. " +
-      "Connecting is not approval to send invitations or change events. Do not repeat completed steps.",
+      "Connecting is not approval to send invitations or change events. Do not repeat completed steps." + " [" + request + "]",
       { pressed: "Open RichBrief settings" });
   };
 };

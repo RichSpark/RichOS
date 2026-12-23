@@ -2010,6 +2010,8 @@ async function main() {
         };
         const answer = document.createElement("div");
         answer.id = "calendar-return";
+        answer.className = "tl-turn";
+        answer.dataset.turnId = "source-turn";
         document.querySelector("#meeting-checks").before(answer);
         window.RichTimeline.renderMarkdownInto(answer,"`brief-calendar settings`");
         window.RichMeetingNotes.decorate(answer);
@@ -2042,6 +2044,7 @@ async function main() {
         assertEqual(await page.evaluate(()=>document.body.dataset.page),"chats");
         assertEqual(turns[0].threadId,thread);
         assertEqual(turns[0].pressed,true);
+        assert(turns[0].text.endsWith("[source-turn]"),"bound to the original calendar request");
         assert(!turns[0].text.includes("@") && turns[0].text.includes("read only"),"only the access level, never the address");
         assertEqual(await page.inputValue("#input"),"Keep this draft");
       }

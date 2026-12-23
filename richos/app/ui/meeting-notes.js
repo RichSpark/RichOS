@@ -1665,8 +1665,9 @@
     function settings() {
       button(part(host,"p","","rb-acts"),"Open RichBrief settings",() => {
         if (!thread || thread !== window.RichBriefThread()) return;
+        const request = host.closest(".tl-turn")?.dataset.turnId;
         returnToCalendar();
-        calendarReturn = window.RichBriefCalendarReturn(thread);
+        calendarReturn = window.RichBriefCalendarReturn(thread, request);
       });
     }
     if (id === "settings") {
