@@ -44,6 +44,7 @@ const send = async (step,data) => {
     if(fail){fail=false;throw Error('Lost reply')}
     return {path:'/example/qqqqq-wwwwww'}
   }
+  if(step === 'details') return {version:1,final:Date.parse(spec.end)}
   if(step === 'ticket')return {ticket:'s'.repeat(32)}
 }
 try {
@@ -68,6 +69,20 @@ try {
     assert.equal(url,'https://meet.richos.ceo/host#'+'s'.repeat(32))
   })
   assert.deepEqual(result,{opened:true})
+  const {link} = published
+  assert.deepEqual((await meeting('list',{},send)).meetings[0].guests,['Pat','Sam'])
+  assert.deepEqual(await meeting('open',{link},send,()=>{}),{opened:true})
+  const change = await meeting('change',{link,opening:{title:'New agenda'},guests:spec.guests},send)
+  assert.equal((await meeting('publish',{reference:change.reference,approved:true},send)).link,link)
+  assert.equal((await meeting('list',{},send)).meetings.length,1)
+  const end = new Date(Date.now()+7200000).toISOString()
+  await assert.rejects(meeting('move',{link,end},send))
+  assert.equal((await meeting('move',{link,end,approved:true},send)).link,link)
+  assert.equal((await meeting('list',{},send)).meetings[0].end,end)
+  await assert.rejects(meeting('cancel',{link},send))
+  assert.deepEqual(await meeting('cancel',{link,approved:true},send),{canceled:true})
+  await assert.rejects(meeting('open',{reference},send))
+  assert.equal((await meeting('list',{},send)).meetings.length,0)
   const health = await meeting('diagnostics',{})
   assert.ok(health.recent.some(row=>row[2]==='publish' && row[3]==='error'))
   assert.doesNotMatch(JSON.stringify(health),/Example|Pat|\/host|ssss|Planning/)

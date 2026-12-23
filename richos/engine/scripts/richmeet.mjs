@@ -56,6 +56,8 @@ async function request(action, data) {
       'X-Time':time,'X-Signature':signature}
   })
   if (!response.ok) {
+    if (action === 'cancel' && response.status === 409)
+      throw new Refusal('The meeting is in progress. End it from the host page.')
     const limits = new Map([
       ['claims','This network has reached today’s new host limit.'],
       ['daily','The daily request limit has been reached. Try again after midnight UTC.'],
@@ -104,7 +106,7 @@ function text(value, size = 48) {
   check(typeof value === 'string' && value.trim() && value.length <= size)
   return value.trim()
 }
-function prepare(input, root) {
+function prepare(input, root, revision) {
   const final = Date.parse(input.end)
   check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
   const guests = input.guests ?? []
@@ -133,7 +135,7 @@ function prepare(input, root) {
   add('group', 'Everyone', input.opening)
   guests.forEach((guest,i) => add(['a','b'][i], text(guest.name), guest.opening))
   const reference = random()
-  save(join(root,reference), {firstName, final, cards, files, operation:random()})
+  save(join(root,reference), {firstName, final, cards, files, operation:random(), revision})
   return {reference, firstName, end:input.end, cards,
     media:Object.fromEntries(Object.entries(files).map(([k,v]) => [k,v.file]))}
 }
@@ -168,7 +170,8 @@ async function upload(id, slot, source, dir, using, send) {
   return permit.asset
 }
 
-const stages = ['prepare','publish','open','claim','create','upload','ticket']
+const actions = ['prepare','publish','open','list','move','change','cancel']
+const stages = [...actions,'details','claim','create','upload','ticket']
 function history(dir) {
   try {
     const path = join(dir,'health.json')
@@ -184,7 +187,7 @@ export async function meeting(action, input, send = request, open = invoke) {
   check(isAbsolute(process.env.RICHOS_APP_STATE || ''), 'Use RichMeet from RichOS.')
   const dir = directory(join(process.env.RICHOS_APP_STATE,'richmeet'))
   if (action === 'diagnostics') return {version:2, recent:history(dir)}
-  check(['prepare','publish','open'].includes(action))
+  check(actions.includes(action))
   const start = performance.now()
   let stage = action, outcome = 'ok'
   try {
@@ -205,10 +208,49 @@ export async function meeting(action, input, send = request, open = invoke) {
 
 async function run(action,input,send,open,dir) {
   if (action === 'prepare') return prepare(input,dir)
-  const {reference} = input
-  check(valid(reference))
+  const read = reference => {
+    check(valid(reference))
+    return JSON.parse(readFileSync(join(dir,reference),'utf8'))
+  }
+  function records() {
+    return readdirSync(dir).filter(valid).flatMap(reference => {
+      const {link,title,guests,final,canceled} = read(reference)
+      if (!link || canceled || final + 86400000 < Date.now()) return []
+      return [{reference,link,title,guests,end:new Date(final).toISOString()}]
+    }).sort((a,b) => a.end.localeCompare(b.end))
+  }
+  if (action === 'list') return {meetings:records()}
+  let reference = input.reference ?? records().find(row => row.link === input.link)?.reference
+  check(valid(reference),'No matching meeting on this Mac.')
+  let item = read(reference)
+  if (item.publishedAs) {
+    reference = item.publishedAs
+    item = read(reference)
+  }
+  check(!input.link || input.link === item.link)
   const path = join(dir,reference)
-  const item = JSON.parse(readFileSync(path,'utf8'))
+  if (item.canceled && action === 'cancel') return {canceled:true}
+  check(!item.canceled,'This meeting was canceled.')
+  if (['change','move','cancel'].includes(action)) {
+    check(item.link && item.id,'Publish the meeting first.')
+    const {id,link} = item
+    if (action === 'change') {
+      const {version,final} = await send('details',{id})
+      return prepare({...input,name:item.host,title:item.title,end:new Date(final).toISOString(),
+        guests:input.guests ?? item.guests.map(name=>({name}))}, dir, {reference,id,version})
+    }
+    check(input.approved === true,'Review the change first.')
+    if (action === 'cancel') {
+      await send('cancel',{id})
+      save(path,{canceled:true,link})
+      return {canceled:true}
+    }
+    const final = Date.parse(input.end)
+    check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
+    await send('move',{id,final,operation:random()})
+    save(path,{...item,final})
+    return {reference,link,end:input.end}
+  }
   if (action === 'open') {
     check(item.link && item.id, 'Publish the meeting first.')
     const {ticket} = await send('ticket',{id:item.id})
@@ -222,19 +264,30 @@ async function run(action,input,send,open,dir) {
     check(final > Date.now(), 'The scheduled end has passed.')
     for (const source of Object.values(files))
       check(digest(fileBytes(source.file)) === source.hash, 'An opening changed. Review it again.')
-    await send('claim',{firstName,recovery:recovery(dir)})
-    const {id} = await send('create',{operation,final})
+    const revision = item.revision
+    if (revision) {
+      const current = read(revision.reference)
+      check(!current.canceled && current.id === revision.id && current.final === final,
+        'This meeting changed. Prepare the opening again.')
+    } else await send('claim',{firstName,recovery:recovery(dir)})
+    const {id} = revision ?? await send('create',{operation,final})
     const using = []
     for (const [slot,source] of Object.entries(files)) {
       const asset = await upload(id,slot,source,dir,using,send)
       cards[slot].asset = asset
       using.push(asset)
     }
-    const data = {id,final,version:0,cards}
+    const data = {id,version:revision?.version ?? 0,cards,...(revision ? {} : {final})}
     const result = await send('publish',{...data,operation:digest(JSON.stringify(data))})
     check(/^\/[^/?#\\]+\/[a-z0-9]{5}-[a-z0-9]{6}$/.test(result.path))
     item.link = origin + result.path
-    save(path,{id,link:item.link})
+    const record = {id,link:item.link,final,title:cards.host.title,host:cards.host.name,
+      guests:[cards.a,cards.b].filter(Boolean).map(c=>c.name)}
+    if (revision) {
+      reference = revision.reference
+      save(join(dir,reference),record)
+      save(path,{publishedAs:reference})
+    } else save(path,record)
   }
   return {reference,link:item.link}
 }
