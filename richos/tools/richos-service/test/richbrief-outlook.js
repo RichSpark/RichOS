@@ -101,7 +101,7 @@ async function exerciseEvents(mode, backend) {
     binding:{turn_id:'t',thread_id:'c',audience:'ceo',entity_id:'co'},user_instruction:{sha256:'abc',ledger_ref:'ledger:c:t'}}));
   const time = {start:'2027-02-02T10:00:00+01:00',end:'2027-02-02T11:00:00+01:00'};
   const ref = {id:'AAMk+/abc==',etag:'W/"k+/1="'};
-  const create = {action:'create',title:'Board',guests:['test@example.org'],...time};
+  const create = {action:'create',title:'Board',location:'https://meet.richos.ceo/alex/tg5b4-7kf9mx',guests:['test@example.org'],...time};
   const edit = {action:'edit',title:'New title',...ref};
   let event = {id:ref.id,'@odata.etag':ref.etag,subject:'Agenda',type:'singleInstance',isOrganizer:true,
     start:{dateTime:'2027-02-02T09:00:00.0000000',timeZone:'UTC'},end:{dateTime:'2027-02-02T10:00:00.0000000',timeZone:'UTC'}};
@@ -143,6 +143,8 @@ async function exerciseEvents(mode, backend) {
   const body = JSON.parse(writes[0].body);
   assert.equal(body.attendees[0].emailAddress.address,create.guests[0]);
   assert.equal(body.start.dateTime,'2027-02-02T09:00:00.000');
+  assert.deepEqual(body.body,{contentType:'text',content:'Open the RichMeet link to join the video call in your browser.'});
+  assert.equal(record.proposal.joining,body.body.content);
   assert.ok(body.transactionId);
   const patch = await prepare(edit);
   event['@odata.etag'] = 'W/"new"';
@@ -152,6 +154,7 @@ async function exerciseEvents(mode, backend) {
   assert.equal((await submitCalendarReview(JSON.parse(stale.refresh),opts)).stage,'ready');
   assert.equal(writes[1].headers['If-Match'],event['@odata.etag']);
   assert.equal(writes[1].method,'PATCH');
+  assert.equal(JSON.parse(writes[1].body).body,undefined);
   assert.ok(writes[1].url.endsWith('/'+encodeURIComponent(event.id)));
   const cancel = await prepare({action:'cancel',id:ref.id,etag:event['@odata.etag']});
   failure = 412;

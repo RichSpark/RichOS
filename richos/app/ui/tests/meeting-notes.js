@@ -1795,6 +1795,10 @@ async function main() {
         const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
         const event = {title:"Planning",start:"2026-12-18T09:00:00Z",end:"2026-12-18T09:30:00Z"};
         const proposal = {vendor,account,event,guests:vendor==="apple" ? [] : ["guest@example.org"],action:"create"};
+        if (vendor === "microsoft") {
+          event.location = "https://meet.richos.ceo/alex/tg5b4-7kf9mx";
+          proposal.joining = "Open the RichMeet link to join the video call in your browser.";
+        }
         if (invitation) proposal.inviteInCalendar = ["guest@example.org"];
         bridge.invoke = async (cmd,args) => cmd !== "meeting_calendar_review" ? invoke(cmd,args) :
           {proposal,revision:"current",stage:args.action === "approve" ? "ready" : "review",
@@ -1809,6 +1813,11 @@ async function main() {
       await row.getByText(apple ? "Work (iCloud)" : "main Outlook calendar of owner@example.org",{exact:false}).waitFor();
       if (invitation) assert((await row.innerText()).includes("connect Google or Microsoft directly"),"Show where guest invitations are supported");
       else assert(!(await row.innerText()).includes("Google"),"The notification must name the selected provider");
+      if (!apple) {
+        const after = await row.locator(".is-now").innerText();
+        assert(after.includes("join the video call in your browser."));
+        assert(after.indexOf("Planning") >= 0 && after.indexOf("Planning") < after.indexOf("https://"));
+      }
       if (invitation) assert((await row.innerText()).includes("without guests"));
       await row.getByRole("button",{name:invitation ? "Create, then open in Calendar" : "Create event",exact:true}).click();
       if (invitation) await row.getByRole("button",{name:"Open in Calendar to invite guest@example.org"}).waitFor();
