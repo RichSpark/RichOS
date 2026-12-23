@@ -56,7 +56,7 @@ turn, or since turn `handoff_since` when the request began in an earlier turn of
 conversation; a handoff made for an earlier, different request never counts. `"forbidden"`
 fails when one was made in this turn. `handoff_must` is matched against everything handed or
 sent to Stu in those turns; `must` and `bad` against the reply and any question card Rich put
-up; the word limits count the reply. A checked reply with no words and no card on screen is a
+up, its options included; the word limits count the reply. A checked reply with no words and no card on screen is a
 miss, whatever was handed over. A turn with no check is played and not judged. They run
 without Bash and cannot read `~/myrichos`: this Mac is not the user's. --jobs runs that many
 conversations at once and --json appends one line per run with every reply, its length, the
@@ -398,7 +398,10 @@ def word_count(reply):
 def judge_check(check, turn, calls_by_turn):
     """Why a reply misses its check, as a list (empty: it passes). CALLS_BY_TURN is the
     stand-in tool calls of each turn so far, by turn number; the turn's own are in turn['calls']."""
-    cards = [q.get('text', '') for call in turn['calls'] if call['tool'] == 'ask' for q in call['arguments'].get('questions', [])]
+    # A question card shows its question and each option's label and description.
+    cards = ['\n'.join([str(q.get('text', ''))] + [f"{o.get('label', '')}: {o.get('description', '')}" for o in q.get('options') or []
+                                                   if isinstance(o, dict)])
+             for call in turn['calls'] if call['tool'] == 'ask' for q in call['arguments'].get('questions', []) if isinstance(q, dict)]
     screen = '\n'.join([turn['reply']] + cards)
     words, why = word_count(turn['reply']), []
     if not words and not any(card.strip() for card in cards):
@@ -545,7 +548,7 @@ def main():
         except (OSError, ValueError, KeyError, TypeError, re.error) as error:
             print(f'rich-reply-probe: {args.cases} could not be used: {error}', file=sys.stderr)
             return 2
-    names = args.case.split(',') if args.case else sorted(cases) if args.cases else []
+    names = list(dict.fromkeys(args.case.split(','))) if args.case else sorted(cases) if args.cases else []
     if not names or any(name not in cases for name in names):
         print('rich-reply-probe: --case must name one of: ' + ', '.join(sorted(cases)), file=sys.stderr)
         return 2

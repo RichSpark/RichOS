@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline proof of rich-reply-probe.py against a stand-in claude. No model, no app, no network."""
+import importlib.util
 import json
 import os
 import subprocess
@@ -265,7 +266,19 @@ class Probe(unittest.TestCase):
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertIn('handoff-note: 2 of 2 passed', good.stdout)
 
+    def test_a_question_cards_options_are_judged_as_what_the_user_sees(self):
+        spec = importlib.util.spec_from_file_location('probe', TOOL)
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        turn = {'reply': '', 'calls': [{'tool': 'ask', 'accepted': True, 'arguments': {'questions': [
+            {'text': 'Which carrier?', 'options': [{'label': 'Lake States', 'description': 'Stu will confirm availability.'}]}]}}]}
+        self.assertEqual(probe.judge_check({'bad': ['\\bStu\\b'], 'must': ['Lake States']}, turn, {1: turn['calls']}),
+                         ['has /\\bStu\\b/'])
+
     def test_several_built_in_cases_run_in_one_call_each_named(self):
+        twice = self.probe('handoff-note,handoff-note', 'On it.')
+        self.assertEqual(twice.returncode, 0, twice.stdout + twice.stderr)
+        self.assertEqual(twice.stdout.count('handoff-note: 2 of 2 passed'), 1)
         both = self.probe('handoff-note,handed-commands', 'On it.')
         self.assertEqual(both.returncode, 0, both.stdout + both.stderr)
         self.assertIn('PASS handed-commands run 2:', both.stdout)
