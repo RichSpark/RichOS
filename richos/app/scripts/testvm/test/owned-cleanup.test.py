@@ -99,6 +99,46 @@ sys.exit(0)
                 finally:
                     for sig,handler in handlers.items(): signal.signal(sig,handler)
 
+    def test_a_meeting_that_may_be_up_is_not_a_complete_cleanup(self):
+        # The note a RichMeet walk leaves (richmeet_end.py): none, the file its key was saved in, or empty
+        # when the key is in the guest only, and then the guest must outlive the run.
+        for note,complete,stop_args in ((None,True,[]),('/keys/walk.json',False,[]),('',False,['--keep-vm'])):
+            with self.subTest(note=note),tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp);events=[]
+                @contextlib.contextmanager
+                def slot(**kwargs):yield root/'slot'
+                class Tracker:
+                    def __init__(self,*args):pass
+                    def refresh(self,**kwargs):pass
+                tree=SimpleNamespace(SCOPE_ENV='FIXTURE_SCOPE',TrackedTree=Tracker,finish_scope=lambda *a,**k:[])
+                class Child:
+                    pid=2000000001
+                    def __init__(self,args,**kwargs):
+                        if args[0]=='boot':
+                            (root/'run'/args[1]).mkdir(parents=True)
+                            if note is not None:(root/'run'/args[1]/'richmeet-key').write_text(note)
+                    def wait(self,**kwargs):return 0
+                    def poll(self):return 0
+                def run(args,**kwargs):
+                    events.append(args)
+                    if args[0].endswith('stop.sh'):shutil.rmtree(root/'run'/args[1])
+                    return SimpleNamespace(returncode=0)
+                handlers={sig:signal.getsignal(sig) for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP)}
+                try:
+                    with patch.dict(os.environ,TESTVM_ROOT=tmp),patch.object(walk,'guest_slot',slot),patch.object(walk,'boot_argv',side_effect=lambda vm,*a:['boot',vm]),patch.object(walk,'proc_tree',tree,create=True),patch.object(walk.subprocess,'Popen',Child),patch.object(walk.subprocess,'run',run),patch.object(sys,'argv',['run-walk.py','--bundle','fixture','--home',tmp,'--engine','fixture','--report',str(root/'report.json'),'--','/usr/bin/true']):
+                        if complete:self.assertEqual(walk.main(),0)
+                        else:
+                            with self.assertRaisesRegex(RuntimeError,'may still be up'):walk.main()
+                    report=json.loads((root/'report.json').read_text())
+                    self.assertEqual((report['cleanup_complete'],events[0][2:]),(complete,stop_args))
+                    if note:self.assertIn(note,report['cleanup_error'])
+                    if note=='':
+                        self.assertEqual(events[1][-2:],[events[0][1],'meeting-key-'+events[0][1]])
+                        self.assertIn('meeting-key-'+events[0][1],report['cleanup_error'])
+                    else:self.assertEqual(len(events),1)
+                finally:
+                    for sig,handler in handlers.items():signal.signal(sig,handler)
+
     def test_interrupted_command_ends_before_guest_teardown(self):
         for phase in ('boot','scenario'):
             with self.subTest(phase=phase),tempfile.TemporaryDirectory() as tmp:
@@ -108,7 +148,7 @@ sys.exit(0)
                 class Tracker:
                     def __init__(self,root,scope):self.root=root;self.scope=scope
                     def refresh(self,**kwargs):pass
-                def finish(child,tracker):
+                def finish(child,tracker,**kwargs):
                     if tracker.root==child.pid:
                         self.assertEqual(tracker.scope,command_scopes[-1].split(':')[-1])
                         if phase=='scenario':self.assertNotIn(tracker.scope,command_scopes[0].split(':'))
