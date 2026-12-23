@@ -459,7 +459,9 @@ class ConversationWalk(adopt_walk.Walk):
             while True:
                 rows = self.ledger_rows()
                 record = turn_record(rows, tid)
-                if record['state'] != 'open' or time.monotonic() >= end:
+                # The turn that carries an interrupted one on is a row of its own, a moment later.
+                carried = record['state'] == 'interrupted' and self.clock() - record['closed_at_ms'] < 20000
+                if (record['state'] != 'open' and not carried) or time.monotonic() >= end:
                     break
                 time.sleep(2)
             record.update(turn=tid, waited_s=grace,
