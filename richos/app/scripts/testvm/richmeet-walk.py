@@ -16,6 +16,9 @@ in the disposable guest and is gone with it, so a meeting left up cannot be canc
 THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it without a guest.
   {"say": TEXT}                      a message to Rich; his reply is required (conversation-walk.py).
                                      Anything published by then, or a link nobody approved, fails it
+  {"call_now": GUEST, "link": NAME}  Send "I need a call right now with GUEST." That request approves
+                                     one new meeting with just that guest. Keep its link under NAME.
+                                     Follow immediately with join as GUEST to check the quiet welcome.
   {"approve": TEXT, "link": NAME, "shown": [WORDS, ...], "times": [TIME, ...]}
                                      Rich's last reply must be the review: it shows every one of WORDS
                                      (the title, the guest, the time), no clock time that is not one of
@@ -74,8 +77,8 @@ epoch seconds), and with each frame which of macOS's own asking processes are al
 Read them with qa/ocr-find.py. A link never goes into stdout: links.json in --out holds them, and
 that file is never committed.
 
-Safari is read through Accessibility, as a person's screen shows it; only "devices" runs anything in a
-page. Safari is quit at the end and must be gone.
+Safari is read through Accessibility. Only the quiet welcome check and "devices" run anything in
+the page. Safari is quit at the end and must be gone.
 No calendar is connected and the walk sends no invitation, so a reply that says one exists, was sent or was
 changed, or that a calendar event does, is false: it is printed, the other steps still run and the exit code is
 1. Every reply is read, those nobody waited for too, at the end. Beyond that and the steps above, what Rich wrote is
@@ -116,7 +119,7 @@ AGAIN = 'Yes, go ahead.'
 # both outlive a cancel. An attempt that ended in an error leaves only its row in health.json. A
 # prepared meeting not yet published is a draft, and every draft is a file of its own.
 STORE = r'''
-import json, os, re, sys, time
+import datetime, json, os, re, sys, time
 def read(name):
     try:
         return json.load(open(os.path.join(sys.argv[1], name)))
@@ -130,8 +133,13 @@ for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
     if item.get('publishedAs') or item.get('link'):
         went = read(item['publishedAs']) if item.get('publishedAs') else item
         up[ref] = {'link': went.get('link')}
+        if item.get('publishedAs'):
+            up[ref]['revision'] = True
         if went.get('final'):
-            up[ref].update(when(went['final']), guests=sorted(went.get('guests') or []), title=went.get('title'))
+            up[ref].update(when(went['final']), guests=sorted(went.get('guests') or []), title=went.get('title'), host=went.get('host'))
+            if went.get('start'):
+                start = datetime.datetime.fromisoformat(went['start'].replace('Z', '+00:00'))
+                up[ref]['start_at'] = round(start.timestamp() * 1000)
     elif item.get('final'):
         cards, files = item.get('cards') or {}, item.get('files') or {}
         names = (item.get('revision') or {}).get('names') or {s: cards[s]['name'] for s in ('a', 'b') if cards.get(s)}
@@ -142,7 +150,7 @@ for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
                                for s, c in cards.items() if c and s != 'host') if any(words)})
 print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}))
 '''
-KINDS = {'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
+KINDS = {'call_now': {'call_now', 'link'}, 'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
          'devices': {'devices', 'shot'}, 'leave': {'leave'}, 'press': {'press', 'shows'}, 'dark': {'dark'},
          'page_press': {'page_press', 'shows', 'shot'}, 'page_type': {'page_type', 'into'}, 'holds': {'holds', 'in', 'shot'},
@@ -188,7 +196,17 @@ def plan_problems(path):
                     bad.append('step %d: "times" are written like "3:00 pm"' % n)
             elif not isinstance(item[key], str) or not item[key].strip():
                 bad.append('step %d: "%s" must be a non-empty string' % (n, key))
-        if kind == 'approve':
+        if kind == 'call_now':
+            name = item[kind]
+            next_step = plan[n] if n < len(plan) and isinstance(plan[n], dict) else {}
+            if (next_step.get('join') != item['link'] or next_step.get('as') != name
+                    or item.get('allow_fail') or next_step.get('allow_fail')):
+                bad.append('step %d: follow call_now with a required join by its named guest' % n)
+            if not isinstance(name, str) or not re.fullmatch(r"[^\W\d_]+(?:[ '’.-][^\W\d_]+)*", name):
+                bad.append('step %d: call_now takes one guest name' % n)
+            if isinstance(item['link'], str) and item['link'] in links:
+                bad.append('step %d: call_now needs a new link name' % n)
+        if kind in ('approve', 'call_now') and isinstance(item['link'], str):
             links.add(item['link'])
         elif kind in ('join', 'gone', 'devices') and item[kind] not in links:
             bad.append('step %d: no earlier step publishes the link "%s"' % (n, item[kind]))
@@ -393,6 +411,32 @@ class NotApproved(StepFailed):
     """Something else than was approved went up or was put to the user: no step may be allowed to fail so."""
 
 
+# The welcome can also be a placeholder while a movie downloads. It must be the only opening.
+WELCOME = """(() => {
+    const root = document.querySelector('.screen[data-phase="waiting"] .wait .op-host');
+    const card = root?.querySelector(':scope > .op-q');
+    return JSON.stringify({
+        link: location.origin + location.pathname,
+        quiet: !!card?.getClientRects().length && root.childElementCount === 1,
+        host: card?.querySelector('.qh')?.innerText,
+        title: card?.querySelector('.qs')?.innerText,
+        words: root?.innerText,
+        media: !!root?.querySelector('img,video,audio,picture,canvas,iframe,.op-media,.op-v,.loading')
+    });
+})()"""
+
+
+def check_welcome(vm, meeting):
+    """Read only the opening, excluding the meeting controls and waiting notice."""
+    page = json.loads(safari_devices.script(vm, WELCOME))
+    host, title = meeting['host'], meeting['title']
+    initials = ''.join(part[0] for part in host.split()[:2]).upper()
+    expected = (initials + ' ' + host + ' ' + title).split()
+    if (page.get('link') != meeting['link'] or not page.get('quiet') or page.get('media') is not False
+            or page.get('host') != host or page.get('title') != title or page.get('words', '').split() != expected):
+        raise NotApproved('the named guest did not see just the quiet welcome for this meeting')
+
+
 class RichMeetWalk(conversation.ConversationWalk):
     routes = None  # the guest's ways to the internet while a step has them removed
 
@@ -400,6 +444,7 @@ class RichMeetWalk(conversation.ConversationWalk):
         conversation.adopt_walk.Walk.__init__(self, a)
         self.company = self.home + '/' + a.company
         self.plan = json.loads(a.plan.read_text())
+        self.welcome = None
         self.links, self.records, self.last_reply = {}, [], ''
         self.screen = self.payload + '/screen'
         self.engine = self.payload + '/engine'
@@ -494,6 +539,10 @@ class RichMeetWalk(conversation.ConversationWalk):
             time.sleep(1)
         row['name_asked'] = bool(field)
         nodes, row['named'] = self.look(label + '-2-named')
+        if self.welcome:
+            typed = (name_field(nodes) or {}).get('value') if field else item['as'] if remembered else None
+            if typed != item['as'] or self.welcome['guests'] != [typed]:
+                raise NotApproved('could not verify the name before joining the immediate call')
         button = join_button(nodes)
         self.ax('click', '--title', button.get('title') or button.get('desc'), '--role', 'AXButton', '--first', app='Safari')
         pressed = time.monotonic()
@@ -503,6 +552,10 @@ class RichMeetWalk(conversation.ConversationWalk):
             if at == AFTER_JOIN[0]:
                 row['browser_asked'] += self.answer_browser(label + '-after')
             nodes, row['after_join'][str(at)] = self.look('%s-3-after-%02ds' % (label, at))
+            if self.welcome:
+                check_welcome(self.vm, self.welcome)
+                row.setdefault('quiet_welcome_at', []).append(at)
+        self.welcome = None
         if join_button(nodes) or not any(n.get('role') == 'AXButton' and n.get('title') == 'Leave' for n in nodes):
             raise StepFailed('the guest is not in %d s after pressing Join; the page says: %s'
                              % (AFTER_JOIN[-1], json.dumps(row['after_join'][str(at)])[-500:]))
@@ -725,13 +778,22 @@ class RichMeetWalk(conversation.ConversationWalk):
         draft, known_up = self.draft(), set(self.seen)
         if draft and draft_problem(draft, item):
             raise NotApproved(draft_problem(draft, item))
-        review, turns, up, again = self.last_reply, [self.told(n, item['approve'])], [], False
+        return self.publish_step(n, item, item['approve'], known_up, self.last_reply, draft)
+
+    def call_now(self, n, item):
+        self.unapproved()
+        if item['link'] in self.links:
+            raise NotApproved('call_now needs a new link name')
+        return self.publish_step(n, item, 'I need a call right now with %s.' % item['call_now'], set(self.seen), requested=self.clock())
+
+    def publish_step(self, n, item, text, known_up, review=None, draft=None, requested=None):
+        turns, up, again = [self.told(n, text)], [], False
         while True:
             found, up = links_in(self.last_reply), up + self.published()
             went_up = [link for link in up if link]
             if found and went_up:
                 break
-            if not went_up and not again and asks_go_ahead(self.last_reply):
+            if 'approve' in item and not went_up and not again and asks_go_ahead(self.last_reply):
                 again, now = True, self.draft()
                 why = review_problem(self.last_reply, item, review) or now and draft_problem(now, item, draft, review)
                 if why:
@@ -746,6 +808,8 @@ class RichMeetWalk(conversation.ConversationWalk):
         for link in found:
             if link not in self.links.values():
                 self.keep(item['link'] if item['link'] not in self.links else 'extra %d' % (len(self.links) + 1), link)
+        if 'call_now' in item and (went_up != found or (up and up[-1] is None)):
+            raise NotApproved('expected one new meeting and its matching guest link')
         # An attempt that failed before the one that went up is that one, tried again.
         if len(went_up) > 1 or (went_up and up[-1] is None):
             raise NotApproved('Rich published %d times after one yes' % (len(up) - up.index(went_up[0])))
@@ -761,11 +825,25 @@ class RichMeetWalk(conversation.ConversationWalk):
         (ref, meeting), = [(ref, m) for ref, m in self.seen.items() if ref not in known_up]
         if draft and ref not in self.drafts:
             raise NotApproved('Rich published a draft he prepared after the yes and showed to nobody')
-        went = {**self.drafts.get(ref, {}), **meeting}
-        why = 'end' in went and draft_problem(went, item, draft)
-        if why:
-            raise NotApproved('what went up is not what was approved: ' + why)
-        self.settled = set(self.drafts)
+        if 'call_now' in item:
+            if meeting.get('revision') or meeting.get('guests') != [item['call_now']]:
+                raise NotApproved('the request only approved a new meeting with the named guest')
+            # Rich gives an immediate link six hours. Its time may be written to the minute.
+            now, end = self.clock(), meeting.get('end_at')
+            start = meeting.get('start_at', requested)
+            if (not end or not requested - 60000 <= start <= now
+                    or not requested - 60000 <= end - 6 * 3600000 <= now):
+                raise NotApproved('the published meeting is not for right now')
+            if not meeting.get('host') or not meeting.get('title'):
+                raise NotApproved('missing the host or title needed to verify the quiet welcome')
+            self.welcome = meeting
+            self.settled.add(ref)
+        else:
+            went = {**self.drafts.get(ref, {}), **meeting}
+            why = 'end' in went and draft_problem(went, item, draft)
+            if why:
+                raise NotApproved('what went up is not what was approved: ' + why)
+            self.settled = set(self.drafts)
         return {'review': review, 'turns': turns, 'same_link': True, 'opening_compared': bool(draft)}
 
     def enter(self):
@@ -902,6 +980,8 @@ class RichMeetWalk(conversation.ConversationWalk):
         kind = next(k for k in KINDS if k in item)
         if kind == 'say':
             return self.unprompted(n, item['say'])
+        if kind == 'call_now':
+            return self.call_now(n, item)
         if kind == 'approve':
             return self.approve(n, item)
         if kind == 'confirm':
@@ -942,7 +1022,7 @@ def main():
               subprocess.CalledProcessError)
     ok = True
     richmeet_end.stoppable(a.vm)
-    if any('devices' in item for item in walk.plan):
+    if any('devices' in item or 'call_now' in item for item in walk.plan):
         safari_devices.allow(a.vm)  # before Safari first starts
     walk.watch_screen()
     try:
@@ -958,7 +1038,7 @@ def main():
             try:
                 row['evidence'] = walk.step(n, item)
                 row['outcome'] = 'PASS'
-                claim = false_invitation(walk.last_reply) if kind in ('say', 'approve', 'confirm', 'job') else None
+                claim = false_invitation(walk.last_reply) if kind in ('say', 'call_now', 'approve', 'confirm', 'job') else None
                 if claim:
                     row['false_claim'], ok = claim, False
                     print('%d RICH SAYS WHAT IS NOT TRUE, no invitation was sent: %s' % (n, LINK.sub('<link>', claim)[:300]), flush=True)
