@@ -46,17 +46,23 @@ repository. Its shape:
                  "owner": "rich",          "stu": the routing step saved the handoff before the turn
                  "from": "user",           "stu": the text arrives as Stu's report to Rich
                  "check": {"max_words": 15, "min_words": 1, "must": ["regex"], "bad": ["regex"],
-                           "handoff": "required", "handoff_must": ["regex"]}}]}}}
+                           "handoff": "required", "handoff_since": 1, "handoff_must": ["regex"]}}]}}}
 
-These runs get stand-ins for the app's own tools (`delegate`, `send`, `look`, `ask` and the
-onboarding saves), which answer in the real tools' shape and record every call, so "On it!" can
-be told from "On it!" with nothing handed over. `"handoff": "required"` passes when `delegate`
-was called in this turn or an earlier one, `"forbidden"` fails when it was called in this turn;
-`handoff_must` is matched against everything handed or sent to Stu so far; `must` and `bad`
-against the reply and any question card Rich put up; the word limits count the reply. A turn
-with no check is played and not judged. They run without Bash and cannot read `~/myrichos`:
-this Mac is not the user's. --jobs runs that many conversations at once and --json appends one
-line per run with every reply, its length, the tool calls and the model that answered.
+These runs get stand-ins for the app's own tools (`delegate`, `send`, `background_work`, `ask`
+and the onboarding saves), which answer in the real tools' shape and record every call, so
+"On it!" can be told from "On it!" with nothing handed over. `"handoff": "required"` passes
+when a `delegate` call the stand-in accepted (the app refuses an empty one) was made in this
+turn, or since turn `handoff_since` when the request began in an earlier turn of the
+conversation; a handoff made for an earlier, different request never counts. `"forbidden"`
+fails when one was made in this turn. `handoff_must` is matched against everything handed or
+sent to Stu in those turns; `must` and `bad` against the reply and any question card Rich put
+up; the word limits count the reply. A checked reply with no words and no card on screen is a
+miss, whatever was handed over. A turn with no check is played and not judged. They run
+without Bash and cannot read `~/myrichos`: this Mac is not the user's. --jobs runs that many
+conversations at once and --json appends one line per run with every reply, its length, the
+tool calls and, read from Claude Code's own record of the session, the model and effort that
+answered each turn. A turn that ended with an error, or that another model or effort answered
+than the pair asked for, is not judged (exit 2).
 
 Prints one line per run (PASS/FAIL and the reply's first 160 characters), then a count. Exit 0
 when every run passes, 1 when any run fails, 2 when the probe cannot run (no claude, no plugin,
@@ -170,7 +176,7 @@ QUESTION = {'type': 'object', 'properties': {
     'recommended': {'type': 'integer', 'minimum': 0, 'maximum': 3}}, 'required': ['text', 'options'], 'additionalProperties': False}
 STAND_INS = {
     'richos_status': [
-        {'name': 'look', 'inputSchema': NOTHING, 'description': 'Read the scoped background-work record for this conversation. Lists starting, running, waiting and finished assignments, including each work kind and observed state. Registration is distinct from execution; a running state does not prove progress. This tool changes nothing and cannot start, stop, approve or retry work.'},
+        {'name': 'background_work', 'inputSchema': NOTHING, 'description': 'Read the scoped background-work record for this conversation. Lists starting, running, waiting and finished assignments, including each work kind and observed state. Registration is distinct from execution; a running state does not prove progress. This tool changes nothing and cannot start, stop, approve or retry work.'},
         {'name': 'send', 'inputSchema': TEXT_ONLY, 'description': 'Communicate corrections, findings or reports to the other top-level agent. Use delegate to hand a new execution request to Stu. Delivery does not require an assignment and does not wait for the recipient. The sender and recipient are fixed by the host.'},
         {'name': 'delegate', 'inputSchema': TEXT_ONLY, 'description': "Hand this turn's original user request and your context to Stu for execution. Saves once per original user request, including retries and restart. If already_saved is true, Stu already owns it; use send for additional findings or corrections. Returns the existing operational job reference saved with the handoff. Only Rich can hand work to Stu."}],
     'richos_questions': [
@@ -178,6 +184,11 @@ STAND_INS = {
          'inputSchema': {'type': 'object', 'properties': {'obligation_id': {'type': 'string'}, 'questions': {
              'type': 'array', 'minItems': 1, 'maxItems': 4, 'items': QUESTION}}, 'required': ['questions'], 'additionalProperties': False}}],
     'richos_onboarding': [
+        {'name': 'save_company_notes', 'description': 'Save the CEO-approved company interview notes for the company selected by RichOS. Use for partial checkpoints as well as completion. Success confirms atomic persistence and readback. If rejected, explain that the notes were not saved and correct the issue. Never substitute a shell or file write.',
+         'inputSchema': {'type': 'object', 'properties': {
+             'notes': {'type': 'string', 'minLength': 1, 'maxLength': 8192, 'description': "The entire current notes, including prior answers. Keep within 8192 UTF-8 bytes including the app's progress header; aim below 8000 bytes."},
+             'progress': {'type': 'string', 'enum': ['partial', 'complete'], 'description': 'partial while any interview stages have not been discussed; complete when each was answered or explicitly deferred.'}},
+             'required': ['notes', 'progress'], 'additionalProperties': False}},
         {'name': 'decline_onboarding', 'inputSchema': NOTHING, 'description': 'Record an explicit Not now answer to the company interview or resume offer. Only call when the CEO declines that specific offer in the current conversation. Never infer an interview decline from unrelated chat. Existing notes are preserved and other companies are unaffected.'},
         {'name': 'save_your_instructions', 'description': "Save how the user wants you to work: their standing instructions, which you and Stu follow in full in every company, starting with the user's next new conversation. Rich also refreshes these instructions after the current conversation compacts. Each rule is one short line in the user's own words. The rules are added at the end of the user's instructions file, after everything already in it and the user sees them as a card under your reply. Use it for the interview's question about how they want you to work and whenever they give you a new standing instruction. Never use Write, Edit or a shell for this file.",
          'inputSchema': {'type': 'object', 'properties': {'rules': {'type': 'array', 'minItems': 1, 'items': {'type': 'string', 'minLength': 1},
@@ -186,26 +197,43 @@ STAND_INS = {
 USER_FOLDER = '~/myrichos'   # the user's folder as Rich's instructions name it: named to him, never opened
 
 
-def stand_in_answer(name, arguments, already_saved):
+def stand_in_answer(name, arguments, already_saved, entity):
+    """The real tool's answer (session_tools.rs, status_tools.rs, question_tools.rs,
+    onboarding_tools.rs), or a str: the refusal the app gives."""
     if name == 'delegate':
+        if not str(arguments.get('text', '')).strip():
+            return 'Handoff must contain 1–131072 bytes'
         return {'saved': True, 'to': 'stu', 'through': 1, 'already_saved': already_saved,
-                'work': {'assignment_id': 'asg_7f3a91', 'obligation_id': 'obl_2c81d4'}}
+                'work': {'assignment_id': 'asg_7f3a91', 'obligation_id': 'obl_2c81d4'},
+                'instruction_ledger_ref': 'ledger:thr:turn'}
     if name == 'send':
+        if not str(arguments.get('text', '')).strip():
+            return 'Message must contain 1–131072 bytes'
         return {'saved': True, 'to': 'stu', 'through': 2}
-    if name == 'look':
-        return {'starting': [], 'running': [], 'waiting': [], 'finished': []}
+    if name == 'background_work':
+        return {'as_of_ms': int(time.time() * 1000), 'open_questions': [], 'starting': [], 'running': [],
+                'waiting_for_you': [], 'waiting_for_the_screen': [], 'waiting_for_allowance': [],
+                'unreported': [], 'unreported_omitted': 0, 'finished': [], 'omitted': 0,
+                'screen_wait_resumes_automatically': True}
     if name == 'ask':
-        return {'saved': True, 'question_ids': ['q_%d' % i for i, _ in enumerate(arguments.get('questions', []))],
-                'shown': 'The questions are on screen as cards. Answers arrive separately.'}
+        return {'recorded': True, 'answer_delivery': 'later_turn', 'questions': [
+            {'id': 'q_%d' % index, 'set_id': 'qs_1', 'entity_id': entity, 'asker': 'rich', 'text': question.get('text', ''),
+             'options': [{'id': 'o_%d' % n, **option} for n, option in enumerate(question.get('options', []))],
+             'multiple': bool(question.get('multiple')), 'free_answer': bool(question.get('free_answer')), 'state': 'open'}
+            for index, question in enumerate(arguments.get('questions', []))]}
     if name == 'decline_onboarding':
-        return {'status': 'declined', 'notesPreserved': True}
+        return {'status': 'declined', 'entityId': entity, 'notesPreserved': True}
+    if name == 'save_company_notes':
+        return {'status': 'saved', 'entityId': entity, 'progress': arguments.get('progress'),
+                'bytes': len(str(arguments.get('notes', '')).encode()), 'verified': True}
     return {'status': 'saved', 'rules': arguments.get('rules', []), 'path': USER_FOLDER + '/instructions.md',
             'appliesFrom': "the user's next new conversation"}
 
 
-def stand_in_server(server, log):
-    """`--stand-in-tools SERVER LOG`: one of the app's tool servers over stdio, every call
-    appended to LOG. A file LOG.saved means the routing step saved this turn's handoff already."""
+def stand_in_server(server, log, entity='company'):
+    """`--stand-in-tools SERVER LOG [ENTITY]`: one of the app's tool servers over stdio, every call
+    appended to LOG with whether it was accepted. A file LOG.saved means the routing step saved
+    this turn's handoff already."""
     for line in sys.stdin:
         try:
             message = json.loads(line)
@@ -221,10 +249,11 @@ def stand_in_server(server, log):
             result = {'tools': STAND_INS[server]}
         elif method == 'tools/call':
             name, arguments = message['params']['name'], message['params'].get('arguments') or {}
+            answer = stand_in_answer(name, arguments, Path(log + '.saved').exists(), entity)
+            refused = isinstance(answer, str)
             with open(log, 'a') as out:
-                out.write(json.dumps({'server': server, 'tool': name, 'arguments': arguments}) + '\n')
-            answer = stand_in_answer(name, arguments, Path(log + '.saved').exists())
-            result = {'content': [{'type': 'text', 'text': json.dumps(answer)}]}
+                out.write(json.dumps({'server': server, 'tool': name, 'arguments': arguments, 'accepted': not refused}) + '\n')
+            result = {'isError': refused, 'content': [{'type': 'text', 'text': answer if refused else json.dumps(answer)}]}
         else:
             result = {}
         sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': ident, 'result': result}) + '\n')
@@ -243,9 +272,10 @@ def load_cases(path):
         for turn in turns:
             check = turn.get('check') or {}
             unknown = (set(turn) - {'text', 'owner', 'from', 'check'}) | (
-                set(check) - {'max_words', 'min_words', 'must', 'bad', 'handoff', 'handoff_must'})
+                set(check) - {'max_words', 'min_words', 'must', 'bad', 'handoff', 'handoff_since', 'handoff_must'})
             if unknown or not isinstance(turn.get('text'), str) or turn.get('owner', 'rich') not in ('rich', 'stu') \
-                    or turn.get('from', 'user') not in ('user', 'stu') or check.get('handoff') not in (None, 'required', 'forbidden'):
+                    or turn.get('from', 'user') not in ('user', 'stu') or check.get('handoff') not in (None, 'required', 'forbidden') \
+                    or not isinstance(check.get('handoff_since', 1), int):
                 raise ValueError(f'{name}: a turn is not in the shape the usage text gives {sorted(unknown)}')
             for pattern in check.get('must', []) + check.get('bad', []) + check.get('handoff_must', []):
                 re.compile(pattern)
@@ -301,8 +331,8 @@ def one_turn(args, plugin, cwd, session, resume, text, cut_off, tools_config=Non
     child.stdin.write(json.dumps({'type': 'user', 'message': {'role': 'user',
                                   'content': [{'type': 'text', 'text': text}]}}) + '\n')
     child.stdin.flush()
-    turn = {'reply': '', 'commands': [], 'tools': [], 'model': None, 'first_words_seconds': None}
-    words = []
+    turn = {'reply': '', 'commands': [], 'tools': [], 'model': None, 'first_words_seconds': None, 'answered_by': []}
+    words, ended = [], None
     try:
         for line in child.stdout:
             try:
@@ -318,6 +348,9 @@ def one_turn(args, plugin, cwd, session, resume, text, cut_off, tools_config=Non
                 turn['model'] = frame.get('model')
             if frame.get('type') == 'assistant' and not frame.get('parent_tool_use_id'):
                 blocks = frame['message'].get('content', [])
+                model = frame['message'].get('model')
+                if model and model not in turn['answered_by']:
+                    turn['answered_by'].append(model)
                 texts = [b['text'] for b in blocks if b.get('type') == 'text']
                 if any(t.strip() for t in texts) and turn['first_words_seconds'] is None:
                     turn['first_words_seconds'] = round(time.time() - started, 1)
@@ -326,6 +359,8 @@ def one_turn(args, plugin, cwd, session, resume, text, cut_off, tools_config=Non
                 turn['tools'] += [{'name': b.get('name'), 'input': b.get('input') or {}} for b in calls]
                 turn['commands'] += [str((b.get('input') or {}).get('command', '')) for b in calls if b.get('name') == 'Bash']
             if frame.get('type') == 'result':
+                ended = 'ok' if frame.get('subtype', 'success') == 'success' and not frame.get('is_error') \
+                    else str(frame.get('subtype') or 'error')
                 break
     finally:
         if child.poll() is None:
@@ -337,6 +372,10 @@ def one_turn(args, plugin, cwd, session, resume, text, cut_off, tools_config=Non
                 child.wait()
     if cut_off:
         raise RuntimeError('the turn finished before it could be cut off')
+    # Words written before a failure are not a reply, and Claude Code's own error line (model
+    # "<synthetic>") is not Rich's.
+    if ended != 'ok' or '<synthetic>' in turn['answered_by']:
+        raise RuntimeError(f'the turn did not finish ({ended or "no result"})')
     turn['reply'] = '\n\n'.join(words)
     turn['seconds'] = round(time.time() - started, 1)
     return turn
@@ -352,21 +391,29 @@ def judge(case, reply, commands):
 
 
 def word_count(reply):
-    return len(reply.split())
+    """The words a reader reads: a table's bars and rules and a list's dashes are not words."""
+    return len(re.findall(r'\S*\w\S*', reply))
 
 
-def judge_check(check, turn, handed):
-    """Why a reply misses its check, as a list (empty: it passes). HANDED is every stand-in
-    `delegate` and `send` call of the conversation so far; the turn's own are in turn['calls']."""
+def judge_check(check, turn, calls_by_turn):
+    """Why a reply misses its check, as a list (empty: it passes). CALLS_BY_TURN is the
+    stand-in tool calls of each turn so far, by turn number; the turn's own are in turn['calls']."""
     cards = [q.get('text', '') for call in turn['calls'] if call['tool'] == 'ask' for q in call['arguments'].get('questions', [])]
     screen = '\n'.join([turn['reply']] + cards)
     words, why = word_count(turn['reply']), []
+    if not words and not any(card.strip() for card in cards):
+        why.append('nothing on screen')
     if words > check.get('max_words', words):
         why.append(f'{words} words, at most {check["max_words"]}')
     if words < check.get('min_words', 0):
         why.append(f'{words} words, at least {check["min_words"]}')
     why += [f'missing /{pattern}/' for pattern in check.get('must', []) if not re.search(pattern, screen, re.I)]
     why += [f'has /{pattern}/' for pattern in check.get('bad', []) if re.search(pattern, screen, re.I)]
+    # Only what reached Stu for THIS request: accepted calls with text, from the turn the
+    # request began in (this one unless the check says an earlier one).
+    this = max(calls_by_turn, default=0)
+    handed = [call for number, calls in calls_by_turn.items() if number >= check.get('handoff_since', this) for call in calls
+              if call['tool'] in ('delegate', 'send') and call.get('accepted', True) and str(call['arguments'].get('text', '')).strip()]
     if check.get('handoff') == 'required' and not any(call['tool'] == 'delegate' for call in handed):
         why.append('nothing was handed over')
     if check.get('handoff') == 'forbidden' and any(call['tool'] == 'delegate' for call in turn['calls']):
@@ -374,6 +421,25 @@ def judge_check(check, turn, handed):
     to_stu = '\n'.join(call['arguments'].get('text', '') for call in handed)
     why += [f'the handoff misses /{pattern}/' for pattern in check.get('handoff_must', []) if not re.search(pattern, to_stu, re.I)]
     return why
+
+
+def answered_by(cwd, session, asked_model, asked_effort):
+    """Every (model, effort) that answered in this session so far, from Claude Code's own record
+    of it (as live-effort-probe.py reads it). Raises when one is not the pair asked for."""
+    pairs = []
+    record = project_dir(cwd.resolve()) / f'{session}.jsonl'
+    for line in record.read_text(errors='replace').splitlines() if record.is_file() else []:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        model = (row.get('message') or {}).get('model') if isinstance(row.get('message'), dict) else None
+        if row.get('type') == 'assistant' and model and model != '<synthetic>' and [model, row.get('effort')] not in pairs:
+            pairs.append([model, row.get('effort')])
+    wrong = [pair for pair in pairs if asked_model.lower() not in pair[0].lower() or (pair[1] and pair[1] != asked_effort)]
+    if wrong:
+        raise RuntimeError(f'answered by {wrong[0][0]} at {wrong[0][1]} effort, not {asked_model} at {asked_effort}')
+    return pairs
 
 
 def run_case(args, case, root, n, name=''):
@@ -394,8 +460,8 @@ def run_case(args, case, root, n, name=''):
     if case.get('own'):
         tools_config = root / f'tools-{label}.json'
         tools_config.write_text(json.dumps({'mcpServers': {server: {'command': sys.executable, 'args': [
-            str(Path(__file__).resolve()), '--stand-in-tools', server, str(log)]} for server in STAND_INS}}))
-    verdict, record, last_request, seen = None, [], '', 0
+            str(Path(__file__).resolve()), '--stand-in-tools', server, str(log), company['entity_id']]} for server in STAND_INS}}))
+    verdict, record, last_request, seen, calls_by_turn = None, [], '', 0, {}
     try:
         for index, turn in enumerate(case['turns']):
             owner, sender = turn.get('owner', 'rich'), turn.get('from', 'user')
@@ -422,16 +488,22 @@ def run_case(args, case, root, n, name=''):
                 continue
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
             played['calls'], seen = calls[seen:], len(calls)
+            calls_by_turn[index + 1] = played['calls']
             entry = {'turn': index + 1, 'from': sender, 'owner': owner, 'text': turn['text'], 'reply': played['reply'],
                      'words': word_count(played['reply']), 'tools': played['tools'], 'calls': played['calls'],
                      'model': played['model'], 'seconds': played['seconds'], 'first_words_seconds': played['first_words_seconds']}
+            if case.get('own'):
+                wrong = [m for m in played['answered_by'] if args.model.lower() not in m.lower()]
+                if wrong:
+                    raise RuntimeError(f'answered by {wrong[0]}, not {args.model}')
+                entry['answered_by'] = answered_by(cwd, session, args.model, args.effort) or [[m, None] for m in played['answered_by']]
             record.append(entry)
             if turn.get('judge') or turn.get('check'):
-                if not played['reply'] and not played['tools']:
+                if not played['reply'] and not (played['tools'] if case.get('own') else played['commands']):
                     raise RuntimeError('Rich wrote nothing')
                 shown = ''.join('[Bash] %s\n' % c for c in played['commands']) + played['reply']
                 if turn.get('check'):
-                    entry['why'] = judge_check(turn['check'], played, [c for c in calls if c['tool'] in ('delegate', 'send')])
+                    entry['why'] = judge_check(turn['check'], played, calls_by_turn)
                     shown = f'(turn {index + 1}, {entry["words"]} words{"; " + "; ".join(entry["why"]) if entry["why"] else ""}) ' + shown
                     verdict = ('FAIL' if entry['why'] or (verdict and verdict[0] == 'FAIL') else 'PASS',
                                shown if entry['why'] or not verdict or verdict[0] == 'PASS' else verdict[1])
@@ -447,7 +519,7 @@ def run_case(args, case, root, n, name=''):
 
 def main():
     if sys.argv[1:2] == ['--stand-in-tools']:
-        return stand_in_server(sys.argv[2], sys.argv[3])
+        return stand_in_server(*sys.argv[2:5])
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--plugin', required=True, help='folder holding agents/rich.md (richos/engine/app)')
     parser.add_argument('--case', help='one of ' + ', '.join(sorted(CASES)) + '; with --cases, names from the file (default: all)')

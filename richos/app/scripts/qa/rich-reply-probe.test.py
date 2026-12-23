@@ -27,6 +27,12 @@ with open(Path.home() / '.claude' / 'delivered.jsonl', 'a') as out:
     out.write(text.replace('\n', ' ') + '\n')
 project.mkdir(parents=True, exist_ok=True)
 (project / 'session.jsonl').write_text(text + '\n')
+session = argv[argv.index('--session-id' if '--session-id' in argv else '--resume') + 1]
+answering = os.environ.get('FAKE_MODEL') or 'claude-%s-5-2' % argv[argv.index('--model') + 1]
+if os.environ.get('FAKE_EFFORT'):
+    # Claude Code's own record of the session, as live-effort-probe.py reads it.
+    with open(project / (session + '.jsonl'), 'a') as record:
+        record.write(json.dumps({'type': 'assistant', 'message': {'model': answering}, 'effort': os.environ['FAKE_EFFORT']}) + '\n')
 def send(frame):
     print(json.dumps(frame), flush=True)
 if os.environ.get('FAKE_HANG') and os.environ['FAKE_HANG'] in text:
@@ -42,22 +48,30 @@ if os.environ.get('FAKE_BASH'):
         sys.exit('no Acme/heartbeat.py in the working folder')
     send({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'toolu_1', 'name': 'Bash',
           'input': {'command': os.environ['FAKE_BASH']}}]}})
-if os.environ.get('FAKE_DELEGATE') and '--mcp-config' in argv:
+if os.environ.get('FAKE_DELEGATE') and '--mcp-config' in argv and os.environ['FAKE_DELEGATE'] in ('1', 'empty') + tuple(text.split()):
     # Hand the request over through the stand-in tool server the probe configured, as Rich would.
     import subprocess
     server = json.loads(Path(argv[argv.index('--mcp-config') + 1]).read_text())['mcpServers']['richos_status']
-    call = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'delegate', 'arguments': {'text': text}}}
+    handed = '' if os.environ['FAKE_DELEGATE'] == 'empty' else text
+    call = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'delegate', 'arguments': {'text': handed}}}
     answer = subprocess.run([server['command'], *server['args']], input=json.dumps(call) + '\n', capture_output=True, text=True)
+    result = json.loads(answer.stdout)['result']
     with open(os.environ['FAKE_LOG'] + '.answers', 'a') as out:
-        out.write(json.loads(answer.stdout)['result']['content'][0]['text'] + '\n')
+        out.write((json.dumps({'refused': result['content'][0]['text']}) if result['isError'] else result['content'][0]['text']) + '\n')
     send({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'toolu_2',
           'name': 'mcp__richos_status__delegate', 'input': {'text': text}}]}})
 if '--mcp-config' in argv:
     rich = Path(argv[argv.index('--plugin-dir') + 1]) / 'agents' / 'rich.md'
     with open(os.environ['FAKE_LOG'] + '.rich', 'a') as out:
         out.write(json.dumps([rich.read_text(), os.environ.get('ENABLE_TOOL_SEARCH')]) + '\n')
-send({'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': reply}]}})
-send({'type': 'result', 'subtype': 'success'})
+if reply:
+    send({'type': 'assistant', 'message': {'model': answering, 'content': [{'type': 'text', 'text': reply}]}})
+if os.environ.get('FAKE_READ'):
+    send({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'toolu_3', 'name': 'Read', 'input': {'file_path': 'plan.txt'}}]}})
+if os.environ.get('FAKE_RESULT'):
+    send({'type': 'result', 'subtype': os.environ['FAKE_RESULT'], 'is_error': True})
+    sys.exit(1)
+send({'type': 'result', 'subtype': 'success', 'is_error': False})
 '''
 
 # Cases of the caller's own (--cases): a task the routing step left to Rich, one it saved before
@@ -70,7 +84,14 @@ OWN = {'contexts': {'described': {'company_name': 'Harborline Supply', 'entity_i
            'task-routed': {'context': 'described', 'turns': [
                {'text': 'Compare our three freight carriers.', 'owner': 'stu', 'check': {'max_words': 4}},
                {'text': 'Carrier B is cheapest by $900 a month.', 'from': 'stu',
-                'check': {'min_words': 3, 'must': ['900'], 'handoff': 'forbidden'}}]}}}
+                'check': {'min_words': 3, 'must': ['900'], 'handoff': 'forbidden'}}]},
+           # A second, different request after one that was handed over, and an answer to Rich's question.
+           'second-request': {'context': 'described', 'turns': [
+               {'text': 'Compare our three freight carriers.', 'owner': 'rich', 'check': {'handoff': 'required'}},
+               {'text': 'Now renew the insurance.', 'owner': 'rich', 'check': {'handoff': 'required'}}]},
+           'answer-to-a-question': {'context': 'described', 'turns': [
+               {'text': 'Rebuild the freight price list.', 'owner': 'rich', 'check': {'max_words': 9}},
+               {'text': 'By 6%.', 'owner': 'rich', 'check': {'handoff': 'required', 'handoff_since': 1}}]}}}
 
 
 class Probe(unittest.TestCase):
@@ -102,11 +123,11 @@ class Probe(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-    def own(self, case, reply, delegate='', cases=OWN):
+    def own(self, case, reply, delegate='', cases=OWN, **fake):
         file = Path(self.dir.name) / 'cases.json'
         file.write_text(json.dumps(cases))
         env = dict(os.environ, HOME=str(self.home), TMPDIR=str(self.tmp), FAKE_LOG=str(self.log),
-                   FAKE_REPLY=reply, FAKE_DELEGATE=delegate)
+                   FAKE_REPLY=reply, FAKE_DELEGATE=delegate, **{'FAKE_' + key.upper(): value for key, value in fake.items()})
         return subprocess.run([sys.executable, str(TOOL), '--plugin', str(self.plugin), '--cases', str(file), '--case', case,
                                '--runs', '2', '--jobs', '2', '--json', str(Path(self.dir.name) / 'runs.jsonl'),
                                '--model', 'fable', '--effort', 'xhigh', '--claude', str(self.claude)],
@@ -123,7 +144,7 @@ class Probe(unittest.TestCase):
         # The stand-in answered as the app's tool does when the routing step saved nothing.
         answers = [json.loads(line) for line in Path(str(self.log) + '.answers').read_text().splitlines()]
         self.assertEqual([a['already_saved'] for a in answers], [False, False])
-        long = self.own('task-unrouted', 'On it! I will compare all three now.', delegate='1')
+        long = self.own('task-unrouted', '- On it! | I will compare all three now. |\n|---|', delegate='1')
         self.assertEqual(long.returncode, 1, long.stderr)
         self.assertIn('8 words, at most 4', long.stdout)
         named = self.own('task-unrouted', 'Stu has it.', delegate='1')
@@ -162,6 +183,72 @@ class Probe(unittest.TestCase):
         delivered = json.loads([line for line in Path(self.home, '.claude', 'delivered.jsonl').read_text().splitlines()
                                 if line.startswith('{')][-1])
         self.assertEqual((delivered['from'], delivered['instruction']['text']), ('stu', 'Compare our three freight carriers.'))
+
+    def test_a_handoff_counts_only_for_its_own_request_and_only_when_the_app_would_save_it(self):
+        # The freight request was handed over; the insurance request after it was not.
+        other = self.own('second-request', 'On it!', delegate='freight')
+        self.assertEqual(other.returncode, 1, other.stdout + other.stderr)
+        self.assertIn('(turn 2, 2 words; nothing was handed over)', other.stdout)
+        # An answer to Rich's own question belongs to the request before it (handoff_since).
+        answer = self.own('answer-to-a-question', 'Got it. On it!', delegate='freight')
+        self.assertEqual(answer.returncode, 0, answer.stdout + answer.stderr)
+        # The app refuses an empty handoff, so the stand-in does and it is no handoff.
+        empty = self.own('task-unrouted', 'On it!', delegate='empty', cases={
+            'contexts': OWN['contexts'], 'cases': {'task-unrouted': {'context': 'described', 'turns': [
+                {'text': 'Compare our three freight carriers.', 'check': {'handoff': 'required'}}]}}})
+        self.assertEqual(empty.returncode, 1, empty.stdout + empty.stderr)
+        self.assertIn('nothing was handed over', empty.stdout)
+        refused = json.loads(Path(str(self.log) + '.answers').read_text().splitlines()[-1])
+        self.assertIn('Handoff must contain', refused['refused'])
+
+    def test_a_handoff_with_no_words_to_the_user_is_a_miss(self):
+        silent = self.own('task-unrouted', '', delegate='1')
+        self.assertEqual(silent.returncode, 1, silent.stdout + silent.stderr)
+        self.assertIn('nothing on screen', silent.stdout)
+        # A built-in case with no reply and no command is still no verdict, as before.
+        env = dict(os.environ, HOME=str(self.home), TMPDIR=str(self.tmp), FAKE_LOG=str(self.log), FAKE_REPLY='', FAKE_READ='1')
+        r = subprocess.run([sys.executable, str(TOOL), '--plugin', str(self.plugin), '--case', 'handoff-note', '--runs', '1',
+                            '--claude', str(self.claude)], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('Rich wrote nothing', r.stderr)
+
+    def test_a_turn_that_ended_with_an_error_is_not_judged(self):
+        failed = self.own('task-unrouted', 'On it!', delegate='1', result='error_during_execution')
+        self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
+        self.assertIn('the turn did not finish (error_during_execution)', failed.stderr)
+        self.assertNotIn('PASS', failed.stdout)
+        self.assertFalse(Path(self.dir.name, 'runs.jsonl').exists())
+
+    def test_the_model_and_effort_that_answered_are_read_from_the_record_and_must_be_the_pair_asked_for(self):
+        right = self.own('task-unrouted', 'On it!', delegate='1', effort='xhigh')
+        self.assertEqual(right.returncode, 0, right.stdout + right.stderr)
+        run = json.loads(Path(self.dir.name, 'runs.jsonl').read_text().splitlines()[0])
+        self.assertEqual(run['turns'][0]['answered_by'], [['claude-fable-5-2', 'xhigh']])
+        other_model = self.own('task-unrouted', 'On it!', delegate='1', model='claude-opus-5-5')
+        self.assertEqual(other_model.returncode, 2, other_model.stdout + other_model.stderr)
+        self.assertIn('answered by claude-opus-5-5, not fable', other_model.stderr)
+        other_effort = self.own('task-unrouted', 'On it!', delegate='1', effort='low')
+        self.assertEqual(other_effort.returncode, 2, other_effort.stdout + other_effort.stderr)
+        self.assertIn('answered by claude-fable-5-2 at low effort, not fable at xhigh', other_effort.stderr)
+
+    def test_the_stand_in_tools_have_the_apps_names_and_answer_shapes(self):
+        def server(name, method, params):
+            request = {'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}
+            done = subprocess.run([sys.executable, str(TOOL), '--stand-in-tools', name, str(self.log), 'harborline'],
+                                  input=json.dumps(request) + '\n', capture_output=True, text=True, timeout=60)
+            return json.loads(done.stdout)['result']
+        names = lambda name: [tool['name'] for tool in server(name, 'tools/list', {})['tools']]
+        self.assertEqual(names('richos_status'), ['background_work', 'send', 'delegate'])
+        self.assertIn('save_company_notes', names('richos_onboarding'))
+        asked = json.loads(server('richos_questions', 'tools/call', {'name': 'ask', 'arguments': {'questions': [
+            {'text': 'Which one?', 'options': [{'label': 'A', 'description': 'a'}, {'label': 'B', 'description': 'b'}]}]}})['content'][0]['text'])
+        self.assertEqual(sorted(asked), ['answer_delivery', 'questions', 'recorded'])
+        self.assertEqual((asked['answer_delivery'], asked['questions'][0]['text']), ('later_turn', 'Which one?'))
+        work = json.loads(server('richos_status', 'tools/call', {'name': 'background_work', 'arguments': {}})['content'][0]['text'])
+        self.assertIn('waiting_for_you', work)
+        saved = json.loads(server('richos_onboarding', 'tools/call', {'name': 'save_company_notes', 'arguments': {
+            'notes': 'Sells rope.', 'progress': 'partial'}})['content'][0]['text'])
+        self.assertEqual((saved['status'], saved['entityId'], saved['progress']), ('saved', 'harborline', 'partial'))
 
     def test_a_cases_file_out_of_shape_is_refused(self):
         r = self.own('x', 'On it!', cases={'contexts': {}, 'cases': {'x': {'context': 'described', 'turns': [{'text': 'Hi'}]}}})
