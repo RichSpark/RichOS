@@ -51,6 +51,7 @@ import subprocess
 import sys
 import time
 
+NOTICE = '[Rr]estarting into RichOS|[Rr]estart into it in a moment'
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from relaunch import guest, relaunch  # noqa: E402
@@ -171,7 +172,9 @@ class Walk(adopt.Walk):
         return {'frame': frame, 'composer': value}
 
     def download(self):
-        old = str(self.facts['pid_before'])
+        return self.finish_download(self.begin_download())
+
+    def begin_download(self):
         self.press('is available', role=CUE_ROLE)
         self.wait_for('Download update', seconds=20)
         pressed = time.monotonic()
@@ -180,6 +183,10 @@ class Walk(adopt.Walk):
             # --close-settings: the menu is shut right after the press, the way a user clicks away,
             # so the frames show what the window says with Settings closed (round 91's pill).
             command([HERE / 'ax.sh', self.vm, '--key', '53'], 60)
+        return pressed
+
+    def finish_download(self, pressed):
+        old = str(self.facts['pid_before'])
         # 1. THE NOTICE. It is on screen for three seconds once the download is verified and
         #    staged, then the app writes "relaunching into" and quits. A frame of the guest's
         #    screen is taken on every turn of this loop (a screen capture, which does not wait
@@ -212,7 +219,7 @@ class Walk(adopt.Walk):
         # and the row's "Nothing is running, so RichOS will restart into it in a moment." The OCR
         # match is case-sensitive, and the old lowercase "restarting" matched neither (the nightly
         # 41 walk, walk-99fb46933c29: frames 5 and 6 show the row's sentence, 0 of 7 hits).
-        hits = subprocess.run([str(HERE.parent / 'qa' / 'ocr-find.sh'), '[Rr]estart(ing)? into', str(frames),
+        hits = subprocess.run([str(HERE.parent / 'qa' / 'ocr-find.sh'), NOTICE, str(frames),
                                '--quiet'], capture_output=True, text=True, timeout=300)
         notice = [Path(x.split()[1]).name for x in hits.stdout.splitlines() if x.startswith('HIT')]
         if notice:

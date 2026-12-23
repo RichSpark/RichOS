@@ -114,6 +114,25 @@ def q(text):
     return shlex.quote(str(text))
 
 
+# Optional fixture for a call beginning during a download. Only the guest
+# can reach this server. The archive, manifest and signatures are unchanged.
+HOLD_ARCHIVE = """
+import time
+from pathlib import Path
+class DuringCall(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/update.tar.gz':
+            Path('download-requested').touch()
+            deadline = time.monotonic() + 150
+            while not Path('release-download').exists():
+                if time.monotonic() >= deadline:
+                    self.send_error(503)
+                    return
+                time.sleep(0.1)
+        super().do_GET()
+"""
+
+
 class Walk:
     def __init__(self, a):
         self.a = a
@@ -269,10 +288,13 @@ class Walk:
                 + ' && openssl req -x509 -newkey rsa:2048 -nodes -days 1 -config ' + q(config)
                 + ' -keyout ' + q(key) + ' -out ' + q(cert) + ' 2>/dev/null'
                 + ' && sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ' + q(cert))
+            hold = getattr(self.a, 'hold_archive', False)
+            handler = 'DuringCall' if hold else 'http.server.SimpleHTTPRequestHandler'
             server = (
                 'import http.server, ssl, sys\n'
-                'server = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), '
-                'http.server.SimpleHTTPRequestHandler)\n'
+                + (HOLD_ARCHIVE if hold else '')
+                + 'server = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), '
+                + handler + ')\n'
                 'context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n'
                 'context.load_cert_chain(sys.argv[2], sys.argv[3])\n'
                 'server.socket = context.wrap_socket(server.socket, server_side=True)\n'
