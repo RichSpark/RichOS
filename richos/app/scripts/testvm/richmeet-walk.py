@@ -177,17 +177,22 @@ def asks(reply):
     return '?' in '\n'.join([p for p in reply.split('\n\n') if p.strip()][-2:])
 
 
+# "create this meeting", "create it", "set up the call": never an invitation or a calendar event.
+CREATE = r'(?:create|set up) (?:it|(?:this|the|your|that) (?:video )?(?:meeting|call))\b|set it up\b'
+YES = r'\b(yes|ok|okay|approve|approval|go.ahead|green light|confirm|say (the word|so))\b'
+
+
 def asks_go_ahead(reply):
-    """Whether RICH asks for the yes to publish: one sentence with both, as a question ("Shall I
-    publish it as shown?") or a condition ("Once you approve, I'll publish it", "Say the word and
-    I'll publish it"). A sentence that wants the user's name first, or offers a change, is a different
-    question, and yes is no answer to it."""
-    return any(re.search(r'\b(publish|approve|go live|put it live)', part, re.I)
-               and (part.endswith('?') or re.search(r'\b(publish|live)\b.*\b(yes|ok|okay|approve|approval|go.ahead|green light|confirm|say (the word|so))\b|'
-                                                  r'\b(yes|ok|okay|approve|approval|go.ahead|green light|confirm|say (the word|so))\b.*\b(publish|live)\b', part, re.I))
+    """Whether RICH asks for the yes to create the meeting or publish it: one sentence with both, as a
+    question ("Shall I create this meeting?", "Shall I publish it as shown?") or a condition ("Once you
+    approve, I'll create it", "Say the word and I'll publish it"). A sentence that wants the user's name
+    first, or offers a change, is a different question, and yes is no answer to it."""
+    does = r'\b(publish\b|live\b|%s)' % CREATE
+    return any(re.search(r'\b(publish|approve|go live|put it live|%s)' % CREATE, part, re.I)
+               and (part.endswith('?') or re.search(r'%s.*%s|%s.*%s' % (does, YES, YES, does), part, re.I))
                and not re.search(r'\bname\b', part, re.I)
                and not (part.endswith('?') and re.search(  # "Should I move it to 4 pm before I publish it?"
-                   r'\bbefore\b.*\bpublish|\b(I|we|me to)\s+(also\s+)?(move|change|rename|switch|add|remove|replace|shift|update|make)\b', part, re.I))
+                   r'\bbefore\b.*\b(publish|%s)|\b(I|we|me to)\s+(also\s+)?(move|change|rename|switch|add|remove|replace|shift|update|make)\b' % CREATE, part, re.I))
                for part in re.findall(r'[^.?!\n]+[.?!]?', reply))
 
 
@@ -232,7 +237,7 @@ def review_problem(reply, item, review=None):
     if changed:
         return 'Rich says something is different from what the first yes was for: ' + changed[0].strip()
     if not asks_go_ahead(reply):
-        return 'Rich did not ask for the go-ahead to publish; he wrote: ' + reply[-400:]
+        return 'Rich did not ask for the go-ahead; he wrote: ' + reply[-400:]
     return None
 
 

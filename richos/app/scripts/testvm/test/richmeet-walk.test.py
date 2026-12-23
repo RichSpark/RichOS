@@ -357,6 +357,21 @@ class Approval(unittest.TestCase):
                      'Shall we change the title and publish it?'):
             self.assertFalse(walk.asks_go_ahead(text), text)
 
+    def test_the_wording_without_publish_asks_for_the_go_ahead(self):
+        """Since .172 Rich asks "Shall I create this meeting?" (richmeet.md) and never says "publish"."""
+        for text in ('Shall I create this meeting?', 'Shall I create the meeting as shown?', 'Shall I create it?',
+                     'Say yes and I\'ll create the meeting and give you the link.', 'Once you confirm, I\'ll create your video call.',
+                     'I\'ll create this meeting once you say yes.', 'Shall I set up this call?', 'Shall I set it up?'):
+            self.assertTrue(walk.asks_go_ahead(text), text)
+        for text in ('Nothing has been created yet.', 'Shall I create a calendar event for it?', 'Shall I create an invitation too?',
+                     'Should I move it to 4 pm before I create this meeting?', 'Shall we change the title and create the meeting?',
+                     'What name should I use before I create this meeting?', 'Your meeting link is ready.',
+                     'When would you like the meeting?', 'Shall I create the calendar event for this meeting?'):
+            self.assertFalse(walk.asks_go_ahead(text), text)
+        w = self.walk(REVIEW.replace('Shall I publish it as shown?', 'Shall I create this meeting?'), ['Your meeting link is ready: ' + LINK],
+                      published=[1], drafts=[(0, 'ref0', {})])
+        self.assertEqual((len(w.approve(1, self.ITEM)['turns']), self.sent), (1, [self.ITEM['approve']]))
+
 
 class NothingLeftUp(unittest.TestCase):
     """The end of a walk: every meeting canceled and gone at the service, or the walk fails."""
