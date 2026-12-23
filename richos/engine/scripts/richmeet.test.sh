@@ -109,6 +109,16 @@ try {
   await meeting('open',{reference},send,()=>{})
   assert.throws(()=>statSync(hint),{code:'ENOENT'})
   const {link} = published
+  for (const busy of [false,true]) {
+    const activity = await meeting('activity',{},async (name,data) => {
+      assert.equal(name,'activity')
+      assert.deepEqual(data,{})
+      return {busy,ignored:'no extra data in the response'}
+    })
+    assert.deepEqual(activity,{busy})
+  }
+  await assert.rejects(meeting('activity',{},async()=>({busy:'false'})))
+  await assert.rejects(meeting('activity',{},async()=>{throw Error('offline')}))
   let queries = 0
   const ended = async name => {
     assert.equal(name,'list')
@@ -176,6 +186,7 @@ try {
   for (const target of [{link},{reference}]) assert.deepEqual(await meeting('cancel',{...target,approved:true},send),{canceled:true,guests:['Pat','Sam']})
   await assert.rejects(meeting('open',{reference},send))
   assert.equal((await meeting('list',{},send)).meetings.length,0)
+  assert.deepEqual(await meeting('activity',{},async()=>assert.fail('no open meetings')),{busy:false})
   const health = await meeting('diagnostics',{})
   assert.ok(health.recent.some(row=>row[2]==='publish' && row[3]==='error'))
   assert.doesNotMatch(JSON.stringify(health),/Example|Pat|\/host|ssss|Planning/)
