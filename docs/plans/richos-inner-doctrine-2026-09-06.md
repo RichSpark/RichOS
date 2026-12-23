@@ -200,11 +200,14 @@ Four properties, each measured or read off source rather than hoped for:
 3. **It is standing configuration, not conversation.** Cell H2 turn 3: the instruction still
    bound after an intervening unrelated turn, without being restated. A priming turn's
    influence is a function of what else is in the context window; a system prompt's is not.
-4. **It re-renders on every launch.** `--system-prompt-snapshot`'s own help text (line 231):
-   *"passing `--system-prompt` or `--append-system-prompt` turns it off so the given text
-   applies fresh each launch."* Combined with `--no-session-persistence`, there is no cached
-   prompt to invalidate — a doctrine change takes effect on the next lease, with nothing to
-   bust. That is a freshness property, and this project cares about those.
+4. **Refresh the instructions when a session resumes.** On Claude Code 2.1.356 a saved
+   conversation reuses its original system prompt by default, even when the next launch
+   supplies new instructions. RichOS preserves the conversation and passes
+   `--system-prompt-snapshot off` for Rich and Stu when the installed version is known
+   to be at least 2.1.263, the version that documented the flag in this study. Older
+   or unidentified launchers keep their default behavior and log the fallback. On
+   2.1.356 a resumed conversation picked up the updated agent and unchanged instructions
+   still received prompt cache hits (23 December 2026).
 
 ### 3.2 Why the other three lose
 
