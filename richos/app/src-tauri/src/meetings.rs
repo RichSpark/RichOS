@@ -3047,8 +3047,7 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
     };
     let cleanup = if !enabled && slot != 0 {
         let _sync = m.calendar_sync.lock().unwrap();
-        let private = calendar_store::clear(&m.marker, slot);
-        private.and(calendar_store::clear_legacy(&m.corpus_root(), slot))
+        calendar_store::retire(&m.marker, &m.corpus_root(), slot)
     } else { Ok(()) };
     drop(gate);
     m.apply(actions);

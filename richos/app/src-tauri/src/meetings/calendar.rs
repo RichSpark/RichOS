@@ -286,7 +286,7 @@ impl Meetings {
         if outcome == Stage::Ready {
             if previous != 0 && previous != slot {
                 let _sync = self.calendar_sync.lock().unwrap();
-                logged("clearing replaced calendar downloads", super::calendar_store::clear(&self.marker, previous));
+                logged("clearing replaced calendar downloads", super::calendar_store::retire(&self.marker, &self.corpus_root(), previous));
             }
             let zone = zone.expect("ready connection");
             // Publish the first pull immediately, even if the prior account is still polling.
