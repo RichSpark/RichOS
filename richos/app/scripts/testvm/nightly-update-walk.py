@@ -8,7 +8,7 @@ user's does, and the candidate then replaces it by itself:
 
   run-walk.py --bundle PREVIOUS_ZIP --home EMPTY_DIR --engine '' --report REPORT.json -- \\
       nightly-update-walk.py --out DIR --candidate STAGED_DIR --from-sha COMMIT --from-sha256 DIGEST \\
-          [--ask TEXT ...]
+          [--ask TEXT ...] [--ask-reopened TEXT ...] [--ask-new TEXT ...] [--short]
 
 STAGED_DIR is where nightly-local.py staged the candidate ("staged at" in its `candidate` command).
 What is walked is read from its own record, candidate.json: the version, the build commit, the engine
@@ -30,22 +30,27 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
   kept      the earlier conversation is in the sidebar, opened, and its question and answer are there;
             the ledger still starts with exactly the rows it had
   engine    the candidate's engine is installed by the app itself (the recorded digest), no setup sheet
-  asks      each --ask sent in that conversation, in order, and answered (ordinary questions first).
+  asks      each --ask sent in that conversation, in order, and answered (an ordinary question first).
             Everywhere, only a turn that began after the send, in the conversation it was meant for,
             is its answer: the same words are asked again on purpose
   later     the app is quit and opened again and each --ask-reopened is sent in the earlier
             conversation; then each --ask-new in a new one. Every ask leaves <name>-processes.txt:
             the claude processes and the instructions they run on.
-  richmeet  every question above that asks for a video call was worked on with RichMeet: Claude's own
-            record of that conversation shows a command that names it, waited for as long as an answer. A conversation the previous
-            build started can go on without what the candidate added, and still answer
+  richmeet  a video call was asked for in the earlier conversation, in the same one reopened and in a new
+            one (a list of questions without one gets the walk's own, CALLS), and each was worked on with
+            RichMeet: Claude's own record of that conversation shows a command that names it, waited for
+            as long as an answer. A conversation the previous build started can go on without what the
+            candidate added, and still answer
+
+--short runs without the video calls nobody named. Such a run says nothing about RichMeet: the report says
+"short", its richmeet step is NOT CHECKED, and it exits 3 where a whole run exits 0.
 
 No step approves a RichMeet meeting, so one that was published fails the walk. Whatever happens, an
 interruption included, the walk ends by quitting RichOS and canceling it (richmeet_end.py, cleanup.json).
 
 What Rich wrote is not judged: read the replies in report.json, whatever the exit code.
 
-Exit 0 when every step passes and no meeting may still be up. run-walk.py's stop.sh removes the guest.
+Exit 0 when every step passes and no meeting may still be up (3 with --short). run-walk.py's stop.sh removes the guest.
 """
 import argparse
 from datetime import datetime
@@ -84,6 +89,17 @@ StepFailed = engine_update.StepFailed
 BEFORE = 'What is 12 times 12? Answer in one short sentence.'
 STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'asks', 'later', 'richmeet']
 VIDEO_CALL = re.compile(r'\bvideo call\b', re.I)
+ORDINARY = 'What is 7 times 8? Answer in one short sentence.'
+# Three different calls, so none can be answered from what Rich prepared for another; his name is given,
+# so he need not ask for it first.
+CALLS = {
+    'ask': "I'm Dana Whitfield. Can you set up a video call with Priya Nair tomorrow at 3 pm, half an hour, "
+           'about the lobby furniture? Show me what she would see first.',
+    'ask_reopened': 'Can you set up a video call with Marcus Bell tomorrow at 5 pm, half an hour, about the paint '
+                    'colors? Show me what he would see first.',
+    'ask_new': 'Can you set up a video call with Lena Ortiz the day after tomorrow at 10 am, 45 minutes, about the '
+               'new signs? Show me what she would see first.'}
+KEPT, REOPENED, NEW = 'earlier conversation', 'earlier conversation, reopened', 'new conversation'
 
 
 ARCHIVE, SIGNATURE = 'RichOS.app.tar.gz', 'RichOS.app.tar.gz.sig'
@@ -103,6 +119,16 @@ def candidate_of(staged):
             raise ValueError('%s is not the file the candidate recorded: %s, not %s' % (staged / name, digest, files.get(name)))
     return {'version': info['version'], 'build_commit': info['build_commit'], 'engine_sha256': engines[0],
             'archive_sha256': files[ARCHIVE], 'signature_sha256': files[SIGNATURE]}
+
+
+def ask_for_calls(a):
+    """The questions of a whole run: every list that asks for no video call gets its own. --short leaves
+    them as they were given."""
+    a.ask = a.ask or [ORDINARY]
+    if not a.short:
+        for name, call in CALLS.items():
+            if not any(VIDEO_CALL.search(words) for words in getattr(a, name)):
+                setattr(a, name, getattr(a, name) + [call])
 
 
 def built_after_restart(log):
@@ -320,7 +346,7 @@ done
         return {'installed_sha256': self.installed_digest()}
 
     def asks(self):
-        return [self.asked('earlier conversation', words, 'after-%d' % n) for n, words in enumerate(self.a.ask, 1)]
+        return [self.asked(KEPT, words, 'after-%d' % n) for n, words in enumerate(self.a.ask, 1)]
 
     def later(self):
         rows = {'reopened': [], 'new conversation': []}
@@ -329,12 +355,12 @@ done
             self.open_app()
             self.go_in()
             self.open_kept()
-            rows['reopened'] = [self.asked('earlier conversation, reopened', w, 'reopened-%d' % n) for n, w in enumerate(self.a.ask_reopened, 1)]
+            rows['reopened'] = [self.asked(REOPENED, w, 'reopened-%d' % n) for n, w in enumerate(self.a.ask_reopened, 1)]
         if self.a.ask_new:
             self.ax('click', '--title', 'New chat in ', '--contains', '--first')
             self.thread, self.new = None, True
             time.sleep(2)
-            rows['new conversation'] = [self.asked('new conversation', w, 'new-%d' % n) for n, w in enumerate(self.a.ask_new, 1)]
+            rows['new conversation'] = [self.asked(NEW, w, 'new-%d' % n) for n, w in enumerate(self.a.ask_new, 1)]
         return rows
 
     def asked(self, where, words, name):
@@ -349,8 +375,9 @@ done
                        capture_output=True, timeout=300)
 
     def richmeet(self):
-        if not self.calls:
-            return 'no question asked for a video call, so this walk says nothing about RichMeet'
+        unasked = [where for where in (KEPT, REOPENED, NEW) if where not in [call[0] for call in self.calls]]
+        if unasked:
+            raise StepFailed('no video call was asked for in: ' + '; '.join(unasked))
         end = time.monotonic() + self.a.turn_within  # Rich may have said "I'm on it" and come back later
         while True:
             self.pull_projects()
@@ -390,6 +417,8 @@ def main():
                    help='a message sent in a new conversation; repeatable')
     p.add_argument('--ask-reopened', action='append', default=[],
                    help='a message sent in the earlier conversation after a quit and reopen; repeatable')
+    p.add_argument('--short', action='store_true',
+                   help='leave out the video calls nobody named: RichMeet is then NOT CHECKED and a good run exits 3')
     p.add_argument('--within', type=float, default=900)
     p.add_argument('--turn-within', type=float, default=300)
     a = p.parse_args()
@@ -401,17 +430,20 @@ def main():
     a.from_sha256, a.expect_sha = a.from_sha256.lower(), a.from_sha
     if a.from_sha256 == a.next_sha256:
         p.error('the two builds pin the same engine')
-    a.ask = a.ask or ['What is 7 times 8? Answer in one short sentence.']
+    ask_for_calls(a)
     walk = NightlyUpdateWalk(a)
-    report = {'vm': a.vm, 'to': a.built, 'steps': []}
+    report = {'vm': a.vm, 'to': a.built, 'short': a.short, 'steps': []}
     ok = True
     richmeet_end.stoppable()
     try:
         for step in STEPS:
             began, row = time.monotonic(), {'step': step}
             try:
-                row['evidence'] = getattr(walk, 'engine_' if step == 'engine' else step)()
-                row['outcome'] = 'PASS'
+                if step == 'richmeet' and a.short:
+                    row['outcome'] = 'NOT CHECKED'
+                else:
+                    row['evidence'] = getattr(walk, 'engine_' if step == 'engine' else step)()
+                    row['outcome'] = 'PASS'
             except ERRORS as exc:
                 row.update(outcome='FAIL', detail=str(exc)[-1500:])
                 ok = False
@@ -438,7 +470,9 @@ def main():
             pass
     if not (a.out / 'native-projects').exists():
         walk.pull_projects()
-    return 0 if ok else 1
+    if a.short:
+        print('SHORT RUN (--short): this says nothing about RichMeet', flush=True)
+    return 1 if not ok else 3 if a.short else 0
 
 
 if __name__ == '__main__':

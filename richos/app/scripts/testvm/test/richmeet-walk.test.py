@@ -414,6 +414,10 @@ class UsedRichMeet(unittest.TestCase):
             w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
             w.a, w.shot = SimpleNamespace(turn_within=-1), Mock()
             w.out, w.pull_projects, w.calls = Path(tmp), Mock(), [('earlier', self.ASK, 10000), ('new', self.ASK, 30000)]
+            for name, there in (('KEPT', 'earlier'), ('REOPENED', 'earlier'), ('NEW', 'new')):  # what is asked where is tested below
+                patcher = patch.object(update, name, there)
+                patcher.start()
+                self.addCleanup(patcher.stop)
             record('old.jsonl', said(11), ran('richos-service workspace calendar-event'))
             record('new.jsonl', said(31), ran('cat app/richmeet.md'))
             with self.assertRaisesRegex(update.StepFailed, 'did not use RichMeet in: earlier$'):
@@ -429,17 +433,68 @@ class UsedRichMeet(unittest.TestCase):
             w.a.turn_within, w.pull_projects.side_effect = -1, None
             # Asked twice in one conversation: RichMeet for the first says nothing about the second.
             record('old.jsonl', said(11), ran('cat app/richmeet.md'), said(21), ran('richos-service workspace calendar-event'))
-            w.calls = [('earlier', self.ASK, 10000), ('reopened', self.ASK, 20000)]
+            w.calls = [('earlier', self.ASK, 10000), ('reopened', self.ASK, 20000), ('new', self.ASK, 30000)]
             with self.assertRaisesRegex(update.StepFailed, 'in: reopened$'):
                 w.richmeet()
             record('old.jsonl', said(11), ran('cat app/richmeet.md'), said(21))
-            self.assertEqual(w.richmeet(), [('earlier', True), ('reopened', True)])
+            self.assertEqual(w.richmeet(), [('earlier', True), ('reopened', True), ('new', True)])
             w.calls = [('earlier', self.ASK, 10000), ('new', self.ASK, 30000)]
             # Asked before the send only, so no record holds the answer: not a pass either.
             record('old.jsonl', said(9), ran('cat app/richmeet.md'))
             record('new.jsonl', said(9), ran('cat app/richmeet.md'))
             with self.assertRaisesRegex(update.StepFailed, 'in: earlier; new$'):
                 w.richmeet()
+
+
+class EveryConversationIsAsked(unittest.TestCase):
+    """nightly-update-walk.py's main() with the app's side replaced: what a plain command line asks."""
+    def run_walk(self, *argv, used=True):
+        made, walk_class = [], update.NightlyUpdateWalk
+
+        def build(a):
+            w = walk_class.__new__(walk_class)
+            w.a, w.out, w.calls, w.asked_words = a, a.out, [], []
+            for step in ('setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine_', 'open_app', 'go_in', 'open_kept', 'ax', 'shot'):
+                setattr(w, step, Mock(return_value={}))
+            w.pull_projects, w.no_meeting_left = Mock(), Mock(return_value=[])
+            w.current_log, w.ledger_rows = Mock(return_value=''), Mock(return_value=[])
+            w.ask = lambda words, name: w.asked_words.append((name, words)) or {'sent_at_ms': 1000}
+            made.append(w)
+            return w
+        with tempfile.TemporaryDirectory() as tmp, patch.object(update, 'NightlyUpdateWalk', side_effect=build), \
+                patch.object(update, 'candidate_of', return_value={'version': 'v', 'engine_sha256': 'e'}), \
+                patch.object(update, 'used_richmeet', return_value=used), patch.object(update.time, 'sleep'), \
+                patch.object(update.richmeet_end, 'stoppable'), patch.object(update.richmeet_end, 'no_more_stops'), \
+                patch.object(update.sys, 'argv', ['walk', 'offline', '--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f',
+                                                  '--turn-within', '0', '--out', tmp, *argv]), patch('builtins.print'):
+            code = update.main()
+            report = json.loads((Path(tmp) / 'report.json').read_text())
+        return code, made[0].asked_words, report, {s['step']: s['outcome'] for s in report['steps']}
+
+    def test_a_plain_run_asks_for_a_video_call_in_all_three(self):
+        code, asked, report, steps = self.run_walk()
+        self.assertEqual((code, report['short'], steps['richmeet']), (0, False, 'PASS'))
+        calls = [(name.split('-')[0], words) for name, words in asked if 'video call' in words]
+        self.assertEqual([name for name, _ in calls], ['after', 'reopened', 'new'])
+        self.assertEqual(len({words for _, words in calls}), 3)  # none can be answered from another's draft
+        self.assertNotIn('video call', asked[0][1])
+
+    def test_questions_of_ones_own_do_not_replace_the_video_call(self):
+        code, asked, _, _ = self.run_walk('--ask', 'Name a paint shop.', '--ask-new', 'Set up a video call with Ann.')
+        self.assertEqual([(name, 'video call' in words) for name, words in asked],
+                         [('after-1', False), ('after-2', True), ('reopened-1', True), ('new-1', True)])
+        self.assertEqual((code, asked[3][1]), (0, 'Set up a video call with Ann.'))
+
+    def test_one_conversation_not_asked_fails(self):
+        for left_out in update.CALLS:
+            with patch.object(update, 'CALLS', {k: v for k, v in update.CALLS.items() if k != left_out}):
+                code, _, _, steps = self.run_walk()
+            self.assertEqual((code, steps['richmeet']), (1, 'FAIL'))
+        self.assertEqual(self.run_walk(used=False)[0], 1)
+
+    def test_a_short_run_is_named_and_never_a_pass_of_richmeet(self):
+        code, asked, report, steps = self.run_walk('--short')
+        self.assertEqual((code, report['short'], steps['richmeet'], len(asked)), (3, True, 'NOT CHECKED', 1))
 
 
 class FalseInvitation(unittest.TestCase):
