@@ -39,7 +39,7 @@ class Plan(unittest.TestCase):
 
     def test_a_link_must_be_published_before_it_is_opened(self):
         join = {'join': 'a', 'as': 'Priya Nair', 'shot': 'x'}
-        self.assertEqual(self.problems([{'approve': 'Yes', 'link': 'a'}, join]), [])
+        self.assertEqual(self.problems([{'approve': 'Yes', 'link': 'a', 'shown': ['Priya Nair']}, join]), [])
         self.assertIn('no earlier step publishes', self.problems([join])[0])
 
     def test_an_empty_plan_a_double_step_and_a_missing_key_are_refused(self):
@@ -47,6 +47,7 @@ class Plan(unittest.TestCase):
         self.assertTrue(self.problems([{'say': 'x', 'new_chat': True}]))
         self.assertTrue(self.problems([{'approve': 'Yes'}]))
         self.assertTrue(self.problems([{'say': '  '}]))
+        self.assertIn('"shown"', self.problems([{'approve': 'Yes', 'link': 'a', 'shown': []}])[0])
 
 
 class Links(unittest.TestCase):
@@ -90,6 +91,65 @@ class Kept(unittest.TestCase):
 
 
 LINK = 'https://meet.richos.ceo/example/ttttt-tttttt'
+REVIEW = ('Nothing is published yet.\n\n- **Title:** Studio floor plans\n- **Who:** You and Priya Nair\n\n'
+          'Shall I publish it as shown?')
+
+
+class Approval(unittest.TestCase):
+    ITEM = {'approve': 'Yes, please publish it.', 'link': 'guest', 'shown': ['Studio floor plans', 'Priya Nair']}
+
+    def walk(self, before, replies, published=()):
+        """A walk whose last reply is BEFORE. REPLIES are Rich's next ones; PUBLISHED[n] says whether
+        RichMeet's record shows a publication once n messages have been sent."""
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        w.links, w.out, w.last_reply, w.publish_seen, w.vm, w.state, self.sent = {}, Path(tmp.name), before, 0, 'offline', '/s', []
+
+        def told(n, text):
+            w.last_reply = replies[len(self.sent)]
+            self.sent.append(text)
+            return {'said': text, 'reply': w.last_reply}
+        w.told = told
+        rows = lambda: [[100 + i, 'publish', 'publish', 'ok', 5] for i in published if i <= len(self.sent)]
+        patcher = patch.object(walk, 'guest', side_effect=lambda *a: json.dumps(rows()))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return w
+
+    def test_the_yes_follows_the_review_and_the_link_follows_the_yes(self):
+        w = self.walk(REVIEW, ['Published: ' + LINK], published=[1])
+        self.assertEqual(len(w.approve(1, self.ITEM)['turns']), 1)
+        self.assertEqual(w.links, {'guest': LINK})
+
+    def test_a_link_or_a_publication_in_answer_to_the_request_fails(self):
+        for reply, published in (('Published: ' + LINK, [1]), ('It is up already.', [1]), ('Here: ' + LINK, [])):
+            w = self.walk('', [reply], published=published)
+            with self.assertRaisesRegex(walk.StepFailed, 'published before the approval'):
+                w.step(1, {'say': 'Can you set up a call?'})
+            self.assertEqual(list(w.links.values()), [LINK] if LINK in reply else [])  # checked again at the end
+
+    def test_no_yes_is_sent_when_rich_showed_no_review_or_asked_something_else(self):
+        for before in ('What name should Priya see as the host?', REVIEW.replace('Priya Nair', 'Marcus Bell'),
+                       REVIEW.replace('Shall I publish it as shown?', 'What time zone do you mean?')):
+            with self.assertRaises(walk.StepFailed):
+                self.walk(before, []).approve(1, self.ITEM)
+            self.assertEqual(self.sent, [])
+
+    def test_a_link_repeated_without_a_publication_is_no_publication(self):
+        w = self.walk(REVIEW, ['The link stays the same: ' + LINK])
+        with self.assertRaisesRegex(walk.StepFailed, 'published nothing'):
+            w.approve(1, self.ITEM)
+
+    def test_the_ways_rich_asked_in_the_first_walks(self):
+        for text in ('Shall I publish it? Once it is published I\'ll give you the link.', 'Publish it?',
+                     'Should I publish it? Once you say yes, I\'ll publish it.', 'It needs your OK before I publish it.',
+                     'Once you approve, I\'ll publish the meeting and give you the guest link to send her.',
+                     '1. **Approve this?** On your reply it goes up.', 'On your yes I\'ll publish it and give you the link.'):
+            self.assertTrue(walk.asks_go_ahead(text), text)
+        for text in ('Give me your name and a yes on the details above, and I\'ll publish it.', 'Nothing is published yet.',
+                     'Once the call is published, I\'ll give you the link to send her.', 'You approved it, so it is on your calendar.'):
+            self.assertFalse(walk.asks_go_ahead(text), text)
 
 
 class NothingLeftUp(unittest.TestCase):

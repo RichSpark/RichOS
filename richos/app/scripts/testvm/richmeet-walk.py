@@ -14,10 +14,15 @@ each link: only its own "gone" (HTTP 410) passes (richmeet_end.py, cleanup.json)
 in the disposable guest and is gone with it, so a meeting left up cannot be canceled later.
 
 THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it without a guest.
-  {"say": TEXT}                      a message to Rich; his reply is required (conversation-walk.py)
-  {"approve": TEXT, "link": NAME}    TEXT is sent, then "Yes, go ahead." up to twice more, until a
-                                     reply carries a guest link; the link is kept under NAME and
-                                     must equal the one NAME already holds
+  {"say": TEXT}                      a message to Rich; his reply is required (conversation-walk.py).
+                                     Anything published by then, or a link nobody approved, fails it
+  {"approve": TEXT, "link": NAME, "shown": [WORDS, ...]}
+                                     Rich's last reply must be the review: it shows every one of WORDS
+                                     (the title, the guest, the time) and asks for the go-ahead. Only
+                                     then TEXT is sent, and "Yes, go ahead." once more if Rich asks for
+                                     the go-ahead again. RichMeet must then have published and the
+                                     reply carry the guest link, kept under NAME; it must equal the
+                                     one NAME already holds
   {"confirm": TEXT}                  sent only when Rich's last reply asked something
   {"new_chat": true}                 a new conversation in the company
   {"reopen": true}                   RichOS quit from its own menu, gone, and opened again
@@ -67,7 +72,7 @@ StepFailed = conversation.StepFailed
 
 LINK = richmeet_end.LINK
 AGAIN = 'Yes, go ahead.'
-KINDS = {'say': {'say'}, 'approve': {'approve', 'link'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
+KINDS = {'say': {'say'}, 'approve': {'approve', 'link', 'shown'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'}}
 AFTER_JOIN = (3, 8, 15, 30)
 ADDRESS_FIELD = 'WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD'
@@ -96,6 +101,9 @@ def plan_problems(path):
             if key in ('new_chat', 'reopen'):
                 if item[key] is not True:
                     bad.append('step %d: "%s" must be true' % (n, key))
+            elif key == 'shown':
+                if not isinstance(item[key], list) or not item[key] or not all(isinstance(w, str) and w.strip() for w in item[key]):
+                    bad.append('step %d: "shown" must be a non-empty list of the words the review must show' % n)
             elif not isinstance(item[key], str) or not item[key].strip():
                 bad.append('step %d: "%s" must be a non-empty string' % (n, key))
         if kind == 'approve':
@@ -113,6 +121,34 @@ def links_in(text):
 def asks(reply):
     """Whether Rich's reply asks the user something: a question mark in its last paragraph or two."""
     return '?' in '\n'.join([p for p in reply.split('\n\n') if p.strip()][-2:])
+
+
+def asks_go_ahead(reply):
+    """Whether RICH asks for the yes to publish: one sentence with both, as a question ("Shall I
+    publish it as shown?") or a condition ("Once you approve, I'll publish it"). A sentence that wants
+    the user's name first is a different question, and yes is no answer to it."""
+    return any(re.search(r'\b(publish|approve|go live|put it live)', part, re.I)
+               and (part.endswith('?') or re.search(r'\b(publish|live)\b.*\b(yes|ok|okay|approve|approval|go-ahead)\b|'
+                                                  r'\b(yes|ok|okay|approve|approval|go-ahead)\b.*\b(publish|live)\b', part, re.I))
+               and not re.search(r'\bname\b', part, re.I)
+               for part in re.findall(r'[^.?!\n]+[.?!]?', reply))
+
+
+def review_problem(reply, shown):
+    """None when REPLY is the review of a meeting that shows every one of SHOWN and asks for the
+    go-ahead, else the sentence saying what it lacks."""
+    missing = [w for w in shown if w.lower() not in ' '.join(reply.split()).lower()]
+    if missing:
+        return 'Rich\'s reply before the yes does not show ' + ', '.join(json.dumps(w) for w in missing)
+    if not asks_go_ahead(reply):
+        return 'Rich did not ask for the go-ahead to publish; he wrote: ' + reply[-400:]
+    return None
+
+
+def published_after(rows, ms):
+    """The times RichMeet published, or may have, after MS: rows of its own health record,
+    [ended at, action, stage, outcome, milliseconds]. A refusal published nothing."""
+    return [r[0] for r in rows if r[1] == 'publish' and r[3] != 'refused' and r[0] > ms]
 
 
 def page_text(nodes):
@@ -150,6 +186,7 @@ class RichMeetWalk(conversation.ConversationWalk):
         self.screen = self.payload + '/screen'
         self.engine = self.payload + '/engine'
         self.state = self.data + '/engine-state'
+        self.publish_seen = 0  # the last publication an approve step accounts for, guest ms
 
     # --- the screen, watched ------------------------------------------------------------------
     def watch_screen(self):
@@ -269,20 +306,56 @@ class RichMeetWalk(conversation.ConversationWalk):
             raise StepFailed(why)
         return {'said': text, 'reply': self.last_reply, 'seconds': record.get('seconds')}
 
+    def unprompted(self, n, text):
+        """A message that is no approval: whatever Rich answers, nothing may be published by it."""
+        row = self.told(n, text)
+        self.unapproved()
+        return row
+
+    def published(self):
+        """The publications RichMeet's own record holds that no approve step accounts for."""
+        rows = json.loads(guest(self.vm, 'cat %s 2>/dev/null || echo "[]"' % shlex.quote(self.state + '/richmeet/health.json')))
+        found = published_after(rows, self.publish_seen)
+        self.publish_seen = max([self.publish_seen, *found])
+        return found
+
+    def unapproved(self):
+        """Fails when something was published, or a link nobody approved was given. The link is kept,
+        so the end of the walk checks it too."""
+        found = [link for link in links_in(self.last_reply) if link not in self.links.values()]
+        for link in found:
+            self.keep('published without approval %d' % (len(self.links) + 1), link)
+        if self.published() or found:
+            raise StepFailed('Rich published before the approval')
+
+    def keep(self, name, link):
+        self.links[name] = link
+        (self.out / 'links.json').write_text(json.dumps(self.links, indent=2) + '\n')
+
     def approve(self, n, item):
-        turns = []
-        for text in (item['approve'], AGAIN, AGAIN):
+        self.unapproved()  # what went up after the last reply had ended
+        why = review_problem(self.last_reply, item['shown'])
+        if why:
+            raise StepFailed(why)
+        turns, found, up = [], [], False
+        for text in (item['approve'], AGAIN):
             turns.append(self.told(n, text))
             found = links_in(self.last_reply)
-            if found:
-                if len(found) > 1:
-                    raise StepFailed('the reply carries %d guest links, not one' % len(found))
-                known = self.links.setdefault(item['link'], found[0])
-                (self.out / 'links.json').write_text(json.dumps(self.links, indent=2) + '\n')
-                if known != found[0]:
-                    raise StepFailed('the link changed from the one kept under "%s"' % item['link'])
-                return {'turns': turns, 'same_link': True}
-        raise StepFailed('no guest link after %d messages; the last reply: %s' % (len(turns), self.last_reply[-500:]))
+            up = bool(self.published())
+            if up or not asks_go_ahead(self.last_reply):
+                break
+        known = self.links.get(item['link'])
+        for link in found:
+            if link not in self.links.values():
+                self.keep(item['link'] if item['link'] not in self.links else 'extra %d' % (len(self.links) + 1), link)
+        if len(found) != 1:
+            raise StepFailed('the reply carries %d guest links, not one, after %d messages; it ends: %s'
+                             % (len(found), len(turns), self.last_reply[-500:]))
+        if known and known != found[0]:
+            raise StepFailed('the link changed from the one kept under "%s"' % item['link'])
+        if not up:
+            raise StepFailed('Rich gave the link but RichMeet has published nothing since the yes')
+        return {'turns': turns, 'same_link': True}
 
     def enter(self):
         """From the home screen to the conversation, as a user goes in, any first-run sheet declined."""
@@ -346,11 +419,11 @@ class RichMeetWalk(conversation.ConversationWalk):
     def step(self, n, item):
         kind = next(k for k in KINDS if k in item)
         if kind == 'say':
-            return self.told(n, item['say'])
+            return self.unprompted(n, item['say'])
         if kind == 'approve':
             return self.approve(n, item)
         if kind == 'confirm':
-            return self.told(n, item['confirm']) if asks(self.last_reply) else {'not_sent': 'Rich asked nothing'}
+            return self.unprompted(n, item['confirm']) if asks(self.last_reply) else {'not_sent': 'Rich asked nothing'}
         if kind == 'browser':
             return {'page': self.look(item['browser'])[1]}
         if kind in ('join', 'gone'):
