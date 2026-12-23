@@ -29,7 +29,7 @@ const path = join(root,'review.png')
 const spec = {name:'Example Host',title:'Planning',end:new Date(Date.now()+3600000).toISOString(),
   opening:{title:'Agenda'},guests:[{name:'Pat',opening:{title:'Welcome'}},{name:'Sam'}]}
 const calls = []
-let first, fail = true
+let first, fail = true, final = Date.parse(spec.end)
 const send = async (step,data) => {
   calls.push(step)
   if(step === 'claim') assert.match(data.recovery,/^[a-f0-9]{64}$/)
@@ -39,12 +39,14 @@ const send = async (step,data) => {
     return {id:'id'}
   }
   if(step === 'publish'){
+    if(data.partial){assert.ok(!data.cards.b);return {path:'/example/qqqqq-wwwwww'}}
     assert.equal(data.cards.a.personal,true)
     assert.equal(data.cards.b.personal,false)
     if(fail){fail=false;throw Error('Lost reply')}
     return {path:'/example/qqqqq-wwwwww'}
   }
-  if(step === 'details') return {version:1,final:Date.parse(spec.end)}
+  if(step === 'move') final=data.final
+  if(step === 'details') return {version:1,final,cards:{host:{name:spec.name,title:spec.title},group:{name:'Everyone'},a:{name:'Pat'},b:{name:'Sam'}}}
   if(step === 'ticket')return {ticket:'s'.repeat(32)}
 }
 try {
@@ -53,7 +55,7 @@ try {
   await assert.rejects(meeting('publish',{reference},send))
   await assert.rejects(meeting('open',{reference},send))
   writeFileSync(path,'first')
-  const media = await meeting('prepare',{...spec,opening:{title:'Show',file:path}},send)
+  const media = await meeting('prepare',{...spec,opening:{title:'Show',file:path}},send,undefined,()=>({body:Buffer.from('fixture')}))
   writeFileSync(path,'changed')
   await assert.rejects(meeting('publish',{reference:media.reference,approved:true},send),/changed/)
   assert.deepEqual(calls,[])

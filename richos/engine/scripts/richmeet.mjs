@@ -36,7 +36,8 @@ function hostKey(create) {
     const key = generateKeyPairSync('ec',{namedCurve:'prime256v1'}).privateKey
     const password = key.export({format:'der',type:'pkcs8'}).toString('base64url')
     // Never overwrite a key another first-use request might have just saved.
-    security(['-i'],'add-generic-password -a host -s '+service+' -w '+password+'\n')
+    try { security(['-i'],'add-generic-password -a host -s '+service+' -w '+password+'\n') }
+    catch (failure) { if (failure.status !== 45) throw failure }
     encoded = read()
   }
   return createPrivateKey({key:Buffer.from(encoded,'base64url'),format:'der',type:'pkcs8'})
@@ -106,7 +107,7 @@ function text(value, size = 48) {
   check(typeof value === 'string' && value.trim() && value.length <= size)
   return value.trim()
 }
-function prepare(input, root, revision) {
+function prepare(input, root, revision, preview = render) {
   const final = Date.parse(input.end)
   check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
   const guests = input.guests ?? []
@@ -114,7 +115,7 @@ function prepare(input, root, revision) {
   const host = {name:text(input.name), title:text(input.title,96)}
   const firstName = text(input.firstName ?? host.name.split(/\s+/)[0])
   check(/^\p{L}[\p{L}\p{M}'’. -]*$/u.test(firstName))
-  const cards = {host}, files = {}
+  const cards = revision ? {} : {host}, files = {}
   let total = 0
   function add(slot, name, opening) {
     const card = cards[slot] = {name, personal:slot !== 'group' && !!opening}
@@ -127,38 +128,67 @@ function prepare(input, root, revision) {
       ['.jpg','image/jpeg'],['.mp4','video/mp4']]).get(extname(opening.file).toLowerCase())
     check(type, 'Use a PNG, WebP, JPEG or MP4.')
     const bytes = fileBytes(opening.file)
-    total += bytes.length
+    total += preview({file:opening.file,type,hash:digest(bytes)},root).body.length
     check(total <= max, 'Use up to 50 MB of openings in total.')
     files[slot] = {file:opening.file, type, hash:digest(bytes)}
   }
-  check(input.opening)
-  add('group', 'Everyone', input.opening)
-  guests.forEach((guest,i) => add(['a','b'][i], text(guest.name), guest.opening))
+  check(input.opening || (revision && guests.length))
+  if (input.opening) add('group', 'Everyone', input.opening)
+  const names = new Set()
+  guests.forEach((guest,i) => {
+    const name = text(guest.name)
+    check(!names.has(name),'Use a distinct full name for each guest.')
+    names.add(name)
+    if (!revision) return add(['a','b'][i],name,guest.opening)
+    const matches = Object.entries(revision.names).filter(([,v])=>v === name)
+    check(matches.length <= 1, 'Choose the guest in the browser.')
+    const slot = matches[0]?.[0] ?? ('guest'+digest(random()).slice(0,32))
+    if (guest.remove === true) {
+      check(matches.length === 1)
+      cards[slot] = null
+      delete revision.names[slot]
+    } else {
+      if (matches.length && !Object.hasOwn(guest,'opening')) return
+      add(slot,name,guest.opening)
+      revision.names[slot] = name
+    }
+  })
+  check(Object.keys(cards).length,'Choose an opening or guest to change.')
   const reference = random()
   save(join(root,reference), {firstName, final, cards, files, operation:random(), revision})
-  return {reference, firstName, end:input.end, cards,
+  return {reference, firstName, end:input.end, cards, browserDraft:!!revision?.draft,
     media:Object.fromEntries(Object.entries(files).map(([k,v]) => [k,v.file]))}
 }
 
-async function upload(id, slot, source, dir, using, send) {
+function render(source, dir) {
   let {file, type, hash} = source
   let body = fileBytes(file)
   check(digest(body) === hash, 'The opening has changed. Review it again.')
   const movie = type === 'video/mp4'
   const format = movie ? 'mov' : 'image2pipe'
-  const output = join(dir, random()+(movie ? '.mp4' : '.png'))
+  let output
   const copy = join(dir,random()+'.source')
   try {
     // Work only on the exact bytes that were reviewed. Decode still images
     // with auto-rotation before writing new pixels without source metadata.
     writeFileSync(copy,body,{flag:'wx',mode:0o600})
-    execFileSync(join(bin,'ffmpeg'), ['-v','error','-nostdin','-protocol_whitelist','file','-f',format,
-      '-i',copy,'-map','0:v:0','-an','-map_metadata','-1','-map_metadata:s:v','-1','-map_chapters','-1',
-      ...(movie ? ['-c:v','copy','-movflags','+faststart'] : ['-vf','sidedata=mode=delete','-frames:v','1','-c:v','png','-pix_fmt','rgba']),
+    const ffmpeg = join(bin,'ffmpeg')
+    const input = ['-v','error','-nostdin','-protocol_whitelist','file','-f',format,'-i',copy]
+    const transparency = !movie && type !== 'image/jpeg' && execFileSync(ffmpeg,[...input,
+      '-vf','format=rgba,alphaextract','-frames:v','1','-pix_fmt','gray','-f','rawvideo','pipe:1'],
+      {timeout:30000,maxBuffer:64*1024**2,stdio:['ignore','pipe','ignore']}).some(v=>v!==255)
+    output = join(dir, random()+(movie ? '.mp4' : transparency ? '.png' : '.jpg'))
+    const image = transparency ? ['-c:v','png','-pix_fmt','rgba'] : ['-c:v','mjpeg','-q:v','2']
+    execFileSync(ffmpeg, [...input,'-map','0:v:0','-an','-map_metadata','-1','-map_metadata:s:v','-1','-map_chapters','-1',
+      ...(movie ? ['-c:v','copy','-movflags','+faststart'] : ['-vf','sidedata=mode=delete','-frames:v','1',...image]),
       output],{timeout:90000,stdio:'ignore'})
     body = fileBytes(output)
-    if (!movie) type = 'image/png'
-  } finally { rmSync(output,{force:true}); rmSync(copy,{force:true}) }
+    return {body,type:movie ? type : transparency ? 'image/png' : 'image/jpeg'}
+  } finally { if (output) rmSync(output,{force:true}); rmSync(copy,{force:true}) }
+}
+
+async function upload(id, slot, source, dir, using, send) {
+  const {body,type} = render(source,dir)
   const checksum = digest(body)
   const permit = await send('upload',{id, slot:digest(slot), hash:checksum, size:body.length,
     operation:digest(slot+checksum), type, using})
@@ -183,7 +213,7 @@ function history(dir) {
   } catch { return [] }
 }
 
-export async function meeting(action, input, send = request, open = invoke) {
+export async function meeting(action, input, send = request, open = invoke, preview = render) {
   check(isAbsolute(process.env.RICHOS_APP_STATE || ''), 'Use RichMeet from RichOS.')
   const dir = directory(join(process.env.RICHOS_APP_STATE,'richmeet'))
   if (action === 'diagnostics') return {version:2, recent:history(dir)}
@@ -196,7 +226,7 @@ export async function meeting(action, input, send = request, open = invoke) {
       const result = await send(name,data)
       stage = action
       return result
-    },open,dir)
+    },open,dir,preview)
   } catch (error) {
     outcome = error instanceof Refusal ? 'refused' : 'error'
     throw error
@@ -206,8 +236,8 @@ export async function meeting(action, input, send = request, open = invoke) {
   }
 }
 
-async function run(action,input,send,open,dir) {
-  if (action === 'prepare') return prepare(input,dir)
+async function run(action,input,send,open,dir,preview) {
+  if (action === 'prepare') return prepare(input,dir,undefined,preview)
   const read = reference => {
     check(valid(reference))
     return JSON.parse(readFileSync(join(dir,reference),'utf8'))
@@ -215,7 +245,7 @@ async function run(action,input,send,open,dir) {
   function records() {
     return readdirSync(dir).filter(valid).flatMap(reference => {
       const {link,title,guests,final,canceled} = read(reference)
-      if (!link || canceled || final + 86400000 < Date.now()) return []
+      if (!link || canceled || !Number.isSafeInteger(final) || !Number.isFinite(new Date(final).getTime()) || final + 86400000 < Date.now()) return []
       return [{reference,link,title,guests,end:new Date(final).toISOString()}]
     }).sort((a,b) => a.end.localeCompare(b.end))
   }
@@ -235,9 +265,12 @@ async function run(action,input,send,open,dir) {
     check(item.link && item.id,'Publish the meeting first.')
     const {id,link} = item
     if (action === 'change') {
-      const {version,final} = await send('details',{id})
-      return prepare({...input,name:item.host,title:item.title,end:new Date(final).toISOString(),
-        guests:input.guests ?? item.guests.map(name=>({name}))}, dir, {reference,id,version})
+      const {version,final,cards,draft} = await send('details',{id})
+      const names = Object.fromEntries(Object.entries(cards).filter(([k,v])=>!['group','host'].includes(k)&&v.name)
+        .map(([k,v])=>[k,v.name]))
+      save(path,{...item,final,guests:Object.values(names)})
+      return prepare({...input,name:cards.host.name,title:cards.host.title,end:new Date(final).toISOString()},
+        dir, {reference,id,version,names,draft,host:cards.host.name,title:cards.host.title},preview)
     }
     check(input.approved === true,'Review the change first.')
     if (action === 'cancel') {
@@ -248,8 +281,9 @@ async function run(action,input,send,open,dir) {
     const final = Date.parse(input.end)
     check(/T.*(Z|[+-]\d\d:\d\d)$/.test(input.end) && final > Date.now(), 'Supply the future meeting end with its time zone.')
     await send('move',{id,final,operation:random()})
-    save(path,{...item,final})
-    return {reference,link,end:input.end}
+    const details = await send('details',{id})
+    save(path,{...item,final:details.final})
+    return {reference,link,end:new Date(details.final).toISOString()}
   }
   if (action === 'open') {
     check(item.link && item.id, 'Publish the meeting first.')
@@ -266,6 +300,7 @@ async function run(action,input,send,open,dir) {
       check(digest(fileBytes(source.file)) === source.hash, 'An opening changed. Review it again.')
     const revision = item.revision
     if (revision) {
+      check(!revision.draft || input.replaceDraft === true,'Confirm replacement of pending browser edits first.')
       const current = read(revision.reference)
       check(!current.canceled && current.id === revision.id && current.final === final,
         'This meeting changed. Prepare the opening again.')
@@ -277,12 +312,12 @@ async function run(action,input,send,open,dir) {
       cards[slot].asset = asset
       using.push(asset)
     }
-    const data = {id,version:revision?.version ?? 0,cards,...(revision ? {} : {final})}
+    const data = {id,version:revision?.version ?? 0,cards,...(revision ? {partial:true,replaceDraft:revision.draft} : {final})}
     const result = await send('publish',{...data,operation:digest(JSON.stringify(data))})
     check(/^\/[^/?#\\]+\/[a-z0-9]{5}-[a-z0-9]{6}$/.test(result.path))
     item.link = origin + result.path
-    const record = {id,link:item.link,final,title:cards.host.title,host:cards.host.name,
-      guests:[cards.a,cards.b].filter(Boolean).map(c=>c.name)}
+    const record = {id,link:item.link,final,title:revision?.title ?? cards.host.title,host:revision?.host ?? cards.host.name,
+      guests:revision ? Object.values(revision.names) : [cards.a,cards.b].filter(Boolean).map(c=>c.name)}
     if (revision) {
       reference = revision.reference
       save(join(dir,reference),record)
