@@ -331,6 +331,8 @@ fn revoked_or_expired_claude_sign_in_points_to_accounts_without_retry() {
     // The first result was observed during the December 23 candidate walk.
     for result in [
         "Failed to authenticate: OAuth token revoked. Log in again.",
+        "Failed to authenticate: OAuth session expired and could not be refreshed",
+        "Failed to authenticate: your claude.ai login expired. Claude Code tried",
         "OAuth token revoked · Please run /login",
         "OAuth refresh token is no longer valid; run /login to re-authenticate",
         "Login expired · Please run /login",
@@ -356,7 +358,8 @@ fn sign_in_hints_do_not_override_other_failures() {
         "Check your network connection, or run /login",
         "Log in again.",
         "Your session has expired. Please reauthenticate.",
-        "Failed to authenticate: OAuth session expired and could not be refreshed",
+        "OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock",
+        "OAuth access token could not be refreshed: can't save to the macOS Keychain.",
     ] {
         assert_eq!(classify(reason), InterruptionCause::Unknown, "{reason}");
     }
