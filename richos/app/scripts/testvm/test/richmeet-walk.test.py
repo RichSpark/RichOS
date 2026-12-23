@@ -1089,6 +1089,22 @@ class InTheApp(unittest.TestCase):
             self.assertTrue(Plan.problems(self, [bad]), bad)
 
 
+class Model(unittest.TestCase):
+    def test_a_process_or_a_reply_of_another_model_is_seen(self):
+        model = walk.app_model
+        ps = ['claude --agent rich-skills:rich --model opus', 'claude --agent rich-skills:stu --model fable', 'claude --model claude-haiku-5-5']
+        self.assertEqual(model.started_on_another(ps, 'opus'), [ps[1]])
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn('no reply', model.problem(tmp, 'opus')[1])
+            record = Path(tmp) / 'a.jsonl'
+            line = lambda name, n: json.dumps({'message': {'model': name, 'id': n}}) + '\n'
+            record.write_text(line('claude-opus-5-6', 'x') * 2 + line('<synthetic>', 'y'))
+            self.assertEqual(model.problem(tmp, 'opus'), ({'claude-opus-5-6': 1}, None))
+            record.write_text(record.read_text() + line('claude-fable-5-2', 'z'))
+            self.assertIn('Fable answered', model.problem(tmp, 'opus')[1])
+            self.assertIsNone(model.problem(tmp, 'fable')[1])
+
+
 class SafariQuit(unittest.TestCase):
     def quit(self, dies_on):
         """quit_safari against a Safari that ends on DIES_ON ('osascript', 'kill' or nothing)."""

@@ -76,6 +76,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import app_model  # noqa: E402
 import richmeet_end  # noqa: E402
 from relaunch import guest, quit_app, relaunch  # noqa: E402
 
@@ -308,7 +309,12 @@ done
 '''
         (self.out / (name + '-processes.txt')).write_text(guest(self.vm, script + '\ntrue', 60) + '\n')
 
+    def ax_key_escape(self):
+        subprocess.run([str(HERE / 'ax.sh'), self.vm, '--key', '53'], check=True, capture_output=True, timeout=60)
+
     def before(self):
+        if self.a.model:
+            app_model.choose(self, self.a.model)
         row = self.ask(BEFORE, 'before-answer')
         self.kept_thread = self.thread
         self.rows_before = self.ledger_rows()
@@ -563,6 +569,8 @@ def main():
     p.add_argument('--from-sha', required=True, help="the previous build's own commit (build-info.json build_commit)")
     p.add_argument('--from-sha256', required=True, help="the previous build's engine pin digest")
     p.add_argument('--ask', action='append', default=[], help='a message sent after the update; repeatable')
+    p.add_argument('--model', choices=('opus', 'fable'),
+                   help='chosen for Rich and the team in the previous build\'s Settings before its first message (app_model.py)')
     p.add_argument('--ask-new', action='append', default=[],
                    help='a message sent in a new conversation; repeatable')
     p.add_argument('--ask-reopened', action='append', default=[],
@@ -624,6 +632,10 @@ def main():
             pass
     if not (a.out / 'native-projects').exists():
         walk.pull_projects()
+    if a.model:
+        found, why = app_model.problem(a.out / 'native-projects', a.model)
+        print('replies by model: ' + json.dumps(found) + (' - NOT RIGHT: ' + why if why else ''), flush=True)
+        ok = ok and not why
     if a.short:
         print('SHORT RUN (--short): this says nothing about RichMeet', flush=True)
     if a.call_timing == 'legacy-download':

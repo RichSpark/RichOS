@@ -76,6 +76,9 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      the line must be gone. What it said and how long it stayed is recorded
 Any step takes "allow_fail": true: a failure is recorded and the walk goes on, except as said above.
 
+--model opus chooses that model for Rich and the team in RichOS's own Settings before the first message;
+a reply of Fable after that fails the walk (app_model.py).
+
 THE SCREEN IS WATCHED for the whole walk: a frame every 3 s in the guest (screen/, named by guest
 epoch seconds), and with each frame which of macOS's own asking processes are alive (screen.log).
 Read them with qa/ocr-find.py. A link never goes into stdout: links.json in --out holds them, and
@@ -101,6 +104,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import app_model  # noqa: E402
 import richmeet_end  # noqa: E402
 from relaunch import guest, quit_app, relaunch  # noqa: E402
 
@@ -725,6 +729,9 @@ class RichMeetWalk(conversation.ConversationWalk):
                 time.sleep(1)
         raise StepFailed('Safari (pid %s) is still running' % ' '.join(pids))
 
+    def ax_key_escape(self):
+        conversation.adopt_walk.command([HERE / 'ax.sh', self.vm, '--key', '53'], 60)
+
     # --- RichOS ----------------------------------------------------------------------------------
     def told(self, n, text):
         record = self.run_step(n, {'kind': 'say', 'text': text, 'expect_reply': True})
@@ -1035,6 +1042,7 @@ def main():
     p.add_argument('--file', type=Path, action='append', default=[], help="put into the company's folder before the first step")
     p.add_argument('--company', default='Acme')
     p.add_argument('--within', type=float, default=300, help='seconds for a reply (default 300)')
+    p.add_argument('--model', choices=('opus', 'fable'), help='chosen for Rich and the team in Settings before the first message')
     p.add_argument('--check', type=Path, metavar='FILE', help='check a plan without a guest')
     a = p.parse_args()
     if a.check:
@@ -1059,6 +1067,8 @@ def main():
         walk.setup()
         if walk.present('Start the questions'):
             walk.press('Not now')
+        if a.model:
+            print('model: %s' % json.dumps(app_model.choose(walk, a.model)), flush=True)
         for f in a.file:
             conversation.adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', f, walk.company + '/' + f.name], 120)
         for n, item in enumerate(walk.plan, 1):
@@ -1118,6 +1128,10 @@ def main():
         except errors as exc:
             print('screen frames not pulled: ' + str(exc)[:200], flush=True)
         walk.pull()
+        if a.model:
+            found, why = app_model.problem(a.out / 'native-projects', a.model)
+            print('replies by model: ' + json.dumps(found) + (' - NOT RIGHT: ' + why if why else ''), flush=True)
+            ok = ok and not why
     print('exit %d' % (0 if ok else 1), flush=True)
     return 0 if ok else 1
 
