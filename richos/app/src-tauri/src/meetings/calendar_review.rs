@@ -10,7 +10,7 @@ use std::os::unix::fs::OpenOptionsExt;
 
 const CLOSED: &str = "Ask Rich to check the calendar again.";
 
-fn submit(m: &Meetings, bytes: &[u8], state: &Path) -> Option<Value> {
+fn submit(bytes: &[u8], state: &Path) -> Option<Value> {
     // Fixed entry point in the delivered engine. No event data in arguments,
     // no model-facing command or approval flag. Pass the checked bytes by pipe.
     let service = service_cli()?;
@@ -34,7 +34,6 @@ fn submit(m: &Meetings, bytes: &[u8], state: &Path) -> Option<Value> {
         ])
         .arg(module)
         .env("RICHOS_APP_STATE", state)
-        .env("RICHOS_CALENDAR_CORPUS", m.corpus_root())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -208,7 +207,7 @@ fn approve(m: &Meetings, proposal: &Value, bytes: &[u8], state: &Path) -> Value 
     if proposal["vendor"] == "apple" {
         return super::apple::apply(m, bytes).unwrap_or(json!({"stage":"inactive"}));
     }
-    submit(m, bytes, state).unwrap_or(json!({"stage":"uncertain"}))
+    submit(bytes, state).unwrap_or(json!({"stage":"uncertain"}))
 }
 
 #[richos_command::command]

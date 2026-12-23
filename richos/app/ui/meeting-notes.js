@@ -167,6 +167,7 @@
     if (kind === "go") svg.classList.add("rb-go");
     parent.append(svg);
   }
+  const disconnectNotice = "Disconnect removes downloaded events from this Mac and keeps your permission, notes and recordings.";
   const accessLabel = edit => edit ? "Read and manage events" : "Read only";
 
   const CAL_SRC_LINE = {
@@ -322,7 +323,7 @@
     const facts = part(notice,"dl","");
     for (const [label,text] of [
       ["Reads",CAL_NOTICE[src][0]],
-      ["Keeps","what it reads on this Mac."],
+      ["Keeps","events on this Mac until you disconnect. " + disconnectNotice],
       ["Uses","it to prepare you for calls, name meetings in call prompts and handle your calendar requests."],
       ["Sends","relevant details to the AI provider RichOS is set up to use, when needed. With Read and manage events, changes you approve " + CAL_NOTICE[src][1]],
     ]) {
@@ -592,6 +593,7 @@
     if (busy || (main?.[1] === "privacy" && privacyStep === "settings")) part(status,"span","","cc-pulse rb-cal-pulse").setAttribute("aria-hidden","true");
     if (warning) status.append($("bp-calendar-warning").content.cloneNode(true));
     if (lead) part(status,"strong",lead + " ");
+    if (managed && connected && !busy && (main?.[1] === "disconnect" || other?.[1] === "disconnect" || main?.[1] === "privacy")) text = (text ? text + " " : "") + disconnectNotice;
     status.append(document.createTextNode(text));
     for (const [button,spec] of [[primary,main],[secondary,other]]) {
       button.hidden = !spec;
