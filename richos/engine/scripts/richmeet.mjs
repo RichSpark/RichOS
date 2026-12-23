@@ -140,7 +140,8 @@ function prepare(input, root, revision, preview = render, current = {}) {
     check(total <= max, 'Use up to 50 MB of openings in total.')
     files[slot] = {file:opening.file, type, hash:digest(bytes)}
   }
-  check(input.opening || (revision && guests.length))
+  if (revision && host.title !== revision.title) cards.host = {...current.host,title:host.title}
+  check(input.opening || (revision && (guests.length || cards.host)), 'Choose a new meeting title, opening or guest to change.')
   if (input.opening) add('group', 'Everyone', input.opening)
   const names = new Set()
   guests.forEach((guest,i) => {
@@ -282,7 +283,7 @@ async function run(action,input,send,open,dir,preview) {
       const names = Object.fromEntries(Object.entries(cards).filter(([k,v])=>!['group','host'].includes(k)&&v.name)
         .map(([k,v])=>[k,v.name]))
       save(path,{...item,final,guests:Object.values(names)})
-      return prepare({...input,name:cards.host.name,title:cards.host.title,end:new Date(final).toISOString()},
+      return prepare({title:cards.host.title,...input,name:cards.host.name,end:new Date(final).toISOString()},
         dir, {reference,id,version,names,draft,host:cards.host.name,title:cards.host.title},preview,cards)
     }
     check(input.approved === true,'Review the change first.')
@@ -330,7 +331,7 @@ async function run(action,input,send,open,dir,preview) {
     const result = await send('publish',{...data,operation:digest(JSON.stringify(data))})
     check(/^\/[^/?#\\]+\/[a-z0-9]{5}-[a-z0-9]{6}$/.test(result.path))
     item.link = origin + result.path
-    const record = {id,link:item.link,final,title:revision?.title ?? cards.host.title,host:revision?.host ?? cards.host.name,
+    const record = {id,link:item.link,final,title:cards.host?.title ?? revision?.title,host:revision?.host ?? cards.host.name,
       guests:revision ? Object.values(revision.names) : [cards.a,cards.b].filter(Boolean).map(c=>c.name)}
     if (revision) {
       reference = revision.reference
