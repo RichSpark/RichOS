@@ -7409,6 +7409,7 @@ module.exports = [
   {"s": "Finish signing in first.", "c": "INFORMATIONAL", "why": "The pending account sign-in finishes before another change."},
   {"s": "No calendar entry.", "c": "INFORMATIONAL", "why": "The detected call has no associated invitation."},
   {"s": "No calendar is connected.", "c": "ACTIONABLE", "why": "Connect calendar starts a first connection.", "control": "#bp-calendar"},
+  {"s": "After this update, choose your Apple calendar once more to reconnect it.", "c": "ACTIONABLE", "why": "Select the Apple calendar after updating.", "control": "#bp-calendar"},
   {"s": "Not connected. Take Notes still works on any call. Rich cannot prepare and a prompt carries no title.", "c": "ACTIONABLE", "why": "Connect calendar enables preparation from invitations.", "control": "#bp-calendar"},
   {"s":"<div class=\"fl-first\"><p>Recording and transcription happen on this Mac. To write your notes, RichOS sends the text of the transcript to your AI provider. It does the same with the passages Rich reads when you ask him about a call.</p><button type=\"button\" class=\"desk-btn\" data-act=\"first-ok\">OK</button></div>","c":"INFORMATIONAL","why":"Explains processing on the first recording and in settings."},
   {"s":"Nothing to decide.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},

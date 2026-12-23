@@ -439,7 +439,8 @@
       pill.append(accessLabel(st.calendarCanEdit));
     }
     const on = "Connected: " + current + ". Rich prepares from your invitations.";
-    const off = "Not connected. Take Notes still works on any call. Rich cannot prepare and a prompt carries no title.";
+    const off = st?.calendarReselectApple ? "After this update, choose your Apple calendar once more to reconnect it." :
+      "Not connected. Take Notes still works on any call. Rich cannot prepare and a prompt carries no title.";
     status.replaceChildren();
     if (kind) {
       group.hidden = true;

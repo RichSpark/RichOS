@@ -318,6 +318,16 @@ async function main() {
     await page.close();
   });
 
+  await run.check("an updated Apple calendar shows how to restore its connection", async () => {
+    const page = await open("dark", {calendarManaged:true, calendarReselectApple:true});
+    await page.click("#nr-brief");
+    await page.click("#cc-settings");
+    assertEqual(await page.locator("#bp-calendar-status").innerText(),"After this update, choose your Apple calendar once more to reconnect it.");
+    await page.click("#bp-calendar");
+    assert((await page.locator(".rb-cal-source strong").allTextContents()).includes("Apple Calendar"));
+    await page.close();
+  });
+
   await run.check("first-time connect and cancel, local disconnect leaves recording and the account alone", async () => {
     const page = await open("dark", {});
     await page.click("#nr-brief");

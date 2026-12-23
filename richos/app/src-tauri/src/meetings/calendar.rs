@@ -227,6 +227,7 @@ impl Meetings {
                 return self.connect_worker(id, next, true);
             }
         }
+        let previous = inner.help.calendar_slot;
         let mut outcome = stage;
         if stage == Stage::Ready {
             let accounts = meeting_calendar::calendar_accounts(zone.as_deref().expect("ready connection"));
@@ -234,6 +235,7 @@ impl Meetings {
                 calendar_off: false,
                 calendar_slot: slot,
                 calendar_private: true,
+                calendar_reselect_apple: false,
                 calendar_can_edit: inner.connect.manage && inner.connect.granted,
                 calendar_edit_granted: inner.connect.granted,
                 ..inner.help
@@ -282,6 +284,10 @@ impl Meetings {
         drop(inner);
         self.apply(actions);
         if outcome == Stage::Ready {
+            if previous != 0 && previous != slot {
+                let _sync = self.calendar_sync.lock().unwrap();
+                logged("clearing replaced calendar downloads", super::calendar_store::clear(&self.marker, previous));
+            }
             let zone = zone.expect("ready connection");
             // Publish the first pull immediately, even if the prior account is still polling.
             let rows = meeting_calendar::cached_meetings(&zone, &meeting_calendar::connected_vendors(&zone), &BTreeMap::new());

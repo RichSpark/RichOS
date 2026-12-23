@@ -58,34 +58,99 @@ pub(super) fn clear(marker: &Path, slot: u64) -> io::Result<()> {
     Ok(())
 }
 
+// The legacy folder is never an active sync destination. Refuse redirects
+// anywhere in the path, including the provider subdirectory.
+fn existing_directory(path: &Path) -> io::Result<bool> {
+    if !path.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for dir in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
+fn legacy(corpus: &Path, slot: u64) -> io::Result<PathBuf> {
+    if slot == 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(corpus
+        .join("ceo/evidence/unfiled/richbrief-calendar")
+        .join(slot.to_string()))
+}
+
+// Only an explicit Disconnect may touch the old location. Leave account
+// settings, unrelated files and every other slot alone.
+pub(super) fn clear_legacy(corpus: &Path, slot: u64) -> io::Result<()> {
+    let zone = legacy(corpus, slot)?;
+    if !existing_directory(&zone)? {
+        return Ok(());
+    }
+    for vendor in ["google", "microsoft"] {
+        let events = zone.join(vendor).join("calendar");
+        if existing_directory(&events)? {
+            fs::remove_dir_all(events)?;
+        }
+    }
+    let apple = zone.join(meeting_calendar::APPLE_SNAPSHOT);
+    match fs::symlink_metadata(&apple) {
+        Ok(meta) if meta.is_file() => fs::remove_file(apple),
+        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 impl Meetings {
-    pub(super) fn initialize_storage(&self) {
+    // The first pass can run before the background engine update finishes.
+    // Resolve the installed service again on each pass until transfer succeeds.
+    pub(super) fn retry_upgrade(&self) -> bool {
+        let help = self.inner.lock().unwrap().help;
+        if help.calendar_slot == 0 || help.calendar_private || help.calendar_reselect_apple {
+            return false;
+        }
+        let _gate = self.calendar_commit.lock().unwrap();
+        let slot = help.calendar_slot;
+        if self.inner.lock().unwrap().help.calendar_slot != slot {
+            return false;
+        }
+        let module = service_cli()
+            .and_then(|s| Some(s.parent()?.parent()?.join("lib/workspace/richbrief.js")));
+        let Some(apple) = upgrade(&self.marker, &self.corpus_root(), slot, module.as_deref())
+        else {
+            return true;
+        };
+        let mut inner = self.inner.lock().unwrap();
+        let updated = Help {
+            calendar_private: !apple,
+            calendar_reselect_apple: apple,
+            ..inner.help
+        };
+        if save_preferences(
+            &self.marker,
+            inner.system_audio_seen,
+            inner.monitor.paused(),
+            updated,
+        )
+        .is_err()
+        {
+            return true;
+        }
+        inner.help = updated;
+        drop(inner);
+        self.publish_state();
+        false
+    }
+
+    pub(super) fn clear_disconnected(&self) {
         let help = self.inner.lock().unwrap().help;
         let slot = help.calendar_slot;
-        if slot == 0 {
-            return;
-        }
-        if !help.calendar_private && self.upgrade_calendar(slot).is_some() {
-            let mut inner = self.inner.lock().unwrap();
-            if inner.help.calendar_slot != slot {
-                return;
-            }
-            let updated = Help {
-                calendar_private: true,
-                ..inner.help
-            };
-            if save_preferences(
-                &self.marker,
-                inner.system_audio_seen,
-                inner.monitor.paused(),
-                updated,
-            )
-            .is_ok()
-            {
-                inner.help = updated;
-            }
-        }
-        if help.calendar_off {
+        if slot != 0 && help.calendar_off {
             let _gate = self.calendar_commit.lock().unwrap();
             let _sync = self.calendar_sync.lock().unwrap();
             let inner = self.inner.lock().unwrap();
@@ -102,46 +167,49 @@ impl Meetings {
         let inner = self.inner.lock().unwrap();
         !inner.help.calendar_off && inner.help.calendar_slot == slot
     }
+}
 
-    // Existing versions bound Keychain records to the former slot path.
-    // Transfer a verified grant only. No copying or scanning event files.
-    pub(super) fn upgrade_calendar(&self, slot: u64) -> Option<()> {
-        let zone = private_zone(&self.marker, slot).ok()?;
-        if !meeting_calendar::connected_vendors(&zone).is_empty() {
-            return Some(());
-        }
-        let service = service_cli()?;
-        let module = service
-            .parent()?
-            .parent()?
-            .join("lib/workspace/richbrief.js");
-        let old = self
-            .corpus_root()
-            .join("ceo/evidence/unfiled/richbrief-calendar")
-            .join(slot.to_string());
-        let mut cmd = Command::new(node_bin());
-        installed_paths(&mut cmd);
-        cmd.args([
-            "--input-type=module",
-            "-e",
-            r#"
+// Some(true) means Apple needs one new selection. Some(false) means a
+// verified permission is ready. None means the next pass can try again.
+fn upgrade(marker: &Path, corpus: &Path, slot: u64, module: Option<&Path>) -> Option<bool> {
+    let zone = private_zone(marker, slot).ok()?;
+    if !meeting_calendar::connected_vendors(&zone).is_empty() {
+        return Some(false);
+    }
+    let old = legacy(corpus, slot).ok()?;
+    if !existing_directory(&old).ok()? {
+        return None;
+    }
+    if old
+        .join(meeting_calendar::APPLE_SNAPSHOT)
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_file())
+    {
+        return Some(true);
+    }
+    let module = module?;
+    let mut cmd = Command::new(node_bin());
+    installed_paths(&mut cmd);
+    cmd.args([
+        "--input-type=module",
+        "-e",
+        r#"
           import {pathToFileURL} from 'node:url';
           const {upgradeCalendar} = await import(pathToFileURL(process.argv[1]));
           if (!upgradeCalendar(process.argv[2],process.argv[3])) process.exitCode = 1;
         "#,
-        ])
-        .arg(module)
-        .arg(old)
-        .arg(zone)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-        run_bounded_line(cmd, CALENDAR_SYNC_DEADLINE, |_| {})
-            .ok()?
-            .0
-            .success()
-            .then_some(())
-    }
+    ])
+    .arg(module)
+    .arg(old)
+    .arg(zone)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    run_bounded_line(cmd, CALENDAR_SYNC_DEADLINE, |_| {})
+        .ok()?
+        .0
+        .success()
+        .then_some(false)
 }
 
 #[cfg(test)]
@@ -200,5 +268,68 @@ mod tests {
         std::os::unix::fs::symlink(&other, zone.parent().unwrap().join("19")).unwrap();
         assert!(clear(&marker, 19).is_err());
         assert!(other.join("keep").exists());
+    }
+    #[test]
+    fn retry_after_engine_install_in_the_same_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("meeting-notes.json");
+        let old = legacy(tmp.path(), 31).unwrap();
+        fs::create_dir_all(&old).unwrap();
+        let module = tmp.path().join("richbrief.mjs");
+        fs::write(&module, "export const earlier = true").unwrap();
+        assert_eq!(upgrade(&marker, tmp.path(), 31, None), None);
+        assert_eq!(upgrade(&marker, tmp.path(), 31, Some(&module)), None);
+        fs::write(
+            &module,
+            r#"import fs from 'node:fs';
+            export function upgradeCalendar(old,zone) {
+                fs.writeFileSync(zone+'/_oauth_client.json', '{}')
+                return true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(upgrade(&marker, tmp.path(), 31, Some(&module)), Some(false));
+        assert_eq!(upgrade(&marker, tmp.path(), 31, None), Some(false));
+        let apple = legacy(tmp.path(), 32).unwrap();
+        fs::create_dir_all(&apple).unwrap();
+        fs::write(apple.join(meeting_calendar::APPLE_SNAPSHOT), "{}").unwrap();
+        assert_eq!(upgrade(&marker, tmp.path(), 32, None), Some(true));
+    }
+
+    #[test]
+    fn replacement_clears_previous_private_cache_and_only_disconnect_clears_old_events() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("meeting-notes.json");
+        let before = private_zone(&marker, 101).unwrap();
+        let after = private_zone(&marker, 202).unwrap();
+        let old = legacy(tmp.path(), 202).unwrap();
+        let other = legacy(tmp.path(), 101).unwrap();
+        for dir in [&before, &after, &old, &other] {
+            for vendor in ["google", "microsoft"] {
+                let events = dir.join(vendor).join("calendar");
+                fs::create_dir_all(&events).unwrap();
+                fs::write(events.join("item.json"), "event").unwrap();
+            }
+            fs::write(dir.join("_oauth_client.json"), "binding").unwrap();
+        }
+        fs::write(old.join("notes.txt"), "not downloaded").unwrap();
+        clear(&marker, 101).unwrap();
+        assert!(!before.join("google/calendar").exists());
+        assert!(after.join("google/calendar").exists());
+        assert!(old.join("google/calendar").exists());
+        clear(&marker, 202).unwrap();
+        clear_legacy(tmp.path(), 202).unwrap();
+        assert!(!after.join("microsoft/calendar").exists());
+        assert!(!old.join("google/calendar").exists());
+        assert!(old.join("notes.txt").exists());
+        assert!(old.join("_oauth_client.json").exists());
+        assert!(other.join("google/calendar/item.json").exists());
+        assert!(clear_legacy(tmp.path(), 0).is_err());
+        std::os::unix::fs::symlink(&other, legacy(tmp.path(), 303).unwrap()).unwrap();
+        assert!(clear_legacy(tmp.path(), 303).is_err());
+        std::os::unix::fs::symlink(other.join("google/calendar"), old.join("google/calendar"))
+            .unwrap();
+        assert!(clear_legacy(tmp.path(), 202).is_err());
+        assert!(other.join("google/calendar/item.json").exists());
     }
 }

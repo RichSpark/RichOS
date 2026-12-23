@@ -164,6 +164,7 @@ struct Help {
     calendar_off: bool,
     calendar_slot: u64,
     calendar_private: bool,
+    calendar_reselect_apple: bool,
     calendar_can_edit: bool,
     calendar_edit_granted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -224,6 +225,8 @@ pub struct MeetingState {
     pub return_to_calendar: bool,
     #[serde(rename = "calendarManaged")]
     pub calendar_managed: bool,
+    #[serde(rename = "calendarReselectApple")]
+    pub calendar_reselect_apple: bool,
     #[serde(rename = "calendarCanEdit")]
     pub calendar_can_edit: bool,
     #[serde(rename = "calendarEditGranted")]
@@ -719,12 +722,20 @@ pub fn start(app: &AppHandle) {
             if let Some((slot, fresh)) = apple_resume {
                 calendar.connect_worker(0, slot, fresh);
             }
-            calendar.initialize_storage();
+            calendar.clear_disconnected();
+            let mut retries = 0;
             let mut last_slot = 0;
             loop {
                 let started = Instant::now();
+                let pending = calendar.retry_upgrade();
                 calendar.refresh_calendar(&mut known, &mut instances, &mut last_slot);
-                match calendar_replies.recv_timeout(meeting_calendar::refresh_delay(started.elapsed())) {
+                let delay = if pending && retries < 12 {
+                    retries += 1;
+                    Duration::from_secs(15)
+                } else {
+                    meeting_calendar::refresh_delay(started.elapsed())
+                };
+                match calendar_replies.recv_timeout(delay) {
                     Ok(Some(account)) => calendar.reconnect_calendar(account),
                     Ok(None) => {} // Resume invitation sync immediately.
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1124,6 +1135,7 @@ impl Meetings {
             // the first explicit read. Opening the page reads and claims it.
             return_to_calendar: inner.return_to_calendar,
             calendar_managed: inner.help.calendar_slot != 0,
+            calendar_reselect_apple: inner.help.calendar_reselect_apple,
             calendar_can_edit: inner.help.calendar_can_edit,
             calendar_edit_granted: inner.help.calendar_edit_granted || inner.help.calendar_can_edit,
             calendar_recovery: inner.calendar_recovery.iter().flat_map(|(vendor, accounts)| {
@@ -3022,7 +3034,8 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
     };
     let cleanup = if !enabled && slot != 0 {
         let _sync = m.calendar_sync.lock().unwrap();
-        calendar_store::clear(&m.marker, slot)
+        let private = calendar_store::clear(&m.marker, slot);
+        private.and(calendar_store::clear_legacy(&m.corpus_root(), slot))
     } else { Ok(()) };
     drop(gate);
     m.apply(actions);
@@ -3031,7 +3044,7 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
     refresh_earlier(&app);
     m.publish_state();
     drop(app.emit("meeting-agenda-changed", ()));
-    cleanup.map_err(|_| "Calendar disconnected. Some downloaded events could not be removed. Reopen RichOS to retry.".to_string())?;
+    cleanup.map_err(|_| "Calendar disconnected. Some downloaded events could not be removed.".to_string())?;
     Ok(m.state())
 }
 
@@ -3075,7 +3088,7 @@ pub fn meeting_state(app: AppHandle) -> MeetingState {
             }
             state
         }
-        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, automatic_preparation: false, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_setup: calendar::Setup::default(), calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
+        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, automatic_preparation: false, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_setup: calendar::Setup::default(), calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_reselect_apple: false, calendar_can_edit: false, calendar_edit_granted: false },
     }
 }
 
