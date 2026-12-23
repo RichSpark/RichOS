@@ -210,6 +210,12 @@ def wait_minutes():
 # ---------------------------------------------------------------------------
 # THE WRITER — a process waiting on a shared resource says so while it waits
 # ---------------------------------------------------------------------------
+def _conversation():
+    """The app conversation this process runs in, None in a terminal (escalations.conversation)."""
+    esc = _escalations()
+    return esc.conversation() if esc else None
+
+
 def _waiter_from_cwd(cwd):
     """The teammate's name when the process runs in a teammate workspace
     (`.../<repo>-wt/<name>/...` or `.claude/worktrees/<name>`), else the cwd."""
@@ -242,6 +248,9 @@ class Wait(object):
             "cwd": cwd,
             "command": " ".join(sys.argv)[:300],
         }
+        owner = _conversation()
+        if owner:
+            self.record["conversation"] = owner
         self.directory = directory or waits_dir()
         self.path = os.path.join(self.directory, "%d-%s.json" % (os.getpid(), uuid.uuid4().hex[:8]))
         self.warned = False
@@ -488,6 +497,7 @@ def record_waits(records, now):
             "holding": [str(h) for h in (rec.get("holding") or [])],
             "command": str(rec.get("command") or ""),
             "until": str(rec.get("until") or ""),
+            "conversation": str(rec.get("conversation") or ""),
         })
     return waits
 
@@ -864,7 +874,13 @@ def collect(now=None, threshold_seconds=None, ledger_rows=None):
         records = []
     if bad:
         problems.append("%d unreadable file(s) in %s" % (bad, waits_dir()))
-    waits = record_waits(records, now)
+    # The records are one folder for the whole Mac and the RichOS app runs many conversations
+    # on it: a wait is told only to the conversation whose job waits, a terminal's to the
+    # terminal (2026-12-23). `elsewhere` stays known, as a possible holder.
+    here = _conversation()
+    waits, elsewhere = [], []
+    for w in record_waits(records, now):
+        (waits if (w["conversation"] or None) == here else elsewhere).append(w)
     if ledger_rows is None:
         esc = _escalations()
         rows = None
@@ -896,7 +912,7 @@ def collect(now=None, threshold_seconds=None, ledger_rows=None):
     overdue = [w for w in waits if now - w["since"] >= threshold]
     facts = {}
     if any(w["resource"] == VM for w in overdue):
-        facts[VM] = vm_facts(root, table, waits + held)[0]
+        facts[VM] = vm_facts(root, table, waits + held + elsewhere)[0]
     if any(w["resource"] == CPU for w in overdue):
         facts[CPU] = cpu_facts(table)
     return {"now": now, "threshold": threshold, "waits": waits, "overdue": overdue, "held": held,

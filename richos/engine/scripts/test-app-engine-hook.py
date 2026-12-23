@@ -848,6 +848,29 @@ class NoticesBelongToTheirConversation(unittest.TestCase):
         closed = self.escalate(self.acme, "ack", alarm, "--disposition", "Repaired; the next scheduled run is healthy.")
         self.assertEqual(closed.returncode, 0, closed.stderr)
 
+    def test_a_job_waiting_in_line_stops_only_its_own_conversations_turn_end(self):
+        """The waits of ~/.richos-waits are one folder for the whole Mac: a terminal teammate's
+        wait for the test VM refused the turn end of every app conversation, by name."""
+        waiting = "import resource_waits as r, sys, time; " \
+                  "r.Wait(r.VM, 'the slot is held', waiter=sys.argv[1]).start(); " \
+                  "print('waiting', flush=True); time.sleep(120)"
+        for env, name in ((self.acme, "worker-a"), (self.terminal, "worker-t")):
+            child = subprocess.Popen([sys.executable, "-c", waiting, name], env=env, text=True,
+                                     stdout=subprocess.PIPE, cwd=ENGINE / "scripts/lib")
+            self.addCleanup(child.stdout.close)
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            self.assertEqual(child.stdout.readline().strip(), "waiting")
+        later = {"RICHOS_RESOURCE_WAITS_NOW": str(time.time() + 1200)}
+        acme, globex = self.turn_end({**self.acme, **later}), self.turn_end({**self.globex, **later})
+        self.assertIn("worker-a has waited", acme)
+        self.assertNotIn("worker-t", acme)
+        self.assertNotIn("has waited", globex)
+        listed = subprocess.run([sys.executable, str(ENGINE / "scripts/lib/resource_waits.py"), "list"],
+                                env={**self.terminal, **later}, text=True, capture_output=True, timeout=30).stdout
+        self.assertIn("worker-t has waited", listed)
+        self.assertNotIn("worker-a", listed)
+
 
 if __name__ == "__main__":
     unittest.main()
