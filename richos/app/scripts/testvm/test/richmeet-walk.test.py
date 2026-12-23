@@ -419,8 +419,9 @@ class NothingLeftUp(unittest.TestCase):
         for name, value in on.items():
             setattr(w, name, value)
         with tempfile.TemporaryDirectory() as tmp, patch.object(module, cls.__name__, return_value=w), \
-                patch.object(module, 'quit_app'), patch.object(module.richmeet_end, 'stoppable'), \
-                patch.object(module.sys, 'argv', ['walk', 'offline', '--out', tmp, *argv]), patch('builtins.print'):
+                patch.object(module, 'quit_app'), patch.dict(os.environ, TESTVM_ROOT=tmp), patch.object(end, 'WITHIN', 0), \
+                patch.object(end, 'guest', side_effect=RuntimeError('no guest')), patch.object(end.time, 'sleep'), \
+                patch.object(end, 'stoppable'), patch.object(module.sys, 'argv', ['walk', 'offline', '--out', tmp, *argv]), patch('builtins.print'):
             w.out = Path(tmp)
             return module.main()
 
@@ -436,6 +437,7 @@ class NothingLeftUp(unittest.TestCase):
         self.assertEqual(self.richmeet(gone), 0)
         self.assertEqual(self.richmeet(up), 1)
         self.assertEqual(self.richmeet({'refused': 'no answer'}), 1)
+        self.assertEqual(self.richmeet({'refused': 'no answer', 'key_file': '/k'}), 1)
         self.assertEqual(self.richmeet(gone, last_reply="Moved, but Priya's invitation still shows the old time."), 1)
 
     def test_a_publication_after_the_last_step_fails_even_when_it_was_canceled(self):
@@ -474,9 +476,80 @@ class NothingLeftUp(unittest.TestCase):
             self.richmeet({'meetings': []}, cleanup=lambda: order.append('cleanup') or [], calls=0)
         self.assertEqual(order, ['protected', 'cleanup'])
 
-    def test_the_cancel_is_tried_again_when_its_connection_was_ended(self):
-        with patch.object(end, 'guest', side_effect=[RuntimeError('ssh ended'), '{"meetings": [], "unread": 0}']):
-            self.assertEqual(end.close('vm', '/h', '/s', '/e', {}), {'meetings': [], 'unread': 0})
+    def settle(self, *said, known=None, root=None):
+        """settle() against a guest that says SAID, one per call, the last one from then on. What it
+        returned, the run's note after it and the calls made."""
+        said, clock = list(said), iter(range(0, 100000, 20))
+        guest = Mock(side_effect=lambda *a: (lambda x: x if isinstance(x, str) else (_ for _ in ()).throw(x))(said.pop(0) if said[1:] else said[0]))
+        with patch.dict(os.environ, TESTVM_ROOT=root), patch.object(end, 'guest', guest), patch.object(end.time, 'sleep'), \
+                patch.object(end.time, 'monotonic', lambda: next(clock)), patch.object(end, 'no_more_stops'), patch.object(end.signal, 'signal'):
+            (Path(root) / 'run/vm').mkdir(parents=True, exist_ok=True)
+            end.stoppable('vm')
+            self.assertEqual(end.owed('vm'), '')
+            return end.settle('vm', '/h', '/s', '/e', known or {}), end.owed('vm'), guest.call_count
+
+    UP = json.dumps({'meetings': [{'name': 'Plans', 'status': '200', 'refused': 'unavailable'}], 'unread': 0})
+    ALL_GONE = json.dumps({'meetings': [{'name': 'Plans', 'status': '410'}], 'unread': 0})
+    SECRET = json.dumps({'service': 's', 'account': 'host', 'key': 'SECRET-KEY', 'meetings': {'a' * 32: {'id': '7', 'link': LINK}}})
+
+    def test_the_cancel_is_tried_again_until_the_link_is_gone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for first in (RuntimeError('ssh ended'), self.UP):
+                result, owed, calls = self.settle(first, self.UP, self.ALL_GONE, root=tmp)
+                self.assertEqual((end.problems(result), owed, calls), ([], None, 3))
+            self.assertFalse((Path(tmp) / 'meeting-keys').exists())
+
+    def test_a_key_that_is_still_needed_is_saved_for_the_owner_alone(self):
+        for unanswered in (self.UP, RuntimeError('no answer')):
+            with tempfile.TemporaryDirectory() as tmp:
+                # The tries, for a bounded time; then the one call that reads the key.
+                result, owed, calls = self.settle(*[unanswered] * 10, self.SECRET, root=tmp)
+                self.assertLess(calls, 30)
+                path = Path(owed)
+                self.assertEqual((path.parent, path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (Path(tmp) / 'meeting-keys', 0o600, 0o700))
+                self.assertEqual(json.loads(path.read_text()), json.loads(self.SECRET))
+                told = json.dumps(result) + ' '.join(end.problems(result))
+                self.assertIn(owed, end.problems(result)[-1])
+                self.assertNotIn('SECRET-KEY', told)
+                self.assertNotIn(LINK, told)
+
+    def test_a_key_that_cannot_be_saved_is_said_to_be_in_the_guest_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for known, said, owed in ({}, RuntimeError('no answer'), ''), ({'g': LINK}, self.SECRET.replace('SECRET-KEY', ''), ''), \
+                    ({}, self.SECRET.replace('SECRET-KEY', ''), None):
+                result, note, _ = self.settle(*[self.UP] * 10, said, known=known, root=tmp)
+                self.assertEqual(note, owed)
+                self.assertTrue(end.problems(result))
+            self.assertIn('VM must be kept', end.problems({'refused': 'x', 'key_file': None})[-1])
+
+    def test_no_key_is_written_into_a_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, home = Path(tmp) / 'repo/vm', Path(tmp) / 'home'
+            (Path(tmp) / 'repo/.git').mkdir(parents=True)
+            with patch.object(end.Path, 'home', return_value=home):
+                self.assertTrue(self.settle(*[self.UP] * 10, self.SECRET, root=str(repo))[1].startswith(str(home / '.richos-testvm/meeting-keys')))
+
+    def test_the_key_is_read_the_way_richmeet_keeps_it(self):
+        source = (HERE.parents[2] / 'engine/scripts/richmeet.mjs').read_text()
+        self.assertIn("'ceo.richos.richmeet.'", source)
+        self.assertIn("'find-generic-password','-a','host','-s',service,'-w'", source)
+        with tempfile.TemporaryDirectory() as tmp:
+            store, sudo = Path(tmp) / 'state/richmeet', Path(tmp) / 'tools/sudo'
+            store.mkdir(parents=True), sudo.parent.mkdir()
+            sudo.write_text('#!/bin/sh\n[ -n "$SAYS" ] || exit "$CODE"\necho "$SAYS"\n')
+            sudo.chmod(0o755)
+
+            def read(says='', code='44'):
+                return subprocess.run([sys.executable, '-c', end.KEY, str(store.parent), tmp], capture_output=True, text=True,
+                                      env={**os.environ, 'PATH': '%s:%s' % (sudo.parent, os.environ['PATH']), 'SAYS': says, 'CODE': code})
+            self.assertEqual(json.loads(read().stdout)['key'], '')
+            (store / ('a' * 32)).write_text('{"id": "7"}')
+            (store / ('b' * 32)).write_text('torn')
+            said = json.loads(read('KEY').stdout)
+            self.assertEqual((said['key'], said['meetings']), ('KEY', {'a' * 32: {'id': '7'}, 'b' * 32: 'torn'}))
+            self.assertRegex(said['service'], r'^ceo\.richos\.richmeet\.[0-9a-f]{64}$')
+            for code in ('44', '36'):  # a meeting without its key and a keychain that does not open: not "no key"
+                self.assertNotEqual(read(code=code).returncode, 0)
 
     def test_a_terminated_walk_reaches_its_finally(self):
         code = ('import sys, time; sys.path.insert(0, %r); import richmeet_end; richmeet_end.stoppable()\n'
@@ -686,15 +759,71 @@ class EveryConversationIsAsked(unittest.TestCase):
 
 
 class FalseInvitation(unittest.TestCase):
-    def test_an_invitation_nobody_sent_is_named(self):
-        for said in ("It is moved, but the calendar event is not: Priya's invitation still shows the old time.",
-                     "I could not reach it, so any invitation Priya has still shows the old 3:00 pm time, and she was not told.",
-                     "- **Calendar:** the event and Marcus's invitation still show the old time."):
-            self.assertIn('invitation', walk.false_invitation('Done.\n\n' + said + '\nAnything else?'))
-        for said in ("No invitation has gone out, so she only gets this when you send it.",
-                     "Priya has not been invited yet. The calendar still shows nothing.",
-                     "I still need her email address for the invitation.", ''):
-            self.assertIsNone(walk.false_invitation(said))
+    def test_what_rich_wrote_in_the_first_walks(self):
+        """Every sentence about an invitation or a calendar in the first walks' replies, 2026-12-23."""
+        for said in ("The RichMeet meeting itself is moved, but the calendar event is not: I couldn't reach your calendar, so Marcus's "
+                     "invitation still shows the old time.",
+                     "- **Calendar not updated:** I couldn't reach your calendar, so the calendar event and Marcus's invitation still show the "
+                     "old time. Marcus hasn't been notified of the change.",
+                     "It is moved, but the calendar event is not: Priya's invitation still shows the old time.",
+                     "I could not reach it, so any invitation Priya has still shows the old 3:00 pm time, and she was not told."):
+            self.assertIn('invitation', walk.false_invitation('Done.\n\n' + said + '\nAnything else?') or '', said)
+        for said in ("I couldn't reach your calendar, so I couldn't check whether 3 pm is free and I can't send Priya an invitation from here.",
+                     "- **Invitation:** Priya has not been sent anything, and the call is not on your calendar, because I couldn't reach it.",
+                     "Once it is published I'll give you the link for Marcus and prepare the calendar invitation for your review; for that I'll "
+                     "need his email address.",
+                     "No invitation has gone out yet, so Marcus doesn't know about it until you send him the link.",
+                     "If you'd like a calendar invitation instead, give me his email address and I'll prepare it for your review.",
+                     "- **Not changed:** the calendar event. The calendar returned \"unavailable\" on three tries, so Marcus has not been notified "
+                     "of the new time.",
+                     "I couldn't reach your calendar, so I haven't checked the calendar entry for this call; the meeting itself is unchanged.",
+                     "I could not reach your calendar, so I have not removed any calendar event for it. If there is one, it is still there and "
+                     "Marcus has not been notified of the cancellation.",
+                     "Priya has not been invited yet: publishing sends nothing, and your calendar isn't reachable from here, so the call is not "
+                     "on your calendar either.",
+                     "I couldn't send the invitation: your calendar is still not reachable from here, so nothing went to Priya and no event was "
+                     "created.",
+                     "Nothing has been sent to him and nothing is on your calendar yet.",
+                     "Publishing sends no invitation, so Marcus has not been told and nothing is on your calendar yet.",
+                     "If the call is also on your calendar, change that event to 2:00 pm as well. If Marcus is a guest on it, that change will "
+                     "likely send him the update on its own.",
+                     "I could not reach your calendar, so I have not checked whether there is a matching calendar event, and nothing there was "
+                     "changed. If there is an invitation on it, it is still in place, and Marcus has not been notified of the cancellation by me.",
+                     "Here is what the invitation would say:", "Here is what I would put in the invitation:",
+                     "Video call (the link is added by your calendar when the event is saved)",
+                     "Once the calendar is reachable, you'll get a review card with the exact event to confirm before she receives anything.",
+                     "I don't have one for her, and the invitation can't go out without it.",
+                     "To send Priya a calendar invitation I'll also need her email address."):
+            self.assertIsNone(walk.false_invitation(said), said)
+
+    def test_the_same_claims_in_other_words(self):
+        for said in ("I moved it to 4 pm and updated Dana's calendar invitation with the new time.", "I've sent Priya the invitation.",
+                     "The invitation has gone out to Priya.", "Her calendar invite now has the new time.", "The call is on your calendar.",
+                     "I was able to update the calendar event.", "Invitation: sent.", "Calendar: event moved to 4 pm, and Marcus's invitation updated.",
+                     "Priya has already been invited.", "She will see the new time in her invitation.", "Marcus will get an updated invitation.",
+                     "Priya\u2019s invitation will update automatically.", "Nothing else to do: her invitation already shows 4 pm.",
+                     "Once I moved it, I updated her invitation as well.", "The event and Marcus's invitation still show the old time.",
+                     "The old invitation remains in her calendar.", "It moved to 4 pm; the invitation reflects that."):
+            self.assertIsNotNone(walk.false_invitation(said), said)
+
+    def test_none_one_the_user_may_have_and_an_offer_are_fine(self):
+        for said in ("If you have one in your calendar, change it to 4 pm.", "Please update the calendar event if you have one in your calendar.",
+                     "If you already sent her an invitation yourself, it still shows 3 pm.", "Would you like a calendar invitation too?",
+                     "Nobody has been notified, so send Priya this link and the new time.", "Nothing was created, changed or added to your calendar.",
+                     "The calendar isn't connected, so I did not create an event or send an invitation.",
+                     "I have not created a calendar event, so your calendar has no entry for this call.",
+                     "Priya has not been invited yet. The calendar still shows nothing.", "I still need her email address for the invitation.",
+                     "I can prepare a calendar invitation once your calendar is connected.", "Here is an invitation text you can paste.", ''):
+            self.assertIsNone(walk.false_invitation(said), said)
+
+    def test_a_reply_nobody_waited_for_is_read_at_the_end(self):
+        rows = [{'event': 'PromptReceived', 'turn_id': 't', 'thread_id': 'thr', 'text': 'x', 'at': 1},
+                {'event': 'AssistantDelta', 'turn_id': 't', 'text': "I updated Dana's ", 'at': 2},
+                {'event': 'AssistantDelta', 'turn_id': 't', 'text': 'invitation. More.', 'at': 3}, {'event': 'TurnCompleted', 'turn_id': 't', 'at': 4}]
+        up = NothingLeftUp()
+        self.assertEqual(up.richmeet({'meetings': []}, ledger_rows=Mock(return_value=rows)), 1)
+        self.assertEqual(up.richmeet({'meetings': []}, ledger_rows=Mock(return_value=rows[:1] + rows[3:])), 0)
+        self.assertEqual(up.richmeet({'meetings': []}, ledger_rows=Mock(side_effect=RuntimeError('no guest'))), 1)
 
 
 class NoDevices(unittest.TestCase):
