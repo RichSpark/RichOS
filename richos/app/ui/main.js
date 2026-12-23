@@ -10371,6 +10371,25 @@ window.RichBriefOpenThread = async thread => {
   if (ticket !== navTicket || !threadRow(thread)) throw Error("This conversation is unavailable.");
   await openThread(thread);
 };
+// Keep the handoff local to the button that started it. Navigation, another
+// request or switching companies must never redirect a delayed OAuth result.
+window.RichBriefCalendarReturn = thread => {
+  const ticket = navTicket, model = timelineModel, turns = model.turns.size;
+  const entity = activeContext?.entity_id;
+  const current = () => thread && thread === window.RichBriefThread() && !draftEntityId &&
+    ticket === navTicket && entity === activeContext?.entity_id && model === timelineModel &&
+    turns === model.turns.size && !anyLiveTurn() && !sendBlockedReason;
+  return canEdit => {
+    if (!current()) return;
+    window.RichNavRail.showPage("chats");
+    if (!current()) return;
+    const access = canEdit ? "changes require separate approval" : "read only";
+    // This is a button result. It carries neither account details nor consent.
+    void send("RichBrief connected the calendar (" + access + "). Continue the calendar request from this conversation. " +
+      "Connecting is not approval to send invitations or change events. Do not repeat completed steps.",
+      { pressed: "Open RichBrief settings" });
+  };
+};
 window.RichBriefPrepare = (thread, text) => {
   if (thread !== window.RichBriefThread()) return;
   if (inputEl.value.trim()) throw Error("Finish your current message first.");

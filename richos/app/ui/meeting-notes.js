@@ -145,6 +145,7 @@
     }
   }
 
+  let calendarReturn;
   let calendarPick, calendarAttempt, calendarNotice, calendarExpired, applePermission, privacyStep;
   function calendarIcon(parent, kind) {
     const svg = $("bp-calendar-l").firstElementChild.cloneNode(false);
@@ -401,6 +402,8 @@
     const apple = vendor === "apple", outlook = vendor === "microsoft";
     const busy = ["opening","waiting","checking"].includes(stage);
     if (busy) calendarPick = null;
+    // A later background refresh cannot complete a failed browser attempt.
+    if (!busy && stage !== "idle" && calendarAttempt?.resume) calendarAttempt.resume = null;
     if (stage === "idle" && calendarAttempt && !changingCalendar && !st?.calendarOff && current) {
       calendarExpired = false;
       calendarNotice = calendarAttempt.edit && !st.calendarCanEdit ? "partial" :
@@ -409,7 +412,12 @@
         "Rich no longer changes events. macOS still lists Full Access for RichOS; RichOS keeps Rich to reading." : outlook ?
         "Rich no longer changes events. Microsoft still lists the permission to change them until you remove it in your Microsoft account." :
         "Rich no longer changes events. Google still lists the editing permission until you remove it in your Google Account.");
+      const attempt = calendarAttempt;
       calendarAttempt = null;
+      const resume = calendarReturn;
+      calendarReturn = null;
+      if (resume && attempt.resume === resume && connected && attempt.vendor === activeSource() &&
+          !page.hidden && !$("cc-preferences").hidden) resume(!!st.calendarCanEdit);
     }
     const kind = calendarPick?.kind;
     const key = JSON.stringify([current,connected,managed,granted,st?.calendarSetup,calendarPick?.source,applePermission,privacyStep,st?.calendarVendor,st?.calendarCanEdit,c,kind,calendarNotice,calendarExpired,recovery]);
@@ -671,12 +679,14 @@
           const c = st.calendarConnect;
           action = calendarAttempt?.action || (c?.changing ? "change-" : "connect-") + (c?.manage ? "manage" : "read");
         }
-        if (action === "cancel") calendarAttempt = null;
+        if (action === "cancel") calendarAttempt = calendarReturn = null;
         else if (action !== "retry") {
           const kind = action.split("-")[0];
           const vendor = calendarPick ? (calendarPick.source || activeSource()) : (calendarAttempt?.vendor || st.calendarConnect?.vendor || activeSource());
           if (vendor !== "apple" || applePermission === "full") privacyStep = null;
           calendarAttempt = {kind,action,vendor,edit:action.endsWith("-manage"),asked:vendor === "apple" && applePermission === "notyet"};
+          if (kind === "connect" && (!st.calendarAccounts?.length || st.calendarOff)) calendarAttempt.resume = calendarReturn;
+          else calendarReturn = null;
           if ((kind === "connect" || kind === "change") && (vendor !== "google" || activeSource() !== "google")) action = vendor + ":" + action;
           calendarExpired = kind === "reconnect";
           calendarNotice = "";
@@ -688,7 +698,7 @@
       }
     } catch (err) {
       privacyStep = null;
-      calendarAttempt = null;
+      calendarAttempt = calendarReturn = null;
       error.textContent = String(err);
     } finally {
       changingCalendar = false;
@@ -917,9 +927,10 @@
   const chip = document.getElementById("mn-paused-chip");
   if (chip) chip.addEventListener("click", async () => apply(await call("meeting_set_paused", { paused: false })));
   if (page) {
+    $("cc-return").addEventListener("click", () => { calendarReturn = null; });
     window.RichNavRail.registerToolPage("brief", "RichBrief", page, {
       onShow() { read(); window.RichCallFiling?.loadHistory(); },
-      onHide() { window.RichCallFiling?.leaveHistory(); },
+      onHide() { calendarReturn = null; window.RichCallFiling?.leaveHistory(); },
     });
     // Finish puts Start where Stop was. The second click of a double click (detail 2 and up) is
     // the same press repeating and starts nothing; a click of its own does (reviews
@@ -1652,7 +1663,11 @@
       b.onclick = run;
     }
     function settings() {
-      button(part(host,"p","","rb-acts"),"Open RichBrief settings",returnToCalendar);
+      button(part(host,"p","","rb-acts"),"Open RichBrief settings",() => {
+        if (!thread || thread !== window.RichBriefThread()) return;
+        returnToCalendar();
+        calendarReturn = window.RichBriefCalendarReturn(thread);
+      });
     }
     if (id === "settings") {
       settings();
