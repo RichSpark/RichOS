@@ -111,6 +111,26 @@ pub fn reply_for_turn(payload: &Value, turn: &str) -> Option<Value> {
         row["id"].as_str().is_some_and(|id| ids.contains(id)))
 }
 
+// The calendar controls only work on the Mac. Translate a final control line
+// without changing a quoted example or anything the user typed.
+fn phone_reply(text: &str) -> String {
+    let mut plain = richos_core::meeting_notes::plain_brief_sources(text);
+    let line = plain.trim_end().rsplit('\n').next().unwrap_or_default().trim();
+    let Some(id) = line.strip_prefix("`brief-calendar ").and_then(|s| s.strip_suffix('`')) else {
+        return plain;
+    };
+    let sentence = match id {
+        "settings" | "disconnected" | "read-only" =>
+            "You can connect your calendar or change its access in RichOS on your Mac.",
+        id if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            "Open RichOS on your Mac to review this calendar change.",
+        _ => return plain,
+    };
+    plain.truncate(plain.trim_end().len() - line.len());
+    plain.push_str(sentence);
+    plain
+}
+
 /// One gated timeline item as a phone row, or `None` when it is not a message.
 pub fn row_from_item(item: &Value) -> Option<Value> {
     let kind = item.get("kind").and_then(|v| v.as_str())?;
@@ -144,7 +164,7 @@ pub fn row_from_item(item: &Value) -> Option<Value> {
         }
         k if k == "rich_message" || is_media_item(item) => {
             let file = is_media_item(item).then(|| media_file_for_phone(&item["file"]));
-            let text = if let Some(file) = &file { media_moments_text(file, text)? } else { richos_core::meeting_notes::plain_brief_sources(&text) };
+            let text = if let Some(file) = &file { media_moments_text(file, text)? } else { phone_reply(&text) };
             let mut row = json!({
                 "id": id,
                 "thread_id": thread_id,
@@ -367,7 +387,7 @@ pub fn event_from_live(name: &str, payload: &Value, cursor: u64) -> Option<(&'st
                 "cursor": cursor,
                 "role": "rich",
                 "kind": "text",
-                "text": payload.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+                "text": phone_reply(payload.get("text").and_then(|v| v.as_str()).unwrap_or("")),
                 "created_at": iso8601(at),
                 "client_id": Value::Null,
                 "has_audio": false,
@@ -427,6 +447,40 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_controls_become_instructions_only_in_rich_replies() {
+        let settings = "You can connect your calendar or change its access in RichOS on your Mac.";
+        let review = "Open RichOS on your Mac to review this calendar change.";
+        let id = "ab".repeat(32);
+        let row = |kind, text| row_from_item(&json!({"kind":kind,"id":"r","text":text})).unwrap()["text"].clone();
+        for (control, expected) in [("settings", settings), ("disconnected", settings), ("read-only", settings), (&id, review)] {
+            let text = format!("Here is your link.\n\n`brief-calendar {control}`");
+            assert_eq!(row("rich_message", text.clone()), format!("Here is your link.\n\n{expected}"));
+            assert_eq!(row("user_message", text.clone()), text);
+        }
+        for text in ["Keep `brief-calendar settings` verbatim.", "`brief-calendar bad`", "`other code`"] {
+            assert_eq!(row("rich_message", text.to_owned()), text);
+        }
+    }
+
+    #[test]
+    fn completed_live_replies_match_history_for_calendar_actions_and_sources() {
+        let review = format!("brief-calendar {}", "ab".repeat(32));
+        let mut differences = Vec::new();
+        for control in [
+            "brief-calendar settings", "brief-calendar disconnected", "brief-calendar read-only",
+            &review, "meeting-source 2026-11-11T11-00-00Z--system--call 3 02:04",
+        ] {
+            let text = format!("Here is the link.\n\n`{control}`");
+            let history = row_from_item(&json!({"kind":"rich_message","id":"r","text":text})).unwrap();
+            let (_, completed) = live("rich://message-completed", json!({"text":text}));
+            if completed["text"] != history["text"] {
+                differences.push(control);
+            }
+        }
+        assert!(differences.is_empty(), "live and history differ for {differences:?}");
+    }
 
     #[test]
     fn phone_brief_rows_show_readable_source_times() {

@@ -8,6 +8,18 @@ final class MicActivityTests: XCTestCase {
         AudioProcess(pid: pid, bundleId: id, runningInput: input, runningOutput: output ?? input)
     }
 
+    func testWebKitNamesItsOwnHostInsteadOfAnotherAppsMediaProcess() {
+        func name(_ bundle: String, owner: Int32?) -> String? {
+            let process = AudioProcess(pid: 15, bundleId: bundle, runningInput: true, runningOutput: false, responsiblePid: owner)
+            return process.appName(familyName: { $0 == "com.google.Chrome" ? "Google Chrome" : "Other App Graphics and Media" },
+                                   processName: { [12: "Safari", 15: "Graphics and Media"][$0] })
+        }
+        XCTAssertEqual(name("com.apple.WebKit.GPU", owner: 12), "Safari")
+        XCTAssertEqual(name("com.apple.WebKit.GPU", owner: nil), "Graphics and Media")
+        XCTAssertEqual(name("com.apple.WebKit.GPU", owner: 99), "Graphics and Media")
+        XCTAssertEqual(name("com.google.Chrome.helper", owner: 12), "Google Chrome")
+    }
+
     func testFamilyStripsHelperSuffixes() {
         XCTAssertEqual(AudioProcess.family(of: "com.google.Chrome.helper"), "com.google.Chrome")
         XCTAssertEqual(AudioProcess.family(of: "com.google.Chrome.helper.renderer"), "com.google.Chrome")
