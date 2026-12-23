@@ -1,7 +1,7 @@
 // RichMeet host client. Only the guest address belongs in calendar events.
-import {createHash, createPublicKey, randomBytes} from 'node:crypto'
+import {createHash, createPublicKey, createPrivateKey, generateKeyPairSync, sign, randomBytes} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
-import {mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync} from 'node:fs'
+import {mkdirSync, realpathSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync} from 'node:fs'
 import {join, isAbsolute, extname} from 'node:path'
 import {fileURLToPath, pathToFileURL} from 'node:url'
 
@@ -21,17 +21,35 @@ function invoke(action, input) {
     {input, encoding:'utf8', timeout:30000, stdio:['pipe','pipe','pipe']}).trim()
 }
 
+// Use the stable macOS tool identity across runtime upgrades. Service and
+// password use restricted alphabets because the interactive tool reads stdin.
+function hostKey(create) {
+  const service = 'ceo.richos.richmeet.' + digest(realpathSync(process.env.RICHOS_APP_STATE))
+  const security = (args,input) => execFileSync('/usr/bin/security', args, {
+    timeout:5000,killSignal:'SIGKILL',stdio:['pipe','pipe','pipe'],encoding:'utf8',input
+  }).trim()
+  const read = () => security(['find-generic-password','-a','host','-s',service,'-w'])
+  let encoded
+  try { encoded = read() }
+  catch (error) {
+    if (error.status !== 44 || !create) throw error
+    const key = generateKeyPairSync('ec',{namedCurve:'prime256v1'}).privateKey
+    const password = key.export({format:'der',type:'pkcs8'}).toString('base64url')
+    // Never overwrite a key another first-use request might have just saved.
+    security(['-i'],'add-generic-password -a host -s '+service+' -w '+password+'\n')
+    encoded = read()
+  }
+  return createPrivateKey({key:Buffer.from(encoded,'base64url'),format:'der',type:'pkcs8'})
+}
+
 async function request(action, data) {
-  const point = Buffer.from(invoke(action === 'claim' ? 'init' : 'public'), 'base64')
-  check(point.length === 65 && point[0] === 4)
-  const publicKey = createPublicKey({format:'jwk', key:{kty:'EC', crv:'P-256',
-    x:point.subarray(1,33).toString('base64url'), y:point.subarray(33).toString('base64url')}})
-    .export({type:'spki', format:'der'}).toString('base64url')
+  const privateKey = hostKey(action === 'claim')
+  const publicKey = createPublicKey(privateKey).export({type:'spki',format:'der'}).toString('base64url')
   const path = '/api/' + action
   const body = JSON.stringify(data)
   const time = String(Date.now()), nonce = random()
   const signed = ['RICHMEET-HOST-V2', origin, time, nonce, 'POST', path, digest(body)].join('\n')
-  const signature = Buffer.from(invoke('sign', signed), 'base64').toString('base64url')
+  const signature = sign('sha256',Buffer.from(signed),privateKey).toString('base64url')
   const response = await fetch(origin + path, {
     method:'POST', redirect:'error', signal:AbortSignal.timeout(20000), body,
     headers:{'Content-Type':'application/json','X-Public':publicKey,'X-Nonce':nonce,
@@ -39,6 +57,9 @@ async function request(action, data) {
   })
   if (!response.ok) {
     const limits = new Map([
+      ['claims','This network has reached today’s new host limit.'],
+      ['daily','The daily request limit has been reached. Try again after midnight UTC.'],
+      ['minute','Too many requests. Try again in a minute.'],
       ['count','End an unused meeting before creating another.'],
       ['date','Choose an end date within 18 months.'],
       ['storage','Media storage is full. You can still use a text opening.'],
@@ -118,19 +139,24 @@ function prepare(input, root) {
 }
 
 async function upload(id, slot, source, dir, using, send) {
-  const {file, type, hash} = source
+  let {file, type, hash} = source
   let body = fileBytes(file)
   check(digest(body) === hash, 'The opening has changed. Review it again.')
-  if (type === 'video/mp4') {
-    const output = join(dir, random()+'.mp4')
-    try {
-      execFileSync(join(bin,'ffmpeg'), ['-v','error','-nostdin','-protocol_whitelist','file','-f','mov',
-        '-i',file,'-map','0:v:0','-an','-c:v','copy','-movflags','+faststart','-map_metadata','-1','-map_chapters','-1',output],
-        {timeout:90000,stdio:'ignore'})
-      body = fileBytes(output)
-      check(digest(fileBytes(file)) === hash, 'The video has changed. Review it again.')
-    } finally { rmSync(output,{force:true}) }
-  }
+  const movie = type === 'video/mp4'
+  const format = movie ? 'mov' : 'image2pipe'
+  const output = join(dir, random()+(movie ? '.mp4' : '.png'))
+  const copy = join(dir,random()+'.source')
+  try {
+    // Work only on the exact bytes that were reviewed. Decode still images
+    // with auto-rotation before writing new pixels without source metadata.
+    writeFileSync(copy,body,{flag:'wx',mode:0o600})
+    execFileSync(join(bin,'ffmpeg'), ['-v','error','-nostdin','-protocol_whitelist','file','-f',format,
+      '-i',copy,'-map','0:v:0','-an','-map_metadata','-1','-map_chapters','-1',
+      ...(movie ? ['-c:v','copy','-movflags','+faststart'] : ['-frames:v','1','-c:v','png','-pix_fmt','rgba']),
+      output],{timeout:90000,stdio:'ignore'})
+    body = fileBytes(output)
+    if (!movie) type = 'image/png'
+  } finally { rmSync(output,{force:true}); rmSync(copy,{force:true}) }
   const checksum = digest(body)
   const permit = await send('upload',{id, slot:digest(slot), hash:checksum, size:body.length,
     operation:digest(slot+checksum), type, using})
