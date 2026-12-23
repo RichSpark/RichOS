@@ -1104,6 +1104,19 @@ class Model(unittest.TestCase):
             self.assertIn('Fable answered', model.problem(tmp, 'opus')[1])
             self.assertIsNone(model.problem(tmp, 'fable')[1])
 
+    def test_the_app_is_reopened_after_the_choice_is_saved_and_a_session_kept_on_another_model_fails(self):
+        model, w, reopened = walk.app_model, SimpleNamespace(vm='offline', data='/d', ax=Mock(), shot=Mock(), ax_key_escape=Mock()), Mock()
+        ps = ['claude --agent rich-skills:rich --model opus']
+
+        def guest(vm, command, *rest):
+            return '\n'.join(ps) if command.startswith('ps') else json.dumps({'rich_model': 'opus', 'stu_model': 'opus'})
+        with patch.object(model, 'guest', side_effect=guest), patch.object(model.time, 'sleep'):
+            self.assertEqual(model.choose(w, 'opus', reopened)['processes'], 1)
+            reopened.assert_called_once_with()
+            ps.append('claude --agent rich-skills:rich --model fable')
+            with patch.object(model.time, 'monotonic', side_effect=[0, 91]), self.assertRaisesRegex(RuntimeError, '1 of 2'):
+                model.started('offline', 'opus')
+
 
 class SafariQuit(unittest.TestCase):
     def quit(self, dies_on):

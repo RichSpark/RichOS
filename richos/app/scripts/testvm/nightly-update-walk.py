@@ -312,9 +312,18 @@ done
     def ax_key_escape(self):
         subprocess.run([str(HERE / 'ax.sh'), self.vm, '--key', '53'], check=True, capture_output=True, timeout=60)
 
+    def reopen_previous(self):
+        """The previous build quit and opened again, back in its first conversation."""
+        started = relaunch(self.vm, None, {'RICHOS_ENGINE_DIR': ''})  # its own installed engine, as in open_app
+        self.r.facts.update({'log': started['log'], 'pid_before': started['pid']})
+        self.go_in()
+        self.kept_thread = self.thread
+        self.open_kept()
+        self.title = None  # RichOS names it after the first answer
+
     def before(self):
         if self.a.model:
-            app_model.choose(self, self.a.model)
+            print('model: %s' % json.dumps(app_model.choose(self, self.a.model, self.reopen_previous)), flush=True)
         row = self.ask(BEFORE, 'before-answer')
         self.kept_thread = self.thread
         self.rows_before = self.ledger_rows()

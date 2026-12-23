@@ -2,9 +2,10 @@
 nightly-update-walk.py; the CEO, 2026-12-23: that nightly's walks were not to spend Fable).
 
 choose() opens Settings, presses the model in Rich's row and in the team's, closes Settings with
-Escape, which saves, and returns only when config.json holds both and every Claude Code process
-started as Rich or Stu names that model: the app starts one ahead of the first message, on whatever
-was chosen then. Call it before the first message. others() reads the sessions' own records after the
+Escape, which saves, and waits until config.json holds both. The app has sessions ready ahead of the
+first message, started on whatever was chosen then, and they stay (2026-12-23), so RichOS is then
+quit and opened again by REOPEN; started() returns once there is a Rich process and every Rich or Stu
+process was started on that model. Call it before the first message. others() reads the sessions' own records after the
 walk: every reply of another model, by name and number. A helper of the app's own (a conversation's
 title) or a worker the team started on another model is in there too, and the caller says which ones
 it refuses.
@@ -24,7 +25,7 @@ def started_on_another(commands, model):
             and not re.search(r'--model %s\b' % re.escape(model), c)]
 
 
-def choose(walk, model, seconds=120):
+def choose(walk, model, reopen, seconds=60):
     title = model.capitalize()
     walk.ax('click', '--id', 'set-btn', '--first')
     time.sleep(3)
@@ -33,16 +34,28 @@ def choose(walk, model, seconds=120):
         time.sleep(1)
     walk.shot('model-chosen.png')
     walk.ax_key_escape()
-    end, held, left = time.monotonic() + seconds, {}, []
+    end = time.monotonic() + seconds
     while True:
         text = guest(walk.vm, 'cat %s 2>/dev/null || true' % shlex.quote(walk.data + '/config.json'), 60)
         held = json.loads(text) if text.strip() else {}
-        left = started_on_another(guest(walk.vm, 'ps -axww -o command=', 60).splitlines(), model)
-        if held.get('rich_model') == held.get('stu_model') == model and not left:
-            return {'rich_model': model, 'stu_model': model, 'picture': 'model-chosen.png'}
+        if held.get('rich_model') == held.get('stu_model') == model:
+            break
         if time.monotonic() > end:
-            raise RuntimeError('Settings holds %s for Rich and %s for the team, and %d of their processes run on another model than %s' % (
-                held.get('rich_model'), held.get('stu_model'), len(left), model))
+            raise RuntimeError('Settings holds %s for Rich and %s for the team, not %s' % (held.get('rich_model'), held.get('stu_model'), model))
+        time.sleep(2)
+    reopen()
+    return {'rich_model': model, 'stu_model': model, 'processes': started(walk.vm, model)}
+
+
+def started(vm, model, seconds=90):
+    end = time.monotonic() + seconds
+    while True:
+        commands = [c for c in guest(vm, 'ps -axww -o command=', 60).splitlines() if re.search(r'--agent rich-skills:(rich|stu)\b', c)]
+        left = started_on_another(commands, model)
+        if commands and not left:
+            return len(commands)
+        if time.monotonic() > end:
+            raise RuntimeError('%d of %d Rich and Stu processes were started on another model than %s' % (len(left), len(commands), model))
         time.sleep(2)
 
 

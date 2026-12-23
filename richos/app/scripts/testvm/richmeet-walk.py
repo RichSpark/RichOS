@@ -1068,7 +1068,7 @@ def main():
         if walk.present('Start the questions'):
             walk.press('Not now')
         if a.model:
-            print('model: %s' % json.dumps(app_model.choose(walk, a.model)), flush=True)
+            print('model: %s' % json.dumps(app_model.choose(walk, a.model, walk.reopen)), flush=True)
         for f in a.file:
             conversation.adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', f, walk.company + '/' + f.name], 120)
         for n, item in enumerate(walk.plan, 1):
