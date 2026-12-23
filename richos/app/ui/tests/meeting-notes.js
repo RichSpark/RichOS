@@ -318,6 +318,16 @@ async function main() {
     await page.close();
   });
 
+  await run.check("an updated Apple calendar shows how to restore its connection", async () => {
+    const page = await open("dark", {calendarManaged:true, calendarReselectApple:true});
+    await page.click("#nr-brief");
+    await page.click("#cc-settings");
+    assertEqual(await page.locator("#bp-calendar-status").innerText(),"After this update, choose your Apple calendar once more to reconnect it.");
+    await page.click("#bp-calendar");
+    assert((await page.locator(".rb-cal-source strong").allTextContents()).includes("Apple Calendar"));
+    await page.close();
+  });
+
   await run.check("first-time connect and cancel, local disconnect leaves recording and the account alone", async () => {
     const page = await open("dark", {});
     await page.click("#nr-brief");
@@ -336,6 +346,7 @@ async function main() {
     assertEqual(await ask.getAttribute("aria-describedby"),"rb-cal-need rb-cal-notice");
     assertEqual(await notice.locator("dt").allTextContents(),["Reads","Keeps","Uses","Sends"]);
     assert((await notice.innerText()).includes("AI provider"));
+    assert((await notice.innerText()).includes("Disconnect removes downloaded events"));
     assertEqual(await ask.locator("#rb-cal-notice + .rb-cal-picks").count(),1);
     await page.waitForFunction(() => {
       const q = document.getElementById("rb-cal-q");
@@ -458,6 +469,7 @@ async function main() {
     const page = await open("light", {calendarAccounts:["a@example.test"],calendarManaged:true});
     await page.click("#nr-brief");
     await page.click("#cc-settings");
+    assert((await page.locator("#bp-calendar-status").innerText()).includes("Disconnect removes downloaded events"));
     await page.click("#bp-calendar-other");
     await page.click(".rb-cal-source[data-src=google]");
     assertEqual(await page.locator(".rb-choice[aria-current=true] strong").innerText(),"Read only");

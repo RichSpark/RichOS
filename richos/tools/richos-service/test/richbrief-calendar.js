@@ -134,8 +134,24 @@ try {
   // Exercise the delivered action with the same isolated credentials as Calendar Connect.
   const slot = '18446744073709551610';
   const corpus = path.join(root, 'corpus');
-  const zone = path.join(corpus, 'ceo/evidence/unfiled/richbrief-calendar', slot);
-  await run(path.relative(root, zone), true, 'both', 'ready');
+  const zone = path.join(root, 'richbrief-calendars', slot);
+  const { upgradeCalendar } = await import('../lib/workspace/richbrief.js');
+  const old = path.join(root,'legacy',slot);
+  await run(path.relative(root,old),true,'both','ready');
+  fs.mkdirSync(zone,{recursive:true});
+  const previous = fs.readFileSync(path.join(old,'_oauth_client.json'),'utf8');
+  assert.equal(upgradeCalendar(old,zone,memorySecretBackend()),false);
+  assert.deepEqual(fs.readdirSync(zone),[]);
+  assert.equal(upgradeCalendar(old,zone,backend),true);
+  assert.deepEqual(fs.readdirSync(zone),['_oauth_client.json']);
+  assert.equal(fs.readFileSync(path.join(old,'_oauth_client.json'),'utf8'),previous);
+  assert.equal(upgradeCalendar(old,zone,backend),false);
+  await run(path.relative(root, zone), false, 'both', 'ready');
+  for (const name of fs.readdirSync(zone)) {
+    if (name !== '_oauth_client.json') fs.rmSync(path.join(zone,name),{recursive:true});
+  }
+  await run(path.relative(root, zone), false, 'both', 'ready');
+  console.log('PASS local upgrade and reconnect without copying any events or repeating consent');
   const marker = path.join(root,'meeting-notes.json');
   const selected = '{"help":{"calendarOff":false,"calendarCanEdit":true,"calendarSlot":'+slot+'}}';
   fs.writeFileSync(marker,selected);
@@ -179,6 +195,7 @@ try {
   };
   assert.equal((await exercise({action:'list',...time},'ready')).events[0].title,'Planning');
   assert.equal((await exercise({action:'list',...time},'ready')).canInvite,true);
+  assert.equal(fs.existsSync(corpus),false);
   await exercise({...edit,id:'../primary'},'invalid');
   await exercise({...create,end:time.start},'invalid');
   await exercise({...create,extra:true},'invalid');

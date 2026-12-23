@@ -186,6 +186,48 @@ export function calendarService(zone) {
   return 'com.richos.richbrief.' + createHash('sha256').update(zone).digest('hex');
 }
 
+// Only for an existing selected slot. Treat files in the old corpus as
+// untrusted hints. The account identity must come from that slot's Keychain.
+export function upgradeCalendar(old, zone, backend = defaultSecretBackend()) {
+  try {
+    if (path.basename(old) !== path.basename(zone) || !/^[1-9]\d*$/.test(path.basename(zone)) ||
+        !fs.lstatSync(old).isDirectory() || !fs.lstatSync(zone).isDirectory() || fs.readdirSync(zone).length) return false;
+    const files = ['_oauth_client.json','_oauth_client_microsoft.json']
+      .filter(name => fs.existsSync(path.join(old,name)));
+    if (files.length !== 1 || fs.existsSync(path.join(old,'_apple_calendar.json'))) return false;
+    const file = path.join(old,files[0]);
+    if (!fs.lstatSync(file).isFile()) return false;
+    const config = loadClientConfig(file);
+    const account = config?.accounts?.[0]?.accountId;
+    if (!account || config.accounts.length !== 1 || !config.clientId) return false;
+    const microsoft = files[0] === '_oauth_client_microsoft.json';
+    const {clientId} = config;
+    const manager = service => microsoft
+      ? outlookManager({backend,service,account,clientId})
+      : new TokenManager({backend,service,accountId:account,config:{clientId,scopes}});
+    const from = manager(calendarService(old));
+    const saved = from.load();
+    if (saved?.identity?.email !== account || !saved.refreshToken) return false;
+    if (microsoft ? config.tenant !== 'common' || !calendarPermission(saved.scope)
+      : !parseGrantedScopes(saved.scope).includes(GOOGLE_SCOPES.calendar) || !from.hasClientSecret()) return false;
+    const to = manager(calendarService(zone));
+    const existing = to.load();
+    if (existing && JSON.stringify(existing) !== JSON.stringify(saved)) return false;
+    if (!microsoft) {
+      to.saveClientSecret(from.clientSecret());
+      if (to.clientSecret() !== from.clientSecret()) return false;
+    }
+    to.save(saved);
+    if (JSON.stringify(to.load()) !== JSON.stringify(saved)) return false;
+    saveClientConfig({clientId, ...(microsoft ? {tenant:'common'} : {}),
+      accounts:[{accountId:account,sources:['calendar']}]}, path.join(zone,files[0]),
+      {vendor:microsoft ? 'microsoft' : 'google'});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function desktopCalendarCommand({
   vendor = 'google', connect, manageEvents = false, clientFile, verifyEvent, emit = () => {}, openBrowser = openInBrowser, timeoutMs,
   changing = false, changeAccess = false, lateMs = 0, controller = new AbortController(),

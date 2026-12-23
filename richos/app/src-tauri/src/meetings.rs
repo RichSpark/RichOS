@@ -28,6 +28,7 @@ mod beside;
 mod richmeet;
 mod apple;
 mod calendar;
+mod calendar_store;
 pub mod calendar_review;
 pub mod gaps;
 pub mod retry;
@@ -163,6 +164,8 @@ struct Help {
     comparison_seen: bool,
     calendar_off: bool,
     calendar_slot: u64,
+    calendar_private: bool,
+    calendar_reselect_apple: bool,
     calendar_can_edit: bool,
     calendar_edit_granted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -223,6 +226,8 @@ pub struct MeetingState {
     pub return_to_calendar: bool,
     #[serde(rename = "calendarManaged")]
     pub calendar_managed: bool,
+    #[serde(rename = "calendarReselectApple")]
+    pub calendar_reselect_apple: bool,
     #[serde(rename = "calendarCanEdit")]
     pub calendar_can_edit: bool,
     #[serde(rename = "calendarEditGranted")]
@@ -276,11 +281,17 @@ fn calendar_sign_in_address(vendor: &str, line: &[u8]) -> Option<String> {
 }
 
 /// Read one bounded line as soon as the child writes it.
-fn run_bounded_line(
+fn run_bounded_line(command: Command, deadline: Duration, on_status: impl FnOnce(&[u8]) + Send + 'static) -> Result<(ExitStatus, Vec<u8>), String> {
+    run_until(command, deadline, || true, on_status)
+}
+
+fn run_until(
     mut command: Command,
     deadline: Duration,
+    active: impl Fn() -> bool,
     on_status: impl FnOnce(&[u8]) + Send + 'static,
 ) -> Result<(ExitStatus, Vec<u8>), String> {
+    if !active() { return Err("canceled".into()); }
     command.process_group(0);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let output = child.stdout.take().map(|stdout| std::thread::spawn(move || {
@@ -294,12 +305,12 @@ fn run_bounded_line(
     let result = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
-            Ok(None) if started.elapsed() < deadline => std::thread::sleep(Duration::from_millis(250)),
+            Ok(None) if started.elapsed() < deadline && active() => std::thread::sleep(Duration::from_millis(250)),
             Ok(None) => {
                 // The command owns this group, including any local decoder.
                 unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
                 logged("reaping the bounded command", child.wait());
-                break Err("the command took too long".into());
+                break Err(if active() { "the command took too long" } else { "canceled" }.into());
             }
             Err(e) => {
                 logged("stopping the bounded command", child.kill());
@@ -551,6 +562,7 @@ pub struct Meetings {
     marker: PathBuf,
     calendar_setup: calendar::Setup,
     calendar_commit: Mutex<()>,
+    calendar_sync: Mutex<()>,
     calendar_requests: mpsc::Sender<Option<CalendarAccount>>,
     ask: Mutex<Option<(u64, u64)>>,
     checks: Mutex<Option<checks::Book>>,
@@ -602,6 +614,7 @@ pub fn start(app: &AppHandle) {
         calendar_requests,
         calendar_setup: calendar::Setup::load(app),
         calendar_commit: Mutex::new(()),
+        calendar_sync: Mutex::new(()),
         ask: Mutex::new(None),
         inner: Mutex::new(Inner {
             monitor,
@@ -710,11 +723,20 @@ pub fn start(app: &AppHandle) {
             if let Some((slot, fresh)) = apple_resume {
                 calendar.connect_worker(0, slot, fresh);
             }
+            calendar.clear_disconnected();
+            let mut retries = 0;
             let mut last_slot = 0;
             loop {
                 let started = Instant::now();
+                let pending = calendar.retry_upgrade();
                 calendar.refresh_calendar(&mut known, &mut instances, &mut last_slot);
-                match calendar_replies.recv_timeout(meeting_calendar::refresh_delay(started.elapsed())) {
+                let delay = if pending && retries < 12 {
+                    retries += 1;
+                    Duration::from_secs(15)
+                } else {
+                    meeting_calendar::refresh_delay(started.elapsed())
+                };
+                match calendar_replies.recv_timeout(delay) {
                     Ok(Some(account)) => calendar.reconnect_calendar(account),
                     Ok(None) => {} // Resume invitation sync immediately.
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -740,7 +762,7 @@ impl Meetings {
     /// only for the most recently confirmed eligible account instances, with cached calendars
     /// available before the first status report.
     fn refresh_calendar(&self, known: &mut BTreeMap<String, u64>, instances: &mut BTreeMap<String, Vec<String>>, last_slot: &mut u64) {
-        let (slot, zone) = self.selected_zone();
+        let Some((slot, zone)) = self.selected_zone() else { return };
         if *last_slot != slot {
             known.clear();
             instances.clear();
@@ -762,6 +784,8 @@ impl Meetings {
         if disabled { return; }
         recovery.retain(|vendor, _| vendors.contains(&vendor.as_str()));
         instances.retain(|vendor, _| vendors.contains(&vendor.as_str()));
+        let syncing = (slot != 0).then(|| self.calendar_sync.lock().unwrap());
+        if !self.sync_active(slot) { return; }
         if slot != 0 && vendors == ["apple"] {
             let report = apple::refresh(&zone, false, false, false);
             let failed = report["stage"] != "ready";
@@ -785,7 +809,7 @@ impl Meetings {
                     .stdout(Stdio::piped());
                 if slot != 0 && !calendar::available(&service) { return; }
                 Self::select_service(&mut command, slot, &zone);
-                match run_bounded_line(command, CALENDAR_SYNC_DEADLINE, |_| {}) {
+                match run_until(command, CALENDAR_SYNC_DEADLINE, || self.sync_active(slot), |_| {}) {
                     Ok((status, output)) => {
                         let report = serde_json::from_slice::<CalendarSyncStatus>(&output);
                         match report {
@@ -810,6 +834,7 @@ impl Meetings {
         } else if !vendors.is_empty() {
             eprintln!("[richos] meeting notes: no calendar sync in this build; keeping the last known calendar status");
         }
+        drop(syncing);
         let guard = self.calendar_commit.lock().unwrap();
         {
             let inner = self.inner.lock().unwrap();
@@ -1117,6 +1142,7 @@ impl Meetings {
             // the first explicit read. Opening the page reads and claims it.
             return_to_calendar: inner.return_to_calendar,
             calendar_managed: inner.help.calendar_slot != 0,
+            calendar_reselect_apple: inner.help.calendar_reselect_apple,
             calendar_can_edit: inner.help.calendar_can_edit,
             calendar_edit_granted: inner.help.calendar_edit_granted || inner.help.calendar_can_edit,
             calendar_recovery: inner.calendar_recovery.iter().flat_map(|(vendor, accounts)| {
@@ -2987,7 +3013,8 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
     if enabled && m.inner.lock().unwrap().help.calendar_slot != 0 {
         return calendar::start(m, "connect");
     }
-    let actions = {
+    let gate = m.calendar_commit.lock().unwrap();
+    let (actions, slot) = {
         let mut inner = m.inner.lock().unwrap();
         if calendar::busy(&inner) { return Err("Finish signing in first.".into()); }
         if inner.calendar_accounts.is_empty() { return Err("No calendar is connected.".into()); }
@@ -3000,7 +3027,7 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
         save_preferences(&m.marker, inner.system_audio_seen, inner.monitor.paused(), help)
             .map_err(|_| "The calendar setting couldn’t be saved. Try again.".to_string())?;
         inner.help = help;
-        if enabled {
+        let actions = if enabled {
             let _wake = m.calendar_requests.send(None);
             vec![]
         } else {
@@ -3009,14 +3036,22 @@ pub fn meeting_use_calendar(app: AppHandle, enabled: bool) -> Result<MeetingStat
             inner.calendar_recovery.clear();
             inner.calendar_reconnect_failed = None;
             inner.monitor.disconnect_calendar()
-        }
+        };
+        (actions, help.calendar_slot)
     };
+    let cleanup = if !enabled && slot != 0 {
+        let _sync = m.calendar_sync.lock().unwrap();
+        let private = calendar_store::clear(&m.marker, slot);
+        private.and(calendar_store::clear_legacy(&m.corpus_root(), slot))
+    } else { Ok(()) };
+    drop(gate);
     m.apply(actions);
     m.invalidate_invites();
     m.reset_briefing();
     refresh_earlier(&app);
     m.publish_state();
     drop(app.emit("meeting-agenda-changed", ()));
+    cleanup.map_err(|_| "Calendar disconnected. Some downloaded events could not be removed.".to_string())?;
     Ok(m.state())
 }
 
@@ -3060,7 +3095,7 @@ pub fn meeting_state(app: AppHandle) -> MeetingState {
             }
             state
         }
-        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, automatic_preparation: false, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_setup: calendar::Setup::default(), calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_can_edit: false, calendar_edit_granted: false },
+        Err(_) => MeetingState { unanswered_count: 0, help_level: help_level(&app), help_choice: None, automatic_preparation: false, available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new(), calendar_accounts: vec![], calendar_setup: calendar::Setup::default(), calendar_vendor: None, apple_calendar_permission: None, calendar_off: false, calendar_connect: calendar::Connection::default(), return_to_calendar: false, calendar_managed: false, calendar_reselect_apple: false, calendar_can_edit: false, calendar_edit_granted: false },
     }
 }
 

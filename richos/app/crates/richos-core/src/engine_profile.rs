@@ -1087,8 +1087,7 @@ impl EngineProfile {
         // host-selected folders. A path in a model's brief is not a grant.
         command.env("RICHOS_APP_READ_ROOTS", serde_json::to_string(&read_roots).unwrap());
         command.env_remove("RICHOS_CALENDAR_CORPUS");
-        if let (Some(zone), Some(corpus)) = (&meetings, &self.meetings_corpus) {
-            command.env("RICHOS_CALENDAR_CORPUS", corpus);
+        if let Some(zone) = &meetings {
             match crate::meeting_notes::folder_description(&self.engine, zone) {
                 Ok(instructions) => {
                     command.arg("--append-system-prompt").arg(instructions);

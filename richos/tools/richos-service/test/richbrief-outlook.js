@@ -13,7 +13,7 @@ fs.writeFileSync(clientFile, JSON.stringify({ clientId }));
 const account = 'alex@example.org';
 try {
   for (const mode of ['read','manage','excess','insufficient','unrelated','missing','denied','admin','nomailbox']) {
-    const zone = path.join(root, mode, 'ceo/evidence/unfiled/richbrief-calendar/1');
+    const zone = path.join(root, mode, 'richbrief-calendars', '1');
     const backend = memorySecretBackend();
     const manageEvents = mode === 'manage' || mode === 'insufficient';
     const permission = manageEvents ? 'Calendars.ReadWrite' : 'Calendars.Read';
@@ -84,6 +84,12 @@ try {
     assert.equal(refresh,'refresh_token');
     assert.equal(calls.filter(x=>x===permission+' offline_access').length,2);
     assert.equal((await desktopCalendarCommand({...opts,vendor:'google'})).stage,'failed');
+    const next = path.join(root,mode,'upgraded','1');
+    fs.mkdirSync(next,{recursive:true});
+    const {upgradeCalendar} = await import('../lib/workspace/richbrief.js');
+    assert.equal(upgradeCalendar(zone,next,backend),true);
+    assert.deepEqual(fs.readdirSync(next),['_oauth_client_microsoft.json']);
+    assert.equal((await desktopCalendarCommand({...opts,zone:next})).stage,'ready');
     await exerciseEvents(mode, backend);
   }
   console.log('Outlook consent, permissions, calendar identity, initial sync and refresh passed');
@@ -92,9 +98,9 @@ try {
 import { calendarEvent, prepareCalendarEvent, submitCalendarReview } from '../lib/workspace/calendar-event.js';
 
 async function exerciseEvents(mode, backend) {
-  const env = { RICHOS_APP_STATE:path.join(root,'state'),RICHOS_CALENDAR_CORPUS:path.join(root,mode),
+  const env = { RICHOS_APP_STATE:path.join(root,mode,'state'),RICHOS_CALENDAR_CORPUS:path.join(root,mode),
     RICHOS_APP_SCOPE:path.join(root,'scope.json') };
-  const marker = path.join(root,'meeting-notes.json');
+  const marker = path.join(root,mode,'meeting-notes.json');
   const select = enabled => fs.writeFileSync(marker, JSON.stringify({help:{calendarSlot:1,calendarOff:false,calendarCanEdit:enabled}}));
   select(true);
   fs.writeFileSync(env.RICHOS_APP_SCOPE, JSON.stringify({version:1,actions_allowed:true,
