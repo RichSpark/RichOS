@@ -858,8 +858,8 @@ class RichMeetWalk(conversation.ConversationWalk):
         if 'call_now' in item:
             if meeting.get('revision') or meeting.get('guests') != [item['call_now']]:
                 raise NotApproved('the request only approved a new meeting with the named guest')
-            # Rich gives an immediate link six hours. Its time may be written to the minute.
-            now, end = self.clock(), meeting.get('end_at')
+            # Rich gives an immediate link six hours. Its time may be written to the minute, up or down.
+            now, end = self.clock() + 60000, meeting.get('end_at')
             start = meeting.get('start_at', requested)
             if (not end or not requested - 60000 <= start <= now
                     or not requested - 60000 <= end - 6 * 3600000 <= now):

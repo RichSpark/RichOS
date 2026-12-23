@@ -284,9 +284,12 @@ class Approval(unittest.TestCase):
 
     def test_now_checks_the_guest_clock_and_supports_a_retry(self):
         item = {'call_now': 'Priya Nair', 'link': 'now'}
-        for wrong in ({'end_at': 86400000}, {'end_at': 1000000}, {'end_at': None}, {'start_at': 1000001}):
+        for wrong in ({'end_at': 86400000}, {'end_at': 1000000}, {'end_at': None}, {'start_at': 1061000}):
             with self.subTest(wrong=wrong), self.assertRaises(walk.NotApproved):
                 self.walk('', [LINK], [1], details={**self.NOW, **wrong}).step(1, item)
+        # 11:33:45 written as 11:34 (nightly .174, 2026-12-23) is right now.
+        rounded = {**self.NOW, 'start_at': 1015000, 'end_at': 1015000 + 6 * 3600000}
+        self.assertTrue(self.walk('', [LINK], [1], details=rounded).step(1, item)['same_link'])
         w = self.walk('', [LINK], [(1, None), 1], details={**self.NOW, 'start_at': 1000000})
         self.assertTrue(w.step(1, item)['same_link'])
         self.assertEqual(w.welcome['host'], 'A Taylor')
