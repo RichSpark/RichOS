@@ -1747,11 +1747,14 @@
         move ? ["Move","Move event","Don’t move","moved"] : ["Change","Save changes","Don’t change","saved"];
       const question = rename && !moving ? "Rename " + title + (relocate ? " and change where it is" : "") : verb + " " + title;
       const when = calendarWhen(event).join(", ");
+      const location = (event.location || "").trim();
+      const where = location && !/^(?:https:\/\/)?meet\.richos\.ceo\/\S+$/i.test(location) ? ", in " + location : "";
       const notify = guests.join(", "), nobody = who + " wasn’t asked to notify anyone.";
       const done = create ? "Created. " + title + " is on " + when + "." :
         cancel ? "Canceled. " + title + " is off your calendar." :
         move ? "Moved. " + title + " is now " + when + "." :
-        "Saved. The event is now " + (event.title || title) + (event.location ? ", in " + event.location : "") + ".";
+        moving ? "Saved. " + (event.title || title) + " is now " + when + where + "." :
+        "Saved. The event is now " + (event.title || title) + where + ".";
       const ask = stage === "review" || stage === "stale";
       let state, recover = false;
       if (stage === "review") lead(question + "? Nothing changes until you approve.");
