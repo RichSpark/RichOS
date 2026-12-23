@@ -2,6 +2,35 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.17-nightly.20261223.173
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261223.173)
+
+- Added asking Rich to rename a RichMeet meeting; the link, the time and the opening stay the same
+- Added an Open RichBrief settings button under your RichMeet link when you ask Rich to invite your guests and he can't because no calendar is connected or he may only read it; once you change that, ask him to try the invitation again
+- Added a sentence to new Google and Outlook invitations telling guests that the RichMeet link opens the video call in their browser, which you see before you approve
+- Changed where RichBrief keeps events it downloads from your calendar: in RichOS's own private folder on your Mac instead of with your company's records; Disconnect and Change calendar now delete them and leave your notes and recordings alone
+- Changed Apple Calendar in RichBrief to need one step after this update: if you had it connected, choose it once more in RichBrief settings
+- Improved how Rich talks about RichMeet meetings: he asks "Shall I create this meeting?", tells you "Your meeting link is ready" and sticks to one name for your time zone
+- Improved Rich's replies when you create, move or cancel a RichMeet meeting or ask for its link: he no longer brings up a missing calendar you didn't ask about
+- Improved setting up another RichMeet meeting: Rich takes your name from one that is still open instead of asking for it again
+- Improved canceling a RichMeet meeting so Rich names the guests who still need to hear it from you
+- Improved Rich's list of your RichMeet meetings to give the start time too for meetings you set up or move from now on
+- Improved the preview of a picture opening to warn you that its edges may be cut off in a guest's window
+- Improved RichBrief's call prompt to show the name of the RichMeet meeting Rich just opened for you instead of only the browser's name
+- Improved the message about the daily limit on new RichMeet hosts to say when you can try again
+- Fixed RichOS restarting for an update in the middle of a call it had noticed, a recording or RichBrief's work on your notes; it now waits until that is done
+- Fixed Rich sometimes leaving out your RichMeet meetings when you ask which calls or meetings are coming up; he now lists them along with your calendar events, even when no calendar is connected
+- Fixed Rich listing RichMeet meetings that had already ended and giving you their dead links; he now checks which ones are still open first
+- Fixed Rich giving an end time you never set, six hours later, for a RichMeet meeting you start right away
+- Fixed guests seeing the meeting's name as a note from you when you asked for no opening; they now get a simple welcome with your name and the meeting's name
+- Fixed Rich offering to invite your RichMeet guests before checking that your calendar lets him; if an invitation can't be prepared, he still gives you the link
+- Fixed a job Stu finished himself still showing as starting after Rich gave you the result
+- Fixed RichOS and RichDoctor not recognizing an expired Claude sign-in; RichOS now sends you to Settings, Claude accounts to sign in again instead of saying it can't tell why Rich stopped
+- Fixed finished replies in the RichConnect app showing a line of code where Rich needs you to connect a calendar or review a calendar change; they now tell you to do it in RichOS on your Mac
+- Fixed the call prompt sometimes naming the wrong app when you were on a call in Safari
+- [technical] Fixed conversations started before an update still missing what it taught Rich and Stu when Claude Code is opened through a chain of links on your Mac
+
 ## 1.3.17-nightly.20261223.171
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261223.171)
