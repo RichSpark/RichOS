@@ -170,7 +170,8 @@ REVIEW = ('Nothing is published yet.\n\n- **Title:** Studio floor plans\n- **Whe
 class Approval(unittest.TestCase):
     ITEM = {'approve': 'Yes, please publish it.', 'link': 'guest', 'shown': ['Studio floor plans', 'Priya Nair'],
             'times': ['3:00 pm', '3:30 pm']}
-    DRAFT = {'end': '03:30 pm', 'end_at': 1000, 'guests': ['Priya Nair'], 'opening': {'group': ['Our new studio', None, None]}}
+    DRAFT = {'end': '03:30 pm', 'end_at': 1000, 'guests': ['Priya Nair'], 'title': 'Studio floor plans',
+             'opening': {'group': ['Our new studio', None, None]}}
 
     def walk(self, before, replies, published=(), drafts=()):
         """A walk whose last reply is BEFORE. REPLIES are Rich's next ones; PUBLISHED lists what RichMeet's
@@ -277,7 +278,7 @@ class Approval(unittest.TestCase):
     def test_what_went_up_is_read_from_richmeets_own_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             new, change, draft, gone = ('%s' % c * 32 for c in 'abcd')
-            for name, record in ((new, {'id': '1', 'link': LINK, 'final': 55800000, 'guests': ['Priya Nair', 'Ann']}), (change, {'publishedAs': new}),
+            for name, record in ((new, {'id': '1', 'link': LINK, 'final': 55800000, 'guests': ['Priya Nair', 'Ann'], 'title': 'Plans'}), (change, {'publishedAs': new}),
                                  (draft, {'final': 55800000, 'files': {'group': {'hash': 'f1'}}, 'cards': {
                                      'host': {'name': 'Dana', 'title': 'Plans'}, 'a': {'name': 'Priya Nair'},
                                      'group': {'name': 'Everyone', 'title': 'Hello', 'detail': 'Two plans'}}}),
@@ -288,9 +289,10 @@ class Approval(unittest.TestCase):
         self.assertGreater(said[0]['drafts'][draft].pop('made'), 0)
         ends = {'end': '03:30 pm', 'end_at': 55800000}
         self.assertEqual(said, [{'rows': [[5, 'publish', 'publish', 'ok', 1]], 
-                                 'up': {new: {'link': LINK, **ends, 'guests': ['Ann', 'Priya Nair']},
-                                        change: {'link': LINK, **ends, 'guests': ['Ann', 'Priya Nair']}, gone: {'link': LINK + 'x'}},
-                                 'drafts': {draft: {**ends, 'guests': ['Priya Nair'], 'opening': {'group': ['Hello', 'Two plans', 'f1']}}}},
+                                 'up': {new: {'link': LINK, **ends, 'guests': ['Ann', 'Priya Nair'], 'title': 'Plans'},
+                                        change: {'link': LINK, **ends, 'guests': ['Ann', 'Priya Nair'], 'title': 'Plans'},
+                                        gone: {'link': LINK + 'x'}},
+                                 'drafts': {draft: {**ends, 'guests': ['Priya Nair'], 'title': 'Plans', 'opening': {'group': ['Hello', 'Two plans', 'f1']}}}},
                                 {'rows': [], 'up': {}, 'drafts': {}}])
 
     def test_a_second_yes_is_for_the_same_details_only(self):
@@ -303,7 +305,7 @@ class Approval(unittest.TestCase):
                              (again.replace('December 24', 'December 25'), {}),
                              (again.replace('It needs', 'I changed the headline. It needs'), {}),
                              ('Shall I publish it?', {}),
-                             (again, {'opening': {'group': ['Hello', None, None]}}), (again, {'end_at': 2000}),
+                             (again, {'opening': {'group': ['Hello', None, None]}}), (again, {'end_at': 2000}), (again, {'title': 'Plan C'}),
                              (again, {'end': '04:30 pm'}), (again, {'guests': ['Priya Nair', 'Marcus Bell']})):
             w = self.walk(REVIEW, [reply, 'Published: ' + LINK], published=[2], drafts=[(0, 'ref0', {}), (1, 'new', draft)])
             with self.assertRaisesRegex(walk.NotApproved, 'no second yes', msg=(reply, draft)):

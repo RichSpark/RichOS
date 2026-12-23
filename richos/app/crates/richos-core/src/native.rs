@@ -2374,11 +2374,14 @@ fn native_app_message_ids(path:&Path)->Result<std::collections::HashSet<String>,
 // Anthropic names the executable after the version. Homebrew names the
 // Caskroom directory after it. npm links to the bin declared by the package.
 fn launcher_version(bin: &Path) -> Option<String> {
-    let linked = std::fs::read_link(bin).ok();
-    let path = match &linked {
-        Some(target) => bin.parent()?.join(target),
-        None => bin.to_path_buf(),
-    };
+    let mut path = bin.to_path_buf();
+    let mut hops = 0;
+    while let Ok(target) = std::fs::read_link(&path) {
+        // A wrapper may point at the installer's link. Bound loops and long chains.
+        if hops == 8 { return None }
+        path = path.parent()?.join(target);
+        hops += 1;
+    }
     let parent = path.parent()?;
     if parent.ends_with("versions") {
         return Some(path.file_name()?.to_str()?.to_owned());
@@ -2392,7 +2395,8 @@ fn launcher_version(bin: &Path) -> Option<String> {
     } else if path.ends_with("@anthropic-ai/claude-code/cli.js") {
         (parent, "cli.js")
     } else {
-        return linked?.file_name()?.to_str().map(str::to_owned);
+        if hops == 0 { return None }
+        return path.file_name()?.to_str().map(str::to_owned);
     };
     let manifest = package.join("package.json");
     let metadata = manifest.symlink_metadata().ok()?;
@@ -8001,6 +8005,28 @@ printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"remaini
         let link = fixture_root().join(uuid::Uuid::new_v4().to_string());
         std::os::unix::fs::symlink("../share/claude/versions/2.1.356", &link).unwrap();
         assert!(supports_prompt_snapshot(&link));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_args_follow_short_launcher_chains_and_stop_at_the_limit() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        let root = fixture_root().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let link = root.join("bin/claude");
+        symlink("../active", &link).unwrap();
+        symlink("Caskroom/claude-code/2.1.352/claude", root.join("active")).unwrap();
+        assert!(supports_prompt_snapshot(&link));
+        fs::remove_file(root.join("active")).unwrap();
+        symlink(&link, root.join("active")).unwrap();
+        assert!(!supports_prompt_snapshot(&link));
+        symlink("versions/2.1.356", root.join("1")).unwrap();
+        for n in 2..=9 {
+            let path = root.join(n.to_string());
+            symlink((n - 1).to_string(), &path).unwrap();
+            assert_eq!(supports_prompt_snapshot(&path), n <= 8, "chain length {n}");
+        }
     }
 
     #[cfg(unix)]

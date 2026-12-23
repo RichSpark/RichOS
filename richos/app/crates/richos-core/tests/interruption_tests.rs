@@ -325,3 +325,40 @@ fn an_oauth_token_anthropic_refuses_is_a_sign_in_to_renew() {
     let reason = "cognition protocol: \"Failed to authenticate. API Error: 401 OAuth access token is invalid.\"";
     assert_eq!(classify(reason), InterruptionCause::NotSignedIn);
 }
+
+#[test]
+fn revoked_or_expired_claude_sign_in_points_to_accounts_without_retry() {
+    // The first result was observed during the December 23 candidate walk.
+    for result in [
+        "Failed to authenticate: OAuth token revoked. Log in again.",
+        "OAuth token revoked · Please run /login",
+        "OAuth refresh token is no longer valid; run /login to re-authenticate",
+        "Login expired · Please run /login",
+        "Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile",
+        "Login expired · Sign in again to continue",
+        "Login reached its time limit · Please run /login",
+        "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login`",
+        "Failed to authenticate: this login reached its time limit · Sign in again to continue",
+        "Session expired. Please run /login to sign in again.",
+        "Your session has expired. Please run /login to sign in again.",
+    ] {
+        let cause = classify(&format!("cognition protocol: {result:?}"));
+        assert_eq!(cause, InterruptionCause::NotSignedIn, "{result}");
+        assert!(cause.ceo_message().contains("Claude accounts"));
+        assert!(!cause.offers_retry());
+    }
+}
+
+#[test]
+fn sign_in_hints_do_not_override_other_failures() {
+    for reason in [
+        "Failed to authenticate: OAuth token revoked. Set CLAUDE_CODE_OAUTH_TOKEN to a new token",
+        "Check your network connection, or run /login",
+        "Log in again.",
+        "Your session has expired. Please reauthenticate.",
+        "Failed to authenticate: OAuth session expired and could not be refreshed",
+    ] {
+        assert_eq!(classify(reason), InterruptionCause::Unknown, "{reason}");
+    }
+    assert_eq!(classify("Invalid API key · Please run /login"), InterruptionCause::CredentialRejected);
+}

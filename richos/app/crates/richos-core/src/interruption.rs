@@ -76,7 +76,23 @@ use crate::upstream::TurnLoss;
 /// `CLAUDE_CODE_OAUTH_TOKEN` set to a token Anthropic does not know: *"Failed to authenticate.
 /// API Error: 401 OAuth access token is invalid."* Until then it fell to
 /// [`InterruptionCause::Unknown`] and its retry control, for a state only a new sign-in clears.
-const VENDOR_NOT_SIGNED_IN: [&str; 2] = ["Not logged in", "OAuth access token is invalid"];
+/// Claude Code 2.1.356 distinguishes a revoked account session from a revoked
+/// environment token. Match the sign-in instructions, never just "/login".
+const VENDOR_NOT_SIGNED_IN: &[&str] = &[
+    "Not logged in",
+    "OAuth access token is invalid",
+    "Failed to authenticate: OAuth token revoked. Log in again.",
+    "OAuth token revoked · Please run /login",
+    "OAuth refresh token is no longer valid; run /login to re-authenticate",
+    "Login expired · Please run /login",
+    "Login expired · Run /login to sign in again",
+    "Login expired · Sign in again to continue",
+    "Login reached its time limit · Please run /login",
+    "Failed to authenticate: this login reached its time limit and cannot be renewed.",
+    "Failed to authenticate: this login reached its time limit · Sign in again to continue",
+    "Session expired. Please run /login to sign in again.",
+    "Your session has expired. Please run /login to sign in again.",
+];
 
 /// RichOS's own words when the child ended mid-turn and Claude Code's `auth status` then said
 /// nobody is signed in (`native.rs`, [`crate::native::CHILD_EXIT_SIGNED_OUT`]). Ours, so it is

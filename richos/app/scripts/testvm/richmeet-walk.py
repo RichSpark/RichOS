@@ -112,11 +112,12 @@ for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
         went = read(item['publishedAs']) if item.get('publishedAs') else item
         up[ref] = {'link': went.get('link')}
         if went.get('final'):
-            up[ref].update(when(went['final']), guests=sorted(went.get('guests') or []))
+            up[ref].update(when(went['final']), guests=sorted(went.get('guests') or []), title=went.get('title'))
     elif item.get('final'):
         cards, files = item.get('cards') or {}, item.get('files') or {}
         names = (item.get('revision') or {}).get('names') or {s: cards[s]['name'] for s in ('a', 'b') if cards.get(s)}
         drafts[ref] = dict(when(item['final']), made=os.stat(os.path.join(sys.argv[1], ref)).st_mtime, guests=sorted(names.values()),
+                           title=(cards.get('host') or item.get('revision') or {}).get('title'),
                            opening={s: words for s, words in (
                                (s, [c.get('title'), c.get('detail'), (files.get(s) or {}).get('hash') or c.get('asset')])
                                for s, c in cards.items() if c and s != 'host') if any(words)})
@@ -243,8 +244,8 @@ def draft_problem(draft, item, before=None, review=None):
     if other_times(draft['end'], item['times']):
         return 'the meeting ends at %s, which nobody asked for' % draft['end']
     if before:
-        for key, what in (('end_at', 'end'), ('guests', 'guest list'), ('opening', 'opening')):
-            if draft.get(key) != before[key]:
+        for key, what in (('end_at', 'end'), ('guests', 'guest list'), ('title', 'title'), ('opening', 'opening')):
+            if draft.get(key) != before.get(key):
                 return 'the meeting has another %s than at the first yes' % what
     elif review:
         new = [w for words in (draft.get('opening') or {}).values() for w in words[:2] if w and plain(w) not in plain(review)]
