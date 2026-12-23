@@ -848,6 +848,29 @@ class NoticesBelongToTheirConversation(unittest.TestCase):
         closed = self.escalate(self.acme, "ack", alarm, "--disposition", "Repaired; the next scheduled run is healthy.")
         self.assertEqual(closed.returncode, 0, closed.stderr)
 
+    def test_the_disk_notice_names_no_folder_of_another_conversation(self):
+        """The scheduled cleanup's result is one file for the whole Mac, and the notice copied the
+        first failure, with the path of the workspace it was in, into every conversation."""
+        state, agents = self.root / "home/.claude/state", self.root / "home/Library/LaunchAgents"
+        state.mkdir(parents=True)
+        agents.mkdir(parents=True)
+        for name in ("disk-watchdog", "scratch-reaper"):
+            (agents / f"com.richos.{name}.plist").touch()
+        workspace = "/fixture/Globex: launch plan/worktree"
+        (state / "scratch-reaper-state.json").write_text(json.dumps(
+            {"source": "launchd", "outcome": "unresolved", "last_apply_epoch": time.time(), "roots": [workspace],
+             "unresolved": [{"scope": workspace, "class": "deletion", "count": 1,
+                             "cause": f"1 deletion(s) failed, e.g. {workspace}/x: Permission denied"}]}))
+        told = self.turn_end(dict(self.acme, CLAUDE_CONFIG_DIR=str(self.root / "home/.claude")))
+        self.assertIn("cleanup has not recovered: 1 deletion(s) failed", told)
+        self.assertNotIn("Globex", told)
+        self.assertNotIn("/fixture", told)
+        terminal = subprocess.run(["/bin/bash", str(ENGINE / "scripts/hooks/notice-disk-alert.sh")],
+                                  input=json.dumps({"hook_event_name": "Stop", "session_id": "terminal-1",
+                                                    "cwd": str(self.coordination)}),
+                                  env=self.terminal, text=True, capture_output=True, timeout=60).stdout
+        self.assertIn(workspace, terminal)
+
     def test_a_job_waiting_in_line_stops_only_its_own_conversations_turn_end(self):
         """The waits of ~/.richos-waits are one folder for the whole Mac: a terminal teammate's
         wait for the test VM refused the turn end of every app conversation, by name."""

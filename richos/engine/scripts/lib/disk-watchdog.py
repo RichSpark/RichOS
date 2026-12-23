@@ -716,6 +716,15 @@ _MEASURE = re.compile(r"(?<![\w/.\-])\d+(?:\.\d+)?(?:\s?[KMGTP]?i?B\b)?(?![\w/\-
 _ENTRY_WORD = re.compile(r"\bentr(?:y|ies)\b")
 
 
+def shown_problem(problem):
+    """A cleanup problem as the alert block names it. In the RichOS app the block is read by
+    every conversation, and the folder a failure is in may be another company's workspace: there
+    it says what failed on this Mac and names no folder. The cleanup alarm keeps the whole text."""
+    if not os.environ.get("RICHOS_APP_STATE"):
+        return problem
+    return re.sub(r"^/.*: (?=\d+ |the last healthy run )", "", _EXAMPLE_TAIL.sub("", problem), flags=re.S)
+
+
 def finding_key(problems):
     """WHAT FAILED, NEVER HOW MUCH OF IT: the identity of an unresolved cleanup result.
 
@@ -1422,7 +1431,7 @@ def main():
             lines.append("")
             lines.append("  CLEANUP HAS NOT RECOVERED: %s%s. Owner action: %s. Detail: %s "
                          "--verbose and %s"
-                         % (cleanup_problems[0][:160],
+                         % (shown_problem(cleanup_problems[0])[:160],
                             "" if len(cleanup_problems) == 1
                             else " (+%d more)" % (len(cleanup_problems) - 1),
                             "escalation %s" % assoc["id"] if assoc and assoc.get("id")
