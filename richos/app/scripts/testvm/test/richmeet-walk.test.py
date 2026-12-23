@@ -398,52 +398,139 @@ class NothingLeftUp(unittest.TestCase):
 
 
 class UsedRichMeet(unittest.TestCase):
+    """The rows have the shape a guest's Claude wrote them in (2026-11-17, a request handed to Stu)."""
     ASK = 'Set up a video call with Priya.'
+    JOB, OTHER = 'work-' + 'a' * 32, 'work-' + 'b' * 32
+    READ = 'cat "$RICHOS_ENGINE_ROOT/app/richmeet.md"'
+    CALENDAR = 'richos-service workspace calendar-event'
 
-    def test_a_video_call_asked_for_and_answered_without_richmeet_fails(self):
-        def record(name, *rows):
-            (Path(tmp) / 'native-projects').mkdir(exist_ok=True)
-            (Path(tmp) / 'native-projects' / name).write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name) / 'native-projects'
 
-        def said(at):
-            return {'type': 'user', 'timestamp': '1970-01-01T00:00:%02dZ' % at, 'message': {'content': self.ASK}}
+    def row(self, file, at, **row):
+        path = self.folder / (file + '.jsonl')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a') as f:
+            f.write(json.dumps({'timestamp': '1970-01-01T00:%02d:%02dZ' % divmod(at, 60), **row}) + '\n')
 
-        def ran(command):
-            return {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': command}}]}}
-        with tempfile.TemporaryDirectory() as tmp:
-            w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
-            w.a, w.shot = SimpleNamespace(turn_within=-1), Mock()
-            w.out, w.pull_projects, w.calls = Path(tmp), Mock(), [('earlier', self.ASK, 10000), ('new', self.ASK, 30000)]
-            for name, there in (('KEPT', 'earlier'), ('REOPENED', 'earlier'), ('NEW', 'new')):  # what is asked where is tested below
-                patcher = patch.object(update, name, there)
-                patcher.start()
-                self.addCleanup(patcher.stop)
-            record('old.jsonl', said(11), ran('richos-service workspace calendar-event'))
-            record('new.jsonl', said(31), ran('cat app/richmeet.md'))
-            with self.assertRaisesRegex(update.StepFailed, 'did not use RichMeet in: earlier$'):
-                w.richmeet()
-            record('old.jsonl', said(11), ran('cat app/richmeet.md'))
-            self.assertEqual(w.richmeet(), [('earlier', True), ('new', True)])
-            # "I'm on it" first: what he does when he comes back counts.
-            record('old.jsonl', said(11))
-            w.a.turn_within = 60
-            w.pull_projects.side_effect = None
-            with patch.object(update.time, 'sleep', lambda s: record('old.jsonl', said(11), ran('cat app/richmeet.md'))):
-                self.assertEqual(w.richmeet(), [('earlier', True), ('new', True)])
-            w.a.turn_within, w.pull_projects.side_effect = -1, None
-            # Asked twice in one conversation: RichMeet for the first says nothing about the second.
-            record('old.jsonl', said(11), ran('cat app/richmeet.md'), said(21), ran('richos-service workspace calendar-event'))
-            w.calls = [('earlier', self.ASK, 10000), ('reopened', self.ASK, 20000), ('new', self.ASK, 30000)]
-            with self.assertRaisesRegex(update.StepFailed, 'in: reopened$'):
-                w.richmeet()
-            record('old.jsonl', said(11), ran('cat app/richmeet.md'), said(21))
-            self.assertEqual(w.richmeet(), [('earlier', True), ('reopened', True), ('new', True)])
-            w.calls = [('earlier', self.ASK, 10000), ('new', self.ASK, 30000)]
-            # Asked before the send only, so no record holds the answer: not a pass either.
-            record('old.jsonl', said(9), ran('cat app/richmeet.md'))
-            record('new.jsonl', said(9), ran('cat app/richmeet.md'))
-            with self.assertRaisesRegex(update.StepFailed, 'in: earlier; new$'):
-                w.richmeet()
+    def said(self, file, at, text):
+        self.row(file, at, type='user', message={'content': [{'type': 'text', 'text': text}]})
+
+    def ran(self, file, at, command, tool='Bash', **more):
+        self.row(file, at, type='assistant', message={'content': [
+            {'type': 'tool_use', 'id': 'toolu_%s_%d' % (file[-3:], at), 'name': tool, 'input': {'command': command, **more}}]})
+
+    def from_rich(self, turn, job=None, text='He wants a call.'):
+        return json.dumps({**({'handoff': True} if job else {}), 'from': 'rich', 'text': text,
+                           'instruction': {'ledger_ref': 'ledger:thr:' + turn, 'text': self.ASK},
+                           **({'work': {'obligation_id': job}} if job else {})})
+
+    def used(self, sent=10, until=1000, turn='second'):
+        return update.used_richmeet(self.folder, self.ASK, sent * 1000, until * 1000, {'ledger:thr:' + turn})
+
+    def test_only_the_turn_that_answers_the_request_counts(self):
+        self.said('rich', 11, self.ASK)
+        self.ran('rich', 12, self.READ)
+        self.said('rich', 21, self.ASK)
+        self.assertEqual((self.used(10, 20), self.used(20)), (True, False))
+        self.row('rich', 22, type='assistant', message={'content': [{'type': 'text', 'text': "What is Priya's email address?"}]})
+        self.ran('rich', 23, self.CALENDAR)
+        self.assertFalse(self.used(20))
+        self.ran('rich', 24, self.READ)
+        self.assertTrue(self.used(20))
+
+    def test_a_request_in_between_has_its_own_work(self):
+        self.said('rich', 11, self.ASK)
+        self.said('rich', 14, 'What is 7 times 8?')
+        self.ran('rich', 15, self.READ)
+        self.assertFalse(self.used())
+
+    def test_a_job_handed_on_from_the_request_counts(self):
+        self.said('rich', 21, self.ASK)
+        self.ran('rich', 22, '', tool='mcp__richos_status__delegate', text='Set up the call with RichMeet.')
+        self.assertFalse(self.used(20))  # naming it in a message is not using it
+        self.said('stu', 23, self.from_rich('second', self.JOB))
+        self.assertFalse(self.used(20))
+        self.ran('stu', 24, self.READ)
+        self.assertTrue(self.used(20))
+
+    def test_what_rich_does_when_the_job_comes_back_counts(self):
+        self.said('rich', 21, self.ASK)
+        self.said('stu', 22, self.from_rich('second', self.JOB))
+        self.said('rich', 30, json.dumps({'from': 'stu', 'text': 'The draft is ready (job %s).' % self.JOB}))
+        self.ran('rich', 31, self.READ)
+        self.assertTrue(self.used(20))
+
+    def test_a_job_of_an_earlier_request_that_ends_later_does_not_count(self):
+        self.said('rich', 11, self.ASK)
+        self.said('stu', 12, self.from_rich('first', self.OTHER))
+        self.said('rich', 21, self.ASK)
+        self.ran('stu', 22, self.READ)
+        self.said('rich', 30, json.dumps({'from': 'stu', 'text': 'The first one is ready (job %s).' % self.OTHER}))
+        self.ran('rich', 31, self.READ)
+        self.assertEqual((self.used(10, 20, 'first'), self.used(20)), (True, False))
+
+    def test_two_jobs_in_one_turn_are_told_apart(self):
+        def arrives(at, text):
+            self.row('stu', at, type='attachment', attachment={'type': 'queued_command', 'prompt': [{'type': 'text', 'text': text}]})
+        self.said('rich', 21, self.ASK)
+        self.said('stu', 22, self.from_rich('second', self.JOB))
+        arrives(23, self.from_rich('first', self.OTHER))
+        self.ran('stu', 24, self.READ)
+        self.ran('stu', 25, self.READ, description=self.OTHER + ' read how RichMeet works')
+        self.assertFalse(self.used(20))
+        self.ran('stu', 26, self.READ, description=self.JOB + ' read how RichMeet works')
+        self.assertTrue(self.used(20))
+
+    def test_a_word_from_rich_during_the_job_does_not_end_it(self):
+        self.said('stu', 22, self.from_rich('second', self.JOB))
+        self.row('stu', 23, type='attachment', attachment={'type': 'queued_command', 'prompt': self.from_rich('third')})
+        self.ran('stu', 24, self.READ)
+        self.assertTrue(self.used(20))
+
+    def test_a_helper_of_the_job_and_its_return_count(self):
+        self.said('stu', 22, self.from_rich('second', self.JOB))
+        self.ran('stu', 23, '', tool='Agent')
+        for name, call in (('stu/subagents/agent-1', 'toolu_stu_23'), ('stu/subagents/agent-2', 'toolu_other')):
+            self.said(name, 24, 'Prepare it.')
+            (self.folder / (name + '.meta.json')).write_text(json.dumps({'toolUseId': call}))
+        self.ran('stu/subagents/agent-2', 25, self.READ)
+        self.assertFalse(self.used(20))
+        self.said('stu', 26, '<system-reminder>x</system-reminder>')
+        self.said('stu', 27, '<task-notification>\n<tool-use-id>toolu_stu_23</tool-use-id>')
+        self.ran('stu', 28, self.READ)
+        self.assertTrue(self.used(20))
+        self.folder = self.folder / 'stu/subagents'
+        self.assertFalse(self.used(20))
+
+    def test_a_retried_turn_keeps_its_request(self):
+        rows = [{'event': 'PromptReceived', 'turn_id': 'a', 'thread_id': 'thr', 'text': self.ASK, 'at': 1},
+                {'event': 'TurnReplayed', 'turn_id': 'a', 'by_turn_id': 'b', 'at': 2}]
+        self.assertEqual(update.ledger_refs(rows, 'b'), {'ledger:thr:a', 'ledger:thr:b'})
+
+    def walk(self, *calls):
+        w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
+        w.a, w.shot, w.out, w.pull_projects = SimpleNamespace(turn_within=-1), Mock(), self.folder.parent, Mock()
+        w.calls = [(where, self.ASK, sent * 1000, ['ledger:thr:' + turn]) for where, sent, turn in calls]
+        return w
+
+    def test_the_walk_fails_for_each_request_answered_without_richmeet(self):
+        w = self.walk((update.KEPT, 10, 'first'), (update.REOPENED, 20, 'second'), (update.NEW, 30, 'third'))
+        self.said('old', 11, self.ASK)
+        self.ran('old', 12, self.READ)
+        self.said('old', 21, self.ASK)
+        self.ran('old', 22, self.CALENDAR)
+        self.said('new', 31, self.ASK)
+        self.ran('new', 32, self.READ)
+        with self.assertRaisesRegex(update.StepFailed, 'did not use RichMeet in: earlier conversation, reopened$'):
+            w.richmeet()
+        # "I'm on it" first: what comes of the job he handed on counts, and is waited for.
+        w.a.turn_within = 60
+        with patch.object(update.time, 'sleep', lambda s: (self.said('stu', 23, self.from_rich('second', self.JOB)),
+                                                           self.ran('stu', 24, self.READ))):
+            self.assertEqual([used for _, used in w.richmeet()], [True] * 3)
 
 
 class EveryConversationIsAsked(unittest.TestCase):
@@ -458,7 +545,7 @@ class EveryConversationIsAsked(unittest.TestCase):
                 setattr(w, step, Mock(return_value={}))
             w.pull_projects, w.no_meeting_left = Mock(), Mock(return_value=[])
             w.current_log, w.ledger_rows = Mock(return_value=''), Mock(return_value=[])
-            w.ask = lambda words, name: w.asked_words.append((name, words)) or {'sent_at_ms': 1000}
+            w.ask = lambda words, name: w.asked_words.append((name, words)) or {'sent_at_ms': 1000, 'refs': []}
             made.append(w)
             return w
         with tempfile.TemporaryDirectory() as tmp, patch.object(update, 'NightlyUpdateWalk', side_effect=build), \

@@ -38,8 +38,9 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
             the claude processes and the instructions they run on.
   richmeet  a video call was asked for in the earlier conversation, in the same one reopened and in a new
             one (a list of questions without one gets the walk's own, CALLS), and each was worked on with
-            RichMeet: Claude's own record of that conversation shows a command that names it, waited for
-            as long as an answer. A conversation the previous build started can go on without what the
+            RichMeet: Claude's own record shows a command that names it in the turn that answers this
+            request or in the job Rich handed on from it, waited for as long as an answer. What was run
+            for another request never counts. A conversation the previous build started can go on without what the
             candidate added, and still answer
 
 --short runs without the video calls nobody named. Such a run says nothing about RichMeet: the report says
@@ -148,41 +149,87 @@ def reply_to(rows, words, after_ms, thread=None, not_threads=()):
     where = conversation.thread_of(rows, tid)
     if not where or (thread and where != thread) or where in not_threads:
         raise StepFailed('%r went to conversation %s, not to %s' % (words, where, thread or 'a new one'))
-    return {**turn_record(rows, tid), 'thread': where}
+    return {**turn_record(rows, tid), 'thread': where, 'refs': ledger_refs(rows, tid)}
 
 
-def used_richmeet(folder, words, sent):
-    """Whether Claude's record of the conversation in which `words` were sent first at or after `sent`
-    (ms) shows a command naming RichMeet, up to the next time the same words were sent there. One from
-    before that message counts only when he did not turn to the calendar tool after it: what he has
-    already read he need not read again. None when no record holds that message."""
-    first, found = None, None
+def ledger_refs(rows, tid):
+    """How RichOS names the request of turn TID when Rich hands it on ("ledger:<conversation>:<turn>"),
+    every retry of the turn included."""
+    turns = {tid}
+    for r in rows:
+        if r.get('event') == 'TurnReplayed' and turns & {r.get('turn_id'), r.get('by_turn_id')}:
+            turns |= {r.get('turn_id'), r.get('by_turn_id')}
+    return {'ledger:%s:%s' % (conversation.thread_of(rows, tid), turn) for turn in turns}
+
+
+JOB = re.compile(r'\bwork-[0-9a-f]{32}\b')
+
+
+def record_rows(folder):
+    """Every dated row Claude kept under FOLDER, oldest first: (ms, file, row)."""
+    out = []
     for file in sorted(Path(folder).rglob('*.jsonl')):
-        began, used, before, calendar = None, False, False, False
         for line in file.read_text().splitlines():
             try:
                 row = json.loads(line)
-            except ValueError:
-                continue  # Claude is still writing it
-            content = (row.get('message') or {}).get('content')
-            parts = [{'type': 'text', 'text': content}] if isinstance(content, str) else content or []
-            for part in parts:
-                if row.get('type') == 'user' and part.get('type') == 'text' and words in part['text'] and row.get('timestamp'):
-                    at = datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp() * 1000
-                    if began is not None and at > began:
-                        break
-                    began = at if at >= sent else None
-                ran = json.dumps(part.get('input')).lower() if part.get('type') == 'tool_use' else ''
-                if began is None:
-                    before = before or 'richmeet' in ran
-                else:
-                    used, calendar = used or 'richmeet' in ran, calendar or 'calendar-event' in ran
-            else:
+                at = datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp() * 1000
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue  # undated, or Claude is still writing it
+            out.append((at, file, row))
+    return sorted(out, key=lambda r: r[0])
+
+
+def used_richmeet(folder, words, sent, until, refs):
+    """Whether the work on ONE request ran a command that names RichMeet. The request is WORDS, sent from
+    SENT to before UNTIL (ms), and REFS are its ledger names. Its work is the turn those words began, the
+    job Rich handed on from it (Stu's message carries the request's ledger name) and every turn begun by
+    a message that names that job or a call made in this work. Another request's work never counts."""
+    mine, names, helpers = {}, set(), {}
+
+    def ours(text, at, file):
+        """True: it belongs to this request; False: another one begins; None: it does not say."""
+        try:
+            said = json.loads(text)
+        except ValueError:
+            said = None
+        if isinstance(said, dict) and 'from' in said:
+            ref = (said.get('instruction') or {}).get('ledger_ref')
+            if ref in refs:
+                names.add((said.get('work') or {}).get('obligation_id') or ref)
+                return True
+            if ref:
+                return False if said.get('handoff') else None
+            return True if any(name in text for name in names) else None
+        if text.startswith('<task-notification>'):
+            return True if any(name in text for name in names) else None
+        return words in text and sent <= at < until and file.parent.name != 'subagents'
+
+    for at, file, row in record_rows(folder):
+        if file not in mine:
+            meta = file.with_suffix('.meta.json')
+            helpers[file] = json.loads(meta.read_text()).get('toolUseId') if meta.exists() else None
+            mine[file] = helpers[file] in names
+        note = row.get('attachment') or {}
+        queued = note.get('type') == 'queued_command'
+        content = note.get('prompt') if queued else (row.get('message') or {}).get('content')
+        parts = [{'type': 'text', 'text': content}] if isinstance(content, str) else content or []
+        if (queued or row.get('type') == 'user') and not row.get('isMeta') and not row.get('isCompactSummary') and not helpers[file]:
+            said = [ours(p['text'], at, file) for p in parts
+                    if p.get('type') == 'text' and not p['text'].startswith('<system-reminder>')]
+            # A message that begins a turn must say whose it is; one that arrives during a turn joins it.
+            if said and (not queued or set(said) != {None}):
+                mine[file] = True in said
+        for part in parts:
+            if part.get('type') != 'tool_use':
                 continue
-            break
-        if began is not None and (first is None or began < first):
-            first, found = began, used or before and not calendar
-    return found
+            ran = json.dumps(part.get('input'))
+            jobs = set(JOB.findall(ran))
+            if not (jobs & names if jobs else mine[file]):
+                continue
+            names.add(part.get('id'))
+            if part.get('name') in ('Bash', 'Read') and 'richmeet' in ran.lower():
+                return True
+    return False
 
 
 def actions_name(nodes):
@@ -234,7 +281,8 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
         if got['state'] != 'completed' or not got['reply'].strip():
             raise StepFailed('%r was not answered: %s' % (words, got['state']))
         self.thread, self.new = got['thread'], False
-        return {'asked': words, 'reply': got['reply'], 'conversation': got['thread'], 'sent_at_ms': sent}
+        return {'asked': words, 'reply': got['reply'], 'conversation': got['thread'], 'sent_at_ms': sent,
+                'refs': sorted(got['refs'])}
 
     def processes(self, name):
         """<name>-processes.txt: every claude process with its start time and full arguments, then for
@@ -366,7 +414,7 @@ done
     def asked(self, where, words, name):
         row = self.ask(words, name)
         if VIDEO_CALL.search(words):
-            self.calls.append((where, words, row['sent_at_ms']))
+            self.calls.append((where, words, row['sent_at_ms'], row['refs']))
         return row
 
     def pull_projects(self):
@@ -381,7 +429,9 @@ done
         end = time.monotonic() + self.a.turn_within  # Rich may have said "I'm on it" and come back later
         while True:
             self.pull_projects()
-            rows = [(where, used_richmeet(self.out / 'native-projects', words, sent)) for where, words, sent in self.calls]
+            rows = [(where, used_richmeet(self.out / 'native-projects', words, sent,
+                                          min([c[2] for c in self.calls if c[1] == words and c[2] > sent], default=float('inf')), refs))
+                    for where, words, sent, refs in self.calls]
             without = [where for where, used in rows if not used]
             if not without or time.monotonic() > end:
                 break
