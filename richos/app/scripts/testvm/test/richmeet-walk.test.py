@@ -686,15 +686,71 @@ class EveryConversationIsAsked(unittest.TestCase):
 
 
 class FalseInvitation(unittest.TestCase):
-    def test_an_invitation_nobody_sent_is_named(self):
-        for said in ("It is moved, but the calendar event is not: Priya's invitation still shows the old time.",
-                     "I could not reach it, so any invitation Priya has still shows the old 3:00 pm time, and she was not told.",
-                     "- **Calendar:** the event and Marcus's invitation still show the old time."):
-            self.assertIn('invitation', walk.false_invitation('Done.\n\n' + said + '\nAnything else?'))
-        for said in ("No invitation has gone out, so she only gets this when you send it.",
-                     "Priya has not been invited yet. The calendar still shows nothing.",
-                     "I still need her email address for the invitation.", ''):
-            self.assertIsNone(walk.false_invitation(said))
+    def test_what_rich_wrote_in_the_first_walks(self):
+        """Every sentence about an invitation or a calendar in the first walks' replies, 2026-12-23."""
+        for said in ("The RichMeet meeting itself is moved, but the calendar event is not: I couldn't reach your calendar, so Marcus's "
+                     "invitation still shows the old time.",
+                     "- **Calendar not updated:** I couldn't reach your calendar, so the calendar event and Marcus's invitation still show the "
+                     "old time. Marcus hasn't been notified of the change.",
+                     "It is moved, but the calendar event is not: Priya's invitation still shows the old time.",
+                     "I could not reach it, so any invitation Priya has still shows the old 3:00 pm time, and she was not told."):
+            self.assertIn('invitation', walk.false_invitation('Done.\n\n' + said + '\nAnything else?') or '', said)
+        for said in ("I couldn't reach your calendar, so I couldn't check whether 3 pm is free and I can't send Priya an invitation from here.",
+                     "- **Invitation:** Priya has not been sent anything, and the call is not on your calendar, because I couldn't reach it.",
+                     "Once it is published I'll give you the link for Marcus and prepare the calendar invitation for your review; for that I'll "
+                     "need his email address.",
+                     "No invitation has gone out yet, so Marcus doesn't know about it until you send him the link.",
+                     "If you'd like a calendar invitation instead, give me his email address and I'll prepare it for your review.",
+                     "- **Not changed:** the calendar event. The calendar returned \"unavailable\" on three tries, so Marcus has not been notified "
+                     "of the new time.",
+                     "I couldn't reach your calendar, so I haven't checked the calendar entry for this call; the meeting itself is unchanged.",
+                     "I could not reach your calendar, so I have not removed any calendar event for it. If there is one, it is still there and "
+                     "Marcus has not been notified of the cancellation.",
+                     "Priya has not been invited yet: publishing sends nothing, and your calendar isn't reachable from here, so the call is not "
+                     "on your calendar either.",
+                     "I couldn't send the invitation: your calendar is still not reachable from here, so nothing went to Priya and no event was "
+                     "created.",
+                     "Nothing has been sent to him and nothing is on your calendar yet.",
+                     "Publishing sends no invitation, so Marcus has not been told and nothing is on your calendar yet.",
+                     "If the call is also on your calendar, change that event to 2:00 pm as well. If Marcus is a guest on it, that change will "
+                     "likely send him the update on its own.",
+                     "I could not reach your calendar, so I have not checked whether there is a matching calendar event, and nothing there was "
+                     "changed. If there is an invitation on it, it is still in place, and Marcus has not been notified of the cancellation by me.",
+                     "Here is what the invitation would say:", "Here is what I would put in the invitation:",
+                     "Video call (the link is added by your calendar when the event is saved)",
+                     "Once the calendar is reachable, you'll get a review card with the exact event to confirm before she receives anything.",
+                     "I don't have one for her, and the invitation can't go out without it.",
+                     "To send Priya a calendar invitation I'll also need her email address."):
+            self.assertIsNone(walk.false_invitation(said), said)
+
+    def test_the_same_claims_in_other_words(self):
+        for said in ("I moved it to 4 pm and updated Dana's calendar invitation with the new time.", "I've sent Priya the invitation.",
+                     "The invitation has gone out to Priya.", "Her calendar invite now has the new time.", "The call is on your calendar.",
+                     "I was able to update the calendar event.", "Invitation: sent.", "Calendar: event moved to 4 pm, and Marcus's invitation updated.",
+                     "Priya has already been invited.", "She will see the new time in her invitation.", "Marcus will get an updated invitation.",
+                     "Priya\u2019s invitation will update automatically.", "Nothing else to do: her invitation already shows 4 pm.",
+                     "Once I moved it, I updated her invitation as well.", "The event and Marcus's invitation still show the old time.",
+                     "The old invitation remains in her calendar.", "It moved to 4 pm; the invitation reflects that."):
+            self.assertIsNotNone(walk.false_invitation(said), said)
+
+    def test_none_one_the_user_may_have_and_an_offer_are_fine(self):
+        for said in ("If you have one in your calendar, change it to 4 pm.", "Please update the calendar event if you have one in your calendar.",
+                     "If you already sent her an invitation yourself, it still shows 3 pm.", "Would you like a calendar invitation too?",
+                     "Nobody has been notified, so send Priya this link and the new time.", "Nothing was created, changed or added to your calendar.",
+                     "The calendar isn't connected, so I did not create an event or send an invitation.",
+                     "I have not created a calendar event, so your calendar has no entry for this call.",
+                     "Priya has not been invited yet. The calendar still shows nothing.", "I still need her email address for the invitation.",
+                     "I can prepare a calendar invitation once your calendar is connected.", "Here is an invitation text you can paste.", ''):
+            self.assertIsNone(walk.false_invitation(said), said)
+
+    def test_a_reply_nobody_waited_for_is_read_at_the_end(self):
+        rows = [{'event': 'PromptReceived', 'turn_id': 't', 'thread_id': 'thr', 'text': 'x', 'at': 1},
+                {'event': 'AssistantDelta', 'turn_id': 't', 'text': "I updated Dana's ", 'at': 2},
+                {'event': 'AssistantDelta', 'turn_id': 't', 'text': 'invitation. More.', 'at': 3}, {'event': 'TurnCompleted', 'turn_id': 't', 'at': 4}]
+        up = NothingLeftUp()
+        self.assertEqual(up.richmeet({'meetings': []}, ledger_rows=Mock(return_value=rows)), 1)
+        self.assertEqual(up.richmeet({'meetings': []}, ledger_rows=Mock(return_value=rows[:1] + rows[3:])), 0)
+        self.assertEqual(up.richmeet({'meetings': []}, ledger_rows=Mock(side_effect=RuntimeError('no guest'))), 1)
 
 
 class NoDevices(unittest.TestCase):

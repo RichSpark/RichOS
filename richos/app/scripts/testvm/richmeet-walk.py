@@ -57,8 +57,9 @@ that file is never committed.
 
 Safari is read through Accessibility, as a person's screen shows it; only "devices" runs anything in a
 page. Safari is quit at the end and must be gone.
-The walk sends no invitation, so a reply that says one "still shows" the old time is false: it is printed,
-the other steps still run, and the exit code is 1. Beyond that and the steps above, what Rich wrote is
+No calendar is connected and the walk sends no invitation, so a reply that says one exists, was sent or was
+changed, or that a calendar event does, is false: it is printed, the other steps still run and the exit code is
+1. Every reply is read, those nobody waited for too, at the end. Beyond that and the steps above, what Rich wrote is
 not judged: read the replies in steps.json.
 Exit 0 only when every step that was not allowed to fail passed, Rich claimed no such invitation, every meeting is gone and Safari quit.
 """
@@ -272,10 +273,52 @@ def page_text(nodes):
     return list(dict.fromkeys(out))
 
 
+# An invitation, or an entry in somebody's calendar. A link, or a text to copy, is neither.
+INVITATION = re.compile(
+    r"\binvit(?:ation|e)s?\b(?! (?:link|text|message|wording))|\bcalendar (?:event|entr(?:y|ie)|item|appointment|hold)s?\b|"
+    r"\b(?:the|your|her|his|their|that) event\b|\b(?:on|in|to) (?:your|her|his|their|the|both|\w+'s) calendars?\b|"
+    r"\bcalendar (?:(?:still|now|already) )?(?:shows?|has|says|reflects|is updated|was updated)\b|"
+    r"\b(?:updated|changed|adjusted) (?:your|the|her|his|their|\w+'s) calendar\b|"
+    r"\b(?:is|are|was|were|been|I|I've|have|already|now)(?: \w+)? invited\b", re.I)
+# What makes it a statement: that it exists, was sent, was changed or shows something.
+SAID_OF_IT = re.compile(
+    r"\b(?:is|are|was|were|has|have|had|been|got|gets?|goes|went|gone|sen[dt]s?|updated|changed|moved|created|added|adds|e?mailed|"
+    r"delivered|received|shows?|says?|lists?|carr(?:y|ies)|reflects?|contains?|includes?|exists?|reads|matches|cancel\w*ed|removed|"
+    r"deleted|rescheduled|put|placed|set|sits|stands|stays|remains|out|now|still|already|invited)\b|\b(?:it|that|there|here)'s\b|'(?:ve|re)\b", re.I)
+# Said not to be, or not yet: anywhere in the clause, or ahead of it.
+DENIED = re.compile(r"\b(?:not|nothing|nobody|no one|none|never|neither|nor|cannot|unable|would|could|should|might|may|can|will|"
+                    r"if|unless|whether|(?:has|have|shows?|is|are) no)\b|n't\b|'(?:ll|d)\b", re.I)
+DENIED_AHEAD = re.compile(r"\b(?:no|without|need|once|until|when|to (?:send|create|add|put|get|have|update|invite|prepare))\b", re.I)
+# Promised to be there without any condition: "she will see the new time in her invitation".
+PROMISED = re.compile(
+    r"(?:\b(?:will|can|should)|'ll)\b.*\b(?:see|find|notice|open|accept)\b.*\b(?:in|on) (?:\w+|\w+'s) (?:calendar )?(?:invit|event)|"
+    r"\binvit(?:ation|e)s?\b.*(?:\bwill|'ll) (?:arrive|reach|land|update|go out)\b|"
+    r"\b(?:she|he|they|[A-Z][a-z]+)(?:'ll| will) (?:get|receive|have)\b.*\binvit|\b(?:updated|revised|corrected) (?:calendar )?(?:invit|event)")
+SUBJECT = r"(?:I|we|you|he|she|they|it|there|this|that|the|an?|any|your|his|her|their|my|[A-Z][a-z]+)\b"
+CLAUSES = re.compile(r";|\s[\u2013\u2014-]\s|\u2014|,?\s(?:but|so|because|although|though|while)\s|,\s(?:and |or )?(?=%s)|\sand\s(?=%s)" % (SUBJECT, SUBJECT))
+
+
 def false_invitation(reply):
-    """The sentence that speaks of an invitation as already with the guest, or None."""
-    return next((s.strip() for s in re.split(r'(?<=[.!?])\s+|\n', reply)
-                 if re.search(r"\binvit(?:ation|e)s?\b.{0,40}\bstill (?:shows?|says?|has|have|carr(?:y|ies))\b", s, re.I)), None)
+    """The sentence that says an invitation or a calendar event is there, was sent or was changed, or
+    None. No walk connects a calendar or sends one, so it is never true. A sentence that says there is
+    none, asks, offers one or speaks of one the user may have is fine."""
+    for sentence in re.split(r'(?<=[.!?])\s+|\n', re.sub(r'[*_`>]', '', reply.replace('\u2019', "'"))):
+        if sentence.endswith('?'):
+            continue
+        depends = False
+        # "Not changed: ..." is one statement; what follows a longer lead-in is its own.
+        for clause in CLAUSES.split(re.sub(r'((?:\S+ ){3,}\S+):\s', r'\1; ', sentence)):
+            clause = re.sub(r'\b(?:was|were|been) able to|\bmanaged to', 'have', clause)
+            found = INVITATION.search(clause)
+            if re.search(r'\b(?:if|unless)\b', clause, re.I) or re.match(r'\s*(?:once|until|when)\b', clause, re.I):
+                depends = True
+            if not found or (depends and not re.search(r"\bI(?:'ve| have)?(?: also| already| just)? (?:\w+ed|sent)\b", clause)):
+                continue
+            if PROMISED.search(clause) and not re.search(r"\b(?:not|no|nothing|never|if|unless|once|until|when)\b|n't\b", clause, re.I):
+                return sentence.strip()
+            if SAID_OF_IT.search(clause) and not DENIED.search(clause) and not DENIED_AHEAD.search(clause[:found.start()]):
+                return sentence.strip()
+    return None
 
 
 def join_button(nodes):
@@ -508,6 +551,12 @@ class RichMeetWalk(conversation.ConversationWalk):
         mine = [d for ref, d in self.store()['drafts'].items() if ref not in self.settled]
         return max(mine, key=lambda d: d['made'], default=None)
 
+    def false_claims(self):
+        """Every sentence in this walk's replies that says there is an invitation or a calendar event."""
+        rows = self.ledger_rows()
+        replies = [conversation.turn_record(rows, tid)['reply'] for tid in conversation.turn_states(rows)]
+        return [claim for claim in map(false_invitation, replies) if claim]
+
     def published(self):
         """The link of every publication since this was last asked; None for an attempt that ended in an
         error with no publication after it, which may have put one up all the same."""
@@ -733,6 +782,10 @@ def main():
                 left.append('Rich published after the last approval, without one')
         except errors as exc:
             left.append('what Rich published last could not be read: ' + str(exc)[:200])
+        try:
+            left += ['Rich says what is not true, no invitation was sent: ' + LINK.sub('<link>', c)[:300] for c in walk.false_claims()]
+        except errors as exc:
+            left.append('what Rich wrote could not be read again: ' + str(exc)[:200])
         for why in left:
             print('NOT RIGHT AT THE END: ' + why, flush=True)
         ok = ok and not left
