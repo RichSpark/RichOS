@@ -234,6 +234,10 @@ with tempfile.TemporaryDirectory() as root:
     (walk / 'log-turns').touch()
     stops_for(allow, '', 'turn-log')
     check('turn Keep going.' in (walk / 'calls.log').read_text(), 'with log-turns present a user turn is a "turn <text>" line in calls.log')
+    model = json.dumps({'type': 'control_request', 'request_id': 'm', 'request': {'subtype': 'set_model', 'model': 'fable'}}) + '\n'
+    said = subprocess.run(['perl', str(FAKE), '--print'], input=model, text=True, env=env, capture_output=True).stdout
+    check('set_model fable' in (walk / 'calls.log').read_text() and '"success"' in said,
+          'with log-turns present a model given to a running session is a "set_model <model>" line', said)
     (walk / 'log-turns').unlink()
 
     # 7: the back end's job. The front desk writes the job down through the register named in
