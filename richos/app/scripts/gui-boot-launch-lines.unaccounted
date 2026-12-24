@@ -545,7 +545,7 @@
 [richos] the team could not be brought up to date: {}
 [richos] the team could not be reloaded after an automatic turn: {}
 [richos] the team reload could not be passed to Stu: {}
-[richos] the terminal's attribution setting was not read: {}
+[richos] the terminal's settings were not read: {}
 [richos] the turn after a background command could not be filed: {}
 [richos] the turn after a background command could not be started: {}
 [richos] the turn after a background command was not adopted within {}s; it runs unadopted
