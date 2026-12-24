@@ -1936,18 +1936,24 @@ impl Service {
         }
         let now = crate::util::now_millis();
         let readings = self.observed_readings();
-        let Some(reading) = readings.get(account) else { return false };
+        let reading = readings.get(account);
+        if reading.is_none() && self.accounts.limited_until(account).is_some_and(|until| until > now) {
+            return false;
+        }
         if self.accounts.count() >= 2 && self.update_fable(|state| {
             state.mode == fable::Mode::OtherAccountFirst
-                && state.refuse_before_account_choice(account, reading, limit, now)
+                && reading.is_some_and(|r| state.refuse_before_account_choice(account, r, limit, now))
         }).is_ok_and(|(refused, _)| refused) {
             self.decide();
             if let Err(error) = self.publish() { eprintln!("[richos] quota snapshot: {error}"); }
             return self.accounts.in_use().id != account || self.using_opus_for_fable(account);
         }
         let Ok((retry, changed)) = self.update_fable(|state| {
-            state.observe(account, Some(reading), now);
-            state.refused(account, reading, limit, now)
+            state.observe(account, reading, now);
+            match reading {
+                Some(reading) => state.refused(account, reading, limit, now),
+                None => state.refused_before_reading(account, limit, now),
+            }
         }) else { return false };
         if changed {
             eprintln!("[richos] quota: Fable usage refusal, trying the model fallback");
@@ -2674,6 +2680,32 @@ pub(crate) mod tests {
         service.before_turn(one, Some((windows(99.95, home_reset + 168 * hour, 100., wall + 5 * hour), wall)));
         assert!(!service.using_opus_for_fable(one));
         assert!(service.view().held_until.is_some(), "the existing hold applies when both general weeks are gone");
+    }
+
+    #[test]
+    fn a_named_fable_refusal_before_the_first_reading_switches_only_that_model() {
+        use crate::claude_accounts::{LimitWindow, UsageLimit, ACCOUNT_ONE};
+        use crate::config::ModelChoice::{Fable, Opus};
+        let root = Scratch::new();
+        let service = Service::open(root.path()).unwrap();
+        let now = crate::util::now_millis();
+        let reset = now + 3_600_000;
+        let refusal = UsageLimit { window: LimitWindow::Fable, resets_at: Some(reset) };
+        let retry = |model, limit| service.fable_limit_reached(ACCOUNT_ONE, Some(model), limit);
+        assert!(!retry(Opus, refusal));
+        assert!(!retry(Fable, UsageLimit { window: LimitWindow::Unknown, ..refusal }));
+        assert!(!retry(Fable, UsageLimit { window: LimitWindow::Other, ..refusal }));
+        assert!(!retry(Fable, UsageLimit { resets_at: None, ..refusal }));
+        assert!(!retry(Fable, UsageLimit { resets_at: Some(now), ..refusal }));
+        service.set_fable_switch(false).unwrap();
+        assert!(!retry(Fable, refusal));
+        service.set_fable_switch(true).unwrap();
+        assert!(!service.using_opus_for_fable(ACCOUNT_ONE));
+
+        assert!(retry(Fable, refusal));
+        assert_eq!(service.fable_period(ACCOUNT_ONE).unwrap().resets_at, reset);
+        assert!(service.accounts.limited_until(ACCOUNT_ONE).is_none());
+        assert!(!retry(Opus, refusal), "an Opus refusal cannot retry on Opus again");
     }
 
     #[test]
