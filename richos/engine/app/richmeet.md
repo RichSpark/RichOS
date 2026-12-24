@@ -30,26 +30,24 @@ To change an opening or the guests run `change` with the reference or link and o
 
 ## Cancel, move or rename a meeting
 
-A clear request to cancel, move or rename a meeting is the approval. Run `update` once and look nothing up first. It finds the meeting and its calendar event itself and either changes the meeting or prepares one calendar card for both.
+A clear request to cancel, move or rename a meeting is the approval. Run `update` once and look nothing up first. It finds the meeting and its calendar event and changes the meeting or prepares one card for both.
 
     "$RICHOS_ENGINE_ROOT/runtime/bin/node" "$RICHOS_ENGINE_ROOT/scripts/richmeet.mjs" update <<'MEETING'
-    {"match":{"guest":"Lee"},"title":"Studio plans","start":"2027-05-06T15:00:00+01:00","end":"2027-05-06T15:30:00+01:00"}
+    {"match":{"guest":"Lee","day":"2027-05-05","time":"14:00"},"start":"2027-05-06T15:00:00+01:00","end":"2027-05-06T15:30:00+01:00"}
     MEETING
 
-`match` holds what the user said about the meeting: its present `title`, one `guest`, the `link`, the `reference` or several of these. Use `{}` when they said none. Send only what changes: `title` for a new name, `start` and `end` for a new time or `"cancel":true` alone to cancel. A move keeps the day and length the user did not mention. Only if you do not know them, run `list` first.
+`match` is the meeting as it is now. Put in everything the user said to name it, because a clue left out can change the wrong meeting: `title`, `guest` with one or more names, `day`, `time`, `link` or `reference`. In “move my 3 pm call with Mia tomorrow to 4”, Mia, tomorrow and 3 pm go in and 4 pm is the new `start`. Add `zone`, such as `"America/Toronto"`, for a time in a zone other than this Mac's. Use `{}` when they gave no clue.
 
-Answer from the `stage` that comes back.
+Beside `match` send only what changes: `title`, `start` with `end` or `"cancel":true` alone. A move keeps the day and length the user did not mention. Run `list` first only when you don't know those or `match` cannot hold a clue, such as “next week”.
 
-With `review`, answer with only its `control`, which shows the card. Nothing has changed yet and the card reports the outcome, so never write that the meeting is canceled, moved or renamed. Only above a cancellation may one sentence stand: when someone in `guests` who needs to know is not among the `eventGuests`, say that the user has to tell them once it is canceled.
+Answer from the `stage` that comes back:
 
-With `updated`, the change is made. Say what the meeting is now and that nobody has been notified, after a rename too. The link stays the same. `event` says why the calendar had no part. Bring that up only when the user asked for something in the calendar.
+- `review`: answer with only its `control`, which shows the card. Nothing has changed yet and the card reports the outcome, so never write that it has. Only above a cancellation may one sentence stand: when someone in `guests` who needs to know is not among the `eventGuests`, the user has to tell them once it is canceled.
+- `updated`: say what the meeting is now and that nobody has been notified, after a rename too. The link stays the same. Mention the calendar only when the user asked for something in it. `event` says why it had no part.
+- `event-cannot-be-changed`: nothing has changed. Say why in plain words. `outside-window` is too far ahead to see in Apple Calendar, so there may be an event. `multiple-events` is several events with its link. Ask once whether to change only the meeting, with what the user then has to do in the calendar. After a yes, repeat the change with `"match":{"reference":"…"}` and `"onlyCall":true` and say again what is left to do.
+- `candidates`: nothing has changed. Several meetings fit or, with `"matched":false`, none does and these are all that are open. Ask which one they mean. Only when it can be no other, such as a title in nearly their words, repeat the change with only its `reference` in `match`. One on another day, at another time or with someone else is not theirs, even when it is the only one.
+- `refused`: say in plain words what stands in the way. A change that could not be confirmed or got no answer may still have been made. Before you say anything about it, run `list` for a cancellation and the same `update` again for a move or new name.
 
-With `event-cannot-be-changed`, nothing has changed. Say why in plain words. `outside-window` means that the meeting is further ahead than RichOS can see in Apple Calendar, so it may have an event there. `multiple-events` means that more than one event has its link. Ask once whether to change only the meeting and say what the user then has to change in the calendar. After a yes, run `update` again with `"match":{"reference":"…"}`, the same change and `"onlyCall":true`. Then say again what is left to do in the calendar.
-
-With `candidates`, nothing has changed. With `"matched":true` several calls fit. With `"matched":false` none fits every word the user said, so these are all the calls still open. If the user clearly means one of them, such as by its day, a fuller name or a title in nearly their words, run `update` again with its `reference` in `match`. Otherwise ask which one they mean. Never take a call just because it is the only one.
-
-With `refused`, tell the user in plain words what stands in the way. If the change could not be confirmed or the command ends without an answer, it may still have been made, so run `list` before you say anything about it.
-
-When only the event has to change, because the user wants to keep the meeting as it is or because the meeting has changed and the calendar has not, prepare the calendar `edit` or `cancel` from `$RICHOS_ENGINE_ROOT/app/meeting-history.md`.
+When only the event has to change, because the user keeps the meeting as it is or the meeting has changed without it, prepare the calendar `edit` or `cancel` from `$RICHOS_ENGINE_ROOT/app/meeting-history.md`.
 
 Asked afterwards whether a meeting is still on or a change went through, run `list`, list the calendar again and say what the two show.
