@@ -529,6 +529,27 @@ ENGINE_SHARD = "ci-shard.sh"   # kept apart: the publication guard reads a long 
 
 
 class Commit(Fixture):
+    def test_mktemp_cannot_supply_an_empty_cd_operand(self):
+        # Inert staged text only. Never run the unsafe scripts, even in the fixture.
+        self.make()
+        self.git("checkout", "-q", "-b", "feature")
+        path = "tools/fixture.sh"
+        other = "tools/probe"
+        self.write(path, 'work="$(cd "$(mktemp -d)" && pwd -P)"\n')
+        self.write(other, '#!/bin/bash\nd="$(mktemp -d)" || exit 1\ntrap cleanup EXIT\nd="$(cd "$d" && pwd)"\n')
+        self.git("add", "-A")
+        safe = ('# Avoid cd "$(mktemp -d)" even with set -e.\n'
+                'd="$(mktemp -d)" && [ -n "$d" ] || exit 1\n'
+                'd="$(cd "$d" && pwd)" || exit 1\n')
+        self.write(path, safe)
+        self.write(other, "#!/bin/bash\n" + safe)
+        out = self.git("commit", "-m", "unsafe", expect=1)
+        self.assertIn("unchecked mktemp", out.stderr)
+        self.assertIn(path + ":1", out.stderr)
+        self.assertIn(other + ":4", out.stderr)
+        self.git("add", "-A")
+        self.git("commit", "-m", "guard both allocations")
+
     def test_a_commit_whose_lint_fails_is_refused_with_the_reason(self):
         self.make()
         self.git("checkout", "-q", "-b", "feature")
