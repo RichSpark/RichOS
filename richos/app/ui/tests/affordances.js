@@ -1852,6 +1852,13 @@ async function main() {
   const inv = inventory();
   const byString = new Map(REGISTRY.map((r) => [r.s, r]));
 
+  // A commit needs just the comparison below. Do not launch WebKit or
+  // write a full-suite receipt for this partial check.
+  if (process.argv.includes("--inventory-only")) {
+    console.log(checkInventory());
+    return;
+  }
+
   // ---- PART 1: the inventory and the registry agree ------------------------------------
 
   await run.check("NEGATIVE CONTROL: the scrape examined a real corpus, not an empty one", async () => {
@@ -2130,7 +2137,7 @@ async function main() {
     );
   });
 
-  await run.check("every derived state is classified, and every classification is a real state", async () => {
+  function checkInventory() {
     const invSet = new Set(inv.map((r) => r.normal));
     const unclassified = inv.filter((r) => !byString.has(r.normal));
     const stale = REGISTRY.filter((r) => !invSet.has(r.s));
@@ -2153,7 +2160,8 @@ async function main() {
     );
     assertEqual(REGISTRY.length, inv.length, "registry and inventory must be the same size");
     return inv.length + "/" + inv.length + " classified, 0 unclassified, 0 stale";
-  });
+  }
+  await run.check("every derived state is classified, and every classification is a real state", checkInventory);
 
   await run.check("no duplicate rows, and every class is one of the declared buckets", async () => {
     const seen = new Set();
