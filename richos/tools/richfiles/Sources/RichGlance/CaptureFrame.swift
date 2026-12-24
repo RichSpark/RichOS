@@ -8,6 +8,33 @@ import ScreenCaptureKit
 enum CaptureFrame {
     enum Failure: Error { case displayUnavailable, windowUnavailable, captureUIUnavailable }
 
+    struct Notifications {
+        let existing: Set<CGWindowID>
+        static let owner = "com.apple.UserNotificationCenter"
+
+        func excludes(_ id: CGWindowID, owner: String?) -> Bool {
+            owner == Self.owner && !existing.contains(id)
+        }
+
+        func pauses(visible: Set<CGWindowID>) -> Bool {
+            visible.isEmpty || !visible.isSubset(of: existing)
+        }
+
+        // macOS provides no requesting app on a UserNotificationCenter window. Keep
+        // only those already visible before this session made any capture request.
+        static func visibleIDs() -> Set<CGWindowID> {
+            let owners = Set(NSRunningApplication.runningApplications(withBundleIdentifier: owner).map(\.processIdentifier))
+            guard !owners.isEmpty else { return [] }
+            let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] ?? []
+            return Set(rows.compactMap { row in
+                guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, owners.contains(pid),
+                      (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0 else { return nil }
+                return row[kCGWindowNumber as String] as? CGWindowID
+            })
+        }
+    }
+
     private static let captureUI = NSHashTable<NSWindow>.weakObjects()
 
     /// Keep transient capture surfaces out of display reads and window targeting.
@@ -95,7 +122,7 @@ enum CaptureFrame {
             let name = (row[kCGWindowName as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let owner = row[kCGWindowOwnerName as String] as? String
             let process = pid.int32Value
-            if layer.intValue != 0, owners[process] == nil {
+            if owners[process] == nil {
                 owners[process] = NSRunningApplication(processIdentifier: process)?.bundleIdentifier ?? ""
             }
             let target = WindowTarget(id: number.uint32Value, frame: rect, pid: process,
@@ -118,16 +145,18 @@ enum CaptureFrame {
     private static let menuBarLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
     private static let cursorLevel = Int(CGWindowLevelForKey(.cursorWindow))
 
-    static func selectable(_ windows: [WindowSurface], pins: Set<CGWindowID>) -> [WindowTarget] {
+    static func selectable(_ windows: [WindowSurface], pins: Set<CGWindowID>,
+                           notifications: Notifications = Notifications(existing: [])) -> [WindowTarget] {
         let bars = windows.filter { $0.layer == menuBarLevel }.map(\.target.frame)
         let excluded = [menuBarLevel, cursorLevel, tooltipLevel, helpLevel, NSWindow.Level.popUpMenu.rawValue,
                         Int(CGWindowLevelForKey(.dockWindow)), Int(CGWindowLevelForKey(.backstopMenu))]
         return windows.compactMap { surface in
             let target = surface.target
             guard target.frame.width >= 24, target.frame.height >= 24 else { return nil }
+            guard !notifications.excludes(target.id, owner: target.bundleID) else { return nil }
             if surface.layer == 0 || pins.contains(target.id) { return target }
             // The Dock also owns a display-sized wallpaper surface above the screen saver.
-            guard target.bundleID != "com.apple.dock", target.bundleID != "com.apple.UserNotificationCenter",
+            guard target.bundleID != "com.apple.dock",
                   surface.layer > Int(CGWindowLevelForKey(.desktopIconWindow)),
                   !excluded.contains(surface.layer) else { return nil }
             // Status items share a level with real floating panels.
@@ -142,9 +171,9 @@ enum CaptureFrame {
         selectable(visibleWindows(), pins: pinIDs)
     }
 
-    static func windowScene(menuOwner: pid_t?) -> WindowScene {
-        let surfaces = visibleWindows()
-        let targets = selectable(surfaces, pins: pinIDs)
+    static func windowScene(menuOwner: pid_t?, notifications: Notifications) -> WindowScene {
+        let surfaces = visibleWindows().filter { !notifications.excludes($0.target.id, owner: $0.target.bundleID) }
+        let targets = selectable(surfaces, pins: pinIDs, notifications: notifications)
         let targetIDs = Set(targets.map(\.id))
         let popupLevel = NSWindow.Level.popUpMenu.rawValue
         let screens = NSScreen.screens
@@ -272,19 +301,22 @@ enum CaptureFrame {
     }
 
     static func read(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false,
-                     excluding window: NSWindow? = nil) async throws -> CGImage {
-        let (filter, config) = try await configuration(displayID: displayID, size: size, pointer: pointer, excluding: window)
+                     excluding window: NSWindow? = nil, notifications: Notifications = Notifications(existing: [])) async throws -> CGImage {
+        let (filter, config, _) = try await displayRequest(displayID: displayID, size: size, pointer: pointer,
+                                                          excluding: window, notifications: notifications)
         return try await read(filter: filter, configuration: config)
     }
 
-    static func readInitialDisplay(displayID: CGDirectDisplayID, size: CGSize, groups: [CGWindowID: WindowGroup])
+    static func readInitialDisplay(displayID: CGDirectDisplayID, size: CGSize, groups: [CGWindowID: WindowGroup],
+                                   notifications: Notifications)
         async throws -> (CGImage, [CGWindowID: PendingWindowImage]) {
         let transient = groups.filter { $0.value.hasTransient }
         // Keep desktop surfaces in the display compositor's backdrop. The
         // group filter only needs the windows it can remove from that backdrop.
         let (filter, config, content) = try await displayRequest(displayID: displayID, size: size,
                                                                 pointer: false, excluding: nil,
-                                                                withoutDesktopWindows: !transient.isEmpty)
+                                                                withoutDesktopWindows: !transient.isEmpty,
+                                                                notifications: notifications)
         guard !transient.isEmpty else { return (try await read(filter: filter, configuration: config), [:]) }
         // Give the selector frame priority in ScreenCaptureKit. Queue the
         // transient requests before the selector can take focus.
@@ -304,7 +336,8 @@ enum CaptureFrame {
     }
 
     private static func displayRequest(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool,
-                                       excluding window: NSWindow?, withoutDesktopWindows: Bool = false)
+                                       excluding window: NSWindow?, withoutDesktopWindows: Bool = false,
+                                       notifications: Notifications = Notifications(existing: []))
         async throws -> (SCContentFilter, SCStreamConfiguration, SCShareableContent) {
         // AppKit can order a window in before ScreenCaptureKit lists it. Give the window
         // server a bounded chance to publish it before accepting any pixels.
@@ -323,7 +356,7 @@ enum CaptureFrame {
                 // AppKit owns the File menu's popup window, which can still be closing after the action.
                 if isOwnMenu(pid: owner.processID, layer: window.windowLayer) { return true }
                 // The macOS capture reminder can appear without taking foreground focus.
-                return owner.bundleIdentifier == "com.apple.UserNotificationCenter"
+                return notifications.excludes(window.windowID, owner: owner.bundleIdentifier)
             }
             if visible.isSubset(of: Set(excluded.map(\.windowID))) {
                 return (SCContentFilter(display: display, excludingWindows: excluded),

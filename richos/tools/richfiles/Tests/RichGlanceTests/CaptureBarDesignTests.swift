@@ -369,6 +369,20 @@ final class CaptureWindowTests: XCTestCase {
         XCTAssertTrue(CaptureFrame.selectable(windows, pins: []).isEmpty)
     }
 
+    func testOnlyNotificationWindowsPresentBeforeCaptureAreEligible() {
+        let owner = "com.apple.UserNotificationCenter"
+        let prompts = CaptureFrame.Notifications(existing: [4])
+        let windows = [surface(5, 8, owner: owner), surface(4, 8, owner: owner), surface(6, 8)]
+        XCTAssertEqual(CaptureFrame.selectable(windows, pins: [], notifications: prompts).map(\.id), [4, 6])
+        XCTAssertFalse(prompts.excludes(4, owner: owner))
+        XCTAssertTrue(prompts.excludes(5, owner: owner))
+        XCTAssertFalse(prompts.excludes(5, owner: "another.app"))
+        XCTAssertFalse(prompts.pauses(visible: [4]))
+        XCTAssertTrue(prompts.pauses(visible: [4, 5]))
+        XCTAssertTrue(prompts.pauses(visible: []), "activation may precede publication of the window")
+        XCTAssertTrue(CaptureFrame.Notifications(existing: []).pauses(visible: [4]))
+    }
+
     func testMenuBarItemsAreNotFloatingPanels() {
         let bar = surface(1, 24)
         let item = surface(2, 25, width: 30)

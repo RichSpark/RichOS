@@ -79,6 +79,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
     private var permissionPanel: NSPanel?
     private var isFinished = false
     private var permissionRequested = false
+    private var notifications = CaptureFrame.Notifications(existing: CaptureFrame.Notifications.visibleIDs())
     private var waitingForCaptureConsent = false
     private var resumedAfterCaptureConsent = false
     private var keyLoss: Task<Void, Never>?
@@ -122,6 +123,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
         }
         self.display = display
         if !CGPreflightScreenCaptureAccess() {
+            notifications = CaptureFrame.Notifications(existing: [])
             let granted = !permissionRequested && CGRequestScreenCaptureAccess()
             permissionRequested = true
             if !granted {
@@ -141,15 +143,16 @@ final class CaptureController: NSObject, NSWindowDelegate {
             beginRepeat(displays: displays)
             return
         }
-        acquisition = Task { [weak self] in
+        acquisition = Task { [weak self, notifications] in
             do {
                 let menuOwner = NSWorkspace.shared.frontmostApplication?.processIdentifier
-                let scene = CaptureFrame.windowScene(menuOwner: menuOwner)
+                let scene = CaptureFrame.windowScene(menuOwner: menuOwner, notifications: notifications)
                 let (image, pending) = try await CaptureFrame.readInitialDisplay(displayID: display.id,
-                                                                                size: display.size, groups: scene.groups)
+                                                                                size: display.size, groups: scene.groups,
+                                                                                notifications: notifications)
                 var frames = [(display, image)]
                 for other in displays where other.id != display.id {
-                    if let frame = try? await CaptureFrame.read(displayID: other.id, size: other.size) {
+                    if let frame = try? await CaptureFrame.read(displayID: other.id, size: other.size, notifications: notifications) {
                         frames.append((other, frame))
                     }
                 }
@@ -216,7 +219,8 @@ final class CaptureController: NSObject, NSWindowDelegate {
                 // Capture Again from the editor reads the saved area behind its controls.
                 let frame = try await CaptureFrame.read(displayID: display.id, size: display.size,
                                                         pointer: includesPointer,
-                                                        excluding: previousWindow as? ScreenshotEditorWindow)
+                                                        excluding: previousWindow as? ScreenshotEditorWindow,
+                                                        notifications: notifications)
                 guard !Task.isCancelled, !isFinished else { return }
                 guard let cropped = frame.cropping(to: crop),
                       cropped.width == Int(crop.width), cropped.height == Int(crop.height) else {
@@ -280,8 +284,9 @@ final class CaptureController: NSObject, NSWindowDelegate {
         }
     }
 
-    private static func isCaptureConsent(_ application: NSRunningApplication?) -> Bool {
-        application?.bundleIdentifier == "com.apple.UserNotificationCenter"
+    private func isCaptureConsent(_ application: NSRunningApplication?) -> Bool {
+        application?.bundleIdentifier == CaptureFrame.Notifications.owner &&
+            notifications.pauses(visible: CaptureFrame.Notifications.visibleIDs())
     }
 
     @objc private func applicationActivated(_ notification: Notification) {
@@ -291,7 +296,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
             scrolling.appActivated(app)
             return
         }
-        if Self.isCaptureConsent(app) {
+        if isCaptureConsent(app) {
             if overlay != nil, savePanel == nil { waitForCaptureConsent() }
             return
         }
@@ -324,7 +329,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
     static let overlayLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.cursorWindow)) - 1)
 
     private func show(_ frames: [(Display, CGImage)], on display: Display, point: CGPoint) {
-        if Self.isCaptureConsent(NSWorkspace.shared.frontmostApplication) {
+        if isCaptureConsent(NSWorkspace.shared.frontmostApplication) {
             waitForCaptureConsent()
             return
         }
@@ -332,14 +337,15 @@ final class CaptureController: NSObject, NSWindowDelegate {
         let authentication = candidates.filter {
             $0.bundleID == "com.apple.SecurityAgent" || $0.bundleID == "com.apple.LocalAuthentication.UIAgent"
         }
+        let preserveFocus = !authentication.isEmpty || !notifications.existing.isEmpty
         for (screen, image) in frames {
             let window: NSWindow
-            if authentication.isEmpty {
+            if !preserveFocus {
                 window = CaptureWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             } else {
                 // Borrow key status without deactivating the password field or disabling secure input.
-                window = AuthenticationCapturePanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                                                    backing: .buffered, defer: false)
+                window = DialogCapturePanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                            backing: .buffered, defer: false)
                 window.hidesOnDeactivate = false
             }
             CaptureFrame.excludeFromCapture(window)
@@ -362,7 +368,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
                 return local.intersects(frame) ? local.intersection(frame) : nil
             }
             (window as? CaptureWindow)?.canvas = canvas
-            (window as? AuthenticationCapturePanel)?.canvas = canvas
+            (window as? DialogCapturePanel)?.canvas = canvas
             canvas.copy = { [weak self] in self?.deliver(.copy) }
             canvas.edit = { [weak self] in self?.deliver(.editor) }
             canvas.save = { [weak self] in self?.deliver(.save) }
@@ -400,11 +406,11 @@ final class CaptureController: NSObject, NSWindowDelegate {
         selectDisplay(display)
         prepareOverlay()
         if !authentication.isEmpty {
-            focusCapture()
             authenticationMouse = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
                 MainActor.assumeIsolated { self?.trackAuthenticationPointer() }
             }
-        } else if NSApp.isActive {
+        }
+        if preserveFocus || NSApp.isActive {
             focusCapture()
         } else {
             let configuration = NSWorkspace.OpenConfiguration()
@@ -419,7 +425,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
 
     private func prepareOverlay() {
         refreshOverlay()
-        if !(overlay is AuthenticationCapturePanel) { activate() }
+        if !(overlay is DialogCapturePanel) { activate() }
         for surface in surfaces where surface.window !== overlay { surface.window.orderFrontRegardless() }
     }
 
@@ -431,7 +437,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
     }
 
     private func trackAuthenticationPointer() {
-        guard overlay is AuthenticationCapturePanel, overlay?.isKeyWindow == true, savePanel == nil,
+        guard overlay is DialogCapturePanel, overlay?.isKeyWindow == true, savePanel == nil,
               countdown == nil, scrolling == nil, output == nil else { return }
         let location = NSEvent.mouseLocation
         guard let surface = surfaces.first(where: { $0.display.frame.contains(location) }) else { return }
@@ -745,14 +751,16 @@ final class CaptureController: NSObject, NSWindowDelegate {
         switch shot {
         case .region(let display, let box, let frozen):
             kind = .region
-            source = fresh ? try await CaptureFrame.read(displayID: display.id, size: display.size, pointer: includesPointer) : frozen
+            source = fresh ? try await CaptureFrame.read(displayID: display.id, size: display.size, pointer: includesPointer,
+                                                         notifications: notifications) : frozen
             scale = CGFloat(source.width) / display.frame.width
             crop = box
             regionDisplay = display.identifier
             pointerOrigin = CGPoint(x: display.frame.minX, y: display.frame.maxY)
         case .display(let display, let frozen):
             kind = .display
-            source = fresh ? try await CaptureFrame.read(displayID: display.id, size: display.size, pointer: includesPointer) : frozen
+            source = fresh ? try await CaptureFrame.read(displayID: display.id, size: display.size, pointer: includesPointer,
+                                                         notifications: notifications) : frozen
             scale = CGFloat(source.width) / display.frame.width
             crop = nil
             pointerOrigin = CGPoint(x: display.frame.minX, y: display.frame.maxY)
@@ -812,7 +820,8 @@ final class CaptureController: NSObject, NSWindowDelegate {
         }
         // A transient can disappear between enumeration and the capture request.
         // Re-read the surviving group before falling back to the selected window.
-        let scene = CaptureFrame.windowScene(menuOwner: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        let scene = CaptureFrame.windowScene(menuOwner: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                             notifications: notifications)
         if let group = scene.groups[target.id] {
             let started = ProcessInfo.processInfo.systemUptime
             let captured = try? await CaptureFrame.read(group, displayID: display.id, pointer: fresh && includesPointer)
@@ -1055,7 +1064,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
         keyLoss = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled, let self, let overlay, !overlay.isKeyWindow, savePanel == nil, countdown == nil, output == nil, scrolling == nil else { return }
-            if Self.isCaptureConsent(NSWorkspace.shared.frontmostApplication) { waitForCaptureConsent() }
+            if isCaptureConsent(NSWorkspace.shared.frontmostApplication) { waitForCaptureConsent() }
             else { stop(.cancelled, restoreFocus: false) }
         }
     }
@@ -1066,7 +1075,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
     }
 
     private func restoreOrigin() {
-        if overlay is AuthenticationCapturePanel, !NSApp.isActive { return }
+        if overlay is DialogCapturePanel, !NSApp.isActive { return }
         if let previousWindow, previousWindow.isVisible, !previousWindow.isMiniaturized {
             previousWindow.makeKeyAndOrderFront(nil)
         } else if let previousApp, !previousApp.isTerminated {
@@ -1128,7 +1137,7 @@ private final class CaptureWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 
-private final class AuthenticationCapturePanel: NSPanel {
+private final class DialogCapturePanel: NSPanel {
     weak var canvas: CaptureCanvas?
     override var canBecomeKey: Bool { true }
     override func sendEvent(_ event: NSEvent) {
