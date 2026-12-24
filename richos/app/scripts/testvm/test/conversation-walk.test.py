@@ -2,9 +2,11 @@
 """conversation-walk.py's conversation file, turn matching and verdict, offline. The live walk is its own proof."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('conversation_walk', HERE / 'conversation-walk.py')
@@ -81,6 +83,84 @@ class Turns(unittest.TestCase):
         self.assertEqual(walk.turn_record(rows, 't1')['state'], 'open')
         rows += [row('AssistantDelta', 't2', 190, text='Hello.'), row('TurnCompleted', 't2', 210)]
         self.assertEqual(walk.turn_record(rows, 't1'), {'state': 'completed', 'reply': 'Hello.', 'closed_at_ms': 210})
+
+
+class AnswerLedger(unittest.TestCase):
+    def test_walks_using_only_the_shared_pull_keep_the_ledger(self):
+        with tempfile.TemporaryDirectory() as scratch, patch.object(walk.adopt_walk, 'guest', return_value='no'), \
+                patch.object(walk.subprocess, 'run', return_value=Mock(returncode=0)) as run:
+            scenario = Mock(vm='offline', out=Path(scratch), home='/home', data='/data', payload='/payload')
+            walk.ConversationWalk.pull(scenario)
+            self.assertIn(['/data/conversation-ledger.jsonl', str(scenario.out / 'ledger.jsonl')],
+                          [call.args[0][-2:] for call in run.call_args_list if '--pull' in call.args[0]])
+
+    def answer(self, tid, source='text', reply='Answer.', thread='chat', **fields):
+        return [row('PromptReceived', tid, 101, thread_id=thread, source=source, **fields),
+                row('AssistantDelta', tid, 102, text=reply), row('TurnCompleted', tid, 103)]
+
+    def test_replay_chain_replaces_the_attempt_even_across_a_restart(self):
+        rows = self.answer('one') + [row('TurnReplayed', 'one', 104, by_turn_id='two'),
+                                     row('TurnReplayed', 'two', 105, by_turn_id='three'),
+                                     row('AssistantDelta', 'three', 106, text='Answer.'),
+                                     row('TurnCompleted', 'three', 107)]
+        self.assertEqual(walk.answer_problems(rows), ([], []))
+        failed, _ = walk.answer_problems(rows + self.answer('four', 'agent'))
+        self.assertIn('three and four', failed[0])
+
+    def test_separate_questions_notices_and_incomplete_turns_do_not_count_twice(self):
+        first = self.answer('one', intake_id=1)
+        for later in [self.answer('two', 'jam', intake_id=2), self.answer('two', 'agent', thread='other'),
+                      self.answer('two', 'internal'), self.answer('two', pressed=True),
+                      [row('ProactiveMessage', 'two', 104)], self.answer('two', 'agent', reply=' '),
+                      self.answer('two', 'agent')[:-1] + [row('TurnInterrupted', 'two', 105)]]:
+            self.assertEqual(walk.answer_problems(first + later), ([], []), later)
+        self.assertTrue(walk.answer_problems(first + self.answer('two', reply='Different.', intake_id=1))[0])
+
+    def test_failed_step_or_uncertain_followup_keeps_raw_ledger_without_printing_content(self):
+        rows = self.answer('one') + self.answer('two', 'agent', reply='Private progress report.')
+        data = b''.join(json.dumps(r).encode() + b'\n' for r in rows)
+        for ok, raw, expected in ((True, data, 'REVIEW'), (False, data[:data.index(b'\n') + 1], 'PASS'),
+                                  (True, data + b'{"partial"', 'FAIL')):
+            with tempfile.TemporaryDirectory() as report, tempfile.TemporaryDirectory() as scratch, \
+                    patch.dict(os.environ, RICHOS_WALK_REPORT=str(Path(report) / 'run.json')), \
+                    patch.object(walk, 'final_ledger', return_value=raw), patch('builtins.print') as printed:
+                self.assertEqual(walk.check_answers(Mock(out=Path(scratch)), ok), expected)
+                saved = next(Path(report).glob('*.ledger.jsonl'))
+                self.assertEqual(saved.read_bytes(), raw)
+                self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+                self.assertIn('PromptReceived', str(printed.call_args_list))
+                self.assertNotIn('Private progress report.', str(printed.call_args_list))
+
+    def test_missing_origin_or_unavailable_ledger_cannot_silently_pass(self):
+        self.assertTrue(walk.answer_problems(self.answer('one')[1:])[1])
+        with tempfile.TemporaryDirectory() as scratch, patch('builtins.print'), \
+                patch.object(walk, 'final_ledger', side_effect=OSError('failed')):
+            (Path(scratch) / 'ledger.jsonl').write_text(json.dumps(self.answer('stale')[0]))
+            self.assertEqual(walk.check_answers(Mock(out=Path(scratch)), True), 'FAIL')
+
+    def test_a_second_completed_answer_fails_and_survives_scratch_cleanup(self):
+        with tempfile.TemporaryDirectory() as report, tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            plan_file = out / 'plan.json'
+            plan_file.write_text('["Question"]')
+            rows = [row('PromptReceived', 'first', 101, thread_id='chat', source='text', text='Question'),
+                    row('AssistantDelta', 'first', 102, text='Answer.'),
+                    row('TurnCompleted', 'first', 103),
+                    row('PromptReceived', 'second', 110, thread_id='chat', source='agent', channel='work-status'),
+                    row('AssistantDelta', 'second', 111, text='Answer.'),
+                    row('TurnCompleted', 'second', 112)]
+            ledger = ''.join(json.dumps(r) + '\n' for r in rows)
+            scenario = Mock(steps=walk.steps_of(plan_file), records=[], out=out)
+            scenario.clock.return_value = 100
+            scenario.run_step.return_value = dict(turn='first', state='completed', reply='Answer.', kind='say')
+            with patch.object(walk, 'ConversationWalk', return_value=scenario), \
+                    patch.object(walk, 'final_ledger', return_value=ledger.encode()), \
+                    patch.object(walk.sys, 'argv', ['walk', 'offline', '--conversation', str(plan_file), '--out', scratch]), \
+                    patch.dict(os.environ, RICHOS_WALK_REPORT=str(Path(report) / 'test.json')), patch('builtins.print') as printed:
+                self.assertEqual(walk.main(), 1)
+            self.assertEqual(next(Path(report).glob('*.jsonl')).read_text(), ledger)
+            for field in ('first', 'second', 'work-status', 'pressed', 'TurnCompleted'):
+                self.assertIn(field, str(printed.call_args_list))
 
 
 class Verdict(unittest.TestCase):

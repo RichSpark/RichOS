@@ -182,6 +182,10 @@ def main():
                 command += ['--previous-app',apps[0]]
             scenario_start=time.monotonic()
             active_scope=uuid.uuid4().hex
+            # The scenario's --out can be disposable. Keep diagnostic ledgers
+            # alongside this run's durable report, outside the guest payload.
+            if Path(command[0]).name in ('conversation-walk.py', 'nightly-update-walk.py'):
+                env['RICHOS_WALK_REPORT'] = str(a.report.absolute())
             child=subprocess.Popen([command[0],vm,*command[1:]],start_new_session=True,
                                    env={**env,proc_tree.SCOPE_ENV:env[proc_tree.SCOPE_ENV]+':'+active_scope})
             tracker.refresh(tags=True)

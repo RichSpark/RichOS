@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -153,6 +154,23 @@ check('delta-walk.py (the phone walk) without --tailnet is refused before a slot
       outcome == 'exit 2' and not asked and '--tailnet' in said, (outcome, asked, said))
 outcome, _ = main_with('--tailnet', command=(str(HERE / 'delta-walk.py'), '--out', '/tmp/x'))
 check('delta-walk.py with --tailnet reaches the slot admission', outcome == 'refused' and asked, (outcome, asked))
+
+with tempfile.TemporaryDirectory() as tmp:
+    plan = Path(tmp) / 'conversation.json'
+    plan.write_text('["Question"]')
+    for command in [(str(HERE / 'nightly-update-walk.py'),),
+                    (str(HERE / 'conversation-walk.py'), '--conversation', str(plan))]:
+        child = Mock()
+        child.wait.return_value = child.poll.return_value = 0
+        with patch.dict(os.environ, TESTVM_ROOT=tmp), patch.object(run_walk, 'guest_slot') as slot, \
+                patch.object(run_walk, 'proc_tree', SCOPE_ENV='TEST_SCOPE') as tree, \
+                patch.object(run_walk.subprocess, 'Popen', return_value=child) as launch:
+            tree.finish_scope.return_value = []
+            slot.return_value.__enter__.return_value = Path(tmp)
+            outcome, _ = main_with(command=command)
+            check(Path(command[0]).name + ' receives the durable report path',
+                  outcome == 'ran' and launch.call_count == 2 and
+                  launch.call_args.kwargs['env'].get('RICHOS_WALK_REPORT') == sys.argv[sys.argv.index('--report') + 1])
 
 print(f'run-walk-wait.test.py: {len(failures)} failed')
 sys.exit(1 if failures else 0)
