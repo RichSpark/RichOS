@@ -90,11 +90,13 @@ import argparse
 import datetime
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -216,6 +218,118 @@ def turn_record(rows, tid):
                 return turn_record(rows, r['by_turn_id'])
             state, closed_at = 'open', None
     return {'state': state, 'reply': ''.join(reply), 'closed_at_ms': closed_at}
+
+
+def answer_problems(rows, since=0):
+    """Group by the user input in each chat, following retries before counting answers.
+    An independent report can legitimately add new information. Keep it for review."""
+    prompts, replacements, text, closed = {}, {}, {}, {}
+    for r in rows:
+        tid, event = r.get('turn_id'), r.get('event')
+        if event == 'PromptReceived':
+            prompts[tid] = r
+        elif event == 'TurnReplayed':
+            replacements[tid] = r.get('by_turn_id')
+        elif event == 'AssistantDelta':
+            text.setdefault(tid, []).append(str(r.get('text') or ''))
+        elif event in CLOSED:
+            closed.setdefault(tid, event)
+
+    questions, answers, failures, doubts = {}, {}, [], []
+    for tid in closed.keys() - prompts.keys() - set(replacements.values()) - notice_turns(rows):
+        if closed[tid] == 'TurnCompleted' and tid in text:
+            doubts.append(f'completed answer without a prompt or replay: {tid}')
+    for original, prompt in prompts.items():
+        thread, source = prompt.get('thread_id'), prompt.get('source')
+        if source in ('internal', 'proactive') or prompt.get('at', 0) < since:
+            continue
+        if not thread or not original or source not in ('text', 'jam', 'user', 'agent'):
+            doubts.append(f'missing prompt provenance for {original}')
+            continue
+        if prompt.get('pressed'):
+            questions.pop(thread, None)
+            continue
+        # Two deliveries of the same intake are still just one question. A
+        # fresh input can legitimately elicit the very same words again.
+        if source in ('text', 'jam', 'user'):
+            intake = prompt.get('intake_id')
+            questions[thread] = (thread, intake if intake is not None else original)
+        if thread not in questions:
+            continue
+        tid, seen = original, set()
+        while tid in replacements and tid not in seen:
+            seen.add(tid)
+            tid = replacements[tid]
+        if not tid or tid in seen:
+            doubts.append(f'invalid replay of {original}')
+            continue
+        reply = ''.join(text.get(tid, ())).strip()
+        if closed.get(tid) != 'TurnCompleted' or not reply:
+            continue
+        previous = answers.setdefault(questions[thread], {})
+        if tid in previous.values():
+            continue
+        if reply in previous or (previous and source != 'agent'):
+            first = previous.get(reply) or next(iter(previous.values()))
+            failures.append(f'duplicate completed answers in {thread}: {first} and {tid}')
+        elif previous:
+            doubts.append(f'additional answer in {thread}: {tid}')
+        previous[reply] = tid
+    return failures, doubts
+
+
+def final_ledger(walk):
+    return subprocess.check_output([str(HERE / 'guest.sh'), walk.vm, 'cat',
+                                    walk.data + '/conversation-ledger.jsonl'], timeout=60)
+
+
+def check_answers(walk, ok, since=0):
+    """Inspect the final ledger, including replies after the step returned or the app restarted."""
+    path = walk.out / 'ledger.jsonl'
+    try:
+        data = final_ledger(walk)
+        path.write_bytes(data)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f'Answer check failed: ledger unavailable ({exc})', flush=True)
+        return 'FAIL'
+    rows, unreadable = [], []
+    for number, line in enumerate(data.splitlines(), 1):
+        try:
+            row = json.loads(line)
+            if (isinstance(row, dict) and isinstance(row.get('event'), str)
+                    and isinstance(row.get('at', 0), int) and isinstance(row.get('intake_id', 0), (int, type(None)))
+                    and all(isinstance(row.get(k), (str, type(None))) for k in ('turn_id', 'thread_id', 'by_turn_id'))):
+                rows.append(row)
+                continue
+        except ValueError:
+            pass
+        unreadable.append(number)
+    failures, doubts = answer_problems(rows, since)
+    if unreadable or not rows:
+        failures.append(f'empty or unreadable ledger, invalid lines {unreadable}')
+    if ok and not failures and not doubts:
+        return 'PASS'
+    for problem in failures + doubts:
+        print(problem, flush=True)
+    for row in rows:
+        event = row.get('event')
+        if event in ('PromptReceived', 'TurnReplayed', *CLOSED):
+            fields = {k: row.get(k) for k in ('event', 'thread_id', 'turn_id', 'at')}
+            if event == 'PromptReceived':
+                fields.update(source=row.get('source'), channel=row.get('channel'),
+                              pressed=row.get('pressed', False), intake_id=row.get('intake_id'))
+            elif event == 'TurnReplayed':
+                fields['by_turn_id'] = row.get('by_turn_id')
+            print(json.dumps(fields), flush=True)
+    if report := os.environ.get('RICHOS_WALK_REPORT'):
+        report = Path(report)
+        report.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=report.parent, prefix=report.stem + '-', suffix='.ledger.jsonl',
+                                         delete=False) as saved:
+            saved.write(data)
+            path = Path(saved.name)
+    print(f'Answer evidence: {path}', flush=True)
+    return 'FAIL' if failures else 'REVIEW' if doubts else 'PASS'
 
 
 def verdict(step, record):
@@ -488,7 +602,6 @@ class ConversationWalk(adopt_walk.Walk):
         native = self.out / 'native-projects'
         shutil.rmtree(native, ignore_errors=True)  # scp -r nests into a directory that exists
         for remote, local in ((self.home + '/.claude/projects', native),
-                              (self.data + '/conversation-ledger.jsonl', self.out / 'ledger.jsonl'),
                               (self.payload + '/app.log', self.out / 'app.log'),
                               (self.home + '/myrichos/companies', self.out / 'companies'),
                               # The user's own details (person.rs) and the app's company list
@@ -711,9 +824,13 @@ def main():
         (a.out / 'turns.json').write_text(json.dumps(walk.records, indent=2) + '\n')
         if requests:
             requests.finish(a.out)
-        walk.pull()
-    if a.action and not actors(a, walk.began_ms):
-        ok = False
+        try:
+            walk.pull()
+            if a.action and not actors(a, walk.began_ms):
+                ok = False
+        finally:
+            answers = check_answers(walk, ok and sys.exc_info()[0] is None, walk.began_ms or 0)
+    ok = ok and answers != 'FAIL'
     print('exit %d' % (0 if ok else 1), flush=True)
     return 0 if ok else 1
 

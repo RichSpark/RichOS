@@ -603,6 +603,7 @@ class NothingLeftUp(unittest.TestCase):
 
     def test_the_update_walk_cancels_what_was_published_all_the_same(self):
         with patch.object(update, 'candidate_of', return_value={'version': 'v', 'engine_sha256': 'e'}), \
+                patch.object(update.conversation, 'final_ledger', return_value=b'{"event":"ThreadCreated"}\n'), \
                 patch.object(update, 'STEPS', ['asks']), patch.object(update.subprocess, 'run'):
             # Nobody approved one, so a meeting fails this walk even when it is gone.
             for meetings, code in (([], 0), ([{'name': 'a', 'status': '410'}], 1), ([{'name': 'a', 'status': '200'}], 1)):
@@ -854,8 +855,12 @@ class UsedRichMeet(unittest.TestCase):
 
 class EveryConversationIsAsked(unittest.TestCase):
     """nightly-update-walk.py's main() with the app's side replaced: what a plain command line asks."""
-    def run_walk(self, *argv, used=True):
+    def run_walk(self, *argv, used=True, ledger=None):
         made, walk_class = [], update.NightlyUpdateWalk
+        if ledger is None:
+            ledger = [dict(event='PromptReceived', turn_id='one', source='text', thread_id='kept', at=1),
+                      dict(event='AssistantDelta', turn_id='one', text='Answer.'), dict(event='TurnCompleted', turn_id='one')]
+        raw = ''.join(json.dumps(r) + '\n' for r in ledger).encode()
 
         def build(a):
             w = walk_class.__new__(walk_class)
@@ -863,11 +868,12 @@ class EveryConversationIsAsked(unittest.TestCase):
             for step in ('setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine_', 'open_app', 'go_in', 'open_kept', 'ax', 'shot'):
                 setattr(w, step, Mock(return_value={}))
             w.pull_projects, w.no_meeting_left = Mock(), Mock(return_value=[])
-            w.current_log, w.ledger_rows = Mock(return_value=''), Mock(return_value=[])
+            w.current_log, w.ledger_rows = Mock(return_value=''), Mock(return_value=ledger)
             w.ask = lambda words, name: w.asked_words.append((name, words)) or {'sent_at_ms': 1000, 'refs': []}
             made.append(w)
             return w
         with tempfile.TemporaryDirectory() as tmp, patch.object(update, 'NightlyUpdateWalk', side_effect=build), \
+                patch.object(update.conversation, 'final_ledger', return_value=raw), \
                 patch.object(update, 'candidate_of', return_value={'version': 'v', 'engine_sha256': 'e'}), \
                 patch.object(update, 'used_richmeet', return_value=used), patch.object(update.time, 'sleep'), \
                 patch.object(update.richmeet_end, 'stoppable'), patch.object(update.richmeet_end, 'no_more_stops'), \
@@ -876,6 +882,18 @@ class EveryConversationIsAsked(unittest.TestCase):
             code = update.main()
             report = json.loads((Path(tmp) / 'report.json').read_text())
         return code, made[0].asked_words, report, {s['step']: s['outcome'] for s in report['steps']}
+
+    def test_a_second_answer_found_after_the_update_fails_the_walk(self):
+        ledger = []
+        for tid, source in [('one', 'text'), ('two', 'agent')]:
+            ledger.extend([dict(event='PromptReceived', turn_id=tid, source=source, thread_id='kept', at=len(ledger)),
+                           dict(event='AssistantDelta', turn_id=tid, text='Answer.'),
+                           dict(event='TurnCompleted', turn_id=tid)])
+        with tempfile.TemporaryDirectory() as report, patch.dict(os.environ, RICHOS_WALK_REPORT=str(Path(report) / 'run.json')):
+            code, _, _, steps = self.run_walk('--short', ledger=ledger)
+            self.assertEqual(code, 1)
+            self.assertEqual(steps['answers'], 'FAIL')
+            self.assertEqual([json.loads(line) for line in next(Path(report).glob('*.jsonl')).read_text().splitlines()], ledger)
 
     def test_a_plain_run_asks_for_a_video_call_in_all_three(self):
         code, asked, report, steps = self.run_walk()

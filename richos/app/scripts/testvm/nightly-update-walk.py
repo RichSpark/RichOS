@@ -57,7 +57,7 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
 No step approves a RichMeet meeting, so one that was published fails the walk. Whatever happens, an
 interruption included, the walk ends by quitting RichOS and canceling it (richmeet_end.py, cleanup.json).
 
-What Rich wrote is not judged: read the replies in report.json, whatever the exit code.
+The walk checks for duplicate completed answers. Read the replies in report.json for content.
 
 Exit 0 when every step passes and no meeting may still be up (3 with --short). run-walk.py's stop.sh removes the guest.
 """
@@ -632,21 +632,26 @@ def main():
                 break
     finally:
         richmeet_end.no_more_stops()
-        left = walk.no_meeting_left()
-        for why in left:
-            print('NOT RIGHT AT THE END: ' + why, flush=True)
-        ok = ok and not left
-    for name, text in (('app.log', walk.current_log), ('ledger.jsonl', lambda: '\n'.join(json.dumps(r) for r in walk.ledger_rows()))):
         try:
-            (a.out / name).write_text(text() + '\n')
-        except ERRORS:
-            pass
-    if not (a.out / 'native-projects').exists():
-        walk.pull_projects()
-    if a.model:
-        found, why = app_model.problem(a.out / 'native-projects', a.model)
-        print('replies by model: ' + json.dumps(found) + (' - NOT RIGHT: ' + why if why else ''), flush=True)
-        ok = ok and not why
+            left = walk.no_meeting_left()
+            for why in left:
+                print('NOT RIGHT AT THE END: ' + why, flush=True)
+            ok = ok and not left
+            try:
+                (a.out / 'app.log').write_text(walk.current_log() + '\n')
+            except ERRORS:
+                pass
+            if not (a.out / 'native-projects').exists():
+                walk.pull_projects()
+            if a.model:
+                found, why = app_model.problem(a.out / 'native-projects', a.model)
+                print('replies by model: ' + json.dumps(found) + (' - NOT RIGHT: ' + why if why else ''), flush=True)
+                ok = ok and not why
+        finally:
+            answers = conversation.check_answers(walk, ok and sys.exc_info()[0] is None)
+            report['steps'].append({'step': 'answers', 'outcome': answers})
+            (a.out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+    ok = ok and answers != 'FAIL'
     if a.short:
         print('SHORT RUN (--short): this says nothing about RichMeet', flush=True)
     if a.call_timing == 'legacy-download':
