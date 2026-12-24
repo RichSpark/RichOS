@@ -44,7 +44,12 @@ function hostKey(create) {
 }
 
 async function request(action, data) {
-  const privateKey = hostKey(action === 'claim')
+  let privateKey
+  try { privateKey = hostKey(action === 'claim') }
+  catch (error) {
+    error.failure = error.code === 'ETIMEDOUT' ? 'keychain_timeout' : 'keychain'
+    throw error
+  }
   const publicKey = createPublicKey(privateKey).export({type:'spki',format:'der'}).toString('base64url')
   const path = '/api/' + action
   const body = JSON.stringify(data)
@@ -76,7 +81,12 @@ async function request(action, data) {
       (response.status === 429 ? 'RichMeet is busy. Please try again later.' :
         'RichMeet could not complete the request. Retry with the same meeting reference.')),{failure})
   }
-  return response.json()
+  try { return await response.json() }
+  catch (error) {
+    error.failure = error.name === 'TimeoutError' ? 'timeout' :
+      error instanceof SyntaxError ? 'invalid_reply' : 'network'
+    throw error
+  }
 }
 
 function directory(path) {
@@ -253,7 +263,8 @@ const stages = [...actions,'details','claim','create','upload','ticket']
 // RichDoctor accepts only these finite values, including older five-field rows.
 // Never persist exception strings, request data, names or identifiers.
 const week = 7*86400000, maxHealth = 16384, maxRows = 64
-const failures = ['in_progress','rate_limit','permission','request','service','timeout','network']
+const failures = ['in_progress','rate_limit','permission','request','service','timeout','network',
+  'keychain','keychain_timeout','invalid_reply']
 function history(dir) {
   try {
     const fd = openSync(join(dir,'health.json'),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)

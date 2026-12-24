@@ -233,7 +233,24 @@ try {
     const diagnosticRows=(await meeting('diagnostics',{})).recent
     assert.equal(diagnosticRows.at(-1)[5],'in_progress')
     assert.ok(diagnosticRows.some(r=>r[2]==='claim' && r[5]==='rate_limit'))
+    const useKey=childProcess.execFileSync
+    for(const [expected,code] of [['keychain',1],['keychain_timeout','ETIMEDOUT']]){
+      childProcess.execFileSync=()=>{throw Object.assign(new Error('PRIVATE key detail'),{code})}
+      syncBuiltinESMExports()
+      await assert.rejects(meeting('cancel',approved))
+      assert.equal((await meeting('diagnostics',{})).recent.at(-1)[5],expected)
+    }
+    childProcess.execFileSync=useKey
+    syncBuiltinESMExports()
+    for(const [expected,err] of [['network',new TypeError('PRIVATE connection')],
+                                ['timeout',new DOMException('PRIVATE timeout','TimeoutError')],
+                                ['invalid_reply',new SyntaxError('PRIVATE document')]]){
+      globalThis.fetch=async()=>({ok:true,json:async()=>{throw err}})
+      await assert.rejects(meeting('cancel',approved))
+      assert.equal((await meeting('diagnostics',{})).recent.at(-1)[5],expected)
+    }
     const file=join(root,'richmeet','health.json')
+    assert.doesNotMatch(readFileSync(file,'utf8'),/PRIVATE/)
     const at=Date.now()
     const event=[at,'list','list','ok',7]
     writeFileSync(file,JSON.stringify([

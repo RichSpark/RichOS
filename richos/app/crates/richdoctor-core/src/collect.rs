@@ -843,7 +843,7 @@ same_user_processes={} matched_processes={} unreadable_processes={} capture_us={
 // Read a single bounded, private file. A meeting directory also contains
 // invitations and host credentials, none of which are diagnostic sources.
 fn richmeet_health(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
-    let source = "RichMeet host actions";
+    let source = "RichMeet host history";
     let category = Category::RichMeet;
     let missing = |status| unread(category, source, status);
     if !scope.diagnostics {
@@ -876,7 +876,9 @@ fn richmeet_health(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
     let now = crate::util::now_millis();
     let mut invalid = false;
     let mut lines = Vec::new();
-    for row in rows.iter().rev().take(64) {
+    // Report::fit keeps the tail of a shortened excerpt. Keep the most
+    // recent action last, even if the report needs to shrink.
+    for row in &rows[rows.len().saturating_sub(64)..] {
         let Some((at, line)) = richmeet_action(row, now) else {
             invalid = true;
             continue;
@@ -918,7 +920,8 @@ fn richmeet_action(row: &serde_json::Value, now: u64) -> Option<(u64, String)> {
     let detail = match fields.len() {
         5 => String::new(),
         6 => match fields[5].as_str()? {
-            code @ ("rate_limit" | "in_progress" | "service" | "request" | "permission" | "timeout" | "network")
+            code @ ("rate_limit" | "in_progress" | "service" | "request" | "permission" | "timeout" | "network"
+                | "keychain" | "keychain_timeout" | "invalid_reply")
                 if outcome != "ok" => format!(" ({})", code.replace('_', " ")),
             _ => return None,
         },
@@ -1382,8 +1385,13 @@ mod tests {
         let ctx = Context::default();
         let read = |window: Window| {
             collect(Category::RichMeet, &Scope { window, ..scope.clone() }, &ctx, 0)
-                .into_iter().find(|i| i.source == "RichMeet host actions").expect("RichMeet evidence")
+                .into_iter().find(|i| i.source == "RichMeet host history").expect("RichMeet evidence")
         };
+        assert_eq!(read(scope.window.clone()).note, "RichMeet host history was not on this Mac.");
+        for code in ["keychain", "keychain_timeout", "invalid_reply"] {
+            let row = serde_json::json!([now,"list","list","error",47,code]);
+            assert!(richmeet_action(&row, now).unwrap().1.contains(&code.replace('_', " ")));
+        }
         assert_eq!(Category::parse("richmeet"), Some(Category::RichMeet));
         assert!(crate::report::without_ai_categories(true).contains(&Category::RichMeet));
         assert!(!crate::report::without_ai_categories(false).contains(&Category::RichMeet));
@@ -1428,12 +1436,20 @@ mod tests {
         assert!(read(Window::around(now-2*86_400_000)).text.contains("58 ms"));
         assert!(!read(Window::around(now-8*86_400_000)).status.has_text());
         let mut many = vec![serde_json::json!([now,"publish","create","ok",9876])];
-        many.extend(vec![serde_json::json!([now,"list","list","ok",8]); 64]);
+        many.extend(vec![serde_json::json!([now,"list","list","ok",8]); 63]);
+        many.push(serde_json::json!([now,"publish","claim","refused",21,"rate_limit"]));
         write(&path, &serde_json::to_string(&many).unwrap());
         let truncated = read(scope.window.clone());
         assert_eq!(truncated.status, Status::Truncated);
         assert_eq!(truncated.text.lines().count(), 64);
         assert!(!truncated.text.contains("9876"));
+        assert!(truncated.text.lines().last().unwrap().contains("rate limit"));
+        let short = Report::build(&Input {
+            report_id: "large", description: &"x".repeat(58_000), answers: &[], when: "Today",
+            evidence: &[truncated], drafted: None, provenance: Provenance::WithoutAi,
+            screenshots: &[], relay: "", ctx: &ctx,
+        }).exact();
+        assert!(short.contains("rate limit"));
         write(&path, &"x".repeat(16385));
         let large = read(scope.window.clone());
         assert_eq!(large.status, Status::Truncated);
