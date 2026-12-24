@@ -2143,6 +2143,10 @@ t "tcc-grant: a signed app's identifier and services read, each refusal, and not
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tcc-grant.test.py" >"$TMP/tcc-grant.log" 2>&1; ok $? "$(cat "$TMP/tcc-grant.log")"
 t_done
 
+t "prepare-calendar: guest-only Calendar grants and a writable local default without live events"
+  python3 -B "$HERE/prepare-calendar.test.py" >"$TMP/prepare-calendar.log" 2>&1; ok $? "$(cat "$TMP/prepare-calendar.log")"
+t_done
+
 t "mail-loopback and mail-account: the empty mailbox answers IMAP over TLS, SMTP refuses every message, each refusal, and nothing trusted outside a virtual machine"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/mail-loopback.test.py" >"$TMP/mail-loopback.log" 2>&1; ok $? "$(cat "$TMP/mail-loopback.log")"
 t_done
