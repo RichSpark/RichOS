@@ -6,7 +6,7 @@ function summary(e) {
     guests:e.attendees.map(a=>a.email),organizer:e.author.email};
 }
 
-export async function appleEvent(r, {selected, snapshot, approve, stillActive}) {
+export async function appleEvent(r, {selected, snapshot, approve, stillActive, unsupported}) {
   const { account, canEdit } = selected;
   if (snapshot.stage !== 'ready' || !Array.isArray(snapshot.events) ||
       !Number.isSafeInteger(snapshot.fetchedAt) || Math.abs(Date.now()-snapshot.fetchedAt)>10*60_000) {
@@ -25,7 +25,8 @@ export async function appleEvent(r, {selected, snapshot, approve, stillActive}) 
   if (r.action !== 'create') {
     const rows = snapshot.events.filter(e=>e.id === r.id);
     if (rows.length !== 1 || rows[0].etag !== r.etag) return {stage:'changed'};
-    if (!rows[0].onTarget || !rows[0].editable || rows[0].attendees.length) return {stage:'unsupported'};
+    if (rows[0].attendees.length) return unsupported('apple-guests');
+    if (!rows[0].onTarget || !rows[0].editable) return {stage:'unsupported'};
     before = summary(rows[0]);
   }
   const event = {...before,title:r.title?.trim() ?? before?.title,location:r.location?.trim() ?? before?.location ?? '',

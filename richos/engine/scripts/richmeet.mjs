@@ -1,11 +1,13 @@
 // RichMeet host client. Only the guest address belongs in calendar events.
 import {createHash, createPublicKey, createPrivateKey, generateKeyPairSync, sign, randomBytes} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
-import {openSync, closeSync, constants, fstatSync, readSync, mkdirSync, realpathSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync} from 'node:fs'
+import {existsSync, openSync, closeSync, constants, fstatSync, readSync, mkdirSync, realpathSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync} from 'node:fs'
 import {join, isAbsolute, extname} from 'node:path'
 import {fileURLToPath, pathToFileURL} from 'node:url'
 
 const origin = 'https://meet.richos.ceo'
+const running = () => Object.assign(new Refusal('The meeting is in progress. End it from the host page.'),
+  {code:'RICHMEET_IN_PROGRESS'})
 const bin = fileURLToPath(new URL('../runtime/bin/', import.meta.url))
 const key = fileURLToPath(new URL('./richmeet_key.py', import.meta.url))
 const random = () => randomBytes(24).toString('base64url')
@@ -63,8 +65,7 @@ async function request(action, data) {
   })
   if (!response.ok) {
     if (action === 'cancel' && response.status === 409)
-      throw Object.assign(new Refusal('The meeting is in progress. End it from the host page.'),
-        {code:'RICHMEET_IN_PROGRESS'})
+      throw running()
     const limits = new Map([
       ['claims','This network has reached today’s new host limit. Try again after midnight UTC.'],
       ['daily','The daily request limit has been reached. Try again after midnight UTC.'],
@@ -258,8 +259,8 @@ async function upload(id, slot, source, dir, using, send) {
   return permit.asset
 }
 
-const actions = ['prepare','publish','open','list','activity','move','change','cancel']
-const stages = [...actions,'details','claim','create','upload','ticket']
+const actions = ['prepare','publish','open','list','activity','move','change','cancel','update']
+const stages = [...actions,'details','claim','create','upload','ticket','calendar','review','candidates']
 // RichDoctor accepts only these finite values, including older five-field rows.
 // Never persist exception strings, request data, names or identifiers.
 const week = 7*86400000, maxHealth = 16384, maxRows = 64
@@ -284,14 +285,37 @@ function history(dir) {
   } catch { return [] }
 }
 
-export async function meeting(action, input, send = request, open = invoke, preview = render) {
+export async function meeting(action, input, send = request, open = invoke, preview = render, calendarOptions) {
   check(isAbsolute(process.env.RICHOS_APP_STATE || ''), 'Use RichMeet from RichOS.')
   const dir = directory(join(process.env.RICHOS_APP_STATE,'richmeet'))
   if (action === 'diagnostics') return {version:2, recent:history(dir)}
   check(actions.includes(action))
   const start = performance.now()
-  let stage = action, outcome = 'ok', failure
+  let stage = action, outcome = 'ok', failure, reference
   try {
+    if (action === 'update') {
+      const mark = name => { stage = name }
+      const client = (name,data) => {
+        mark(name)
+        return meeting(name,data,send,open,preview)
+      }
+      const requested = updateRequest(input)
+      const {meetings} = await client('list',{})
+      check(meetings.length,'No active meetings on this Mac.')
+      const matches = matchingCalls(meetings,requested)
+      if (matches.length !== 1) {
+        mark('candidates')
+        const candidates = matches.length ? matches : meetings
+        return {stage:'candidates',matched:matches.length>0,meetings:candidates.map(({reference,title,guests,start,end})=>
+          ({reference,title,guests,start,end}))}
+      }
+      const [call] = matches
+      check(call.link && valid(call.reference))
+      reference = call.reference
+      const result = await update(call,requested,client,dir,calendarOptions,mark)
+      if (['refused','event-cannot-be-changed'].includes(result.stage)) outcome = 'refused'
+      return {...result,reference}
+    }
     return await run(action,input,async (name,data) => {
       stage = name
       const result = await send(name,data)
@@ -304,6 +328,8 @@ export async function meeting(action, input, send = request, open = invoke, prev
     else if (failures.includes(error?.failure)) failure=error.failure
     else if (error?.name==='TimeoutError') failure='timeout'
     else if (error instanceof TypeError && error.message==='fetch failed') failure='network'
+    if (action === 'update') return {stage:'refused',...(reference && {reference}),reason:error instanceof Refusal ? error.message :
+      'Could not verify the meeting or calendar. Check the current state before retrying.'}
     throw error
   } finally {
     const row = [Date.now(),action,stage,outcome,Math.round(performance.now()-start)]
@@ -315,6 +341,181 @@ export async function meeting(action, input, send = request, open = invoke, prev
       save(join(dir,'health.json'),[...keep.slice(1-maxRows),row])
     } catch {}
   }
+}
+
+const generic = new Set([
+  'call','meeting','video','my','our','the','with','for','and','about','a','an',
+  'on','from','to','in','of','at','this','that','by','between','regarding'
+])
+function normalized(value) {
+  const folded = value.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'')
+    .replace(/['’]s(?![\p{L}\p{N}])/gu,'').replace(/['’‘ʼ]/gu,'')
+  return (folded.match(/[\p{L}\p{N}]+/gu) ?? []).join(' ')
+}
+
+function titleWords(title) {
+  const words = title.split(' ')
+  while (['video','call','meeting'].includes(words.at(-1))) words.pop()
+  return words.filter((word,i)=>{
+    if (!generic.has(word)) return true
+    // A short name can also appear in a title clue, e.g. "with An Nguyen".
+    if (words[i-1] === 'with' && word.length <= 2) return true
+    // Keep labels such as "Series A funding" and final words such as
+    // "In" in "Check In", even when followed by "call".
+    if (!i || generic.has(words[i-1])) return false
+    return word === 'a' || word === 'an' || i === words.length-1
+  })
+}
+
+function guestNames(clue) {
+  // JS word boundaries would split accented names such as Anděla.
+  const separator = /[&,/]|(?<![\p{L}\p{M}\p{N}])(?:and|with|plus)(?![\p{L}\p{M}\p{N}])/iu
+  return clue.split(separator).map(part=>{
+    // Remove wording around a name, never stop words inside it. "An"
+    // and "To" can be the only difference between two guests.
+    const name = normalized(part)
+      .replace(/^(?:(?:my|our|the|this|that|a) )?(?:video )?(?:call|meeting)\b(?: (?:from|for|to|about)\b)? */,'')
+      .replace(/ (?:at|in|on) (?:(?:the|this|that) )?(?:video )?(?:call|meeting)$/,'')
+    return name.split(' ').filter(Boolean)
+  }).filter(words=>words.length)
+}
+
+// Compare the existing instant in the requested zone. A repeated local hour
+// can match two calls and a skipped hour cannot match either side of the gap.
+function startMatcher({day,time,zone}) {
+  if (!day && !time) {
+    check(!zone,'Supply a day or time with the time zone.')
+    return () => true
+  }
+  if (day) check(/^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0,10) === day,'Supply the current day as YYYY-MM-DD.')
+  if (time) check(/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time),'Supply the current time as HH:MM.')
+  let formatter
+  try {
+    formatter = new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
+      hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+  } catch {
+    throw new Refusal('Supply a valid time zone.')
+  }
+  return start => {
+    const at = Date.parse(start)
+    if (!Number.isFinite(at)) return false
+    const parts = Object.fromEntries(formatter.formatToParts(at).map(({type,value})=>[type,value]))
+    return (!day || day === parts.year+'-'+parts.month+'-'+parts.day) &&
+      (!time || time === parts.hour+':'+parts.minute)
+  }
+}
+
+function matchesGuests(call,names) {
+  if (!names.length) return true
+  const fits = (name,field) => name.every(word=>field.includes(word))
+  // Only guestless bookings can use the title as evidence of a guest.
+  if (!call.guests?.length) {
+    const words = normalized(call.title ?? '').split(' ')
+    return names.every(name=>fits(name,words))
+  }
+  const guests = call.guests.map(value=>normalized(value).split(' '))
+  if (names.length === 1) return guests.some(guest=>fits(names[0],guest))
+  // RichMeet supports two guests. Try both orders without reusing one.
+  if (names.length !== 2 || guests.length !== 2) return false
+  return (fits(names[0],guests[0]) && fits(names[1],guests[1])) ||
+    (fits(names[0],guests[1]) && fits(names[1],guests[0]))
+}
+
+function matchingCalls(meetings,{match,matchesStart}) {
+  const link = match.link?.trim().replace(/^https:\/\//i,'')
+  const title = normalized(match.title ?? '')
+  const names = guestNames(match.guest ?? '')
+  if ((match.title && !title) || (match.guest && !names.length)) return []
+
+  const eligible = meetings.filter(call=>{
+    if (link !== undefined && 'https://'+link !== call.link) return false
+    if (match.reference && match.reference !== call.reference) return false
+    return matchesStart(call.start) && matchesGuests(call,names)
+  })
+  if (!title) return eligible
+
+  // Only the requested title gets exact priority, including "Video call".
+  const exact = eligible.filter(call=>normalized(call.title ?? '') === title)
+  if (exact.length) return exact
+
+  // A title clue can also describe the topic and participants together.
+  const required = titleWords(title)
+  if (!required.length) return names.length ? eligible : []
+  return eligible.filter(call=>{
+    const words = new Set(normalized([call.title,...(call.guests ?? [])].join(' ')).split(' '))
+    return required.every(word=>words.has(word))
+  })
+}
+
+function updateRequest(input) {
+  const fields = (obj,keys) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
+    Object.keys(obj).every(k=>keys.includes(k))
+  check(fields(input,['match','title','start','end','cancel','onlyCall']) &&
+    fields(input.match,['title','guest','link','reference','day','time','zone']), 'Supply a meeting match and the requested changes.')
+  const {match,cancel,onlyCall} = input
+  for (const value of Object.values(match)) check(typeof value === 'string' && value.trim())
+  check(onlyCall === undefined || typeof onlyCall === 'boolean')
+  const changes = {action:cancel ? 'cancel' : 'edit'}
+  if (cancel !== undefined) check(cancel === true && input.title === undefined &&
+    input.start === undefined && input.end === undefined, 'Cancel separately from a rename or move.')
+  else {
+    if (input.title !== undefined) {
+      changes.title = text(input.title,96)
+      check(!/[\p{Cc}\p{Cf}]/u.test(changes.title))
+    }
+    if (input.start !== undefined || input.end !== undefined) {
+      const time = value => {
+        check(typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.000)?)?(Z|[+-]\d\d:\d\d)$/.test(value) &&
+          Number.isFinite(Date.parse(value)) && new Date(value.slice(0,10)).toISOString().startsWith(value.slice(0,10)),
+          'Supply both start and end with time zones.')
+        return value.replace('.000','')
+      }
+      changes.start = time(input.start)
+      changes.end = time(input.end)
+      check(Date.parse(changes.start)<Date.parse(changes.end) && Date.parse(changes.end)>Date.now(),
+        'Supply a future meeting end after the start.')
+    }
+    check(changes.title || changes.start,'Supply a new title, start and end or cancel.')
+  }
+  return {match,changes,onlyCall,matchesStart:startMatcher(match)}
+}
+
+async function update(call,{changes,onlyCall},client,dir,options,mark) {
+  // The bundled engine carries the service under service/, the checkout beside engine/.
+  const base = existsSync(new URL('../service/',import.meta.url)) ? '../service/' : '../../'
+  const workspace = new URL(base+'tools/richos-service/lib/workspace/',import.meta.url)
+  const {changeCall} = await import(new URL('richmeet-review.js',workspace))
+  let event = 'only-call'
+  if (!onlyCall) {
+    mark('calendar')
+    const {prepareCallUpdate} = await import(new URL('calendar-event.js',workspace))
+    const result = await prepareCallUpdate(call,changes,{...options,meeting:client})
+    if (result.stage) {
+      mark(result.stage === 'review' ? 'review' : 'calendar')
+      return result
+    }
+    check(['none','no-calendar'].includes(result.event))
+    event = result.event
+  }
+  // Use the button's apply path, including draft protection and partial results.
+  const result = await changeCall(changes,call,client,(error,renamed)=>{
+    // Only forward explicit refusals. Transport errors and lost replies
+    // still need the uncertainty handling below.
+    if (error?.failure === 'service') return
+    if (error instanceof Refusal || ['request','permission','rate_limit'].includes(error?.failure)) {
+      const reason = (renamed ? 'The meeting was renamed. ' : '') + error.message
+      throw Object.assign(new Refusal(reason),{failure:error.failure})
+    }
+  })
+  if (result === 'call-running') throw running()
+  check(result !== 'call-conflict','There are unapproved browser edits. Nothing changed.')
+  check(result !== 'rename-only','The meeting was renamed. The move could not be confirmed. Check the meeting before retrying.')
+  check(result === 'done','The meeting change could not be confirmed. Check the meeting before retrying.')
+  const {link,title,host,guests,start,final,canceled} = JSON.parse(readFileSync(join(dir,call.reference),'utf8'))
+  if (changes.action === 'cancel' && canceled) return {stage:'updated',event,canceled:true,guests:guests ?? []}
+  check(!canceled && link === call.link && changes.action === 'edit')
+  return {stage:'updated',event,meeting:{reference:call.reference,link,title,host,guests,start,end:new Date(final).toISOString()}}
 }
 
 // Use only the name the user set in RichOS. An empty call history is normal.

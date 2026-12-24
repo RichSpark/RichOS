@@ -54,7 +54,7 @@ const time = input => ({dateTime:new Date(input).toISOString().slice(0,-1), time
 
 // Use the default calendar for both lookup and mutation. Never interpret an
 // event identifier supplied by the conversation as a Graph path or URL.
-export async function outlookEvent(r, {selected, backend, service, request, approve, review, stillActive, joining}) {
+export async function outlookEvent(r, {selected, backend, service, request, approve, review, stillActive, joining, unsupported}) {
   const {account, clientId} = selected;
   const tm = outlookManager({backend,service,account,clientId,http:request});
   const permission = () => calendarPermission(tm.load()?.scope);
@@ -81,7 +81,8 @@ export async function outlookEvent(r, {selected, backend, service, request, appr
     before = await res.json();
     if (before.id !== r.id || before.isCancelled || !before['@odata.etag'] ||
         (!review && before['@odata.etag'] !== r.etag)) return {stage:'changed'};
-    if (!before.isOrganizer || before.type !== 'singleInstance' || before.isAllDay ||
+    if (!before.isOrganizer) return unsupported('other-organizer');
+    if (before.type !== 'singleInstance' || before.isAllDay ||
         before.recurrence || before.hideAttendees) return {stage:'unsupported'};
   }
   const body = {};

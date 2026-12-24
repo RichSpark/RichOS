@@ -912,8 +912,8 @@ fn richmeet_action(row: &serde_json::Value, now: u64) -> Option<(u64, String)> {
     let stage = row[2].as_str()?;
     let outcome = row[3].as_str()?;
     let ms = row[4].as_u64()?;
-    let operation = |s: &str| matches!(s, "prepare" | "publish" | "open" | "list" | "activity" | "move" | "change" | "cancel");
-    if !operation(action) || !(operation(stage) || matches!(stage, "details" | "claim" | "create" | "upload" | "ticket"))
+    let operation = |s: &str| matches!(s, "prepare" | "publish" | "open" | "list" | "activity" | "move" | "change" | "cancel" | "update");
+    if !operation(action) || !(operation(stage) || matches!(stage, "details" | "claim" | "create" | "upload" | "ticket" | "calendar" | "candidates" | "review"))
         || !matches!(outcome, "ok" | "error" | "refused") || ms > 86_400_000 {
         return None;
     }
@@ -1410,6 +1410,7 @@ mod tests {
         let secrets = ["https://meet.richos.ceo/dana/qwrtp-123456", "qwrtp", "123456", "room-687",
             "Deal review", "Dana Lake", "dana@example.invalid", "192.0.2.147", "Boardroom", "Studio microphone"];
         let mut rows = vec![serde_json::json!([now, "publish", "create", "refused", 27, "rate_limit"]),
+            serde_json::json!([now, "update", "calendar", "refused", 18]),
             serde_json::json!([now-2*86_400_000, "move", "move", "ok", 58]),
             serde_json::json!([now-8*86_400_000, "cancel", "cancel", "ok", 961]),
             serde_json::json!([now+60_000, "list", "list", "ok", 100]),
@@ -1432,7 +1433,8 @@ mod tests {
         assert_eq!(item.coverage, Coverage::InWindow);
         assert!(item.text.contains("rate limit") && item.text.contains("27 ms"));
         assert!(!item.text.contains("move") && !item.text.contains("cancel") && !item.text.contains("list"));
-        assert_eq!(item.text.lines().count(), 1);
+        assert!(item.text.contains("update / calendar  refused  18 ms"));
+        assert_eq!(item.text.lines().count(), 2);
         let evidence = [item];
         let report = Report::build(&Input {
             report_id: "diagnostic-check", description: "RichMeet", answers: &[], when: "Today",
