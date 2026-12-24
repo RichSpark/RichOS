@@ -1837,7 +1837,13 @@
         const content = part(box,"span","");
         lines.forEach((line,i) => {
           if (i) content.append(document.createElement("br"));
-          content.append(line);
+          // Keep the address copyable, with natural breaks between its parts.
+          const address = /^(https:\/\/meet\.richos\.ceo\/)([^/\s]+\/)([^/\s]+)$/.exec(line);
+          if (!address) content.append(line);
+          else address.slice(1).forEach((segment,index) => {
+            if (index) content.append(document.createElement("wbr"));
+            part(content,"span",segment,"rb-address-part");
+          });
         });
       }
       function lines(e) {

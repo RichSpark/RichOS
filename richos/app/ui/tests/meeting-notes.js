@@ -1829,6 +1829,14 @@ async function main() {
         const after = await row.locator(".is-now").innerText();
         assert(after.includes("join the video call in your browser."));
         assert(after.indexOf("Planning") >= 0 && after.indexOf("Planning") < after.indexOf("https://"));
+        const parts = row.locator(".is-now .rb-address-part");
+        assertEqual(await parts.allTextContents(),["https://meet.richos.ceo/","alex/","tg5b4-7kf9mx"]);
+        assert(await parts.evaluateAll(nodes=>nodes.every(node=>{
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getClientRects().length === 1 && node.scrollWidth <= node.clientWidth + 1;
+        })),"each part of a RichMeet link fits without splitting a word");
+        assert((await row.locator(".is-now").textContent()).includes("https://meet.richos.ceo/alex/tg5b4-7kf9mx"));
       }
       if (invitation) assert((await row.innerText()).includes("without guests"));
       await row.getByRole("button",{name:invitation ? "Create, then open in Calendar" : "Create event",exact:true}).click();
