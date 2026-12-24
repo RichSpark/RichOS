@@ -920,8 +920,11 @@ class RichMeetWalk(conversation.ConversationWalk):
         """A calendar card approved. Only what goes up after this press is approved by it."""
         if self.published():
             raise NotApproved('Rich published before the calendar card was approved')
-        row = self.press_in_app({'press': item['card'], 'shows': item['shows']}, 60)
-        return {**row, 'published': len(self.published())}
+        try:
+            row = self.press_in_app({'press': item['card'], 'shows': item['shows']}, 60)
+        finally:  # approved by the press, whatever the card then says
+            up = self.published()
+        return {**row, 'published': len(up)}
 
     def ui(self, item):
         code, text = steps_walk.step_run(self.vm, item['ui'], self.out)
