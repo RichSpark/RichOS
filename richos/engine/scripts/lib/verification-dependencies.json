@@ -8575,7 +8575,7 @@
     },
     "scripts/disk-watchdog.test.sh": {
       "source": "scripts/disk-watchdog.test.sh",
-      "sha256": "79cb90e07f165e3a544ec8c1e44f8d06d98c30466432a80b47541164fd4f3841",
+      "sha256": "d2090ba41eb5f297ab9b76d502a24a594e80e0560928cc24c7c59b62c0c3fafa",
       "evidence": "Private settings control measured directories. W22 exercises foreign-app refusal through real component settings. W22d calls the production candidate function with defaults and a resolved empty snapshot. The retired consumer/volume lists are not read. Existing threshold config remains an input through the wrapper.",
       "keys": [],
       "edges": [
@@ -12518,7 +12518,7 @@
     },
     "scripts/ci-shard.test.sh": {
       "source": "scripts/ci-shard.test.sh",
-      "sha256": "b965c81ce4ce7839de1d0f6ab080758ff8130d781784ce6a2a115b2322f38dbf",
+      "sha256": "82beea3d7aafef3bd8ffbfe642737cb32e972b5299ea351fe50577e7c5ce3dea",
       "evidence": "Full synthetic-engine fixture review: copies only runner/inventory/receipt/canary/process helpers and constructs literal suites, predicates and weight tables. No orchestration.config is copied or sourced. The allocator fixture sources scratch.sh with environment/default settings. Nested receipt verification uses emit/plain verify, without --proof-run; the normal engine-unit launcher sets RICHOS_PROOF_RUN only for its separate receipt item.",
       "keys": [],
       "edges": [
