@@ -302,7 +302,7 @@ export async function meeting(action, input, send = request, open = invoke, prev
       const requested = updateRequest(input)
       const {meetings} = await client('list',{})
       check(meetings.length,'No active meetings on this Mac.')
-      const matches = matchingCalls(meetings,requested.match)
+      const matches = matchingCalls(meetings,requested)
       if (matches.length !== 1) {
         mark('candidates')
         const candidates = matches.length ? matches : meetings
@@ -355,7 +355,33 @@ function normalized(value) {
 
 const meaningful = text => text.split(' ').filter(word=>word && !generic.has(word))
 
-function matchingCalls(meetings,match) {
+// Compare the existing instant in the requested zone. A repeated local hour
+// can match two calls and a skipped hour cannot match either side of the gap.
+function startMatcher({day,time,zone}) {
+  if (!day && !time) {
+    check(!zone,'Supply a day or time with the time zone.')
+    return () => true
+  }
+  if (day) check(/^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0,10) === day,'Supply the current day as YYYY-MM-DD.')
+  if (time) check(/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time),'Supply the current time as HH:MM.')
+  let formatter
+  try {
+    formatter = new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
+      hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+  } catch {
+    throw new Refusal('Supply a valid time zone.')
+  }
+  return start => {
+    const at = Date.parse(start)
+    if (!Number.isFinite(at)) return false
+    const parts = Object.fromEntries(formatter.formatToParts(at).map(({type,value})=>[type,value]))
+    return (!day || day === parts.year+'-'+parts.month+'-'+parts.day) &&
+      (!time || time === parts.hour+':'+parts.minute)
+  }
+}
+
+function matchingCalls(meetings,{match,matchesStart}) {
   const link = match.link?.trim().replace(/^https:\/\//i,'')
   const title = normalized(match.title ?? '')
   // JS word boundaries would split accented names such as Anděla.
@@ -368,6 +394,7 @@ function matchingCalls(meetings,match) {
   const eligible = meetings.filter(call=>{
     if (link !== undefined && 'https://'+link !== call.link) return false
     if (match.reference && match.reference !== call.reference) return false
+    if (!matchesStart(call.start)) return false
     if (!names.length) return true
     const fields = [call.title ?? '',...(call.guests ?? [])].map(value=>normalized(value).split(' '))
     return names.every(name=>fields.some(field=>name.every(word=>field.includes(word))))
@@ -391,7 +418,7 @@ function updateRequest(input) {
   const fields = (obj,keys) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
     Object.keys(obj).every(k=>keys.includes(k))
   check(fields(input,['match','title','start','end','cancel','onlyCall']) &&
-    fields(input.match,['title','guest','link','reference']), 'Supply a meeting match and the requested changes.')
+    fields(input.match,['title','guest','link','reference','day','time','zone']), 'Supply a meeting match and the requested changes.')
   const {match,cancel,onlyCall} = input
   for (const value of Object.values(match)) check(typeof value === 'string' && value.trim())
   check(onlyCall === undefined || typeof onlyCall === 'boolean')
@@ -417,7 +444,7 @@ function updateRequest(input) {
     }
     check(changes.title || changes.start,'Supply a new title, start and end or cancel.')
   }
-  return {match,changes,onlyCall}
+  return {match,changes,onlyCall,matchesStart:startMatcher(match)}
 }
 
 async function update(call,{changes,onlyCall},client,dir,options,mark) {

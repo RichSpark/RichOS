@@ -233,6 +233,71 @@ test('word matching returns only the fitting candidates, including title-only gu
   assert.deepEqual(f.writes,[]);
 });
 
+const toronto = {zone:'America/Toronto'};
+const midnight = '2027-05-06T04:00:00Z', before = '2027-05-06T03:59:00Z';
+const mia = {guest:'Mia',...toronto};
+for (const [label,starts,match,expected] of [
+  ['tomorrow excludes today',[before],{...mia,day:'2027-05-06'},'miss'],
+  ['day across midnight',[before,midnight],{...mia,day:'2027-05-05'},'cancel'],
+  ['midnight uses hour zero',[midnight,before],{...mia,time:'00:00'},'cancel'],
+  ['same time on two days',[midnight,'2027-05-07T04:00:00Z'],{...mia,time:'00:00'},'tie'],
+  ['day and time together',[midnight,before,'2027-05-07T04:00:00Z'],{...mia,day:'2027-05-06',time:'00:00'},'cancel'],
+  ['day and time in local zone',[new Date(2027,4,6,0,15).toISOString()],{day:'2027-05-06',time:'00:15'},'cancel'],
+  ['exact title cannot override time',[midnight],{...toronto,title:'Planning',time:'04:00'},'miss'],
+  ['reference cannot override day',[midnight],{...toronto,reference,day:'2027-05-05'},'miss'],
+  ['unknown start with day',[undefined],{...mia,day:'2027-05-06'},'miss'],
+  ['unknown start with time',[undefined],{...mia,time:'00:00'},'miss'],
+  ['spring gap',['2027-03-14T07:30:00Z'],{...mia,day:'2027-03-14',time:'02:30'},'miss'],
+  ['spring jump',['2027-03-14T07:00:00Z','2027-03-14T06:59:00Z'],{...mia,day:'2027-03-14',time:'03:00'},'cancel'],
+  ['fall repeated hour',['2027-11-07T05:30:00Z','2027-11-07T06:30:00Z','2027-11-07T07:30:00Z'],
+    {...mia,day:'2027-11-07',time:'01:30'},'tie'],
+]) test('start clue: '+label,async t=>{
+  t.mock.method(Date,'now',()=>Date.parse('2027-01-01T00:00:00Z'));
+  const f = fixture();
+  const rows = starts.map((start,i)=>{
+    const id = ['one','two','three'][i];
+    if (i) f.active.push(id);
+    const row = {...f.record,id,guests:['Mia'],link:i ? link.slice(0,-1)+'abc'[i] : link,
+      start,final:Date.parse(start ?? midnight)+1800000};
+    const file = path.join(f.dir,'abc'[i].repeat(32));
+    write(file,row);
+    return {file,original:fs.readFileSync(file,'utf8')};
+  });
+  const result = await f.update({match,cancel:true});
+  if (expected==='cancel') {
+    assert.equal(result.stage,'updated');
+    assert.equal(result.reference,reference);
+    assert.deepEqual(f.attempts,[['cancel','one']]);
+    return;
+  }
+  assert.deepEqual(f.attempts,[]);
+  for (const {file,original} of rows) assert.equal(fs.readFileSync(file,'utf8'),original);
+  assert.equal(result.stage,'candidates');
+  assert.equal(result.matched,expected==='tie');
+  assert.deepEqual(result.meetings.map(m=>m.reference).sort(),(expected==='tie' ? rows.slice(0,2) : rows)
+    .map(({file})=>path.basename(file)));
+});
+
+test('start clue uses the current start when moving',async()=>{
+  const f = fixture();
+  const at = start=>({zone:'UTC',day:start.slice(0,10),time:start.slice(11,16)});
+  const miss = await f.update({match:at(move.start),...move});
+  assert.equal(miss.matched,false);
+  assert.deepEqual(f.attempts,[]);
+  const result = await f.update({match:at(f.record.start),...move});
+  assert.equal(result.stage,'updated');
+  assert.equal(Date.parse(result.meeting.start),Date.parse(move.start));
+});
+
+test('start clue rejects malformed dates, times and zones',async()=>{
+  const f = fixture();
+  for (const match of [{day:'2027-02-29'},{day:'2027-13-01'},{day:'2027-5-6'},{time:'24:00'},
+    {time:'11:60'},{time:'1:30'},{time:'10:30',zone:'Bad/Zone'},{zone:'UTC'}]) {
+    assert.equal((await f.update({match,cancel:true})).stage,'refused');
+  }
+  assert.deepEqual(f.attempts,[]);
+});
+
 // Linked cases inspect the unsubmitted review. With no calendar, record
 // every attempted change, even if the mock server rejects it.
 const sam = 'Sam Jones', lee = 'Lee Park';
