@@ -3942,6 +3942,9 @@ function ensureWaitBand() {
 }
 
 function removeWaitBand() {
+  // Snapshot resets can bypass renderWaitBand. Keep the space until
+  // release, then paint the current turn (which may already be new).
+  if (waitBandEl && deferWhilePressed(el("composer-zone"), renderWaitBand)) return;
   if (waitBandEl && waitBandEl.isConnected) waitBandEl.remove();
   waitBandEl = null;
 }

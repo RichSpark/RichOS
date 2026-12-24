@@ -56,6 +56,40 @@ async function run() {
     });
   }
 
+  await check("a reply ends with the waiting band above the composer", async page => {
+    await page.setViewportSize({width:1440, height:800});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    const id = "rf_0a1b2c3d4e5f6071";
+    const card = '.tl-rfile[data-file-id="' + id + '"]';
+    await page.waitForSelector(card);
+    await page.evaluate(() => {
+      const api = window.__RICHOS_MOCK__;
+      const turn = {threadId:activeThreadId, entityId:timelineModel.entityId, turnId:"live",
+        at:Date.now(), startedAt:Date.now(), status:"working"};
+      window.reply = {...turn, messageId:"reply", phase:"unknown", text:"One.\n\nTwo.\n\nThree.\n\nFour."};
+      api.emit("rich://turn-started", turn);
+      api.emit("rich://turn-status", turn);
+      api.emit("rich://message-started", window.reply);
+      api.emit("rich://message-delta", {...window.reply, textDelta:window.reply.text});
+    });
+    await page.waitForSelector("#turn-wait");
+    await page.waitForFunction(() => document.getElementById("messages").innerText.includes("Four."));
+    await pressAcross(page, card + " .tl-rfile-main", async () => {
+      await page.evaluate(() => {
+        const api = window.__RICHOS_MOCK__;
+        const done = {...window.reply, status:"completed"};
+        api.emit("rich://message-completed", done);
+        api.emit("rich://turn-status", done);
+        api.emit("rich://turn-completed", done);
+      });
+      await page.waitForFunction(() => !timelineModel.items.has("reply"));
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      assert(await page.isVisible("#turn-wait"), "band retained through release");
+    });
+    assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.richFileActions().map(a => [a.cmd,a.id])),
+      [["rich_file_open",id]], "opened the right file exactly once");
+    await page.waitForSelector("#turn-wait", {state:"detached"});
+  }, {richFiles:"round-36"});
   await check("New chat as the answer changes to Working", async (page) => {
     const company = '.nav-group--entity[data-entity="harbor"]';
     await page.hover(company + " .nav-group-head");
