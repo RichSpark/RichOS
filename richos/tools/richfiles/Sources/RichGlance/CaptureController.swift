@@ -328,6 +328,33 @@ final class CaptureController: NSObject, NSWindowDelegate {
     // Leave the system pointer above the selector, including on full-screen Spaces.
     static let overlayLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.cursorWindow)) - 1)
 
+    private static func captureWindows(for displays: [Display], preserveFocus: Bool) -> [NSWindow] {
+        func prepare(_ window: NSWindow, on display: Display) -> NSWindow {
+            window.setFrame(display.frame, display: false)
+            window.level = overlayLevel
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            window.isReleasedWhenClosed = false
+            return window
+        }
+
+        if !preserveFocus {
+            let windows = displays.map { display in
+                prepare(CaptureWindow(contentRect: display.frame, styleMask: .borderless,
+                                      backing: .buffered, defer: false), on: display)
+            }
+            if windows.allSatisfy(\.isOnActiveSpace) { return windows }
+        }
+        // A regular window can be confined to the desktop behind another app's full-screen
+        // Space. Use panels on every display so activating one never switches Spaces.
+        // This also leaves a password dialog active with secure input enabled.
+        return displays.map { display in
+            let panel = CapturePanel(contentRect: display.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                     backing: .buffered, defer: false)
+            panel.hidesOnDeactivate = false
+            return prepare(panel, on: display)
+        }
+    }
+
     private func show(_ frames: [(Display, CGImage)], on display: Display, point: CGPoint) {
         if isCaptureConsent(NSWorkspace.shared.frontmostApplication) {
             waitForCaptureConsent()
@@ -337,22 +364,10 @@ final class CaptureController: NSObject, NSWindowDelegate {
         let authentication = candidates.filter {
             $0.bundleID == "com.apple.SecurityAgent" || $0.bundleID == "com.apple.LocalAuthentication.UIAgent"
         }
-        let preserveFocus = !authentication.isEmpty || !notifications.existing.isEmpty
-        for (screen, image) in frames {
-            let window: NSWindow
-            if !preserveFocus {
-                window = CaptureWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-            } else {
-                // Borrow key status without deactivating the password field or disabling secure input.
-                window = DialogCapturePanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                                            backing: .buffered, defer: false)
-                window.hidesOnDeactivate = false
-            }
+        let windows = Self.captureWindows(for: frames.map { $0.0 },
+                                          preserveFocus: !authentication.isEmpty || !notifications.existing.isEmpty)
+        for ((screen, image), window) in zip(frames, windows) {
             CaptureFrame.excludeFromCapture(window)
-            window.setFrame(screen.frame, display: false)
-            window.level = Self.overlayLevel
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            window.isReleasedWhenClosed = false
             window.hasShadow = false
             window.acceptsMouseMovedEvents = true
             window.delegate = self
@@ -368,7 +383,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
                 return local.intersects(frame) ? local.intersection(frame) : nil
             }
             (window as? CaptureWindow)?.canvas = canvas
-            (window as? DialogCapturePanel)?.canvas = canvas
+            (window as? CapturePanel)?.canvas = canvas
             canvas.copy = { [weak self] in self?.deliver(.copy) }
             canvas.edit = { [weak self] in self?.deliver(.editor) }
             canvas.save = { [weak self] in self?.deliver(.save) }
@@ -410,7 +425,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
                 MainActor.assumeIsolated { self?.trackAuthenticationPointer() }
             }
         }
-        if preserveFocus || NSApp.isActive {
+        if overlay is CapturePanel || NSApp.isActive {
             focusCapture()
         } else {
             let configuration = NSWorkspace.OpenConfiguration()
@@ -425,7 +440,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
 
     private func prepareOverlay() {
         refreshOverlay()
-        if !(overlay is DialogCapturePanel) { activate() }
+        if !(overlay is CapturePanel) { activate() }
         for surface in surfaces where surface.window !== overlay { surface.window.orderFrontRegardless() }
     }
 
@@ -437,7 +452,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
     }
 
     private func trackAuthenticationPointer() {
-        guard overlay is DialogCapturePanel, overlay?.isKeyWindow == true, savePanel == nil,
+        guard overlay is CapturePanel, overlay?.isKeyWindow == true, savePanel == nil,
               countdown == nil, scrolling == nil, output == nil else { return }
         let location = NSEvent.mouseLocation
         guard let surface = surfaces.first(where: { $0.display.frame.contains(location) }) else { return }
@@ -1075,7 +1090,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
     }
 
     private func restoreOrigin() {
-        if overlay is DialogCapturePanel, !NSApp.isActive { return }
+        if overlay is CapturePanel, !NSApp.isActive { return }
         if let previousWindow, previousWindow.isVisible, !previousWindow.isMiniaturized {
             previousWindow.makeKeyAndOrderFront(nil)
         } else if let previousApp, !previousApp.isTerminated {
@@ -1137,7 +1152,7 @@ private final class CaptureWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 
-private final class DialogCapturePanel: NSPanel {
+private final class CapturePanel: NSPanel {
     weak var canvas: CaptureCanvas?
     override var canBecomeKey: Bool { true }
     override func sendEvent(_ event: NSEvent) {
