@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-tests: no-host-screen: the native fixture checks local splash frames and stubbed sound playback without launching RichOS or opening a window
 # run-tests: inputs richos/app/native/sound.h richos/app/native/splash richos/app/native/notifications/chat.m richos/app/ui/assets/sounds/two-note.wav richos/app/ui/openings-catalog.js richos/app/src-tauri/tauri.conf.json
 # run-tests: covers richos/app/native/sound.h richos/app/native/notifications/chat.m richos/app/native/splash/packs.json richos/app/native/splash/player.m richos/app/native/splash/render.swift richos/app/native/splash/render-packs.sh richos/app/native/splash/write-still.m richos/app/native/splash/starter/midnight-suede.bar.json richos/app/native/splash/starter/ruled-standard.bar.json richos/app/native/splash/starter/midnight-suede.frame0.png richos/app/native/splash/starter/ruled-standard.frame0.png
 set -euo pipefail
