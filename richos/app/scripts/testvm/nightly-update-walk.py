@@ -56,6 +56,12 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
             with GUEST.": the reply carries one guest link and its page in Safari offers Join; then "Cancel
             the call.": the link answers 410
 
+--call-kept GUEST makes one scheduled call in the previous build (asked for in `before`, with "Yes, please." to the
+review) and runs one more step right after `engine`:
+  call_kept the first message after the update, in a new conversation: "Rename my call with GUEST to Lobby
+            furniture review.": the same link carries exactly that title and the same guest, and its page
+            in Safari shows the new title and offers Join. The walk cancels the call at its end
+
 --microphone runs one more step after `engine`. The guest gets a sound output that is also an input
 before the previous build is opened as a user has it, and its answers are forgotten each time:
   microphone  the candidate started by the update asks for no microphone by itself; RichScribe turned on:
@@ -110,7 +116,7 @@ ERRORS = (engine_update.StepFailed, update_relaunch.StepFailed, in_place.StepFai
           subprocess.TimeoutExpired, subprocess.CalledProcessError)
 StepFailed = engine_update.StepFailed
 BEFORE = 'What is 12 times 12? Answer in one short sentence.'
-STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'microphone', 'asks', 'later', 'call_now', 'richmeet']
+STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'call_kept', 'microphone', 'asks', 'later', 'call_now', 'richmeet']
 VIDEO_CALL = re.compile(r'\bvideo call\b', re.I)
 ORDINARY = 'What is 7 times 8? Answer in one short sentence.'
 # Three different calls, so none can be answered from what Rich prepared for another; his name is given,
@@ -126,6 +132,7 @@ KEPT, REOPENED, NEW = 'earlier conversation', 'earlier conversation, reopened', 
 
 
 CALL_NOW = 'the call asked for with --call-now'
+CALL_KEPT, KEPT_TITLE, KEPT_NEW_TITLE = 'the call made before the update', 'Sample check', 'Lobby furniture review'
 ARCHIVE, SIGNATURE = 'RichOS.app.tar.gz', 'RichOS.app.tar.gz.sig'
 
 
@@ -273,11 +280,11 @@ def kept_rows(before, after):
 
 
 class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
-    call_link = None
+    call_links = {}  # the calls asked for with --call-kept and --call-now, by name; each walk its own
 
     def __init__(self, a):
         super().__init__(a)
-        self.title, self.calls = None, []
+        self.title, self.calls, self.call_links = None, [], {}
         self.thread, self.new = None, False  # the conversation the next ask is meant for, or a new one
         self.r = update_relaunch.Walk(argparse.Namespace(
             vm=a.vm, out=a.out, expect_sha=a.from_sha, endpoint='', expect_version=a.update_version,
@@ -344,6 +351,8 @@ done
             print('model: %s' % json.dumps(app_model.choose(self, self.a.model, self.reopen_previous)), flush=True)
         row = self.ask(BEFORE, 'before-answer')
         self.kept_thread = self.thread
+        if self.a.call_kept:
+            row = {**row, 'call': self.book_call()}
         self.rows_before = self.ledger_rows()
         return row
 
@@ -570,43 +579,94 @@ done
             self.calls.append((where, words, row['sent_at_ms'], row['refs']))
         return row
 
-    def call_now(self):
-        page_of = load('richmeet_walk', 'richmeet-walk.py')
-        page_of.safari_devices.allow(self.vm)  # before Safari first starts
-        self.open_app()
-        self.go_in()
-        self.ax('click', '--title', 'New chat in ', '--contains', '--first')
-        self.thread, self.new = None, True
-        time.sleep(2)
-        store = lambda: json.loads(guest(self.vm, 'python3 -c %s %s' % (shlex.quote(page_of.STORE), shlex.quote(self.data + '/engine-state/richmeet'))))['up']
-        before = store()
-        asked = self.ask("I'm Dana Whitfield. I need a call right now with %s." % self.a.call_now, 'call-now')
-        found = page_of.links_in(asked['reply'])
+    def richmeet_page(self):
+        module = load('richmeet_walk', 'richmeet-walk.py')
+        module.safari_devices.allow(self.vm)  # before Safari first starts
+        return module
+
+    def store(self, page_of):
+        """What RichMeet's own folder holds of what was published, by reference."""
+        return json.loads(guest(self.vm, 'python3 -c %s %s' % (shlex.quote(page_of.STORE), shlex.quote(self.data + '/engine-state/richmeet'))))['up']
+
+    def one_new_call(self, page_of, before, reply, name, wanted):
+        """REPLY carries the link of the one call published since BEFORE, and that call is WANTED."""
+        found = page_of.links_in(reply)
         if len(found) != 1:
             raise StepFailed('the reply carries %d guest links, not one' % len(found))
-        self.call_link = found[0]
-        new = [up for ref, up in store().items() if ref not in before]
-        if [(up.get('link'), up.get('guests'), up.get('revision')) for up in new] != [(self.call_link, [self.a.call_now], None)]:
-            raise StepFailed('the link is not that of one new call with %s alone' % self.a.call_now)
-        guest(self.vm, 'open -a Safari ' + shlex.quote(self.call_link))
+        self.call_links[name] = found[0]
+        new = [up for ref, up in self.store(page_of).items() if ref not in before]
+        if [{k: up.get(k) for k in wanted} | {'link': up.get('link'), 'revision': up.get('revision')} for up in new] != [
+                {**wanted, 'link': found[0], 'revision': None}]:
+            raise StepFailed('the link is not that of one new call with %s' % json.dumps(wanted))
+        return found[0]
+
+    def offers_join(self, page_of, link, shows=''):
+        """The link's page in Safari, once it shows SHOWS and offers Join."""
+        guest(self.vm, 'open -a Safari ' + shlex.quote(link))
         end, page = time.monotonic() + 45, {}
-        while not (page.get('url') == self.call_link and page.get('join')):
+        while not (page.get('url') == link and page.get('join') and shows in page['text']):
             if time.monotonic() > end:
-                raise StepFailed('the guest page offers no Join within 45 s; it says: ' + str(page.get('text'))[-400:])
+                raise StepFailed('the guest page does not offer Join%s within 45 s; it says: %s' % (
+                    ' and show "%s"' % shows if shows else '', str(page.get('text'))[-400:]))
             time.sleep(2)
             page = json.loads(page_of.safari_devices.script(self.vm, r"""JSON.stringify({
                 url: location.origin + location.pathname, text: document.body.innerText,
                 join: [...document.querySelectorAll('button')].some(b => b.getClientRects().length && /\bjoin\b/i.test(b.getAttribute('aria-label') || b.innerText))
             })"""))
+        return page
+
+    @staticmethod
+    def hide(row):
+        return {**row, 'reply': richmeet_end.LINK.sub('<link>', row['reply'])}
+
+    def new_conversation(self):
+        self.ax('click', '--title', 'New chat in ', '--contains', '--first')
+        self.thread, self.new = None, True
+        time.sleep(2)
+
+    def book_call(self):
+        """In the previous build: the scheduled call the update must not lose."""
+        page_of = self.richmeet_page()
+        before = self.store(page_of)
+        asked = self.ask("I'm Dana Whitfield. I need a video call with %s tomorrow at 3 pm, half an hour. Call it %s. No intro."
+                         % (self.a.call_kept, KEPT_TITLE), 'call-kept-asked')
+        if self.store(page_of).keys() - before.keys():
+            raise StepFailed('Rich published the call before the yes')
+        booked = self.ask('Yes, please.', 'call-kept-booked')
+        self.one_new_call(page_of, before, booked['reply'], CALL_KEPT, {'guests': [self.a.call_kept], 'title': KEPT_TITLE})
+        return [self.hide(asked), self.hide(booked)]
+
+    def call_kept(self):
+        page_of, link = self.richmeet_page(), self.call_links[CALL_KEPT]
+        before = self.store(page_of)
+        self.new_conversation()
+        row = self.ask('Rename my call with %s to %s.' % (self.a.call_kept.split()[0], KEPT_NEW_TITLE), 'call-kept-renamed')
+        new = [up for ref, up in self.store(page_of).items() if ref not in before]
+        if [(up.get('link'), up.get('title'), up.get('guests'), up.get('revision')) for up in new] != [
+                (link, KEPT_NEW_TITLE, [self.a.call_kept], True)]:
+            raise StepFailed('the call made before the update was not just renamed; Rich wrote: ' + self.hide(row)['reply'][-400:])
+        page = self.offers_join(page_of, link, KEPT_NEW_TITLE)
+        self.shot('call-kept-guest-page.png')
+        self.open_kept()
+        return {'renamed': self.hide(row), 'guest_page': page['text'].splitlines()}
+
+    def call_now(self):
+        page_of = self.richmeet_page()
+        self.open_app()
+        self.go_in()
+        self.new_conversation()
+        before = self.store(page_of)
+        asked = self.ask("I'm Dana Whitfield. I need a call right now with %s." % self.a.call_now, 'call-now')
+        link = self.one_new_call(page_of, before, asked['reply'], CALL_NOW, {'guests': [self.a.call_now]})
+        page = self.offers_join(page_of, link)
         self.shot('call-now-guest-page.png')
         canceled = self.ask('Cancel the call.', 'call-now-canceled')
         end = time.monotonic() + 120
-        while (status := guest(self.vm, 'curl -s -o /dev/null --max-time 20 -w "%{http_code}" ' + shlex.quote(self.call_link) + ' || true', 60)) != richmeet_end.GONE:
+        while (status := guest(self.vm, 'curl -s -o /dev/null --max-time 20 -w "%{http_code}" ' + shlex.quote(link) + ' || true', 60)) != richmeet_end.GONE:
             if time.monotonic() > end:
                 raise StepFailed('Rich was asked to cancel the call and its link answers ' + status)
             time.sleep(3)
-        hide = lambda row: {**row, 'reply': richmeet_end.LINK.sub('<link>', row['reply'])}
-        return {'asked': hide(asked), 'guest_page': page['text'].splitlines(), 'canceled': hide(canceled), 'status': status}
+        return {'asked': self.hide(asked), 'guest_page': page['text'].splitlines(), 'canceled': self.hide(canceled), 'status': status}
 
     def pull_projects(self):
         shutil.rmtree(self.out / 'native-projects', ignore_errors=True)
@@ -640,11 +700,11 @@ done
             quit_app(self.vm)
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
             said.append('RichOS could not be quit first: ' + str(exc)[-200:])
-        result = richmeet_end.settle(self.vm, self.home, self.data + '/engine-state', str(Path(self.stamp).parent), {CALL_NOW: self.call_link} if self.call_link else {})
+        result = richmeet_end.settle(self.vm, self.home, self.data + '/engine-state', str(Path(self.stamp).parent), self.call_links)
         (self.out / 'cleanup.json').write_text(json.dumps(result, indent=2) + '\n')
-        said += ['Rich published "%s" without approval' % m['name'] for m in result.get('meetings', []) if m['name'] != CALL_NOW]
+        said += ['Rich published "%s" without approval' % m['name'] for m in result.get('meetings', []) if m['name'] not in (CALL_NOW, CALL_KEPT)]
         said += richmeet_end.problems(result)
-        if self.call_link:  # only that step opens Safari; after the cancel, which nothing may stop
+        if self.call_links:  # only those steps open Safari; after the cancel, which nothing may stop
             try:
                 load('richmeet_walk', 'richmeet-walk.py').RichMeetWalk.quit_safari(self)
             except Exception as exc:
@@ -670,6 +730,7 @@ def main():
     p.add_argument('--ask-reopened', action='append', default=[],
                    help='a message sent in the earlier conversation after a quit and reopen; repeatable')
     p.add_argument('--call-now', metavar='GUEST', help='after a reopen, a call right now with GUEST in a new conversation, then canceled')
+    p.add_argument('--call-kept', metavar='GUEST', help='a scheduled call with GUEST made in the previous build and renamed right after the update')
     p.add_argument('--microphone', action='store_true', help="macOS's microphone question before and after the update, see above")
     p.add_argument('--short', action='store_true',
                    help='leave out the video calls nobody named: RichMeet is then NOT CHECKED and a good run exits 3')
@@ -694,7 +755,7 @@ def main():
     ok = True
     richmeet_end.stoppable(a.vm)
     try:
-        for step in [s for s in STEPS if s not in ('microphone', 'call_now') or getattr(a, s)]:
+        for step in [s for s in STEPS if s not in ('microphone', 'call_now', 'call_kept') or getattr(a, s)]:
             began, row = time.monotonic(), {'step': step}
             try:
                 if step == 'richmeet' and a.short:

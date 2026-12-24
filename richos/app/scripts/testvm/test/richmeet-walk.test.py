@@ -639,11 +639,33 @@ class NothingLeftUp(unittest.TestCase):
                 with patch.object(update.richmeet_end, 'close', return_value={'meetings': meetings}):
                     self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
                                                asks=Mock(return_value=[])), code)
-            # The one asked for with --call-now is no surprise; it must be gone like any other.
-            for status, code in (('410', 0), ('200', 1)):
-                with patch.object(update.richmeet_end, 'close', return_value={'meetings': [{'name': update.CALL_NOW, 'status': status}]}):
+            # Those asked for with --call-now and --call-kept are no surprise; they must be gone like any other.
+            for name, status, code in ((n, *w) for n in (update.CALL_NOW, update.CALL_KEPT) for w in (('410', 0), ('200', 1))):
+                with patch.object(update.richmeet_end, 'close', return_value={'meetings': [{'name': name, 'status': status}]}):
                     self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
                                                asks=Mock(return_value=[])), code)
+
+    def test_the_call_made_before_the_update_must_be_only_renamed(self):
+        booked = {'link': LINK, 'title': update.KEPT_TITLE, 'guests': ['Priya Nair']}
+        renamed = {**booked, 'title': update.KEPT_NEW_TITLE, 'revision': True}
+        for new, good in (([renamed], True), ([], False), ([{**renamed, 'title': 'Lobby'}], False), ([{**renamed, 'guests': ['Lena']}], False),
+                          ([{**renamed, 'link': LINK + 'x'}], False), ([{**renamed, 'revision': None}], False), ([renamed, renamed], False)):
+            w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
+            w.vm, w.a, w.call_links = 'vm', Mock(call_kept='Priya Nair'), {}
+            after = {'a': booked, **{str(n): up for n, up in enumerate(new)}}
+            stores = iter([{}, {}, {'a': booked}, {'a': booked}, after])
+            replies = iter(['Shall I create this meeting?', 'Your meeting link is ready. ' + LINK, 'It is now called that.'])
+            page = Mock(links_in=walk.links_in)
+            with patch.multiple(w, richmeet_page=lambda: page, store=lambda _: next(stores), new_conversation=Mock(), open_kept=Mock(), shot=Mock(),
+                                ask=lambda words, name: {'asked': words, 'reply': next(replies)},
+                                offers_join=Mock(return_value={'text': update.KEPT_NEW_TITLE})):
+                w.book_call()
+                self.assertEqual(w.call_links, {update.CALL_KEPT: LINK})
+                if good:
+                    self.assertIn('renamed', w.call_kept())
+                else:
+                    with self.assertRaises(update.StepFailed):
+                        w.call_kept()
 
     def test_a_stop_during_the_ending_does_not_cut_it_short(self):
         code = ('import os, signal, sys; sys.path.insert(0, %r); import richmeet_end; richmeet_end.stoppable()\n'
