@@ -266,7 +266,7 @@ def links_in(text):
     return list(dict.fromkeys(LINK.findall(text)))
 
 
-HANDED_ON = re.compile(r"(On it|I['’]ll (check|investigate|look into it))[.!]?", re.I)
+HANDED_ON = re.compile(r"(?:(?:Got it|Okay|Sure|Understood)[.,!] )?(On it|I['’]ll (check|investigate|look into it))[.!]?", re.I)
 
 
 def asks(reply):
@@ -1041,6 +1041,8 @@ class RichMeetWalk(conversation.ConversationWalk):
     def card(self, item):
         label, shows = item['card'], item['shows']
         decline = label.startswith(('Keep ', 'Don’t ', "Don't "))
+        if HANDED_ON.fullmatch(self.last_reply.strip()):  # his team prepares the card and he comes back with it
+            self.rich_again()
         key, link, actions = self.calendar_review()
         prior = self.receipt_count(shows)
         if self.receipt(key) is not None or self.published():

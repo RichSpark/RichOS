@@ -1259,11 +1259,12 @@ class InTheApp(unittest.TestCase):
         item = {'move': 'Move it to 4 pm.', 'link': 'call'}
         for came in (True, False):
             w = self.calendar_walk(before, after)
-            w.told = Mock(side_effect=lambda *_: setattr(w, 'last_reply', 'On it!') or {'reply': 'On it!'})
+            on_it = 'Got it. On it!' if came else 'On it!'
+            w.told = Mock(side_effect=lambda *_: setattr(w, 'last_reply', on_it) or {'reply': on_it})
             w.rich_again = Mock(side_effect=lambda: came and (setattr(w, 'last_reply', 'It is now at 4 pm.') or True))
             if came:
                 row = w.step(1, item)
-                self.assertEqual((row['first_reply'], row['reply']), ('On it!', 'It is now at 4 pm.'))
+                self.assertEqual((row['first_reply'], row['reply']), (on_it, 'It is now at 4 pm.'))
             else:
                 self.assertRaisesRegex(walk.StepFailed, 'did not come back', w.step, 1, item)
 
