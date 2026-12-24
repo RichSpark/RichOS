@@ -28,13 +28,12 @@
 //
 // Both write sites are covered: the structural path (`renderRichMessage`, which runs on
 // every full render) and the streaming path (`updateProse`, which runs once per animation
-// frame per live message). They must agree, or an answer would change shape at the moment
-// it completed.
+// frame per live message). Web links wait for the message to close on both paths.
 //
 // THE DOCUMENT EXTENSION (checks 11-14). A Markdown FILE previewed in the Output panel (output
 // side-panel PRD §7, slice S5) is drawn by the same renderer with `{ document: true }`: tables,
 // quotations, rules and fenced code, links drawn as their text. The checks prove it renders, that
-// Rich's answers (no option) draw the same four blocks but keep links as written, that the
+// Rich's answers draw the same four blocks and allow web links, that the
 // escaping guarantee holds inside every block, and that no line costs more than linear time.
 // Check 15 is the nightly 64 field report: a STOPPED answer's table drawn like a finished one's.
 //
@@ -100,6 +99,7 @@ async function doc(page, text, opts) {
         quoteStrong: host.querySelectorAll("blockquote strong").length,
         rules: host.querySelectorAll("hr").length,
         fences: Array.from(host.querySelectorAll("pre > code")).map((c) => ({ text: c.textContent, lang: c.dataset.lang || null })),
+        web: Array.from(host.querySelectorAll('[role="link"]'), el => el.title),
         anchors: host.querySelectorAll("a").length,
         images: host.querySelectorAll("img").length,
         scripts: host.querySelectorAll("script").length,
@@ -359,19 +359,17 @@ async function main() {
     return "table 2x2 (right-aligned Size), quotation with bold, 1 rule, fenced js block, link and image as their words";
   });
 
-  // Rich's answers draw the same four BLOCKS (nightly 64, s5: Rich answered with a table and a
-  // quotation, and both read on screen as raw `|` and `>` lines). What stays document-only is
-  // INLINE: a link and a backslash escape in an answer still read as written.
-  await run.check("12 Rich's answers draw the same blocks; links stay as written", async () => {
-    const r = await doc(page, DOC);
+  await run.check("12 Rich's answers draw the same blocks and a web link", async () => {
+    const r = await doc(page, DOC, { answer: true });
     assertEqual(r.tables, [[["Deal", "Size"], ["Northwind", "$1.9M"]]], "an answer's table is a table");
     assertEqual(r.align, ["", "right"], "`---:` right-aligns its column in an answer too");
     assertEqual(r.quotes, ["quoted firmly"], "an answer's quotation is a quotation");
     assertEqual([r.rules, r.fences.length], [1, 1], "an answer's rule and fenced code are drawn");
     assert(r.text.indexOf("| Deal") === -1 && r.text.indexOf("> quoted") === -1, "raw `|`/`>` lines still on screen: " + r.text);
-    assert(r.text.indexOf("[the ledger](https://example.com/ledger)") !== -1, "a link in an answer reads as written: " + r.text);
+    assert(r.text.includes("the ledger and ![a chart](chart.png)"), "the link label and literal image: " + r.text);
+    assertEqual(r.web, ["https://example.com/ledger"], "the destination is visible on hover");
     assertEqual([r.anchors, r.images, r.scripts, r.withHandlers], [0, 0, 0, 0], "an answer's blocks made an element that can act");
-    return "table, quotation, rule and fence drawn in an answer; the link still reads as written";
+    return "table, quotation, rule and fence drawn in an answer; the link reads as its label";
   });
 
   await run.check("13 ESCAPING holds in every block the extension adds", async () => {
@@ -505,6 +503,106 @@ async function main() {
     assert(gap.overflow, "the table must actually scroll");
     assert(gap.space >= 10, "scrollbar clearance below the last row: " + gap.space);
     return gap.space + "px below the table inside the scroll area";
+  });
+
+  const source = "https://example.org/guide_(print)?a=1&b=2#top";
+  const plain = "http://example.org/a(b)";
+  const answer = "[Print guide](" + source + "), see (" + plain + ").";
+  const drawAnswer = (text, state = "completed") => page.evaluate((snap) => {
+    window.__render(snap);
+    const host = document.querySelector(".tl-rich .tl-prose");
+    return {
+      text: host.textContent,
+      links: Array.from(host.querySelectorAll('[role="link"]'), (el) => [el.textContent, el.title]),
+      navigation: host.querySelectorAll("a, [href], img, [onclick]").length,
+    };
+  }, F.snapshot([F.richMessage(0, text, 0), F.duration(state, 1000)]));
+
+  await run.check("18 saved answers expose the destination and open only on a user press", async () => {
+    await page.evaluate(() => {
+      window.__opens = [];
+      window.RichBridge = { invoke: async (cmd, args) => window.__opens.push([cmd, args]) };
+    });
+    const r = await drawAnswer(answer);
+    assertEqual(r.text, "Print guide, see (" + plain + ").", "only the label replaces Markdown");
+    assertEqual(r.links, [["Print guide", source], [plain, plain]], "hover shows both real destinations");
+    assertEqual(r.navigation, 0, "no webview navigation or HTML handlers");
+    const links = page.getByRole("link");
+    assertEqual(await page.getByRole("link", { name: "Print guide " + source, exact: true }).count(), 1, "accessible name includes the address");
+    await links.first().evaluate((el) => el.click());
+    await links.first().hover();
+    assertEqual(await page.evaluate(() => window.__opens), [], "render, synthetic clicks and hover cannot open anything");
+    await links.first().click();
+    await links.last().press("Enter");
+    await links.first().press("Space");
+    assertEqual(await page.evaluate(() => window.__opens), [source, plain, source].map(url => ["open_answer_link", { url }]), "one external request per press");
+    return "trusted click, Enter and Space each requested the shown address once";
+  });
+
+  await run.check("19 plain addresses keep balanced brackets and leave punctuation in the sentence", async () => {
+    const text = "See [" + plain + "], " + source + "! (https://[::1]:8080/).";
+    const r = await drawAnswer(text);
+    assertEqual(r.text, text, "all the punctuation stays visible");
+    assertEqual(r.links.map(([label]) => label), [plain, source, "https://[::1]:8080/"], "link boundaries");
+    const blocks = await drawAnswer("> **[Guide](" + source + ")**\n\n| Site |\n|---|\n| " + plain + " |");
+    assertEqual(blocks.links, [["Guide", source], [plain, plain]], "quoted emphasis and table cells");
+    return "balanced paths and IPv6 kept, surrounding punctuation left outside";
+  });
+
+  await run.check("20 other schemes, images and code stay inert beside a web link", async () => {
+    const literal = "[x](javascript:alert(1)) [y](file:///etc/hosts) javascript:alert(2) file:///etc/hosts " +
+      "![image](https://example.org/i) [bad](https://user@example.org/) [unfinished](https://example.org/";
+    const code = "[code](" + source + ") " + plain;
+    const r = await drawAnswer(literal + "\n\n`" + code + "`\n\n~~~\n" + code + "\n~~~\n\n" + source);
+    assertEqual(r.text, literal + code + code + source, "literal text and code contents preserved");
+    assertEqual(r.links, [[source, source]], "only the adjacent web address acts");
+    assertEqual(r.navigation, 0, "no navigation or images");
+    const hostile = await drawAnswer("[<img src=x onerror=alert(1)>](" + source + ")");
+    assertEqual(hostile.navigation, 0, "the link label cannot inject HTML");
+    assertEqual(hostile.links, [["<img src=x onerror=alert(1)>", source]], "untrusted label is text");
+    for (const opts of [{ document: true, answer: true }, {}]) {
+      const other = await doc(page, answer, opts);
+      assertEqual([other.anchors, other.web.length, other.withHandlers], [0, 0, 0], "documents and other Markdown callers stay inert");
+    }
+    return "only HTTP(S) in answer prose acts";
+  });
+
+  await run.check("21 neither streaming path offers a partial address", async () => {
+    const partial = "[Guide](https://example.or";
+    assertEqual((await drawAnswer(partial, "working")).links, [], "live snapshot is inert");
+    const seen = await page.evaluate(({ partial, source }) => {
+      const host = document.getElementById("messages");
+      function update(text, closed) {
+        window.RichTimeline.updateProse(host, "turn_ok:text:0", text, closed);
+        return Array.from(host.querySelectorAll('[role="link"]'), el => el.title);
+      }
+      return [update(partial, false), update(source.slice(0, -3), false), update(source, true)];
+    }, { partial, source });
+    assertEqual(seen, [[], [], [source]], "only the closed message can open");
+    return "no partial Markdown or bare target became actionable";
+  });
+
+  await run.check("22 web links clear 4.5:1 in both themes at rest and on hover", async () => {
+    const { parseCssColor, contrastRatio } = require("./lib/contrast");
+    assertEqual((await drawAnswer(answer)).links.length, 2, "there are two links");
+    const link = page.getByRole("link").first();
+    const ratios = [];
+    for (const theme of ["dark", "light"]) {
+      await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+      await page.mouse.move(0, 0);
+      for (const hover of [false, true]) {
+        if (hover) await link.hover();
+        const [ink, paper, line] = await link.evaluate(el => [
+          getComputedStyle(el).color, getComputedStyle(document.documentElement).backgroundColor, getComputedStyle(el).textDecorationLine,
+        ]);
+        assertEqual(parseCssColor(paper).a, 1, "use the opaque conversation ground");
+        const ratio = contrastRatio(parseCssColor(ink), parseCssColor(paper));
+        assertEqual(line, "underline", "file link underline");
+        assert(ratio >= 4.5, theme + " contrast " + ratio);
+        ratios.push(theme + (hover ? " hover " : " ") + ratio.toFixed(2));
+      }
+    }
+    return ratios.join(", ");
   });
 
   await run.check("10 no page errors anywhere in this suite", async () => {

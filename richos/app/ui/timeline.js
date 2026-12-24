@@ -1815,11 +1815,9 @@
   // Three such lines in one answer. Nothing was broken — `renderRichMessage` set
   // `textContent` and the asterisks are simply what the model wrote.
   //
-  // THE SUBSET IS THE ONE RICH ACTUALLY EMITS, AND NOTHING MORE: `**bold**`, `*italic*`,
-  // `` `code` ``, ordered and unordered lists, headings, and blank-line paragraph breaks.
-  // No tables, no links, no images, no HTML passthrough, no library and no CDN. A renderer
-  // that accepts more than the product emits is a larger attack surface bought with nothing.
-  //
+  // Basic formatting, lists, headings, quotes, tables, code and web links.
+  // Only closed conversation answers opt into opening web addresses.
+
   // NO STRING EVER BECOMES HTML, ANYWHERE ON THIS PATH. Every leaf below is a text node and
   // every container is `createElement`; `innerHTML` is not used, so there is no escaping
   // step that could be forgotten or ordered wrongly — model output cannot become markup
@@ -1913,11 +1911,62 @@
     return b;
   }
 
-  /// Inline spans, appended into `into` as DOM. Recurses on the INSIDE of a span, which is
-  /// always strictly shorter than what it was called with, so it terminates. `links` is the
-  /// output record's lookup (§6.5) or nothing; without it a code span is always a code span.
-  /// `doc` is the document extension (below `renderMarkdownInto`): a FILE in the Output panel,
-  /// never Rich's answer. It adds backslash escapes and `[label](target)` drawn as its label.
+  // Show and open the same serialized address. URL also exposes international
+  // hostnames as ASCII. Reject ambiguous inputs the parser would silently repair.
+  function answerUrl(raw) {
+    if (!/^https?:\/\/[^/?#]/i.test(raw) || /[\s\\\x00-\x1f\x7f]/.test(raw)) return null;
+    try {
+      const url = new URL(raw);
+      return url.hostname && !url.username && !url.password ? url.href : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function answerLink(label, url) {
+    // A button has the file links' keyboard behavior and no navigable href.
+    const b = elem("button", "tl-web-link", label);
+    b.type = "button";
+    b.setAttribute("role", "link");
+    b.title = url;
+    b.setAttribute("aria-label", label === url ? url : label + " " + url);
+    b.addEventListener("click", (event) => {
+      if (!event.isTrusted || !b.isConnected) return;
+      window.RichBridge.invoke("open_answer_link", { url }).catch(() => {
+        window.RichSettings?.toast?.("Could not open the link in your browser.");
+      });
+    });
+    return b;
+  }
+
+  // Keep balanced parentheses in a path and brackets around IPv6. Leave
+  // sentence punctuation and unmatched closing brackets in the surrounding text.
+  function bareAddressAt(text, at) {
+    if (at && !/[\s([{"'<“‘]/.test(text[at - 1])) return null;
+    if (text[at - 1] === "(" && text[at - 2] === "]") return null; // unfinished Markdown
+    if (!/^https?:\/\//i.test(text.slice(at, at + 8))) return null;
+    let parens = 0;
+    let brackets = 0;
+    let end = at;
+    while (end < text.length) {
+      const c = text[end];
+      if (/[\s<>"“”‘’{}`]/.test(c)) break;
+      if (c === "(") parens++;
+      if (c === ")") {
+        if (!parens) break;
+        parens--;
+      }
+      if (c === "[") brackets++;
+      if (c === "]") {
+        if (!brackets) break;
+        brackets--;
+      }
+      end++;
+    }
+    while (end > at && /[.,;:!?'…]/.test(text[end - 1])) end--;
+    return text.slice(at, end);
+  }
+
   /// WHAT CLAUDE WROTE, AS IT IS DRAWN (CEO, 2026-10-19): with the comma before and/or/nor deleted
   /// while the Oxford comma setting is off, his default, and untouched while it is on. The filter
   /// is `oxford-comma.js` and it is applied HERE, where Rich's and his team's words are drawn,
@@ -1932,7 +1981,9 @@
     return match && { session: match[1], line: Number(match[2]), stamp: match[3] };
   }
 
-  function markdownInline(text, into, links, doc) {
+  function markdownInline(text, into, links, opts) {
+    const doc = opts?.document;
+    const answer = !doc && opts?.answer;
     let plain = "";
     const flush = () => {
       if (!plain) return;
@@ -1947,17 +1998,33 @@
         i += 2;
         continue;
       }
-      if (doc && (c === "[" || (c === "!" && text[i + 1] === "["))) {
-        const link = mdLinkAt(text, c === "!" ? i + 1 : i);
+      if ((doc || answer) && (c === "[" || (c === "!" && text[i + 1] === "["))) {
+        const link = mdLinkAt(text, c === "!" ? i + 1 : i, answer);
         if (link) {
           flush();
-          // §7: "links render as their text (no navigation out of the panel)". The label is
-          // drawn and the target is dropped — there is no `href`, so nothing here can leave
-          // the panel. An image is its alt text, said as one.
-          const span = elem("span", c === "!" ? "tl-md-alt" : "tl-md-link");
-          markdownInline(link.label, span, null, doc);
-          into.appendChild(span);
+          if (doc) {
+            // Output shows only the label or alt text and never navigates.
+            const span = elem("span", c === "!" ? "tl-md-alt" : "tl-md-link");
+            markdownInline(link.label, span, null, opts);
+            into.appendChild(span);
+          } else {
+            const url = c === "[" && link.label.trim() && answerUrl(link.target);
+            if (url) into.appendChild(answerLink(link.label, url));
+            else plain += text.slice(i, link.end);
+          }
           i = link.end;
+          continue;
+        }
+      }
+      if (answer && (c === "h" || c === "H")) {
+        const raw = bareAddressAt(text, i);
+        if (raw) {
+          const url = answerUrl(raw);
+          if (url) {
+            flush();
+            into.appendChild(answerLink(raw, url));
+          } else plain += raw;
+          i += raw.length;
           continue;
         }
       }
@@ -1989,7 +2056,7 @@
         if (end > i + marker.length) {
           flush();
           const node = elem(strong ? "strong" : "em", strong ? "tl-md-strong" : "tl-md-em");
-          markdownInline(text.slice(i + marker.length, end), node, links, doc);
+          markdownInline(text.slice(i + marker.length, end), node, links, opts);
           into.appendChild(node);
           i = end + marker.length;
           continue;
@@ -2043,7 +2110,7 @@
         const node = elem("div", "tl-md-h");
         node.setAttribute("role", "heading");
         node.setAttribute("aria-level", String(Math.min(6, heading[1].length + 2)));
-        markdownInline(heading[2], node, links, doc);
+        markdownInline(heading[2], node, links, opts);
         root.appendChild(node);
         i += 1;
         continue;
@@ -2059,7 +2126,7 @@
           const m = ordered ? MD_ORDERED.exec(lines[i]) : MD_BULLET.exec(lines[i]);
           if (!m) break;
           const li = elem("li", "tl-md-item");
-          markdownInline(ordered ? m[2] : m[1], li, links, doc);
+          markdownInline(ordered ? m[2] : m[1], li, links, opts);
           list.appendChild(li);
           i += 1;
         }
@@ -2081,7 +2148,7 @@
         buf.push(lines[i]);
         i += 1;
       }
-      markdownInline(buf.join("\n"), para, links, doc);
+      markdownInline(buf.join("\n"), para, links, opts);
       if (doc && opts.sourceLine >= firstLine && opts.sourceLine <= i) {
         para.dataset.sourcePassage = String(opts.sourceLine);
       }
@@ -2096,13 +2163,13 @@
   // extended with tables, blockquotes, horizontal rules and fenced code; links render as their
   // text (no navigation out of the panel)". Rich's ANSWERS use the same four blocks, because he
   // writes tables there too (nightly 64 s5: a stopped answer's table read as raw `|` lines).
-  // Backslash escapes and `[label](target)` stay ONLY under `opts.document`, so a link in an
-  // answer still reads as written; `markdown.js` checks both.
+  // Only documents interpret backslash escapes and discard link targets.
+  // In answers, unsupported targets and image markup remain literal.
   //
   // THE SAME GUARANTEE HOLDS: every leaf is a text node, every container `createElement`. A
   // fenced block's contents are one text node inside `<pre><code>`, a table cell is inline
-  // Markdown through `markdownInline`, a quotation's inside is this renderer again. A link has
-  // no `href` — there is no element here that can navigate — and an image is its alt text.
+  // Markdown through `markdownInline`, a quotation's inside is this renderer again.
+  // Neither mode creates an href or loads images.
   //
   // UNCLOSED IS LITERAL OR RUNS TO THE END, NEVER LOST: a fence with no closer holds the rest of
   // the file as code (CommonMark's rule, and every character is still on screen); a `|` line
@@ -2115,17 +2182,25 @@
   const MD_QUOTE = /^[ \t]{0,3}>[ \t]?(.*)$/;
   const MD_TABLE_DELIM = /^[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)*[ \t]*:?-+:?[ \t]*\|?[ \t]*$/;
 
-  /// `[label](target)` starting at `at` (the `[`): the label and where the link ends, or null.
-  /// The label may not hold another `[` or `]`; the target may not hold a space-free `)`.
-  function mdLinkAt(text, at) {
-    if (text[at] !== "[") return null;
-    const close = text.indexOf("]", at + 1);
-    if (close < 0 || text[close + 1] !== "(") return null;
-    const label = text.slice(at + 1, close);
-    if (label.indexOf("[") >= 0) return null;
-    const end = text.indexOf(")", close + 2);
-    if (end < 0 || /\s/.test(text.slice(close + 2, end).trim()) || end === close + 2) return null;
-    return { label, end: end + 1 };
+  // One flat label. Balance parentheses in answer URLs. Documents keep
+  // their existing rule of ending the target at the first closing parenthesis.
+  function mdLinkAt(text, at, answer) {
+    let close = at + 1;
+    while (close < text.length && text[close] !== "]" && text[close] !== "[") close++;
+    if (text[close] !== "]" || text[close + 1] !== "(") return null;
+    let depth = 1;
+    for (let end = close + 2; end < text.length; end++) {
+      // A new link opener ends a malformed target. Repeated incomplete
+      // links must not each scan the entire remainder of the answer.
+      if (answer && text[end] === "]" && text[end + 1] === "(") return null;
+      if (answer && text[end] === "(") depth++;
+      if (text[end] === ")" && --depth === 0) {
+        const target = text.slice(close + 2, end);
+        if (!target || /\s/.test(target.trim())) return null;
+        return { label: text.slice(at + 1, close), target, end: end + 1 };
+      }
+    }
+    return null;
   }
 
   /// A table row's cells: outer pipes dropped, split on every `|` not escaped as `\|`.
@@ -2166,7 +2241,6 @@
   /// One document block starting at `lines[i]`, or null when none does: `{ node, next }`.
   /// `links` and `opts` are the caller's, so a cell or a quotation reads like the text around it.
   function mdDocumentBlock(lines, i, links, opts) {
-    const doc = !!(opts && opts.document);
     const line = lines[i];
 
     const fence = MD_FENCE_OPEN.exec(line);
@@ -2216,7 +2290,7 @@
       head.forEach((c, n) => {
         const th = elem("th");
         if (align[n]) th.style.textAlign = align[n];
-        markdownInline(c, th, links, doc);
+        markdownInline(c, th, links, opts);
         tr.appendChild(th);
       });
       thead.appendChild(tr);
@@ -2231,7 +2305,7 @@
         for (let n = 0; n < head.length; n += 1) {
           const td = elem("td");
           if (align[n]) td.style.textAlign = align[n];
-          markdownInline(cells[n] || "", td, links, doc);
+          markdownInline(cells[n] || "", td, links, opts);
           row.appendChild(td);
         }
         tbody.appendChild(row);
@@ -3424,7 +3498,7 @@
     // Wait for the complete reply before offering actions. In particular,
     // never flash a partially streamed quote payload in the conversation.
     const shown = closed ? text : text.replace(/`brief-(?:quote|source|coverage|watch|event|live|job|calendar)\b[^`]*(?:`|$)/g, "");
-    renderMarkdownInto(node, said(shown), links);
+    renderMarkdownInto(node, said(shown), links, { answer: closed });
     if (closed) window.RichMeetingNotes?.decorate?.(node);
   }
 
