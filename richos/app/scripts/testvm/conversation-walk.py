@@ -602,6 +602,7 @@ class ConversationWalk(adopt_walk.Walk):
         native = self.out / 'native-projects'
         shutil.rmtree(native, ignore_errors=True)  # scp -r nests into a directory that exists
         for remote, local in ((self.home + '/.claude/projects', native),
+                              (self.data + '/conversation-ledger.jsonl', self.out / 'ledger.jsonl'),
                               (self.payload + '/app.log', self.out / 'app.log'),
                               (self.home + '/myrichos/companies', self.out / 'companies'),
                               # The user's own details (person.rs) and the app's company list

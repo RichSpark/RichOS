@@ -86,6 +86,14 @@ class Turns(unittest.TestCase):
 
 
 class AnswerLedger(unittest.TestCase):
+    def test_walks_using_only_the_shared_pull_keep_the_ledger(self):
+        with tempfile.TemporaryDirectory() as scratch, patch.object(walk.adopt_walk, 'guest', return_value='no'), \
+                patch.object(walk.subprocess, 'run', return_value=Mock(returncode=0)) as run:
+            scenario = Mock(vm='offline', out=Path(scratch), home='/home', data='/data', payload='/payload')
+            walk.ConversationWalk.pull(scenario)
+            self.assertIn(['/data/conversation-ledger.jsonl', str(scenario.out / 'ledger.jsonl')],
+                          [call.args[0][-2:] for call in run.call_args_list if '--pull' in call.args[0]])
+
     def answer(self, tid, source='text', reply='Answer.', thread='chat', **fields):
         return [row('PromptReceived', tid, 101, thread_id=thread, source=source, **fields),
                 row('AssistantDelta', tid, 102, text=reply), row('TurnCompleted', tid, 103)]
