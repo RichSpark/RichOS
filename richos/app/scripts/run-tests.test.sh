@@ -51,6 +51,34 @@
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The commit check and S6 must scan the same files with the same rules.
+# This mode runs before any setup for the harness or the synthetic suites.
+check_screen_inventory() {
+  local SCAN_MISSING="" real UNCOMMENTED
+  for real in "$DIR"/*.test.sh; do
+    # Use a here-string. An early grep match in a pipe can hide a suite under pipefail.
+    UNCOMMENTED="$(grep -vE '^[[:space:]]*#' "$real")"
+    grep -qE '(^|[[:space:]]|\()(open|osascript)[[:space:]]|/Contents/MacOS/|\$GUI_BINARY|target/(debug|release)/richos-tauri' <<<"$UNCOMMENTED" \
+      || continue
+    grep -qE '^[[:space:]]*(\.|source)[[:space:]]+[^[:space:]]*lib/gui-launch\.sh' "$real" && continue
+    grep -q '^# run-tests: host-screen' "$real" && continue
+    if ! grep -qE '^# run-tests: no-host-screen:[[:space:]]*[^[:space:]]' "$real"; then
+      SCAN_MISSING="$SCAN_MISSING $(basename "$real")"
+    fi
+  done
+  if [ -n "$SCAN_MISSING" ]; then
+    echo "undeclared:$SCAN_MISSING"
+    echo "Source lib/gui-launch.sh for a window test or explain the inert match with '# run-tests: no-host-screen: <reason>'."
+    return 1
+  fi
+  return 0
+}
+
+if [ "${1-}" = --screen-inventory-only ]; then
+  check_screen_inventory
+  exit $?
+fi
+
 HARNESS="$DIR/run-tests.sh"
 # A box copy of the runner has no engine beside it: every run of one gets this checkout's host
 # shield through RICHOS_HOST_SHIELD_TOOL, which `env -i` would otherwise drop (without it the
@@ -645,33 +673,11 @@ fi
 harness -- "$SBOX/run-tests.sh" --only nosuchsuite.test.sh
 expect "S5 --only with a name that matches nothing is refused" 2 "names no suite under"
 
-# S6 — THE REAL INVENTORY, not a fixture. A fixture proving the classifier works says
-# nothing about whether THIS directory is classified correctly, and the cost of being wrong
-# is a window on the operator's Mac. The same reason make-engine-asset.test.sh's L9-L18 run
-# against the real tree after L1-L8 have run against a synthetic one.
-SCAN_MISSING=""
-for real in "$DIR"/*.test.sh; do
-  # NOT `grep -v ... | grep -q ...`. That pipeline decides whether a file is scanned AT
-  # ALL, and under `pipefail` the left side dies of SIGPIPE when the right side matches
-  # early — measured 2026-09-20: 14 of 200 runs dropped `gui-boot.test.sh`, the one suite
-  # that puts the app on the operator's screen, out of the scan entirely. A file skipped
-  # by this loop is a file S6 silently declares clean.
-  UNCOMMENTED="$(grep -vE '^[[:space:]]*#' "$real")"
-  grep -qE '(^|[[:space:]]|\()(open|osascript)[[:space:]]|/Contents/MacOS/|\$GUI_BINARY|target/(debug|release)/richos-tauri' <<<"$UNCOMMENTED" \
-    || continue
-  grep -qE '^[[:space:]]*(\.|source)[[:space:]]+[^[:space:]]*lib/gui-launch\.sh' "$real" && continue
-  grep -q '^# run-tests: host-screen' "$real" && continue
-  if ! grep -qE '^# run-tests: no-host-screen:[[:space:]]*[^[:space:]]' "$real"; then
-    SCAN_MISSING="$SCAN_MISSING $(basename "$real")"
-  fi
-done
-if [ -n "$SCAN_MISSING" ]; then
-  bad "S6 every real suite that could open a window is classified or declares itself inert" \
-      "undeclared:$SCAN_MISSING — each must either source lib/gui-launch.sh (and so be held \
-back by --no-host-screen) or carry '# run-tests: no-host-screen: <why its matches open \
-nothing>'. A bare marker declares nothing, and neither does silence."
-else
+# S6 checks the actual test inventory, including this file.
+if screen_report="$(check_screen_inventory)"; then
   ok "S6 every suite in the real inventory that could open a window is classified or declared inert"
+else
+  bad "S6 every real suite that could open a window is classified or declares itself inert" "$screen_report"
 fi
 
 # S7 — THE OTHER DIRECTION, AND THE ONE THAT ACTUALLY BIT. S6 asks whether anything that

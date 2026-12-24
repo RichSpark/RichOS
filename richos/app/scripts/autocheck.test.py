@@ -827,6 +827,30 @@ if "unlisted" in Path("src/inventory-input").read_text():
         self.assertIn("python3 scripts/gui-boot-launch-lines.py", out.stderr)
         self.assertNotIn("scripts/run-tests.sh --no-host-screen", out.stderr)
 
+    def test_commit_checks_the_staged_screen_inventory_even_for_an_unselected_new_suite(self):
+        self.make()
+        self.git("checkout", "-q", "-b", "feature")
+        scanner = "richos/app/scripts/run-tests.test.sh"
+        self.write(scanner, (HERE / "run-tests.test.sh").read_text())
+        self.git("add", "-A")
+        self.git("commit", "-m", "Install the inventory scanner")
+        path = "richos/app/scripts/fresh.test.sh"
+        # Never launch anything. This inert comment was enough to trigger S6 in the nightly.
+        fixture = "// Never open a real device.\nexit 42\n"
+        marker = "# run-tests: no-host-screen: inert fixture\n"
+        self.write(path, fixture)
+        self.git("add", path)
+        self.write(path, marker + fixture)
+        out = self.git("commit", "-m", "Missing declaration", expect=1)
+        self.assertIn("undeclared: fresh.test.sh", out.stderr)
+        self.git("add", path)
+        out = self.git("commit", "-m", "Explain the native fixture")
+        self.assertIn("scripts/run-tests.test.sh --screen-inventory-only", out.stderr)
+        self.write(path, "# run-tests: no-host-screen:  \n" + fixture)
+        self.git("add", path)
+        out = self.git("commit", "-m", "Empty declaration", expect=1)
+        self.assertIn("undeclared: fresh.test.sh", out.stderr)
+
     def test_a_selected_check_that_is_fast_by_its_recorded_duration_refuses_the_commit(self):
         # 2026-10-09: a merge was refused at the end of a 25-minute gate by two checks of 3 and 4
         # seconds (mutation-anchors.test.sh, spawn-guard-audience.test.sh); every commit had passed.
