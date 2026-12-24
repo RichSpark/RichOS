@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ENGINE = Path(__file__).resolve().parents[2]
 
@@ -162,6 +163,91 @@ class OutputWitnessTests(unittest.TestCase):
                         self.state, app_data=data)
         self.assertEqual([(r["path"], r["source"], r["agent_id"]) for r in self.rows()],
                          [(str(target), "hook", "agent-7")])
+
+    def test_review_command_output_beside_an_attachment_does_not_claim_inputs_or_siblings(self):
+        data, _ = self.app_data()
+        folder = data / "attachments/thread/message"
+        folder.mkdir(parents=True)
+        source, target = folder / "draft.md", folder / "result.pdf"
+        source.write_text("input")
+        command = f"pandoc {shlex.quote(str(source))} -o {shlex.quote(str(target))}"
+        call = {**self.base, "tool_name": "Bash", "tool_use_id": "convert", "cwd": str(folder),
+                "tool_input": {"command": command}}
+        adapter.capture({**call, "hook_event_name": "PreToolUse"}, self.state, app_data=data)
+        target.write_text("result")
+        (folder / "upload.md").write_text("another attachment")
+        adapter.capture({**call, "hook_event_name": "PostToolUse"}, self.state, app_data=data)
+        adapter.capture({**self.base, "hook_event_name": "Stop"}, self.state, app_data=data)
+        self.assertEqual([r["path"] for r in self.rows()], [str(target), str(target)])
+
+    def test_review_relative_targets_after_cd_and_unrelated_account_activity(self):
+        env = own_home(self.root)
+        account = Path(env["CLAUDE_CONFIG_DIR"])
+        account.mkdir()
+        data, _ = self.app_data()
+        folder = data / "attachments/thread/message"
+        folder.mkdir(parents=True)
+        source = folder / "draft.md"
+        source.write_text("draft")
+        copy = folder / "copy.md"
+        command = f"ls ~/.claude && cd {shlex.quote(str(folder))} && cp draft.md copy.md"
+        call = {**self.base, "tool_name": "Bash", "tool_use_id": "copy", "tool_input": {"command": command}}
+        with patch.dict(os.environ, env):
+            adapter.capture({**call, "hook_event_name": "PreToolUse"}, self.state, app_data=data)
+            (account / "unrelated.log").write_text("activity")
+            copy.write_text("copy")
+            adapter.capture({**call, "hook_event_name": "PostToolUse"}, self.state, app_data=data)
+        self.assertEqual([r["path"] for r in self.rows()], [str(copy)])
+
+    def test_review_requested_claude_settings_and_skill_are_command_outputs(self):
+        env = own_home(self.root)
+        account = Path(env["CLAUDE_CONFIG_DIR"])
+        skill = account / "skills/demo/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        settings = account / "settings.json"
+        def make():
+            skill.write_text("instructions")
+            settings.write_text("{}")
+            (account / "history.jsonl").write_text("activity")
+        with patch.dict(os.environ, env):
+            self.bash("settings", "cd ~/.claude && build -o ~/.claude/skills/demo/SKILL.md > ~/.claude/settings.json",
+                      between=make)
+        self.assertEqual(sorted(r["path"] for r in self.rows()), sorted([str(skill), str(settings)]))
+
+    def test_review_a_read_of_home_state_is_not_output_when_claude_updates_it(self):
+        env = own_home(self.root)
+        state = Path(env["HOME"]) / ".claude.json"
+        self.old(state)
+        with patch.dict(os.environ, env):
+            self.bash("read", "cat ~/.claude.json", between=lambda: state.write_text("{}"))
+            self.event("Stop")
+        self.assertEqual(self.rows(), [])
+
+    def test_reading_a_session_does_not_claim_either_growing_log_as_command_output(self):
+        sessions = self.root / ".claude/projects/work"
+        sessions.mkdir(parents=True)
+        desk, worker = sessions / "desk.jsonl", sessions / "worker.jsonl"
+        self.base["transcript_path"] = str(worker)
+        self.old(desk, "prior")
+        # Only the directory and one input are named. Claude appends during the
+        # command and again before Stop, independently of the read.
+        self.bash("lookup", f"cd {shlex.quote(str(sessions))} && cat desk.jsonl",
+                  between=lambda: worker.write_text("active"))
+        desk.write_text("resumed")
+        self.event("Stop")
+        self.assertEqual(self.rows(), [])
+
+    def test_another_accounts_records_are_private_but_a_project_export_is_output(self):
+        sessions = self.root / "other account/projects/work"
+        sessions.mkdir(parents=True)
+        log = sessions / "chat.jsonl"
+        self.base["transcript_path"] = str(log)
+        export = self.work / "chat.jsonl"
+        def write():
+            log.write_text("active")
+            export.write_text("export")
+        self.bash("export", f"cat {shlex.quote(str(log))} > chat.jsonl", between=write)
+        self.assertEqual([r["path"] for r in self.rows()], [str(export)])
 
     def test_a_pandoc_shaped_command_records_its_output_and_not_what_it_only_read(self):
         source = self.old("brief.md")

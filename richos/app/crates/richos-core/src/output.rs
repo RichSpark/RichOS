@@ -476,12 +476,72 @@ pub struct OutputStore {
     /// Announces every append that wrote something. One store, cloned into the spine and the
     /// work host, so every writer announces through the same chokepoint.
     observer: Option<std::sync::Arc<dyn OutputObserver>>,
+    /// App and provider records never become user files, even through a saved direct link.
+    internal: InternalRoots,
     /// Folders whose files are recorded but never listed or counted (CEO 2026-10-06, PRD §13 Q3).
-    /// `None` lists everything: the default, so a fixture under the system temp folder is listed.
+    /// `None` includes scratch: the default, so a fixture under the system temp folder is listed.
     scratch: Option<ScratchRoots>,
 }
 
-/// THE SCRATCH SET — the one place that says which files the panel hides (CEO 2026-10-06, PRD
+/// Compare both spellings even after a file or its link has gone away.
+fn root_spellings(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let resolved: Vec<_> = roots.iter().filter_map(|p| p.canonicalize().ok()).collect();
+    roots.extend(resolved);
+    roots.retain(|p| p.is_absolute() && p.parent().is_some());
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+#[derive(Clone, Default)]
+struct InternalRoots {
+    private: Vec<PathBuf>,
+    data: Vec<PathBuf>,
+}
+
+// Keep in step with app-evidence.py. Skills, commands, settings and other
+// user-authored files can share this account folder with the provider's state.
+const CLAUDE_STATE: &[&str] = &[
+    crate::claude_accounts::RECORDS, "sessions", "session-env", "todos", "tasks", "teams",
+    "state", "debug", "telemetry", "statsig", "cache", "backups", "file-history", "paste-cache",
+    "shell-snapshots", "history.jsonl", "stats-cache.json", ".credentials.json", ".claude.json",
+];
+
+impl InternalRoots {
+    fn for_data_dir(data: &Path) -> Self {
+        let mut private = vec![crate::codex_bridge::root()];
+        let mut accounts = Vec::from_iter(crate::engine_profile::machine_claude_home());
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            accounts.push(home.join(".claude"));
+            private.push(home.join(".richos-coordination"));
+            private.push(home.join(".claude.json"));
+        }
+        accounts.dedup();
+        for account in accounts {
+            // Added accounts live under app data and link projects to the shared
+            // records. Resolve that child too: the command witness uses real paths.
+            private.extend(CLAUDE_STATE.iter().map(|name| account.join(name)));
+        }
+        Self { private: root_spellings(private), data: root_spellings(vec![data.to_owned()]) }
+    }
+
+    fn contains(&self, row: &WriteRow) -> bool {
+        let internal = |path: &Path| {
+            self.private.iter().any(|root| path.starts_with(root))
+                || self.data.iter().any(|root| {
+                    // Attachment edits and copies are user files only in this chat.
+                    // Witness (e) explicitly delivers app files such as meeting notes.
+                    let Ok(relative) = path.strip_prefix(root) else { return false };
+                    row.source != WriteSource::App
+                        && !relative.starts_with("engine-state/target-worktrees")
+                        && !path.starts_with(crate::attachments::conversation_folder(root, &row.thread_id))
+                })
+        };
+        internal(Path::new(&row.path)) || row.canonical.as_deref().is_some_and(|p| internal(Path::new(p)))
+    }
+}
+
+/// Temporary folders excluded from the panel (CEO 2026-10-06, PRD
 /// §13 Q3: "the panel lists only files written into your projects and folders"). The record keeps
 /// every row; only the list, its counts and the "Wrote N files" links leave these out.
 pub const SCRATCH_PREFIXES: &[&str] =
@@ -510,12 +570,10 @@ impl ScratchRoots {
         }
         prefixes.push(std::env::temp_dir());
         prefixes.push(settings.agent_root());
-        let resolved: Vec<PathBuf> = prefixes.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect();
-        prefixes.extend(resolved);
-        prefixes.retain(|p| p.is_absolute() && p.components().count() > 1);
-        prefixes.sort();
-        prefixes.dedup();
-        ScratchRoots { prefixes, dir_names: SCRATCH_DIR_NAMES.iter().map(|s| s.to_string()).collect() }
+        ScratchRoots {
+            prefixes: root_spellings(prefixes),
+            dir_names: SCRATCH_DIR_NAMES.iter().map(|s| s.to_string()).collect(),
+        }
     }
 
     /// Roots given outright (tests).
@@ -546,7 +604,7 @@ impl OutputStore {
     /// A store rooted at `root` (normally `<app-data>/output`). Nothing is created until the
     /// first append.
     pub fn new(root: impl AsRef<Path>) -> Self {
-        OutputStore { root: root.as_ref().to_path_buf(), observer: None, scratch: None }
+        OutputStore { root: root.as_ref().to_path_buf(), observer: None, internal: InternalRoots::default(), scratch: None }
     }
 
     /// The same store, announcing every append that wrote something.
@@ -564,7 +622,7 @@ impl OutputStore {
 
     /// The store for an app data directory: `<data_dir>/output`.
     pub fn for_data_dir(data_dir: &Path) -> Self {
-        Self::new(data_dir.join(OUTPUT_DIR))
+        Self { internal: InternalRoots::for_data_dir(data_dir), ..Self::new(data_dir.join(OUTPUT_DIR)) }
     }
 
     pub fn root(&self) -> &Path {
@@ -640,8 +698,10 @@ impl OutputStore {
         observer.on_output(thread_id, &touched, list.count);
     }
 
-    /// Every row the record holds, in append order. A line that will not parse, carries
-    /// another schema or names another thread is skipped and counted; a key seen twice keeps
+    /// Rows addressable by this store, in append order. Exclude private state here, before
+    /// projection, re-stat and direct lookup by ID. Old records stay intact on disk.
+    /// A line that will not parse, carries another schema or names another thread is
+    /// skipped and counted. A key seen twice keeps
     /// its first row. A record that does not exist yet is empty, not an error.
     pub fn read(&self, thread_id: &str) -> std::io::Result<RecordRead> {
         let path = self.record_path(thread_id)?;
@@ -659,7 +719,7 @@ impl OutputStore {
             }
             match serde_json::from_slice::<WriteRow>(&line) {
                 Ok(row) if row.schema == ROW_SCHEMA && row.thread_id == thread_id => {
-                    if seen.insert(row.key.clone()) {
+                    if seen.insert(row.key.clone()) && !self.internal.contains(&row) {
                         out.rows.push(row);
                     }
                 }
@@ -675,7 +735,7 @@ impl OutputStore {
         self.project_with(thread_id, true)
     }
 
-    /// The whole record, scratch files included: for opening a file a link names directly.
+    /// User files, scratch files included: for opening a file a link names directly.
     pub fn project_unfiltered(&self, thread_id: &str) -> std::io::Result<OutputList> {
         self.project_with(thread_id, false)
     }
@@ -1589,7 +1649,7 @@ mod tests {
             }
         }
 
-        let data = dir.0.clone();
+        let data = dir.0.join("data");
         let store = OutputStore::for_data_dir(&data);
         let sources = Sources { machinery: Some(&journal), ..Sources::default() };
         let list = store.list("thr_out", &sources).unwrap();
@@ -1641,6 +1701,7 @@ mod tests {
     /// session `work-1`, in the REAL ledger and assignment shapes.
     struct World {
         dir: Dir,
+        data: PathBuf,
         ledger: crate::ledger::Ledger,
         thread: String,
         turn: String,
@@ -1662,8 +1723,9 @@ mod tests {
             "title":"the brief","repositories":[],"state":"registered","detail":"","registered_at_ms":5,
             "updated_at_ms":5,"work_session":"work-1"}))
         .unwrap();
-        let evidence = dir.0.join("engine-state/evidence");
-        World { dir, ledger, thread, turn, assignment, evidence }
+        let data = dir.0.join("app");
+        let evidence = data.join("engine-state/evidence");
+        World { dir, data, ledger, thread, turn, assignment, evidence }
     }
 
     impl World {
@@ -1726,7 +1788,7 @@ mod tests {
         w.line("desk-1", WRITES_FILE, json!({"schema":1,"session_id":"intruder","path":stray,"at":1,"source":"hook","tool_use_id":"tu-5"}));
 
         let (assignments, evidence) = w.sources();
-        let store = OutputStore::for_data_dir(&w.dir.0);
+        let store = OutputStore::for_data_dir(&w.data);
         let sources = Sources { turns: w.ledger.turns(), assignments: &assignments, evidence_root: Some(&evidence), machinery: None };
         let list = store.list(&w.thread, &sources).unwrap();
         assert_eq!(list.count, 3, "{list:?}");
@@ -1743,6 +1805,114 @@ mod tests {
 
         // Convergence is idempotent: the second list appends nothing.
         assert!(store.converge(&w.thread, &sources).unwrap().is_empty());
+    }
+
+    #[test]
+    fn output_review_an_attachment_edit_and_copies_belong_to_their_conversation() {
+        let dir = Dir::new("output-attachments");
+        let data = &dir.0;
+        let store = OutputStore::for_data_dir(data);
+        let attached = crate::attachments::conversation_folder(data, "thr_out").join("message");
+        std::fs::create_dir_all(&attached).unwrap();
+        let mut rows = Vec::new();
+        for (name, source) in [("draft.md", WriteSource::Tool), ("clean.md", WriteSource::Hook),
+                               ("clean.pdf", WriteSource::Command)] {
+            let path = dir.file(attached.join(name).to_str().unwrap(), "revised");
+            rows.push(WriteRow::witnessed(name.into(), "thr_out", Some("turn"), &path, Actor::Rich, source, 1));
+        }
+        let other = crate::attachments::conversation_folder(data, "thr_other").join("message/other.md");
+        rows.push(row("other", Some("turn"), &other.to_string_lossy()));
+        store.append("thr_out", &rows).unwrap();
+        let replay = OutputStore::for_data_dir(data);
+        let list = replay.project("thr_out").unwrap();
+        assert_eq!(list.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["clean.pdf", "clean.md", "draft.md"]);
+        assert_eq!(list.count, 3);
+        assert_eq!(replay.read("thr_out").unwrap().rows, rows[..3]);
+    }
+
+    #[test]
+    fn output_review_asked_for_claude_files_survive_beside_private_records() {
+        let dir = Dir::new("output-config");
+        let store = OutputStore::for_data_dir(&dir.0);
+        let account = crate::engine_profile::machine_claude_home().unwrap();
+        let rows: Vec<_> = [
+            ("skills/demo/SKILL.md", WriteSource::Tool),
+            ("settings.json", WriteSource::Hook),
+            ("commands/demo.md", WriteSource::Command),
+            ("CLAUDE.md", WriteSource::Tool),
+            ("sessions/active.json", WriteSource::Command),
+            ("todos/active.json", WriteSource::Command),
+            ("state/engine.json", WriteSource::Hook),
+            ("history.jsonl", WriteSource::Command),
+        ].into_iter().map(|(name, source)| {
+            WriteRow::witnessed(name.into(), "thr_out", Some("turn"), &account.join(name).to_string_lossy(),
+                                Actor::Rich, source, 1)
+        }).collect();
+        store.append("thr_out", &rows).unwrap();
+        assert_eq!(store.read("thr_out").unwrap().rows, rows[..4]);
+    }
+
+    #[test]
+    fn output_review_saved_home_state_is_private_but_the_same_project_name_is_allowed() {
+        let dir = Dir::new("output-home");
+        let store = OutputStore::for_data_dir(&dir.0.join("app"));
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let mut state = row("state", Some("turn"), &home.join(".claude.json").to_string_lossy());
+        state.source = WriteSource::Command;
+        let project = row("project", Some("turn"), &dir.file(".claude.json", "fixture"));
+        store.append("thr_out", &[state, project.clone()]).unwrap();
+        assert_eq!(store.read("thr_out").unwrap().rows, [project]);
+    }
+
+    #[test]
+    fn output_internal_session_scans_stay_out_of_live_and_saved_lists() {
+        let w = world("output-session-scan");
+        let records = crate::engine_profile::machine_claude_home().unwrap().join("projects/fixture");
+        for path in [records.join("desk.jsonl"), records.join("worker.jsonl"),
+                     w.data.join("claude-accounts/2/projects/fixture/other.jsonl")] {
+            w.command_made("work-1", None, &path.to_string_lossy(), 42);
+        }
+        let store = OutputStore::for_data_dir(&w.data);
+        store.project_session(&w.thread, &w.evidence, "work-1", &w.join()).unwrap();
+        let saved = std::fs::read(store.record_path(&w.thread).unwrap()).unwrap();
+        assert_eq!(OutputStore::new(store.root()).read(&w.thread).unwrap().rows.len(), 3);
+        assert!(store.read(&w.thread).unwrap().rows.is_empty(), "old IDs cannot reopen private files");
+        assert_eq!(store.project(&w.thread).unwrap(), OutputList::default());
+        let replay = OutputStore::for_data_dir(&w.data);
+        assert_eq!(replay.project_unfiltered(&w.thread).unwrap(), OutputList::default());
+        assert_eq!(std::fs::read(replay.record_path(&w.thread).unwrap()).unwrap(), saved);
+    }
+
+    #[test]
+    fn output_internal_files_are_hidden_across_witnesses_without_hiding_deliverables() {
+        let dir = Dir::new("output-private");
+        let data = dir.0.join("app");
+        let store = OutputStore::for_data_dir(&data);
+        let mut rows = Vec::new();
+        for (name, source) in [
+            ("app/engine-state/evidence/session/callbacks.jsonl", WriteSource::Tool),
+            ("app/coordination/notes.md", WriteSource::Hook),
+            ("app/engine-state/leases.json", WriteSource::Command),
+            ("app/ledger.jsonl", WriteSource::Tool),
+            ("app/engine-state/target-worktrees-old/state.json", WriteSource::Hook),
+            ("app/engine-state/target-worktrees/scope/worker/report.pdf", WriteSource::Command),
+            ("app/meetings/call/brief.md", WriteSource::App),
+            ("app-project/evidence/records.jsonl", WriteSource::Command),
+        ] {
+            std::fs::create_dir_all(dir.0.join(name).parent().unwrap()).unwrap();
+            let path = dir.file(name, "fixture");
+            rows.push(WriteRow::witnessed(name.into(), "thr_out", Some("turn"), &path, Actor::Rich, source, 1));
+        }
+        // An alias can be gone by replay. The canonical path saved at write time
+        // still identifies the private file.
+        let mut alias = row("alias", Some("turn"), &dir.0.join("alias.jsonl").to_string_lossy());
+        alias.canonical = rows[0].canonical.clone();
+        rows.push(alias);
+        store.append("thr_out", &rows).unwrap();
+        let list = store.project("thr_out").unwrap();
+        let names: Vec<_> = list.files.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["records.jsonl", "brief.md", "report.pdf"]);
+        assert_eq!((list.count, list.missing, list.groups()[0].ids.len()), (3, 0, 3));
     }
 
     #[test]
@@ -1769,7 +1939,7 @@ mod tests {
     fn output_a_lead_write_the_hook_also_saw_is_recorded_once_by_witness_a() {
         let w = world("output-lead-twice");
         let (seen_twice, hook_only) = (w.dir.file("plan.md", "p"), w.dir.file("notes.md", "n"));
-        let store = OutputStore::for_data_dir(&w.dir.0);
+        let store = OutputStore::for_data_dir(&w.data);
         store.append(&w.thread, &[WriteRow::witnessed("mach:toolu_P".into(), &w.thread, Some(&w.turn), &seen_twice, Actor::Rich, WriteSource::Tool, 1)]).unwrap();
         w.wrote("desk-1", None, "toolu_P", &seen_twice);
         w.wrote("desk-1", None, "toolu_N", &hook_only);
@@ -1784,7 +1954,7 @@ mod tests {
     fn output_a_worker_row_before_its_created_row_waits_and_is_written_at_convergence() {
         let w = world("output-late-created");
         let file = w.dir.file("late.md", "l");
-        let store = OutputStore::for_data_dir(&w.dir.0);
+        let store = OutputStore::for_data_dir(&w.data);
         w.wrote("work-1", Some("agent-late"), "tu-late", &file);
         assert!(store.project_session(&w.thread, &w.evidence, "work-1", &w.join()).unwrap().is_empty());
         w.created("work-1", "agent-late", "zach-opus-x");
@@ -1803,7 +1973,7 @@ mod tests {
         w.command_made("work-1", Some("agent-1"), &written, 42);
         w.command_made("work-1", Some("agent-1"), &made, 43);
         w.command_made("work-1", Some("agent-1"), &made, 43); // the per-call and turn-end passes: one key
-        let store = OutputStore::for_data_dir(&w.dir.0);
+        let store = OutputStore::for_data_dir(&w.data);
         let added = store.project_session(&w.thread, &w.evidence, "work-1", &w.join()).unwrap();
         assert_eq!(added.len(), 2, "{added:?}");
         let list = store.project(&w.thread).unwrap();
@@ -1870,7 +2040,7 @@ mod tests {
     #[test]
     fn output_projects_a_git_marker_only_through_its_backend_chat() {
         let w = world("output-git-marker");
-        let store = OutputStore::for_data_dir(&w.dir.0);
+        let store = OutputStore::for_data_dir(&w.data);
         let repo = w.dir.0.join("checkout");
         let marker = json!({
             "schema": 1, "path": repo, "commit": LANDED, "source": "land-marker", "at": 20,
@@ -1895,7 +2065,7 @@ mod tests {
 
     /// A worker's worktree copy and the connected repository's landed copy of one file.
     fn worktree_and_landed(w: &World, name: &str) -> (String, String) {
-        let worktree = w.dir.0.join("engine-state/target-worktrees/scope/worker-sonnet-f9");
+        let worktree = w.data.join("engine-state/target-worktrees/scope/worker-sonnet-f9");
         let acme = w.dir.0.join("Acme");
         std::fs::create_dir_all(&worktree).unwrap();
         std::fs::create_dir_all(&acme).unwrap();
@@ -1916,7 +2086,7 @@ mod tests {
         w.created("work-1", "agent-w", "worker-sonnet-f9");
         w.wrote("work-1", Some("agent-w"), "tu-1", &from);
         let (assignments, evidence) = w.sources();
-        let store = OutputStore::for_data_dir(&w.dir.0);
+        let store = OutputStore::for_data_dir(&w.data);
         let sources = Sources { turns: w.ledger.turns(), assignments: &assignments, evidence_root: Some(&evidence), machinery: None };
         // Before the land: listed at the worktree path, by the worker.
         let before = store.list(&w.thread, &sources).unwrap();
@@ -1971,7 +2141,7 @@ mod tests {
         w.wrote("work-1", Some("agent-w"), "tu-1", &other);
         w.landed("work-1", &landed, &from, Some(LANDED), "worker-sonnet-f9", None);
         let (assignments, evidence) = w.sources();
-        let store = OutputStore::for_data_dir(&w.dir.0);
+        let store = OutputStore::for_data_dir(&w.data);
         let sources = Sources { turns: w.ledger.turns(), assignments: &assignments, evidence_root: Some(&evidence), machinery: None };
         let list = store.list(&w.thread, &sources).unwrap();
         assert_eq!(list.count, 2, "{list:?}");
