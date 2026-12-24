@@ -20,7 +20,7 @@
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/arg-parsers-test.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/arg-parsers-test.XXXXXX")" && [ -n "$TMP" ] || exit 1
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }

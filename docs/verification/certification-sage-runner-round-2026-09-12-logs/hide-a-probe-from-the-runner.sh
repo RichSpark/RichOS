@@ -20,7 +20,7 @@
 #      the literal string "workspaces.py" is never discovered at all, with the
 #      same file spelled out as the matched control
 set -u
-T="$(mktemp -d "${TMPDIR:-/tmp}/hide-probe-XXXXXX")"
+T="$(mktemp -d "${TMPDIR:-/tmp}/hide-probe-XXXXXX")" && [ -n "$T" ] || exit 1
 trap 'rm -rf "$T"' EXIT
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 

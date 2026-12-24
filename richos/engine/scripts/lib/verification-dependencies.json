@@ -183,7 +183,7 @@
     },
     "scripts/hooks/contract-integrity-probe.sh#workspace-copy": {
       "source": "scripts/hooks/contract-integrity-probe.sh",
-      "sha256": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+      "sha256": "ad20f12b628f674bd90bb934cb531dd8ed00ec7c1fafafc4f707b655a874e067",
       "evidence": "Q copies the governed config into Q_ENT before q_env executes the workspace guards. The enclosing Q consumer must follow those executed guards. Later changes add registration inventory literals outside the Q copy region only (guard-record-owner-memory.sh, 2026-09-28). Renewed 2026-09-28 (stall watcher): one BR_EXPECTED row and one R_ROOTLESS_HOOKS name (session-start-stall), registration inventory literals only; no reviewed function changed. Renewed 2026-10-01: the guard-shared-scratchpad.sh basename is added to the registration inventory literals as data (rootless list, oracle, acknowledged list); it is never executed here. Renewed 2026-10-02 (integration of zach-sonnet-rmguard1): the guard-unguarded-rm.sh basename is added beside it in the same literals, as data; it is never executed here. Recovery layer RC is dormant without entity-local .claude/recovery.json. When adopted it invokes the host recovery contract reader with the resolved engine/entity. No orchestration.config key is added.",
       "keys": [],
       "edges": [
@@ -288,7 +288,7 @@
     },
     "scripts/hooks/guard-main-checkout-writes.test.sh": {
       "source": "scripts/hooks/guard-main-checkout-writes.test.sh",
-      "sha256": "d45d63c3013dd59975c9fd74cee93ad2eb1d000d4342b1c49e66a7e9a2f9ce73",
+      "sha256": "e0eb3bebca3a78e910d196840b3cc4defb4510b6374f808c6729072341d080bb",
       "evidence": "The real engine config supplies protected paths to generated payloads. Every hook call explicitly governs that engine root; no other config value is asserted.",
       "keys": [
         "PROTECTED_PATHS"
@@ -301,7 +301,7 @@
     },
     "scripts/hooks/guard-bash-main-writes.test.sh": {
       "source": "scripts/hooks/guard-bash-main-writes.test.sh",
-      "sha256": "3abb5226ea10c81128bd8e1825ef06e55c679be072d264be6db28a4a9aeaf23c",
+      "sha256": "b54a36747bf5eb356711df1ed885b155b27e6a523896a99cd7e46faa731cc6a2",
       "evidence": "The real config supplies only PROTECTED_PATHS. The suite writes that one value into its private config; the empty-value arm supplies a separate constant config.",
       "keys": [
         "PROTECTED_PATHS"
@@ -315,7 +315,7 @@
     },
     "scripts/hooks/guard-workflow-ban.sh": {
       "source": "scripts/hooks/guard-workflow-ban.sh",
-      "sha256": "f9191633ab3357aa7df0a1ddfb6a68d32bcdff0e362f923f0a56814bac637edc",
+      "sha256": "c9905e37bf56cfab14e6dfa59c5bf797f6db8452ad5c41e329eef6079a560b78",
       "evidence": "The production path sources the governed config and reads BAN_WORKFLOW_TOOL. Embedded self-tests use separately generated configs.",
       "keys": [
         "BAN_WORKFLOW_TOOL"
@@ -374,7 +374,7 @@
     },
     "scripts/check-census.test.sh": {
       "source": "scripts/check-census.test.sh",
-      "sha256": "381772e83dee1048b69d42f4c8ac7a582d5639bc877b654fd4d85141e6f23a55",
+      "sha256": "02f751f33f80402a605ac17eafc5ddad78077a9825dacab720ed2fa74edebf65",
       "evidence": "C2 invokes the real Workflow guard on an engine-root payload, so BAN_WORKFLOW_TOOL is a transitive dependency despite the config basename being absent. C3 supplies private HOME and CI state to the CI notice.",
       "keys": [],
       "edges": [
@@ -584,7 +584,7 @@
     },
     "scripts/lib/mutation-pool.sh": {
       "source": "scripts/lib/mutation-pool.sh",
-      "sha256": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+      "sha256": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
       "evidence": "Runs the supplied mutation callback with worker leases; its own configuration is operational environment. Actual callback/helper relationships belong to each harness.",
       "keys": [],
       "edges": [
@@ -598,7 +598,7 @@
     },
     "scripts/hooks/ceo-asks.test.sh": {
       "source": "scripts/hooks/ceo-asks.test.sh",
-      "sha256": "efc5b3c4e3d5feed15ab32eec19607c45efc6f3d0154d161d5b263df470617ba",
+      "sha256": "159bd1d13c292ae61f34dc24e3223ed8f26cfe01f727887bfdb661e83aae8995",
       "evidence": "Creates a private entity config and private TODO declaration from literal values. Every hook/status invocation receives that entity root. Real hooks.json, installer, probe and notice text are read as registration/source data only. It never transports the real config. Nested mutations rebuild the same fixtures.",
       "keys": [],
       "edges": [
@@ -629,7 +629,7 @@
     },
     "scripts/hooks/ceo-asks.mutation.sh": {
       "source": "scripts/hooks/ceo-asks.mutation.sh",
-      "sha256": "09fc96fa67926202392d60feaada0be0b21f0bc189cb43577ffc28d6969c0f9c",
+      "sha256": "d521a973aaa1b13d4c8f6a3f1820fdc06dbcd9e640c9735c80e403c3a5577a00",
       "evidence": "Copies a finite hook/helper list, never the real configuration. Thirteen literal mutations change matching, gating and reporting, not config provenance. Nested ceo-asks.test.sh reconstructs private configs before execution. The ledger mutation needle now matches append/read mode, without changing executed helpers or settings provenance.",
       "keys": [],
       "edges": [
@@ -828,7 +828,7 @@
     },
     "scripts/hooks/guard-model-ceiling.test.sh": {
       "source": "scripts/hooks/guard-model-ceiling.test.sh",
-      "sha256": "5d2ee47aed30cc1dc36aa9f9d0f342bff3a46c2e21a130935df2adab97155337",
+      "sha256": "ee522c000bcef0bafb34b1b6916903c6817ce67372d1b35e6875c840008b3918",
       "evidence": "write_config creates constant entity settings and model frontmatter. Every hook and complete/broken mini-engine runs with that entity root; the never-adopted case uses a separate neutral cwd. It never sources the real config. Nested mutation helpers copy the real config only as a transport, then rerun this same private-entity test.",
       "keys": [],
       "edges": [
@@ -963,7 +963,7 @@
     },
     "scripts/hooks/ceo-inputs.test.sh": {
       "source": "scripts/hooks/ceo-inputs.test.sh",
-      "sha256": "06077398ce73e0c1115ae94da055dae05a66bde58ca5af9ebc031be7ddd18af6",
+      "sha256": "14b635f91fc12c67a0808737e490536f0317f613f13c70d4427bdf7808a68775",
       "evidence": "Every new_repo config is created from literal PROTECTED_PATHS and explicit opt-out settings. All normal/broken-wrapper and Stop calls pin RICHOS_ENTITY_ROOT to those private repositories. Even the outside-seat and unadopted target files are created inside this suite sandbox; it never copies the real config.",
       "keys": [],
       "edges": [
@@ -1105,7 +1105,7 @@
     },
     "scripts/hooks/ceo-ruled.mutation.sh": {
       "source": "scripts/hooks/ceo-ruled.mutation.sh",
-      "sha256": "33f9a7fee0e8e9dde356daa56a29d9682d7335d1111019ebc1fca5a6babeefdc",
+      "sha256": "4a16f7f4c3bf613fe14701b11037198d995eb3bed431587e0b20f59856a07d49",
       "evidence": "Six finite mutants change refusal, matching or citation rendering. Each rebuilt engine runs the same private-config suite. Drift runs change only supplied ruling files; export-register executes the suite fixture constructor. No orchestration file is copied.",
       "keys": [],
       "edges": [
@@ -1125,7 +1125,7 @@
     },
     "scripts/hooks/ceo-ruled.test.sh": {
       "source": "scripts/hooks/ceo-ruled.test.sh",
-      "sha256": "174562c5e6301633c578cd7145ec451f4fe2a17f248ea6cd604facc375ed0f41",
+      "sha256": "340f32cec3585f2b4274de5e226837e1a47402749f3aab1c30da59b922793b8e",
       "evidence": "Every gate, prose and exemption invocation uses a SANDBOX seat with newly written CEO_RULINGS_PATHS or a bare sandbox directory. The optional external register is prose, never the real orchestration file. hooks.json, installer, contract suite, demo and ask-first bootstrap are source-data assertions, not executed checks. The finite nested mutants rebuild the same private settings.",
       "keys": [],
       "edges": [
@@ -1222,7 +1222,7 @@
     },
     "scripts/install-ack-protocol.test.sh": {
       "source": "scripts/install-ack-protocol.test.sh",
-      "sha256": "eb978d636a59e2a3c660325225d282f32d32112ed11143283e196ec753775592",
+      "sha256": "85f3b8552ee7b0942890a04f4d82ec71e9b65f180033bcefde01fd162268fad3",
       "evidence": "Every installer invocation supplies --repo beneath a private TMPDIR fixture. Canonical protocol text is source data. Generated definitions and missing-input copies do not contain or read real settings.",
       "keys": [],
       "edges": [
@@ -1240,7 +1240,7 @@
     },
     "scripts/install-escalation-protocol.test.sh": {
       "source": "scripts/install-escalation-protocol.test.sh",
-      "sha256": "e4eb721f0dd16b4dd5a7b8bd056407dbeb90558d310ec80e7b2a61c1b18b2b90",
+      "sha256": "6cb1183ab54c1d31d957876e94b16ddcf569d7ac57c1fd990684575d768cba5b",
       "evidence": "Every installer invocation supplies --repo beneath a private TMPDIR fixture. Canonical protocol text is source data. Generated definitions and missing-input copies do not contain or read real settings.",
       "keys": [],
       "edges": [
@@ -1258,7 +1258,7 @@
     },
     "scripts/ci-verify.test.sh": {
       "source": "scripts/ci-verify.test.sh",
-      "sha256": "cac5d233c7ac7292b8e73ab95f98b12c6050ed5b79c2fde0581282210fcc82da",
+      "sha256": "779ad0fb014d8a574d1c3ea0a05c0f3ff2a996bc99c93a3ba92f46a45931ccc4",
       "evidence": "V1 reads/list-steps on the real orchestrator. V2-V7 execute its private copy with all five step commands replaced by literal fixtures. No actual suite inventory, installer, probe, demo or publication command runs.",
       "keys": [],
       "edges": [
@@ -1644,7 +1644,7 @@
     },
     "scripts/hooks/guard-sealed-worktree.test.sh": {
       "source": "scripts/hooks/guard-sealed-worktree.test.sh",
-      "sha256": "b164e741450f276665aa2d636d389c8eb1388efd0ed44ac69139f21f3a5e009c",
+      "sha256": "b941886430f4f5e6405f4d0942eee66604699999bf1b290c0570407a8ef2a996",
       "evidence": "Creates private HOME/config, sessions and Git worktrees. Copies the real config, replacing only SEAL_WAIT_SECONDS with zero; all other guard settings remain inputs. Actual lifecycle and gate-stop commands can reach app cleanup reading the original engine config. The missing-library fixture copies only the guard and root resolver. Nested mutation suites retain the same closure.",
       "keys": [],
       "edges": [
@@ -1695,7 +1695,7 @@
     },
     "scripts/hooks/guard-interactive-prompt.test.sh": {
       "source": "scripts/hooks/guard-interactive-prompt.test.sh",
-      "sha256": "47cfd426cfc6d972022d9427aa548d4c859ee28d7d64c0be484fcd59f3d373a0",
+      "sha256": "e45c6516085ab290d47697817d1c5b3ac05c0cefac79a7859e9d1c6dd361d5d0",
       "evidence": "Invokes the real hook against literal payloads with the engine root for adoption. Missing-analyzer fixture copies config only as a marker and exits before reading payload. Unadopted/private-root cases test root existence. No mutation driver is invoked by this suite.",
       "keys": [],
       "edges": [
@@ -1757,7 +1757,7 @@
     },
     "scripts/hooks/guard-host-display-power.test.sh": {
       "source": "scripts/hooks/guard-host-display-power.test.sh",
-      "sha256": "ae33d615d340f140660b357ce1b6de61480b33ed69ce6ad08dac080b38e2d9c1",
+      "sha256": "f2682350e3b2b06a546a61a6ef8bce1c88ab700b1861ee00afdd76b9c2d312a9",
       "evidence": "Creates a private entity orchestration.config and a private ruling repository. Every hook invocation resolves that entity, its off-switch variant or an explicitly unadopted directory. Missing-resolver fixture refuses before config. Nested mutations recreate the same private settings; literal historical commands remain payload data.",
       "keys": [],
       "edges": [
@@ -1822,7 +1822,7 @@
     },
     "scripts/hooks/guard-no-home-network-phone.test.sh": {
       "source": "scripts/hooks/guard-no-home-network-phone.test.sh",
-      "sha256": "4d1da97d8d1d4fc01e1a709d404bd839674e7f40faa46c5fbf61253276a6ed48",
+      "sha256": "b2f909fe6bbbe7e00df3d3a0ace0987f107fb6356d335228d50a3f79aeba038b",
       "evidence": "Creates a private entity orchestration.config and a private ruling repository. Every hook invocation resolves that entity, its off-switch variant or an explicitly unadopted directory. Missing-resolver fixture refuses before config. Nested mutations recreate the same private settings; literal historical commands remain payload data.",
       "keys": [],
       "edges": [
@@ -1856,7 +1856,7 @@
     },
     "scripts/hooks/install-retire-reconciler.test.sh": {
       "source": "scripts/hooks/install-retire-reconciler.test.sh",
-      "sha256": "ff9d17cd8c4d1c3850888b32337127dd1ecdeb456ce69fa74935c53d7e0208fd",
+      "sha256": "a0924f9ec8efad034c42ac7d3f67a07dfd9ad85f73d7c82695304ca55f2b80fb",
       "evidence": "Copies scripts, mega-lander, ass-kicker, VERSION and registration tables into a fresh fixture, omitting orchestration.config. Installer invocations always redirect HOME/config and shim launchctl. Real hooks and helper programs are hashed by the installer, not executed.",
       "keys": [],
       "edges": [
@@ -1964,7 +1964,7 @@
     },
     "scripts/hooks/guard-definition-drift.test.sh": {
       "source": "scripts/hooks/guard-definition-drift.test.sh",
-      "sha256": "ae3616c638a5835284feff2a91a3129e67ca176b71ddd58900405d447c781690",
+      "sha256": "63917aa2af07ce04b7b6e0b3f1ff82f662e00de61484e7e2ae41f14824c60cf8",
       "evidence": "Every guard/snapshot invocation supplies DEFINITION_DRIFT_ROOT before entity resolution. All definitions, snapshots, logs and adoption config are generated in those roots; payload agent types are bare. No real config is sourced or copied.",
       "keys": [],
       "edges": [
@@ -1980,7 +1980,7 @@
     },
     "scripts/lib/seat-jurisdiction.test.sh": {
       "source": "scripts/lib/seat-jurisdiction.test.sh",
-      "sha256": "4d36ccbf3c2c13e5995008fcb51d6649a77d2ed07e154876682e9a9304747856",
+      "sha256": "c8950f50690451b1678630a55ac905be356d55068179f903fd0adc151bf1741f",
       "evidence": "Structural cases parse registered hook source as data. Executed behavior is the main-checkout guard against private adopted/stranger/non-Git roots, plus the jurisdiction helper. The broken copy omits its jurisdiction helper and fails before any settings are consumed. The copied mutant is classified, never executed.",
       "keys": [],
       "edges": [
@@ -2017,7 +2017,7 @@
     },
     "scripts/lib/hook-dependencies.test.sh": {
       "source": "scripts/lib/hook-dependencies.test.sh",
-      "sha256": "49a0c3e27546b8bd12228bc396be5ff3359abe77e5264b3e6bb658331a6aa3a7",
+      "sha256": "e0621ed6ba3e060c771010b6ea9d2739ccd571b757df0b3b89c39ed081811920",
       "evidence": "Runs the real source scanner and shell wrapper on the live engine and private generated engines. The copied root resolver and generated shell/Python fixture bodies are parsed as data, never executed. Demo source is only searched for its invocation text.",
       "keys": [],
       "edges": [
@@ -2038,7 +2038,7 @@
     },
     "scripts/lib/global-state-witness.test.sh": {
       "source": "scripts/lib/global-state-witness.test.sh",
-      "sha256": "d85abe76a2afba891977dbeebc2428c525429d81e8b9ad95f622d0962239fe54",
+      "sha256": "94475a8685c005f1f58147437e71d0589b8574fedaec6c7b32f12dd65ce4b70e",
       "evidence": "Every witness call supplies the private config directory. Installer calls use a generated engine without orchestration.config and fake HOME; structural enumeration searches source as data. The launchctl shim proves forced pointer installation still does not reach launchd.",
       "keys": [],
       "edges": [
@@ -2087,7 +2087,7 @@
     },
     "scripts/hooks/guard-reference-ledger.test.sh": {
       "source": "scripts/hooks/guard-reference-ledger.test.sh",
-      "sha256": "a75ab5c9806a662719d29f90b882278fabb26d0e6464ce9bab2f8d7586c71d5e",
+      "sha256": "89097289afe0d8815ddd57500bb6cd27f273a878c366e8a58a413e43386284b5",
       "evidence": "Every guard invocation supplies a generated entity config or an intentionally unadopted directory. The missing-helper fixture fails before sourcing. Ledger text and payloads are data. The nested mutation suite rebuilds these private entity settings even though its engine contains a transported real config.",
       "keys": [],
       "edges": [
@@ -2134,7 +2134,7 @@
     },
     "scripts/scratch-allocation-lint.test.sh": {
       "source": "scripts/scratch-allocation-lint.test.sh",
-      "sha256": "583aeac27df70697ae409fe5f2988c8a624976626723345ab5bb6eabf1c74824",
+      "sha256": "2ddd463761a4d39d6b2fa9d4157ffd3a29d07a048b056f269ef9cbc9223e52f0",
       "evidence": "Generated shell sources are scanner data. The final lint also scans the actual scripts tree, which excludes orchestration.config and does not execute discovered scripts.",
       "keys": [],
       "edges": [
@@ -2166,7 +2166,7 @@
     },
     "scripts/hooks/contract-integrity-layer-ep.sh": {
       "source": "scripts/hooks/contract-integrity-layer-ep.sh",
-      "sha256": "6e0495fec5001db83cf350e6b2425c9fd86c2b83628a9dd7d24dbae072f877fe",
+      "sha256": "c3e9645a57473dc2fd1495e62b5a2e68f3772af31195da190d6a78ef7430693b",
       "evidence": "Reads ENTRYPOINTS from the supplied variable or named engine config key. Calls the currency lint for entity and engine roots then two generated canaries; no full contract probe or listed entrypoint executes.",
       "keys": [
         "ENTRYPOINTS"
@@ -2185,7 +2185,7 @@
     },
     "scripts/entrypoint-currency-lint.test.sh": {
       "source": "scripts/entrypoint-currency-lint.test.sh",
-      "sha256": "bc29c45cb08a0f21a33da8ad6ebb8040cb404791910009ed768f8451f8842c78",
+      "sha256": "9dc5e97d4c0b817c11c128589b66ca241de3b33e94e57ab90cc2c5dad00a6fb6",
       "evidence": "All direct and EP-layer calls supply generated root and engine configs. The generated hook text and superseded executables are data, never run. The parser receives literal specifications.",
       "keys": [],
       "edges": [
@@ -2211,7 +2211,7 @@
     },
     "scripts/lib/mutation-focus.test.sh": {
       "source": "scripts/lib/mutation-focus.test.sh",
-      "sha256": "ad572d855504d5d75d7b44521348f7706bc8d0c4ccf58199c9fa2610e442cfdd",
+      "sha256": "d7fc65dc60aa464bd2a762ef690deb2867446430223e7ffcd0e6a833bbd830da",
       "evidence": "Creates a tiny engine with literal PROTECTED_PATHS and feature variables, then executes generated sequential/named/parallel suites under the real mutation helper. Its only eval receives fixed RULE_A/RULE_B assertions. Copied helper directories are transport; discovered production scripts are not run. All worker and supervisor helpers are separately declared. Renewal 2026-10-28 (zero-CPU waits): the tiny engine also receives quiet_wait.py, which stop-at-line.py imports; transport only.",
       "keys": [],
       "edges": [
@@ -2239,7 +2239,7 @@
     },
     "scripts/lib/mutation-harness.test.sh": {
       "source": "scripts/lib/mutation-harness.test.sh",
-      "sha256": "c1e7fb5b276de61fbf7ad16f4bf6b103d5fbc39b44a51139779eef65b00ceae5",
+      "sha256": "771df3baa7aedb866087597e64ca582cfd52d7761fa56627ee5eb3f81c935383",
       "evidence": "Executes the real sandbox allocator against a generated engine. The fixture config is literal and never sourced. Tree witnesses cover the generated fake guard, not the real config. Real mutation scripts are checked as source text and directory inventory only. The one real config assertion checks presence.",
       "keys": [],
       "edges": [
@@ -2262,7 +2262,7 @@
     },
     "scripts/locate-engine.test.sh": {
       "source": "scripts/locate-engine.test.sh",
-      "sha256": "6e77c637815236a53e8f818cb403cfcb6aef7e5d0d794513b4a00f1cdad5913d",
+      "sha256": "9413ee9394f1d8e570d4ab72e5c776258feaaed4151c7bea9bcce242648831ad",
       "evidence": "Locator calls use generated registration directories. Actual installer copies omit orchestration.config and every call supplies its own config directory. Linked worktree topology is generated Git data. The global-state witness observes pointer/settings data only. Private config prevents launchd/watchdog/reaper execution even with a real HOME.",
       "keys": [],
       "edges": [
@@ -2298,7 +2298,7 @@
     },
     "scripts/run-all-tests.sh#generated-inventory": {
       "source": "scripts/run-all-tests.sh",
-      "sha256": "a7a8243142aa9182d7232b40dd0990325940af86e18ac367bcc5d600a384f9ea",
+      "sha256": "7aba1e6c2a9272f9ca03bbef57b87804772a5d1959f957b4d9a18ac567b08c0b",
       "evidence": "The runner discovers suites in its own engine and executes the caller-supplied inventory. This fixture copies it into an engine containing only generated marker/leak suites. Shared witness, timing, slot and worker helpers remain real; none sources the generated config.",
       "keys": [],
       "edges": [
@@ -2324,7 +2324,7 @@
     },
     "scripts/run-all-tests.test.sh": {
       "source": "scripts/run-all-tests.test.sh",
-      "sha256": "049dd09ad703fdb7cfdba52c1a865dda7cc220e06e86daafbcf7909e486ed021",
+      "sha256": "c47088ef6ff5eb0da09c66f79f18b1676a4e7e4fae40c38cd2728c4213316371",
       "evidence": "Copies the real serial runner and finite helpers into generated Git repositories containing literal config and tiny generated clean/leaking suites. Every runner invocation changes cwd to that fixture engine. The real config is never copied or compared.",
       "keys": [],
       "edges": [
@@ -2359,7 +2359,7 @@
     },
     "scripts/ci-surface-watch.sh#fixture-services": {
       "source": "scripts/ci-surface-watch.sh",
-      "sha256": "816592ecd53656926085e66664a3878a64cec8370a41f82822e54b0dabaece8b",
+      "sha256": "4611f2c0e465df763bd0dc1e5943408d0504f16e2f83a6b39cb09bcfd5150022",
       "evidence": "Test calls omit install/uninstall. The first fixture replaces all services with inline stubs. The later fixture copies the real surface reader and pause library, but leaves status and red services stubbed. Every discovery root and HOME in that case is private.",
       "keys": [],
       "edges": [
@@ -2370,7 +2370,7 @@
     },
     "scripts/ci-surface-watch.test.sh": {
       "source": "scripts/ci-surface-watch.test.sh",
-      "sha256": "b9d0c3e9b0e759daff5155c96892bfc0b47ddcb3ba498c9557fd8395b6433b17",
+      "sha256": "dee7f9b89e11b076193adf0071415b14fbec26c596fa8a562e51bb69acd6772b",
       "evidence": "Exercises copied watch commands, generated status/red/surface services and a copied real surface reader under a private discovery neighborhood. Generated gh commands answer or time out locally. No real orchestration values are read.",
       "keys": [],
       "edges": [
@@ -2382,7 +2382,7 @@
     },
     "scripts/lib/ci-surface.test.sh": {
       "source": "scripts/lib/ci-surface.test.sh",
-      "sha256": "8f827460510e3c5bc2bf1a0bfa2a33aa40e1117e6bab73f67bf00121eaeddd74",
+      "sha256": "b4122b80a6777d23bdf686b7b322dff4a13a6c3783ec1d2be7d622fbf570dd9e",
       "evidence": "Exercises the real classifier, discovery reader and status formatter against generated workflows and repositories. API calls are offline or answered by generated gh. Real config has at most a presence dependency through discovery; its assignments are not read.",
       "keys": [],
       "edges": [
@@ -2473,7 +2473,7 @@
     },
     "scripts/hooks/guard-stop-live-work.test.sh": {
       "source": "scripts/hooks/guard-stop-live-work.test.sh",
-      "sha256": "dd7a444be8f7aa5c667a3b2fcfce0ead381cbe949d49ec5526a430b82a7c873c",
+      "sha256": "a391e1e1feb38386042e25b0235d4b86acd56a31df18a765528dc5ce2f8bccab",
       "evidence": "Runs the actual guard, predicate, recorder and liveness resolver. Every ACK path is private; the live Git worktree uses generated literal MODEL settings as adoption markers. The non-TaskStop and missing-target cases read root identity, not setting values.",
       "keys": [],
       "edges": [
@@ -2496,7 +2496,7 @@
     },
     "scripts/hooks/unevaluated-notice.test.sh": {
       "source": "scripts/hooks/unevaluated-notice.test.sh",
-      "sha256": "5bd5d623f4b995abb2b6c998791e916a3db272d6e4d8d46a8519b8934e1dfc96",
+      "sha256": "bc644b7d06ec14b4bb7bbd535b80b59079c3a273e001a00af3c540810fc6ff44",
       "evidence": "Executes the real notice library in generated stand-in guards and direct shell functions. Payload strings and private append/dedup state are fixture data. No shipped hook is executed by name.",
       "keys": [],
       "edges": [
@@ -2507,7 +2507,7 @@
     },
     "scripts/hooks/session-start-ci-surface.test.sh": {
       "source": "scripts/hooks/session-start-ci-surface.test.sh",
-      "sha256": "2e02c4987e2ad8e66c440c5cb6bec22f169f21c8b8e95bc3aaca4afd644e56eb",
+      "sha256": "3209a9dc5a80916fd32da7bd27e4218753dd8416adc9552b030f2a1ed0f85c65",
       "evidence": "Drives the notice against generated cache files and private HOME/plist, then parses JSON channels. Embedded fixture writers use only standard-library data/clock operations.",
       "keys": [],
       "edges": [
@@ -2518,7 +2518,7 @@
     },
     "scripts/hooks/scan-secrets.test.sh": {
       "source": "scripts/hooks/scan-secrets.test.sh",
-      "sha256": "bb9fb24dc798acc2a98efe502a7319180011ad942ad695b8e9558b4f503c2c29",
+      "sha256": "c1cc3beb5f26dffac35d55646ca0a5ea05934bd908a2ebb9713bec47fd4eee10",
       "evidence": "Copies shipped settings as transport into the private subject entity and runs the real scanner. Those cases retain all four scanner key dependencies; allowlist/code-aware cases supply their own literal configs. Generated payload paths are private and are never executed.",
       "keys": [],
       "edges": [
@@ -2562,7 +2562,7 @@
     },
     "scripts/hooks/unasked-deferral.test.sh": {
       "source": "scripts/hooks/unasked-deferral.test.sh",
-      "sha256": "efed2200f4072a47069528786dbf6543f61c54f4226f18e336dc361bcdfeb224",
+      "sha256": "f7bd71de91b1c7d014a33c60ae0377b0b013db644b2061606d0751bcfa04adb9",
       "evidence": "Every hook invocation targets a generated entity config and transcript; the missing-root case terminates before reading settings. Nested mutations rerun this same fixture constructor, replacing all configuration rather than inheriting production values. The suite copies mega-lander/workspaces.py into its sandbox where the old analyzer loaded it and asserts the sandbox registry stays empty.",
       "keys": [],
       "edges": [
@@ -2580,7 +2580,7 @@
     },
     "scripts/hooks/unasked-deferral.mutation.sh": {
       "source": "scripts/hooks/unasked-deferral.mutation.sh",
-      "sha256": "122efc253394f2e8964241ab2aa6311da7dd986255f07930d83a2366511a3e58",
+      "sha256": "6b275c5fbe8a97d5bac89c74473bc3f3998c4f7680fd7c10c4a4c2b5aae62e2e",
       "evidence": "Copies only the fixed hook, analyzer, test and four named root/notice helpers. Its generated mutator replaces literal source needles. The copied test constructs its own entity config before execution; the callback has no additional engine dependency.",
       "keys": [],
       "edges": [
@@ -2672,7 +2672,7 @@
     },
     "scripts/hooks/agent-state-claims.test.sh": {
       "source": "scripts/hooks/agent-state-claims.test.sh",
-      "sha256": "e0e339816b962f6d0d6d41cd9a6e1a66cde28fae08851bcc7322ffd69aea44aa",
+      "sha256": "8fbebfbfb19e68cca9b82ccfe0bc4cc2f0835435b940ade3fb9230005e851b84",
       "evidence": "Each hook call targets a private Git entity with a literal empty config. The suite builds its own transcripts/worktrees/registry. Mirror mutations execute only the fixed liveness resolver and claim extractor. Copied hook/library files are not a declaration that all of them execute.",
       "keys": [],
       "edges": [
@@ -2696,7 +2696,7 @@
     },
     "scripts/hooks/premise-ask.test.sh": {
       "source": "scripts/hooks/premise-ask.test.sh",
-      "sha256": "78c62901298be77d16b5f70b843a66c184742406bcca7eeabe99b8fa3a53d24e",
+      "sha256": "b8d957eb4d749a90e71b50f03cb55997e69c88f5be43907ba9b72641e9889373",
       "evidence": "Every gate call uses a generated CEO declaration or empty adopted config. The optional archive reads supplied transcript JSON and invokes only the premise predicate. The mutation callback reconstructs these same literal settings.",
       "keys": [],
       "edges": [
@@ -2776,7 +2776,7 @@
     },
     "scripts/hooks/hook-staleness.test.sh": {
       "source": "scripts/hooks/hook-staleness.test.sh",
-      "sha256": "f1db1122495042ea16dc7b06fcaf80c0c190dc4f8ee2d7db54a8bc255118d2e7",
+      "sha256": "cfc03d1d8bc9ec5910397cbd10935037fdd8444b462e9732c5cea23e307c5ffc",
       "evidence": "Snapshot/notice calls use generated adopted roots and explicit copied registration surfaces. Installer cases copy the engine and run only install.sh with private CLAUDE_CONFIG_DIR. That private-home installer closure never consumes config values; copying settings is transport. Guards named in registration mutations and generated script bodies are data, not executed suites.",
       "keys": [],
       "edges": [
@@ -2846,7 +2846,7 @@
     },
     "scripts/hooks/guard-public-record-repo.test.sh": {
       "source": "scripts/hooks/guard-public-record-repo.test.sh",
-      "sha256": "53f85abc708437dda6c8bca1f3a4e408e5cbed749de2a4349bd3b752e6476f83",
+      "sha256": "18dda9392e1faba296f83dd6add6ac4ccaa4ae7090c3c85e6291aceb9adc4b95",
       "evidence": "Each call targets a private generated entity config and private Git/publication declaration. All payload command strings remain guard input. The fixed nested mutations rerun the same literal configuration constructor.",
       "keys": [],
       "edges": [
@@ -2915,7 +2915,7 @@
     },
     "scripts/hooks/engine-status.test.sh": {
       "source": "scripts/hooks/engine-status.test.sh",
-      "sha256": "e553c38ead00fe80792886fae7bb611c20e4bf0a3b51521ed242c6ce73a9d15c",
+      "sha256": "a8090e0b68dfe26defb6315098189da006daec2d5f326add8b03588564f6c249",
       "evidence": "Copied engine settings are transport only: engine-status consumes adoption presence, not values. The entity has a literal config. Inline mutations edit registration/inventory or the rendered instruction. A missing-Python path enumerates command links but executes only the banner and its fixed libraries. The inventory adds the two failure-type hook basenames as data; those hooks are never executed by this suite. The resource-waits hook basename is another inventory datum, never executed. The guard-record-owner-memory.sh basename (2026-09-28) is another inventory datum, never executed. Renewed 2026-09-28 (stall watcher): one ACKNOWLEDGED_SCRIPTS name (session-start-stall.sh) and its comment; no case changed. Renewed 2026-10-01: the guard-shared-scratchpad.sh basename is added to the registration inventory literals as data (rootless list, oracle, acknowledged list); it is never executed here. Renewed 2026-10-02 (integration of zach-sonnet-rmguard1): the guard-unguarded-rm.sh basename is added beside it in the same literals, as data; it is never executed here. Review follow-up: the isolated engine fixture also copies the packaged Codex guide and asserts the actual model context contains the dedicated terminal command.",
       "keys": [],
       "edges": [
@@ -2929,7 +2929,7 @@
     },
     "scripts/lib/resolve-roots.test.sh": {
       "source": "scripts/lib/resolve-roots.test.sh",
-      "sha256": "d5d4f7b6dc49da7d8dbc216bd244cd41028297b4141b18586323c8f4bb5a02c8",
+      "sha256": "508ccc8f33e6a4c85a15a4e34156916b1b5fdf59ca1851a0fd39fdb45b338bce",
       "evidence": "Builds generated Git repositories, plugin markers, configs and agent definitions. Invokes root/namespace/asset helpers directly; no real config is sourced. Namespace mapping in the positive override case is a literal fixture value.",
       "keys": [],
       "edges": [
@@ -3082,7 +3082,7 @@
     },
     "scripts/hooks/session-start-scratch.test.sh": {
       "source": "scripts/hooks/session-start-scratch.test.sh",
-      "sha256": "ad080c6910e085608b573bcbac51add146e0355e6b4d2095a0e1b32dade9a5b9",
+      "sha256": "4bbb1db806ea4b172333960a2b5c01dfbe147b47211507fd6d912f09fc61550b",
       "evidence": "Every hook invocation supplies the literal CFG created by write_config. The broken-engine case transports the shipped config but still supplies CFG; its reaper is a generated exit-only stub. No assertion reads the transported bytes.",
       "keys": [],
       "edges": [
@@ -3094,7 +3094,7 @@
     },
     "scripts/lib/mutation-harness-guards.test.sh": {
       "source": "scripts/lib/mutation-harness-guards.test.sh",
-      "sha256": "b2974855493ba322f10877151c2bc812e59aa981b1dd3b6a4c00fc02c2e49b3d",
+      "sha256": "3971dc7f4ad4d80c8170d4d8139623d26ea85f09ab9b97e72c2fa50157bab602",
       "evidence": "Sources fixed mutation and scratch helpers. The real-engine copy is only asserted to contain a config file and hook directory; no copied reader executes. The generated victim sources scratch.sh only. Both actual reaper invocations explicitly select the complete literal sweep.config, including downstream appinstances fallback. Direct scratch allocator calls use the caller environment/default TTL; this test does not source shipped settings. Environment identity is an R3 input, not a real-config value edge.",
       "keys": [],
       "edges": [
@@ -3113,7 +3113,7 @@
     },
     "scripts/scratch-reaper.test.sh": {
       "source": "scripts/scratch-reaper.test.sh",
-      "sha256": "ede2cc4485a09f9e7feeb187ea008d2c9d01144a9484228170e15380b13e708e",
+      "sha256": "9cccebcb35787bd55078d0cde912dc954e3f334a8b5db1f2a1a5d75016e293fc",
       "evidence": "world creates literal configuration and every run supplies W_CFG through SCRATCH_REAPER_CONFIG, including the appinstances fallback. Inline mutations change only that fixture. Device/Docker/process adapters and test app binaries are generated locally. The final mutation harness copies the engine then re-enters this same literal-config test. Its lsof adapter is generated locally too: it runs the real lsof narrowed to the suite's own process tree and reads only the SRT_* environment the suite exports, never configuration. Renewed 2026-09-30 (P5-68): S17 and S17b rewrite the fixture W_CFG's SCRATCH_LEGACY_AGE_HOURS to the literal 2 and restore it afterwards.",
       "keys": [],
       "edges": [
@@ -3223,7 +3223,7 @@
     },
     "scripts/hooks/guard-unresolved-claims.test.sh": {
       "source": "scripts/hooks/guard-unresolved-claims.test.sh",
-      "sha256": "f9f09e4f8d3d315a4951baf852828cad35db7972ada44c3ce94cd1c7e654e7a6",
+      "sha256": "ba39a60e518ed3a6d54ecdd8101b23dedbbb3494e3527d3e52632097f42e5d22",
       "evidence": "Every normal hook call pins the generated entity with empty/literal switched config. Private Git graph, transcript, roster and registry fixtures supply all semantic data. workspaces.sh is called only for integration; copied broken hook exits before config because roots are absent. Four fixed polarity mutants re-enter the same fixture builder.",
       "keys": [],
       "edges": [
@@ -3292,7 +3292,7 @@
     },
     "scripts/hooks/guard-ci-turn-gate.test.sh": {
       "source": "scripts/hooks/guard-ci-turn-gate.test.sh",
-      "sha256": "02d117ba80d68562f06a02b7ddd8a85ec8b8780a5dccf87965ffc1e42909bef1",
+      "sha256": "11b4c2ed0c61b261c129aa61279ef60442cd5d67b101d94b88196a3c3cb01030",
       "evidence": "Uses generated adopted repositories, transcript/state fixtures and a private gh adapter. Every hook call supplies the fixture root; direct analyzer import exercises parse_pushes only. No nested suite or mutation driver is invoked.",
       "keys": [],
       "edges": [
@@ -3346,7 +3346,7 @@
     },
     "scripts/hooks/unlanded-branches.test.sh": {
       "source": "scripts/hooks/unlanded-branches.test.sh",
-      "sha256": "368fa5607f78ac1995ae696546571c1fa6ddf7a44050c9451e29771d664e7bfe",
+      "sha256": "8100b91f700338e60088f1d98b67e5aa9ab7b8f0a0ddc29676906ca94cc01a1e",
       "evidence": "All adopted roots are private with empty/literal switched config, including the nested mutation suite. The lint does not source settings and uses only its fixture/environment arguments. The missing-sweep case copies the finite claim/recovery/integration helpers into its private engine, proves the positive control there then removes only the copied sweep. No assertion consumes transported real config values. The mutation allocator ledger uses a suite-private CLAUDE_CONFIG_DIR.",
       "keys": [],
       "edges": [
@@ -3404,7 +3404,7 @@
     },
     "scripts/collect-worktree-artifacts.test.sh": {
       "source": "scripts/collect-worktree-artifacts.test.sh",
-      "sha256": "5e8ec4d86d2c07f44a48cc188882a013464ce6abf191b928fd9a199007ae27ed",
+      "sha256": "b88d476d2c6bfc7580d59dfe8038ab69faa5be25be2637b3e55089ef9f005b28",
       "evidence": "make_engine and make_entity write literal directory-list configs; run_collector scrubs ambient root identity. Every original and finite inline mutant runs a copied collector against those private entities. Copied lib files are transported; only root resolution executes.",
       "keys": [],
       "edges": [
@@ -3452,7 +3452,7 @@
     },
     "scripts/hooks/turn-manifest.test.sh": {
       "source": "scripts/hooks/turn-manifest.test.sh",
-      "sha256": "8a98743f4d7fdc6fdd23a1ff1aec5b1146966eade63e5c7e9b4c65691bfa9471",
+      "sha256": "e7ca002c4fb7631efd278322ecaca52bafad0541cb58cd3309aaaf4e6d18bf1d",
       "evidence": "All hook payloads target generated transcripts and private entities with empty or literal SHOW_TURN_MANIFEST configs. Missing-root and missing-helper copies never reach production settings. Nested mutants rerun this same constructor.",
       "keys": [],
       "edges": [
@@ -3467,7 +3467,7 @@
     },
     "scripts/hooks/turn-manifest.mutation.sh": {
       "source": "scripts/hooks/turn-manifest.mutation.sh",
-      "sha256": "a2f20f95acb67687e5c59a33b8a12a1d455cb777bad0454b03faa1228d0e9830",
+      "sha256": "ca9342f0b885bdd6ea217018cff0364302eed8c11eaa2803d463bcdda52bb96c",
       "evidence": "Copies the fixed hook, renderer, suite and root/notice helpers, applies seven finite literal replacements then executes the copied suite with nested mutation disabled. That suite regenerates all entity configs; no production config is copied.",
       "keys": [],
       "edges": [
@@ -3510,7 +3510,7 @@
     },
     "scripts/hooks/guard-worktree-removal.test.sh": {
       "source": "scripts/hooks/guard-worktree-removal.test.sh",
-      "sha256": "48b51ef818d9c133f182734c3d4d5a63e813bcd4bba6c123be9b62b8daf5c67f",
+      "sha256": "34c4ed591826369bdfdabca54c99e45f9118a934177da6fb1fb9a766fead8d50",
       "evidence": "Copies the guard and root resolver into a private engine with literal PROTECTED_PATHS config. Classification payloads are data, not executed commands. Private git repositories and the private workspace registry supply the integration-record cases; only the integration CLI is executed.",
       "keys": [],
       "edges": [
@@ -3623,7 +3623,7 @@
     },
     "scripts/cold-open.test.sh": {
       "source": "scripts/cold-open.test.sh",
-      "sha256": "22258b80df7ce79474cc79a415b324269bcfe7f46014a4a072e9030e85392726",
+      "sha256": "5061fe0579e9c90cd2cf34a6bc9087da314eb9d28da25934e8e2d47c0c792f61",
       "evidence": "Constructs private TODO declarations, records, artifacts and shell reader stubs. Every --run supplies its stub explicitly; remaining external-reader flags are grep assertions only. The temporary missing-prompt copy refuses before a reader could run. Renewed 2026-09-30 (P5-41): one case copies cold-open.sh, ceo-todos.sh, ceo-todos.py, resolve-main-checkout.sh and the prompt into a temporary engine with no orchestration.config and runs that copy with its explicit stub reader; the copies are the same readers as the declared edge.",
       "keys": [],
       "edges": [
@@ -3638,7 +3638,7 @@
     },
     "scripts/hooks/ceo-todos.test.sh": {
       "source": "scripts/hooks/ceo-todos.test.sh",
-      "sha256": "456edf169779e0b78ae8d3ffba553ded91e72bb0ff61573fccd1ec80ed648cc6",
+      "sha256": "7ba9b9a14a8271502a331d64fc9a1897a3bb7b83ecad14a60506c96691007f42",
       "evidence": "mk_repo and write_record construct every TODO declaration, record and artifact. The real engine is only the adoption seat and source of registration data; it supplies no config values. Cold-open calls are --record, init calls skip cold reading and nested mutants rerun these same fixed constructors.",
       "keys": [],
       "edges": [
@@ -3785,7 +3785,7 @@
     },
     "scripts/hooks/stale-staging.test.sh": {
       "source": "scripts/hooks/stale-staging.test.sh",
-      "sha256": "1cda4ca4343a4619cd8ccb95134d95d6ddd50d09f05780eed98ba1255ad0e2b0",
+      "sha256": "bc22b2e80216e34851254f06d741e1342d4e024908f7e8ed812937b3b82ba626",
       "evidence": "Constructs every entity config with write_config and literal overrides. Every guard call fixes RICHOS_ENTITY_ROOT to that private entity and every recorder call supplies --root. Registration assertions parse JSON or grep source; nested mutants rerun the same constructors.",
       "keys": [],
       "edges": [
@@ -3842,7 +3842,7 @@
     },
     "scripts/hooks/detect-nonnative-worktree.test.sh": {
       "source": "scripts/hooks/detect-nonnative-worktree.test.sh",
-      "sha256": "038b12167c034f5ba941dcc960a1b3430fd64984010b5c3e6d9340e10768a856",
+      "sha256": "0b2fe34f712117e9c0719be6b712f790e45494fcbf74c40f8ae0b6e4c1362f13",
       "evidence": "make_sandbox copies the hook and three fixed helpers with a literal READONLY_ALLOWLIST config. All behavior calls select private entities. The two calls to the original hook select a missing-config private root or unset adoption in a fresh private directory; neither can reach production config values. Process and ledger observations do not execute repository code.",
       "keys": [],
       "edges": [
@@ -3854,7 +3854,7 @@
     },
     "scripts/lib/verification-fixture.sh": {
       "source": "scripts/lib/verification-fixture.sh",
-      "sha256": "c6f5d11cba98b6b24869b4ca20fb480bf971505550c53571da11e4444f936b2e",
+      "sha256": "4fe194569f9c3ed3fbb5b5a57072a6bdf1e7261a4d01d4b64843c593f865771b",
       "evidence": "Creates one private directory, exports literal fixture mode and private HOME/config/worker paths, clears inherited permits and removes its directory on exit. No orchestration file, hook or helper executes.",
       "keys": [],
       "edges": []
@@ -3989,7 +3989,7 @@
     },
     "scripts/hooks/inflight-two-leads.test.sh": {
       "source": "scripts/hooks/inflight-two-leads.test.sh",
-      "sha256": "d0e7211b41f7fc7eb699700b3ff87091455a8df0abca6c2a838012dfefb7eac2",
+      "sha256": "9a78e8deb4f684a1b4da03c5bf0f075e1407988756e9e6d8951d240d8cbbc6ca",
       "evidence": "Copies a finite list of guard, witness, runner and libraries into a new Git repository with a literal PROTECTED_PATHS config. All guard/CLI calls use that repository, private transcripts, teams and ack ledger. Native-agent helpers only create Git worktrees/locks, never model processes. No production config is copied or sourced; no mutation driver executes.",
       "keys": [],
       "edges": [
@@ -4043,7 +4043,7 @@
     },
     "scripts/hooks/inflight-notify.test.sh": {
       "source": "scripts/hooks/inflight-notify.test.sh",
-      "sha256": "216cb4ee447375ba2d2219dd74308ff5688206d0166b596f0b737d77e3b8fa73",
+      "sha256": "eb4830f17bd7e4072d5c09dd31658df6322026427e8a77329ec775a1778220c8",
       "evidence": "Finite copied hooks/libraries run against newly initialized private repositories with literal PROTECTED_PATHS, private team/notice/ack ledgers and transcript data. All guard, Stop-hook, CLI and acknowledgement calls target these fixtures. Native teammate helpers create Git worktrees/locks, not model processes. The final timezone check imports real inflight.py but calls only time and ack readers with literal arguments; no production config is copied or sourced.",
       "keys": [],
       "edges": [
@@ -4231,7 +4231,7 @@
     },
     "scripts/lib/git-jurisdiction.test.sh": {
       "source": "scripts/lib/git-jurisdiction.test.sh",
-      "sha256": "c90214ce50a34b663725e7a4f3020b9ca6f1738c7508fd1fad883742f5439572",
+      "sha256": "4aab66d7587775489df819752f22fa43f5e278be415bd15fbd9508934e507758",
       "evidence": "Resolver-only shapes treat commands as data. Five real guards then target fresh private Git repositories with a literal adopted seat and no target publication, TODO or row declarations. Their early returns exclude content predicates. Broken-library copies execute only those five guards and exit before helper use. The broad guard grep reads source text, not runtime config. No production config is copied or sourced.",
       "keys": [],
       "edges": [
@@ -4292,7 +4292,7 @@
     },
     "scripts/hook-registration-completeness.test.sh": {
       "source": "scripts/hook-registration-completeness.test.sh",
-      "sha256": "7136ac8298e26998e591a68a2c56c72b58a218bdc28a580bbc7be10454309ac5",
+      "sha256": "2973a2657c5eab080c75b300f54d7d0d8b3692fee002fa597ad1ec404e5e9233",
       "evidence": "Every checker and guard invocation targets a fresh synthetic Git repository. make_fixture generates three fake hooks, their manifests/inventories and a find-only ci-units script; no production config or manifest is copied. The in-test checker mutations run against those same fixtures. Production files used are the checker, guard and their fixed libraries only.",
       "keys": [],
       "edges": [
@@ -4367,7 +4367,7 @@
     },
     "scripts/hooks/guard-worktree-isolation.test.sh": {
       "source": "scripts/hooks/guard-worktree-isolation.test.sh",
-      "sha256": "be32a08bf38a4de812bd81562d04f07fb12139bbbada2dfdd723701e5bc266dc",
+      "sha256": "2c47fa9b01b58809a1d2853a19c32a4639fe3baf2235d14582ad7f78dd0894c6",
       "evidence": "Calls the real guard against the real engine adoption/config/model roster before additional literal private-config cases. Other cases copy real configuration unchanged, so private directories do not remove these dependencies. Private Git worktrees and registry records exercise register-cc/confirm-cc, integration, hook and discard; their real engine cleanup settings remain dependencies. Copies of lifecycle/sealed-worktree are inspected for presence/mode only. No model agents are launched and no nested mutation suite is run. Internal mutation scopes select existing assertions with their prerequisite fixture groups; the no-argument invocation still executes the complete suite.",
       "keys": [],
       "edges": [
@@ -4423,7 +4423,7 @@
     },
     "scripts/hooks/guard-resume-isolation.test.sh": {
       "source": "scripts/hooks/guard-resume-isolation.test.sh",
-      "sha256": "2fc190fc539a183b423ac8ba7a22a23c56d6f8cd289aa341a67a7d6fd8f39a1d",
+      "sha256": "2a457dd10656c1871f473f4b15e23e95fc411f744ff29a4ee180b6740d4d7db5",
       "evidence": "Real guard first resolves the real engine and sources its config. Additional copied-guard cases use literal SESSION_TEAMS_DIR fixtures. Real workspaces CLI calls integration/register-spawn/hook/pause and the guard queries recipient; private registry and Git worktrees do not replace engine cleanup settings. The finite pause/identity/liveness helpers are included and no nested suite or model agent is invoked. Renewed 2026-09-28: the registry, CLAUDE_CONFIG_DIR and the land-lock directory are private from the first guard call.",
       "keys": [],
       "edges": [
@@ -4604,7 +4604,7 @@
     },
     "scripts/hooks/left-off-report.sh#no-transcript": {
       "source": "scripts/hooks/left-off-report.sh",
-      "sha256": "46adf55634d8479c962443c5995ee99ff2c6a29f18becd6ff09eed96cbb63734",
+      "sha256": "a76248ebeedff9585c0480f73c2b9a4e6f51587a9f6d8c67b0cf4f0a4a69e239",
       "evidence": "The SessionStart stdin fixture passes --event SessionStart with no transcript/session args and creates an empty private projects directory. This reaches root/config checks then returns before analyzer invocation because no transcript exists. No preceding hook writes a project transcript. --self-test is not passed. Full source binds the continuation as well as the reviewed early path.",
       "keys": [
         "CHECK_LEFT_OFF",
@@ -4639,7 +4639,7 @@
     },
     "scripts/hooks/session-start-stdin.test.sh": {
       "source": "scripts/hooks/session-start-stdin.test.sh",
-      "sha256": "7fe7fa956e36b6d93e4ed748fd4c57a96199cbde01bbce0d12567513d2fecd5f",
+      "sha256": "3a35348ea2e022b65d68d74350ceefe571d25235cadcea046a51919e2632d599",
       "evidence": "Copies the real engine config and scripts, so engine-relative disk/scratch and workspace cleanup readers remain real dependencies. Session entity settings are generated literals; CEO-ask, quota and no-transcript left-off paths consume those literals. Fourteen fixed SessionStart invocations run under private HOME/records; real manifest is read for registration coverage and an explicit snapshot. No registered command is dynamically executed from that manifest.",
       "keys": [],
       "edges": [
@@ -4717,7 +4717,7 @@
     },
     "scripts/hooks/root-contract.test.sh": {
       "source": "scripts/hooks/root-contract.test.sh",
-      "sha256": "3b3926f28cbf30f5deb99a62eadd0d79523f8fbdc91bc5735ddc1cdc2096df76",
+      "sha256": "6d03fc9b5c9384261d35a5ab35ebd5e872680087f621345ef3c428615178bbdf",
       "evidence": "Copies real engine config and a separate literal session config, then invokes fixed main-write/bash-write/isolation, definition/snapshot, lifecycle, status and secret-scanner hooks. The nested root mutation forces engine-root reads and runs SessionStart stdin coverage, so both real model/protection settings and downstream resource settings remain dependencies. Private HOME/registry prevents record contamination but does not replace copied engine values. No model agent is dispatched.",
       "keys": [],
       "edges": [
@@ -4812,7 +4812,7 @@
     },
     "scripts/hooks/escalations.test.sh": {
       "source": "scripts/hooks/escalations.test.sh",
-      "sha256": "5cb2eaebad8a2bdcc5dc76343ff50d0d5e9d95e71d0208ed0a43b0986049655a",
+      "sha256": "b9df9211f0c250de93d8e53016ea828bdc72848d5db49a14a557e29bdba141b7",
       "evidence": "Builds a private engine with literal PROTECTED_PATHS config, fixed hooks/libraries and private ledgers. All commands target these copies. Finite inline Python mutations replace a predicate or age buckets and invoke the same hooks. The leak canary reads real Git/file metadata as data; neither real config contents nor hook manifest is read. Renewed 2026-10-01: the sandbox also copies audit-report-watch.py (the Stop hook runs it) and points it, through RICHOS_AUDIT_RECORD_REPO and RICHOS_AUDIT_WATCH_STATE, at a record repository that does not exist and a sandbox state directory, so it reads and raises nothing. Renewed 2026-10-24: case 21 builds sandbox repositories (one carrying a literal .richos/publication-boundary fixture, a linked worktree and a sibling private checkout) with core.hooksPath=/dev/null so fixture commits are made, and the sandbox engine also copies publication-boundary.sh and declaration-path.sh, which escalate.sh sources.",
       "keys": [],
       "edges": [
@@ -4892,7 +4892,7 @@
     },
     "scripts/hooks/notice-disk-alert.test.sh": {
       "source": "scripts/hooks/notice-disk-alert.test.sh",
-      "sha256": "445ee9bf4ae0f451e0c89f119f7c975bc8bdeff059797c0821d46e09e1a15c66",
+      "sha256": "4b8d284afc68e2bc0fe61145949538d2e7d625db8845d86413cebd759e86f71a",
       "evidence": "Every watchdog invocation uses a generated literal DISK_WATCHDOG_CONFIG or a deliberately absent file. Hook events are fixed SessionStart and Stop. D7/D8 also call --check, including device collection and condition-triggered measurements; no real engine config values are loaded. Live statvfs/time/external state are runtime inputs, so this declaration alone grants no evidence reuse.",
       "keys": [],
       "edges": [
@@ -5033,7 +5033,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#prelude": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "All sections execute this prelude. It derives the real registration inventory and static dependency file list, copies source bytes, hashes them and builds a private Git template with literal configuration and settings. Copied hooks are not executed here; each section declares its actual nested suites/probe calls. Whole source hashing also binds shared make_git_main, q_mutate_registry and reporting helpers outside this region.",
       "keys": [],
       "edges": [
@@ -5054,7 +5054,7 @@
     },
     "scripts/hooks/claim-roles.mutation.sh": {
       "source": "scripts/hooks/claim-roles.mutation.sh",
-      "sha256": "a944078a0adb68c9df51d1bc25a76faa2d9f7276d6ba627f03358aeb626406dd",
+      "sha256": "41d42b2e68d6c1b089a0c00e73a3296ade9738e61211153b827d58bc62fd02d4",
       "evidence": "The finite mutation callback copies fixed claims sources and runs guard-unresolved-claims.test.sh. Every downstream semantic input comes from that reviewed test; the harness itself never transports or sources the real config.",
       "keys": [],
       "edges": [
@@ -5074,7 +5074,7 @@
     },
     "scripts/hooks/inflight-notify.mutation.sh": {
       "source": "scripts/hooks/inflight-notify.mutation.sh",
-      "sha256": "28c0b2e8cc6077e79bf09a17d094360143cef42614fcab19ff8f8ab94f9141af",
+      "sha256": "ce6515e32b42da155a631f04aa99778381ee7e500b3820f51f1c0697ad1f70ee",
       "evidence": "Finite literal source mutants copy the fixed inflight test and helpers, then rerun that test. The test constructs its own literal entity configuration. No production configuration is transported or sourced.",
       "keys": [],
       "edges": [
@@ -5094,7 +5094,7 @@
     },
     "scripts/hooks/guard-resume-isolation.mutation.sh": {
       "source": "scripts/hooks/guard-resume-isolation.mutation.sh",
-      "sha256": "8b05a2eaf1d192658825845e81c1770a4b5af2cc34addc53980d1181650072d0",
+      "sha256": "a0957830ebf6999b2ea5c4cd454a43a94a98cc8de3fc84e21c7a732a975a2bae",
       "evidence": "The callback copies the fixed resume suite and writes a new literal SESSION_TEAMS_DIR config before running it. The same test constructs its remaining private fixtures. Source substitution operands are data; only the copied fixed suite executes.",
       "keys": [],
       "edges": [
@@ -5156,7 +5156,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#CL": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "The scoped CL section executes only the listed fixed nested suites after the shared template setup. No contract probe runs in this section. Nested real config readers remain unmasked.",
       "keys": [],
       "edges": [
@@ -5180,7 +5180,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#RI": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "The scoped RI section executes only the listed fixed nested suites after the shared template setup. No contract probe runs in this section. Nested real config readers remain unmasked.",
       "keys": [],
       "edges": [
@@ -5207,7 +5207,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#WTR": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "The scoped WTR section executes only the listed fixed nested suites after the shared template setup. No contract probe runs in this section. Nested real config readers remain unmasked.",
       "keys": [],
       "edges": [
@@ -5225,7 +5225,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#MC6": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "The scoped MC6 section executes only the listed fixed nested suites after the shared template setup. No contract probe runs in this section. Nested real config readers remain unmasked.",
       "keys": [],
       "edges": [
@@ -5243,7 +5243,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#SCR": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "The scoped SCR section executes only the listed fixed nested suites after the shared template setup. SCR2 additionally checks the presence of the finite required scratch setting names in the real config; it does not compare their values or unrelated text.",
       "keys": [
         "SCRATCH_AGE_FLOOR_MINUTES",
@@ -5442,7 +5442,7 @@
     },
     "scripts/hooks/contract-integrity-probe.sh#seated-fixture": {
       "source": "scripts/hooks/contract-integrity-probe.sh",
-      "sha256": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+      "sha256": "ad20f12b628f674bd90bb934cb531dd8ed00ec7c1fafafc4f707b655a874e067",
       "evidence": "Reviewed seated route and its shared R/AL/MT/MC/OF functions. The contract template keeps engine and entity in the same repository, including its linked-worktree case; the by-reference branch is unreachable. Parsed registration commands and sidecar inventories are data except the fixed canonical canary guards listed here. The test only replaces the write guard with literal inert shims or another copy of that same guard. q_hook has four fixed hook names; registry calls are integration/lifecycle. Q transports the fixture config. OF status and EP remain dependencies even when absent or undeclared in the generated fixture. The engine-status edge conservatively retains the literal execute floor outside this seated route. Renewed 2026-09-28 (stall watcher): one BR_EXPECTED row and one R_ROOTLESS_HOOKS name (session-start-stall), registration inventory literals only; no reviewed function changed. Renewed 2026-10-01: the guard-shared-scratchpad.sh basename is added to the registration inventory literals as data (rootless list, oracle, acknowledged list); it is never executed here. Renewed 2026-10-02 (integration of zach-sonnet-rmguard1): the guard-unguarded-rm.sh basename is added beside it in the same literals, as data; it is never executed here. Recovery layer RC is dormant without entity-local .claude/recovery.json. When adopted it invokes the host recovery contract reader with the resolved engine/entity. No orchestration.config key is added.",
       "keys": [
         "PROTECTED_PATHS",
@@ -5532,7 +5532,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#M": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5555,7 +5555,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#shim": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5578,7 +5578,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#manifest": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5601,7 +5601,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#worktree": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5624,7 +5624,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#N": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5647,7 +5647,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#python3": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5670,7 +5670,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#config": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5693,7 +5693,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#K": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5716,7 +5716,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#P": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. P also invokes the fixed definition-drift test, retaining that test closure.",
       "keys": [],
       "edges": [
@@ -5745,7 +5745,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#S": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5768,7 +5768,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#MT": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5791,7 +5791,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#MC": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5814,7 +5814,7 @@
     },
     "scripts/hooks/interactive-prompt.mutation.sh": {
       "source": "scripts/hooks/interactive-prompt.mutation.sh",
-      "sha256": "3872e019a151c07a5d387e3128451954efcd34e4b3ac738bfc6282a430833e27",
+      "sha256": "7c9e75c8bf9cfdb7683852dec6bf319b40cb23211bdce7209a981ea7820d4ac5",
       "evidence": "The finite stdin patches rewrite only copied guard/analyzer source. Each worker runs the fixed copied interactive-prompt test, retaining its config-presence dependency. Patch strings and payload command strings are data; no mutation imports config values.",
       "keys": [],
       "edges": [
@@ -5835,7 +5835,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#IP": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "IP uses the seated probe on the literal private template, then the real interactive-prompt suite and its fixed mutation harness. Only the seated probe/installer receive fixture replacement; the nested suite retains the actual config-presence obligation.",
       "keys": [],
       "edges": [
@@ -5991,7 +5991,7 @@
     },
     "scripts/hooks/mechanical-findings.test.sh": {
       "source": "scripts/hooks/mechanical-findings.test.sh",
-      "sha256": "e23f188f029e21dec0e06c0758bb6912ede88002d366c5c3b331f3a0ca7a0397",
+      "sha256": "2449d0e9b73535a862eff71edc27696348cf5f26f98dabf32b4200d1da68b0c0",
       "evidence": "Creates engine, record and artifact fixtures. Artifact/seat orchestration configs, hook manifests, declarations, records and Git histories are literal private data. The sweep scans the fixture hook inventory without executing its commands. Fixed copied notice and three lint wrappers are the only product entry points; no nested mutation driver is called.",
       "keys": [],
       "edges": [
@@ -6015,7 +6015,7 @@
     },
     "scripts/hooks/mechanical-findings.mutation.sh": {
       "source": "scripts/hooks/mechanical-findings.mutation.sh",
-      "sha256": "822097cb9972738d9d39a91ab187d2475cfb4008f63c3c421e5ef9e7f1818a6d",
+      "sha256": "e3488192bd4b7a8bffeeabf9ed6a0a74ebf83778b09133a852b15fe915355a8b",
       "evidence": "The fixed control and finite mutants copy only named source and run the same mechanical-findings suite, which rebuilds private config and record fixtures. Mutations are literal replacements; none introduces another reader or program.",
       "keys": [],
       "edges": [
@@ -6035,7 +6035,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#MF": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "After shared private-template setup, MF executes only the fixed mechanical-findings mutation driver. No contract probe or real entity configuration is read by this section.",
       "keys": [],
       "edges": [
@@ -6070,7 +6070,7 @@
     },
     "scripts/hooks/unstarted-rows.test.sh": {
       "source": "scripts/hooks/unstarted-rows.test.sh",
-      "sha256": "13e6496700e6078bf9007994964562dc02253c1686734cb9b4afb1e7c78ce956",
+      "sha256": "af25352c62e7880ec89205c3161d9b40a4f206030a8cf90328d87b1711521925",
       "evidence": "Builds a private adopted repository, literal row/CEO-TODO declarations, queue, record and claimed worktrees. Only the copied notice, lint and predicate execute. Its nested mutation harness copies the same fixed helpers and rebuilds these fixtures. Inner named witnesses now run only their required stateful fixture group with all group assertions; unmutated controls must pass first. No additional inputs or commands.",
       "keys": [],
       "edges": [
@@ -6089,7 +6089,7 @@
     },
     "scripts/hooks/unstarted-rows.mutation.sh": {
       "source": "scripts/hooks/unstarted-rows.mutation.sh",
-      "sha256": "0c0b9eaf76edac3cd56f6e790fff59b31fdf5660bb3453c11a5e6199c63b7fd8",
+      "sha256": "dde43537b7c112ae610b5a99bb03436aa5b9c2698014b9eeb6e4e13e79a12ae2",
       "evidence": "Finite literal patches run the fixed copied unstarted-row test with RICHOS_MUTATION_INNER=1. No shipped config is copied; nested test rebuilds private configuration and records. None of the patches adds a new input or executable. Inner named witnesses now run only their required stateful fixture group with all group assertions; unmutated controls must pass first. No additional inputs or commands.",
       "keys": [],
       "edges": [
@@ -6106,7 +6106,7 @@
     },
     "ass-kicker/tests/stated-actions.mutation.sh": {
       "source": "ass-kicker/tests/stated-actions.mutation.sh",
-      "sha256": "fb2b1f726c2945c158083ab2fc63a6987bf8427a35d1be7aa786ffb0da70e0f1",
+      "sha256": "cdcb6954d88b1529d9cf1110ebd864f4ec1d78730b477cefdaba7589caa786ec",
       "evidence": "Control and finite source mutants execute the same fixed stated-actions test, which recreates private entity config. The one added transcript reader reads generated JSON only. Replacement operands are source data; helper copies are fixed. The fixed helper copies include the corpus replay tool that the suite's case R29 runs.",
       "keys": [],
       "edges": [
@@ -6126,7 +6126,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#SA": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "SA executes only the fixed stated-actions suite and its mutation driver after shared private-template setup. Both nested calls recreate private configuration; no contract probe runs in this section.",
       "keys": [],
       "edges": [
@@ -6150,7 +6150,7 @@
     },
     "scripts/hooks/guard-idle-land.test.sh": {
       "source": "scripts/hooks/guard-idle-land.test.sh",
-      "sha256": "e2d38c48015fd6ec75ef212767c2ce47e96f1f0542564239c63bbd99fabb998b",
+      "sha256": "9dd6f4f51108282e3525d9cd114f5c8d35fd03c51bba3e00459f785d7d4cd48c",
       "evidence": "Every hook invocation uses a private generated entity config, transcript and record. Git branches and the bare remote are created within the sandbox. Direct Python imports invoke only the fixed idle-land record parser. Four cases stamp their transcripts with the wall clock and run real merges and pushes inside the sandbox, so the hook reads their reflog entries. The suite never calls its mutation harness.",
       "keys": [],
       "edges": [
@@ -6162,7 +6162,7 @@
     },
     "scripts/hooks/idle-land.mutation.sh": {
       "source": "scripts/hooks/idle-land.mutation.sh",
-      "sha256": "50afc330c98fe2813f880ee1e6c9532b8d91f98095e7cf68b1a90c3ead07623a",
+      "sha256": "a426d5bbacfebb3e1f8e2f78cf8e307be3e0beb0411de9f5c29f2d309abc3ee0",
       "evidence": "The finite mutations copy fixed guard, analyzer, test and root/notice helpers. The copied test recreates all entity configuration and Git records. The one added transcript read consumes a generated test file. No shipped config is transported.",
       "keys": [],
       "edges": [
@@ -6182,7 +6182,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#IL": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "IL runs the seated probe and literal private hook mutations, then the fixed idle-land suite and mutation driver. Both nested calls recreate private entity configuration and Git fixtures.",
       "keys": [],
       "edges": [
@@ -6251,7 +6251,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#WTI": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "After shared template setup, WTI executes only the fixed isolation mutation harness. Its baseline and alive controls retain shipped config dependencies; no contract probe runs here.",
       "keys": [],
       "edges": [
@@ -6303,7 +6303,7 @@
     },
     "scripts/hooks/row-currency.test.sh": {
       "source": "scripts/hooks/row-currency.test.sh",
-      "sha256": "802f6a46747b6cdfd085e81d6b2ec2e191e3e5e0c6715c253de4465b40d5434f",
+      "sha256": "ef99df6c5dca36d79110a36717d6d1fb2898b840568016cb55253a7a6a42d391",
       "evidence": "Creates all record/artifact repositories, declarations and histories. The actual engine remains the seat, so adoption presence is retained. Invokes fixed guard, lint and headline verifier, then the fixed finite mutation driver. Real surface assertions inspect only row guard registration; probe/installer are scanned as source data, never executed. Inner-only scopes retain original named witness groups and prerequisites; full outer coverage remains. Local driver uses the same shared scratch/worker/deadline guards and copies all scripts/lib plus the guard, test, lint, verifier and config. Unmutated group controls must pass before literal mutations.",
       "keys": [],
       "edges": [
@@ -6418,7 +6418,7 @@
     },
     "scripts/hooks/completeness-commits.test.sh": {
       "source": "scripts/hooks/completeness-commits.test.sh",
-      "sha256": "a3224852ed2a5f6e74a6c85ce7813771aac758a343bb5f86810da33e1bbfc8af",
+      "sha256": "b932c933e310ac628360ba762c66a822020586f7db49166a87fd65c44f55007e",
       "evidence": "All guard targets are literal private Git fixtures and publication declarations. The engine seat remains real and a broken-install copy transports real config presence, never sources values. Invokes the fixed guard only, with no nested mutation suite. Surface checks resolve its actual registration; probe and sibling bootstrap are scanned as source data.",
       "keys": [],
       "edges": [
@@ -6432,7 +6432,7 @@
     },
     "scripts/publication-completeness.test.sh": {
       "source": "scripts/publication-completeness.test.sh",
-      "sha256": "d1c7d9f8779ebc2f5f601f4e666107d0a919d357a61deeb9661397db87333a68",
+      "sha256": "167671b3c94d0680ba9fbdf10228af43b704109f7ddbfc8666c7eeafa131585d",
       "evidence": "Creates all public/private trees, declarations, fake hooks, workflows and histories. The large private fixture populates its own Git index and removes one of its own loose objects to exercise read failure. Only the fixed checker runs on the fixtures; source/workflow text is input data. Broken-install copy invokes the same wrapper without its resolver. One raw hooks.json assertion forbids the publication-completeness text; no nested runtime suite.",
       "keys": [],
       "edges": [
@@ -6561,7 +6561,7 @@
     },
     "scripts/hooks/named-persons.test.sh": {
       "source": "scripts/hooks/named-persons.test.sh",
-      "sha256": "758e528e5b44ad079c18e7d91e0688eff8c837ad6c78ff5451bb5f35c0f02707",
+      "sha256": "b89cec0883eeb524d6f1ca90d360bc5e5b4a8253134a26deba8c4e7b282f351c",
       "evidence": "Builds private target repositories, rosters, messages and a separate seed repository/HQ/worktree. Calls fixed guards, predicate and CLI, with RICHOS_NAMED_PERSONS_FILE set on every roster path. No nested mutation suite. Real hook registration is checked only for the two named-person guards; installer/probe are scanned as data.",
       "keys": [],
       "edges": [
@@ -7143,7 +7143,7 @@
     },
     "scripts/hooks/dispatch-pretooluse.test.sh": {
       "source": "scripts/hooks/dispatch-pretooluse.test.sh",
-      "sha256": "04a8c11155fca3d30b50fab1b64dc03fafe395be8ee13a2b39dcf6aa5bda4616",
+      "sha256": "ff0e894ecdd65d1f63011fd7f0d4ccec975df088c0e951e0adbc084045f5134a",
       "evidence": "Full suite review: private literal dispatcher stubs; real config copied for root/adoption and D21 benign standalone modules. D21b installs only into a new HOME. D18-D20 inspect shipped manifest and all hook events. Fixed nested mutants change chassis/memo decisions without replacing the D21 payload or adding executable targets.",
       "keys": [],
       "edges": [
@@ -7725,7 +7725,7 @@
     },
     "scripts/hooks/stop-hook-visibility.test.sh": {
       "source": "scripts/hooks/stop-hook-visibility.test.sh",
-      "sha256": "90e16c0ff376d4375d949e1fa6de59aa06f9aadf2539ed16781b9625b0c6c022",
+      "sha256": "1594567b6f7901504824a1ad3ca6f8881217d4d280852a9493f85635aab0533e",
       "evidence": "Reviewed full suite: derives Stop inventory from actual hooks JSON and compares seated settings, runs each fixed hook over fresh unadopted root fixtures, mutates one notice call then exercises the notice helper with literal commands. Disk alert is exceptional: the first loop still reads real selected watchdog config; only the noise-control loop replaces it.",
       "keys": [],
       "edges": [
@@ -7871,7 +7871,7 @@
     },
     "scripts/hooks/waiver-repetition.test.sh": {
       "source": "scripts/hooks/waiver-repetition.test.sh",
-      "sha256": "e0734a828130ab5b7fe381f8d5c0c5fefb766d389da66a6ef43557ef9b6e8c38",
+      "sha256": "6a68463f4fd2dba076e973c1d79c3ee1c0d678bbbef459dc08252e4f935b4e0d",
       "evidence": "Full suite creates literal entity config, fake source guards and private ledgers under isolated CLAUDE_CONFIG_DIR. The fake guard source is analyzer data, never executed. Real hooks JSON is grep-checked for notice-waiver-repetition.sh. Nested fixed driver preserves the same fixture-only config obligations. Renewed 2026-10-01: RICHOS_ENTITY_ROOT and CLAUDE_PROJECT_DIR are unset and case 17 runs the hook from its unadopted directory, so no case can resolve the real engine as its entity; no new reader. Renewed 2026-12-23: RICHOS_APP_STATE is unset too, so the cases stay the terminal's when an app worker runs them.",
       "keys": [],
       "edges": [
@@ -7917,7 +7917,7 @@
     },
     "scripts/hooks/conceal.mutation.sh": {
       "source": "scripts/hooks/conceal.mutation.sh",
-      "sha256": "e9c89cc9df59ca229ef47ed34d71198ccfb2bac48d0701e91d8ba22755a68f5d",
+      "sha256": "62783e69744a59f7592ee785bde7cae2ba07955408e1624ce1250911fd9ab709",
       "evidence": "Fixed driver copies minimal engine sources and real config, then runs each literal matcher/ack mutant against its named case with an unmutated positive control. Full outer suite retains every assertion. Hook calls use suite-created literal entity config; copied engine config is only required to exist.",
       "keys": [],
       "edges": [
@@ -7935,7 +7935,7 @@
     },
     "scripts/hooks/verify-agent-prompt.test.sh": {
       "source": "scripts/hooks/verify-agent-prompt.test.sh",
-      "sha256": "4929bcb151775ca14334344e69e1169f2bfeb4bcb2afbae212b557df2973b14e",
+      "sha256": "ea0738796cf0d3dc46a80e248f4a16689514802e5472979f96a41810d97d94c5",
       "evidence": "Full suite and inline mutants route hook calls through VERIFY_REPO_ROOT_OVERRIDE to private adopted Git fixtures with literal config and private teams. Inner-only named scopes return 3 on success, require exactly one assertion and retain ack setup dependencies. Prompt commands remain inert data.",
       "keys": [],
       "edges": [
@@ -8023,7 +8023,7 @@
     },
     "scripts/hooks/worker-lifecycle.test.sh": {
       "source": "scripts/hooks/worker-lifecycle.test.sh",
-      "sha256": "d124060da1fee86ad46208eba3bad7ad9f247a73c8f3247fac4c8229d356d70b",
+      "sha256": "1230d7db8cdcc2562677f7564017f5a556afcec1e167e194cebf9e6b5cec0cc0",
       "evidence": "Full suite supplies private event teams, ownership ledger and workspace registry, plus a live sleep process as session identity. Agent payloads are literal data, not actual dispatches. The isolation guard receives a literal empty entity config. Its registry admission can reach pending cleanup, so real engine cleanup readers remain unmasked separately; emitter-only cases have no config readers.",
       "keys": [],
       "edges": [
@@ -8095,7 +8095,7 @@
     },
     "scripts/hooks/protected-ref-moves.test.sh": {
       "source": "scripts/hooks/protected-ref-moves.test.sh",
-      "sha256": "830d43434a876df2fed6f4f989b0f9dcb8e833aad5f6977e04a54d8e529f4de1",
+      "sha256": "0a652ba5321d433dd0b8abd99a063263865e25b9ee895b1172293d09d39232d9",
       "evidence": "Full suite creates private adopted Git repositories, empty literal config, event store and finite notice mutants. Copies never transport real config. observe-created-refs is inspected as text only. Fixed predicate list/review and the normal notice are the only executed engine commands.",
       "keys": [],
       "edges": [
@@ -8191,7 +8191,7 @@
     },
     "scripts/hooks/owned-state.test.sh": {
       "source": "scripts/hooks/owned-state.test.sh",
-      "sha256": "487d91383cd87f56a5e0b7c5a186aa4ba31a167a3e6559661b1df7f8a6562a5a",
+      "sha256": "d3a2680b10f5413e9f55cf5f38d5fc23d5b2f0d7b2d69ecb91d871d1727d7d03",
       "evidence": "Full suite writes literal entity configs and shell-check declarations, tests registration metadata in a separate private engine and extracts the one shipped escalation row. The latter command and declaration are bound explicitly. Private ledger and time-dependent baselines remain execution inputs; real config is copied only by the nested mutation transport.",
       "keys": [],
       "edges": [
@@ -8265,7 +8265,7 @@
     },
     "scripts/hooks/left-off-report.sh": {
       "source": "scripts/hooks/left-off-report.sh",
-      "sha256": "46adf55634d8479c962443c5995ee99ff2c6a29f18becd6ff09eed96cbb63734",
+      "sha256": "a76248ebeedff9585c0480f73c2b9a4e6f51587a9f6d8c67b0cf4f0a4a69e239",
       "evidence": "Full normal hook reads the entity switch and gap setting, discovers transcript data and invokes the fixed analyzer. Explicit self-test enters the same suite. SessionStart never reads stdin but does resolve root/config before processing its transcript.",
       "keys": [
         "CHECK_LEFT_OFF",
@@ -8302,7 +8302,7 @@
     },
     "scripts/hooks/left-off.test.sh": {
       "source": "scripts/hooks/left-off.test.sh",
-      "sha256": "105122c52679ba260a5a9a1268534b3fb556befce82702330f7021489eea5c0a",
+      "sha256": "7756c205f37625443a03ad1369905e7acb008a71c615d18cdd2295ea640c42a3",
       "evidence": "Full suite creates private Git repos, literal config, registry and transcript records. Most hook calls resolve fixture cwd, but the SessionStart inherited-pipe case has no fixture root override and can resolve the real checkout, so its switch/gap reads are retained. Nested finite mutants preserve this path. Timestamp eval consumes only ISO strings generated by the literal inline Python program.",
       "keys": [],
       "edges": [
@@ -8517,7 +8517,7 @@
     },
     "scripts/hooks/guard-vendoring-commits.test.sh": {
       "source": "scripts/hooks/guard-vendoring-commits.test.sh",
-      "sha256": "098c8a5a24392a34938ffeb1ab59cea1dba4ae6ac408bb7352c673d4ee6ecfc9",
+      "sha256": "bed30ca620bfa6041e2c593d397b0f894ae1fab48d87713832496e97519480f4",
       "evidence": "Full suite creates private Git repos and literal vendoring registries with hooks disabled. It explicitly resolves real engine adoption without sourcing config, checks the shipped vendoring declaration and tracked inventory as data and verifies only its own registration. Direct library sourcing uses unsourced defaults. Nested finite mutants repeat these paths, omitting only the shipped-tree data section. Renewed 2026-10-01: C9 (the unparseable payload) is seated on a sandbox copy of the engine's orchestration.config, so its unevaluated-payload log line lands in the sandbox; the same guard and config bytes are read. Fixture stderr assertions feed grep directly with a here-string, keeping the same substring check without a pipe producer.",
       "keys": [],
       "edges": [
@@ -8575,7 +8575,7 @@
     },
     "scripts/disk-watchdog.test.sh": {
       "source": "scripts/disk-watchdog.test.sh",
-      "sha256": "ee86d27ffe18f05f89a8a1fbee12e4a5bf5eff5ecfd3515cc0f2c9c8eca77219",
+      "sha256": "d2090ba41eb5f297ab9b76d502a24a594e80e0560928cc24c7c59b62c0c3fafa",
       "evidence": "Private settings control measured directories. W22 exercises foreign-app refusal through real component settings. W22d calls the production candidate function with defaults and a resolved empty snapshot. The retired consumer/volume lists are not read. Existing threshold config remains an input through the wrapper.",
       "keys": [],
       "edges": [
@@ -8620,7 +8620,7 @@
     },
     "mega-lander/tests/workspace-stopped-ending.test.sh": {
       "source": "mega-lander/tests/workspace-stopped-ending.test.sh",
-      "sha256": "e7fa4addb00fa7c34a4a25ca0387c63406dd0e9e5e1a5dc8fe14e62844699568",
+      "sha256": "6194dc02a1320faf078ede8e626472b7c8e380a8b9976367ae3d2df38cd6de89",
       "evidence": "Full suite copies the real engine config into its private adopted repo without replacing policy values. Literal Agent/lifecycle messages and metadata simulate native states; only captured sleep processes are started. The finite assertion evals use fixed shell expressions and fixture paths, never config-derived commands. All invoked guards, creator and integration/discard/pause CLI paths are bound.",
       "keys": [],
       "edges": [
@@ -8783,7 +8783,7 @@
     },
     "mega-lander/tests/workspaces-e2e.test.sh": {
       "source": "mega-lander/tests/workspaces-e2e.test.sh",
-      "sha256": "76699e313f4d0997cec1c2632f014964d011519b15ae24f8694e8e7996a4472c",
+      "sha256": "29f1eaeacac9bf74aa9feaea5c27c9d104c289f47bad25a52b086777efe7cd54",
       "evidence": "Complete suite copies real engine configuration into private Git fixtures. Fixed guard/lifecycle calls simulate Agent events without model dispatch. Direct land CLI calls include their actual QA and scratch-sweep dependencies; private HOME does not replace engine config. Creator targets have no setup script. Finite eval assertions inspect fixture files, Git and fixed helper results.",
       "keys": [],
       "edges": [
@@ -9085,7 +9085,7 @@
     },
     "mega-lander/tests/workspace-spec-fourteen.test.sh": {
       "source": "mega-lander/tests/workspace-spec-fourteen.test.sh",
-      "sha256": "1f6f3a2907fe3fd3e8ad8b3422c3b57ecb7963684544ce8d0e6ef024ceee71f4",
+      "sha256": "cf00d938a2894655a9440c040643d7e026f35c453987f3a5e92b81544f1e96e7",
       "evidence": "Reviewed suite fixture constructors, complete executable call sites, inline Python and finite eval assertions. Private adopted repository copies real config; settings are retained. Agent/lifecycle events are literal JSON, not actual model dispatch. Creator repositories have no setup hooks. Land invokes the actual scratch sweep. Direct unsourced integration consumers read only environment defaults, while hook children source the copied config. Renewed 2026-10-07: C13 reads deletion.attempts and deletion.deferred from its existing private agent record and follows the same literal SubagentStop hook only for budget deferrals with no new failed attempt. No new configuration key, environment variable or executable reader is introduced; the existing final workspace/branch/record assertions remain mandatory.",
       "keys": [],
       "edges": [
@@ -9129,7 +9129,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#Q": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "Reviewed complete Q section. Seated probe/installer use literal template settings and finite wiring, hash and registry mutations. Hostile Git hook is a literal exit-1 fixture. Nested workspace Python suite is run with mutation recursion disabled and retains real cleanup/QA settings.",
       "keys": [],
       "edges": [
@@ -9158,7 +9158,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#Qscope": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "Reviewed complete Qscope section. Seated probe/installer use literal template settings and finite wiring, hash and registry mutations. Revived hooks are literal exit-0 files. Nested workspace end-to-end suite retains copied real policy and actual land-time scratch readers.",
       "keys": [],
       "edges": [
@@ -9267,7 +9267,7 @@
     },
     "scripts/hooks/publication-boundary.test.sh": {
       "source": "scripts/hooks/publication-boundary.test.sh",
-      "sha256": "987fdda426369b64bfbdb0c5ffbe837cc2857badeec15e3ce046071b8d0f80a8",
+      "sha256": "0956651597ed85169d0a446d3f85886e05808ca8f6bf4df32bf5d6c055687a82",
       "evidence": "Harness and executable call inventory reviewed. All publication declarations, corpus content and Git histories are generated fixtures. Real engine root remains the adoption seat. PUBLICATION_DECLARATION uses its unsourced environment/default value, not orchestration.config. Three literal source replacements mutate only the publication predicate and published-copy field; installer/probe reads are text assertions.",
       "keys": [],
       "edges": [
@@ -10715,7 +10715,7 @@
     },
     "scripts/hooks/unevaluated-payload.test.sh": {
       "source": "scripts/hooks/unevaluated-payload.test.sh",
-      "sha256": "e296558a8c59d1638445ea475642ceea8c4ba273c80a8b193ee2d7681f6613e8",
+      "sha256": "7fe7af9dcc3e14c1acb720997c978256a1b3eee156ed7720a871d5a70b9d1bb9",
       "evidence": "Full inventory-driven suite reviewed: literal private entity config, Git/TODO/rulings fixtures and four fixed payload variants. All current PreToolUse/Stop entrypoints are bound. Dispatcher is called without a chain argument. Engine owned-state declaration fallback remains a real key dependency; shape/boundary scanners read text only. registered_hook_scripts also expands all Bash/Write dispatcher modules; matcher_of assigns those unregistered basenames the Write control payload. Their complete prefix or Write closures are bound.",
       "keys": [],
       "edges": [
@@ -11334,7 +11334,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#case7-assertion": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "The mutation driver extracts only the literal C7_OUT Python assertion. It compares generated JSON keys, commands, registrations and idempotence without invoking any hook.",
       "keys": [],
       "edges": [],
@@ -11685,7 +11685,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#base": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "Full base section reviewed: seated probe/installer, finite root-bootstrap donor mutations and case-7 assertion mutations. SC1/SC2 invoke all expanded hook inventory against six literal payloads in a private seated template. Original config values are replaced before execution.",
       "keys": [],
       "edges": [
@@ -11718,7 +11718,7 @@
     },
     "scripts/hooks/contract-integrity-probe.sh#by-reference-fixtures": {
       "source": "scripts/hooks/contract-integrity-probe.sh",
-      "sha256": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+      "sha256": "ad20f12b628f674bd90bb934cb531dd8ed00ec7c1fafafc4f707b655a874e067",
       "evidence": "Entire by-reference branch and shared R/AL/MT/MC functions reviewed. Plugin/role/marketplace/registration rows are inspected as data. Actual execution is engine-status, the fixed BR9 worktree-isolation canary and the shared model/liveness canaries. Literal fixture shims introduce no additional reader. The shared whole-source contract retains the seated helper floor, but the branch returns before seated runtime checks. Renewed 2026-09-28 (stall watcher): one BR_EXPECTED row and one R_ROOTLESS_HOOKS name (session-start-stall), registration inventory literals only; no reviewed function changed. Renewed 2026-10-01: the guard-shared-scratchpad.sh basename is added to the registration inventory literals as data (rootless list, oracle, acknowledged list); it is never executed here. Renewed 2026-10-02 (integration of zach-sonnet-rmguard1): the guard-unguarded-rm.sh basename is added beside it in the same literals, as data; it is never executed here. Recovery layer RC is dormant without entity-local .claude/recovery.json. When adopted it invokes the host recovery contract reader with the resolved engine/entity. No orchestration.config key is added. Renewed 2026-11-13 (zach-opus-permhook3): guard-unguarded-rm leaves the rootless-hook and registration inventory literals, as data; no reviewed function changed.",
       "keys": [
         "PROTECTED_PATHS",
@@ -11809,7 +11809,7 @@
     },
     "scripts/hooks/by-reference.test.sh": {
       "source": "scripts/hooks/by-reference.test.sh",
-      "sha256": "c4a7a6571b09d92810f0872d99a5d4debbfff56b1a62ba7b9643e3dfd7870992",
+      "sha256": "ff4d24f1312b9154969ac3631438aacc71eac579c77776b9519caabf8efe6e70",
       "evidence": "Full suite reviewed: copies the real engine config into a private engine, creates separate literal entity settings and private plugin registration, then runs by-reference probes plus one seated probe against that copied engine. The seated route and installer retain real config dependencies; only the distinct entity route is fixture-masked. Root donor and all source mutations are finite.",
       "keys": [],
       "presence": "Copies the original orchestration.config into every engine sandbox.",
@@ -11942,7 +11942,7 @@
     },
     "scripts/spawn.test.sh": {
       "source": "scripts/spawn.test.sh",
-      "sha256": "b670858cf6d1b2b1b2eb82eb161714ed98b7d6500990541629cfeca1135330e7",
+      "sha256": "2ef21425bc3c1789416b0186d07b10d85e13e5cfeb7f4de66cee622188ef7d4b",
       "evidence": "Full suite reviewed: private repositories copy actual engine config, execute spawn with pinned guard fixtures and retain real model, toolkit and cleanup readers. Real surfaces collect registration as data; only the separately content-bound external scope guard executes. Direct LOCAL_APP_CONTEXT_RE config read remains. Literal QA directory override applies to just one case; other cases keep its actual key.",
       "keys": [
         "LOCAL_APP_CONTEXT_RE"
@@ -12073,7 +12073,7 @@
     },
     "scripts/run-all-tests.sh#list": {
       "source": "scripts/run-all-tests.sh",
-      "sha256": "a7a8243142aa9182d7232b40dd0990325940af86e18ac367bcc5d600a384f9ea",
+      "sha256": "7aba1e6c2a9272f9ca03bbef57b87804772a5d1959f957b4d9a18ac567b08c0b",
       "evidence": "ci-units.test.sh invokes only --list. Argument parsing and filename discovery exit before worker tools, witnesses or test execution. The full source hash binds this early exit; files are names, not executed content.",
       "keys": [],
       "edges": [],
@@ -12084,7 +12084,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#list": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+      "sha256": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
       "evidence": "ci-units.test.sh invokes only --list. It scans its own section/case markers with awk and exits before the shared fixture prelude, probe or nested tests. Config text elsewhere in the source is not executed on this path.",
       "keys": [],
       "edges": [],
@@ -12095,7 +12095,7 @@
     },
     "scripts/lib/scratch.test.sh": {
       "source": "scripts/lib/scratch.test.sh",
-      "sha256": "d0cb954e8447330d27ed731bde909ca9fb41f81d4480579f376b83a8fb7086dc",
+      "sha256": "b809dcdb5d49d90758744b90d16353c2bb2a133db6c8299f77bce022d8cbe824",
       "evidence": "Exercises allocator functions with private TMPDIR and ledger. Its inline Python only parses emitted JSON. The child bash sources the allocator with explicit sandbox paths; no caller sources orchestration config.",
       "keys": [],
       "edges": [
@@ -12118,7 +12118,7 @@
     },
     "scripts/lib/leak-canary.test.sh": {
       "source": "scripts/lib/leak-canary.test.sh",
-      "sha256": "34beb23ef954a75701bead30455f0f0b3282d29083397e528851d13ae6e246cd",
+      "sha256": "9c6a100a2a604c057b2e62fea0bf8c685732e7698d292196f7c565156e2e8ee8",
       "evidence": "All witness roots are private Git or plain-directory fixtures. Sourced canary/tree helpers read supplied files as data. Fixed inline Git commits and merges do not execute engine hooks; no real config file is copied or read.",
       "keys": [],
       "edges": [
@@ -12132,7 +12132,7 @@
     },
     "scripts/lib/record-canary.test.sh": {
       "source": "scripts/lib/record-canary.test.sh",
-      "sha256": "0f12b31a9ba90727df07d6e386c194c0162331d7b3a8d0d43708561a4aaee004",
+      "sha256": "6fcf269b8882c651ad73089619e88182dd4a452e0ae77a63a2aaac68c97bfc21",
       "evidence": "All record paths are beneath a private CLAUDE_CONFIG_DIR. Calls record-canary functions and literal Python/bash writers for deliberate fixture contamination. Detached restoration executes only its literal inline program. No orchestration settings are sourced or read. The lead-wait regression imports workspaces.py and calls save_agent/wait on the private operator and unit records; no land, scratch sweep or orchestration configuration reader runs.",
       "keys": [],
       "edges": [
@@ -12146,7 +12146,7 @@
     },
     "scripts/lib/mutation-pool.test.sh": {
       "source": "scripts/lib/mutation-pool.test.sh",
-      "sha256": "e904f996f0899c9a59252c53fee07a702a0d906344abb2b03cca058992da4d45",
+      "sha256": "4b5eaf10bc3df49ecdb34f40f2021d339ca9d31f53110058c4def76ff6328826",
       "evidence": "All pool callbacks are defined literal sleep/printf functions in this suite. The worker-token CLI is fixed to the shipped sibling and uses a private token directory. Only operational environment controls vary; no nested production suite or orchestration reader executes.",
       "keys": [],
       "edges": [
@@ -12163,14 +12163,14 @@
     },
     "scripts/mutation-inventory.test.sh": {
       "source": "scripts/mutation-inventory.test.sh",
-      "sha256": "a266884298051b1be48056dbc172e56253c945be1d1fe42baae453dc39cbe523",
+      "sha256": "bb0090f4bfae0d4b82fd55b5cc3cc45232c35a62d375a04e3d2a52bfa3876b2e",
       "evidence": "Discovers mutation filenames and scans only sh/yml/yaml text for invocation mentions. Generated negative-control scripts are inspected as text and never executed. orchestration.config is neither in the scan extensions nor an execution input.",
       "keys": [],
       "edges": []
     },
     "scripts/ci-units.test.sh": {
       "source": "scripts/ci-units.test.sh",
-      "sha256": "0fe3dbd1bd5325739248f985baed090f5d9fa1d50bb93d79ac242f0ce234aebe",
+      "sha256": "39cb16d589e094911edd5225b43f284a5f94761a28d3f1671e16d4e2ba336d9a",
       "evidence": "Calls planner inventory/packing commands, run-all-tests --list and contract-integrity --list. The only copied executable is ci-units.sh; generated test scripts are marker data and printed command operands, never run. Numeric weight fixtures and source section markers cannot execute configuration.",
       "keys": [],
       "edges": [
@@ -12212,7 +12212,7 @@
     },
     "scripts/hooks/ref-transaction-forensics.test.sh": {
       "source": "scripts/hooks/ref-transaction-forensics.test.sh",
-      "sha256": "75fc4b6529b8a37f6a445db0793be252fb723e70beaf035cd2cc34052bd0c849",
+      "sha256": "437cabfe052bbac76c152e6c588cbf4e282b81b0ad50e299d4f08aae2d157bae",
       "evidence": "Invokes the recorder directly and through private Git hooks with all forensic output redirected. The negative control only replaces the append target. Inline eval expressions are fixed literal calls inspecting parsed fixture rows; they do not execute row contents or configuration.",
       "keys": [],
       "edges": [
@@ -12238,7 +12238,7 @@
     },
     "scripts/hooks/release-land-leases.test.sh": {
       "source": "scripts/hooks/release-land-leases.test.sh",
-      "sha256": "09982f7503d7ec79db77b45c286a757595b74966172a5849c1d7abe6474216b0",
+      "sha256": "79b8182083f5f7c488876ae13aecf069e2b4e3ca82a2d9b2f3b917e2beb271f7",
       "evidence": "Uses operator-fences-fixture to create private repositories, literal entity configuration and captured shell sessions. turn_end invokes only the fixed release hook; all shell-server commands are fixed Git/lease fixture operations. Nested mutants preserve those entry points.",
       "keys": [],
       "edges": [
@@ -12267,7 +12267,7 @@
     },
     "scripts/lib/assert-own-worktree-registered.test.sh": {
       "source": "scripts/lib/assert-own-worktree-registered.test.sh",
-      "sha256": "eb9e8e4e5f8e8b13d92bdd3d427dab3985bac6fbe79eba35d34c5b8880a59071",
+      "sha256": "c89367aec4c5bb161b7ee390023e7f2f906b9ae83721e9a7fa532d53e487cc24",
       "evidence": "Copies the assertion and resolver into private Git repositories and exercises existing/missing/recreated worktree paths. It invokes only those fixed helpers. No orchestration config is present or read.",
       "keys": [],
       "edges": [
@@ -12285,7 +12285,7 @@
     },
     "scripts/ledger-prune-sandbox.test.sh": {
       "source": "scripts/ledger-prune-sandbox.test.sh",
-      "sha256": "6aabeb747dbcdb0f8d39083d4770a0e672f64941830f7efebb74bdecabe3603b",
+      "sha256": "4096d8c532c68f71488e5ad3318a05f24163dedc0682117eef29ca61d74b498c",
       "evidence": "Uses explicit private ledger and backup paths. Invokes only the pruner; fixed inline Python creates a unique absent-path string. Runtime path-existence and clock inputs are distinct from orchestration config values.",
       "keys": [],
       "edges": [
@@ -12303,7 +12303,7 @@
     },
     "scripts/hardware-choice-check.test.sh": {
       "source": "scripts/hardware-choice-check.test.sh",
-      "sha256": "8c4f70d573319a49af1681c2869b5e9dbae0143e7a26629a024a92e569d52759",
+      "sha256": "e4519356877e746c284882d415a4d3d6fcdb6f138ec189e5d9555a3601feeb52",
       "evidence": "Every scanner invocation supplies --root pointing at literal private fixture trees; no actual product source execution or orchestration config access.",
       "keys": [],
       "edges": [
@@ -12334,7 +12334,7 @@
     },
     "scripts/qa-throwaways.test.sh": {
       "source": "scripts/qa-throwaways.test.sh",
-      "sha256": "90ae080e17f2c27d13ca1b82fde1df7a184f6e74423104b4ed441bdba0bfe5db",
+      "sha256": "634d1b46bd54e408b931c639056dd91c653e8da0bb573817a41d471dce0303ce",
       "evidence": "Creates literal private JSONL tool transcripts and invokes the real parser. Commands in the transcripts are never launched; the real QA_TOOLKIT_DIR reader remains reachable.",
       "keys": [],
       "edges": [
@@ -12353,7 +12353,7 @@
     },
     "scripts/provision-claude-md.test.sh": {
       "source": "scripts/provision-claude-md.test.sh",
-      "sha256": "29fd69b6622351c6bd98a76b2d82b7446d5998b97b1d435417033a2d05c8e5c4",
+      "sha256": "0e5999481fdf75eee2c0422928650dcb40702327fa032f5c37479998eef9adde",
       "evidence": "All provisioner calls explicitly supply private identity, blank or missing config paths and private output paths. Template contents are rendered as data.",
       "keys": [],
       "edges": [
@@ -12476,7 +12476,7 @@
     },
     "mega-lander/tests/workspace-probes.test.sh": {
       "source": "mega-lander/tests/workspace-probes.test.sh",
-      "sha256": "7034257738ed635c72180945ea3356a78539961efc987bd159bc478ec8450302",
+      "sha256": "d6862b0b112fb37be1bc890b8ef8a4386eae178a969f93ef58231c487fb614b0",
       "evidence": "Full fixture review: creates a fresh Git repository containing only the copied runner/library and literal synthetic probes. Executes integration CLI, then the copied runner. Probes only inspect library attributes or call integration_for; no in-tree probe or live manifest is executed. Config values never enter the fixture. The optional mutation driver executes this same suite and retains config transport presence. Renewed 2026-09-30 (hunt part 4 finding 19): the mutation driver now runs only when RICHOS_MUTATION_PASSES=1 (the nightly's gates/workspace-mutants) and otherwise prints NOT RUN; its edge is kept because that run executes it. No configuration read is added.",
       "keys": [],
       "edges": [
@@ -12518,7 +12518,7 @@
     },
     "scripts/ci-shard.test.sh": {
       "source": "scripts/ci-shard.test.sh",
-      "sha256": "ada9ae80ca30e99f54088180e20c254a5fcd53615df1cae2aedea328803ad2f4",
+      "sha256": "82beea3d7aafef3bd8ffbfe642737cb32e972b5299ea351fe50577e7c5ce3dea",
       "evidence": "Full synthetic-engine fixture review: copies only runner/inventory/receipt/canary/process helpers and constructs literal suites, predicates and weight tables. No orchestration.config is copied or sourced. The allocator fixture sources scratch.sh with environment/default settings. Nested receipt verification uses emit/plain verify, without --proof-run; the normal engine-unit launcher sets RICHOS_PROOF_RUN only for its separate receipt item.",
       "keys": [],
       "edges": [
@@ -12533,7 +12533,7 @@
     },
     "scripts/ci-shard.sh#synthetic-fixture": {
       "source": "scripts/ci-shard.sh",
-      "sha256": "1ec3e1e5392155266b2a96202f7bf6b4ace328a4401ccc41aa7ce99aee2b6867",
+      "sha256": "6566a4d679032109c455d9a0f046210ab56c7d05b071b1a756bd6bb1da0782d3",
       "evidence": "Reached through ci-shard.test.sh synthetic inventory only. Executes literal fixture suites and known-red shell predicates supplied by that test. Plan/weights/receipts/canary data do not execute config. The optional target-provenance route is not requested by the fixture. All actual runner helpers are bound below. The teammate-workspace default (2026-10-01: no selector in a cc/ worktree runs what ci-affected-units.sh maps the branch to; reads RICHOS_TEST_SCOPE through lib/workspace_scope.py) is inert here: the fixture copies no lib/workspace_scope.py, so that branch is skipped and neither the library nor ci-affected-units.sh is executed. The run's folder (2026-10-02) is allocated by sourcing the copied lib/scratch.sh (scratch_new/scratch_release, ledger under the suite's sandbox CLAUDE_CONFIG_DIR, TMPDIR the suite's or S24's sandbox); TERM/INT/HUP traps only defer the exit until the running unit returns. That copy is bound as a fixture (2026-10-02, integration of cc/zach-opus-tmpvanish1): its one configuration read, SCRATCH_DEFAULT_TTL_MINUTES, only sets a ledger row's ttl_minutes, which no case of ci-shard.test.sh reads, so no live configuration value can change a verdict.",
       "keys": [],
       "edges": [
@@ -12590,7 +12590,7 @@
     },
     "ass-kicker/tests/brief-scope.test.sh": {
       "source": "ass-kicker/tests/brief-scope.test.sh",
-      "sha256": "86767e36faa9f22a2cabb50790bb7ddc6d02738be85dd602db71bae7973b3701",
+      "sha256": "071f5f27574274a4b87d9fe501c2640a21a17036d4f6ed3a3e28a110de8385fa",
       "evidence": "Full suite fixture: private Git repository and workspace integration record, literal spec/verdict/payloads plus hash-checked historical brief text. Calls brief-scope check/annotate/record-spec/verdict and guard-brief-scope. Optional cross-repository brief is compared as bytes, never executed. Nested mutants use same private fixture; copied orchestration values are never sourced.",
       "keys": [],
       "edges": [
@@ -12635,7 +12635,7 @@
     },
     "scripts/lib/worktree-ledger.test.sh": {
       "source": "scripts/lib/worktree-ledger.test.sh",
-      "sha256": "a2a9e90e71646b9109a4d730d6d5b28f4dc1b4f96ff093501f9b073445bc724f",
+      "sha256": "2f0971ab487f5709ac7231be2390a1ad046fc80433467a55ac583f1e6daa188c",
       "evidence": "Full suite calls ledger CLI with private ledger, generated transcript/team/lock records and private Git worktrees. Inline Python generates or inspects JSON and native liveness fixtures. Nested mutation suite has the identical read/call closure; no orchestration config value is consumed.",
       "keys": [],
       "edges": [
@@ -12710,7 +12710,7 @@
     },
     "scripts/land-completeness.test.sh": {
       "source": "scripts/land-completeness.test.sh",
-      "sha256": "a16b83babbe71a2d2e8c0f8c55f9c55dca54a275aa0bb2de5819a928a911ed09",
+      "sha256": "4789b6901d6e7637d810a4015e8a0dbaaa492a322af51a72e3db94157ce0194b",
       "evidence": "Private Git/ledger/registry fixtures call analyzer, gate, report wrapper and workspace integration. L27 imports agent-liveness.py by path and calls _pid_reused on the fixture's own lock line (reads ps only). Registry hygiene scanner reads sibling source as text only. Shared mutation transport retains config presence.",
       "keys": [],
       "edges": [
@@ -12778,7 +12778,7 @@
     },
     "scripts/hooks/guard-ci-red-lands.test.sh": {
       "source": "scripts/hooks/guard-ci-red-lands.test.sh",
-      "sha256": "a329ba21c27ff99281bdf699d7481a182250a6b909b06bffebeffdc16add0391",
+      "sha256": "ba9198888512eaf19e1383706f0731877d78b9fa9c521c8371ff2b4ed48ffa27",
       "evidence": "Copies finite guard/helper set to empty private engine, creates config-free repositories, supplies literal CI probe and isolated ledger/registry/ack records. No live orchestration config is transported.",
       "keys": [],
       "edges": [
@@ -12790,7 +12790,7 @@
     },
     "scripts/ci-shard.sh#boundary-fixture": {
       "source": "scripts/ci-shard.sh",
-      "sha256": "1ec3e1e5392155266b2a96202f7bf6b4ace328a4401ccc41aa7ce99aee2b6867",
+      "sha256": "6566a4d679032109c455d9a0f046210ab56c7d05b071b1a756bd6bb1da0782d3",
       "evidence": "Runner-boundaries fixture copies this runner into a synthetic engine and creates literal marker/status suites and known-red data. No target-proof receipt route; all actual runner helper sources remain bound. The teammate-workspace default (2026-10-01; lib/workspace_scope.py, ci-affected-units.sh, RICHOS_TEST_SCOPE) is inert here: the synthetic engine has no lib/workspace_scope.py, so that branch is skipped. The scratch-allocator branch (2026-10-02) is inert too: the fixture copies no lib/scratch.sh, so the run's folder is the bare mktemp fallback under the fixture's TMPDIR.",
       "keys": [],
       "edges": [
@@ -12859,7 +12859,7 @@
     },
     "ass-kicker/tests/brief-provenance.test.sh": {
       "source": "ass-kicker/tests/brief-provenance.test.sh",
-      "sha256": "43bde0b21a817f8241e7742b46e398223e87743d258bcc97a3a046f78bc2b76f",
+      "sha256": "b32d37d705b3dd6c465b6b768552bbd55acaa79a7e76bfe849049921b8cab6e3",
       "evidence": "Invokes review/annotate CLI on generated private Markdown/cited text. Quoted commands and config names are parsed data, never sourced or executed.",
       "keys": [],
       "edges": [
@@ -12891,7 +12891,7 @@
     },
     "scripts/hooks/notice-claim-capability.test.sh": {
       "source": "scripts/hooks/notice-claim-capability.test.sh",
-      "sha256": "cdfbde5790804baca3fb96cdaaf8ef64a1c7248bf33b43a94acf6af3ad0dafdd",
+      "sha256": "89671e22eb6e66a512b96bfd2204874c928ec9e7b08e5441f44da634e2f21bb3",
       "evidence": "Private Markdown and JSON payload fixture invokes the notice hook, with missing/broken parser mirrors, then the finite custom mutation builder.",
       "keys": [],
       "edges": [
@@ -12905,7 +12905,7 @@
     },
     "scripts/hooks/claim-capability-delivery.mutation.sh": {
       "source": "scripts/hooks/claim-capability-delivery.mutation.sh",
-      "sha256": "18a4a80f55b78fa496aefdd26ca3a71d7021d2ba3a233a35359d186646b56b6b",
+      "sha256": "e297758e7d4f4b0da3a80a73a2b2a29c58ecbb00361f004ecbd365ebbca1f3e4",
       "evidence": "Custom builder copies only notice hook, owning test and brief-provenance parser; no config. Literal replacements exercise same suite with nested mutation disabled.",
       "keys": [],
       "edges": [
@@ -12972,7 +12972,7 @@
     },
     "scripts/ci-run-record-check.sh#fixture-api": {
       "source": "scripts/ci-run-record-check.sh",
-      "sha256": "1ebcdd956a3df6b18214a0a92cd7d75397da07baf63e9ba0b42408e220188503",
+      "sha256": "62c5c8b2039f88873cc5646371821cebb65af82ccf8b405c45c02692fb57028b",
       "evidence": "Tests pass private events/runs JSON or a literal gh stub for paging. Wrapper invokes ci-run-records and inline stdlib JSON only; no orchestration config or dynamic engine helper.",
       "keys": [],
       "edges": [
@@ -12983,7 +12983,7 @@
     },
     "scripts/ci-run-record-check.test.sh": {
       "source": "scripts/ci-run-record-check.test.sh",
-      "sha256": "74f25c209ca0d7d8d47cd0af9b026cd9b86451ca00fc4a9407c9ed470c12550c",
+      "sha256": "c901591e3d7dd1aa606748357f37aac7acd9e7eeb764a04c110428a1fe7013f4",
       "evidence": "Generates private event/run JSON and literal gh stub; invokes the fixed record-check wrapper. No config transport or mutation driver.",
       "keys": [],
       "edges": [
@@ -13724,7 +13724,7 @@
     },
     "scripts/lib/finish-row-completion.test.sh": {
       "source": "scripts/lib/finish-row-completion.test.sh",
-      "sha256": "cc03841a095899b2b0b688b0ec88f4394472a767281e0dda9421a3640ef1d673",
+      "sha256": "538501375e3fc9efea278daa0ac056f0ecaa8fd49d76ecc43848f296e070e32c",
       "evidence": "Private registry record constructors, fixed ledger append/record, existing ended/idle event emitters. Task-completed source is inspected for ledger wiring but not executed. Real event log is only counted as text to check noninterference. Shared mutation transport retains config presence.",
       "keys": [],
       "edges": [
@@ -13761,7 +13761,7 @@
     },
     "scripts/hooks/teammate-idle-handoff.test.sh": {
       "source": "scripts/hooks/teammate-idle-handoff.test.sh",
-      "sha256": "7d8ae435bcc655b16407313a4a6d804181054497400efe2bd68ca752dd421b2f",
+      "sha256": "971c05f33026964ec1ebb45ef63970dbd80c5ab337e843b8a2ab1c0319cf066e",
       "evidence": "Fixed existing emitter invoked on literal idle payloads with private HOME/team/ledger and empty temporary Git repo. No orchestration config read or mutation driver.",
       "keys": [],
       "edges": [
@@ -13797,7 +13797,7 @@
     },
     "scripts/handoff-facts.test.sh": {
       "source": "scripts/handoff-facts.test.sh",
-      "sha256": "1fee6e485d5f4be92486113151526fdc39040155cf712b4818bc81600e7a5836",
+      "sha256": "44c47248407399a516245c622cbe6a85c9bc10ffb0dadc9d2abd95f0e601efaa",
       "evidence": "Direct CLI cases use private notes/repos, literal docker stubs and escalation ledger. Annotate-hook cases invoke the real fixed facts entrypoint; retain its complete liveness/escalation helper closure. No other code or mutation driver executes.",
       "keys": [],
       "edges": [
@@ -14396,7 +14396,7 @@
     },
     "mega-lander/tests/create-teammate-worktree.test.sh": {
       "source": "mega-lander/tests/create-teammate-worktree.test.sh",
-      "sha256": "78391ee411ee76b6ebcf4c7e30ecaed76924354920990d7884318462ff2c06b8",
+      "sha256": "59b02aec71a97aa051b1e3045d9695e6de309c1bb651478276ddcffd780bd58e",
       "evidence": "Private HOME/session/registry and Git repositories exercise integration, creator and register-cc. Seeded files and four setup programs are literal fixture content. Retain actual engine model/registry inputs and shared mutation transport. Renewed 2026-09-30: the finding 16-18 cases add an unreadable seed file, a setup that starts a child, and literal WORKTREE_SETUP_TIMEOUT and RICHOS_OPERATION_DEADLINE values. Renewed 2026-09-30 (hunt part 4 finding 19): the mutation driver now runs only when RICHOS_MUTATION_PASSES=1 (the nightly's gates/workspace-mutants) and otherwise prints NOT RUN; its edge is kept because that run executes it. No configuration read is added.",
       "keys": [],
       "edges": [
@@ -14959,7 +14959,7 @@
     },
     "mega-lander/tests/workspace-pause-hold.test.sh": {
       "source": "mega-lander/tests/workspace-pause-hold.test.sh",
-      "sha256": "bd9c74617f149d5960c32384327fdd445a9da61e8c8e0373b72e3572f98f59e5",
+      "sha256": "60fac91a78edc3826b5b60b3f8fa3cdcb67c5ebc67c30f7213b94d13bfcaa155",
       "evidence": "Fixed private Git/process fixture with copied real config. Retain actual isolation/model and lifecycle cleanup keys. Generated shell-evidence prefix invokes bound agent_hold; all body/worker/supervisor/WAIT programs are source-bound. No hook inventory execution. Renewed 2026-10-11 (H11, review rv-20261011T055437Z-206908c9-000f): a fixed helper loads mega-lander/app.py by the suite's own engine path and calls its pause_message and resume_message tools with read_scope stubbed (no app scope, ECS store or orchestration.config is read); the tools reach pause_protocol.issue and the same workspaces.py pause/resume/agent_hold closure as H10, against this fixture's private registry.",
       "keys": [],
       "edges": [
@@ -14992,7 +14992,7 @@
     },
     "scripts/pause-acceptance.test.sh": {
       "source": "scripts/pause-acceptance.test.sh",
-      "sha256": "051f5bc27604901bfade59eb8ff6a5d90e1f27058033748b1b435479226c117e",
+      "sha256": "8a96b6f05e181cc5ac4a198495e564d0917e32c525f0ae36721781142f88299f",
       "evidence": "Fixed private fake-agent programs plus real acceptance reader/worker. Copied config keeps actual isolation and cleanup keys. Generated shell prefixes and all subsequent commands are bound here; no real model or hook inventory executes.",
       "keys": [],
       "edges": [
@@ -15487,7 +15487,7 @@
         {
           "root": "repository",
           "path": "richos/engine/scripts/run-all-tests.sh",
-          "sha256": "a7a8243142aa9182d7232b40dd0990325940af86e18ac367bcc5d600a384f9ea",
+          "sha256": "7aba1e6c2a9272f9ca03bbef57b87804772a5d1959f957b4d9a18ac567b08c0b",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
@@ -15523,7 +15523,7 @@
         {
           "root": "repository",
           "path": "richos/engine/scripts/ci-shard.sh",
-          "sha256": "1ec3e1e5392155266b2a96202f7bf6b4ace328a4401ccc41aa7ce99aee2b6867",
+          "sha256": "6566a4d679032109c455d9a0f046210ab56c7d05b071b1a756bd6bb1da0782d3",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
@@ -16573,7 +16573,7 @@
     },
     "scripts/hooks/guard-shared-scratchpad.test.sh": {
       "source": "scripts/hooks/guard-shared-scratchpad.test.sh",
-      "sha256": "53b4ebb4ac7e59240c7ab7ef4892f23d3e7f2152cb32d5d3e3ea924f2383442e",
+      "sha256": "63b2de61dd5b0e484a81f14026e0fdec7bf14fd73cd16eb3213f4581733d04fd",
       "keys": [],
       "edges": [
         {
@@ -16594,7 +16594,7 @@
     },
     "scripts/scratch-land-scope.test.sh": {
       "source": "scripts/scratch-land-scope.test.sh",
-      "sha256": "65d4be61cd619f77c79871841cbe4ac603e86d5377608f67dfad99369926f13d",
+      "sha256": "0b44d8f0133d2057d46e16fe88b8fb325c9ab76051a01feca224586ffdb2f508",
       "keys": [],
       "edges": [
         {
@@ -16619,7 +16619,7 @@
     },
     "scripts/hooks/by-reference-2.test.sh": {
       "source": "scripts/hooks/by-reference-2.test.sh",
-      "sha256": "c5f043a5565c46db6ce50e3150994c3b7a933651dd72149baae04195ec9a0834",
+      "sha256": "c71e74daca5790943ec51bfbacb62af29d480a91c2c313419e069fc435cc3c06",
       "evidence": "Full suite reviewed: copies the real engine config into a private engine, creates separate literal entity settings and private plugin registration, then runs by-reference probes plus one seated probe against that copied engine. The seated route and installer retain real config dependencies; only the distinct entity route is fixture-masked. Root donor and all source mutations are finite. Divided 2026-10-05 so no part runs past a few minutes under the merge gate's load (merge-check speed fix 4); this row is a copy of the undivided suite's, reviewed against the part.",
       "keys": [],
       "presence": "Copies the original orchestration.config into every engine sandbox.",
@@ -16644,7 +16644,7 @@
     },
     "scripts/hooks/by-reference-3.test.sh": {
       "source": "scripts/hooks/by-reference-3.test.sh",
-      "sha256": "011f1704931fb5194f0af06865eee584205684d2815e0b5775f8c4d5e2563c95",
+      "sha256": "f0218289185d05ea7a47b6f9d7d00eb113faeb1f1fd38f1cb4cfcac6bbcf8c00",
       "evidence": "Full suite reviewed: copies the real engine config into a private engine, creates separate literal entity settings and private plugin registration, then runs by-reference probes plus one seated probe against that copied engine. The seated route and installer retain real config dependencies; only the distinct entity route is fixture-masked. Root donor and all source mutations are finite. Divided 2026-10-05 so no part runs past a few minutes under the merge gate's load (merge-check speed fix 4); this row is a copy of the undivided suite's, reviewed against the part.",
       "keys": [],
       "presence": "Copies the original orchestration.config into every engine sandbox.",
@@ -16669,7 +16669,7 @@
     },
     "scripts/hooks/by-reference-4.test.sh": {
       "source": "scripts/hooks/by-reference-4.test.sh",
-      "sha256": "98cd1835e1af40de90150d5939a6096ad61f1f428a358aeb7b9b293ca557ea5e",
+      "sha256": "a427cd47bd6023975033f48f16f7aa82f33c42d0df7c8c31a0e07fd0036c1d7c",
       "evidence": "Full suite reviewed: copies the real engine config into a private engine, creates separate literal entity settings and private plugin registration, then runs by-reference probes plus one seated probe against that copied engine. The seated route and installer retain real config dependencies; only the distinct entity route is fixture-masked. Root donor and all source mutations are finite. Divided 2026-10-05 so no part runs past a few minutes under the merge gate's load (merge-check speed fix 4); this row is a copy of the undivided suite's, reviewed against the part.",
       "keys": [],
       "presence": "Copies the original orchestration.config into every engine sandbox.",
@@ -16740,7 +16740,7 @@
     },
     "scripts/lib/merge-verification-pins.test.sh": {
       "source": "scripts/lib/merge-verification-pins.test.sh",
-      "sha256": "669c57ca6185c550c3ed094122254be9082e0d75086f1b3f23b73da27d62dfe6",
+      "sha256": "8204d38d5f981f23f729d6f793a1cbe6b0eccf81b9f2659d164fc826cdca04b2",
       "evidence": "Reviewed 2026-10-05: builds a private repository under TMPDIR with its own fixture maps, readers and git configuration (GIT_CONFIG_GLOBAL in the sandbox, no system config), runs the repository's install.sh and the merge driver there, and reads nothing from orchestration.config. Renewed 2026-10-22 (zach-opus-folderfiles3): case V4 adds literal fixture notes and edges to the same sandbox map and merges two more sandbox branches; nothing new is read. Renewed 2026-10-22 (zach-opus-folderfiles3, review rv-20261022T111705Z-e8050296-c669): case V5 edits the same sandbox note on two more sandbox branches; nothing new is read. Renewed 2026-10-31 (zach-opus-pins1): case V7 adds an external list entry to the same sandbox map and merges two more sandbox branches one after the other; nothing new is read.",
       "keys": [],
       "edges": []
@@ -16864,7 +16864,7 @@
     },
     "scripts/lib/entity-sandbox.sh": {
       "source": "scripts/lib/entity-sandbox.sh",
-      "sha256": "523f4102a182366f536bd51d61a6cc93fc4535e9006db90f5c9ba75adae7d413",
+      "sha256": "b31747cf7475a7443a4b9baf8e96b4a4faa74441c374fd5c0d83440975d886f2",
       "evidence": "Copies orchestration.config and the agents folder byte for byte into a fresh temporary directory (optionally a one-commit Git repository there); it reads no setting by name, so no key is declared.",
       "keys": [],
       "edges": []
@@ -17161,7 +17161,7 @@
     },
     "ass-kicker/tests/ass-kicker.test.sh": {
       "source": "ass-kicker/tests/ass-kicker.test.sh",
-      "sha256": "9970fe951d29cbc6a198236725d81b72f63d5fa44d54e9f7f4a9efc3e07b1cef",
+      "sha256": "70d0d134c6aff15b3367ee57e3f770041c3a4b5201fe836eda6bc9ac2ec9a450",
       "evidence": "All hook invocations use the explicit private entity or private unadopted repository. Entity configs are empty or contain literal flag overrides; transcripts and role Markdown are generated as data. Mirror fixtures exercise missing helpers; the real analyzer is otherwise invoked. No mutation harness is called here. Case R29 runs the corpus replay tool on a generated one-session fixture directory with a sandbox --out path. The ECS claim case uses fixed app adapter calls under a private scope and store and verifies a same-turn receipt, missing and rejected items, a private note and a standing rule.",
       "keys": [],
       "edges": [
@@ -17258,7 +17258,7 @@
     },
     "scripts/hooks/dialect-guard.test.sh": {
       "source": "scripts/hooks/dialect-guard.test.sh",
-      "sha256": "1874996deb9ca5a27194ded70921e6d4230388800cb3ce82b5ffe775fd5ed600",
+      "sha256": "1a4827d25d18613956b72c3498c099ebdcf79763e9a9ff11e0411afd66c1b249",
       "evidence": "The default seat is the real engine, so its four downstream config reads remain dependencies. Later entity fixtures override dialect values without removing the default-seat coverage. Registration, installer and vocabulary inventory assertions read source/data. V8-V12 use the parent vendoring registry as data. The finite mutation driver executes the same suite in a copied engine. Added cases pass vocabulary paths as payload data and the source inventory excludes two exact generated fixture paths; no new executable reader. Renewed 2026-10-01: B35 (the malformed payload) is seated on a sandbox copy of the engine's orchestration.config instead of the engine, so its unevaluated-payload log line lands in the sandbox; the same guard and the same config bytes are read. Renewed 2026-10-24 (zach-opus-dialectb1, renamed from guard-dialect.test.sh): cases for fixes (updatedInput), refusals, Edit context, file bytes and the keyed sample; the keyed sample and the fixer are read as data (scripts/lib/dialect/fixtures/british-keyed.txt, scripts/lib/dialect/dialect-fix.py imported by path), and sandbox engine copies (D5b, D5c, D7) are built under its own temporary directory with a copy of the engine's orchestration.config. E8 runs the hook from the checkout root with no entity override and reads richos/engine/orchestration.config through the hook's own resolution, as before for every case. No new configuration key.",
       "keys": [],
       "edges": [
@@ -17275,7 +17275,7 @@
     },
     "scripts/hooks/dialect-guard.mutation.sh": {
       "source": "scripts/hooks/dialect-guard.mutation.sh",
-      "sha256": "157acb139f5a1cfe3981672e258dc1c296dcddb702927c67c23de0a09e23bf0a",
+      "sha256": "892da944434a6b2d94ea525feec26df13fe14eccb77c17beddafda6cccff9771",
       "evidence": "The direct config copy supplies the nested suite, which consumes only its declared guard/helper keys. Twenty-one literal replacements alter verdicts, pattern predicates or dictionary entries, not config reads. The nested flag skips only shipped-parent ownership assertions and prevents recursive mutants. Renewed 2026-10-24 (zach-opus-dialectb1, renamed from guard-dialect.mutation.sh): mutants now target dialect-guard.sh, scripts/lib/dialect/dialect-fix.py and the generated table; each sandbox also carries dispatch-pretooluse.manifest, contract-integrity-probe.sh, registered-hooks.sh, unevaluated-notice.sh, the fixer, the table and the keyed fixture, copied as data. No config read beyond the copied orchestration.config the nested suite consumes.",
       "keys": [],
       "edges": [
@@ -17422,7 +17422,7 @@
     },
     "scripts/lib/machine-figures.test.sh": {
       "source": "scripts/lib/machine-figures.test.sh",
-      "sha256": "5b852e83557ebee292c25cf81c5644310cad8ca1293a1eb0a2b1ba798012cec1",
+      "sha256": "2663e934081164bb4cfe0ffe26c21d1c777205bd9e09eba6af3ed7606cf70464",
       "evidence": "Builds a private git repository and a synthetic limits file in mktemp; reads this host's RAM size with sysctl (or /proc/meminfo) and feeds manifests to machine-figures.py. Writes nothing outside its temporary folder.",
       "keys": [],
       "edges": [
@@ -17509,7 +17509,7 @@
     },
     "scripts/hooks/guard-headed-browser.test.sh": {
       "source": "scripts/hooks/guard-headed-browser.test.sh",
-      "sha256": "21b215e11423a68d8d453fc8e9b8f4acf2ce2d64efb700d0647a8dd918d05583",
+      "sha256": "9ae8857a9358508eca826b226dc85fc4cfa877f978f4b7c6558ee2c09b53e560",
       "keys": [],
       "edges": [
         {
@@ -18100,7 +18100,7 @@
         "session-start-ceo-ask.sh"
       ],
       "sources": {
-        "scripts/hooks/ceo-asks.test.sh": "efc5b3c4e3d5feed15ab32eec19607c45efc6f3d0154d161d5b263df470617ba",
+        "scripts/hooks/ceo-asks.test.sh": "159bd1d13c292ae61f34dc24e3223ed8f26cfe01f727887bfdb661e83aae8995",
         "scripts/hooks/notice-ceo-asks.sh": "258f7e0a94db91195503ac4c3c0b1dbb678f2e13a534d56d7dbe97484bea6218",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
@@ -18112,9 +18112,9 @@
         "scripts/lib/stop-hook-notice.sh": "36f88235559f112e27880bc78d8609976cd1cd2d6c7fe96f9c0eec7040544a9d",
         "scripts/hooks/session-start-ceo-ask.sh": "c4007164d274398981aebac1612e29f71b98cb3b94076d703d50d64a1a75607d",
         "scripts/ceo-asks-status.sh": "bd01c8ce9d195b5c77cc0011b08b8ac983865d08c3a8f0e8feb31d103fb2a650",
-        "scripts/hooks/ceo-asks.mutation.sh": "09fc96fa67926202392d60feaada0be0b21f0bc189cb43577ffc28d6969c0f9c",
+        "scripts/hooks/ceo-asks.mutation.sh": "d521a973aaa1b13d4c8f6a3f1820fdc06dbcd9e640c9735c80e403c3a5577a00",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
@@ -18139,7 +18139,7 @@
         "notice-ceo-ruled-prose.sh"
       ],
       "sources": {
-        "scripts/hooks/ceo-ruled.test.sh": "174562c5e6301633c578cd7145ec451f4fe2a17f248ea6cd604facc375ed0f41",
+        "scripts/hooks/ceo-ruled.test.sh": "340f32cec3585f2b4274de5e226837e1a47402749f3aab1c30da59b922793b8e",
         "scripts/hooks/guard-ceo-ruled-ask.sh": "e1f93354b6c5ed8974ad79f49c3e8475582abb916146cf1c4e6a8742e0908897",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
@@ -18155,9 +18155,9 @@
         "scripts/lib/stop-hook-notice.sh": "36f88235559f112e27880bc78d8609976cd1cd2d6c7fe96f9c0eec7040544a9d",
         "scripts/lib/unevaluated-notice.sh": "321ce01b7cbb7efc2a96ef3a2355c6c1ede33bbe16678a5a02276cee9eeb5833",
         "scripts/ceo-ruled-exempt.sh": "d763157b150db58cf30e87a25c6215e869e29eada3760b8b44295553657cab09",
-        "scripts/hooks/ceo-ruled.mutation.sh": "33f9a7fee0e8e9dde356daa56a29d9682d7335d1111019ebc1fca5a6babeefdc",
+        "scripts/hooks/ceo-ruled.mutation.sh": "4a16f7f4c3bf613fe14701b11037198d995eb3bed431587e0b20f59856a07d49",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
@@ -18187,7 +18187,7 @@
         "scripts/hooks/guard-stale-staging.sh"
       ],
       "sources": {
-        "scripts/hooks/stale-staging.test.sh": "1cda4ca4343a4619cd8ccb95134d95d6ddd50d09f05780eed98ba1255ad0e2b0",
+        "scripts/hooks/stale-staging.test.sh": "bc22b2e80216e34851254f06d741e1342d4e024908f7e8ed812937b3b82ba626",
         "scripts/hooks/guard-stale-staging.sh": "a82f87c9ebfb22705b06a4b857719fb682a69d5d39ef224c250ae8c99708401d",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
@@ -18197,7 +18197,7 @@
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
         "scripts/lib/scratch.sh": "a46b938e776a44638546063d63e1598383e2c4f55230e502f5efb79ef54db7c4",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
@@ -18216,7 +18216,7 @@
       "text_needles": [],
       "evidence": "All hook manifests and inventory tables in this suite are generated literals. Changes to the real manifest do not change those fixtures. Executed checker/guard/libraries and fixture constructor are all content-bound here; no real hooks.json bytes are read.",
       "sources": {
-        "scripts/hook-registration-completeness.test.sh": "7136ac8298e26998e591a68a2c56c72b58a218bdc28a580bbc7be10454309ac5",
+        "scripts/hook-registration-completeness.test.sh": "2973a2657c5eab080c75b300f54d7d0d8b3692fee002fa597ad1ec404e5e9233",
         "scripts/hook-registration-completeness.sh": "025ddda2c7449dbe3df8b5ef516adf4ad134582f96e9668bdab74dd53f585cfc",
         "scripts/hooks/guard-hook-registration-commits.sh": "8b4ce304f7eb8c72ea729612ec2f9fef78b3d52db57fead7d5f879fd53402b7c",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
@@ -18234,7 +18234,7 @@
       "all_events": true,
       "evidence": "Reads real hooks.json for SessionStart coverage and explicitly snapshots all registration rows through registered-hooks.sh. New event names affect that snapshot too. Registered command strings are parsed as data; top-level description text is not inspected. All reached script readers remain content-bound.",
       "sources": {
-        "scripts/hooks/session-start-stdin.test.sh": "7fe7fa956e36b6d93e4ed748fd4c57a96199cbde01bbce0d12567513d2fecd5f",
+        "scripts/hooks/session-start-stdin.test.sh": "3a35348ea2e022b65d68d74350ceefe571d25235cadcea046a51919e2632d599",
         "scripts/hooks/engine-status.sh": "3bf3eba89cf1f19bddd0338a012d2306a7a533e6d383eaa9a5000dd8af0a771d",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
@@ -18275,7 +18275,7 @@
         "scripts/lib/quota_watch.py": "f23bc613e6c8c715893743c5c2027c1e068cee79a85039cb20a0d6203caff05d",
         "scripts/lib/pause_protocol.py": "f973108c7744db5e6928657cec1c8e19c7b183bbcb946b97408fbb9ac5a87f1e",
         "scripts/lib/quota_weekly.py": "afdc90856aab916aeca3ef39fe11f11d7baab054b2cc5027aa9e1fbb3fe793c3",
-        "scripts/hooks/left-off-report.sh": "46adf55634d8479c962443c5995ee99ff2c6a29f18becd6ff09eed96cbb63734",
+        "scripts/hooks/left-off-report.sh": "a76248ebeedff9585c0480f73c2b9a4e6f51587a9f6d8c67b0cf4f0a4a69e239",
         "scripts/lib/agent_hold.py": "8a88b276d74977963790a3bfc3287aac9f95ebd161284bb0c37de434778ac003",
         "scripts/lib/host_child.py": "59fdb01f44f03ef847210ea9e55aa6b2adc226827c10f11805a2bc2335210b4a"
       }
@@ -18286,7 +18286,7 @@
       "all_events": true,
       "evidence": "Nested SessionStart stdin suite explicitly snapshots real manifest registration rows across all events. Engine-status also reads the copied registration inventory. No manifest command is executed dynamically. All nested test and library sources are bound, including the finite mutation driver.",
       "sources": {
-        "scripts/hooks/root-contract.test.sh": "3b3926f28cbf30f5deb99a62eadd0d79523f8fbdc91bc5735ddc1cdc2096df76",
+        "scripts/hooks/root-contract.test.sh": "6d03fc9b5c9384261d35a5ab35ebd5e872680087f621345ef3c428615178bbdf",
         "scripts/lib/record-canary.sh": "3f96edb4e8fb4441a53ea05047eeb0ed4ac63aeeb09fb0407ca8278811cf1ca4",
         "scripts/hooks/guard-main-checkout-writes.sh": "ed183324a1c39824c4d03e6f66f6fb1dca6349d0d83b3559d74d8dc5a5a6f1ca",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
@@ -18313,7 +18313,7 @@
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
         "scripts/lib/scratch.sh": "a46b938e776a44638546063d63e1598383e2c4f55230e502f5efb79ef54db7c4",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
@@ -18321,8 +18321,8 @@
         "scripts/lib/cpu_policy.py": "371b63d15a28ba5936d14e490b7262fe6d9f03c84288b598b08fe9285e5c05a1",
         "scripts/lib/engine_pass.py": "18dc3adfb27dc5cda1a37d3a5df8000e2c2bc1c51a5886f160e52ab51ff4444c",
         "scripts/lib/stop-at-line.py": "b0bf8b23f7d96ccffde8ff1d8a6bd493d06e02f18d5f351f596983df900076f4",
-        "scripts/lib/resolve-roots.test.sh": "d5d4f7b6dc49da7d8dbc216bd244cd41028297b4141b18586323c8f4bb5a02c8",
-        "scripts/hooks/session-start-stdin.test.sh": "7fe7fa956e36b6d93e4ed748fd4c57a96199cbde01bbce0d12567513d2fecd5f",
+        "scripts/lib/resolve-roots.test.sh": "508ccc8f33e6a4c85a15a4e34156916b1b5fdf59ca1851a0fd39fdb45b338bce",
+        "scripts/hooks/session-start-stdin.test.sh": "3a35348ea2e022b65d68d74350ceefe571d25235cadcea046a51919e2632d599",
         "scripts/hooks/session-start-escalations.sh": "ab5ded2d505e2b61f489b69bcfae85e017c005bfaa06c65e1bc4c4d9d6cea9ea",
         "scripts/lib/escalations.sh": "bda6b4af107d64144cac6fe9a5ac507b007c81ebac30b53bb59256b49f9ff1c5",
         "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
@@ -18350,7 +18350,7 @@
         "scripts/lib/quota_watch.py": "f23bc613e6c8c715893743c5c2027c1e068cee79a85039cb20a0d6203caff05d",
         "scripts/lib/pause_protocol.py": "f973108c7744db5e6928657cec1c8e19c7b183bbcb946b97408fbb9ac5a87f1e",
         "scripts/lib/quota_weekly.py": "afdc90856aab916aeca3ef39fe11f11d7baab054b2cc5027aa9e1fbb3fe793c3",
-        "scripts/hooks/left-off-report.sh": "46adf55634d8479c962443c5995ee99ff2c6a29f18becd6ff09eed96cbb63734",
+        "scripts/hooks/left-off-report.sh": "a76248ebeedff9585c0480f73c2b9a4e6f51587a9f6d8c67b0cf4f0a4a69e239",
         "scripts/lib/agent_hold.py": "8a88b276d74977963790a3bfc3287aac9f95ebd161284bb0c37de434778ac003",
         "scripts/lib/host_child.py": "59fdb01f44f03ef847210ea9e55aa6b2adc226827c10f11805a2bc2335210b4a"
       }
@@ -18361,56 +18361,56 @@
       "all_events": true,
       "evidence": "Every scoped section derives its sandbox inventory from the entire real hooks manifest before dispatch. All event changes remain observable, including future events. These source bindings cover the shared inventory builders and all currently qualified scoped execution closures.",
       "sources": {
-        "ass-kicker/tests/stated-actions.mutation.sh": "fb2b1f726c2945c158083ab2fc63a6987bf8427a35d1be7aa786ffb0da70e0f1",
+        "ass-kicker/tests/stated-actions.mutation.sh": "cdcb6954d88b1529d9cf1110ebd864f4ec1d78730b477cefdaba7589caa786ec",
         "mega-lander/create-teammate-worktree.sh": "0cfab3c706c5fdd15e500675d708458d5641d4468b093ead70f9923eedc712a9",
-        "mega-lander/tests/workspaces-e2e.test.sh": "76699e313f4d0997cec1c2632f014964d011519b15ae24f8694e8e7996a4472c",
+        "mega-lander/tests/workspaces-e2e.test.sh": "29f1eaeacac9bf74aa9feaea5c27c9d104c289f47bad25a52b086777efe7cd54",
         "mega-lander/tests/workspaces.test.py": "1ef0f63ef5e1e89b640cd262893ab4cdfe6f34ff02952ff02b46246b7e875b26",
         "mega-lander/workspaces.py": "b19bf14c63aa60d4a33af625ad0654f474e51dafdef848aa76d59b2d5163adaa",
         "mega-lander/workspaces.sh": "c16c5bcb8383e88d893ed7eab5118438263cd681afb0b152f59addf00e94441a",
         "scripts/entrypoint-currency-lint.sh": "af9a1ff354871322e9f9741820c35b8569a052bf635b37b16be34e053cb0e3ae",
-        "scripts/hooks/claim-roles.mutation.sh": "a944078a0adb68c9df51d1bc25a76faa2d9f7276d6ba627f03358aeb626406dd",
-        "scripts/hooks/contract-integrity-layer-ep.sh": "6e0495fec5001db83cf350e6b2425c9fd86c2b83628a9dd7d24dbae072f877fe",
-        "scripts/hooks/contract-integrity-probe.sh": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
-        "scripts/hooks/contract-integrity.test.sh": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
+        "scripts/hooks/claim-roles.mutation.sh": "41d42b2e68d6c1b089a0c00e73a3296ade9738e61211153b827d58bc62fd02d4",
+        "scripts/hooks/contract-integrity-layer-ep.sh": "c3e9645a57473dc2fd1495e62b5a2e68f3772af31195da190d6a78ef7430693b",
+        "scripts/hooks/contract-integrity-probe.sh": "ad20f12b628f674bd90bb934cb531dd8ed00ec7c1fafafc4f707b655a874e067",
+        "scripts/hooks/contract-integrity.test.sh": "2bb99f24a2e49e92813dbb070b36a6771280000e816abe9f2679a4d06d32340f",
         "scripts/hooks/engine-status.sh": "3bf3eba89cf1f19bddd0338a012d2306a7a533e6d383eaa9a5000dd8af0a771d",
         "scripts/hooks/guard-agent-state-claims.sh": "2d07a3110b962c142d97522a9fee1fed62d4dfcedbb7c03c5d2661ffc0a98581",
         "scripts/hooks/guard-bash-main-writes.sh": "9705235fa41260832a356b39235cf00cb0fc6c2935730fb112e159cc6920fec1",
         "scripts/hooks/guard-ci-turn-gate.sh": "e65b19ac6441e3f07454cfb99fe3a8b6ccc984539923caa91833cd464847347f",
         "scripts/hooks/guard-definition-drift.sh": "e1e94650120b4a381286594c5bfa7abc530ebca3b2fd517ea0156d85b6314821",
-        "scripts/hooks/guard-definition-drift.test.sh": "ae3616c638a5835284feff2a91a3129e67ca176b71ddd58900405d447c781690",
+        "scripts/hooks/guard-definition-drift.test.sh": "63917aa2af07ce04b7b6e0b3f1ff82f662e00de61484e7e2ae41f14824c60cf8",
         "scripts/hooks/guard-failure-type-answer.sh": "2ee4e179524f1e1cb385c53c79ac20e7d2aedd103254b17b8925e86bbda31484",
         "scripts/hooks/guard-idle-land.py": "ea764cf458a3e64f661ee9a789a79afe6c32c53ee94b218239b863c3522a8ec3",
         "scripts/hooks/guard-idle-land.sh": "69e83d9744a9fcd80febcb36dbfb61843687a3a11d307f75de2dd66930e26bb4",
-        "scripts/hooks/guard-idle-land.test.sh": "e2d38c48015fd6ec75ef212767c2ce47e96f1f0542564239c63bbd99fabb998b",
+        "scripts/hooks/guard-idle-land.test.sh": "9dd6f4f51108282e3525d9cd114f5c8d35fd03c51bba3e00459f785d7d4cd48c",
         "scripts/hooks/guard-inflight-notify.sh": "d68756010cfebf50af7af7320e774d71c07bbc0ded5e4c017c09370e0565816c",
         "scripts/hooks/guard-interactive-prompt.sh": "360c596b01ac3a67bfb0a38635274539801ad40412b3183d6c93eca319788a1e",
-        "scripts/hooks/guard-interactive-prompt.test.sh": "47cfd426cfc6d972022d9427aa548d4c859ee28d7d64c0be484fcd59f3d373a0",
+        "scripts/hooks/guard-interactive-prompt.test.sh": "e45c6516085ab290d47697817d1c5b3ac05c0cefac79a7859e9d1c6dd361d5d0",
         "scripts/hooks/guard-main-checkout-writes.sh": "ed183324a1c39824c4d03e6f66f6fb1dca6349d0d83b3559d74d8dc5a5a6f1ca",
         "scripts/hooks/guard-model-ceiling.mutation.sh": "d818ec3d20dbe6667aed4d67e464061559f8a1efbf47bba5dfbaea9a24c8d3b7",
         "scripts/hooks/guard-model-ceiling.sh": "1ae1f5f74f8bc80502e5333d0d955d4f8978eeb382678fc48d822ccd119830d7",
-        "scripts/hooks/guard-model-ceiling.test.sh": "5d2ee47aed30cc1dc36aa9f9d0f342bff3a46c2e21a130935df2adab97155337",
-        "scripts/hooks/guard-resume-isolation.mutation.sh": "8b05a2eaf1d192658825845e81c1770a4b5af2cc34addc53980d1181650072d0",
+        "scripts/hooks/guard-model-ceiling.test.sh": "ee522c000bcef0bafb34b1b6916903c6817ce67372d1b35e6875c840008b3918",
+        "scripts/hooks/guard-resume-isolation.mutation.sh": "a0957830ebf6999b2ea5c4cd454a43a94a98cc8de3fc84e21c7a732a975a2bae",
         "scripts/hooks/guard-resume-isolation.sh": "5a86dfd9b446b0444703b787133d1b6914fd4e2c86ededb65067ffc38c3e4250",
-        "scripts/hooks/guard-resume-isolation.test.sh": "2fc190fc539a183b423ac8ba7a22a23c56d6f8cd289aa341a67a7d6fd8f39a1d",
+        "scripts/hooks/guard-resume-isolation.test.sh": "2a457dd10656c1871f473f4b15e23e95fc411f744ff29a4ee180b6740d4d7db5",
         "scripts/hooks/guard-sealed-worktree.sh": "6d87dd1ae6502d1958f6922dbf72eeb3b20d632278b7e8a64545458f4bf7a995",
         "scripts/hooks/guard-unresolved-claims.mutation.sh": "6d4bf387038b7a414e1ddbb0f0866376e85be97fcd900d2722eb36bc6fc030c7",
         "scripts/hooks/guard-unresolved-claims.py": "6590ba25853e2818b3433aab3803bfa5a11b8eb29ebe4a78f304b529cb58cfa9",
         "scripts/hooks/guard-unresolved-claims.sh": "4eb0f814ea6c25b9cfad486c570186035b1cb339e1734546a89e137c4896597d",
-        "scripts/hooks/guard-unresolved-claims.test.sh": "f9f09e4f8d3d315a4951baf852828cad35db7972ada44c3ce94cd1c7e654e7a6",
+        "scripts/hooks/guard-unresolved-claims.test.sh": "ba39a60e518ed3a6d54ecdd8101b23dedbbb3494e3527d3e52632097f42e5d22",
         "scripts/hooks/guard-workspace-gate.sh": "0b34b17587fe18c50647b01c01d6392bb4778ddcf30e6b71e506da3c27a55717",
         "scripts/hooks/guard-worktree-isolation.mutation.sh": "0b9231bea5eaa425836880855e39cd6fd865541199a53b0b34f62cb35a5af633",
         "scripts/hooks/guard-worktree-isolation.sh": "ef69b1a460d26a38765ac8ec22e12eef2f1e3d3177d16e8cd728c9fcf3710fab",
-        "scripts/hooks/guard-worktree-isolation.test.sh": "be32a08bf38a4de812bd81562d04f07fb12139bbbada2dfdd723701e5bc266dc",
+        "scripts/hooks/guard-worktree-isolation.test.sh": "2c47fa9b01b58809a1d2853a19c32a4639fe3baf2235d14582ad7f78dd0894c6",
         "scripts/hooks/guard-worktree-removal.mutation.sh": "fd6a2fcd7355f73ecb051035a5dafcd54016daee52098f2314d4d5c79e62ed7d",
         "scripts/hooks/guard-worktree-removal.sh": "b479cf472c222e290eaf0a9721636d99a320e3d39a9af7ad17053829d05b8076",
-        "scripts/hooks/guard-worktree-removal.test.sh": "48b51ef818d9c133f182734c3d4d5a63e813bcd4bba6c123be9b62b8daf5c67f",
-        "scripts/hooks/idle-land.mutation.sh": "50afc330c98fe2813f880ee1e6c9532b8d91f98095e7cf68b1a90c3ead07623a",
-        "scripts/hooks/inflight-notify.mutation.sh": "28c0b2e8cc6077e79bf09a17d094360143cef42614fcab19ff8f8ab94f9141af",
-        "scripts/hooks/inflight-notify.test.sh": "216cb4ee447375ba2d2219dd74308ff5688206d0166b596f0b737d77e3b8fa73",
+        "scripts/hooks/guard-worktree-removal.test.sh": "34c4ed591826369bdfdabca54c99e45f9118a934177da6fb1fb9a766fead8d50",
+        "scripts/hooks/idle-land.mutation.sh": "a426d5bbacfebb3e1f8e2f78cf8e307be3e0beb0411de9f5c29f2d309abc3ee0",
+        "scripts/hooks/inflight-notify.mutation.sh": "ce6515e32b42da155a631f04aa99778381ee7e500b3820f51f1c0697ad1f70ee",
+        "scripts/hooks/inflight-notify.test.sh": "eb4830f17bd7e4072d5c09dd31658df6322026427e8a77329ec775a1778220c8",
         "scripts/hooks/install.sh": "0662dc8008ac3c1075808707ec0e39825600cd82e24f1e0715ae24bd57ee7542",
-        "scripts/hooks/interactive-prompt.mutation.sh": "3872e019a151c07a5d387e3128451954efcd34e4b3ac738bfc6282a430833e27",
-        "scripts/hooks/mechanical-findings.mutation.sh": "822097cb9972738d9d39a91ab187d2475cfb4008f63c3c421e5ef9e7f1818a6d",
-        "scripts/hooks/mechanical-findings.test.sh": "e23f188f029e21dec0e06c0758bb6912ede88002d366c5c3b331f3a0ca7a0397",
+        "scripts/hooks/interactive-prompt.mutation.sh": "7c9e75c8bf9cfdb7683852dec6bf319b40cb23211bdce7209a981ea7820d4ac5",
+        "scripts/hooks/mechanical-findings.mutation.sh": "e3488192bd4b7a8bffeeabf9ed6a0a74ebf83778b09133a852b15fe915355a8b",
+        "scripts/hooks/mechanical-findings.test.sh": "2449d0e9b73535a862eff71edc27696348cf5f26f98dabf32b4200d1da68b0c0",
         "scripts/hooks/notice-inflight-acks.sh": "b17504876f715a764cb28b656e0d1a50fdf16a18567e4c10bc7384382b0c4f7d",
         "scripts/hooks/notice-inflight-sends.sh": "dcdee666f157eb3a2ad23bc7f9f7a037d40b364222e1d95fe756b9ab07c4594f",
         "scripts/hooks/notice-mechanical-findings.sh": "b22d5adbc9e4927b792daf005ed4406136d742326512df5214b07227dea9b3c5",
@@ -18441,7 +18441,7 @@
         "scripts/lib/mechanical-findings.sh": "1c67019e979adea3071d160882f26acb6bd14c032162ba31d7a1020ad06509bb",
         "scripts/lib/model-tiers.sh": "4f5e6c367433a717393b6ef2270a9b02b279a6b8122f439bc132350170d8c317",
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
         "scripts/lib/operator_fences_admin.py": "0ef83bd105b4f47a851050f15cf8ef158ba33e46e2aca9e9cc2ffbefd7b98187",
         "scripts/lib/pause_protocol.py": "f973108c7744db5e6928657cec1c8e19c7b183bbcb946b97408fbb9ac5a87f1e",
@@ -18478,7 +18478,7 @@
         "scripts/row-currency-lint.sh": "47b26a433c2a96e69844fdca03b263c37bd0f80bbbbeeacd87dd4117feef1167",
         "scripts/scratch-reaper.mutation.sh": "269f3887f9a1d1723f96833bd209b9fa7176c83eef2a80a3903eb61ee3d20e5c",
         "scripts/scratch-reaper.sh": "ef54a26244cca4bd425a3f4a9c23ceecfeb37a943530ab1fc506189715db7bc1",
-        "scripts/scratch-reaper.test.sh": "ede2cc4485a09f9e7feeb187ea008d2c9d01144a9484228170e15380b13e708e",
+        "scripts/scratch-reaper.test.sh": "9cccebcb35787bd55078d0cde912dc954e3f334a8b5db1f2a1a5d75016e293fc",
         "scripts/scratch-sweep.sh": "575e99bf9f8dd9815340f2ca632757f2990df3374c82093ee637f1da3ad1d105",
         "scripts/unstarted-rows-lint.sh": "4b654eefa4fb775ba218fbee15595b415684c7a90e2168eedf864c07f142e58e",
         "scripts/hooks/dispatch-pretooluse.manifest": "5151275bc5a6153a25ab2c28cb9f7820a5af67ba03042fc073cdb48cf3697e38",
@@ -18543,11 +18543,11 @@
         "scripts/hooks/guard-stop-live-work.sh": "f82e18c71ebd4ba7f286fa303172916370fc7d376ca58ed420edd555d8e0a047",
         "scripts/lib/stop-live-work.py": "d0f36a18367cdd8bf4b022e1325e8cdc1043e508c584359cff0980dbdadca8be",
         "scripts/hooks/guard-vendoring-commits.sh": "7214a2d8d780c9988eb6a9e4f6ead5fe229b801da73f5548b52d43f041e858ed",
-        "scripts/hooks/guard-workflow-ban.sh": "f9191633ab3357aa7df0a1ddfb6a68d32bcdff0e362f923f0a56814bac637edc",
+        "scripts/hooks/guard-workflow-ban.sh": "c9905e37bf56cfab14e6dfa59c5bf797f6db8452ad5c41e329eef6079a560b78",
         "scripts/hooks/handoff-facts-annotate.sh": "e81da55bf4c0bfc084e46222faa104b870011877066435e4015fcfbb0c2696fb",
-        "scripts/hooks/left-off-report.sh": "46adf55634d8479c962443c5995ee99ff2c6a29f18becd6ff09eed96cbb63734",
+        "scripts/hooks/left-off-report.sh": "a76248ebeedff9585c0480f73c2b9a4e6f51587a9f6d8c67b0cf4f0a4a69e239",
         "scripts/lib/workspaces.py": "982dad78682707a732036c4c0b4b99753bbae9de42e2e7cf83a407913367ed54",
-        "scripts/hooks/left-off.test.sh": "105122c52679ba260a5a9a1268534b3fb556befce82702330f7021489eea5c0a",
+        "scripts/hooks/left-off.test.sh": "7756c205f37625443a03ad1369905e7acb008a71c615d18cdd2295ea640c42a3",
         "scripts/hooks/left-off.mutation.sh": "845f799309b90254a9ac87ed3fead11485364080c49b4be8640b6f335fe02c0a",
         "scripts/hooks/notice-ceo-asks.sh": "258f7e0a94db91195503ac4c3c0b1dbb678f2e13a534d56d7dbe97484bea6218",
         "scripts/hooks/notice-ceo-inputs-unheld.sh": "fc44a75854df8c13eed1d926300a58e1d72ffd7c1136b18e99a1137daa1cf650",
@@ -18562,7 +18562,7 @@
         "scripts/hooks/notice-hook-staleness.sh": "5ea8010e9ffa6c2cbd47b2a32f715f68f86d5ec63a1a51c187d2eb7a10e94633",
         "scripts/hooks/notice-protected-ref-moves.sh": "a7d72e3c248439acf00ec585f442cd0d09385b691c041fcfb902578cebb4ac87",
         "scripts/lib/protected-ref-moves.py": "e9eabe8c92572d0a08d03938b12d59cb407a6429cc41360b11fd3e70bf30975b",
-        "scripts/hooks/protected-ref-moves.test.sh": "830d43434a876df2fed6f4f989b0f9dcb8e833aad5f6977e04a54d8e529f4de1",
+        "scripts/hooks/protected-ref-moves.test.sh": "0a652ba5321d433dd0b8abd99a063263865e25b9ee895b1172293d09d39232d9",
         "scripts/hooks/notice-unasked-deferral.sh": "7065cb110fe510258eb2de82cf05f50dcdd6bf282b674cecfcf4cfaa02154b18",
         "scripts/hooks/guard-unasked-deferral.py": "864b1c4366b8c20fbfb1a8ccba015bd884046de4260ae8d3143f7c7abba6a8c7",
         "scripts/hooks/notice-unlanded-branches.sh": "2ff2ba6b4e2a14b587fa9ddfad1cf90c6d3e01595c90e586cb1da4414dad90a9",
@@ -18604,7 +18604,7 @@
         "scripts/hooks/guard-no-shell-c.sh": "63a6f0bfe3711c57f65685529be10269355aa6feeec9ceee65a70cee6c9791d3",
         "scripts/lib/host_child.py": "59fdb01f44f03ef847210ea9e55aa6b2adc226827c10f11805a2bc2335210b4a",
         "ass-kicker/ass-kicker.py": "c565f1215a94957f8a715a233d87bd35512e701c2f30e6915ac1e7363e896fc6",
-        "ass-kicker/tests/ass-kicker.test.sh": "9970fe951d29cbc6a198236725d81b72f63d5fa44d54e9f7f4a9efc3e07b1cef",
+        "ass-kicker/tests/ass-kicker.test.sh": "70d0d134c6aff15b3367ee57e3f770041c3a4b5201fe836eda6bc9ac2ec9a450",
         "scripts/hooks/ass-kicker.sh": "24831455bd0e065a668efa891a3d51061e9c8edf6ad9a91c86f2470165f9bc4d",
         "scripts/hooks/dialect-guard.sh": "1f11608bc4ee85f825a44997bec5b2ac261189e5e8448eceb26ef0afbee4a67a",
         "scripts/hooks/guard-host-sleep.sh": "5b1a3fba334b335b5c32bef8621022bba8f1847e906f928c712225ece24cd33e",
@@ -18621,7 +18621,7 @@
       "text_needles": [],
       "evidence": "Every hooks.json read belongs to the literal private artifact fixture. The real manifest is never copied or read. Changed actual hook source still follows ordinary behavior selection.",
       "sources": {
-        "scripts/hooks/mechanical-findings.test.sh": "e23f188f029e21dec0e06c0758bb6912ede88002d366c5c3b331f3a0ca7a0397",
+        "scripts/hooks/mechanical-findings.test.sh": "2449d0e9b73535a862eff71edc27696348cf5f26f98dabf32b4200d1da68b0c0",
         "scripts/hooks/notice-mechanical-findings.sh": "b22d5adbc9e4927b792daf005ed4406136d742326512df5214b07227dea9b3c5",
         "scripts/lib/ceo-todos.py": "5e6264edc76c9dc03b0c569c63de251dd5b053bd88e40aa7101538bbbeaf406b",
         "scripts/lib/ceo-todos.sh": "03a36a2915fa3bc7029261d8a92418734b671093f2cb50b6294faedb83c24b7b",
@@ -18646,7 +18646,7 @@
         "scripts/hooks/guard-row-currency-commits.sh"
       ],
       "sources": {
-        "scripts/hooks/row-currency.test.sh": "802f6a46747b6cdfd085e81d6b2ec2e191e3e5e0c6715c253de4465b40d5434f",
+        "scripts/hooks/row-currency.test.sh": "ef99df6c5dca36d79110a36717d6d1fb2898b840568016cb55253a7a6a42d391",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
         "scripts/hooks/guard-row-currency-commits.sh": "07e76b7854f576e17335d065ec4f509ac2ca7bb4da5fb5dbe6c4e2c8c18e5474",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
@@ -18665,7 +18665,7 @@
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
         "scripts/lib/scratch.sh": "a46b938e776a44638546063d63e1598383e2c4f55230e502f5efb79ef54db7c4",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
@@ -18693,7 +18693,7 @@
         "scripts/hooks/guard-completeness-commits.sh"
       ],
       "sources": {
-        "scripts/hooks/completeness-commits.test.sh": "a3224852ed2a5f6e74a6c85ce7813771aac758a343bb5f86810da33e1bbfc8af",
+        "scripts/hooks/completeness-commits.test.sh": "b932c933e310ac628360ba762c66a822020586f7db49166a87fd65c44f55007e",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
         "scripts/hooks/guard-completeness-commits.sh": "b671b2b6d926f64bb3f782d9be5885f4a374dc727a0c75e11eb8a94124f32174",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
@@ -18726,7 +18726,7 @@
     "scripts/publication-completeness.test.sh": {
       "commands": [],
       "sources": {
-        "scripts/publication-completeness.test.sh": "d1c7d9f8779ebc2f5f601f4e666107d0a919d357a61deeb9661397db87333a68",
+        "scripts/publication-completeness.test.sh": "167671b3c94d0680ba9fbdf10228af43b704109f7ddbfc8666c7eeafa131585d",
         "scripts/publication-completeness.sh": "49a7df0809304e4e62de627d04fdcd1cb5840760df4b490057895a9ba2feaf99",
         "scripts/lib/publication-boundary.sh": "b8e3d8f8b80e0048174b55ca2a479f0030e7b1c6f03caae6e7aa14def514ab4f",
         "scripts/lib/declaration-path.sh": "7e2801b579928d127486fb272a07e38ad54e3b12580678a4c1d6fdaa343b4205",
@@ -18746,7 +18746,7 @@
         "scripts/hooks/guard-named-persons-writes.sh"
       ],
       "sources": {
-        "scripts/hooks/named-persons.test.sh": "758e528e5b44ad079c18e7d91e0688eff8c837ad6c78ff5451bb5f35c0f02707",
+        "scripts/hooks/named-persons.test.sh": "b89cec0883eeb524d6f1ca90d360bc5e5b4a8253134a26deba8c4e7b282f351c",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
         "scripts/hooks/guard-named-persons-writes.sh": "aeaf6dc75586ad6ac4ed6cffbd22cc718cde0e4440c9b2626462e8a67b5fb26e",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
@@ -18782,7 +18782,7 @@
       "all_events": true,
       "evidence": "D19 scans registrations across all events for dispatcher overlap. D20 checks PreToolUse chain keys. Installer derives and validates full registration inventory. Content-bound manifest, every D21 module and all reached helpers are retained.",
       "sources": {
-        "scripts/hooks/dispatch-pretooluse.test.sh": "04a8c11155fca3d30b50fab1b64dc03fafe395be8ee13a2b39dcf6aa5bda4616",
+        "scripts/hooks/dispatch-pretooluse.test.sh": "ff0e894ecdd65d1f63011fd7f0d4ccec975df088c0e951e0adbc084045f5134a",
         "scripts/hooks/dispatch-pretooluse.sh": "a8040d635cb70a1ac4d29c140ea398684e6e8f78b6738ac3acc35063d970b602",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
@@ -18794,7 +18794,7 @@
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
         "scripts/lib/scratch.sh": "a46b938e776a44638546063d63e1598383e2c4f55230e502f5efb79ef54db7c4",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
@@ -18861,7 +18861,7 @@
       ],
       "evidence": "Enumerates, executes and compares every Stop registration on both surfaces. Duplicate-key validation inspects all JSON objects, so parser metadata failures remain conservative. Actual Stop command changes select this suite; non-Stop commands do not change the enumerated set.",
       "sources": {
-        "scripts/hooks/stop-hook-visibility.test.sh": "90e16c0ff376d4375d949e1fa6de59aa06f9aadf2539ed16781b9625b0c6c022",
+        "scripts/hooks/stop-hook-visibility.test.sh": "1594567b6f7901504824a1ad3ca6f8881217d4d280852a9493f85635aab0533e",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
         "scripts/lib/stop-hook-notice.sh": "36f88235559f112e27880bc78d8609976cd1cd2d6c7fe96f9c0eec7040544a9d",
         "scripts/hooks/guard-agent-state-claims.sh": "2d07a3110b962c142d97522a9fee1fed62d4dfcedbb7c03c5d2661ffc0a98581",
@@ -18905,7 +18905,7 @@
       ],
       "evidence": "Suite greps the raw hooks JSON for this literal script name; the nested mutation renames that registration. Binds every copied/executed helper and the driver.",
       "sources": {
-        "scripts/hooks/waiver-repetition.test.sh": "e0734a828130ab5b7fe381f8d5c0c5fefb766d389da66a6ef43557ef9b6e8c38",
+        "scripts/hooks/waiver-repetition.test.sh": "6a68463f4fd2dba076e973c1d79c3ee1c0d678bbbef459dc08252e4f935b4e0d",
         "scripts/hooks/notice-waiver-repetition.sh": "492e6039220508a4862908ce8a93c9c7f82e042e84b55e11cc0e6ab8a2f92dac",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
@@ -18914,7 +18914,7 @@
         "scripts/waiver-repetition-lint.sh": "03bba7c566c0b3348d91badad662f240b2da1085c80291bc34765418ce88adb0",
         "scripts/hooks/waiver-repetition.mutation.sh": "a767577b4b2a78dd280f9dd90a43359a1db4d0c19f3fb54a4f91351cd3df5403",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
@@ -18929,7 +18929,7 @@
         "scripts/hooks/guard-vendoring-commits.sh"
       ],
       "sources": {
-        "scripts/hooks/guard-vendoring-commits.test.sh": "098c8a5a24392a34938ffeb1ab59cea1dba4ae6ac408bb7352c673d4ee6ecfc9",
+        "scripts/hooks/guard-vendoring-commits.test.sh": "bed30ca620bfa6041e2c593d397b0f894ae1fab48d87713832496e97519480f4",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
         "scripts/hooks/guard-vendoring-commits.sh": "7214a2d8d780c9988eb6a9e4f6ead5fe229b801da73f5548b52d43f041e858ed",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
@@ -18943,7 +18943,7 @@
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
         "scripts/lib/scratch.sh": "a46b938e776a44638546063d63e1598383e2c4f55230e502f5efb79ef54db7c4",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
@@ -18972,7 +18972,7 @@
         "scripts/hooks/guard-publication-writes.sh"
       ],
       "sources": {
-        "scripts/hooks/publication-boundary.test.sh": "987fdda426369b64bfbdb0c5ffbe837cc2857badeec15e3ce046071b8d0f80a8",
+        "scripts/hooks/publication-boundary.test.sh": "0956651597ed85169d0a446d3f85886e05808ca8f6bf4df32bf5d6c055687a82",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
         "scripts/hooks/guard-publication-writes.sh": "b9a13097f1023f8e1e5ebd2a78ee804c73bc6b1953db37727c3ecddcde7de67e",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
@@ -19074,7 +19074,7 @@
         "scripts/hooks/operator-leads.mutation.sh": "9f08a3b3b487ed429c120190f73730964156f91a7ebd3b505759926f54cb2c5f",
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/cpu_guard.py": "a2ffcb1538ddd47a523a74a7fff453e7911c798c0b585f77ac2b303a600759a0",
@@ -19143,7 +19143,7 @@
       ],
       "all_events": true,
       "sources": {
-        "scripts/hooks/unevaluated-payload.test.sh": "e296558a8c59d1638445ea475642ceea8c4ba273c80a8b193ee2d7681f6613e8",
+        "scripts/hooks/unevaluated-payload.test.sh": "7fe7af9dcc3e14c1acb720997c978256a1b3eee156ed7720a871d5a70b9d1bb9",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
         "hooks/hooks.json": "fffd1569f5a4262bbd19aa6cdb9c3582d2c800fd70b20832c7929d164b8fa564",
         "scripts/hooks/dispatch-pretooluse.sh": "a8040d635cb70a1ac4d29c140ea398684e6e8f78b6738ac3acc35063d970b602",
@@ -19180,7 +19180,7 @@
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
         "scripts/lib/scratch.sh": "a46b938e776a44638546063d63e1598383e2c4f55230e502f5efb79ef54db7c4",
         "scripts/lib/stopwatch.sh": "1e54e36d5a28ddd3ba2a55a833c52e09e77e4553f9528eb28a7cd8b20f88e445",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/worker_tokens.py": "72d6b409097a2f138a570d7e3f1563a8cff33752b7cc8685a124bde3de6b8645",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
@@ -19231,7 +19231,7 @@
         "scripts/lib/stop-live-work.py": "d0f36a18367cdd8bf4b022e1325e8cdc1043e508c584359cff0980dbdadca8be",
         "scripts/hooks/guard-unresolved-claims.sh": "4eb0f814ea6c25b9cfad486c570186035b1cb339e1734546a89e137c4896597d",
         "scripts/hooks/guard-unresolved-claims.py": "6590ba25853e2818b3433aab3803bfa5a11b8eb29ebe4a78f304b529cb58cfa9",
-        "scripts/hooks/guard-workflow-ban.sh": "f9191633ab3357aa7df0a1ddfb6a68d32bcdff0e362f923f0a56814bac637edc",
+        "scripts/hooks/guard-workflow-ban.sh": "c9905e37bf56cfab14e6dfa59c5bf797f6db8452ad5c41e329eef6079a560b78",
         "scripts/hooks/guard-workspace-gate.sh": "0b34b17587fe18c50647b01c01d6392bb4778ddcf30e6b71e506da3c27a55717",
         "scripts/hooks/guard-worktree-isolation.sh": "ef69b1a460d26a38765ac8ec22e12eef2f1e3d3177d16e8cd728c9fcf3710fab",
         "scripts/lib/teammate-name.sh": "c347d4d2999c60c2b8b289fdda9dabbde7b66b7845653d70f38b6e6be6d3cdd0",
@@ -19257,7 +19257,7 @@
         "scripts/lib/mechanical-findings.py": "b3b758e36d997a5ee73d6c0df0f603d5e77cb26f4aac9d91702e12ac22128c66",
         "scripts/hooks/notice-protected-ref-moves.sh": "a7d72e3c248439acf00ec585f442cd0d09385b691c041fcfb902578cebb4ac87",
         "scripts/lib/protected-ref-moves.py": "e9eabe8c92572d0a08d03938b12d59cb407a6429cc41360b11fd3e70bf30975b",
-        "scripts/hooks/protected-ref-moves.test.sh": "830d43434a876df2fed6f4f989b0f9dcb8e833aad5f6977e04a54d8e529f4de1",
+        "scripts/hooks/protected-ref-moves.test.sh": "0a652ba5321d433dd0b8abd99a063263865e25b9ee895b1172293d09d39232d9",
         "scripts/hooks/notice-unasked-deferral.sh": "7065cb110fe510258eb2de82cf05f50dcdd6bf282b674cecfcf4cfaa02154b18",
         "scripts/hooks/guard-unasked-deferral.py": "864b1c4366b8c20fbfb1a8ccba015bd884046de4260ae8d3143f7c7abba6a8c7",
         "scripts/hooks/notice-unlanded-branches.sh": "2ff2ba6b4e2a14b587fa9ddfad1cf90c6d3e01595c90e586cb1da4414dad90a9",
@@ -19318,11 +19318,11 @@
       "commands": [],
       "all_events": true,
       "sources": {
-        "scripts/hooks/by-reference.test.sh": "c4a7a6571b09d92810f0872d99a5d4debbfff56b1a62ba7b9643e3dfd7870992",
+        "scripts/hooks/by-reference.test.sh": "ff4d24f1312b9154969ac3631438aacc71eac579c77776b9519caabf8efe6e70",
         "scripts/lib/global-state-witness.sh": "043848eeb2641037b1e56bce858035e05a80cce775098c7dfa36386f6f048f73",
         "scripts/hooks/install.sh": "0662dc8008ac3c1075808707ec0e39825600cd82e24f1e0715ae24bd57ee7542",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
-        "scripts/hooks/contract-integrity-probe.sh": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+        "scripts/hooks/contract-integrity-probe.sh": "ad20f12b628f674bd90bb934cb531dd8ed00ec7c1fafafc4f707b655a874e067",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
         "scripts/lib/model-tiers.sh": "4f5e6c367433a717393b6ef2270a9b02b279a6b8122f439bc132350170d8c317",
@@ -19361,13 +19361,13 @@
         "scripts/operator-fences.sh": "b14c4294844b4bc9dade5e32d9642824a92b2c7690d01c2c8b6e914e893dae0c",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
         "scripts/lib/operator_fences_admin.py": "0ef83bd105b4f47a851050f15cf8ef158ba33e46e2aca9e9cc2ffbefd7b98187",
-        "scripts/hooks/contract-integrity-layer-ep.sh": "6e0495fec5001db83cf350e6b2425c9fd86c2b83628a9dd7d24dbae072f877fe",
+        "scripts/hooks/contract-integrity-layer-ep.sh": "c3e9645a57473dc2fd1495e62b5a2e68f3772af31195da190d6a78ef7430693b",
         "scripts/lib/entrypoints.sh": "ca4d90b9bc460ead00bc7e4cd85c523abad1b0d6077408dbc7c27393f1df8659",
         "scripts/entrypoint-currency-lint.sh": "af9a1ff354871322e9f9741820c35b8569a052bf635b37b16be34e053cb0e3ae",
         "scripts/hooks/engine-status.sh": "3bf3eba89cf1f19bddd0338a012d2306a7a533e6d383eaa9a5000dd8af0a771d",
         "scripts/hooks/notice-unlanded-branches.sh": "2ff2ba6b4e2a14b587fa9ddfad1cf90c6d3e01595c90e586cb1da4414dad90a9",
         "scripts/lib/agent_hold.py": "8a88b276d74977963790a3bfc3287aac9f95ebd161284bb0c37de434778ac003",
-        "scripts/lib/by-reference-fixture.sh": "b44b7d4633e363ee01df644b14b6f443ae02fe68400d6ecba2c8631da94048fa",
+        "scripts/lib/by-reference-fixture.sh": "474e3452c1e6ddfd6f76f56d8cf6839ae8eecb2265a37a46a1755e5b5aaba471",
         "scripts/hooks/dialect-guard.sh": "1f11608bc4ee85f825a44997bec5b2ac261189e5e8448eceb26ef0afbee4a67a"
       },
       "evidence": "Suite and probe audit every event, ordering, registration count and expanded dispatcher manifest. Hook inventory edits select this whole unit."
@@ -19381,7 +19381,7 @@
         "scripts/hooks/guard-sealed-worktree.sh"
       ],
       "sources": {
-        "scripts/spawn.test.sh": "b670858cf6d1b2b1b2eb82eb161714ed98b7d6500990541629cfeca1135330e7",
+        "scripts/spawn.test.sh": "2ef21425bc3c1789416b0186d07b10d85e13e5cfeb7f4de66cee622188ef7d4b",
         "scripts/lib/spawn.py": "29e377eef57ea26b4762eb7a82eb4a7e129ed667d90430713f3bcb480e498638",
         "ass-kicker/brief-provenance.py": "dc8b2c55174fd815580afef91583582ffc66d4ce153aa3d3356f361e3257f005",
         "ass-kicker/brief-scope.py": "d6910b6891d7461b98d51b234343a004834e6fd4a3c52e5dc530b6539cf376a9",
@@ -19415,7 +19415,7 @@
       "sources": {
         "mega-lander/create-teammate-worktree.sh": "0cfab3c706c5fdd15e500675d708458d5641d4468b093ead70f9923eedc712a9",
         "mega-lander/tests/workspace-spec-fourteen.mutation.sh": "c527b94704b33ef418bcb1a1a29bae35cf4947d09d81958d840944935905ae68",
-        "mega-lander/tests/workspace-spec-fourteen.test.sh": "1f6f3a2907fe3fd3e8ad8b3422c3b57ecb7963684544ce8d0e6ef024ceee71f4",
+        "mega-lander/tests/workspace-spec-fourteen.test.sh": "cf00d938a2894655a9440c040643d7e026f35c453987f3a5e92b81544f1e96e7",
         "mega-lander/workspaces.py": "b19bf14c63aa60d4a33af625ad0654f474e51dafdef848aa76d59b2d5163adaa",
         "mega-lander/workspaces.sh": "c16c5bcb8383e88d893ed7eab5118438263cd681afb0b152f59addf00e94441a",
         "scripts/hooks/guard-sealed-worktree.sh": "6d87dd1ae6502d1958f6922dbf72eeb3b20d632278b7e8a64545458f4bf7a995",
@@ -19433,7 +19433,7 @@
         "scripts/lib/engine_pass.py": "18dc3adfb27dc5cda1a37d3a5df8000e2c2bc1c51a5886f160e52ab51ff4444c",
         "scripts/lib/model-tiers.sh": "4f5e6c367433a717393b6ef2270a9b02b279a6b8122f439bc132350170d8c317",
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
         "scripts/lib/pause_protocol.py": "f973108c7744db5e6928657cec1c8e19c7b183bbcb946b97408fbb9ac5a87f1e",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
@@ -19463,7 +19463,7 @@
       "commands": [],
       "sources": {
         "mega-lander/create-teammate-worktree.sh": "0cfab3c706c5fdd15e500675d708458d5641d4468b093ead70f9923eedc712a9",
-        "mega-lander/tests/workspaces-e2e.test.sh": "76699e313f4d0997cec1c2632f014964d011519b15ae24f8694e8e7996a4472c",
+        "mega-lander/tests/workspaces-e2e.test.sh": "29f1eaeacac9bf74aa9feaea5c27c9d104c289f47bad25a52b086777efe7cd54",
         "mega-lander/workspaces.py": "b19bf14c63aa60d4a33af625ad0654f474e51dafdef848aa76d59b2d5163adaa",
         "mega-lander/workspaces.sh": "c16c5bcb8383e88d893ed7eab5118438263cd681afb0b152f59addf00e94441a",
         "scripts/hooks/guard-sealed-worktree.sh": "6d87dd1ae6502d1958f6922dbf72eeb3b20d632278b7e8a64545458f4bf7a995",
@@ -19502,12 +19502,12 @@
         "scripts/hooks/guard-owned-state.sh": "16fbb4989723fdd0f60aa613b648d5ec9222802be6d51f39708a4690392a74c6",
         "scripts/hooks/owned-state.mutation.sh": "4f81a9cb4d1671fa021327648e7194f1a8778b0e87378c94903d8001025eb0b2",
         "scripts/owned-state.sh": "313a26b975baf1005c6a86beaa03cc7910481b9e1d6754d45a0e4206b5b001a0",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/stop-at-line.py": "b0bf8b23f7d96ccffde8ff1d8a6bd493d06e02f18d5f351f596983df900076f4",
         "owned-systems.declaration": "a5f48969f23adfc3fc8e289ed29a4911d24bdb7bb19a486fc8b276ff2172374c",
         "scripts/lib/mutation-harness.sh": "f2ec43237a5c7ea406f8ae01cec513b2988651103ec03ba98792312cb20b01f5",
         "scripts/lib/cpu_guard.py": "a2ffcb1538ddd47a523a74a7fff453e7911c798c0b585f77ac2b303a600759a0",
-        "scripts/hooks/owned-state.test.sh": "487d91383cd87f56a5e0b7c5a186aa4ba31a167a3e6559661b1df7f8a6562a5a",
+        "scripts/hooks/owned-state.test.sh": "d3a2680b10f5413e9f55cf5f38d5fc23d5b2f0d7b2d69ecb91d871d1727d7d03",
         "scripts/lib/escalations.py": "0e2e64e34d2b203c1777b394251b22522a8dd14d246bf7452a3ce4820f21baf1",
         "scripts/escalate.sh": "b3c8b3e5207d14ea166e6b39cf9bddf81895bd95374c472ecc62d7c6dad54b4a",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
@@ -19547,9 +19547,9 @@
         "scripts/lib/unevaluated-notice.sh": "321ce01b7cbb7efc2a96ef3a2355c6c1ede33bbe16678a5a02276cee9eeb5833",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
-        "scripts/hooks/ceo-todos.test.sh": "456edf169779e0b78ae8d3ffba553ded91e72bb0ff61573fccd1ec80ed648cc6",
+        "scripts/hooks/ceo-todos.test.sh": "7ba9b9a14a8271502a331d64fc9a1897a3bb7b83ecad14a60506c96691007f42",
         "scripts/ceo-todos-render.sh": "63b00d5fde2eb129df925749ae9967521d9251936f5f19db627bded6049fddc3",
-        "scripts/lib/mutation-pool.sh": "87243d7dcc77b3e1f3083399015d902b1a14897c8cc930c84c8a852a219a4118",
+        "scripts/lib/mutation-pool.sh": "ed9c955454672b1718568e94fcb05ab46f7f49dccd9ff5ebe4fd52472a823891",
         "scripts/lib/proc_tree.py": "36fb7ad0b2d034da825c75efb81902e77c27d42400ff84b5478b33d9b8e3e3d7",
         "scripts/cold-open.sh": "8e6022432b0520e9027bcf328552baa555e8d27d4fc23f48ce2250e0c0f38c84",
         "scripts/ceo-todos-lint.sh": "cec21eee8a4d92b52d91d67df77ca120cc42fd33c686e3a3d79775c76ee91619",
@@ -19572,7 +19572,7 @@
       "sources": {
         "mega-lander/workspaces.py": "b19bf14c63aa60d4a33af625ad0654f474e51dafdef848aa76d59b2d5163adaa",
         "scripts/hooks/guard-resume-isolation.sh": "5a86dfd9b446b0444703b787133d1b6914fd4e2c86ededb65067ffc38c3e4250",
-        "scripts/hooks/guard-resume-isolation.test.sh": "2fc190fc539a183b423ac8ba7a22a23c56d6f8cd289aa341a67a7d6fd8f39a1d",
+        "scripts/hooks/guard-resume-isolation.test.sh": "2a457dd10656c1871f473f4b15e23e95fc411f744ff29a4ee180b6740d4d7db5",
         "scripts/lib/agent-liveness.py": "894648ebca52cedfde34a0161c8c422c1350f79420f7ca12544c4beea80ca8e4",
         "scripts/lib/agent_hold.py": "8a88b276d74977963790a3bfc3287aac9f95ebd161284bb0c37de434778ac003",
         "scripts/lib/appinstances.py": "53d9cf10481a84e8ab6c768fe2506ff1347deedecc62ac1ecfc383c7ea297596",
@@ -19591,7 +19591,7 @@
       "commands": [],
       "sources": {
         "scripts/ci-verify.sh": "40aa376d6bb316939af6bbf4dfd05f452585245b37d9e0439fb30b73922b5574",
-        "scripts/ci-verify.test.sh": "cac5d233c7ac7292b8e73ab95f98b12c6050ed5b79c2fde0581282210fcc82da"
+        "scripts/ci-verify.test.sh": "779ad0fb014d8a574d1c3ea0a05c0f3ff2a996bc99c93a3ba92f46a45931ccc4"
       },
       "evidence": "The real CI script is read and invoked only with --list-steps. All execution steps are literal fixture stubs, including contract-integrity-probe.sh. No real probe oracle is read. Conservatively retain every non-oracle byte and bind both suite and CI orchestrator.",
       "probe_registration_needles": [],
@@ -19601,11 +19601,11 @@
       "commands": [],
       "all_events": true,
       "sources": {
-        "scripts/hooks/by-reference-2.test.sh": "c5f043a5565c46db6ce50e3150994c3b7a933651dd72149baae04195ec9a0834",
+        "scripts/hooks/by-reference-2.test.sh": "c71e74daca5790943ec51bfbacb62af29d480a91c2c313419e069fc435cc3c06",
         "scripts/lib/global-state-witness.sh": "043848eeb2641037b1e56bce858035e05a80cce775098c7dfa36386f6f048f73",
         "scripts/hooks/install.sh": "0662dc8008ac3c1075808707ec0e39825600cd82e24f1e0715ae24bd57ee7542",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
-        "scripts/hooks/contract-integrity-probe.sh": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+        "scripts/hooks/contract-integrity-probe.sh": "ad20f12b628f674bd90bb934cb531dd8ed00ec7c1fafafc4f707b655a874e067",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
         "scripts/lib/model-tiers.sh": "4f5e6c367433a717393b6ef2270a9b02b279a6b8122f439bc132350170d8c317",
@@ -19644,13 +19644,13 @@
         "scripts/operator-fences.sh": "b14c4294844b4bc9dade5e32d9642824a92b2c7690d01c2c8b6e914e893dae0c",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
         "scripts/lib/operator_fences_admin.py": "0ef83bd105b4f47a851050f15cf8ef158ba33e46e2aca9e9cc2ffbefd7b98187",
-        "scripts/hooks/contract-integrity-layer-ep.sh": "6e0495fec5001db83cf350e6b2425c9fd86c2b83628a9dd7d24dbae072f877fe",
+        "scripts/hooks/contract-integrity-layer-ep.sh": "c3e9645a57473dc2fd1495e62b5a2e68f3772af31195da190d6a78ef7430693b",
         "scripts/lib/entrypoints.sh": "ca4d90b9bc460ead00bc7e4cd85c523abad1b0d6077408dbc7c27393f1df8659",
         "scripts/entrypoint-currency-lint.sh": "af9a1ff354871322e9f9741820c35b8569a052bf635b37b16be34e053cb0e3ae",
         "scripts/hooks/engine-status.sh": "3bf3eba89cf1f19bddd0338a012d2306a7a533e6d383eaa9a5000dd8af0a771d",
         "scripts/hooks/notice-unlanded-branches.sh": "2ff2ba6b4e2a14b587fa9ddfad1cf90c6d3e01595c90e586cb1da4414dad90a9",
         "scripts/lib/agent_hold.py": "8a88b276d74977963790a3bfc3287aac9f95ebd161284bb0c37de434778ac003",
-        "scripts/lib/by-reference-fixture.sh": "b44b7d4633e363ee01df644b14b6f443ae02fe68400d6ecba2c8631da94048fa",
+        "scripts/lib/by-reference-fixture.sh": "474e3452c1e6ddfd6f76f56d8cf6839ae8eecb2265a37a46a1755e5b5aaba471",
         "scripts/hooks/dialect-guard.sh": "1f11608bc4ee85f825a44997bec5b2ac261189e5e8448eceb26ef0afbee4a67a"
       },
       "evidence": "Suite and probe audit every event, ordering, registration count and expanded dispatcher manifest. Hook inventory edits select this whole unit."
@@ -19659,11 +19659,11 @@
       "commands": [],
       "all_events": true,
       "sources": {
-        "scripts/hooks/by-reference-3.test.sh": "011f1704931fb5194f0af06865eee584205684d2815e0b5775f8c4d5e2563c95",
+        "scripts/hooks/by-reference-3.test.sh": "f0218289185d05ea7a47b6f9d7d00eb113faeb1f1fd38f1cb4cfcac6bbcf8c00",
         "scripts/lib/global-state-witness.sh": "043848eeb2641037b1e56bce858035e05a80cce775098c7dfa36386f6f048f73",
         "scripts/hooks/install.sh": "0662dc8008ac3c1075808707ec0e39825600cd82e24f1e0715ae24bd57ee7542",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
-        "scripts/hooks/contract-integrity-probe.sh": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+        "scripts/hooks/contract-integrity-probe.sh": "ad20f12b628f674bd90bb934cb531dd8ed00ec7c1fafafc4f707b655a874e067",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
         "scripts/lib/model-tiers.sh": "4f5e6c367433a717393b6ef2270a9b02b279a6b8122f439bc132350170d8c317",
@@ -19702,13 +19702,13 @@
         "scripts/operator-fences.sh": "b14c4294844b4bc9dade5e32d9642824a92b2c7690d01c2c8b6e914e893dae0c",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
         "scripts/lib/operator_fences_admin.py": "0ef83bd105b4f47a851050f15cf8ef158ba33e46e2aca9e9cc2ffbefd7b98187",
-        "scripts/hooks/contract-integrity-layer-ep.sh": "6e0495fec5001db83cf350e6b2425c9fd86c2b83628a9dd7d24dbae072f877fe",
+        "scripts/hooks/contract-integrity-layer-ep.sh": "c3e9645a57473dc2fd1495e62b5a2e68f3772af31195da190d6a78ef7430693b",
         "scripts/lib/entrypoints.sh": "ca4d90b9bc460ead00bc7e4cd85c523abad1b0d6077408dbc7c27393f1df8659",
         "scripts/entrypoint-currency-lint.sh": "af9a1ff354871322e9f9741820c35b8569a052bf635b37b16be34e053cb0e3ae",
         "scripts/hooks/engine-status.sh": "3bf3eba89cf1f19bddd0338a012d2306a7a533e6d383eaa9a5000dd8af0a771d",
         "scripts/hooks/notice-unlanded-branches.sh": "2ff2ba6b4e2a14b587fa9ddfad1cf90c6d3e01595c90e586cb1da4414dad90a9",
         "scripts/lib/agent_hold.py": "8a88b276d74977963790a3bfc3287aac9f95ebd161284bb0c37de434778ac003",
-        "scripts/lib/by-reference-fixture.sh": "b44b7d4633e363ee01df644b14b6f443ae02fe68400d6ecba2c8631da94048fa",
+        "scripts/lib/by-reference-fixture.sh": "474e3452c1e6ddfd6f76f56d8cf6839ae8eecb2265a37a46a1755e5b5aaba471",
         "scripts/hooks/dialect-guard.sh": "1f11608bc4ee85f825a44997bec5b2ac261189e5e8448eceb26ef0afbee4a67a"
       },
       "evidence": "Suite and probe audit every event, ordering, registration count and expanded dispatcher manifest. Hook inventory edits select this whole unit."
@@ -19717,11 +19717,11 @@
       "commands": [],
       "all_events": true,
       "sources": {
-        "scripts/hooks/by-reference-4.test.sh": "98cd1835e1af40de90150d5939a6096ad61f1f428a358aeb7b9b293ca557ea5e",
+        "scripts/hooks/by-reference-4.test.sh": "a427cd47bd6023975033f48f16f7aa82f33c42d0df7c8c31a0e07fd0036c1d7c",
         "scripts/lib/global-state-witness.sh": "043848eeb2641037b1e56bce858035e05a80cce775098c7dfa36386f6f048f73",
         "scripts/hooks/install.sh": "0662dc8008ac3c1075808707ec0e39825600cd82e24f1e0715ae24bd57ee7542",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
-        "scripts/hooks/contract-integrity-probe.sh": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+        "scripts/hooks/contract-integrity-probe.sh": "ad20f12b628f674bd90bb934cb531dd8ed00ec7c1fafafc4f707b655a874e067",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
         "scripts/lib/model-tiers.sh": "4f5e6c367433a717393b6ef2270a9b02b279a6b8122f439bc132350170d8c317",
@@ -19760,13 +19760,13 @@
         "scripts/operator-fences.sh": "b14c4294844b4bc9dade5e32d9642824a92b2c7690d01c2c8b6e914e893dae0c",
         "scripts/lib/operator_fences.py": "c84e2d6e8dcbad70f4a6bd7bee8cf083b09c41b0d016bd70e669d0826bdf8aae",
         "scripts/lib/operator_fences_admin.py": "0ef83bd105b4f47a851050f15cf8ef158ba33e46e2aca9e9cc2ffbefd7b98187",
-        "scripts/hooks/contract-integrity-layer-ep.sh": "6e0495fec5001db83cf350e6b2425c9fd86c2b83628a9dd7d24dbae072f877fe",
+        "scripts/hooks/contract-integrity-layer-ep.sh": "c3e9645a57473dc2fd1495e62b5a2e68f3772af31195da190d6a78ef7430693b",
         "scripts/lib/entrypoints.sh": "ca4d90b9bc460ead00bc7e4cd85c523abad1b0d6077408dbc7c27393f1df8659",
         "scripts/entrypoint-currency-lint.sh": "af9a1ff354871322e9f9741820c35b8569a052bf635b37b16be34e053cb0e3ae",
         "scripts/hooks/engine-status.sh": "3bf3eba89cf1f19bddd0338a012d2306a7a533e6d383eaa9a5000dd8af0a771d",
         "scripts/hooks/notice-unlanded-branches.sh": "2ff2ba6b4e2a14b587fa9ddfad1cf90c6d3e01595c90e586cb1da4414dad90a9",
         "scripts/lib/agent_hold.py": "8a88b276d74977963790a3bfc3287aac9f95ebd161284bb0c37de434778ac003",
-        "scripts/lib/by-reference-fixture.sh": "b44b7d4633e363ee01df644b14b6f443ae02fe68400d6ecba2c8631da94048fa",
+        "scripts/lib/by-reference-fixture.sh": "474e3452c1e6ddfd6f76f56d8cf6839ae8eecb2265a37a46a1755e5b5aaba471",
         "scripts/hooks/dialect-guard.sh": "1f11608bc4ee85f825a44997bec5b2ac261189e5e8448eceb26ef0afbee4a67a"
       },
       "evidence": "Suite and probe audit every event, ordering, registration count and expanded dispatcher manifest. Hook inventory edits select this whole unit."

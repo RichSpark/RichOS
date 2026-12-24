@@ -15,7 +15,7 @@
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOOL="$here/autocheck/qualification-pins.py"
-SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/qualification-pins.XXXXXX")"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/qualification-pins.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 FAILS=0
 ok()  { printf '  PASS  %s\n' "$1"; }

@@ -21,7 +21,8 @@ WS_PY="$SCRIPT_DIR/../workspaces.py"
 
 PASS=0
 FAIL=0
-SANDBOX="$(cd "$(mktemp -d -t create-teammate-wt.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t create-teammate-wt.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 SESS_PID="$(sh -c 'sleep 3600 >/dev/null 2>&1 & echo $!')"
 trap 'kill "$SESS_PID" 2>/dev/null; rm -rf "$SANDBOX"' EXIT
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }

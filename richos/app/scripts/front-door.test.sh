@@ -301,8 +301,8 @@ note "keys from $CLICLICK"
 #
 # The doubled separator is collapsed by `Path`'s component-wise equality and is harmless;
 # the `/var` symlink is the whole of it. `pwd -P` resolves both, so both are gone.
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/richos-front-door-XXXXXX")"
-TMP="$(cd "$TMP" && pwd -P)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/richos-front-door-XXXXXX")" && [ -n "$TMP" ] || exit 1
+TMP="$(CDPATH='' cd -- "$TMP" && pwd -P)" || exit 1
 GUI_LAUNCHED_PIDS="$TMP/pids"
 : > "$GUI_LAUNCHED_PIDS"
 export GUI_LAUNCHED_PIDS

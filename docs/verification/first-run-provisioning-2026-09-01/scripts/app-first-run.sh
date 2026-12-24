@@ -46,7 +46,8 @@ boot() {
     cat "$log"
 }
 
-rm -rf "$SIM"; mkdir -p "$SIM"
+[ ! "$SIM" -ef . ] && [ ! "$SIM" -ef / ] || exit 1
+rm -rf -- "$SIM"; mkdir -p "$SIM"
 echo "=== the bundle under test ==="
 /usr/bin/codesign -dv "$APP" 2>&1 | grep -E "Identifier|TeamIdentifier|CDHash|flags"
 echo "=== a HOME that has never seen RichOS: $SIM ==="

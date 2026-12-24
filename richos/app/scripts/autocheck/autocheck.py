@@ -431,6 +431,51 @@ def branch_copy(repo):
 # The commit check
 # ---------------------------------------------------------------------------------------
 
+def check_temp_directories():
+    """An empty cd operand can leave Bash in place while pwd still reports success."""
+    paths = _git_bytes(["diff", "--cached", "--no-renames", "--diff-filter=AM", "--name-only",
+                        "-z", "--no-ext-diff", "-Gmktemp|cd[[:space:]]"])
+    problems = []
+    for raw in paths.split(b"\0"):
+        if not raw:
+            continue
+        path = os.fsdecode(raw)
+        if Path(path).suffix not in ("", ".sh", ".bash", ".zsh", ".command"):
+            continue
+        source = _git_bytes(["cat-file", "blob", ":" + path]).decode("utf-8", "replace")
+        if not Path(path).suffix and not re.match(r"^#!.*\b(?:ba|z|k|da)?sh\b", source):
+            continue
+        # Track unvalidated directory variables across commands, including a
+        # trap or mkdir between allocation and cd. A status check alone still
+        # permits a successful allocator with empty output.
+        pending = set()
+        for number, line in enumerate(source.splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            for statement in re.split(r'[;&|]+', line):
+                if statement.lstrip().startswith("#"):
+                    break
+                cd = re.search(r'(?:^|[({])\s*(?:CDPATH=\S*\s+)?cd\s+(?:-[LP]+\s+)?(?:--\s+)?"?(.*)', statement)
+                if cd:
+                    variable = re.match(r'\$\{?(\w+)\}?(?=["\s)]|$)', cd[1])
+                    if re.match(r'(?:\$\(|`)\s*mktemp\b', cd[1]) or (variable and variable[1] in pending):
+                        problems.append(f"{path}:{number}")
+                assignment = re.match(r'\s*(?:(?:local|declare|export|readonly)\s+)?(\w+)="?(.*)', statement)
+                if assignment:
+                    name, value = assignment.groups()
+                    if re.match(r'(?:\$\(|`)\s*mktemp\s+-d\b', value):
+                        pending.add(name)
+                    else:
+                        pending.discard(name)
+                guard = re.match(r'\s*(?:if\s+)?\[{1,2}\s+-[nz]\s+"\$\{?(\w+)\}?"\s+\]', statement)
+                if guard:
+                    pending.discard(guard[1])
+    if problems:
+        banner("COMMIT REFUSED: cd with unchecked mktemp output", problems + [
+            'Check the allocation before cd or cleanup. For example, d="$(mktemp -d)" && [ -n "$d" ] || exit 1'])
+    return bool(problems)
+
+
 def commit_check(repo, what):
     started = time.monotonic()
     # What the commit holds: the index the hook was given (for `git commit <path>` or `-a`, the
@@ -3076,7 +3121,7 @@ def main(argv):
             return commit_msg(repo, argv[1]) if len(argv) > 1 else 0
         target = land_target(repo)
         if hook == "pre-commit":
-            if oxford_check(repo):
+            if check_temp_directories() or oxford_check(repo):
                 return 1
             if target:
                 return land_from_index(repo, f"commit to {target}", target=target)

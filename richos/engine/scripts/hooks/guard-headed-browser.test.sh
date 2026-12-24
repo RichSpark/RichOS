@@ -56,9 +56,9 @@ bad() { printf '  FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '        %s\n' "$2
 
 [ -f "$HOOK" ] || { echo "FATAL: missing $HOOK" >&2; exit 2; }
 
-FX="$(mktemp -d "${TMPDIR:-/tmp}/headed-browser-test.XXXXXX")"
+FX="$(mktemp -d "${TMPDIR:-/tmp}/headed-browser-test.XXXXXX")" && [ -n "$FX" ] || exit 1
 trap 'rm -rf "$FX"' EXIT
-FX="$(cd "$FX" && pwd -P)"
+FX="$(CDPATH='' cd -- "$FX" && pwd -P)" || exit 1
 mkdir -p "$FX/home" "$FX/proj/sub" "$FX/proj-headless" "$FX/proj-mcp" "$FX/proj-specs/tests/e2e" "$FX/proj-specs/node_modules/pkg"
 unset CLAUDE_CONFIG_DIR
 
@@ -312,7 +312,7 @@ echo "=== never the /usr/bin python3 stub ==="
 # mean it ran /usr/bin/python3). RICHOS_TOOLCHAIN_ROOT is an empty fake Mac, so the developer
 # tools this host may have are not found behind the stub (scripts/lib/hook-python.sh step 3), and
 # DEVELOPER_DIR, which the test runners pass through when this host has a toolchain, is unset.
-NODEV="$(mktemp -d -t ghb-nodev.XXXXXX)"
+NODEV="$(mktemp -d -t ghb-nodev.XXXXXX)" && [ -n "$NODEV" ] || exit 1
 out="$(payload 'node review.mjs' | env -u DEVELOPER_DIR RICHOS_TOOLCHAIN_ROOT="$NODEV" PATH=/usr/bin:/bin bash "$HOOK" 2>&1)"; rc=$?
 rm -rf "$NODEV"
 if [ "$rc" = 0 ]; then ok "N7 with only /usr/bin/python3 on PATH the hook passes and never runs it"; else bad "N7 the hook ran /usr/bin/python3" "rc=$rc $out"; fi

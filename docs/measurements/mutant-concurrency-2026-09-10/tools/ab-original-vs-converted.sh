@@ -18,7 +18,7 @@ WT=/Users/alex/ab/richos-wt/zach-opus-mu2
 PRISTINE=/private/tmp/claude-501/-Users-alex-ab-femcboost/899d5bee-2ef7-4c2b-8478-3cde1a1aecdf/scratchpad/baseline
 REL="$1"
 JOBS="${2:-8}"
-OUT="$(mktemp -d -t zachab.XXXXXX)"
+OUT="$(mktemp -d -t zachab.XXXXXX)" && [ -n "$OUT" ] || exit 1
 
 if [ ! -f "$PRISTINE/engine/$REL" ]; then
     echo "### $REL"; echo "  NO PRISTINE COPY at $PRISTINE/engine/$REL"; exit 1

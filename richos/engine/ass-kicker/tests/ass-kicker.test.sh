@@ -95,9 +95,9 @@ FAIL=0
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n         %s\n' "$1" "$2"; FAIL=$((FAIL + 1)); }
 
-SANDBOX="$(mktemp -d -t ass-kicker.XXXXXX)"
+SANDBOX="$(mktemp -d -t ass-kicker.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
-SANDBOX="$(cd "$SANDBOX" && pwd -P)"
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 # The record lookup reads the workspace registry's repository list: a sandbox one, never the
 # operator's live registry (a live richos-hq once resolved a fixture SHA here).
 export RICHOS_WORKSPACES_DIR="$SANDBOX/registry-none"

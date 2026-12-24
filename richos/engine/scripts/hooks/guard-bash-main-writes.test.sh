@@ -30,7 +30,7 @@ CONFIG="$ENGINE_ROOT/orchestration.config"
 : "${PROTECTED_PATHS:=}"
 
 # Build the synthetic main checkout.
-TMPROOT="$(mktemp -d -t guard-bash-main-writes.XXXXXX)"
+TMPROOT="$(mktemp -d -t guard-bash-main-writes.XXXXXX)" && [ -n "$TMPROOT" ] || exit 1
 trap 'rm -rf "$TMPROOT"' EXIT
 mkdir -p "$TMPROOT/scripts/hooks" "$TMPROOT/scripts/lib"
 cp "$SRC_HOOK" "$TMPROOT/scripts/hooks/guard-bash-main-writes.sh"
@@ -194,7 +194,7 @@ run_case "positive-shape: scratchpad->protected flips to BLOCK" 2 \
 
 # --- PROTECTED_PATHS empty -> guard INACTIVE (allow + loud note) ----------
 # The generic engine's sensible-failure contract: unconfigured -> visible no-op.
-EMPTY_ROOT="$(mktemp -d -t guard-bash-empty.XXXXXX)"
+EMPTY_ROOT="$(mktemp -d -t guard-bash-empty.XXXXXX)" && [ -n "$EMPTY_ROOT" ] || exit 1
 mkdir -p "$EMPTY_ROOT/scripts/hooks" "$EMPTY_ROOT/scripts/lib"
 cp "$SRC_HOOK" "$EMPTY_ROOT/scripts/hooks/guard-bash-main-writes.sh"
 chmod +x "$EMPTY_ROOT/scripts/hooks/guard-bash-main-writes.sh"
@@ -218,7 +218,7 @@ rm -rf "$EMPTY_ROOT"
 # --- python3 missing from PATH -> BLOCKED (fail-closed), loud stderr ---
 make_fakebin_no_python3() {
     local dir
-    dir="$(mktemp -d -t fakebin-no-python3.XXXXXX)"
+    dir="$(mktemp -d -t fakebin-no-python3.XXXXXX)" && [ -n "$dir" ] || exit 1
     local tools="cat grep sed cut tr date mkdir git mktemp basename dirname rm ln awk sort uniq wc head tail shasum sha256sum env cp chmod"
     local t p
     for t in $tools; do
@@ -228,7 +228,7 @@ make_fakebin_no_python3() {
     echo "$dir"
 }
 BASH_BIN="$(command -v bash)"
-FAKEBIN="$(make_fakebin_no_python3)"
+FAKEBIN="$(make_fakebin_no_python3)" || exit 1
 NOPY_JSON="$(printf '{"tool_name":"Bash","tool_input":{"command":"cd %s && mkdir %s/foo"}}' "$ROOT" "$FIRST_PROTECTED")"
 NOPY_OUT="$(printf '%s' "$NOPY_JSON" | PATH="$FAKEBIN" "$BASH_BIN" "$HOOK" 2>&1 1>/dev/null)"
 NOPY_RC=$?

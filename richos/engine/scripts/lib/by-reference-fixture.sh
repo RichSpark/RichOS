@@ -57,7 +57,8 @@ fi
 make_sandbox() {
     local sb
     # scratch-exempt: shared setup for exempt by-reference *.test.sh suites; each case removes its fixture.
-    sb="$(cd "$(mktemp -d -t byref.XXXXXX)" && pwd -P)"
+    sb="$(mktemp -d -t byref.XXXXXX)" && [ -n "$sb" ] || return 1
+    sb="$(CDPATH='' cd -- "$sb" && pwd -P)" || return 1
 
     mkdir -p "$sb/engine" "$sb/entity/.claude/agents" "$sb/home/.claude/plugins" "$sb/.claude-plugin"
 

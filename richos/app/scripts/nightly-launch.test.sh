@@ -16,8 +16,8 @@ bad() { FAILS=$((FAILS + 1)); printf '  FAIL  %s\n        %s\n' "$1" "$2"; }
 
 [ "$(uname -s)" = "Darwin" ] || { echo "nightly-launch.test.sh: macOS only (ditto, PlistBuddy, open)"; exit 2; }
 
-SBOX="$(mktemp -d "${TMPDIR:-/tmp}/nightly-launch-test.XXXXXX")" || exit 2
-SBOX="$(cd "$SBOX" && pwd -P)"
+SBOX="$(mktemp -d "${TMPDIR:-/tmp}/nightly-launch-test.XXXXXX")" && [ -n "$SBOX" ] || exit 2
+SBOX="$(CDPATH='' cd -- "$SBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SBOX"' EXIT
 
 # ---------------------------------------------------------------------------------------
@@ -58,7 +58,7 @@ chmod +x "$STUBS"/*
 # make_zip <out.zip> <version> [bundle-id] [extra-top-level-file]
 make_zip() {
   local out="$1" version="$2" id="${3:-com.richos.app}" extra="${4:-}" d
-  d="$(mktemp -d "$SBOX/zip.XXXXXX")"
+  d="$(mktemp -d "$SBOX/zip.XXXXXX")" && [ -n "$d" ] || exit 1
   mkdir -p "$d/RichOS.app/Contents/MacOS"
   printf '#!/bin/sh\n' > "$d/RichOS.app/Contents/MacOS/richos-tauri"
   /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string $id" \

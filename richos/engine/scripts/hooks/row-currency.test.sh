@@ -140,7 +140,7 @@ BASH_BIN="$(command -v bash)"
 
 PASS=0
 FAIL=0
-SCRATCH="$(mktemp -d -t rctest.XXXXXX)"
+SCRATCH="$(mktemp -d -t rctest.XXXXXX)" && [ -n "$SCRATCH" ] || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
@@ -946,7 +946,7 @@ fi
 # ---------------------------------------------------------------------------
 # (j) FAIL-CLOSED conventions
 # ---------------------------------------------------------------------------
-FAKEBIN="$(mktemp -d -t rctest-bin.XXXXXX)"
+FAKEBIN="$(mktemp -d -t rctest-bin.XXXXXX)" && [ -n "$FAKEBIN" ] || exit 1
 for t in bash git grep sed cat mktemp printf head cut tail rm cp awk tr; do
     p="$(command -v "$t" 2>/dev/null)" && ln -sf "$p" "$FAKEBIN/$t" 2>/dev/null
 done
@@ -959,7 +959,7 @@ else
 fi
 rm -rf "$FAKEBIN"
 
-TMPENG="$(mktemp -d -t rctest-eng.XXXXXX)"
+TMPENG="$(mktemp -d -t rctest-eng.XXXXXX)" && [ -n "$TMPENG" ] || exit 1
 mkdir -p "$TMPENG/scripts/hooks" "$TMPENG/scripts/lib"
 cp "$GUARD" "$TMPENG/scripts/hooks/"
 # git-jurisdiction.sh is carried for the same reason seat-jurisdiction.sh is:

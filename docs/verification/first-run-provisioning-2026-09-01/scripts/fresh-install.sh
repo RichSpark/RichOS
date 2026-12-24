@@ -23,7 +23,8 @@ SIM="${1:?usage: fresh-install.sh <throwaway-home> [compiler-source]}"
 SOURCE="${2:-/Users/alex/ab/richos-hq/loro}"
 CARGO="${CARGO:-$HOME/.cargo/bin/cargo}"
 
-rm -rf "$SIM"
+[ ! "$SIM" -ef . ] && [ ! "$SIM" -ef / ] || exit 1
+rm -rf -- "$SIM"
 mkdir -p "$SIM"
 echo "=== a HOME that has never seen RichOS: $SIM ==="
 find "$SIM" -mindepth 1 | head

@@ -10,7 +10,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHECKER="${CHECKER_DIR:-$SCRIPT_DIR}/secret-alerts.py"
 PASS=0; FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/secret-alerts-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/secret-alerts-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 ok()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }

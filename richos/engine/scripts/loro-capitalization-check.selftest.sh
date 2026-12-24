@@ -38,7 +38,8 @@ CORPUS="$SCRIPT_DIR/loro-capitalization.corpus.md"
 
 PASS=0
 FAIL=0
-SANDBOX="$(cd "$(mktemp -d -t loro-caps-selftest.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t loro-caps-selftest.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 required" >&2; exit 1; }

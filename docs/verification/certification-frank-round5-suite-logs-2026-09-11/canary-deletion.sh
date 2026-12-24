@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Is the record canary blind to DELETION? Throwaway CLAUDE_CONFIG_DIR only.
 set -uo pipefail
-SB="$(mktemp -d -t rc-del.XXXXXX)"
+SB="$(mktemp -d -t rc-del.XXXXXX)" && [ -n "$SB" ] || exit 1
 trap 'rm -rf "$SB"' EXIT
 CFG="$SB/cfg"; mkdir -p "$CFG/state" "$CFG/teams/session-aaaaaaaa" "$CFG/teams/session-bbbbbbbb"
 printf 'x\n' > "$CFG/teams/session-aaaaaaaa/worker-events.jsonl"

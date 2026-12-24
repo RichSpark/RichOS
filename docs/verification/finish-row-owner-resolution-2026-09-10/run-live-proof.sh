@@ -37,7 +37,8 @@ ENGINE="${1:?usage: run-live-proof.sh <engine-root> [tag] [agent-id]}"
 TAG="${2:-fixed}"
 WANT="${3:-}"
 
-RUN="$(cd "$(mktemp -d -t live-proof.XXXXXX)" && pwd -P)"
+RUN="$(mktemp -d -t live-proof.XXXXXX)" && [ -n "$RUN" ] || exit 1
+RUN="$(CDPATH='' cd -- "$RUN" && pwd -P)" || exit 1
 mkdir -p "$RUN/tx" "$RUN/teams"
 SID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
 

@@ -3,7 +3,8 @@
 set -uo pipefail
 ENGINE=/Users/alex/ab/richos-wt/frank-fable-cert5/engine
 LP="$ENGINE/scripts/lib/worktree-ledger.py"
-SB="$(cd "$(mktemp -d -t retract-attack.XXXXXX)" && pwd -P)"
+SB="$(mktemp -d -t retract-attack.XXXXXX)" && [ -n "$SB" ] || exit 1
+SB="$(CDPATH='' cd -- "$SB" && pwd -P)" || exit 1
 trap 'rm -rf "$SB"' EXIT
 export RICHOS_WORKTREE_TX_DIR="$SB/tx"
 LEDGER="$SB/ledger.jsonl"

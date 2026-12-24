@@ -28,7 +28,8 @@ ENGINE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 PASS=0
 FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:?}/mutation-focus-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:?}/mutation-focus-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 # Scratch and the scratch ledger inside the sandbox: test data never touches live data,
 # and a fixture engine under the real $TMPDIR would be refused as a copy source.

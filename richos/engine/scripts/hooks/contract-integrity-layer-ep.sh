@@ -168,7 +168,7 @@ run_layer_EP() {
     # In a sandbox that is nobody's repository, so the layer proves the
     # MECHANISM rather than the current state of this tree.
     if [ "$EP_OK" -eq 1 ]; then
-        EP_SB="$(mktemp -d -t ep-canary.XXXXXX)"
+        EP_SB="$(mktemp -d -t ep-canary.XXXXXX)" && [ -n "$EP_SB" ] || exit 1
         mkdir -p "$EP_SB/scripts/hooks"
         {
             printf 'ENTRYPOINTS="one command | scripts/epnew.sh | scripts/epold.sh"\n'

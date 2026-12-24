@@ -1489,10 +1489,11 @@ else
   if [ "$sign_mode" = "developer-id" ]; then
     codesign --force --sign "$wanted" --options runtime --timestamp "$rd_app" || { warn "RichDoctor could not be signed."; exit 1; }
     if [ "${RICHOS_NOTARIZE:-}" = "1" ]; then
-      rd_zip="$(mktemp -d "${TMPDIR:?}/richdoctor-notary.XXXXXX")/RichDoctor.zip"
+      rd_zip_dir="$(mktemp -d "${TMPDIR:?}/richdoctor-notary.XXXXXX")" && [ -n "$rd_zip_dir" ] || exit 1
+      rd_zip="$rd_zip_dir/RichDoctor.zip"
       /usr/bin/ditto -c -k --keepParent "$rd_app" "$rd_zip" || exit 1
       rd_submit="$(release_external xcrun notarytool submit "$rd_zip" "${notary_args[@]}" --wait --output-format json 2>&1 || true)"
-      rm -rf "$(dirname "$rd_zip")"
+      rm -rf "$rd_zip_dir"
       printf '%s\n' "$rd_submit" | sed 's/^/    /'
       if [ "$(printf '%s' "$rd_submit" | sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' | head -1)" != "Accepted" ]; then
         warn "RichDoctor's notarization was not accepted — refusing to carry an un-notarized RichDoctor."
@@ -1928,7 +1929,8 @@ if [ "$sign_mode" = "developer-id" ]; then
     # notarytool takes an archive, not a bundle directory. ditto --keepParent is the
     # form Apple documents; `zip -r` loses symlinks inside frameworks and produces a
     # submission that is rejected for reasons that read like a signing problem.
-    zip_path="$(mktemp -d "${TMPDIR:?}/richos-notary.XXXXXX")/$(basename "$app_bundle" .app).zip"
+    zip_path_dir="$(mktemp -d "${TMPDIR:?}/richos-notary.XXXXXX")" && [ -n "$zip_path_dir" ] || exit 1
+    zip_path="$zip_path_dir/$(basename "$app_bundle" .app).zip"
     say ""
     say "submitting to Apple's notary service via $notary_desc (this waits; minutes, sometimes longer)..."
     if ! /usr/bin/ditto -c -k --keepParent "$app_bundle" "$zip_path"; then
@@ -1937,7 +1939,7 @@ if [ "$sign_mode" = "developer-id" ]; then
     fi
 
     submit_out="$(release_external xcrun notarytool submit "$zip_path" "${notary_args[@]}" --wait --output-format json 2>&1 || true)"
-    rm -rf "$(dirname "$zip_path")"
+    rm -rf "$zip_path_dir"
     printf '%s\n' "$submit_out" | sed 's/^/    /'
 
     sub_status="$(printf '%s' "$submit_out" | sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' | head -1)"

@@ -47,7 +47,7 @@ if [ -z "$bad" ] && [ "$count" -gt 0 ]; then sized=0; else sized=1; fi
 ok "$sized" "all $count pictures are 640 x 400 JPEGs" "$bad"
 
 # The check can fail: a planted copy of the tree with a picture missing, and one with a stray.
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/openings-posters-test.XXXXXX")"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/openings-posters-test.XXXXXX")" && [ -n "$tmp" ] || exit 1
 trap 'rm -rf "$tmp"' EXIT
 plant() { mkdir -p "$tmp/$1/assets/openings/posters"; cp "$ui/openings-catalog.js" "$tmp/$1/"; cp "$ui"/assets/openings/posters/*.jpg "$tmp/$1/assets/openings/posters/"; }
 plant whole

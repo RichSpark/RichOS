@@ -65,7 +65,8 @@ bad() { printf '  FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '        %s\n' "$2
 command -v python3 >/dev/null 2>&1 || { echo "ERROR: needs python3" >&2; exit 1; }
 command -v git     >/dev/null 2>&1 || { echo "ERROR: needs git" >&2; exit 1; }
 
-SANDBOX="$(cd "$(mktemp -d -t protectedref.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t protectedref.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 # THE STORE IS SANDBOXED, AND THAT IS NOT TIDINESS. Without this export every

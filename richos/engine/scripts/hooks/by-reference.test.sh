@@ -31,7 +31,7 @@ echo ""
 #     installation is genuinely green; a suite whose baseline is already red
 #     proves its mutations changed nothing.
 # ---------------------------------------------------------------------------
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 run_probe "$SB"
 if [ "$RC" -eq 0 ]; then
     ok "0a.baseline-correct-install-is-green"
@@ -81,13 +81,13 @@ rm -rf "$SB"
 # ---------------------------------------------------------------------------
 # BR1 — the plugin manifest
 # ---------------------------------------------------------------------------
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 rm -f "$SB/engine/.claude-plugin/plugin.json"
 run_probe "$SB"
 expect_only_layer_failed "1a.BR1-missing-plugin-manifest" "BR1" "plugin manifest MISSING"
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 printf '{ "displayName": "no name here" }\n' >"$SB/engine/.claude-plugin/plugin.json"
 run_probe "$SB"
 expect_only_layer_failed "1b.BR1-manifest-without-a-name" "BR1" 'has no "name"'
@@ -96,7 +96,7 @@ rm -rf "$SB"
 # ---------------------------------------------------------------------------
 # BR2 — the plugin hook table
 # ---------------------------------------------------------------------------
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 rm -f "$SB/engine/hooks/hooks.json"
 run_probe "$SB"
 expect_only_layer_failed "2a.BR2-missing-hook-table" "BR2" "plugin hook table MISSING"
@@ -104,7 +104,7 @@ rm -rf "$SB"
 
 # A guard silently dropped from the table. Every byte of it is still on disk and
 # still correct — and it never runs. This is the shape of the regression.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/hooks/hooks.json" <<'PY'
 import json, sys
 p = sys.argv[1]
@@ -127,7 +127,7 @@ rm -rf "$SB"
 # testing something it had never meant to test. An index is a second, invisible
 # inventory of the chain order; a name is the property the case is actually
 # about.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/hooks/hooks.json" <<'PY'
 import copy, json, sys
 p = sys.argv[1]
@@ -160,7 +160,7 @@ rm -rf "$SB"
 # unwatched second surface this whole library exists to prevent. Duplicating a
 # rule line runs that rule twice per tool call, which is the additive-merge
 # double-fire wearing a different hat.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/scripts/hooks/dispatch-pretooluse.manifest" <<'PY'
 import sys
 p = sys.argv[1]
@@ -184,7 +184,7 @@ rm -rf "$SB"
 # stops running, and it must arrive here as NOT registered, exactly as a guard
 # deleted from hooks.json used to. This is the case that makes the manifest
 # safe to be a registration surface at all.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/scripts/hooks/dispatch-pretooluse.manifest" <<'PY'
 import sys
 p = sys.argv[1]
@@ -209,7 +209,7 @@ rm -rf "$SB"
 # scripts/lib/registered-hooks.sh): the four structural gates come first, in
 # order, and the policy tail is deliberately unconstrained. A reversed chain
 # violates it at position 1, which is what this case asserts by name.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/hooks/hooks.json" <<'PY'
 import json, sys
 p = sys.argv[1]

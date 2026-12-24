@@ -122,7 +122,7 @@ BASH_BIN="$(command -v bash)"
 
 PASS=0
 FAIL=0
-SCRATCH="$(mktemp -d -t pubtest-scratch.XXXXXX)"
+SCRATCH="$(mktemp -d -t pubtest-scratch.XXXXXX)" && [ -n "$SCRATCH" ] || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
@@ -247,7 +247,7 @@ EOF
 # a gitignored private/ tree holding the transcript the corpus is built from.
 make_sandbox() {
     local sb
-    sb="$(mktemp -d -t pubtest.XXXXXX)"
+    sb="$(mktemp -d -t pubtest.XXXXXX)" && [ -n "$sb" ] || exit 1
     git -C "$sb" init -q
     git -C "$sb" config user.email t@example.com
     git -C "$sb" config user.name T
@@ -327,7 +327,7 @@ SRT="$(make_srt | tf)"
 # ---------------------------------------------------------------------------
 # (a) STAND-DOWN — the precision floor.
 # ---------------------------------------------------------------------------
-NODECL="$(mktemp -d -t pubtest-nodecl.XXXXXX)"
+NODECL="$(mktemp -d -t pubtest-nodecl.XXXXXX)" && [ -n "$NODECL" ] || exit 1
 git -C "$NODECL" init -q
 mkdir -p "$NODECL/docs"
 write_case "undeclared repo: a transcript writes cleanly" 0 Write "$NODECL/docs/t.txt" "$NODECL" "$TRANSCRIPT"
@@ -335,7 +335,7 @@ write_case "a path in no repository at all is untouched"  0 Write "/tmp/pubtest-
 commit_case "undeclared repo: commit untouched" 0 "$NODECL"
 rm -rf "$NODECL"
 
-SB="$(make_default_sandbox)"
+SB="$(make_default_sandbox)" || exit 1
 
 # ---------------------------------------------------------------------------
 # (b) THE REAL FAILURE — both detectors, across every tool shape.
@@ -426,7 +426,7 @@ write_case "same transcript, gitignored destination" 0 Write "$SB/private/new.tr
 # ---------------------------------------------------------------------------
 # (e) ALLOWLIST — the only sanctioned way through, and it is committed.
 # ---------------------------------------------------------------------------
-SB_AL="$(make_sandbox 'PRIVATE_RECORD="rec"' 'PRIVATE_SOURCES="private"' 'ALLOWLIST="docs/sanctioned"')"
+SB_AL="$(make_sandbox 'PRIVATE_RECORD="rec"' 'PRIVATE_SOURCES="private"' 'ALLOWLIST="docs/sanctioned"')" || exit 1
 write_case "allowlisted prefix writes cleanly" 0 Write "$SB_AL/docs/sanctioned/t.txt" "$SB_AL" "$TRANSCRIPT"
 write_case "a sibling path is NOT allowlisted"  2 Write "$SB_AL/docs/other/t.txt"     "$SB_AL" "$TRANSCRIPT"
 rm -rf "$SB_AL"
@@ -436,28 +436,28 @@ rm -rf "$SB_AL"
 # ---------------------------------------------------------------------------
 HELLO="$(printf 'hello world, nothing private here at all\n' | tf)"
 
-SB_BAD="$(make_sandbox 'PRIVATE_SOURCES="private"' 'MIN_QUOTE_WORDZ=10')"
+SB_BAD="$(make_sandbox 'PRIVATE_SOURCES="private"' 'MIN_QUOTE_WORDZ=10')" || exit 1
 write_case "unknown key BLOCKS"           2             Write "$SB_BAD/src/a.js" "$SB_BAD" "$HELLO"
 msg_case  "unknown key names the typo"    "MIN_QUOTE_WORDZ" Write "$SB_BAD/src/a.js" "$SB_BAD" "$HELLO"
 rm -rf "$SB_BAD"
 
-SB_BAD="$(make_sandbox 'PRIVATE_SOURCES="private"' 'this is not a setting')"
+SB_BAD="$(make_sandbox 'PRIVATE_SOURCES="private"' 'this is not a setting')" || exit 1
 write_case "a non KEY=value line BLOCKS" 2 Write "$SB_BAD/src/a.js" "$SB_BAD" "$HELLO"
 rm -rf "$SB_BAD"
 
-SB_BAD="$(make_sandbox 'PRIVATE_SOURCES="private"' 'MIN_QUOTE_WORDS=3')"
+SB_BAD="$(make_sandbox 'PRIVATE_SOURCES="private"' 'MIN_QUOTE_WORDS=3')" || exit 1
 write_case "a threshold below the measured floor BLOCKS" 2 Write "$SB_BAD/src/a.js" "$SB_BAD" "$HELLO"
 rm -rf "$SB_BAD"
 
 # A "private source" that is itself published is not a private source.
-SB_BAD="$(make_sandbox 'PRIVATE_SOURCES="docs"')"
+SB_BAD="$(make_sandbox 'PRIVATE_SOURCES="docs"')" || exit 1
 write_case "PRIVATE_SOURCES pointing at a TRACKED tree BLOCKS" 2 Write "$SB_BAD/src/a.js" "$SB_BAD" "$HELLO"
 msg_case  "and says why"                        "NOT gitignored" Write "$SB_BAD/src/a.js" "$SB_BAD" "$HELLO"
 rm -rf "$SB_BAD"
 
 # A declared source that is simply not on this machine is SKIPPED, not broken —
 # and the refusal says so, so a block never overstates its own coverage.
-SB_ABS="$(make_sandbox 'PRIVATE_RECORD="rec"' 'PRIVATE_SOURCES="private ../not-cloned-anywhere"')"
+SB_ABS="$(make_sandbox 'PRIVATE_RECORD="rec"' 'PRIVATE_SOURCES="private ../not-cloned-anywhere"')" || exit 1
 write_case "an absent declared source is skipped, not broken" 0 Write "$SB_ABS/src/a.js" "$SB_ABS" "$HELLO"
 msg_case  "and a refusal names what it skipped" "not present on this machine" Write "$SB_ABS/docs/t.txt" "$SB_ABS" "$TRANSCRIPT"
 rm -rf "$SB_ABS"
@@ -469,7 +469,7 @@ rm -rf "$SB_ABS"
 # refused commit leaves residue in the index, and a case that passes because of
 # leftover state is a case asserting something other than its own name.
 # ---------------------------------------------------------------------------
-SB_C="$(make_default_sandbox)"
+SB_C="$(make_default_sandbox)" || exit 1
 git -C "$SB_C" add -A >/dev/null 2>&1
 sandbox_commit "$SB_C" base
 commit_case "a clean tree commits"                    0 "$SB_C"
@@ -482,7 +482,7 @@ rm -rf "$SB_C"
 
 # cp — exactly how the 137 generated asset files arrived. No Write tool
 # involved, so the write guard never sees this at all.
-SB_C="$(make_default_sandbox)"
+SB_C="$(make_default_sandbox)" || exit 1
 git -C "$SB_C" add -A >/dev/null 2>&1
 sandbox_commit "$SB_C" base
 mkdir -p "$SB_C/docs/assets"
@@ -492,7 +492,7 @@ commit_case "cp of a generated transcript is refused at commit" 2 "$SB_C"
 rm -rf "$SB_C"
 
 # git mv out of the ignored tree into a tracked one.
-SB_C="$(make_default_sandbox)"
+SB_C="$(make_default_sandbox)" || exit 1
 git -C "$SB_C" add -A >/dev/null 2>&1
 sandbox_commit "$SB_C" base
 git -C "$SB_C" add -f private/recording.transcript.txt >/dev/null 2>&1
@@ -504,7 +504,7 @@ rm -rf "$SB_C"
 # `-m` text containing "-a" must not be read as a `-a` commit: doing so would
 # drag every unstaged modification into the scan and refuse a commit over a
 # file the author was not committing.
-SB_C="$(make_default_sandbox)"
+SB_C="$(make_default_sandbox)" || exit 1
 git -C "$SB_C" add -A >/dev/null 2>&1
 sandbox_commit "$SB_C" base
 cp "$SB_C/private/recording.transcript.txt" "$SB_C/docs/dirty.txt"
@@ -519,7 +519,7 @@ commit_case "a real -a commit DOES see the modified tracked file" 2 "$SB_C" \
 rm -rf "$SB_C"
 
 # A binary blob must never be handed to the text scanner.
-SB_C="$(make_default_sandbox)"
+SB_C="$(make_default_sandbox)" || exit 1
 git -C "$SB_C" add -A >/dev/null 2>&1
 sandbox_commit "$SB_C" base
 printf 'PK\003\004\000\000\000\000binary' > "$SB_C/docs/thing.bin"
@@ -548,7 +548,7 @@ new_dir_of_speech() { # <sandbox>
     make_transcript > "$1/docs/session-notes/part2.txt"
 }
 
-SB_S="$(make_default_sandbox)"
+SB_S="$(make_default_sandbox)" || exit 1
 git -C "$SB_S" add -A >/dev/null 2>&1
 sandbox_commit "$SB_S" base
 
@@ -600,7 +600,7 @@ make_transcript > "$SB_S/private/second.transcript.txt"
 commit_case "CONTROL: git add -A does not drag in the gitignored private tree" 0 "$SB_S" \
     "git -C $SB_S add -A && git -C $SB_S commit -m ordinary"
 
-SB_OTHER="$(make_default_sandbox)"
+SB_OTHER="$(make_default_sandbox)" || exit 1
 new_dir_of_speech "$SB_OTHER"
 commit_case "CONTROL: a git add in ANOTHER repository does not widen this scan" 0 "$SB_S" \
     "git -C $SB_OTHER add -A && git -C $SB_S commit -m unrelated"
@@ -639,7 +639,7 @@ json.dump({"min_speech_lines": 8, "min_quote_words": 10,
     if [ "$got" = "$want" ]; then ok "$name"; else bad "$name (expected $want, got '$got')"; fi
 }
 
-SB_D="$(make_default_sandbox)"
+SB_D="$(make_default_sandbox)" || exit 1
 new_dir_of_speech "$SB_D"
 scan_case "the scanner handed a DIRECTORY expands it and blocks" \
     BLOCK "$SB_D" "$SB_D/docs/session-notes" "docs/session-notes/"
@@ -672,7 +672,7 @@ rm -rf "$SB_D"
 # that blocked LICENSE files, .gitignore, package.json and a brief the
 # declaration itself names as deliberately public.
 # ---------------------------------------------------------------------------
-SB_CL="$(make_default_sandbox)"
+SB_CL="$(make_default_sandbox)" || exit 1
 WORDS_A="$(make_speech_lines 40 30 7 | tf)"      # the recording
 WORDS_B="$(make_speech_lines 12 30 91 | tf)"     # only in the second rendering
 make_long_transcript < "$WORDS_A" > "$SB_CL/private/long.transcript.txt"
@@ -736,7 +736,7 @@ rm -rf "$SB_CL"
 # and admitting mixed documents on weak evidence is what once put engineering
 # boilerplate into the private corpus and blocked LICENSE files.
 # ---------------------------------------------------------------------------
-SB_MP="$(make_default_sandbox)"
+SB_MP="$(make_default_sandbox)" || exit 1
 mkdir -p "$SB_MP/private/recordings"
 # The media fixtures are never read — only their NAMES are — so a few bytes of
 # ASCII stand in for audio and nothing here carries a recording.
@@ -816,7 +816,7 @@ rm -rf "$SB_MP"
 # scanner reports what it examined, so a green run cannot mean "every case
 # passed because the corpus was empty" — which is the very failure under test.
 # ---------------------------------------------------------------------------
-SB_V="$(make_sandbox "$(default_declaration)")"
+SB_V="$(make_sandbox "$(default_declaration)")" || exit 1
 rm -f "$SB_V/private/recording.transcript.txt"
 make_speech_lines 30 30 2024 > "$SB_V/private/ordinary-engineering-notes.md"
 
@@ -843,13 +843,13 @@ rm -rf "$SB_V"
 # The sanctioned way through is committed and diffable, like ALLOWLIST and
 # unlike an in-prompt token — the failure being fixed here was in-the-moment
 # judgment, so there is no in-the-moment override.
-SB_VE="$(make_sandbox "$(default_declaration)" 'CORPUS_MAY_BE_EMPTY=1')"
+SB_VE="$(make_sandbox "$(default_declaration)" 'CORPUS_MAY_BE_EMPTY=1')" || exit 1
 rm -f "$SB_VE/private/recording.transcript.txt"
 write_case "CORPUS_MAY_BE_EMPTY=1 is the committed way through" 0 Write \
     "$SB_VE/docs/anything.md" "$SB_VE" "$HELLO"
 rm -rf "$SB_VE"
 
-SB_VB="$(make_sandbox "$(default_declaration)" 'CORPUS_MAY_BE_EMPTY=maybe')"
+SB_VB="$(make_sandbox "$(default_declaration)" 'CORPUS_MAY_BE_EMPTY=maybe')" || exit 1
 write_case "a non-boolean CORPUS_MAY_BE_EMPTY is BROKEN" 2 Write \
     "$SB_VB/docs/anything.md" "$SB_VB" "$HELLO"
 msg_case "  ... and it says so by name" "CORPUS_MAY_BE_EMPTY must be 0 or 1" \
@@ -861,7 +861,7 @@ rm -rf "$SB_VB"
 # produces for free, so the suite also asserts the scan looked at something:
 # the scanner reports its corpus size on the last line of every completed
 # analysis, and these two cases read it.
-SB_OR="$(make_default_sandbox)"
+SB_OR="$(make_default_sandbox)" || exit 1
 scan_corpus_trailer() { # <sources-dir> <content-file> -> "files<TAB>words"
     local job
     job="$(mktemp "$SCRATCH/job.XXXXXX")"
@@ -922,7 +922,7 @@ echo "--- private by identity ---"
 IDENT_NOTE_REL="private/note-about-a-typeface.md"
 make_identity_sandbox() {
     local sb line l
-    sb="$(make_default_sandbox)"
+    sb="$(make_default_sandbox)" || exit 1
     printf '# Wordmark\n\nDrawn in Example Sans Display, licensed to nobody.\n' \
         > "$sb/$IDENT_NOTE_REL"
     line="$(python3 "$ENGINE_ROOT/scripts/lib/publication-boundary.py" \
@@ -1076,7 +1076,7 @@ rm -rf "$SB_ID2"
 # ... and every OTHER key refuses a second occurrence, because last-line-wins
 # would silently drop the first and an operator who wrote both believes both.
 HELLO_ID="$(printf 'hello world\n' | tf)"
-SB_DUP="$(make_sandbox "$(default_declaration)" 'PRIVATE_SOURCES="private"')"
+SB_DUP="$(make_sandbox "$(default_declaration)" 'PRIVATE_SOURCES="private"')" || exit 1
 write_case "a key set twice is BROKEN, not last-line-wins" 2 Write \
     "$SB_DUP/docs/anything.md" "$SB_DUP" "$HELLO_ID"
 msg_case "  ... and it names the key" "'PRIVATE_SOURCES' is set more than once" \
@@ -1092,7 +1092,7 @@ for bad_entry in \
     'PRIVATE_FILES="zz7384288415b5f49551594b09dbb7d0ea076526852d599e23c1bb776bd7d300:x.md"' \
     'PRIVATE_FILES="ac7384288415b5f49551594b09dbb7d0ea076526852d599e23c1bb776bd7d300:"'
 do
-    SB_BAD="$(make_sandbox "$(default_declaration)" "$bad_entry")"
+    SB_BAD="$(make_sandbox "$(default_declaration)" "$bad_entry")" || exit 1
     write_case "malformed PRIVATE_FILES is BROKEN: $bad_entry" 2 Write \
         "$SB_BAD/docs/anything.md" "$SB_BAD" "$HELLO_ID"
     msg_case "  ... and the refusal names PRIVATE_FILES" "PRIVATE_FILES entry" \
@@ -1137,7 +1137,7 @@ fi
 # Seated on a sandbox copy of the adoption, never the engine: an unreadable payload appends a
 # line to <entity>/.claude/state/unevaluated-payloads.log (ci-shard.sh STATE-WRITTEN, 2026-10-05).
 . "$SCRIPT_DIR/../lib/entity-sandbox.sh"
-ENT_MALFORMED="$(entity_sandbox "$ENGINE_ROOT")"
+ENT_MALFORMED="$(entity_sandbox "$ENGINE_ROOT")" || exit 1
 rc=0; printf 'not json at all' | RICHOS_ENTITY_ROOT="$ENT_MALFORMED" "$WRITE_HOOK" >/dev/null 2>&1 || rc=$?
 rm -rf "$ENT_MALFORMED"
 if [ "$rc" -eq 0 ]; then ok "malformed payload fails OPEN (sibling convention)"
@@ -1153,14 +1153,14 @@ else bad "non-write tool should pass, got $rc"; fi
 # exit 127 — a different failure wearing the right exit code.
 make_fakebin_no_python3() {
     local dir t p
-    dir="$(mktemp -d -t pubtest-nopy.XXXXXX)"
+    dir="$(mktemp -d -t pubtest-nopy.XXXXXX)" && [ -n "$dir" ] || exit 1
     for t in cat grep sed cut tr mkdir git mktemp basename dirname rm ln awk sort uniq wc head tail env; do
         p="$(command -v "$t" 2>/dev/null || true)"
         [ -n "$p" ] && ln -sf "$p" "$dir/$t"
     done
     printf '%s' "$dir"
 }
-FAKEBIN="$(make_fakebin_no_python3)"
+FAKEBIN="$(make_fakebin_no_python3)" || exit 1
 rc=0
 out="$(printf '{}' | PATH="$FAKEBIN" "$BASH_BIN" "$WRITE_HOOK" 2>&1 >/dev/null)" || rc=$?
 if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qF 'python3'; then
@@ -1178,7 +1178,7 @@ fi
 rm -rf "$FAKEBIN"
 
 # The predicate library must be present, and its absence must be LOUD.
-TMPENG="$(mktemp -d -t pubtest-eng.XXXXXX)"
+TMPENG="$(mktemp -d -t pubtest-eng.XXXXXX)" && [ -n "$TMPENG" ] || exit 1
 mkdir -p "$TMPENG/scripts/hooks" "$TMPENG/scripts/lib"
 cp "$WRITE_HOOK" "$TMPENG/scripts/hooks/"
 cp "$ENGINE_ROOT/scripts/lib/resolve-roots.sh" "$ENGINE_ROOT/scripts/lib/resolve-main-checkout.sh" "$ENGINE_ROOT/scripts/lib/seat-jurisdiction.sh" "$TMPENG/scripts/lib/"
@@ -1203,7 +1203,7 @@ rm -rf "$TMPENG"
 # file and then decided nothing would satisfy any test that only asked whether
 # the file was found — and a stood-down publication guard is byte-identical, at
 # every place an operator looks, to one that is working.
-SBG="$(make_default_sandbox)"
+SBG="$(make_default_sandbox)" || exit 1
 mkdir -p "$SBG/.richos"
 mv "$SBG/.publication-boundary" "$SBG/.richos/publication-boundary"
 write_case "grouped declaration: a transcript is still REFUSED" 2 Write "$SBG/docs/t.txt" "$SBG" "$TRANSCRIPT"
@@ -1264,7 +1264,7 @@ PUBLIC_LINE="the runner stopped every check it started and kept each log beside 
 NEW_PRIVATE="okay so the thing I wanted to walk through today is the migration"
 make_published_sandbox() {  # a repo whose origin/main carries PUBLIC_LINE in src/runner.sh
     local sb
-    sb="$(make_default_sandbox)"
+    sb="$(make_default_sandbox)" || exit 1
     # The private record quotes the public line: one more speaker line of the
     # recording, assembled at run time like every fixture here.
     printf '%s00%s59%s %s%s %s\n' '[' ':' ']' "Dana" ':' "$PUBLIC_LINE" >> "$sb/private/recording.transcript.txt"
@@ -1361,7 +1361,7 @@ done
 DI_ID="ZZDEVSERIAL0042"
 DI_LIST="$SCRATCH/device-identifiers"
 printf '# synthetic test device\n%s\n' "$DI_ID" > "$DI_LIST"
-SB_DI="$(make_default_sandbox)"
+SB_DI="$(make_default_sandbox)" || exit 1
 di_commit() { # <name> <expect-rc> <list-file> [needle-in-stderr]
     local out rc
     out="$(bash_payload "git -C $SB_DI commit -m msg" "$SB_DI" \
@@ -1433,7 +1433,7 @@ MF_RAM_BYTES="$(/usr/sbin/sysctl -n hw.memsize 2>/dev/null || awk '/^MemTotal:/ 
 if printf '%s' "$MF_RAM_BYTES" | grep -qE '^[0-9]+$'; then
     MF_RAM_MB=$((MF_RAM_BYTES / 1048576))
     MF_OTHER_MB=$((MF_RAM_MB + 1536))   # synthetic: never this host's size
-    SB_MF="$(make_default_sandbox)"
+    SB_MF="$(make_default_sandbox)" || exit 1
     mkdir -p "$SB_MF/tests" "$SB_MF/src"
     mf_commit() { # <name> <expect-rc> [needle-in-stderr]
         local out rc

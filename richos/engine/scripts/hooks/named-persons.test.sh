@@ -86,7 +86,7 @@ unset CLAUDE_PROJECT_DIR
 
 PASS=0
 FAIL=0
-SCRATCH="$(mktemp -d "${TMPDIR:?}/nptest.XXXXXX")"
+SCRATCH="$(mktemp -d "${TMPDIR:?}/nptest.XXXXXX")" && [ -n "$SCRATCH" ] || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
@@ -131,7 +131,7 @@ fi
 # --- sandboxes --------------------------------------------------------------
 make_repo() { # <declare-boundary: yes|no>
     local sb
-    sb="$(mktemp -d "$SCRATCH/repo.XXXXXX")"
+    sb="$(mktemp -d "$SCRATCH/repo.XXXXXX")" && [ -n "$sb" ] || exit 1
     git -C "$sb" init -q
     git -C "$sb" config user.email t@example.com
     git -C "$sb" config user.name T
@@ -147,8 +147,8 @@ make_repo() { # <declare-boundary: yes|no>
     printf '%s' "$sb"
 }
 
-SB="$(make_repo yes)"      # publication-bound
-SB_NO="$(make_repo no)"    # not publication-bound
+SB="$(make_repo yes)" || exit 1      # publication-bound
+SB_NO="$(make_repo no)" || exit 1    # not publication-bound
 
 write_payload() { # <tool> <file_path> <cwd> <content>
     NP_T="$1" NP_F="$2" NP_C="$3" NP_S="$4" python3 -c '

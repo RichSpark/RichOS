@@ -98,7 +98,8 @@ verdict() {
 }
 
 # --- the sandbox ------------------------------------------------------------
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ws-fourteen.XXXXXX")" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/ws-fourteen.XXXXXX")" && [ -n "$T" ] || exit 1
+T="$(CDPATH='' cd -- "$T" && pwd -P)" || exit 1
 SESS_PIDS=()
 FIXTURE_PIDS=()
 cleanup() {

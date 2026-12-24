@@ -117,8 +117,8 @@ export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
 # REASON: the tampered archive was "refused" by an app that had not looked at it.
 # Resolving the path removes the symlink and the guard is satisfied. It is also a
 # real fact about where an installed RichOS may live.
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/richos-updater-e2e.XXXXXX")"
-WORK="$(cd "$WORK" && pwd -P)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/richos-updater-e2e.XXXXXX")" && [ -n "$WORK" ] || exit 1
+WORK="$(CDPATH='' cd -- "$WORK" && pwd -P)" || exit 1
 SERVE="$WORK/serve"
 TEST_HOME="$WORK/home"
 INSTALLED="$TEST_HOME/Applications"

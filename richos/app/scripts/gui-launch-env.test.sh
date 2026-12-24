@@ -44,7 +44,8 @@ LAUNCH_LIB="${GUI_LAUNCH_LIB:-$DIR/lib/gui-launch.sh}"
 
 # Canonical, as gui-boot.test.sh makes its own: the product refuses a home that is not its
 # own realpath, and macOS's temporary folder sits behind the /var symlink.
-TMP="$(cd "$(mktemp -d -t gui-launch-env.XXXXXX)" && pwd -P)"
+TMP="$(mktemp -d -t gui-launch-env.XXXXXX)" && [ -n "$TMP" ] || exit 1
+TMP="$(CDPATH='' cd -- "$TMP" && pwd -P)" || exit 1
 GUI_LAUNCHED_PIDS="$TMP/launched.pids"
 export GUI_LAUNCHED_PIDS
 : > "$GUI_LAUNCHED_PIDS"

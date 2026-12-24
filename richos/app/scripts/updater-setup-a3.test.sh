@@ -28,7 +28,7 @@ set -uo pipefail
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUITE="$SRC_DIR/updater-setup.test.sh"
 
-TMP="$(mktemp -d -t updater-setup-a3.XXXXXX)"
+TMP="$(mktemp -d -t updater-setup-a3.XXXXXX)" && [ -n "$TMP" ] || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0; FAIL=0

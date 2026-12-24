@@ -185,7 +185,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REAPER="$SCRIPT_DIR/scratch-reaper.sh"
 
 PASS=0; FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/scratch-reaper-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/scratch-reaper-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 # --apply also collects test simulators and emulators (scripts/lib/testdevices.py),
 # and most worlds here keep the real HOME. So every run is handed a simulator
 # list with nothing in it and an empty Android cache root: this suite must never

@@ -38,7 +38,8 @@ CHECK="$HERE/gui-boot-launch-lines.py"
 MAIN="$APP/src-tauri/src/main.rs"
 RULES="$HERE/gui-boot.test.sh"
 LIST="$HERE/gui-boot-launch-lines.unaccounted"
-SCRATCH="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gui-boot-lines-test.XXXXXX")" && pwd -P)"
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/gui-boot-lines-test.XXXXXX")" && [ -n "$SCRATCH" ] || exit 1
+SCRATCH="$(CDPATH='' cd -- "$SCRATCH" && pwd -P)" || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 PASS=0; FAIL=0
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }

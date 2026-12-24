@@ -52,7 +52,7 @@ say() { [ "$VERBOSE" -eq 1 ] && printf '\n----- %s -----\n%s\n' "$1" "$2"; retur
 # Do not "simplify" this back to a bare mktemp, and do not try to arrange it via
 # TMPDIR: macOS `mktemp -d -t` ignores TMPDIR outright, which is how rd1's own
 # first reproduction came out invalid and was discarded.
-SANDBOX_REAL="$(mktemp -d -t inflight-notify.XXXXXX)"
+SANDBOX_REAL="$(mktemp -d -t inflight-notify.XXXXXX)" && [ -n "$SANDBOX_REAL" ] || exit 1
 SANDBOX="${SANDBOX_REAL}.link"
 ln -s "$SANDBOX_REAL" "$SANDBOX"
 trap 'rm -f "$SANDBOX"; rm -rf "$SANDBOX_REAL"' EXIT
@@ -844,7 +844,7 @@ unset INFLIGHT_TRANSCRIPT
 # silent loss, so 12a cannot pass by the merge being trivial for some other
 # reason.
 # ==========================================================================
-MERGE_REPO="$(mktemp -d -t inflight-merge.XXXXXX)"
+MERGE_REPO="$(mktemp -d -t inflight-merge.XXXXXX)" && [ -n "$MERGE_REPO" ] || exit 1
 git -C "$MERGE_REPO" init -q -b main 2>/dev/null || { git init -q "$MERGE_REPO"; git -C "$MERGE_REPO" checkout -q -b main 2>/dev/null; }
 printf 'seed\n' > "$MERGE_REPO/seed.txt"
 git -C "$MERGE_REPO" add -A >/dev/null 2>&1

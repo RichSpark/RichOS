@@ -14,7 +14,8 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
 
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/tree-witness.XXXXXX")" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/tree-witness.XXXXXX")" && [ -n "$T" ] || exit 1
+T="$(CDPATH='' cd -- "$T" && pwd -P)" || exit 1
 trap 'rm -rf "$T"' EXIT
 
 mkdir -p "$T/full/sub" "$T/empty"

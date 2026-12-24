@@ -60,7 +60,7 @@ HOOK="$SCRIPT_DIR/verify-agent-prompt.sh"
 
 PASS=0
 FAIL=0
-SANDBOX="$(mktemp -d -t verify-agent-prompt-test.XXXXXX)"
+SANDBOX="$(mktemp -d -t verify-agent-prompt-test.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 # Sandbox repo root: an existing agent def for the agent-not-found positive case.
@@ -112,7 +112,7 @@ run_case() {
 # Mirrors the automation QA's fail-open repro (PATH lacking python3).
 make_fakebin_no_python3() {
     local dir
-    dir="$(mktemp -d -t fakebin-no-python3.XXXXXX)"
+    dir="$(mktemp -d -t fakebin-no-python3.XXXXXX)" && [ -n "$dir" ] || exit 1
     local tools="cat grep sed cut tr date mkdir git mktemp basename dirname rm ln awk sort uniq wc head tail shasum sha256sum env"
     local t p
     for t in $tools; do
@@ -542,7 +542,7 @@ rm -f "$MUTANT_HOOK"
 # --- python3 missing from PATH -> BLOCKS (fail-closed), loud stderr ---
 # Mirrors the automation QA's repro: with no python3 resolvable on PATH, the gate must
 # refuse (non-zero exit) rather than silently no-op'ing every check.
-FAKEBIN="$(make_fakebin_no_python3)"
+FAKEBIN="$(make_fakebin_no_python3)" || exit 1
 NOPY_JSON="$(json_agent 'Use the Agent tool to spawn agents for each module.')"
 NOPY_OUT="$(printf '%s' "$NOPY_JSON" \
   | PATH="$FAKEBIN" \

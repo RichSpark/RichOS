@@ -42,7 +42,7 @@ front() {
 
 HOMEDIR=""
 if [ -z "$REAL_HOME" ]; then
-  HOMEDIR="$(mktemp -d -t richos-real-launch.XXXXXX)"
+  HOMEDIR="$(mktemp -d -t richos-real-launch.XXXXXX)" && [ -n "$HOMEDIR" ] || exit 1
 fi
 
 {

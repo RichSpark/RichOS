@@ -51,7 +51,7 @@ if [ -n "$FILTER" ] && [ -z "${RUN_TESTS_FILTERED:-}" ]; then
   ' "${BASH_SOURCE[0]}") "$FILTER"
 fi
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/testvm-tests.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/testvm-tests.XXXXXX")" && [ -n "$TMP" ] || exit 1
 # §54: this scratch directory goes however this script ends — pass, fail, or
 # an interrupt from a keyboard.
 #
@@ -133,7 +133,7 @@ t "node name: a bare VM name gets the richos-test- prefix reap.sh looks for"
 t_done
 
 t "audio: a running guest that booted with host audio is refused to a --no-audio run (review 2230466e, finding 2)"
-  st="$(mktemp -d)"; echo on > "$st/audio"
+  st="$(mktemp -d)" && [ -n "$st" ] || exit 1; echo on > "$st/audio"
   out="$(guest_audio_reusable "$st" off)"; no $? "reuse of an audio-on guest for audio off"
   has "$out" "stop it (stop.sh) and boot it again"
   rm -f "$st/audio"

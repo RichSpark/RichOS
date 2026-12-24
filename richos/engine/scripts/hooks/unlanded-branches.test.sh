@@ -97,7 +97,8 @@ bad() { printf '  FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '        %s\n' "$2
 command -v python3 >/dev/null 2>&1 || { echo "ERROR: needs python3" >&2; exit 1; }
 command -v git     >/dev/null 2>&1 || { echo "ERROR: needs git" >&2; exit 1; }
 
-SANDBOX="$(cd "$(mktemp -d -t unlanded.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t unlanded.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export CLAUDE_CONFIG_DIR="$SANDBOX/claude"
 mkdir -p "$CLAUDE_CONFIG_DIR/state"

@@ -44,7 +44,7 @@ turn_end_in() { # <session> <session id>: the Stop hook with a session id, so it
 
 ofx_init || exit 1
 . "$ENGINE_ROOT/scripts/lib/entity-sandbox.sh"
-T9_ENT="$(entity_sandbox "$ENGINE_ROOT")"
+T9_ENT="$(entity_sandbox "$ENGINE_ROOT")" || exit 1
 trap 'ofx_cleanup; rm -rf "$T9_ENT"' EXIT
 ofx_repo r; R="$OFX_R"
 ofx_install "$R" >/dev/null 2>&1 && ofx_on "$R" >/dev/null 2>&1

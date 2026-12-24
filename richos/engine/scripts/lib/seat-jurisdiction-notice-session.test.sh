@@ -3,7 +3,7 @@
 # LIB_DIR overrides which copy of seat-jurisdiction.sh is tested.
 set -uo pipefail
 D="${LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-export TMPDIR; TMPDIR="$(mktemp -d)"; trap 'rm -rf "$TMPDIR"' EXIT
+export TMPDIR; TMPDIR="$(mktemp -d)" && [ -n "$TMPDIR" ] || exit 1; trap 'rm -rf "$TMPDIR"' EXIT
 # shellcheck disable=SC1091
 . "$D/seat-jurisdiction.sh"
 CLAUDE_SESSION_ID=s1 _sj_once k || { echo "FAIL P5-65: s1 first"; exit 1; }

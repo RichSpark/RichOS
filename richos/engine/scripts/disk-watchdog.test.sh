@@ -136,7 +136,8 @@ bad() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }
 [ -f "$WD" ] || { echo "FATAL: missing $WD" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 required" >&2; exit 1; }
 
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/disk-watchdog-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/disk-watchdog-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 echo "=== disk-watchdog tests ==="
@@ -1217,10 +1218,14 @@ fi
 KEPT_ROWS='{"scope": "/v/ab/worktrees", "class": "codex-worktree", "condition": "main-unreadable", "count": 1, "bytes": 0, "identity": "aaaa", "cause": "1 undecided codex-worktree entry (0 B), e.g. /v/ab/worktrees/hh/prospects: main of /u/prospects cannot be read"}, {"scope": "/v/codex/worktrees", "class": "codex-worktree", "condition": "chat-attached", "count": 13, "bytes": 0, "identity": "bbbb", "cause": "13 undecided codex-worktree entries (0 B), e.g. /v/codex/worktrees/a/richos: finished, but a Codex chat still has it attached, so it is kept"}, {"scope": "/v/tmp/codex", "class": "tmp-unknown", "condition": "wall-2", "count": 13, "bytes": 6299191717, "identity": "cccc", "cause": "13 undecided tmp-unknown entries (5.9 GB), e.g. /v/tmp/codex/h: wall 2: this tree contains a .git"}'
 healthy_reaper_state "$W_DIR/state/scratch-reaper-state.json" '"outcome": "unresolved", "failures": 0, "undecidable": 27, "verdict": "undecided", "unresolved": ['"$KEPT_ROWS"']'
 OUT="$(run_wd --alert)"; RC=$?
+# The checkout and scratch paths can themselves contain "safe". Require
+# the exact detail line, then check every word of the report outside those paths.
+DETAIL="  Detail: $SCRIPT_DIR/scratch-reaper.sh --verbose and $W_DIR/state/scratch-reaper-state.json"
 if [ "$RC" = "0" ] && ! printf '%s' "$OUT" | grep -q 'MASSIVE ALERT\|CLEANUP HAS NOT RECOVERED' \
    && printf '%s' "$OUT" | grep -q 'KEPT OR UNDECIDED (not an alert): 27 entries in 3 group(s) the scheduled run of .* left in place and will not delete on its own (set [0-9a-f]*)' \
    && printf '%s' "$OUT" | grep -q "/v/ab/worktrees (undecided: its repository's main cannot be read): 1 undecided codex-worktree entry" \
-   && ! printf '%s' "$OUT" | grep -qi 'nothing failed\|safe'; then
+   && printf '%s\n' "$OUT" | grep -Fxq "$DETAIL" \
+   && ! printf '%s' "${OUT/"$DETAIL"/}" | grep -qi 'nothing failed\|safe'; then
     ok "W18d kept or undecided leftovers are reported under their own heading, not an alarm, never called safe"
 else
     bad "W18d kept leftovers alarmed, went unreported or were called safe (rc=$RC)"

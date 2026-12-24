@@ -40,7 +40,7 @@ bad() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
 echo "=== hook-dependencies.test.sh ==="
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/hook-deps-test.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/hook-deps-test.XXXXXX")" && [ -n "$TMP" ] || exit 1
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
 

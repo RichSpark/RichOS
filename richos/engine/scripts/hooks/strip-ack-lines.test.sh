@@ -20,7 +20,8 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  PASS  %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  FAIL  %s%s\n' "$1" "${2:+ ($2)}"; }
 
-SB="$(cd "$(mktemp -d -t strip-ack-lines.XXXXXX)" && pwd -P)"
+SB="$(mktemp -d -t strip-ack-lines.XXXXXX)" && [ -n "$SB" ] || exit 1
+SB="$(CDPATH='' cd -- "$SB" && pwd -P)" || exit 1
 trap 'rm -rf "$SB"' EXIT
 ENTITY="$SB/entity"
 mkdir -p "$ENTITY/.claude/agents"

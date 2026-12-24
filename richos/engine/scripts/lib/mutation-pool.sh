@@ -161,7 +161,8 @@ mut_pool_jobs_default() {
 
 # mut_pool_init [<jobs>] — make the slot directory and fix the degree.
 mut_pool_init() {
-    MUT_POOL_DIR="$(cd "$(mktemp -d -t mutation-pool.XXXXXX)" && pwd -P)" || {
+    MUT_POOL_DIR="$(mktemp -d -t mutation-pool.XXXXXX)" && [ -n "$MUT_POOL_DIR" ] &&
+    MUT_POOL_DIR="$(CDPATH='' cd -- "$MUT_POOL_DIR" && pwd -P)" || {
         echo "FATAL: mut_pool_init: could not create a pool directory" >&2; exit 2; }
     MUT_POOL_BORROW="${RICHOS_WORKER_SLOT_HELD:-0}"
     if [ -z "${RICHOS_WORKER_TOKENS:-}" ] && [ -f "$_MUT_WORKER_TOOL_DEFAULT" ]; then

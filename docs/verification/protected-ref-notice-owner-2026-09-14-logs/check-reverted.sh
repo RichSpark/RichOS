@@ -22,7 +22,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
 ENGINE_ROOT="$REPO_ROOT/engine"
 
-SANDBOX="$(cd "$(mktemp -d -t prmrevert.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t prmrevert.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 FAILED=0

@@ -69,7 +69,7 @@ FAIL=0
 
 # Sandbox: a fake teams dir with a session-<id> team, plus a fake repo root for
 # worktree-presence checks. SESSION id "feedface..." -> session-feedface.
-SANDBOX="$(mktemp -d -t guard-resume-isolation.XXXXXX)"
+SANDBOX="$(mktemp -d -t guard-resume-isolation.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 # Every guard call consults the registry, including the roster cases below.
 # Keep that registry private from the first call, not only the registered cases.
 export RICHOS_WORKSPACES_DIR="$SANDBOX/workspaces"
@@ -209,14 +209,14 @@ RESUME_ACK_MSG='"resume-ack: pure question, no file writes — just confirming t
 # Seated on a sandbox copy of the adoption, never the engine: the allowed ack is appended to
 # <entity>/.claude/state/resume-acks.log (ci-shard.sh STATE-WRITTEN, 2026-10-05).
 . "$SCRIPT_DIR/../lib/entity-sandbox.sh"
-ENT_ACK="$(entity_sandbox "$RICHOS_ENTITY_ROOT")"
+ENT_ACK="$(entity_sandbox "$RICHOS_ENTITY_ROOT")" || exit 1
 RICHOS_ENTITY_ROOT="$ENT_ACK" run_case "resume-ack: on completed recipient -> allow" 0 \
     "$(send_json 'dev-done' "$RESUME_ACK_MSG")"
 rm -rf "$ENT_ACK"
 # verify the ack was appended to .claude/state/resume-acks.log (under the hook's
 # REPO_ROOT). Use a copy in a sandbox repo so we assert on a controlled path
 # instead of polluting the real state log.
-ACK_SANDBOX="$(mktemp -d -t guard-resume-ack.XXXXXX)"
+ACK_SANDBOX="$(mktemp -d -t guard-resume-ack.XXXXXX)" && [ -n "$ACK_SANDBOX" ] || exit 1
 mkdir -p "$ACK_SANDBOX/scripts/hooks" "$ACK_SANDBOX/scripts/lib" "$ACK_SANDBOX/.claude"
 cp "$HOOK" "$ACK_SANDBOX/scripts/hooks/guard-resume-isolation.sh"
 chmod +x "$ACK_SANDBOX/scripts/hooks/guard-resume-isolation.sh"
@@ -240,7 +240,7 @@ fi
 # both .claude/settings.json and .claude/settings.local.json, which it merges).
 # Invoke the SAME resume-ack payload twice back-to-back — the log must hold
 # EXACTLY ONE line, not two byte-identical duplicates.
-DEDUP_SANDBOX="$(mktemp -d -t guard-resume-dedup.XXXXXX)"
+DEDUP_SANDBOX="$(mktemp -d -t guard-resume-dedup.XXXXXX)" && [ -n "$DEDUP_SANDBOX" ] || exit 1
 mkdir -p "$DEDUP_SANDBOX/scripts/hooks" "$DEDUP_SANDBOX/scripts/lib" "$DEDUP_SANDBOX/.claude"
 cp "$HOOK" "$DEDUP_SANDBOX/scripts/hooks/guard-resume-isolation.sh"
 cp "$SCRIPT_DIR/../lib/resolve-roots.sh" "$SCRIPT_DIR/../lib/resolve-main-checkout.sh" "$SCRIPT_DIR/../lib/pause_protocol.py" "$DEDUP_SANDBOX/scripts/lib/"
@@ -276,7 +276,7 @@ rm -rf "$ACK_SANDBOX"
 # again — the second fire must NOT append (still exactly 1 line). This case FAILS
 # against the old full-line (timestamp-inclusive) equality and PASSES against the
 # recipient+ack key.
-TSRACE_SANDBOX="$(mktemp -d -t guard-resume-tsrace.XXXXXX)"
+TSRACE_SANDBOX="$(mktemp -d -t guard-resume-tsrace.XXXXXX)" && [ -n "$TSRACE_SANDBOX" ] || exit 1
 mkdir -p "$TSRACE_SANDBOX/scripts/hooks" "$TSRACE_SANDBOX/scripts/lib" "$TSRACE_SANDBOX/.claude"
 cp "$HOOK" "$TSRACE_SANDBOX/scripts/hooks/guard-resume-isolation.sh"
 cp "$SCRIPT_DIR/../lib/resolve-roots.sh" "$SCRIPT_DIR/../lib/resolve-main-checkout.sh" "$SCRIPT_DIR/../lib/pause_protocol.py" "$TSRACE_SANDBOX/scripts/lib/"
@@ -383,7 +383,7 @@ run_case_msg "garbage-stdin block message names fail-closed remediation" 'resume
 # (f) missing python3 -> fail-closed. Run the hook with a PATH that has no
 # python3 (a fakebin dir populated with symlinks to every tool the hook needs
 # EXCEPT python3), invoked via an explicit bash so the shebang lookup is moot.
-FAKEBIN="$(mktemp -d -t guard-resume-nopy.XXXXXX)"
+FAKEBIN="$(mktemp -d -t guard-resume-nopy.XXXXXX)" && [ -n "$FAKEBIN" ] || exit 1
 for b in cat grep sed date tr cut mkdir head printf env dirname basename; do
     src="$(command -v "$b" 2>/dev/null)"
     [ -n "$src" ] && ln -sf "$src" "$FAKEBIN/$b"
@@ -422,7 +422,7 @@ rm -rf "$FAKEBIN"
 LIVE_ID="aaaa1111bbbb2222"
 GONE_ID="cccc3333dddd4444"
 STALE_ID="eeee5555ffff6666"
-BG="$(mktemp -d -t guard-resume-bg.XXXXXX)"
+BG="$(mktemp -d -t guard-resume-bg.XXXXXX)" && [ -n "$BG" ] || exit 1
 BG_REPO="$BG/repo"
 BG_TEAMS="$BG/teams"
 BG_TDIR="$BG_TEAMS/session-feedface"
@@ -522,7 +522,7 @@ bg_case_msg "INDETERMINATE refusal says so in those words" "INDETERMINATE" \
 # Copy the guard into a tree with every library it needs EXCEPT that one. If the
 # live agent is still allowed, the allow was a fall-through and (m1)-(m3) prove
 # nothing.
-NOLIVE="$(mktemp -d -t guard-resume-nolive.XXXXXX)"
+NOLIVE="$(mktemp -d -t guard-resume-nolive.XXXXXX)" && [ -n "$NOLIVE" ] || exit 1
 mkdir -p "$NOLIVE/scripts/hooks" "$NOLIVE/scripts/lib"
 cp "$HOOK" "$NOLIVE/scripts/hooks/guard-resume-isolation.sh"
 chmod +x "$NOLIVE/scripts/hooks/guard-resume-isolation.sh"

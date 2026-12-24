@@ -28,7 +28,7 @@ echo ""
 
 # Right guard, wrong event: registered, present, hash-matched — and wired to an
 # event it will never see. Nothing else in the probe would notice.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/hooks/hooks.json" <<'PY'
 import json, sys
 p = sys.argv[1]
@@ -68,7 +68,7 @@ rm -rf "$SB"
 # stayed green, and the engine ran a guard that no inventory in the system knew
 # about — uncounted by the probe and uncounted by the session banner. This is
 # that move, replayed with a seventeenth guard.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 printf '#!/usr/bin/env bash\nexit 0\n' >"$SB/engine/scripts/hooks/guard-brand-new.sh"
 chmod +x "$SB/engine/scripts/hooks/guard-brand-new.sh"
 python3 - "$SB/engine/hooks/hooks.json" <<'PY'
@@ -124,12 +124,12 @@ rm -rf "$SB"
 # one higher than the same sandbox reports unmutated. A layer that skipped the
 # tenth hook would print the baseline number and still be green, which is the
 # 14/14-guards defect this engine has already paid for twice.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 run_probe "$SB"
 BR2_BASE_N="$(printf '%s\n' "$OUT" | sed -n 's/.*BR2\. all \([0-9][0-9]*\) managed guards.*/\1/p' | head -1)"
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 # THE FIXTURE CARRIES A REAL ROOT BOOTSTRAP, copied from a real rooted hook
 # rather than retyped. It was a bare `exit 0`, which was fine while Layer R
 # walked a TYPED list this synthetic name was never in. Layer R derives the
@@ -210,7 +210,7 @@ rm -rf "$SB"
 #
 # The mutation is the historical defect itself: a hand-typed inventory, the
 # same fourteen names the banner carried before the fix.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 cat >"$SB/engine/scripts/lib/registered-hooks.sh" <<'STALE'
 #!/usr/bin/env bash
 registered_hook_scripts() {
@@ -231,7 +231,7 @@ rm -rf "$SB"
 # engine that opens every session with an unknown guard count is not a working
 # engine, and "the file was missing" must not be something only the operator
 # discovers.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 rm -f "$SB/engine/scripts/lib/registered-hooks.sh"
 run_probe "$SB"
 expect_only_layer_failed "2h.BR2-guard-inventory-library-missing" "BR2" \
@@ -242,7 +242,7 @@ rm -rf "$SB"
 # ---------------------------------------------------------------------------
 # BR7 — does the registration reach the next clone?
 # ---------------------------------------------------------------------------
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 git -C "$SB" rm -q --cached ".claude-plugin/marketplace.json" >/dev/null 2>&1
 printf '.claude-plugin/marketplace.json\n' >>"$SB/.gitignore"
 git -C "$SB" add .gitignore >/dev/null 2>&1
@@ -251,7 +251,7 @@ run_probe "$SB"
 expect_only_layer_failed "7a.BR7-marketplace-manifest-untracked-and-ignored" "BR7" "reaches nobody else"
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 rm -f "$SB/.claude-plugin/marketplace.json"
 run_probe "$SB"
 expect_only_layer_failed "7b.BR7-no-marketplace-manifest-at-all" "BR7" "no marketplace to add"
@@ -263,7 +263,7 @@ rm -rf "$SB"
 # The operator channel specifically. On 2026-08-28 the announcement was firing
 # perfectly into additionalContext, where only the model could see it, and an
 # operator reading stdout and stderr concluded the engine was not loaded.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 cat >"$SB/engine/scripts/hooks/engine-status.sh" <<'EOS'
 #!/usr/bin/env bash
 printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"ENFORCEMENT ACTIVE '"$RICHOS_ENTITY_ROOT"'"}}'
@@ -281,7 +281,7 @@ rm -rf "$SB"
 # The negative arm's own negative control. A status hook that hardcodes ACTIVE
 # satisfies every positive assertion while deciding nothing — mutation M9's
 # failure, which is why BR8 also drives an UNADOPTED directory.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 cat >"$SB/engine/scripts/hooks/engine-status.sh" <<'EOS'
 #!/usr/bin/env bash
 printf '%s\n' '{"systemMessage":"ENFORCEMENT ACTIVE '"$RICHOS_ENTITY_ROOT"'","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"ENFORCEMENT ACTIVE '"$RICHOS_ENTITY_ROOT"'"}}'
@@ -299,7 +299,7 @@ rm -rf "$SB"
 # ---------------------------------------------------------------------------
 # BR9 — a guard that still has teeth
 # ---------------------------------------------------------------------------
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 cat >"$SB/engine/scripts/hooks/guard-worktree-isolation.sh" <<'EOS'
 #!/usr/bin/env bash
 exit 0
@@ -316,7 +316,7 @@ rm -rf "$SB"
 # The other direction, and the reason BR9 has a positive arm at all: a guard
 # that refuses everything satisfies "does it block?" while being useless, and
 # would take a working session down with it.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 cat >"$SB/engine/scripts/hooks/guard-worktree-isolation.sh" <<'EOS'
 #!/usr/bin/env bash
 exit 2
@@ -333,7 +333,7 @@ rm -rf "$SB"
 # The roster read. A guard that compares two strings it was handed would pass
 # 9a and 9b; only the model-truthfulness arm requires it to have actually opened
 # the ENTITY's own agent definition.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 cat >"$SB/engine/scripts/hooks/guard-worktree-isolation.sh" <<'EOS'
 #!/usr/bin/env bash
 PAYLOAD="$(cat)"

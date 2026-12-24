@@ -16,7 +16,8 @@ export PYTHONDONTWRITEBYTECODE=1
 . "$HERE/host-shield-fixture.sh"
 unset RICHOS_HOST_SHIELD_LOG RICHOS_HOST_SHIELD_RUNS
 
-TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/host-shield-test.XXXXXX")" && pwd -P)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/host-shield-test.XXXXXX")" && [ -n "$TMP" ] || exit 1
+TMP="$(CDPATH='' cd -- "$TMP" && pwd -P)" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 # Every run below keeps its log in a TMPDIR of its own: in the shared one, another agent's
 # shielded suite running at the same moment leaves a live log that H10 read as this file's

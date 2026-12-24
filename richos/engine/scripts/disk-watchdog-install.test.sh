@@ -17,7 +17,8 @@ for _c in "${DW_INSTALL_TEST_BASE:-}" "$HOME/.cache" "/Volumes/E1TB/tmp/claude" 
     [ -w "$_r" ] && { BASE="$_r"; break; }
 done
 [ -n "$BASE" ] || { echo "no usable base outside temp dirs"; exit 2; }
-SB="$(cd "$(mktemp -d "$BASE/dw-install.XXXXXX")" && pwd -P)"
+SB="$(mktemp -d "$BASE/dw-install.XXXXXX")" && [ -n "$SB" ] || exit 1
+SB="$(CDPATH='' cd -- "$SB" && pwd -P)" || exit 1
 trap 'rm -rf "$SB"' EXIT
 mkdir -p "$SB/bin" "$SB/home/Library/LaunchAgents" "$SB/engine/scripts/lib"
 cp "$SCRIPT_DIR/disk-watchdog.sh" "$SB/engine/scripts/"

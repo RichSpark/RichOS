@@ -41,7 +41,7 @@ else
     bad "R1 hooks/hooks.json does not register the mod"
 fi
 
-STAGE="$(mktemp -d "${TMPDIR:-/tmp}/answer-permission-prompt.XXXXXX")"
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/answer-permission-prompt.XXXXXX")" && [ -n "$STAGE" ] || exit 1
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/.claude-plugin" "$STAGE/hooks" "$STAGE/home/.claude"
 claude_isolated() { HOME="$STAGE/home" CLAUDE_CONFIG_DIR="$STAGE/home/.claude" "$CLAUDE_BIN" "$@"; }

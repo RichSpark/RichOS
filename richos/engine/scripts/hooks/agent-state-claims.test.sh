@@ -45,9 +45,9 @@ FAIL=0
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n     -> %s\n' "$1" "${2:-}"; FAIL=$((FAIL + 1)); }
 
-SANDBOX="$(mktemp -d -t agent-state-claims.XXXXXX)"
+SANDBOX="$(mktemp -d -t agent-state-claims.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"; [ -n "${LIVE_PID:-}" ] && kill "$LIVE_PID" 2>/dev/null' EXIT
-SANDBOX="$(cd "$SANDBOX" && pwd -P)"
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 
 SESSION_ID="feedface-0000-4000-8000-000000000000"
 
