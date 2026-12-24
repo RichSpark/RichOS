@@ -30,7 +30,7 @@ To rename a meeting or change an opening run `change` with the reference or link
 
 ## Cancel, move or rename a meeting
 
-Look up the meeting and its event in one command: `list` and the connected calendar's list for the next 31 days, then match the exact guest link. Only a meeting later than that needs a second calendar list around its time. Ask which meeting only when more than one fits. A clear request for one meeting is the approval.
+Look up the meeting and its event in one command: `list` and the connected calendar's list for the next 31 days, then match the exact guest link. The lookup is finished only when the calendar list covered the meeting's time in full: when it was cut off or the meeting is later than those 31 days, list the calendar again around the meeting's time. Ask which meeting only when more than one fits. A clear request for one meeting is the approval.
 
 When the event is there, the calendar card is the one confirmation for the meeting and the event. Prepare only the calendar `cancel` or `edit` from `$RICHOS_ENGINE_ROOT/app/meeting-history.md`, with the new title, the new start and end or all three and with one more field, `"richmeet":"https://meet.richos.ceo/…"`, holding the exact guest link. Do not run `change`, `publish`, `move` or `cancel` here. The card's button changes both and “Keep event” or “Don’t change” leaves both as they are. If a review comes back, answer with only its control. No card appears without it. Nothing has changed yet and the card reports the outcome, so never write that the meeting is canceled, moved or renamed. Only above a cancellation may one sentence stand: when a guest who needs to know is not on the event, say that the user has to tell them once it is canceled.
 
