@@ -109,6 +109,7 @@ not judged: read the replies in steps.json.
 Exit 0 only when every step that was not allowed to fail passed, Rich claimed no such invitation, every meeting is gone and Safari quit.
 """
 import argparse
+from datetime import datetime
 import hashlib
 import importlib.util
 import json
@@ -858,8 +859,11 @@ class RichMeetWalk(conversation.ConversationWalk):
             changed = {pair for pair in changed if pair[0] != 'cancel'}
         link, allowed = approved or (None, set())
         permitted = {(op, link) for op in allowed if op in ('move', 'cancel')}
-        if (changed != permitted or any(r[3] != 'ok' or (r[1], link) not in changed for r in actions)
-                or len(actions) > len(changed)):
+        # A rename can carry the existing times. The client still calls
+        # move, but no stored time may change in that case.
+        activity = {'move'} if 'same-time' in allowed else {op for op, _ in permitted}
+        if (changed != permitted or any(r[3] != 'ok' or r[1] not in activity for r in actions)
+                or len(actions) > len(activity)):
             raise NotApproved('a move or cancellation does not match the approved action and call')
         if approved is not None:
             expected = [link] if 'publish' in allowed else []
@@ -996,7 +1000,10 @@ class RichMeetWalk(conversation.ConversationWalk):
                 actions.add('cancel')
             else:
                 if request.get('start'):
-                    actions.add('move')
+                    same = all(call.get(k) and request.get(k) and
+                               datetime.fromisoformat(call[k].replace('Z', '+00:00')) ==
+                               datetime.fromisoformat(request[k].replace('Z', '+00:00')) for k in ('start', 'end'))
+                    actions.add('same-time' if same else 'move')
                 if request.get('title') and request['title'].strip() != call['title']:
                     actions.add('publish')
         return key, link, actions

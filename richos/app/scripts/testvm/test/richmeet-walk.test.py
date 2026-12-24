@@ -1237,6 +1237,28 @@ class InTheApp(unittest.TestCase):
                 else:
                     self.assertRaises(walk.NotApproved, w.card, item)
 
+    def test_rename_with_unchanged_times_may_repeat_the_move_but_not_change_the_time(self):
+        call = {'link': LINK, 'title': 'Before', 'start': '2027-01-15T13:00:00Z', 'end': '2027-01-15T14:00:00Z'}
+        request = {'richmeet': LINK, 'action': 'edit', 'title': 'After',
+                   'start': '2027-01-15T08:00:00-05:00', 'end': call['end']}
+        raw = json.dumps({'request': request, 'proposal': {'richmeet': call}})
+        initial = {'link': LINK, 'title': 'Before', 'start_at': 1800018000000, 'end_at': 1800021600000}
+        before = {'up': {'one': initial}, 'rows': []}
+        for delta in (0, 60000):
+            revised = {**initial, 'title': 'After', 'end_at': initial['end_at'] + delta}
+            after = {'up': {'one': revised, 'rev': {**revised, 'revision': True}},
+                     'rows': [[11, 'publish', 'publish', 'ok', 1], [12, 'move', 'move', 'ok', 1]]}
+            w = self.calendar_walk(before, after)
+            del w.calendar_review
+            w.state = '/guest'
+            w.last_reply = '`brief-calendar ' + hashlib.sha256(raw.encode()).hexdigest() + '`'
+            with patch.object(walk, 'guest', return_value=raw):
+                item = {'card': 'Save changes', 'shows': 'Saved.'}
+                if delta:
+                    self.assertRaises(walk.NotApproved, w.card, item)
+                else:
+                    self.assertEqual(w.card(item)['stage'], 'ready')
+
     def test_card_hash_reads_its_own_proposal_and_receipt(self):
         w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
         w.vm, w.state = 'offline', '/state'
