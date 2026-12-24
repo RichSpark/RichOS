@@ -293,9 +293,9 @@ echo
 # ---------------------------------------------------------------------------
 echo "the engine's declaration reaches a repository that declares none"
 # ---------------------------------------------------------------------------
-SBE="$(sandbox)"          # stands in for the engine
+SBE="$(sandbox)" || exit 1  # stands in for the engine
 declare_config "$SBE" "$SPEC_REAL" "$SURFACES_REAL"
-SBG="$(sandbox)"          # stands in for a governed repository
+SBG="$(sandbox)" || exit 1  # stands in for a governed repository
 printf 'PROTECTED_PATHS="src"\n' >"$SBG/orchestration.config"
 cat >"$SBG/CLAUDE.md" <<'GOV'
 Rich creates every one with mega-lander/create-teammate-worktree.sh <repo> <name>.

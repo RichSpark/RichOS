@@ -1868,7 +1868,7 @@
       "sources": {
         "richos/app/scripts/lib/service-imports.mjs": "e08c70e75b4a2b290131575795fd3fd2dd89c9bd80243745e36e6be42a52535d",
         "richos/app/scripts/make-engine-asset.test.sh": "48e9ef3efc1736056a18f823e2ef7046d3e3a725e82689676db913bb956db3f5",
-        "richos/app/scripts/make-engine-asset.sh": "7918504f1425dbcf6bb13089311a30df80db50ab54a3b92618a484df548f4f69",
+        "richos/app/scripts/make-engine-asset.sh": "6893e9add839883ed87147a72e630a0d4513ef6d24a96e01f2d32ec12ee352d6",
         "richos/app/scripts/lib/output-lock.sh": "d58823a5ddc7fa31e0aae4053f1ccf0a9c10e0c83c72c5f8ac9e9a84f19362f6",
         "richos/app/scripts/verify-engine-asset-members.sh": "505257f5135f9c77f989245b61f162d990137e3949eb06fa17d341a762854ff6",
         "richos/app/scripts/lib/source_status.py": "cc844022863baa1ab6fd3f426efa73f55b537f3c03ad9fafefc67593c5e89356",

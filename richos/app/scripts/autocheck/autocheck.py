@@ -445,19 +445,31 @@ def check_temp_directories():
         source = _git_bytes(["cat-file", "blob", ":" + path]).decode("utf-8", "replace")
         if not Path(path).suffix and not re.match(r"^#!.*\b(?:ba|z|k|da)?sh\b", source):
             continue
-        pending = None
+        # Track unvalidated directory variables across commands, including a
+        # trap or mkdir between allocation and cd. A status check alone still
+        # permits a successful allocator with empty output.
+        pending = set()
         for number, line in enumerate(source.splitlines(), 1):
-            if not line.strip() or line.lstrip().startswith("#"):
+            if line.lstrip().startswith("#"):
                 continue
-            cd = re.search(r'(?:^|[({&;|])\s*cd\s+(?:-[LP]+\s+)?(?:--\s+)?"?(.*)', line)
-            if cd and (re.match(r'\$\(\s*mktemp\b', cd[1]) or
-                       pending and re.match(r'\$\{?' + re.escape(pending) + r'(?:\})?(?=["\s;&|)]|$)', cd[1])):
-                problems.append(f"{path}:{number}")
-            # Also catch the split form, sometimes with the EXIT trap between the two lines.
-            if not line.lstrip().startswith("trap "):
-                assignment = re.fullmatch(
-                    r'\s*(\w+)="?\$\(mktemp\s+-d\b.*\)"?\s*(?:\|\|\s*(?:exit|return)\s+\d+)?\s*', line)
-                pending = assignment[1] if assignment else None
+            for statement in re.split(r'[;&|]+', line):
+                if statement.lstrip().startswith("#"):
+                    break
+                cd = re.search(r'(?:^|[({])\s*(?:CDPATH=\S*\s+)?cd\s+(?:-[LP]+\s+)?(?:--\s+)?"?(.*)', statement)
+                if cd:
+                    variable = re.match(r'\$\{?(\w+)\}?(?=["\s)]|$)', cd[1])
+                    if re.match(r'(?:\$\(|`)\s*mktemp\b', cd[1]) or (variable and variable[1] in pending):
+                        problems.append(f"{path}:{number}")
+                assignment = re.match(r'\s*(?:(?:local|declare|export|readonly)\s+)?(\w+)="?(.*)', statement)
+                if assignment:
+                    name, value = assignment.groups()
+                    if re.match(r'(?:\$\(|`)\s*mktemp\s+-d\b', value):
+                        pending.add(name)
+                    else:
+                        pending.discard(name)
+                guard = re.match(r'\s*(?:if\s+)?\[{1,2}\s+-[nz]\s+"\$\{?(\w+)\}?"\s+\]', statement)
+                if guard:
+                    pending.discard(guard[1])
     if problems:
         banner("COMMIT REFUSED: cd with unchecked mktemp output", problems + [
             'Check the allocation before cd or cleanup. For example, d="$(mktemp -d)" && [ -n "$d" ] || exit 1'])

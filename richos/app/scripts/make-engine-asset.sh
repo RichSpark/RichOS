@@ -239,7 +239,7 @@ URL="https://github.com/RichSpark/RichOS/releases/download/$TAG/$ASSET"
 build_into() {
     local out="$1"
     local staging
-    staging="$(mktemp -d "${TMPDIR:-/tmp}/richos-engine-asset.XXXXXX")" || return 1
+    staging="$(mktemp -d "${TMPDIR:-/tmp}/richos-engine-asset.XXXXXX")" && [ -n "$staging" ] || return 1
     # shellcheck disable=SC2064
     trap "rm -rf '$staging'" RETURN
 

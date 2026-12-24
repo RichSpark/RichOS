@@ -2185,7 +2185,7 @@
     },
     "scripts/entrypoint-currency-lint.test.sh": {
       "source": "scripts/entrypoint-currency-lint.test.sh",
-      "sha256": "4c220c6de5f2ed4f991982abbdf824d29af136826cf0e0bc4aa4a46cbae0dfe2",
+      "sha256": "9dc5e97d4c0b817c11c128589b66ca241de3b33e94e57ab90cc2c5dad00a6fb6",
       "evidence": "All direct and EP-layer calls supply generated root and engine configs. The generated hook text and superseded executables are data, never run. The parser receives literal specifications.",
       "keys": [],
       "edges": [
@@ -2776,7 +2776,7 @@
     },
     "scripts/hooks/hook-staleness.test.sh": {
       "source": "scripts/hooks/hook-staleness.test.sh",
-      "sha256": "8664ba61ed51ca8e7314bad14b3776bfa29d90e0b3815fd0065228b32973fecf",
+      "sha256": "cfc03d1d8bc9ec5910397cbd10935037fdd8444b462e9732c5cea23e307c5ffc",
       "evidence": "Snapshot/notice calls use generated adopted roots and explicit copied registration surfaces. Installer cases copy the engine and run only install.sh with private CLAUDE_CONFIG_DIR. That private-home installer closure never consumes config values; copying settings is transport. Guards named in registration mutations and generated script bodies are data, not executed suites.",
       "keys": [],
       "edges": [

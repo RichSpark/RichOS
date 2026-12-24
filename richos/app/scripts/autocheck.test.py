@@ -537,6 +537,18 @@ class Commit(Fixture):
         other = "tools/probe"
         self.write(path, 'work="$(cd "$(mktemp -d)" && pwd -P)"\n')
         self.write(other, '#!/bin/bash\nd="$(mktemp -d)" || exit 1\ntrap cleanup EXIT\nd="$(cd "$d" && pwd)"\n')
+        spellings = [
+            'local d="$(mktemp -d)"\ncd "$d"',
+            'local d; d="$(mktemp -d)"\nd="$(cd "$d" && pwd)"',
+            'd="$(mktemp -d)"\nmkdir -p "$d/x"\ncd "$d"',
+            'd="$(mktemp -d)"; cd "$d"',
+            "d=$(mktemp -d)\nd=\"$(CDPATH='' cd -- \"$d\" && pwd -P)\"",
+            'prepare & cd "$(mktemp -d)"',
+            'cd `mktemp -d`',
+            'd=`mktemp -d` || die "no"\ncd "$d"',
+        ]
+        for index, commands in enumerate(spellings):
+            self.write(f"tools/case{index}.sh", "setup() {\n" + commands + "\n}\n")
         self.git("add", "-A")
         safe = ('# Avoid cd "$(mktemp -d)" even with set -e.\n'
                 'd="$(mktemp -d)" && [ -n "$d" ] || exit 1\n'
@@ -547,6 +559,9 @@ class Commit(Fixture):
         self.assertIn("unchecked mktemp", out.stderr)
         self.assertIn(path + ":1", out.stderr)
         self.assertIn(other + ":4", out.stderr)
+        for index in range(len(spellings)):
+            self.assertIn(f"tools/case{index}.sh:", out.stderr)
+            self.write(f"tools/case{index}.sh", safe)
         self.git("add", "-A")
         self.git("commit", "-m", "guard both allocations")
 
