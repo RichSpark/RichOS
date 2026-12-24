@@ -14,8 +14,8 @@ pub(super) struct Gate {
 
 impl Gate {
     // A stale negative cannot describe a call that started during local work.
-    // A failed service request buys at most one grace period, never a sliding
-    // extension on every retry. A fresh host launch can supply the first hint.
+    // Each new launch or missed polling interval can hide a different call.
+    // Regular retries of the same failed check must not extend the hold.
     pub(super) fn observe_launch(
         &mut self,
         now: Instant,
@@ -27,7 +27,7 @@ impl Gate {
             self.last_launch = launch;
         }
         self.observe(now, result);
-        if new_launch && result.is_none() && self.resumed.is_none() {
+        if new_launch && result.is_none() {
             self.resumed = Some(now);
         }
     }
@@ -36,7 +36,7 @@ impl Gate {
         if let Some(busy) = result {
             self.busy = busy.then_some(now);
             self.resumed = None;
-        } else if self.resumed.is_none() && self.checked.is_some_and(|last| {
+        } else if self.checked.is_some_and(|last| {
             let gap = now.saturating_duration_since(last);
             gap > OUTAGE_GRACE || (self.busy == Some(last) && gap >= RECHECK * 2)
         }) {
@@ -85,9 +85,51 @@ mod tests {
             assert!(gate.held(resume + Duration::from_secs(3)));
             gate.observe(resume + OUTAGE_GRACE, None);
             assert!(!gate.held(resume + OUTAGE_GRACE));
-            gate.observe(resume + OUTAGE_GRACE * 4, None);
-            assert!(!gate.held(resume + OUTAGE_GRACE * 4));
+            // A gap of exactly 60 seconds is still the same outage.
+            gate.observe(resume + OUTAGE_GRACE * 2, None);
+            assert!(!gate.held(resume + OUTAGE_GRACE * 2));
+            let later = resume + OUTAGE_GRACE * 4;
+            gate.observe(later, None);
+            assert!(gate.held(later));
+            gate.observe(later + RECHECK, Some(false));
+            assert!(!gate.held(later + RECHECK));
         }
+    }
+
+    #[test]
+    fn a_later_launch_gets_its_own_grace_during_an_outage() {
+        let start = Instant::now();
+        let opened = std::time::SystemTime::now();
+        let mut gate = Gate::default();
+        gate.observe_launch(start, None, Some(opened));
+        for poll in 1..=4 {
+            gate.observe_launch(start + RECHECK * poll, None, Some(opened));
+        }
+        let later = start + OUTAGE_GRACE;
+        assert!(!gate.held(later));
+        gate.observe_launch(later, None, Some(opened + OUTAGE_GRACE));
+        assert!(gate.held(later));
+        gate.observe_launch(later + RECHECK, None, Some(opened));
+        gate.observe_launch(later + RECHECK * 2, None, Some(opened + OUTAGE_GRACE));
+        assert!(!gate.held(later + OUTAGE_GRACE));
+    }
+
+    #[test]
+    fn a_second_gap_after_local_work_gets_a_bounded_recheck() {
+        let start = Instant::now();
+        let mut gate = Gate::default();
+        gate.observe(start, Some(false));
+        let first = start + Duration::from_secs(300);
+        gate.observe(first, None);
+        assert!(gate.held(first));
+        let later = first + Duration::from_secs(295);
+        assert!(!gate.held(later));
+        gate.observe(later, None);
+        assert!(gate.held(later));
+        for poll in 1..=4 {
+            gate.observe(later + RECHECK * poll, None);
+        }
+        assert!(!gate.held(later + OUTAGE_GRACE));
     }
 
     #[test]
