@@ -400,6 +400,9 @@ while (defined(my $line = next_line())) {
         (defined $u->{fable} ? (model_scoped => [{ display_name => 'Fable', utilization => $u->{fable} + 0,
           resets_at => iso($u->{fable_at} // $u->{week_at} // $week_reset) }]) : ()) } };
     }
+    # While log-turns exists, the model the app gives a running session is a line too ("set_model fable"),
+    # so a walk can tell which model the next "turn" line was meant for.
+    calls_line('set_model', $msg->{request}{model} // '') if $kind eq 'set_model' && -e "$dir/log-turns";
     print $json->encode({ type => 'control_response', response => { subtype => 'success', request_id => $msg->{request_id}, response => $answer } }), "\n";
   } elsif ($type eq 'user') {
     # Claude Code's startup inventory, with every turn, in the shape testvm/permission-provider.py
