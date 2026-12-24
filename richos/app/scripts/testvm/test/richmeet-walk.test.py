@@ -32,6 +32,14 @@ end = walk.richmeet_end
 
 
 class Plan(unittest.TestCase):
+    def test_direct_change_requires_a_known_link(self):
+        first = {'approve': 'Yes', 'link': 'call', 'shown': ['Plans'], 'times': []}
+        for op in ('move', 'cancel'):
+            step = {op: 'Change the call.', 'link': 'call'}
+            self.assertEqual(self.problems([first, step]), [])
+            self.assertTrue(self.problems([step]))
+            self.assertTrue(self.problems([first, {**step, 'link': 'another'}]))
+
     def problems(self, plan):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'plan.json'
@@ -1192,6 +1200,28 @@ class InTheApp(unittest.TestCase):
         w = self.calendar_walk(before, before, 'declined', (1, 1))
         with patch.object(walk.time, 'monotonic', side_effect=[0, 61]):
             self.assertRaises(walk.NotApproved, w.step, 1, item)
+
+    def test_direct_changes_require_the_named_call_and_no_calendar_card(self):
+        before = {'up': {'one': {'link': LINK}, 'two': {'link': LINK + 'x'}}, 'rows': []}
+        for op, changes in [('move', {'end_at': 201}), ('cancel', {'canceled': True})]:
+            item = {op: op.title() + ' the Plans call.', 'link': 'call'}
+            for ref in before['up']:
+                after = {'up': {**before['up'], ref: {**before['up'][ref], **changes}},
+                         'rows': [[11, op, op, 'ok', 1]]}
+                w = self.calendar_walk(before, after)
+                w.told = Mock(return_value={'reply': 'Done.'})
+                if ref == 'one':
+                    self.assertEqual(w.step(1, item)['reply'], 'Done.')
+                    w.told.assert_called_once_with(1, item[op])
+                else:
+                    self.assertRaises(walk.NotApproved, w.step, 1, item)
+                w = self.calendar_walk(before, after)
+                w.told = Mock(side_effect=lambda *_: setattr(w, 'last_reply', '`brief-calendar ' + 'b' * 64 + '`'))
+                self.assertRaises(walk.NotApproved, w.step, 1, item)
+                w = self.calendar_walk(after, after)
+                w.told = Mock()
+                self.assertRaises(walk.NotApproved, w.step, 1, item)
+                w.told.assert_not_called()
 
     def test_only_the_reviewed_link_can_move_or_be_canceled(self):
         other = LINK + 'x'

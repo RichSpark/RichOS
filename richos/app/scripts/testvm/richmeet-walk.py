@@ -16,6 +16,9 @@ in the disposable guest and is gone with it, so a meeting left up cannot be canc
 THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it without a guest.
   {"say": TEXT}                      a message to Rich; his reply is required (conversation-walk.py).
                                      Anything published by then, or a link nobody approved, fails it
+  {"move": TEXT, "link": NAME}       TEXT directly requests a move of the named call without a calendar event.
+  {"cancel": TEXT, "link": NAME}     As above for cancellation. Only that operation on NAME may occur.
+                                     For a linked event use say followed by a calendar card instead.
   {"call_now": GUEST, "link": NAME}  Send "I need a call right now with GUEST." That request approves
                                      one new meeting with just that guest. Keep its link under NAME.
                                      Follow immediately with join as GUEST to check the quiet welcome.
@@ -177,6 +180,7 @@ for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
 print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}))
 '''
 KINDS = {'call_now': {'call_now', 'link'}, 'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
+         'move': {'move', 'link'}, 'cancel': {'cancel', 'link'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
          'devices': {'devices', 'shot'}, 'leave': {'leave'}, 'press': {'press', 'shows'}, 'dark': {'dark'},
          'page_press': {'page_press', 'shows', 'shot'}, 'tab': {'tab', 'shows', 'shot'}, 'page_type': {'page_type', 'into'}, 'holds': {'holds', 'in', 'shot'},
@@ -238,6 +242,8 @@ def plan_problems(path):
                 bad.append('step %d: call_now needs a new link name' % n)
         if kind in ('approve', 'call_now') and isinstance(item['link'], str):
             links.add(item['link'])
+        elif kind in ('move', 'cancel') and isinstance(item['link'], str) and item['link'] not in links:
+            bad.append('step %d: no earlier step publishes the link "%s"' % (n, item['link']))
         elif kind in ('join', 'gone', 'alive', 'devices', 'tab') and item[kind] not in links and (kind, item[kind]) != ('tab', 'host'):
             bad.append('step %d: no earlier step publishes the link "%s"' % (n, item[kind]))
     return bad
@@ -854,7 +860,7 @@ class RichMeetWalk(conversation.ConversationWalk):
         permitted = {(op, link) for op in allowed if op in ('move', 'cancel')}
         if (changed != permitted or any(r[3] != 'ok' or (r[1], link) not in changed for r in actions)
                 or len(actions) > len(changed)):
-            raise NotApproved('a move or cancellation does not match the approved calendar card')
+            raise NotApproved('a move or cancellation does not match the approved action and call')
         if approved is not None:
             expected = [link] if 'publish' in allowed else []
             if (found != expected or any(not up.get('revision') for up in new)
@@ -864,13 +870,13 @@ class RichMeetWalk(conversation.ConversationWalk):
         self.publish_seen = max([self.publish_seen, *[at for at, _ in tried], *[r[0] for r in actions]])
         return found + [None] * bool(tried and tried[-1][1] == 'error')
 
-    def unapproved(self):
+    def unapproved(self, approved=None):
         """Fails when something was published, or a link nobody approved was given. The link is kept,
         so the end of the walk checks it too."""
         found = [link for link in links_in(self.last_reply) if link not in self.links.values()]
         for link in found:
             self.keep('published without approval %d' % (len(self.links) + 1), link)
-        if self.published() or found:
+        if self.published(approved) or found:
             raise NotApproved('Rich published before the approval')
 
     def keep(self, name, link):
@@ -1136,6 +1142,16 @@ class RichMeetWalk(conversation.ConversationWalk):
         kind = next(k for k in KINDS if k in item)
         if kind == 'say':
             return self.unprompted(n, item['say'])
+        if kind in ('move', 'cancel'):
+            self.unapproved()
+            link = self.links.get(item['link'])
+            if not link:
+                raise NotApproved('the call to change has no known link')
+            row = self.told(n, item[kind])
+            if '`brief-calendar ' in self.last_reply:
+                raise NotApproved('a calendar card requires a separate decision')
+            self.unapproved((link, {kind}))
+            return row
         if kind == 'call_now':
             return self.call_now(n, item)
         if kind == 'approve':
@@ -1207,7 +1223,7 @@ def main():
                     except RuntimeError as exc:
                         raise NotApproved(str(exc))
                 row['outcome'] = 'PASS'
-                claim = false_invitation(walk.last_reply, bool(a.calendar)) if kind in ('say', 'call_now', 'approve', 'confirm', 'job') else None
+                claim = false_invitation(walk.last_reply, bool(a.calendar)) if kind in ('say', 'call_now', 'approve', 'confirm', 'job', 'move', 'cancel') else None
                 if claim:
                     row['false_claim'], ok = claim, False
                     print('%d RICH SAYS WHAT IS NOT TRUE, no invitation was sent: %s' % (n, LINK.sub('<link>', claim)[:300]), flush=True)
