@@ -1218,6 +1218,9 @@ class InTheApp(unittest.TestCase):
                 if ref == 'one':
                     self.assertEqual(w.step(1, item)['reply'], 'Done.')
                     w.told.assert_called_once_with(1, item[op])
+                    w = self.calendar_walk(before, after)
+                    w.told = Mock(side_effect=lambda *_: setattr(w, 'last_reply', 'Done.\n\n`brief-calendar settings`') or {'reply': w.last_reply})
+                    self.assertIn('settings', w.step(1, item)['reply'])
                 else:
                     self.assertRaises(walk.NotApproved, w.step, 1, item)
                 w = self.calendar_walk(before, after)

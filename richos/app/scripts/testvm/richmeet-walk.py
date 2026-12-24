@@ -1177,7 +1177,7 @@ class RichMeetWalk(conversation.ConversationWalk):
             if not link:
                 raise NotApproved('the call to change has no known link')
             row = self.told(n, item[kind])
-            if '`brief-calendar ' in self.last_reply:
+            if re.search('`brief-calendar [0-9a-f]{64}`', self.last_reply):  # "settings" is only a button
                 raise NotApproved('a calendar card requires a separate decision')
             self.unapproved((link, {'publish' if kind == 'rename' else kind}))
             return row
