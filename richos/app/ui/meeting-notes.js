@@ -1585,14 +1585,16 @@
     if (thread && thread === revealedThread) return;
     revealedThread = null;
     if (!force && thread === checkThread) return;
-    if (window.RichRedraw.defer(host, () => refreshChecks(true))) return;
-    checkThread = thread;
     const ticket = ++checkRead;
-    if (!thread || !st?.available) {
+    // The new chat can be visible before the bridge accepts its first
+    // read. Only keep cards across a refresh of the same chat.
+    if (thread !== checkThread || !thread || !st?.available) {
       host.hidden = true;
       host.replaceChildren();
-      return;
     }
+    checkThread = thread;
+    if (!thread || !st?.available) return;
+    if (window.RichRedraw.defer(host, () => refreshChecks(true))) return;
     try {
       const rows = await check(thread, "list");
       if (ticket !== checkRead) return;

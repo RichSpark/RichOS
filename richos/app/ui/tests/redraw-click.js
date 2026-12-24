@@ -90,6 +90,36 @@ async function run() {
     }));
     await page.waitForSelector('#rail-nav [data-thread-id="acme"][aria-current="true"]');
   });
+  await check("a finding clears before another company's chat has finished opening", async page => {
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await page.evaluate(async () => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const switching = new Promise(resolve => { window.finishSwitch = resolve; });
+      bridge.invoke = async (cmd, args) => {
+        if (cmd === "switch_thread") await switching;
+        if (cmd === "meeting_check") {
+          if (args.thread !== "acme") throw Error("Not yet active");
+          if (args.action === "list") return [{id:"finding", found:true}];
+          if (args.action === "review") return {summary:"Acme terms", coverage:"",
+            invite:{title:"Renewal",start:Date.now(),people:[]},
+            evidence:{source:"brief-live call 00:11",words:"Terms",meeting:"Renewal"}};
+        }
+        return invoke(cmd, args);
+      };
+      await window.RichMeetingNotes.refreshChecks(true);
+    });
+    await page.click('#meeting-checks button:text-is("Review finding")');
+    await page.waitForSelector("#meeting-checks strong");
+    await page.evaluate(() => window.RichMeetingNotes.refreshChecks(true));
+    assertEqual(await page.textContent("#meeting-checks strong"), "Acme terms", "same chat keeps the open finding");
+    await page.click('#rail-nav .nav-group--entity [data-thread-id="ecs"]');
+    try {
+      await page.waitForFunction(() => activeThreadId === "ecs" && mainView === "opening");
+      assert(await page.locator("#meeting-checks").evaluate(h => h.hidden && !h.childElementCount),
+        "old company finding removed during activation");
+    } finally { await page.evaluate(() => window.finishSwitch()); }
+    await page.waitForFunction(() => mainView === "conversation" && activeThreadId === "ecs");
+  }, {meetingNotes:{}});
   await check("RichBrief keeps call, search and filter controls on a chat refresh", async page => {
     await page.evaluate(() => {
       const api = window.RichBridge, invoke = api.invoke.bind(api);
