@@ -252,6 +252,25 @@ final class CaptureBarDesignTests: XCTestCase {
         XCTAssertEqual(bar.gold, .save, "resizing keeps the button Space chose, and Space waited for the release")
     }
 
+    func testLateCrosshairRestoreChecksCurrentPointerAndCaptureState() throws {
+        let region = try canvas(mode: .region)
+        let dialog = CGRect(x: 590, y: 148, width: 260, height: 308)
+        region.authenticationFrames = [dialog]
+        let edge = CGPoint(x: dialog.maxX - 2, y: dialog.maxY - 60)
+        XCTAssertTrue(region.needsAuthenticationCrosshair(at: edge))
+        XCTAssertFalse(region.needsAuthenticationCrosshair(at: CGPoint(x: dialog.maxX, y: edge.y)))
+
+        for mode: CaptureMode in [.window, .display] {
+            region.configure(mode: mode, active: true, delay: 0, pointer: false, action: .copy, origin: "")
+            XCTAssertFalse(region.needsAuthenticationCrosshair(at: edge))
+        }
+        region.configure(mode: .region, active: false, delay: 0, pointer: false, action: .copy, origin: "")
+        XCTAssertFalse(region.needsAuthenticationCrosshair(at: edge))
+        region.configure(mode: .region, active: true, delay: 0, pointer: false, action: .copy, origin: "")
+        region.prefillRepeat(CGSize(width: 80, height: 60))
+        XCTAssertFalse(region.needsAuthenticationCrosshair(at: edge))
+    }
+
     func testLiveDialogHintsReplaceDimensionsOnlyWhileChoosing() throws {
         let dialog = CGRect(x: 590, y: 148, width: 260, height: 308)
         let region = try canvas(mode: .region)

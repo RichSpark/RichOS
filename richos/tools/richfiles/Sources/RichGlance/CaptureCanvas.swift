@@ -63,6 +63,7 @@ final class CaptureCanvas: NSView {
     private var wasReady = false
     private var ways: ScrollWays?
     private var pointerTracking: NSTrackingArea?
+    private var crosshairRestore: Task<Void, Never>?
     private var regionDrag: (anchor: CGPoint, initial: GlanceCaptureSelection, handle: Int)?
     private var failure: String?
     /// The magnifier and the size beside it, for VoiceOver and the accessibility tree.
@@ -151,8 +152,9 @@ final class CaptureCanvas: NSView {
         pointerTracking = tracking
     }
 
+    private var usesGuides: Bool { mode == .region && isActiveDisplay && selection.phase != .refining }
+
     override func resetCursorRects() {
-        let usesGuides = mode == .region && isActiveDisplay && selection.phase != .refining
         addCursorRect(bounds, cursor: usesGuides ? Self.blankCursor : .arrow)
         if usesGuides {
             for frame in authenticationFrames { addCursorRect(frame, cursor: .crosshair) }
@@ -163,6 +165,7 @@ final class CaptureCanvas: NSView {
     // The live authentication panel stays above even the highest public window level.
     // WindowServer still draws the pointer there, but sends mouse moves to the panel.
     func trackAuthenticationPointer(_ location: CGPoint) {
+        crosshairRestore?.cancel()
         let point = convert(location, from: nil)
         guard authenticationFrames.contains(where: { $0.contains(point) }) else { return }
         aim?(location)
@@ -171,9 +174,24 @@ final class CaptureCanvas: NSView {
             selection.movePointer(to: geometry.sourcePoint(point))
             if previous != selection.target { refresh() }
             NSCursor.crosshair.set()
+            // On entry the dialog can install its arrow after our last mouse move.
+            // Reassert on the next frame and once more for a late cursor update.
+            crosshairRestore = Task { [weak self] in
+                for delay in [16, 150] {
+                    try? await Task.sleep(for: .milliseconds(delay))
+                    guard !Task.isCancelled, let self, let window, window.isKeyWindow, window.isVisible,
+                          needsAuthenticationCrosshair(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
+                    else { return }
+                    NSCursor.crosshair.set()
+                }
+            }
         } else {
             NSCursor.arrow.set()
         }
+    }
+
+    func needsAuthenticationCrosshair(at point: CGPoint) -> Bool {
+        usesGuides && authenticationFrames.contains { $0.contains(point) }
     }
 
     override func mouseMoved(with event: NSEvent) {
