@@ -21,7 +21,8 @@ SOURCE="${2:-/Users/alex/ab/richos-hq/loro}"
 CARGO="${CARGO:-$HOME/.cargo/bin/cargo}"
 NODE="${NODE:-/opt/homebrew/bin/node}"
 
-rm -rf "$WORK"; mkdir -p "$WORK"
+[ ! "$WORK" -ef . ] && [ ! "$WORK" -ef / ] || exit 1
+rm -rf -- "$WORK"; mkdir -p "$WORK"
 ( cd "$APP_DIR" && "$CARGO" build -q -p richos-core --example provision_refusals ) || exit 1
 /usr/bin/env -i HOME="$WORK/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
     "$APP_DIR/target/debug/examples/provision_refusals" "$WORK"

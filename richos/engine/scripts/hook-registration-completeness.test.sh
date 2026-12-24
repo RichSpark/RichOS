@@ -42,7 +42,7 @@ command -v git >/dev/null 2>&1 || { echo "git is required"; exit 2; }
 [ -f "$CHECKER" ] || { bad "the predicate is missing at $CHECKER"; exit 1; }
 [ -f "$GUARD" ]   || { bad "the guard is missing at $GUARD"; exit 1; }
 
-SANDBOX="$(mktemp -d "${TMPDIR:?}/hookreg.XXXXXX")"
+SANDBOX="$(mktemp -d "${TMPDIR:?}/hookreg.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 # --- THE FIXTURE -----------------------------------------------------------

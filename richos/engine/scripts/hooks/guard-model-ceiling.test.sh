@@ -62,7 +62,8 @@ unset CLAUDE_PROJECT_DIR
 PASS=0
 FAIL=0
 
-SB="$(cd "$(mktemp -d -t guard-model-ceiling.XXXXXX)" && pwd -P)"
+SB="$(mktemp -d -t guard-model-ceiling.XXXXXX)" && [ -n "$SB" ] || exit 1
+SB="$(CDPATH='' cd -- "$SB" && pwd -P)" || exit 1
 trap 'rm -rf "$SB"' EXIT
 
 ENTITY="$SB/entity"

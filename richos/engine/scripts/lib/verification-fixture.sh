@@ -2,7 +2,7 @@
 # Explicit private execution for resource-policy regression fixtures. The outer
 # proof-run still owns and contains this complete tree. These suites simulate
 # controllers/budgets and never build, boot devices or consume live user records.
-verification_fixture_root="$(mktemp -d "${TMPDIR%/}/verification-fixture.XXXXXX")"
+verification_fixture_root="$(mktemp -d "${TMPDIR%/}/verification-fixture.XXXXXX")" && [ -n "$verification_fixture_root" ] || exit 1
 trap 'rm -rf "$verification_fixture_root"' EXIT
 export RICHOS_VERIFICATION_MODE=fixture RICHOS_VERIFICATION_FIXTURE_ROOT="$verification_fixture_root"
 export HOME="$verification_fixture_root/home" CLAUDE_CONFIG_DIR="$verification_fixture_root/config"

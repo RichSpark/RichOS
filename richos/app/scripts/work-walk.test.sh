@@ -27,7 +27,7 @@ if ! command -v cargo >/dev/null 2>&1; then
   echo "work-walk.test.sh: no cargo on PATH; the host cannot be built." >&2
   exit 2
 fi
-SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/work-walk-test.XXXXXX")"
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/work-walk-test.XXXXXX")" && [ -n "$SCRATCH" ] || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 # W1: it builds as a product build would, with every crash point an empty function.

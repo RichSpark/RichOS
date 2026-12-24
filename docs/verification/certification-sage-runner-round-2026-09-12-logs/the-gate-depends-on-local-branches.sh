@@ -12,7 +12,7 @@
 #      an agent's branch when its work lands — and the same commit, same tree,
 #      same library now runs green with no trace that anything was dropped.
 set -u
-T="$(mktemp -d "${TMPDIR:-/tmp}/branch-probe-XXXXXX")"
+T="$(mktemp -d "${TMPDIR:-/tmp}/branch-probe-XXXXXX")" && [ -n "$T" ] || exit 1
 trap 'rm -rf "$T"' EXIT
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 

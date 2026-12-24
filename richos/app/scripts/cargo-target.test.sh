@@ -13,7 +13,8 @@ if [ ! -f "$here/lib/cargo-target.sh" ]; then
 fi
 . "$here/lib/cargo-target.sh"
 
-work="$(cd "$(mktemp -d "${TMPDIR:?}/cargo-target.XXXXXX")" && pwd -P)"
+work="$(mktemp -d "${TMPDIR:?}/cargo-target.XXXXXX")" && [ -n "$work" ] || exit 1
+work="$(CDPATH='' cd -- "$work" && pwd -P)" || exit 1
 trap 'rm -rf "$work"' EXIT
 crate="$work/app/src-tauri"
 mkdir -p "$crate"

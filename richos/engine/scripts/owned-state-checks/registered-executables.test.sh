@@ -30,7 +30,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHECKER="${CHECKER:-$SCRIPT_DIR/registered-executables.py}"
 
 PASS=0; FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/registered-executables-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/registered-executables-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'chmod -R u+rwx "$SANDBOX" 2>/dev/null; rm -rf "$SANDBOX"' EXIT
 
 ok()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }

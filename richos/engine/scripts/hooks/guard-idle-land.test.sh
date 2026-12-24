@@ -111,12 +111,12 @@ unset CLAUDE_PROJECT_DIR
 PASS=0
 FAIL=0
 
-SANDBOX="$(mktemp -d -t guard-idle-land.XXXXXX)"
+SANDBOX="$(mktemp -d -t guard-idle-land.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 # macOS hands out /var symlinked to /private/var; the hook resolves real paths
 # through git, so the fixtures must speak the same dialect or every path
 # comparison in here is comparing two spellings of one directory.
-SANDBOX="$(cd "$SANDBOX" && pwd -P)"
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 
 SESSION_ID="feedface-0000-4000-8000-000000000000"
 PROMPT_ID="11111111-2222-3333-4444-555555555555"

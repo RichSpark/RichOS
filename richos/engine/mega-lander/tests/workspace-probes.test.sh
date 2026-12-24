@@ -116,7 +116,8 @@ bad() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }
 [ -f "$LIB" ]    || { echo "FATAL: missing $LIB" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 required" >&2; exit 1; }
 
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/workspace-probes.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/workspace-probes.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 echo "=== workspace-probes tests ==="

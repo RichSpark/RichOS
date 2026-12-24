@@ -75,7 +75,7 @@ sha_of() { shasum -a 256 "$1" | awk '{print $1}'; }
 # make_root — a sandbox with two agent definitions and NO snapshot yet.
 make_root() {
     local root
-    root="$(mktemp -d -t guard-definition-drift.XXXXXX)"
+    root="$(mktemp -d -t guard-definition-drift.XXXXXX)" && [ -n "$root" ] || return 1
     mkdir -p "$root/.claude/agents" "$root/.claude/state"
     # Adoption is DECLARED, not inferred: a sandbox that stands in for "the
     # governed repository" has to carry the marker, or the guard correctly
@@ -131,7 +131,7 @@ echo "=== guard-definition-drift tests ==="
 # ---------------------------------------------------------------------------
 # (i) snapshotter shape
 # ---------------------------------------------------------------------------
-R="$(make_root)"
+R="$(make_root)" || exit 1
 take_snapshot "$R"
 SNAP="$R/.claude/state/agent-definitions-cafebabe.snapshot"
 if [ -f "$SNAP" ]; then ok "i. snapshot written to session-scoped filename"
@@ -151,7 +151,7 @@ if [ "$SNAP_DEV" = "$(sha_of "$R/.claude/agents/dev.md")" ]; then
 else bad "i. snapshot hash equals the on-disk sha256"; fi
 
 # (i2) session id from a stdin SessionStart payload (no --session flag)
-R2="$(make_root)"
+R2="$(make_root)" || exit 1
 printf '{"session_id":"%s","hook_event_name":"SessionStart","source":"startup"}' "$OTHER_SESSION" \
     | DEFINITION_DRIFT_ROOT="$R2" "$SNAPSHOT" >/dev/null 2>&1
 if [ -f "$R2/.claude/state/agent-definitions-deadbeef.snapshot" ]; then
@@ -202,7 +202,7 @@ run_case "c5. ack mentioned mid-prose (not line-start) -> BLOCK" 2 "$R" \
     "$(spawn_payload dev "please add a definition-drift-ack: $CUR_DEV to the prompt")"
 
 # (k) double-fire dedup — two identical fires append ONE acks.log line
-R3="$(make_root)"
+R3="$(make_root)" || exit 1
 take_snapshot "$R3"
 printf -- 'changed\n' >>"$R3/.claude/agents/dev.md"
 CUR3="$(sha_of "$R3/.claude/agents/dev.md")"
@@ -234,12 +234,12 @@ run_case_msg "h. deleted definition warns" "MISSING on disk" "$R" "$(spawn_paylo
 # ---------------------------------------------------------------------------
 # (e) no snapshot / cross-session
 # ---------------------------------------------------------------------------
-R4="$(make_root)"   # no snapshot taken at all
+R4="$(make_root)" || exit 1   # no snapshot taken at all
 run_case "e. no snapshot for this session -> allow" 0 "$R4" "$(spawn_payload dev 'draft')"
 run_case_msg "e. no snapshot warns about the next-session activation" "activates from the NEXT one" "$R4" \
     "$(spawn_payload dev 'draft')"
 
-R5="$(make_root)"
+R5="$(make_root)" || exit 1
 take_snapshot "$R5" "$OTHER_SESSION"
 printf -- 'drifted\n' >>"$R5/.claude/agents/dev.md"
 run_case "e2. snapshot belongs to a DIFFERENT session -> allow, never cross-compare" 0 "$R5" \
@@ -279,7 +279,7 @@ else bad "g5. an unchanged definition stays silent" "(stdout was: $G5OUT)"; fi
 # ---------------------------------------------------------------------------
 # (j) end-to-end: snapshot -> edit -> block -> revert -> allow
 # ---------------------------------------------------------------------------
-R6="$(make_root)"
+R6="$(make_root)" || exit 1
 ORIG="$(cat "$R6/.claude/agents/dev.md")"
 take_snapshot "$R6"
 run_case "j1. e2e baseline -> allow" 0 "$R6" "$(spawn_payload dev 'draft')"

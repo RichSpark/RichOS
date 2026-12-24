@@ -68,7 +68,7 @@ json_write() { # <tool> <file_path>
 # Mirrors the automation QA's fail-open repro (PATH lacking python3).
 make_fakebin_no_python3() {
     local dir
-    dir="$(mktemp -d -t fakebin-no-python3.XXXXXX)"
+    dir="$(mktemp -d -t fakebin-no-python3.XXXXXX)" && [ -n "$dir" ] || exit 1
     local tools="cat grep sed cut tr date mkdir git mktemp basename dirname rm ln awk sort uniq wc head tail shasum sha256sum env"
     local t p
     for t in $tools; do
@@ -126,14 +126,14 @@ run_case "Path outside repo"            0 "$(json_write Write "/tmp/scratch/note
 # Seated on a sandbox copy of the adoption, never the engine: an unreadable payload appends a
 # line to <entity>/.claude/state/unevaluated-payloads.log (ci-shard.sh STATE-WRITTEN, 2026-10-05).
 . "$SCRIPT_DIR/../lib/entity-sandbox.sh"
-ENT_MALFORMED="$(entity_sandbox "$REPO_ROOT")"
+ENT_MALFORMED="$(entity_sandbox "$REPO_ROOT")" || exit 1
 RICHOS_ENTITY_ROOT="$ENT_MALFORMED" run_case "Malformed JSON"               0 'this is not json'
 rm -rf "$ENT_MALFORMED"
 
 # --- python3 missing from PATH -> BLOCKED (fail-closed), loud stderr ---
 # Mirrors the automation QA's repro: with no python3 resolvable on PATH, the guard must
 # refuse a protected-path write (non-zero exit) rather than silently allowing it.
-FAKEBIN="$(make_fakebin_no_python3)"
+FAKEBIN="$(make_fakebin_no_python3)" || exit 1
 NOPY_JSON="$(json_write Write "$REPO_ROOT/$FIRST_PROTECTED/module/file.txt")"
 NOPY_OUT="$(printf '%s' "$NOPY_JSON" | PATH="$FAKEBIN" "$BASH_BIN" "$HOOK" 2>&1 1>/dev/null)"
 NOPY_RC=$?

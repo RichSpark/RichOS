@@ -68,7 +68,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GUARD="$SCRIPT_DIR/guard-ci-red-lands.sh"
 
 PASS=0; FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ci-red-gate.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/ci-red-gate.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }

@@ -60,7 +60,8 @@ unset CLAUDE_PROJECT_DIR
 PASS=0
 FAIL=0
 
-SB="$(cd "$(mktemp -d -t guard-host-display-power.XXXXXX)" && pwd -P)"
+SB="$(mktemp -d -t guard-host-display-power.XXXXXX)" && [ -n "$SB" ] || exit 1
+SB="$(CDPATH='' cd -- "$SB" && pwd -P)" || exit 1
 trap 'rm -rf "$SB"' EXIT
 
 ENTITY="$SB/entity"

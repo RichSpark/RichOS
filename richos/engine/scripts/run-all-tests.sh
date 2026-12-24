@@ -327,7 +327,7 @@ printf '%s=== engine self-test: %s suite(s) discovered under %s ===%s\n' \
 PASSED=0
 FAILED_NAMES=()
 LEAKED_NAMES=()
-LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/engine-tests.XXXXXX")"
+LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/engine-tests.XXXXXX")" && [ -n "$LOG_DIR" ] || exit 1
 trap 'rm -rf "$LOG_DIR"' EXIT
 
 # --- the canary's roots ----------------------------------------------------

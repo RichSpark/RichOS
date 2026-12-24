@@ -33,7 +33,8 @@ NEW_HOOK="notice-protected-ref-moves.sh"
 command -v python3 >/dev/null 2>&1 || { echo "needs python3" >&2; exit 1; }
 command -v git     >/dev/null 2>&1 || { echo "needs git" >&2; exit 1; }
 
-SANDBOX="$(cd "$(mktemp -d -t prmdemo.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t prmdemo.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export RICHOS_WORKSPACES_DIR="$SANDBOX/workspaces"
 mkdir -p "$RICHOS_WORKSPACES_DIR"

@@ -22,7 +22,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SWEEP="${SWEEP:-$SCRIPT_DIR/scratch-sweep.sh}"
 
 PASS=0; FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/scratch-sweep-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/scratch-sweep-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 ok()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }

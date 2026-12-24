@@ -33,7 +33,7 @@ command -v python3 >/dev/null 2>&1 || {
     exit 1
 }
 
-SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/unevaluated-notice.XXXXXX")"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/unevaluated-notice.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 ROOT="$SANDBOX/entity"
 LOGDIR="$ROOT/.claude/state"

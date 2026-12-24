@@ -74,7 +74,7 @@ TAR_PY="$SRC_DIR/lib/updater_tar.py"
 CONF="$APP/src-tauri/tauri.conf.json"
 CAPS="$APP/src-tauri/capabilities/default.json"
 
-TMP="$(mktemp -d -t updater-setup-test.XXXXXX)"
+TMP="$(mktemp -d -t updater-setup-test.XXXXXX)" && [ -n "$TMP" ] || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then

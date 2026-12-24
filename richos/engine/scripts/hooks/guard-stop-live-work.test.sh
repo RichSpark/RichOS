@@ -32,7 +32,7 @@ PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d)" && [ -n "$TMP" ] || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 # A hook writes its runtime record under <entity>/.claude/state/. Every guard
@@ -41,7 +41,7 @@ trap 'rm -rf "$TMP"' EXIT
 # it (ci-shard.sh fails that as STATE-WRITTEN). The witness at the end asserts it.
 # shellcheck source=../lib/entity-sandbox.sh
 . "$ENGINE_ROOT/scripts/lib/entity-sandbox.sh"
-SANDBOX_ENT="$(entity_sandbox "$ENGINE_ROOT")"
+SANDBOX_ENT="$(entity_sandbox "$ENGINE_ROOT")" || exit 1
 trap 'rm -rf "$TMP" "$SANDBOX_ENT"' EXIT
 ENGINE_STATE_DIR="$ENGINE_ROOT/.claude/state"
 STATE_BEFORE="$(ls -la "$ENGINE_STATE_DIR" 2>&1; cat "$ENGINE_STATE_DIR"/* 2>/dev/null | cksum)"

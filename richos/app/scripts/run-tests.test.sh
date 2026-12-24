@@ -103,7 +103,7 @@ install_harness() {  # install_harness <box directory>
      "$DIR/../../engine/scripts/lib/machine-settings.sh" "$1/../../engine/scripts/lib/"
 }
 
-TASK_TMP="$(mktemp -d "${TMPDIR:?}/run-tests-test.XXXXXX")"
+TASK_TMP="$(mktemp -d "${TMPDIR:?}/run-tests-test.XXXXXX")" && [ -n "$TASK_TMP" ] || exit 1
 trap 'rm -rf "$TASK_TMP"' EXIT
 # Copied runners resolve engine helpers two levels above their scripts directory.
 TMP="$TASK_TMP/fixtures"

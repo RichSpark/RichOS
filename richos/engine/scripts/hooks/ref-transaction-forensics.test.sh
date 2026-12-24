@@ -88,7 +88,8 @@ command -v git     >/dev/null 2>&1 || { echo "ERROR: needs git"     >&2; exit 1;
 
 [ -f "$HOOK" ] || { echo "ERROR: recorder not on disk: $HOOK" >&2; exit 1; }
 
-SANDBOX="$(cd "$(mktemp -d -t reftxforensics.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t reftxforensics.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'chmod -R u+rwX "$SANDBOX" 2>/dev/null; rm -rf "$SANDBOX"' EXIT
 
 # ===========================================================================

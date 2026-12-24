@@ -29,7 +29,7 @@ echo ""
 # ---------------------------------------------------------------------------
 # BR3 — confinement to ${CLAUDE_PLUGIN_ROOT}
 # ---------------------------------------------------------------------------
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/hooks/hooks.json" "$SB" <<'PY'
 import json, sys
 p, sb = sys.argv[1], sys.argv[2]
@@ -45,7 +45,7 @@ rm -rf "$SB"
 
 # The ENTITY root standing in for an ENGINE asset — the exact conflation the
 # whole two-root contract exists to prevent, expressed in the wiring.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/hooks/hooks.json" <<'PY'
 import json, sys
 p = sys.argv[1]
@@ -59,7 +59,7 @@ run_probe "$SB"
 expect_only_layer_failed "3b.BR3-CLAUDE_PROJECT_DIR-for-an-engine-asset" "BR3" "uses \$CLAUDE_PROJECT_DIR"
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/hooks/hooks.json" <<'PY'
 import json, sys
 p = sys.argv[1]
@@ -76,13 +76,13 @@ rm -rf "$SB"
 # ---------------------------------------------------------------------------
 # BR4 — the scripts behind the registrations
 # ---------------------------------------------------------------------------
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 rm -f "$SB/engine/scripts/hooks/scan-secrets.sh"
 run_probe "$SB"
 expect_only_layer_failed "4a.BR4-registered-script-not-on-disk" "BR4" "NOT ON DISK"
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 chmod -x "$SB/engine/scripts/hooks/guard-model-ceiling.sh"
 run_probe "$SB"
 expect_only_layer_failed "4b.BR4-registered-script-not-executable" "BR4" "not executable"
@@ -90,7 +90,7 @@ rm -rf "$SB"
 
 # Tampered AFTER the sidecar was minted — a guard gutted in place is invisible
 # to every check except a hash.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 printf '\n# tampered\n' >>"$SB/engine/scripts/hooks/guard-definition-drift.sh"
 run_probe "$SB"
 expect_only_layer_failed "4c.BR4-script-modified-since-install" "BR4" "MODIFIED since install"
@@ -99,7 +99,7 @@ rm -rf "$SB"
 # A missing sidecar must NEVER be a green tick. It is not a failure either —
 # a by-reference engine root is read-only to the repository it governs, so an
 # adopter cannot mint one. What it must be is NAMED.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 rm -f "$SB/engine/scripts/hooks/scan-secrets.sh.sha256"
 run_probe "$SB"
 if layer_warned "BR4" && out_has "TAMPER CHECK DID NOT RUN" && out_has "scan-secrets.sh"; then
@@ -117,7 +117,7 @@ rm -rf "$SB"
 # ---------------------------------------------------------------------------
 # BR5 — the declared meta-roles
 # ---------------------------------------------------------------------------
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/.claude-plugin/plugin.json" <<'PY'
 import json, sys
 p = sys.argv[1]
@@ -129,7 +129,7 @@ run_probe "$SB"
 expect_only_layer_failed "5a.BR5-declared-role-file-missing" "BR5" "NOT FOUND"
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/.claude-plugin/plugin.json" <<'PY'
 import json, sys
 p = sys.argv[1]
@@ -146,7 +146,7 @@ rm -rf "$SB"
 # it finds as <plugin>:<subdir>:<name>. engine/.claude/agents/ carries a
 # templates/ subdirectory of non-live skeletons, so declaring that directory
 # instead of the four files would ship seventeen roles nobody meant to ship.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/engine/.claude-plugin/plugin.json" <<'PY'
 import json, sys
 p = sys.argv[1]
@@ -158,7 +158,7 @@ run_probe "$SB"
 expect_only_layer_failed "5c.BR5-declared-directory-with-subdirs-ships-phantom-roles" "BR5" "phantom"
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 printf 'no frontmatter at all\n' >"$SB/engine/.claude/agents/clark.md"
 run_probe "$SB"
 expect_only_layer_failed "5d.BR5-declared-role-without-frontmatter" "BR5" "no YAML frontmatter"

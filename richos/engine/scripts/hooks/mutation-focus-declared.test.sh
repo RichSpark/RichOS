@@ -93,7 +93,8 @@ fi
 # shellcheck source=../lib/mutant-suite-run.sh
 . "$LIB"
 
-SCRATCH="$(cd "$(mktemp -d -t mutfocus.XXXXXX)" && pwd -P)"
+SCRATCH="$(mktemp -d -t mutfocus.XXXXXX)" && [ -n "$SCRATCH" ] || exit 1
+SCRATCH="$(CDPATH='' cd -- "$SCRATCH" && pwd -P)" || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 # A fake suite: one case passes, the named one fails, then a slow tail that a

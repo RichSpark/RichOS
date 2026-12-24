@@ -30,7 +30,8 @@ unset CLAUDE_PROJECT_DIR RICHOS_WORKSPACES_DIR RICHOS_SESSION_ID
 
 PASS=0
 FAIL=0
-SANDBOX="$(cd "$(mktemp -d -t guard-lockout-test.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t guard-lockout-test.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 SESS_PIDS=""
 cleanup() { for p in $SESS_PIDS; do kill "$p" 2>/dev/null || true; done; rm -rf "$SANDBOX"; }
 trap cleanup EXIT

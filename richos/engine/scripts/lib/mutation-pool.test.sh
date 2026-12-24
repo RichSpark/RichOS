@@ -49,7 +49,8 @@ bad() { printf '  FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '          %s\n' "
 # shellcheck source=mutation-pool.sh
 . "$SCRIPT_DIR/mutation-pool.sh"
 
-SANDBOX="$(cd "$(mktemp -d -t mutation-pool-test.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t mutation-pool-test.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"; mut_pool_cleanup' EXIT
 
 # This suite measures the pool with sleeping fixture workers, not host capacity.

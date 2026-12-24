@@ -31,7 +31,8 @@ if [ ! -x "$HOOK" ]; then
     exit 1
 fi
 
-SANDBOX="$(cd "$(mktemp -d -t shared-scratchpad-test.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t shared-scratchpad-test.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 # A Claude scratch root laid out exactly as the harness lays it out.

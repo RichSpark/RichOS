@@ -33,14 +33,14 @@ echo ""
 # still load nothing, because the registration lives in ~/.claude and not in any
 # repository. This is the shape of the reported regression: guards correct,
 # guards present, guards never loaded — with no error anywhere.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 printf '{\n  "enabledPlugins": {}\n}\n' >"$SB/home/.claude/settings.json"
 printf '{}\n' >"$SB/home/.claude/plugins/known_marketplaces.json"
 run_probe "$SB"
 expect_only_layer_failed "6a.BR6-plugin-not-enabled-anywhere" "BR6" "UNGUARDED"
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 python3 - "$SB/home/.claude/settings.json" <<'PY'
 import json, sys
 p = sys.argv[1]
@@ -54,7 +54,7 @@ rm -rf "$SB"
 
 # Enabled, and pointing at a different copy of the engine. "A plugin is enabled"
 # is not the question; "is THIS engine the one that loads" is.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 mkdir -p "$SB/other-engine"
 python3 - "$SB/.claude-plugin/marketplace.json" <<'PY'
 import json, sys
@@ -76,13 +76,13 @@ rm -rf "$SB"
 # neither gets $CLAUDE_PLUGIN_ROOT and neither has a relative path to the engine
 # any more. A pointer nobody audits is how such a script ends up running a moved
 # engine's checks, or none at all, while every other layer stays green.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 ln -sfn "$SB/entity" "$SB/home/.claude/richos-engine"     # exists, but is not an engine
 run_probe "$SB"
 expect_only_layer_failed "6d.BR6b-pointer-resolves-to-a-non-engine" "BR6b" "NOT an engine"
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 mkdir -p "$SB/decoy-engine/scripts/hooks"
 printf '0.0.0\n' >"$SB/decoy-engine/VERSION"
 ln -sfn "$SB/decoy-engine" "$SB/home/.claude/richos-engine"
@@ -90,7 +90,7 @@ run_probe "$SB"
 expect_only_layer_failed "6e.BR6b-pointer-disagrees-with-the-audited-engine" "BR6b" "DISAGREES"
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 ln -sfn "$SB/engine-that-was-deleted" "$SB/home/.claude/richos-engine"
 run_probe "$SB"
 expect_only_layer_failed "6f.BR6b-dangling-pointer-is-not-reported-as-absent" "BR6b" "DANGLING"
@@ -101,7 +101,7 @@ rm -rf "$SB"
 # read-only to the repository it governs), so failing them for the engine
 # maintainer's step would be wrong; saying nothing would be the "green tick with
 # the truth in a parenthesis" this probe has already shipped once.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 rm -f "$SB/home/.claude/richos-engine"
 run_probe "$SB"
 if [ "$RC" -eq 0 ] && layer_warned "BR6b" && out_has "pointer is ABSENT"; then
@@ -149,13 +149,13 @@ with open(p, "w") as h:
 PY
 }
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 write_entity_settings "$SB" DELETE head
 run_probe "$SB"
 expect_only_layer_failed "10a.BR10-AGENT_TEAMS-flag-missing" "BR10" "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS is None"
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 write_entity_settings "$SB" 1 DELETE
 run_probe "$SB"
 expect_only_layer_failed "10b.BR10-worktree-baseRef-missing" "BR10" "worktree.baseRef is None"
@@ -163,19 +163,19 @@ rm -rf "$SB"
 
 # Present but WRONG is not the same as missing, and both must fail: "0" is a
 # perfectly valid-looking value that turns the flag off.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 write_entity_settings "$SB" 0 head
 run_probe "$SB"
 expect_only_layer_failed "10c.BR10-AGENT_TEAMS-flag-present-but-off" "BR10" "expected \"1\""
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 write_entity_settings "$SB" 1 main
 run_probe "$SB"
 expect_only_layer_failed "10d.BR10-baseRef-pointing-at-the-wrong-ref" "BR10" "expected \"head\""
 rm -rf "$SB"
 
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 rm -rf "$SB/entity/.claude/settings.local.json"
 run_probe "$SB"
 expect_only_layer_failed "10e.BR10-entity-has-no-settings-file-at-all" "BR10" "no readable .claude/settings.local.json"
@@ -183,7 +183,7 @@ rm -rf "$SB"
 
 # Positive arm, so 10a-10e mean something: a correct entity config PASSES and is
 # not merely un-checked, and 0b asserts BR10 actually ran in the baseline.
-SB="$(make_sandbox)"
+SB="$(make_sandbox)" || exit 1
 write_entity_settings "$SB" 1 head
 run_probe "$SB"
 if [ "$RC" -eq 0 ] && layer_passed "BR10"; then

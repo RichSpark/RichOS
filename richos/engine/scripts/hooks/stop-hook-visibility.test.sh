@@ -71,7 +71,7 @@ FAIL=0
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n         %s\n' "$1" "$2"; FAIL=$((FAIL + 1)); }
 
-SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/stop-visibility.XXXXXX")"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/stop-visibility.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 command -v python3 >/dev/null 2>&1 || {
@@ -250,7 +250,7 @@ fi
 
 # 1f. …and it does not filter without a real parser, rather than over-counting.
 if registered_hook_scripts "$HOOKS_JSON" Stop >/dev/null 2>&1; then
-    NOPY="$(mktemp -d "$SANDBOX/nopy.XXXXXX")"
+    NOPY="$(mktemp -d "$SANDBOX/nopy.XXXXXX")" && [ -n "$NOPY" ] || exit 1
     RC_NOPY=0
     PATH="$NOPY" registered_hook_scripts "$HOOKS_JSON" Stop >/dev/null 2>&1 || RC_NOPY=$?
     if [ "$RC_NOPY" -eq 3 ]; then
@@ -604,7 +604,7 @@ fi
 
 # 4i. THE ESCAPING, which has to work without python3 because one of the states
 # it must report is "python3 is not on PATH".
-NOPY2="$(mktemp -d "$SANDBOX/nopy2.XXXXXX")"
+NOPY2="$(mktemp -d "$SANDBOX/nopy2.XXXXXX")" && [ -n "$NOPY2" ] || exit 1
 OUT11="$(PATH="$NOPY2:/usr/bin:/bin" drive "stop_notice_init hookC.sh '' '$SID'; stop_notice_abnormal x 'quote\" back\\\\slash tab'")"
 if printf '%s' "$OUT11" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if "quote\"" in d["systemMessage"] else 1)' 2>/dev/null; then
     ok "4i. a message containing a quote and a backslash still produces valid JSON"

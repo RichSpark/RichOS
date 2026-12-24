@@ -4,7 +4,8 @@
 # run-tests: covers richos/app/scripts/shared-build-cache.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORK="$(cd "$(mktemp -d "${TMPDIR:?}/cargo-cache-links.XXXXXX")" && pwd -P)"
+WORK="$(mktemp -d "${TMPDIR:?}/cargo-cache-links.XXXXXX")" && [ -n "$WORK" ] || exit 1
+WORK="$(CDPATH='' cd -- "$WORK" && pwd -P)" || exit 1
 trap 'rm -rf "$WORK"' EXIT
 for checkout in alpha beta; do
   for workspace in app app/src-tauri; do

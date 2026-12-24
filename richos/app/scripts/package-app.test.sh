@@ -161,24 +161,29 @@ fi
 # and spaces. Bare BSD mktemp ignores TMPDIR on macOS; no bulk file is created.
 # Ten seconds is only a hang guard; path containment determines correctness.
 if python3 - "$SCRIPT" "$TMP" <<'PYSTORAGE'
-import os, pathlib, re, shutil, subprocess, sys
+import os, pathlib, re, subprocess, sys
 source = pathlib.Path(sys.argv[1]).read_text()
-allocations = re.findall(r'^\s*((rd_zip|rd_payload|zip_path|path_policy_dir)=.*mktemp.*)$', source, re.M)
-assert {name for _, name in allocations} == {'rd_zip', 'rd_payload', 'zip_path', 'path_policy_dir'}
-for suffix in ['', '/']:
-    scratch = pathlib.Path(sys.argv[2]) / 'explicit task scratch'
-    scratch.mkdir(exist_ok=True)
-    for assignment, name in allocations:
+# Exercise the allocated directory and the final filename together for both notary archives.
+targets = {'rd_zip': 'rd_zip_dir', 'zip_path': 'zip_path_dir',
+           'rd_payload': 'rd_payload', 'path_policy_dir': 'path_policy_dir'}
+for name, allocator in targets.items():
+    assignment, = re.findall(rf'^[ \t]*{allocator}=.*mktemp.*$', source, re.M)
+    if name != allocator:
+        filename, = re.findall(rf'^[ \t]*{name}=.*$', source, re.M)
+        assignment += '\n' + filename
+    for suffix in ['', '/']:
+        scratch = pathlib.Path(sys.argv[2]) / 'explicit task scratch'
+        scratch.mkdir(exist_ok=True)
         env = {**os.environ, 'TMPDIR': str(scratch) + suffix, 'app_bundle': '/Applications/Fixture.app'}
-        script = 'set -euo pipefail\n' + assignment.strip() + '\nprintf "%s\n" "$' + name + '"\n'
-        value = subprocess.check_output(['bash', '-c', script], env=env, text=True, timeout=10).strip()
+        script = 'set -euo pipefail\n' + assignment + f'\nprintf "%s\\n" "${allocator}" "${name}"\n'
+        directory, value = subprocess.check_output(['bash', '-c', script], env=env, text=True, timeout=10).splitlines()
         path = pathlib.Path(value)
         created = path if name == 'path_policy_dir' else path.parent
-        try:
-            assert path.resolve().is_relative_to(scratch.resolve()), (name, value, str(scratch))
-            assert created.is_dir(), (name, value)
-        finally:
-            shutil.rmtree(created)
+        assert path.resolve().is_relative_to(scratch.resolve()), (name, value, str(scratch))
+        assert created.is_dir() and created.resolve().parent == scratch.resolve(), (name, value)
+        if name != allocator:
+            assert created == pathlib.Path(directory), (name, value, directory)
+# Only the suite's existing TMP trap owns cleanup, even when a tested path is wrong.
 print('all production packaging allocators honor the explicit task TMPDIR')
 PYSTORAGE
 then ok 'P1 all packaging temporary work stays in explicit TMPDIR, with spaces and either slash form'

@@ -7,7 +7,7 @@
 # hook resolves its libraries exactly as it does in place. The only difference
 # between the arms is the hook file itself.
 W=/Users/alex/ab/richos-wt/zach-opus-si1
-S="$(mktemp -d)"
+S="$(mktemp -d)" && [ -n "$S" ] || exit 1
 mkdir -p "$S/engine"
 cp -R "$W/engine/scripts" "$S/engine/scripts"
 cp -R "$W/engine/hooks" "$S/engine/hooks" 2>/dev/null

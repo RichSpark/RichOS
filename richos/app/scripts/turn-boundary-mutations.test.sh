@@ -21,7 +21,7 @@ FAIL=0
 ok() { PASS=$((PASS + 1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; }
 
-SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/turn-boundary-mutations-test.XXXXXX")"
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/turn-boundary-mutations-test.XXXXXX")" && [ -n "$SCRATCH" ] || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 # 1. On the tree as it is, every mutant applies.

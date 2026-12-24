@@ -42,7 +42,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 [ "${1:-}" = "--repo" ] && REPO="$2"
 cd "$REPO" || exit 2
 
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d)" && [ -n "$TMP" ] || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 rule() { printf '\n===== %s =====\n' "$*"; }

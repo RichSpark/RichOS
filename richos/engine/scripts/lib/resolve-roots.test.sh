@@ -31,7 +31,8 @@ FAIL=0
 # `pwd -P` — on macOS mktemp hands back a /var/... symlink while git reports the
 # resolved /private/var/... path. An unresolved sandbox root would make every
 # path comparison below pass or fail for the wrong reason.
-SANDBOX="$(cd "$(mktemp -d -t resolve-roots-test.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t resolve-roots-test.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }

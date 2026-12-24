@@ -91,7 +91,7 @@ if [ "${1:-}" = "--self-test" ]; then
   st_root=""
   st_mkroot() { # <ban-value-or-empty>
     local d
-    d="$(mktemp -d "${TMPDIR:-/tmp}/guard-workflow-ban-selftest.XXXXXX")"
+    d="$(mktemp -d "${TMPDIR:-/tmp}/guard-workflow-ban-selftest.XXXXXX")" && [ -n "$d" ] || exit 1
     ( cd "$d" && git init -q . >/dev/null 2>&1 ) || true
     if [ -n "${1:-}" ]; then
       printf 'BAN_WORKFLOW_TOOL=%s\n' "$1" > "$d/orchestration.config"
@@ -121,10 +121,10 @@ if [ "${1:-}" = "--self-test" ]; then
 
   echo "=== guard-workflow-ban.sh self-test ==="
 
-  ADOPTED="$(st_mkroot "")"
-  OPTED_OUT="$(st_mkroot 0)"
-  EXPLICIT_ON="$(st_mkroot 1)"
-  UNADOPTED="$(mktemp -d "${TMPDIR:-/tmp}/guard-workflow-ban-unadopted.XXXXXX")"
+  ADOPTED="$(st_mkroot "")" || exit 1
+  OPTED_OUT="$(st_mkroot 0)" || exit 1
+  EXPLICIT_ON="$(st_mkroot 1)" || exit 1
+  UNADOPTED="$(mktemp -d "${TMPDIR:-/tmp}/guard-workflow-ban-unadopted.XXXXXX")" && [ -n "$UNADOPTED" ] || exit 1
   ( cd "$UNADOPTED" && git init -q . >/dev/null 2>&1 ) || true
 
   st_case "a.workflow-call-blocked-by-default" 2 "$ADOPTED" \

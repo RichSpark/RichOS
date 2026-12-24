@@ -28,7 +28,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # repository, find no adoption marker, stand down — and every case below would
 # pass by never running. Declaring the subject makes the suite independent of
 # ambient session state, and exercises the env-override candidate for free.
-SANDBOX="$(mktemp -d "${TMPDIR:?}/scan-secrets-suite.XXXXXX")"
+SANDBOX="$(mktemp -d "${TMPDIR:?}/scan-secrets-suite.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 RICHOS_ENTITY_ROOT="$SANDBOX/entity"
 mkdir -p "$RICHOS_ENTITY_ROOT"
@@ -99,7 +99,7 @@ print(json.dumps({'tool_name': 'MultiEdit', 'tool_input': {'file_path': sys.argv
 # make_fakebin_no_python3 — mirrors the rest of the hook family's own repro.
 make_fakebin_no_python3() {
     local dir
-    dir="$(mktemp -d "${TMPDIR:?}/fakebin-no-python3.XXXXXX")"
+    dir="$(mktemp -d "${TMPDIR:?}/fakebin-no-python3.XXXXXX")" && [ -n "$dir" ] || exit 1
     local tools="cat grep sed cut tr date mkdir git mktemp basename dirname rm ln awk sort uniq wc head tail shasum sha256sum env"
     local t p
     for t in $tools; do
@@ -178,7 +178,7 @@ run_case "short generic value under MIN_LENGTH passes" 0 \
     "$(json_write Write content 'pwd=abc123')"
 
 # --- (c) config-driven allowlist ---
-ALLOW_CONFIG_ROOT="$(mktemp -d "${TMPDIR:?}/scan-secrets-allowlist.XXXXXX")"
+ALLOW_CONFIG_ROOT="$(mktemp -d "${TMPDIR:?}/scan-secrets-allowlist.XXXXXX")" && [ -n "$ALLOW_CONFIG_ROOT" ] || exit 1
 mkdir -p "$ALLOW_CONFIG_ROOT/scripts/hooks"
 cp "$HOOK" "$ALLOW_CONFIG_ROOT/scripts/hooks/scan-secrets.sh"
 chmod +x "$ALLOW_CONFIG_ROOT/scripts/hooks/scan-secrets.sh"
@@ -200,7 +200,7 @@ fi
 rm -rf "$ALLOW_CONFIG_ROOT"
 
 # --- python3 missing from PATH -> BLOCKS (fail-closed), loud stderr ---
-FAKEBIN="$(make_fakebin_no_python3)"
+FAKEBIN="$(make_fakebin_no_python3)" || exit 1
 NOPY_JSON="$(json_write Write content 'AWS_KEY=AKIAABCDEFGHIJKLMNOP')"
 NOPY_OUT="$(printf '%s' "$NOPY_JSON" | PATH="$FAKEBIN" "$BASH_BIN" "$HOOK" 2>&1 1>/dev/null)"
 NOPY_RC=$?
@@ -231,15 +231,15 @@ rm -rf "$FAKEBIN"
 # test that used one would be testing something the shipped hook never does.
 # Two real roots instead, one per setting.
 ca_mkroot() { # <value>
-    local d; d="$(mktemp -d "${TMPDIR:-/tmp}/scan-secrets-codeaware.XXXXXX")"
+    local d; d="$(mktemp -d "${TMPDIR:-/tmp}/scan-secrets-codeaware.XXXXXX")" && [ -n "$d" ] || exit 1
     mkdir -p "$d/scripts/hooks" "$d/scripts/lib"
     cp "$HOOK" "$d/scripts/hooks/scan-secrets.sh"; chmod +x "$d/scripts/hooks/scan-secrets.sh"
     cp "$SCRIPT_DIR/../lib/resolve-roots.sh" "$SCRIPT_DIR/../lib/resolve-main-checkout.sh" "$SCRIPT_DIR/../lib/seat-jurisdiction.sh" "$d/scripts/lib/"
     printf 'SECRET_SCAN_CODE_AWARE=%s\n' "$1" >"$d/orchestration.config"
     printf '%s' "$d"
 }
-CA_ROOT_OFF="$(ca_mkroot 0)"
-CA_ROOT_ON="$(ca_mkroot 1)"
+CA_ROOT_OFF="$(ca_mkroot 0)" || exit 1
+CA_ROOT_ON="$(ca_mkroot 1)" || exit 1
 
 ca_case() { # <name> <want-default> <want-code-aware> <content>
     local name="$1" want_def="$2" want_ca="$3" content="$4" j rc_def rc_ca
@@ -327,7 +327,7 @@ ca_case "HOLE CHECK: a digit-bearing generic secret still blocks"      2 2 "pass
 # adversarial fixtures in its own security tests do not trip this scanner. The
 # engine had no case proving the allowlist is consulted at all, so a change that
 # dropped it would have passed everything above.
-CA_ROOT_ALLOW="$(ca_mkroot 0)"
+CA_ROOT_ALLOW="$(ca_mkroot 0)" || exit 1
 printf 'SECRET_SCAN_ALLOWLIST="tok_en.special~bits"\n' >>"$CA_ROOT_ALLOW/orchestration.config"
 CA_ALLOW_VAL="$(printf 'abc123XYZ-%s' 'tok_en.special~bits')"
 for arm in allowlisted notallowlisted; do
@@ -347,7 +347,7 @@ rm -rf "$CA_ROOT_ALLOW"
 # The default with the key ABSENT altogether must equal the key set to 0 —
 # otherwise "default OFF" would be a claim about a config file rather than
 # about the hook, and an adopter with no such line would get a surprise.
-CA_ROOT_UNSET="$(ca_mkroot 0)"; : >"$CA_ROOT_UNSET/orchestration.config"
+CA_ROOT_UNSET="$(ca_mkroot 0)" || exit 1; : >"$CA_ROOT_UNSET/orchestration.config"
 printf '%s' "$(json_write Write content 'password = "BEARER_PROTOCOL_FUTURE_TOKEN"')" \
   | RICHOS_ENTITY_ROOT="$CA_ROOT_UNSET" "$CA_ROOT_UNSET/scripts/hooks/scan-secrets.sh" >/dev/null 2>&1
 rc=$?

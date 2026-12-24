@@ -77,7 +77,8 @@ FAIL=0
 # path. The same normalization every suite in this engine applies, for the same
 # reason — a prefix comparison between a typed path and a git-derived one
 # silently stops matching otherwise.
-SCRATCH="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/pubcomplete.XXXXXX")" && pwd -P)"
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/pubcomplete.XXXXXX")" && [ -n "$SCRATCH" ] || exit 1
+SCRATCH="$(CDPATH='' cd -- "$SCRATCH" && pwd -P)" || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }

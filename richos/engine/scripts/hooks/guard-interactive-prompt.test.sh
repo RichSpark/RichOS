@@ -47,7 +47,7 @@ FAIL=0
 [ -x "$HOOK" ] || { echo "FATAL: $HOOK missing or not executable" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 required" >&2; exit 1; }
 
-SANDBOX="$(mktemp -d -t guard-interactive-prompt.XXXXXX)"
+SANDBOX="$(mktemp -d -t guard-interactive-prompt.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 payload() { # <command>

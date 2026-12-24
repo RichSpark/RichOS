@@ -26,7 +26,7 @@ richos_machine_settings || exit 2
 CACHE_ROOT="$(python3 "$MACHINE_LIB/machine_settings.py" cache)" || exit 2
 KEY=$(printf '%s' "$ROOT" | shasum | cut -c1-10)
 BUILD="$CACHE_ROOT/richos-native-ios/lab-phone-$KEY"
-SCRATCH=$(mktemp -d "${TMPDIR:-$(python3 -c 'import tempfile; print(tempfile.gettempdir())')}/lab-phone-test.XXXXXX")
+SCRATCH=$(mktemp -d "${TMPDIR:-$(python3 -c 'import tempfile; print(tempfile.gettempdir())')}/lab-phone-test.XXXXXX") && [ -n "$SCRATCH" ] || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 if ! swift build --package-path "$PKG" --scratch-path "$BUILD" > "$SCRATCH/build.log" 2>&1; then

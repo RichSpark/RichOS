@@ -49,7 +49,7 @@ BASH_BIN="$(command -v bash)"
 
 PASS=0
 FAIL=0
-SCRATCH="$(mktemp -d -t cotest.XXXXXX)"
+SCRATCH="$(mktemp -d -t cotest.XXXXXX)" && [ -n "$SCRATCH" ] || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
@@ -302,7 +302,7 @@ fi
 # ---------------------------------------------------------------------------
 # (h) FAIL-CLOSED, and the default reader is genuinely cold
 # ---------------------------------------------------------------------------
-TMPENG="$(mktemp -d -t cotest-eng.XXXXXX)"
+TMPENG="$(mktemp -d -t cotest-eng.XXXXXX)" && [ -n "$TMPENG" ] || exit 1
 mkdir -p "$TMPENG/scripts/lib"
 cp "$CO" "$TMPENG/scripts/"
 cp "$ENGINE_ROOT/scripts/lib/ceo-todos.sh" "$ENGINE_ROOT/scripts/lib/ceo-todos.py" \
@@ -318,7 +318,7 @@ rm -rf "$TMPENG"
 # (h2) P5-41: a final validator that CANNOT RUN is not a validator that found
 # nothing. The copy's predicate works for the first call (the fingerprint) and
 # exits 2 for every later one (the gate check after filing).
-TMPENG="$(mktemp -d -t cotest-eng.XXXXXX)"
+TMPENG="$(mktemp -d -t cotest-eng.XXXXXX)" && [ -n "$TMPENG" ] || exit 1
 mkdir -p "$TMPENG/scripts/lib"
 cp "$CO" "$TMPENG/scripts/"
 cp "$ENGINE_ROOT/scripts/lib/ceo-todos.sh" "$ENGINE_ROOT/scripts/lib/ceo-todos.py" \

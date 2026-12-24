@@ -96,7 +96,7 @@ command -v python3 >/dev/null 2>&1 || {
     exit 1
 }
 
-SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/unevaluated-payload.XXXXXX")"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/unevaluated-payload.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 echo "=== no registered guard passes a call it never read in silence ==="

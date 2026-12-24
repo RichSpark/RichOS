@@ -38,7 +38,8 @@ sub() { # <label> <cond> [detail]
     fi
 }
 
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ws-pause-hold.XXXXXX")" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/ws-pause-hold.XXXXXX")" && [ -n "$T" ] || exit 1
+T="$(CDPATH='' cd -- "$T" && pwd -P)" || exit 1
 OURS=()   # every pid this test started, recorded at spawn
 cleanup() {
     for p in "${OURS[@]+"${OURS[@]}"}"; do kill -CONT "$p" 2>/dev/null; kill -9 "$p" 2>/dev/null; done

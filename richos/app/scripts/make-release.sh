@@ -348,7 +348,7 @@ cmd_verify_engine() {
   . "$PIN_FILE"
   [ -n "${RICHOS_ENGINE_SHA256:-}" ] || die "$PIN_FILE has no RICHOS_ENGINE_SHA256"
 
-  local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/richos-verify-engine.XXXXXX")"
+  local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/richos-verify-engine.XXXXXX")" && [ -n "$tmp" ] || exit 1
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" RETURN
 
@@ -598,7 +598,7 @@ $(printf '%s' "$dirty" | sed 's/^/    /')" 1
   # Read back out of the archive, because the archive is the artifact and `ditto` exiting 0
   # is a claim about a command. Gatekeeper's verdict on the EXTRACTED copy is the verdict a
   # person who downloads it gets.
-  local unz; unz="$(mktemp -d "${TMPDIR:-/tmp}/richos-install-check.XXXXXX")"
+  local unz; unz="$(mktemp -d "${TMPDIR:-/tmp}/richos-install-check.XXXXXX")" && [ -n "$unz" ] || exit 1
   /usr/bin/ditto -x -k "$OUT/$INSTALL_ASSET" "$unz" || die "the first-install archive does not open" 1
   local extracted="$unz/RichOS.app"
   [ -d "$extracted" ] || die "the first-install archive does not contain RichOS.app" 1
@@ -685,7 +685,7 @@ write_sums() {
 cmd_verify_release() {
   [ -f "$OUT/$SUMS_ASSET" ] || die "no $SUMS_ASSET in $OUT — run \`make-release.sh app\` first"
 
-  local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/richos-verify-release.XXXXXX")"
+  local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/richos-verify-release.XXXXXX")" && [ -n "$tmp" ] || exit 1
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" RETURN
 

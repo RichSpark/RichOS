@@ -97,7 +97,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 PASS=0; FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ci-shard-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/ci-shard-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }
@@ -1110,6 +1111,8 @@ git -C "$E" init -q
 printf '/.claude/state/\n' > "$E/.gitignore"
 mkdir -p "$E/.claude/state"
 printf 'an older line\n' > "$E/.claude/state/unevaluated-payloads.log"
+# entity_sandbox copies the adoption from its source engine.
+printf 'PROTECTED_PATHS="src"\n' > "$E/orchestration.config"
 cp "$ENGINE_ROOT/scripts/lib/entity-sandbox.sh" "$E/scripts/lib/entity-sandbox.sh"
 state_digest() { find "$E/.claude/state" -type f -exec shasum -a 256 {} + 2>/dev/null | LC_ALL=C sort; }
 cat > "$E/scripts/lib/stateful.test.sh" <<'STATEFUL'
@@ -1119,7 +1122,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 entity="$here"
 if [ "${SEAT_ON_SANDBOX:-}" = 1 ]; then
     . "$here/scripts/lib/entity-sandbox.sh"
-    entity="$(entity_sandbox "$here")"
+    entity="$(entity_sandbox "$here")" || exit 1
+    [ -n "$entity" ] && [ ! "$entity" -ef "$here" ] || exit 1
+    cmp -s "$here/orchestration.config" "$entity/orchestration.config" || exit 1
 fi
 mkdir -p "$entity/.claude/state"
 printf '2026-10-05T02:13:38Z\tunevaluated\thook=fixture-guard.sh\treason=not-json\n' >> "$entity/.claude/state/unevaluated-payloads.log"

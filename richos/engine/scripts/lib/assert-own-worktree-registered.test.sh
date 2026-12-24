@@ -42,10 +42,10 @@ fi
 # resolve-main-checkout.sh resolves inside the sandbox.
 make_sandbox() {
     local root
-    root="$(mktemp -d "${TMPDIR:?}/assert-own-wt.XXXXXX")"
+    root="$(mktemp -d "${TMPDIR:?}/assert-own-wt.XXXXXX")" && [ -n "$root" ] || return 1
     # macOS mktemp returns /var/... which is a symlink to /private/var/...;
     # canonicalize so cwd/pwd comparisons are byte-stable.
-    root="$(cd "$root" && pwd)"
+    root="$(CDPATH='' cd -- "$root" && pwd)" || exit 1
     mkdir -p "$root/scripts/lib"
     cp "$LIB_SRC" "$root/scripts/lib/assert-own-worktree-registered.sh"
     cp "$SCRIPT_DIR/resolve-main-checkout.sh" "$root/scripts/lib/resolve-main-checkout.sh"
@@ -82,12 +82,12 @@ run_case() {
 echo "=== assert-own-worktree-registered tests ==="
 
 # (a) main-checkout cwd -> legit
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 run_case "main checkout is legit" 0 "$ROOT" "$ROOT" "$ROOT"
 rm -rf "$ROOT"
 
 # (b) a REGISTERED linked worktree -> legit
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 git -C "$ROOT" worktree add -q "$ROOT/.claude/worktrees/agent-cafefeed01" -b worktree-cafefeed01 >/dev/null 2>&1
 WT="$(cd "$ROOT/.claude/worktrees/agent-cafefeed01" && pwd)"
 run_case "registered linked worktree is legit" 0 "$ROOT" "$WT" "$WT"
@@ -95,7 +95,7 @@ rm -rf "$ROOT"
 
 # (c) an UNREGISTERED zombie dir under .claude/worktrees/ -> refuse, and the
 # guard must NOT create any directory.
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 ZOMBIE="$ROOT/.claude/worktrees/agent-deaddead02"
 mkdir -p "$ZOMBIE"   # a bare dir — never `git worktree add`ed (or since reaped)
 ZOMBIE="$(cd "$ZOMBIE" && pwd)"
@@ -109,7 +109,7 @@ fi
 rm -rf "$ROOT"
 
 # (d) refusal message names the zombie condition
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 ZOMBIE="$ROOT/.claude/worktrees/agent-deaddead03"
 mkdir -p "$ZOMBIE"
 ZOMBIE="$(cd "$ZOMBIE" && pwd)"
@@ -127,7 +127,7 @@ rm -rf "$ROOT"
 
 # (e) reaped-then-recreated: register a worktree, `git worktree remove` it,
 # then re-create the bare directory (the exact incident shape) -> refuse.
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 git -C "$ROOT" worktree add -q "$ROOT/.claude/worktrees/agent-beefbeef04" -b worktree-beefbeef04 >/dev/null 2>&1
 git -C "$ROOT" worktree remove --force "$ROOT/.claude/worktrees/agent-beefbeef04" >/dev/null 2>&1
 mkdir -p "$ROOT/.claude/worktrees/agent-beefbeef04"   # orphan re-creates the path

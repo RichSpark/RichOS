@@ -328,7 +328,7 @@ fi
 # is his text, it can be any length and contain anything, and an argv round
 # trip through two shells is where quoting bugs live.
 if [ -n "$INPUT" ]; then
-    TMPDIR_SELF="$(mktemp -d -t left-off.XXXXXX 2>/dev/null || true)"
+    TMPDIR_SELF="$(mktemp -d -t left-off.XXXXXX 2>/dev/null)" || TMPDIR_SELF=
     if [ -n "$TMPDIR_SELF" ]; then
         PROMPT_FILE="$TMPDIR_SELF/prompt.txt"
         printf '%s' "$INPUT" | python3 -c '

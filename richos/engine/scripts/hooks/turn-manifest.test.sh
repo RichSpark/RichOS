@@ -74,7 +74,7 @@ unset CLAUDE_PROJECT_DIR
 PASS=0
 FAIL=0
 
-SANDBOX="$(mktemp -d -t turn-manifest.XXXXXX)"
+SANDBOX="$(mktemp -d -t turn-manifest.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 PID="11111111-2222-3333-4444-555555555555"

@@ -30,7 +30,8 @@ ENGINE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 PASS=0
 FAIL=0
-SCRATCH="$(cd "$(mktemp -d -t install-retire.XXXXXX)" && pwd -P)"
+SCRATCH="$(mktemp -d -t install-retire.XXXXXX)" && [ -n "$SCRATCH" ] || exit 1
+SCRATCH="$(CDPATH='' cd -- "$SCRATCH" && pwd -P)" || exit 1
 trap 'chmod -R u+w "$SCRATCH" 2>/dev/null; rm -rf "$SCRATCH"' EXIT
 
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }

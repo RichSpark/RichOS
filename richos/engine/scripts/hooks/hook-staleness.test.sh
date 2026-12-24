@@ -108,7 +108,7 @@ SESSION_ID="cafebabe-0000-4000-8000-000000000000"
 SESSION_SHORT="cafebabe"
 # The parent owns one scratch root. Factories may run in command substitutions
 # without losing ownership of the children they allocate.
-SUITE_SCRATCH="$(mktemp -d "${TMPDIR:?}/hook-staleness-suite.XXXXXX")"
+SUITE_SCRATCH="$(mktemp -d "${TMPDIR:?}/hook-staleness-suite.XXXXXX")" && [ -n "$SUITE_SCRATCH" ] || exit 1
 cleanup() { rm -rf "$SUITE_SCRATCH"; }
 trap cleanup EXIT
 
@@ -118,7 +118,7 @@ trap cleanup EXIT
 # doing nothing.
 make_sandbox() {
     local root
-    root="$(mktemp -d "$SUITE_SCRATCH/sandbox.XXXXXX")"
+    root="$(mktemp -d "$SUITE_SCRATCH/sandbox.XXXXXX")" && [ -n "$root" ] || return 1
     mkdir -p "$root/.claude/state"
     printf 'PROTECTED_PATHS="src"\n' >"$root/orchestration.config"
     cp "$REAL_HOOKS" "$root/hooks.json"
@@ -183,7 +183,7 @@ echo ""
 # ===========================================================================
 # 1. THE BASELINE
 # ===========================================================================
-R1="$(make_sandbox)"
+R1="$(make_sandbox)" || exit 1
 take_baseline "$R1"
 SNAPFILE="$R1/.claude/state/enforcing-hooks-${SESSION_SHORT}.snapshot"
 if [ -f "$SNAPFILE" ]; then
@@ -260,7 +260,7 @@ fi
 # The plugin host loads module registrations separately from command hooks.
 # Use the same basename in a different directory to check that the row retains
 # the entire registered path.
-RMOD="$(make_sandbox)"
+RMOD="$(make_sandbox)" || exit 1
 take_baseline "$RMOD"
 MODULE="./fixture/answer-permission-prompt.ts"
 python3 - "$RMOD/hooks.json" "$MODULE" <<'PYMODULE'
@@ -295,7 +295,7 @@ case "$OUT" in
 esac
 
 # Replay a snapshot from a session started before module rows were recorded.
-RLEGACY="$(make_sandbox)"
+RLEGACY="$(make_sandbox)" || exit 1
 take_baseline "$RLEGACY"
 python3 - "$RLEGACY/.claude/state/enforcing-hooks-${SESSION_SHORT}.snapshot" <<'PYLEGACY'
 from pathlib import Path
@@ -322,7 +322,7 @@ case "$OUT" in
 esac
 
 # Event keys dispatch independently. Reordering the JSON object alone is silent.
-R2="$(make_sandbox)"
+R2="$(make_sandbox)" || exit 1
 take_baseline "$R2"
 python3 - "$R2/hooks.json" <<'PY'
 import json, sys
@@ -340,7 +340,7 @@ fi
 
 # Finding 65: the Pierce move in 04506a7e5 changed the order of overlapping
 # PreToolUse matchers without adding or removing a registration.
-RORDER="$(make_sandbox)"
+RORDER="$(make_sandbox)" || exit 1
 cat >"$RORDER/hooks.json" <<'JSON'
 {"hooks":{"PreToolUse":[
     {"matcher":"Bash|Write|Edit|MultiEdit","hooks":[
@@ -376,7 +376,7 @@ OUT="$(run_notice "$RORDER")"
 [ -z "$OUT" ] && ok "2d3 reverting the order is quiet" \
               || bad "2d3 revert raised order drift" "$OUT"
 
-RLEGACYORDER="$(make_sandbox)"
+RLEGACYORDER="$(make_sandbox)" || exit 1
 take_baseline "$RLEGACYORDER"
 LEGACY_SNAPSHOT="$RLEGACYORDER/.claude/state/enforcing-hooks-${SESSION_SHORT}.snapshot"
 sed '/^# host-order/d' "$LEGACY_SNAPSHOT" >"$LEGACY_SNAPSHOT.old"
@@ -395,7 +395,7 @@ case "$OUT" in
     *)  bad "2d5 set-only baseline still reports newly registered hooks" "${OUT:-<silent>}" ;;
 esac
 
-RTIMEOUT="$(make_sandbox)"
+RTIMEOUT="$(make_sandbox)" || exit 1
 cat >"$RTIMEOUT/hooks.json" <<'JSON'
 {"hooks":{"Stop":[{"hooks":[
     {"type":"command","command":"bash ${CLAUDE_PLUGIN_ROOT}/scripts/hooks/fixture-timeout.sh","timeout":10},
@@ -438,7 +438,7 @@ OUT="$(run_notice "$RTIMEOUT")"
 # A guard BODY edit. MEASURED FACT: a registration names `bash <path>` and that
 # path is executed afresh on every event, so a body edit is live immediately.
 # Calling it inert would be a false positive.
-R3="$(make_sandbox)"
+R3="$(make_sandbox)" || exit 1
 mkdir -p "$R3/scripts/hooks"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$R3/scripts/hooks/guard-bash-main-writes.sh"
 take_baseline "$R3"
@@ -472,7 +472,7 @@ else
     bad "0f  fixture sentinels" "these fixture names ARE registered, so their cases prove nothing:$_SENT_BAD"
 fi
 
-R4="$(make_sandbox)"
+R4="$(make_sandbox)" || exit 1
 take_baseline "$R4"
 # FIXTURE NAMES MUST NOT BE REAL REGISTRATIONS.
 # This read "guard-idle-land.sh" until 2026-08-30, when that guard actually
@@ -549,23 +549,23 @@ neg_case() { # <name> <root> <expect-substring>
     fi
 }
 
-R5="$(make_sandbox)"
+R5="$(make_sandbox)" || exit 1
 printf '# enforcing-hook snapshot\n# session=%s generated=x engine=%s surface=%s rows=0\n' \
     "$SESSION_ID" "$ENGINE_ROOT" "$R5/hooks.json" \
     >"$R5/.claude/state/enforcing-hooks-${SESSION_SHORT}.snapshot"
 neg_case "5a  baseline with ZERO rows -> CANNOT CHECK, never 'no drift'" "$R5" "ZERO hook rows"
 
-R6="$(make_sandbox)"
+R6="$(make_sandbox)" || exit 1
 take_baseline "$R6"
 sed -i.bak 's/rows=[0-9][0-9]*/rows=99/' "$R6/.claude/state/enforcing-hooks-${SESSION_SHORT}.snapshot"
 neg_case "5b  baseline whose rows= header LIES -> CANNOT CHECK" "$R6" "truncated or corrupt"
 
-R7="$(make_sandbox)"
+R7="$(make_sandbox)" || exit 1
 take_baseline "$R7"
 sed -i.bak "s|engine=[^ ]*|engine=/some/other/engine|" "$R7/.claude/state/enforcing-hooks-${SESSION_SHORT}.snapshot"
 neg_case "5c  baseline recorded against a DIFFERENT engine -> CANNOT CHECK" "$R7" "two different engines"
 
-R8="$(make_sandbox)"
+R8="$(make_sandbox)" || exit 1
 neg_case "5d  no baseline at all -> CANNOT CHECK" "$R8" "no session-start baseline"
 OUT="$(run_notice "$R8" "feedfeed-0000-4000-8000-000000000000")"
 if printf '%s' "$OUT" | grep -qi 'RESTART' && printf '%s' "$OUT" | grep -qi 'yours to do'; then
@@ -574,7 +574,7 @@ else
     bad "5d2 no-baseline names the remedy" "(said: ${OUT:-<nothing>})"
 fi
 
-R9="$(make_sandbox)"
+R9="$(make_sandbox)" || exit 1
 take_baseline "$R9"
 printf 'not json at all\n' >"$R9/hooks.json"
 neg_case "5e  current surface unparseable -> CANNOT CHECK" "$R9" "could not derive"
@@ -582,7 +582,7 @@ neg_case "5e  current surface unparseable -> CANNOT CHECK" "$R9" "could not deri
 # ===========================================================================
 # 6/7. THE OTHER TWO DELTA KINDS
 # ===========================================================================
-R10="$(make_sandbox)"
+R10="$(make_sandbox)" || exit 1
 take_baseline "$R10"
 # scan-secrets.sh is already wired on PreToolUse; wiring it onto PostToolUse is
 # a new hook POINT for a script that was present at session start.
@@ -594,7 +594,7 @@ else
     bad "6   new wiring reported" "(said: ${OUT:-<nothing>})"
 fi
 
-R11="$(make_sandbox)"
+R11="$(make_sandbox)" || exit 1
 take_baseline "$R11"
 unwire_hook "$R11/hooks.json" "guard-workflow-ban.sh"
 OUT="$(run_notice "$R11")"
@@ -608,7 +608,7 @@ fi
 # ===========================================================================
 # 8. STAND-DOWN AND THE SETTINGS SURFACE
 # ===========================================================================
-R12="$(mktemp -d "$SUITE_SCRATCH/unadopted.XXXXXX")"
+R12="$(mktemp -d "$SUITE_SCRATCH/unadopted.XXXXXX")" && [ -n "$R12" ] || exit 1
 mkdir -p "$R12/.claude/state"
 cp "$REAL_HOOKS" "$R12/hooks.json"      # deliberately NO orchestration.config
 # The not-adopted STATUS is reached through the candidate chain, never through
@@ -644,7 +644,7 @@ fi
 # be reported as inert. This case exists because "check both surfaces for
 # completeness" was a real temptation and would have been a guaranteed false
 # positive.
-R13="$(make_sandbox)"
+R13="$(make_sandbox)" || exit 1
 take_baseline "$R13"
 mkdir -p "$R13/.claude"
 cat >"$R13/.claude/settings.local.json" <<'EOF'
@@ -666,7 +666,7 @@ fi
 # So: break the comparison deliberately (a baseline that omits one row, i.e. a
 # guard that WILL look landed) and require case 2's assertion to go red.
 # ===========================================================================
-R14="$(make_sandbox)"
+R14="$(make_sandbox)" || exit 1
 take_baseline "$R14"
 SNAP14="$R14/.claude/state/enforcing-hooks-${SESSION_SHORT}.snapshot"
 python3 - "$SNAP14" <<'PY'
@@ -769,7 +769,7 @@ esac
 # enforcing-hooks-b7d89f44.snapshot was stamped generated=2026-09-14T19:10:17Z
 # for a process that started 2026-09-13 23:59:44, and was then quoted as proof
 # that a guard was live in a session it had never been loaded into.
-R12="$(make_sandbox)"
+R12="$(make_sandbox)" || exit 1
 take_baseline "$R12"
 SNAP12="$R12/.claude/state/enforcing-hooks-${SESSION_SHORT}.snapshot"
 BASE12_ROWS="$(grep -vc '^#' "$SNAP12" 2>/dev/null || echo 0)"
@@ -804,7 +804,7 @@ fi
 # baseline has to catch up. Freezing here would invent permanent false
 # positives, which is how a true notice gets trained into noise.
 for src in startup resume; do
-    R12B="$(make_sandbox)"
+    R12B="$(make_sandbox)" || exit 1
     take_baseline "$R12B"
     SNAP12B="$R12B/.claude/state/enforcing-hooks-${SESSION_SHORT}.snapshot"
     wire_hook "$R12B/hooks.json" "Stop" "zz-fixture-never-registered.sh"
@@ -827,7 +827,7 @@ done
 # 2026-09-14 with "present in the booting session's hook set" while this hook
 # had already named that very guard as inert. An assistant that cannot learn
 # its guards are off writes the false premise into the next brief.
-R13="$(make_sandbox)"
+R13="$(make_sandbox)" || exit 1
 take_baseline "$R13"
 wire_hook "$R13/hooks.json" "Stop" "zz-fixture-never-registered.sh"
 OUT13="$(run_notice "$R13")"
@@ -877,7 +877,7 @@ fi
 # cannot change the operator's engine pointer.
 make_engine_sandbox() {
     local root
-    root="$(mktemp -d "$SUITE_SCRATCH/engine.XXXXXX")"
+    root="$(mktemp -d "$SUITE_SCRATCH/engine.XXXXXX")" && [ -n "$root" ] || return 1
     cp -R "$ENGINE_ROOT/." "$root/" 2>/dev/null || true
     mkdir -p "$root/fake-config"
     printf '%s' "$root"
@@ -909,7 +909,7 @@ PY
 FIXTURE="zz-fixture-generated-surface.sh"
 
 # --- 14a. the whole point: one edit, in the registration, and nothing else ---
-E1="$(make_engine_sandbox)"
+E1="$(make_engine_sandbox)" || exit 1
 printf '#!/usr/bin/env bash\nexit 0\n' >"$E1/scripts/hooks/$FIXTURE"
 chmod +x "$E1/scripts/hooks/$FIXTURE"
 seed_fixture_registration "$E1/hooks/hooks.json" "bash \${CLAUDE_PLUGIN_ROOT}/scripts/hooks/$FIXTURE"
@@ -928,7 +928,7 @@ fi
 # 14a would pass identically if the seated surface named the fixture for some
 # reason of its own. The same mutation WITHOUT install.sh must leave the
 # surfaces disagreeing, which is also the exact red case 11 used to produce.
-E2="$(make_engine_sandbox)"
+E2="$(make_engine_sandbox)" || exit 1
 seed_fixture_registration "$E2/hooks/hooks.json" "bash \${CLAUDE_PLUGIN_ROOT}/scripts/hooks/$FIXTURE"
 if [ "$(seated_names "$E2/.claude/settings.local.json" "$FIXTURE")" = "0" ]; then
     ok "14b without install.sh the same registration is NOT seated — 14a's pass is caused by the generator"
@@ -942,7 +942,7 @@ fi
 # a path that does not exist, and the seated surface's whole job is to be an
 # accurate description of the registration. install.sh must refuse and must
 # leave the file untouched — asserted by sha256, not by eye.
-E3="$(make_engine_sandbox)"
+E3="$(make_engine_sandbox)" || exit 1
 seed_fixture_registration "$E3/hooks/hooks.json" "bash /somewhere/else/$FIXTURE"
 SUM_BEFORE="$(shasum -a 256 <"$E3/.claude/settings.local.json")"
 CLAUDE_CONFIG_DIR="$E3/fake-config" bash "$E3/scripts/hooks/install.sh" >"$E3/install.out" 2>&1

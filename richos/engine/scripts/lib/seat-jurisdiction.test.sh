@@ -53,7 +53,7 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL  $1"; [ -n "${2:-}" ] && echo "        $2"; }
 
-SANDBOX="$(mktemp -d -t seatjur.XXXXXX)"
+SANDBOX="$(mktemp -d -t seatjur.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 cleanup() { rm -rf "$SANDBOX"; }
 trap cleanup EXIT
 

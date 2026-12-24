@@ -40,7 +40,8 @@ CARGO="${CARGO:-$HOME/.cargo/bin/cargo}"
 # shellcheck source=lib.sh
 . "$HERE/lib.sh"
 
-rm -rf "$WORK"; mkdir -p "$WORK"
+[ ! "$WORK" -ef . ] && [ ! "$WORK" -ef / ] || exit 1
+rm -rf -- "$WORK"; mkdir -p "$WORK"
 SIM="$WORK/home"; mkdir -p "$SIM"
 
 echo "=== HIS STATE, BEFORE — read only ==="

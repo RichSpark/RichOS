@@ -15,7 +15,7 @@
 # What a live guest does is gui-proof's own run (docs/testvm.md), not this suite's.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/gui-proof-test.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/gui-proof-test.XXXXXX")" && [ -n "$TMP" ] || exit 1
 HOLDER=""
 cleanup() {
   # Owned: the one holder process this suite started, by the pid captured at its spawn.

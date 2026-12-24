@@ -46,7 +46,7 @@ set -uo pipefail
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 H="$SRC_DIR/rebuild-survival.sh"
-TMP="$(mktemp -d -t rebuild-survival-test.XXXXXX)"
+TMP="$(mktemp -d -t rebuild-survival-test.XXXXXX)" && [ -n "$TMP" ] || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0; FAIL=0

@@ -40,7 +40,8 @@ lacks() { # <label> <forbidden-substring> <actual-out>
     if printf '%s' "$3" | grep -F -- "$2" >/dev/null; then bad "$1  (output says '$2')" "$3"; else ok "$1"; fi
 }
 
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/brief-done.XXXXXX")" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/brief-done.XXXXXX")" && [ -n "$T" ] || exit 1
+T="$(CDPATH='' cd -- "$T" && pwd -P)" || exit 1
 trap 'rm -rf "$T"' EXIT
 export RICHOS_WORKSPACES_DIR="$T/state/workspaces"
 mkdir -p "$RICHOS_WORKSPACES_DIR"

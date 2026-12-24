@@ -60,7 +60,7 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CSR="$SRC_DIR/make-signing-csr.sh"
 INSTALL="$SRC_DIR/install-signing-cert.sh"
 
-TMP="$(mktemp -d -t signing-setup-test.XXXXXX)"
+TMP="$(mktemp -d -t signing-setup-test.XXXXXX)" && [ -n "$TMP" ] || exit 1
 trap 'rm -rf "$TMP"' EXIT
 REAL_IDS_BEFORE="$(security find-identity -v -p codesigning 2>/dev/null || true)"
 
