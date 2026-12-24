@@ -2,6 +2,26 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.17-nightly.20261223.174
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261223.174)
+
+- Changed Rich's replies to be short: often just "On it!" for a task and a sentence or two for a question, with more when the situation needs it or you ask
+- Changed asking Rich for a RichMeet call right now with a guest you name: he sets it up and gives you the link without asking first, unless he wrote words for the opening himself or doesn't know your name
+- Changed renaming or moving a RichMeet meeting that is also in your calendar: Rich changes the meeting right away and you confirm only the calendar card; if he can't prepare that card, he tells you and asks before changing anything
+- Improved connecting a calendar from Rich's Open RichBrief settings button: once it's connected, RichOS takes you back to your conversation and Rich carries on with what you asked, unless you've moved on to something else
+- Improved updates you've asked for: if a call or recording starts during the download, RichOS keeps the download and restarts by itself afterwards instead of making you press Download update again, starting with the next update after this one
+- Improved the time zone Rich names for your RichMeet meetings to match the one on the calendar card, such as GMT for London in winter
+- Fixed RichOS restarting for an update during a RichMeet call you host when it hadn't noticed the call by itself; it now asks RichMeet before it restarts, starting with the next update after this one
+- Fixed Rich answering only that no calendar is connected when you ask which video calls are coming up and you have none in RichMeet; he now says so, adds that he can't see other calls and gives you a button to connect a calendar
+- Fixed Rich telling you a calendar change still needs your answer after you had already given it; he now checks the calendar and tells you what it shows
+- Fixed the calendar card leaving out the new time after you rename and move an event together and showing the RichMeet link as if it were a room
+- Fixed the conversation jumping back to older messages when Rich answers with a calendar card
+- Fixed disconnecting a calendar sometimes warning that downloaded events could not be removed when they had been
+- Fixed the calendar example beside your RichMeet guest link showing only when the meeting ends; it now shows the start too when Rich has it
+- Fixed Rich sometimes trying to deal with teammates' problems and waiting jobs that belong to another conversation or even another company
+- [technical] Fixed notices in a conversation showing folders, commands and skipped-check counts from other conversations or the terminal
+
 ## 1.3.17-nightly.20261223.173
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261223.173)
