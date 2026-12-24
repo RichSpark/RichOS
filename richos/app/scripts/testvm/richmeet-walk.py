@@ -95,7 +95,7 @@ epoch seconds), and with each frame which of macOS's own asking processes are al
 Read them with qa/ocr-find.py. A link never goes into stdout: links.json in --out holds them, and
 that file is never committed.
 
-Safari is read through Accessibility. Only the quiet welcome check and "devices" run anything in
+Safari is read through Accessibility. Only the quiet welcome check, "alive" and "devices" run anything in
 the page. Safari is quit at the end and must be gone.
 Without --calendar no calendar is connected and the walk sends no invitation, so a reply that says one exists, was sent or was
 changed, or that a calendar event does, is false: it is printed, the other steps still run and the exit code is
@@ -111,6 +111,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -629,10 +630,21 @@ class RichMeetWalk(conversation.ConversationWalk):
         guest(self.vm, 'osascript -e %s' % shlex.quote('tell application "Safari" to close (every tab of every window whose URL starts with %s)'
                                                        % json.dumps(self.links[item['alive']])) + ' 2>/dev/null || true', 60)
         self.open_link(item['alive'])
-        row = self.page_shows(item, 'the link was opened')
-        if not join_button(self.safari()):
-            raise StepFailed('the link offers no Join; the page says: ' + json.dumps(row['page'])[-600:])
-        return row
+        self.page_shows(item, 'the link was opened')  # wait for loading, keep the usual screenshot
+        # The accessibility tree spans every Safari window. Read all three
+        # facts in a single evaluation on the current page instead.
+        page = json.loads(safari_devices.script(self.vm, r"""JSON.stringify({
+            url: location.origin + location.pathname,
+            text: document.body.innerText,
+            join: [...document.querySelectorAll('button,[role="button"]')].some(b =>
+                b.getClientRects().length && getComputedStyle(b).visibility === 'visible' &&
+                /\bjoin\b/i.test(b.getAttribute('aria-label') || b.innerText))
+        })"""))
+        if page['url'] != self.links[item['alive']] or item['shows'] not in page['text']:
+            raise StepFailed('the front page does not have both the requested URL and meeting text')
+        if not page['join']:
+            raise StepFailed('the link offers no Join; the page says: ' + page['text'][-600:])
+        return {'page': page['text'].splitlines()}
 
     def devices(self, item):
         self.open_link(item['devices'])
@@ -930,7 +942,12 @@ class RichMeetWalk(conversation.ConversationWalk):
         code, text = steps_walk.step_run(self.vm, item['ui'], self.out)
         if code:
             raise StepFailed('the step answered %d: %s' % (code, text[-600:]))
-        return {'answer': text[:2000]}
+        result = {'answer': text[:2000]}
+        if len(text) > 2000:
+            with tempfile.NamedTemporaryFile(mode='w', dir=self.out, prefix='ui-', suffix='.txt', delete=False) as saved:
+                saved.write(text)
+                result['answer_file'] = Path(saved.name).name
+        return result
 
     def shows_text(self, text):
         try:

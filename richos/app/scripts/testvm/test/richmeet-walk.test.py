@@ -1122,10 +1122,26 @@ class InTheApp(unittest.TestCase):
         w.vm, w.links, w.open_link = 'offline', {'now': 'https://meet.richos.ceo/dana/tg5b4-7kf9mw'}, Mock()
         w.page_shows, w.safari = Mock(return_value={'page': ['Paint colors']}), Mock(return_value=[{'role': 'AXButton', 'title': 'Join meeting'}])
         item = {'alive': 'now', 'shows': 'Paint colors', 'shot': 'x'}
-        with patch.object(walk, 'guest'):
+        with patch.object(walk, 'guest'), patch.object(walk.safari_devices, 'script') as read:
+            page = {'url': w.links['now'], 'text': 'Paint colors', 'join': True}
+            read.return_value = json.dumps(page)
             self.assertEqual(w.alive(item), {'page': ['Paint colors']})
-            w.safari.return_value = []
+            # Safari's other window continues to offer Join throughout.
+            read.return_value = json.dumps(dict(page, join=False))
             self.assertRaisesRegex(walk.StepFailed, 'offers no Join', w.alive, item)
+            for other in (dict(page, url='https://example.invalid/another'), dict(page, text='Other title')):
+                read.return_value = json.dumps(other)
+                self.assertRaises(walk.StepFailed, w.alive, item)
+
+    def test_ui_retains_the_end_of_a_long_readback_and_a_short_preview(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        body = 'line\n' * 500 + 'target event\nend'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(walk.steps_walk, 'step_run', return_value=(0, body)):
+            w.vm, w.out = 'offline', Path(tmp)
+            result = w.ui({'ui': {'op': 'guest', 'command': 'read'}})
+            self.assertEqual(result['answer'], body[:2000])
+            self.assertIn('answer_file', result)
+            self.assertEqual((w.out / result['answer_file']).read_text(), body)
 
     def test_a_step_of_the_steps_walk_must_succeed(self):
         w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
