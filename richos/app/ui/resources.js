@@ -596,6 +596,8 @@
   /// shrinks (Live to Measuring, a sentence added) keeps its arrow on the square without being
   /// placed again.
   function place() {
+    // The rail can move the anchor by a pixel during a live update.
+    if (window.RichRedraw.defer(btn, place)) return;
     const r = btn.querySelector(".res-tile").getBoundingClientRect();
     const foot = Math.min(window.innerHeight - 10, r.bottom + 14);
     card.style.left = Math.round(r.right + 14) + "px";

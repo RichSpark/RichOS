@@ -612,7 +612,7 @@ const deferWhilePressed = (() => {
     // Backdrops only act on direct hits. Never include a whole dialog
     // (or its scrollable contents) when the user selects text inside.
     const target = event.target.closest?.("button, label, input, select, textarea, a, summary, [role=button], [role=option], [role=listitem][tabindex], [role=menuitem], [role=tab], [role=switch], [contenteditable=true], .tl-rfile, .ef-steps, #bp-calendar-row, #cx-name, #home-door-cap, #home-overlay")
-      || (event.target.matches?.(".overlay, #composer-zone, #rom-card, [id$='-scrim'], .home-prefs-scrim, .efw-scrim, .rf-folders-scrim, #slideover-backdrop") ? event.target : null);
+      || (event.target.matches?.(".overlay, #composer-zone, #rom-card, #res-card, [id$='-scrim'], .home-prefs-scrim, .efw-scrim, .rf-folders-scrim, #slideover-backdrop") ? event.target : null);
     press = { id: event.pointerId, target };
   }
   function release(event) {
