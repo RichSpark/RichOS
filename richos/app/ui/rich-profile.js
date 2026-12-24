@@ -137,7 +137,7 @@ window.RichProfile = (() => {
         row.querySelector(".rich-profile-now-title").textContent === title;
     })) return;
     const focusedId = list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
-    list.replaceChildren(...work.map(({ id, title, state }) => {
+    const rows = work.map(({ id, title, state }) => {
       const li = document.createElement("li");
       const row = document.createElement("button");
       row.type = "button";
@@ -163,7 +163,8 @@ window.RichProfile = (() => {
       });
       li.append(row);
       return li;
-    }));
+    });
+    window.RichRedraw.rows(list, rows, item => item.firstElementChild.dataset.id, renderWork);
     list.hidden = panel.querySelector("[data-now-heading]").hidden = work.length === 0;
     if (focusedId) {
       const back = Array.from(list.querySelectorAll("button")).find((row) => row.dataset.id === focusedId);

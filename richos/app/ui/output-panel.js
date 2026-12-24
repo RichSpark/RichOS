@@ -378,6 +378,18 @@
     }
     if (ctx.onLinksChanged) ctx.onLinksChanged();
     if (!state.open || git.active || state.view === "media" || state.view === "meeting") return;
+    // Counts and links are live. A list or file paint would detach the
+    // pressed control. The click may itself open a different view or file.
+    const body = el("op-body");
+    const view = body.firstElementChild;
+    function refresh() {
+      if (thread !== state.thread || view !== body.firstElementChild || !state.open || git.active) return;
+      if (!window.RichRedraw.defer(body, refresh)) repaintOutput(opts, before, beforeGroups);
+    }
+    refresh();
+  }
+
+  function repaintOutput(opts, before, beforeGroups) {
     // Redrawn under him: focus stays on the same control of the same file (D6's re-read can land
     // a few milliseconds after the panel put focus on its first row).
     const anchor = focusAnchor();

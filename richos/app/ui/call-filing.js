@@ -1460,9 +1460,10 @@
   }
 
   // ---- Needs you, the dot, and the link in the other company ----
-  function railRow(title, sub, onClick, active) {
+  function railRow(key, title, sub, onClick, active) {
     const li = document.createElement("li");
     li.className = "nav-thread-item cc-needs-row";
+    li.dataset.callKey = key;
     li.innerHTML = '<div class="nav-thread-row chat-list-row' + (active ? " is-active" : "") + '"><button type="button" class="nav-thread chat-list-row-button" title="' + esc(title) + '"' +
       (active ? ' aria-current="true"' : "") + '><span class="nav-thread-title">' + esc(title) + '</span><span class="chat-list-sub cc-rail-sub">' + esc(sub) + "</span></button></div>";
     li.querySelector("button").addEventListener("click", onClick);
@@ -1564,17 +1565,17 @@
   }
   function needsRows() {
     const rows = view.multi ? view.calls.filter((c) => c.state === "held" && c.question)
-      .map((c) => railRow(c.title, "RichBrief · Which company?", () => openSheet(c.id), sheetCall === c.id && !page?.hidden)) : [];
+      .map((c) => railRow("held:" + c.id, c.title, "RichBrief · Which company?", () => openSheet(c.id), sheetCall === c.id && !page?.hidden)) : [];
     const key = noticeKey;
-    if (key) rows.unshift(railRow("RichBrief", "From Rich today", () => openNotice(key), !!notice));
-    else if (missedCount) rows.unshift(railRow("RichBrief", missedCount + (missedCount === 1 ?
+    if (key) rows.unshift(railRow("notice:" + key, "RichBrief", "From Rich today", () => openNotice(key), !!notice));
+    else if (missedCount) rows.unshift(railRow("missed", "RichBrief", missedCount + (missedCount === 1 ?
       " call today has no notes." : " calls today have no notes."), () => bridge.invoke("meeting_show_count").catch(()=>{}),false));
     return rows;
   }
   function linkRows(entity) {
     if (!view.multi) return [];
     return view.calls.filter((c) => c.state === "filed" && c.link && c.link.id === entity)
-      .map((c) => railRow(c.title, "In " + c.company.name, () => showPointer(c.id), pointerCall === c.id));
+      .map((c) => railRow("link:" + c.id, c.title, "In " + c.company.name, () => showPointer(c.id), pointerCall === c.id));
   }
   function asking() { return view.multi && view.calls.some((c) => c.state === "held" && c.question); }
 

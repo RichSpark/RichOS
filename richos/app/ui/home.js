@@ -722,6 +722,8 @@ window.RichHome = (function () {
     state.entityCount = visible.length;
     state.entityTotal = rows.length;
 
+    if (window.RichRedraw?.defer(box, function () { renderEntities(entityRows); })) return;
+    var focused = box.contains(document.activeElement) && document.activeElement.dataset.entity;
     var old = box.querySelectorAll(".home-chip");
     for (var j = 0; j < old.length; j++) old[j].remove();
 
@@ -756,6 +758,7 @@ window.RichHome = (function () {
       box.appendChild(chip(id, rest, name, state.entity === id));
     }
     measureChips();
+    if (focused) box.querySelector('[data-entity="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
     // If his selection was a company that is no longer in the row, fall back to the default
     // rather than leaving a selection with nothing pressed.
     if (state.entity !== ALL_COMPANIES && !box.querySelector('.home-chip[aria-pressed="true"]')) {
@@ -2382,6 +2385,8 @@ window.RichHome = (function () {
     rows = rows || [];
     var list = prefsEl && prefsEl.querySelector("#home-prefs-list");
     if (!list) return;
+    if (window.RichRedraw?.defer(list, function () { drawPrefsRows(rows); })) return;
+    var focused = list.querySelector("input:focus");
     list.innerHTML = "";
     // The number each button shows, worked out the same way the row works it out — over the
     // companies that are SHOWN, in order. A company he has hidden gets the number it would take
@@ -2398,15 +2403,6 @@ window.RichHome = (function () {
     // The home screen's own row follows the same answer, live, so he can see what he is doing
     // to it while the panel is open.
     renderEntities(rows);
-  }
-
-  window.addEventListener("richos:company-order-changed", function () {
-    if (!prefsEl) {
-      renderEntities(entityRows);
-      return;
-    }
-    var focused = prefsEl.querySelector("input:focus");
-    drawPrefsRows(entityRows);
     if (!focused) return;
     var selector = 'input[type="' + focused.type + '"][data-entity="' + CSS.escape(focused.dataset.entity) + '"]';
     var replacement = prefsEl.querySelector(selector);
@@ -2416,6 +2412,11 @@ window.RichHome = (function () {
       replacement.setSelectionRange(focused.selectionStart, focused.selectionEnd);
     }
     replacement.focus({ preventScroll: true });
+  }
+
+  window.addEventListener("richos:company-order-changed", function () {
+    if (prefsEl) drawPrefsRows(entityRows);
+    else renderEntities(entityRows);
   });
 
   function prefsRow(row, number) {

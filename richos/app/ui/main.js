@@ -599,6 +599,135 @@ async function refreshQuestionCounts() {
 }
 document.addEventListener("richos-questions-changed", refreshQuestionCounts);
 window.addEventListener("DOMContentLoaded", refreshQuestionCounts);
+
+// WebKit needs the original control through mouseup and click (or Space
+// keyup). Never replay input. Only postpone destructive paints of the
+// affected surface. A drag away, cancellation or blur must also release it.
+let lastRedrawPress = "";
+const deferWhilePressed = (() => {
+  let press;
+  const pending = new Map();
+  function begin(event) {
+    const target = event.target.closest?.("button, label, input, select, a, [role=button], [role=option]");
+    press = { id: event.pointerId, target };
+  }
+  function release(event) {
+    if (!press || press.ending || (event.type !== "blur" && event.pointerId !== press.id)) return;
+    const ending = press;
+    ending.ending = true;
+    // A microtask at pointerup can still run before the native click.
+    setTimeout(() => {
+      if (ending.surface) {
+        lastRedrawPress = ending.surface + (ending.clicked ? ", click observed" : ", no matching click observed");
+      }
+      if (press && press !== ending) return;
+      press = null;
+      const paints = [...pending.values()];
+      pending.clear();
+      for (const paint of paints) paint();
+    }, 0);
+  }
+  window.addEventListener("pointerdown", event => { if (event.isPrimary) begin(event); }, true);
+  window.addEventListener("keydown", event => {
+    if (event.key === " " && !event.repeat && event.target.matches?.("button, [role=button]")) begin(event);
+  }, true);
+  window.addEventListener("click", event => {
+    // The target is settled. Let the click's own handler paint immediately.
+    if (!event.isTrusted || !press?.ending) return;
+    press.clicked = press.target?.contains(event.target);
+    press = null;
+  }, true);
+  window.addEventListener("pointerup", release, true);
+  window.addEventListener("pointercancel", release, true);
+  window.addEventListener("keyup", event => { if (event.key === " ") release(event); }, true);
+  window.addEventListener("blur", release);
+  window.addEventListener("pointermove", event => {
+    if (press && !event.buttons) release(event);
+  }, true);
+  return (region, paint) => {
+    if (!press?.target || !region.contains(press.target)) return false;
+    // One finite outcome for Bust a bug. No element text, paths or IDs.
+    press.surface = region === railNavEl ? "sidebar" : region === messagesEl ? "conversation"
+      : region.id === "op-body" ? "output" : region.id === "set-menu" ? "settings" : "other control";
+    pending.set(region, paint);
+    return true;
+  };
+})();
+
+// Only for lists with a fixed control layout per key. A retained listener
+// must depend on the key alone. Each list has its own keys: the same chat
+// can occur in Needs you, its company and the overview at the same time.
+function reconcileRows(parent, rows, key, repaint) {
+  const previous = new Map(Array.from(parent.children, child => [key(child), child]));
+  const next = rows.map(row => {
+    const id = key(row);
+    const old = previous.get(id);
+    if (!old) return row;
+    previous.delete(id);
+    patchRow(old, row, repaint);
+    return old;
+  });
+  // Status and labels above are already current. Hold insertions and moves
+  // that could put a different row under a stationary pointer.
+  if (next.length === parent.children.length && next.every((row, i) => row === parent.children[i])) return;
+  if (deferWhilePressed(parent.closest("#rail-nav") || parent, repaint)) return;
+  const focused = document.activeElement;
+  for (const removed of previous.values()) removed.remove();
+  let cursor = parent.firstChild;
+  for (const row of next) {
+    if (row === cursor) cursor = cursor.nextSibling;
+    else parent.insertBefore(row, cursor);
+  }
+  if (focused !== document.activeElement && parent.contains(focused)) focused.focus({ preventScroll: true });
+}
+
+function patchRow(current, fresh, repaint) {
+  if (current.isEqualNode(fresh)) return;
+  for (const name of current.getAttributeNames()) {
+    if (!fresh.hasAttribute(name) && name !== "aria-describedby") current.removeAttribute(name);
+  }
+  for (const { name, value } of fresh.attributes) {
+    if (name === "style" && current.style.getPropertyValue("--arrival-delay") && fresh.style.getPropertyValue("--arrival-delay")) continue;
+    if (current.getAttribute(name) !== value) current.setAttribute(name, value);
+  }
+  if (fresh.classList.contains("nav-threads")) {
+    reconcileRows(current, [...fresh.children], chatRowKey, repaint);
+    return;
+  }
+  // The fixed parts include the spans and SVG paths under the pointer.
+  // Replacing even those can cost a click in WebKit.
+  let child = current.firstChild;
+  for (const part of [...fresh.childNodes]) {
+    if (!child) {
+      current.appendChild(part);
+      continue;
+    }
+    const next = child.nextSibling;
+    if (child.nodeName !== part.nodeName) child.replaceWith(part);
+    else if (part.nodeType === Node.TEXT_NODE) {
+      if (child.data !== part.data) child.data = part.data;
+    } else patchRow(child, part, repaint);
+    child = next;
+  }
+  while (child) {
+    const next = child.nextSibling;
+    child.remove();
+    child = next;
+  }
+}
+
+window.RichRedraw = {
+  defer: deferWhilePressed,
+  rows: reconcileRows,
+  lastDeferredPress: () => lastRedrawPress,
+};
+
+function chatRowKey(item) {
+  const id = item.querySelector("[data-thread-id]")?.dataset.threadId;
+  if (id) return "thread:" + id;
+  return item.dataset.callKey || item.className; // call, draft or empty row
+}
+
 function buildThreadRow(row, opts) {
   opts = opts || {};
   const li = document.createElement("li");
@@ -642,7 +771,7 @@ function buildThreadRow(row, opts) {
   more.setAttribute("aria-label", "Actions for " + row.display_title);
   more.addEventListener("click", (e) => {
     e.stopPropagation();
-    openThreadMenu(row, more);
+    openThreadMenu(threadRow(row.id), more);
   });
   wrap.appendChild(more);
 
@@ -653,7 +782,7 @@ function buildThreadRow(row, opts) {
     if (wrap.classList.contains("is-renaming")) return;
     e.preventDefault();
     const fromKeyboard = e.clientX === 0 && e.clientY === 0;
-    openThreadMenu(row, more, fromKeyboard ? null : { x: e.clientX, y: e.clientY });
+    openThreadMenu(threadRow(row.id), more, fromKeyboard ? null : { x: e.clientX, y: e.clientY });
   });
 
   // Keyboard parity with the pointer affordance (§18: all functions work by keyboard).
@@ -661,7 +790,7 @@ function buildThreadRow(row, opts) {
     if (wrap.classList.contains("is-renaming")) return;
     if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
       e.preventDefault();
-      openThreadMenu(row, more);
+      openThreadMenu(threadRow(row.id), more);
     }
   });
 
@@ -750,8 +879,7 @@ function icon(name, className) {
   return svg;
 }
 
-/// A one-time light, kept running across rail rebuilds: the element is new each time, so the
-/// animation is started where it would be by now rather than from its first frame.
+/// Start an arriving row at its elapsed time, including when it appears in another list.
 function carryArrival(node, arrival, id, ms, cls = "is-new") {
   if (!arrival || arrival.id !== id) return;
   const elapsed = Date.now() - arrival.at;
@@ -1155,7 +1283,7 @@ function renderRail() {
     companyDrag.railStale = true;
     return;
   }
-  railNavEl.innerHTML = "";
+  const sections = [];
   window.RichProfile.renderWork();
 
   const rows = allRows();
@@ -1169,25 +1297,27 @@ function renderRail() {
     if (list) list.prepend(...callRows);
     const count = shelf.querySelector(".nav-group-count");
     if (count) count.textContent = String(attention.length + callRows.length);
-    railNavEl.appendChild(shelf);
+    sections.push(shelf);
   }
 
   const pinned = rows.filter((t) => t.pinned && !t.archived && !t.chat?.later_until);
-  if (pinned.length) railNavEl.appendChild(buildPinnedGroup(pinned));
+  if (pinned.length) sections.push(buildPinnedGroup(pinned));
 
   // Every registered entity gets a row, INCLUDING one with zero threads — §3.1's
   // structure sketch shows `Prospects` as a bare row, and §21's "Empty entity" state only
   // exists if an empty entity is reachable.
-  for (const group of orderedCompanyGroups()) railNavEl.appendChild(buildEntityGroup(group));
+  for (const group of orderedCompanyGroups()) sections.push(buildEntityGroup(group));
 
   const unbound = navTree.unbound.filter((t) => !t.archived && !t.chat?.later_until);
-  if (unbound.length) railNavEl.appendChild(buildUnboundGroup(unbound));
+  if (unbound.length) sections.push(buildUnboundGroup(unbound));
 
   const later = rows.filter((t) => !t.archived && t.chat?.later_until)
     .sort((a, b) => a.chat.later_until - b.chat.later_until);
-  if (later.length) railNavEl.appendChild(buildChatShelf("later", "Later", later, "laterList"));
+  if (later.length) sections.push(buildChatShelf("later", "Later", later, "laterList"));
   const archived = rows.filter((t) => t.archived);
-  if (archived.length) railNavEl.appendChild(buildArchivedGroup(archived));
+  if (archived.length) sections.push(buildArchivedGroup(archived));
+  reconcileRows(railNavEl, sections, section => section.dataset.entity !== undefined
+    ? "company:" + section.dataset.entity : section.getAttribute("aria-labelledby"), renderRail);
   keepRailTip();
 }
 
@@ -1371,13 +1501,11 @@ function renderEntityRows() {
   // "Threads needing attention" — ONLY rows that carry a real mark. If nothing has a
   // signal, the block is absent rather than reassuringly empty.
   const attention = threads.filter((t) => statusFor(t));
-  attentionList.innerHTML = "";
   el("entity-view-attention").hidden = attention.length === 0;
-  for (const row of attention) attentionList.appendChild(buildThreadRow(row));
+  reconcileRows(attentionList, attention.map(row => buildThreadRow(row)), chatRowKey, renderEntityRows);
 
-  threadList.innerHTML = "";
   el("entity-view-threads").hidden = threads.length === 0 || viewEntityMode === "new";
-  for (const row of threads) threadList.appendChild(buildThreadRow(row));
+  reconcileRows(threadList, threads.map(row => buildThreadRow(row)), chatRowKey, renderEntityRows);
 }
 
 /// The sticky scope header (§4): the entity and thread every subsequent send runs under.
@@ -1999,17 +2127,11 @@ function showRailTip(target) {
   target.setAttribute("aria-describedby", "rail-tip");
 }
 
-/// The rail is rebuilt whenever anything in it changes, which replaces the control a tooltip is
-/// showing for. The same control in the new rail takes it over, so a rebuild under a resting
-/// pointer neither drops the tooltip nor leaves it pointing at nothing.
+/// Reposition a tip when another section moved. Its owner stays mounted
+/// unless the company itself went away.
 function keepRailTip() {
-  if (!railTipFor || railTipFor.isConnected) return;
-  const section = railTipFor.closest(".nav-group--entity");
-  const id = section ? section.dataset.entity : null;
-  const kind = railTipFor.classList.contains("nav-collapse") ? ".nav-collapse" : ".nav-group-add";
-  railTipFor = null;
-  const again = id ? railNavEl.querySelector('.nav-group--entity[data-entity="' + CSS.escape(id) + '"] ' + kind) : null;
-  if (again && again.matches(":hover, :focus")) showRailTip(again);
+  if (!railTipFor) return;
+  if (railTipFor.isConnected && railTipFor.matches(":hover, :focus")) showRailTip(railTipFor);
   else hideRailTip();
 }
 
@@ -2314,6 +2436,7 @@ function scheduleProse(messageId) {
   proseFlushPending = true;
   window.requestAnimationFrame(() => {
     proseFlushPending = false;
+    if (deferWhilePressed(messagesEl, scheduleRender)) return;
     if (answeringQuestion()) { questionPaintDeferred = true; return; }
     for (const id of proseDirty) {
       const item = timelineModel.items.get(id);
@@ -2333,6 +2456,7 @@ function scheduleProse(messageId) {
 
 function flushRender() {
   renderPending = false;
+  if (deferWhilePressed(messagesEl, scheduleRender)) return;
   if (!questionUpdatePending && answeringQuestion()) { questionPaintDeferred = true; return; }
   questionUpdatePending = false;
   proseDirty.clear();
@@ -2340,7 +2464,8 @@ function flushRender() {
 
   // §15: "preserve viewport position when activity above collapses", and §18: "focus
   // remains stable during streaming and collapse transitions".
-  const focusId = document.activeElement && document.activeElement.id;
+  const focusId = document.activeElement?.id;
+  const assignment = messagesEl.contains(document.activeElement) && document.activeElement.dataset.assignment;
   const anchorTop = conversationEl.scrollTop;
   const anchorHeight = conversationEl.scrollHeight;
 
@@ -2416,6 +2541,7 @@ function flushRender() {
     renderFableMarkers(turns);
   }
 
+  if (assignment) messagesEl.querySelector('[data-assignment="' + CSS.escape(assignment) + '"]')?.focus({ preventScroll: true });
   if (focusId) {
     const again = messagesEl.querySelector('[id="' + focusId.replace(/(["\\])/g, "\\$1") + '"]');
     if (again) again.focus({ preventScroll: true });
@@ -4981,7 +5107,8 @@ function renderQuotaWorkStatus() {
 }
 
 function renderDrillChip() {
-  drillChipEl.innerHTML = "";
+  // Updating the count can resize the chip out from under the pointer.
+  if (deferWhilePressed(drillChipEl, renderDrillChip)) return;
   // Keep the provider's counts, then separate agents with an observed live pause.
   // A quota threshold alone is never evidence that an agent has paused.
   const heldAgents = (quotaActivity.held || []).filter(row => row.kind === "agent");
@@ -5060,19 +5187,23 @@ function renderDrillChip() {
   if (unknown) parts.push(`${unknown} I can't see`);
   if (!parts.length) {
     drillChipEl.hidden = true;
+    drillChipEl.replaceChildren();
     keepComposerTip(null);
     return;
   }
-  const chip = document.createElement("button");
-  chip.type = "button";
-  chip.className = "drill-chip";
+  let chip = drillChipEl.firstElementChild;
+  if (!chip) {
+    chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "drill-chip";
+    chip.dataset.tip = "Open the work summary";
+    chip.addEventListener("click", openSlideOver);
+    drillChipEl.appendChild(chip);
+  }
   // Round 51 (his note: "remove '...' in front of '64 team jobs'"): the parts alone, now that
   // the line sits in the box's row.
   chip.textContent = parts.join(" · ");
   chip.setAttribute("aria-label", parts.join(", ") + ". Open the work summary.");
-  chip.dataset.tip = "Open the work summary";
-  chip.addEventListener("click", openSlideOver);
-  drillChipEl.appendChild(chip);
   drillChipEl.hidden = false;
   keepComposerTip(chip);
 }
@@ -5101,6 +5232,8 @@ function openSlideOver() {
   slideoverBackdrop.hidden = false;
 }
 function renderSlideOver() {
+  if (deferWhilePressed(slideoverBody, renderSlideOver)) return;
+  const focused = slideoverBody.contains(document.activeElement) && document.activeElement.dataset.assignment;
   slideoverBody.innerHTML = "";
   const held = (quotaActivity.held || []).filter(row => row.kind === "agent");
   const items = drillItems.map(item => held.some(row => row.id === item.agent_id) && item.state !== "done" ? {...item, state: "paused"} : item);
@@ -5123,6 +5256,7 @@ function renderSlideOver() {
   // work is already visible"). Rendered after the receipts because a receipt is evidence
   // and an assignment is a thing he can still act on.
   window.RichWorkSummary.renderAssignments(assignments, slideoverBody, stopAssignment, {technical: techyOn()});
+  if (focused) slideoverBody.querySelector('[data-assignment="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
 }
 
 /// **Stop ONE assignment.** Not `stop_turn` — that stays the conversation's, which is what
@@ -5189,6 +5323,8 @@ async function persistInspectorWidth() {
 }
 
 function renderInspector() {
+  if (deferWhilePressed(inspectorBody, renderInspector)) return;
+  const focused = document.activeElement.id === "insp-chron-toggle";
   inspectorBody.innerHTML = "";
   if (!openWorker) return;
   inspectorTitle.textContent = window.RichTimeline.workerDisplayName(openWorker);
@@ -5203,6 +5339,7 @@ function renderInspector() {
       },
     })
   );
+  if (focused) el("insp-chron-toggle")?.focus({ preventScroll: true });
 }
 
 /// A live `rich://worker-upserted` arrived for the worker whose pane is OPEN — repaint it.
@@ -6890,6 +7027,7 @@ function closeThreadMenu() {
 }
 
 function openThreadMenu(row, anchor, at) {
+  if (!row) return;
   closeThreadMenu();
   const add = (label, onClick) => {
     const b = document.createElement("button");
@@ -9374,6 +9512,7 @@ function searchNumber(n) {
 // ---- the status line ------------------------------------------------------------------
 
 function paintSearchSources() {
+  if (deferWhilePressed(searchSourceOptionsEl, paintSearchSources)) return;
   const sources = searchState.sources;
   const focused = searchSourceOptionsEl.contains(document.activeElement) ? document.activeElement.value : null;
   let restore = null;
@@ -9784,6 +9923,8 @@ function searchTail() {
 // ---- drawing ---------------------------------------------------------------------------
 
 function renderSearchResults(before) {
+  if (deferWhilePressed(searchResultsEl, () => { if (searchState.open) renderSearchResults(); })) return;
+  const focused = searchResultsEl.contains(document.activeElement) && document.activeElement.dataset.key;
   const resp = searchState.resp;
   const prevKey = searchState.active >= 0 && searchState.items[searchState.active] ? searchState.items[searchState.active].key : null;
   searchState.items = [];
@@ -9824,11 +9965,14 @@ function renderSearchResults(before) {
   searchState.primaryCount = searchState.items.length;
   searchState.active = -1;
   renderSearchRecords(prevKey);
+  if (focused) searchState.items.find(item => item.key === focused)?.node.focus({ preventScroll: true });
   if (before && !searchReducedMotion()) searchFlip(before);
   watchSearchTail();
 }
 
 function renderSearchRecords(prevKey = searchState.items[searchState.active]?.key) {
+  if (deferWhilePressed(searchResultsEl, () => { if (searchState.open) renderSearchResults(); })) return;
+  const focused = searchResultsEl.contains(document.activeElement) && document.activeElement.dataset.key;
   // Later sources can refresh without replacing the document rows or interrupting pagination.
   searchState.items.length = searchState.primaryCount;
   const frag = document.createDocumentFragment();
@@ -9884,6 +10028,7 @@ function renderSearchRecords(prevKey = searchState.items[searchState.active]?.ke
   for (const node of searchState.recordNodes) node.remove();
   searchState.recordNodes = Array.from(frag.childNodes);
   searchResultsEl.appendChild(frag);
+  if (focused) searchState.items.find(item => item.key === focused)?.node.focus({ preventScroll: true });
   searchInputEl.setAttribute("aria-expanded", String(searchState.items.length > 0));
   const kept = searchState.active >= 0 && searchState.active < searchState.primaryCount && searchState.items[searchState.active]?.key === prevKey;
   if (!kept) {
@@ -10927,6 +11072,7 @@ function renderCandidateCard(c) {
 function renderSuppressedRow(family, id) {
   const row = document.createElement("div");
   row.className = "desk-suppressed-row";
+  row.dataset.key = id;
   const code = document.createElement("code");
   code.className = "desk-suppressed-id";
   code.textContent = id;
@@ -10972,8 +11118,17 @@ function renderDeskFamily(family, render) {
 }
 
 function renderDesk() {
+  if (deferWhilePressed(correctionsOverlayEl, renderDesk)) return;
+  const button = document.activeElement;
+  const row = button.closest?.(".desk-card, .desk-suppressed-row");
   renderDeskFamily("loro", renderProposalCard);
   renderDeskFamily("spoken", renderCandidateCard);
+  if (row && !button.isConnected) {
+    const id = row.dataset.proposalId || row.dataset.key;
+    const again = [...correctionsOverlayEl.querySelectorAll(".desk-card, .desk-suppressed-row")]
+      .find(item => item.className === row.className && (item.dataset.proposalId || item.dataset.key) === id);
+    [...(again?.querySelectorAll("button") || [])].find(b => b.className === button.className)?.focus({ preventScroll: true });
+  }
 }
 
 // ---- answering -------------------------------------------------------------------------
