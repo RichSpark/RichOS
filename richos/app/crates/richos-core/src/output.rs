@@ -499,6 +499,14 @@ struct InternalRoots {
     data: Vec<PathBuf>,
 }
 
+// Keep in step with app-evidence.py. Skills, commands, settings and other
+// user-authored files can share this account folder with the provider's state.
+const CLAUDE_STATE: &[&str] = &[
+    crate::claude_accounts::RECORDS, "sessions", "session-env", "todos", "tasks", "teams",
+    "state", "debug", "telemetry", "statsig", "cache", "backups", "file-history", "paste-cache",
+    "shell-snapshots", "history.jsonl", "stats-cache.json", ".credentials.json", ".claude.json",
+];
+
 impl InternalRoots {
     fn for_data_dir(data: &Path) -> Self {
         let mut private = vec![crate::codex_bridge::root()];
@@ -506,13 +514,13 @@ impl InternalRoots {
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
             accounts.push(home.join(".claude"));
             private.push(home.join(".richos-coordination"));
+            private.push(home.join(".claude.json"));
         }
         accounts.dedup();
         for account in accounts {
             // Added accounts live under app data and link projects to the shared
             // records. Resolve that child too: the command witness uses real paths.
-            private.push(account.join(crate::claude_accounts::RECORDS));
-            private.push(account);
+            private.extend(CLAUDE_STATE.iter().map(|name| account.join(name)));
         }
         Self { private: root_spellings(private), data: root_spellings(vec![data.to_owned()]) }
     }
@@ -521,10 +529,12 @@ impl InternalRoots {
         let internal = |path: &Path| {
             self.private.iter().any(|root| path.starts_with(root))
                 || self.data.iter().any(|root| {
-                    // The hook deliberately includes worker deliverables. Witness
-                    // (e) explicitly delivers the app's own files, e.g. a meeting brief.
+                    // Attachment edits and copies are user files only in this chat.
+                    // Witness (e) explicitly delivers app files such as meeting notes.
+                    let Ok(relative) = path.strip_prefix(root) else { return false };
                     row.source != WriteSource::App
-                        && path.strip_prefix(root).is_ok_and(|relative| !relative.starts_with("engine-state/target-worktrees"))
+                        && !relative.starts_with("engine-state/target-worktrees")
+                        && !path.starts_with(crate::attachments::conversation_folder(root, &row.thread_id))
                 })
         };
         internal(Path::new(&row.path)) || row.canonical.as_deref().is_some_and(|p| internal(Path::new(p)))
@@ -1795,6 +1805,63 @@ mod tests {
 
         // Convergence is idempotent: the second list appends nothing.
         assert!(store.converge(&w.thread, &sources).unwrap().is_empty());
+    }
+
+    #[test]
+    fn output_review_an_attachment_edit_and_copies_belong_to_their_conversation() {
+        let dir = Dir::new("output-attachments");
+        let data = &dir.0;
+        let store = OutputStore::for_data_dir(data);
+        let attached = crate::attachments::conversation_folder(data, "thr_out").join("message");
+        std::fs::create_dir_all(&attached).unwrap();
+        let mut rows = Vec::new();
+        for (name, source) in [("draft.md", WriteSource::Tool), ("clean.md", WriteSource::Hook),
+                               ("clean.pdf", WriteSource::Command)] {
+            let path = dir.file(attached.join(name).to_str().unwrap(), "revised");
+            rows.push(WriteRow::witnessed(name.into(), "thr_out", Some("turn"), &path, Actor::Rich, source, 1));
+        }
+        let other = crate::attachments::conversation_folder(data, "thr_other").join("message/other.md");
+        rows.push(row("other", Some("turn"), &other.to_string_lossy()));
+        store.append("thr_out", &rows).unwrap();
+        let replay = OutputStore::for_data_dir(data);
+        let list = replay.project("thr_out").unwrap();
+        assert_eq!(list.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["clean.pdf", "clean.md", "draft.md"]);
+        assert_eq!(list.count, 3);
+        assert_eq!(replay.read("thr_out").unwrap().rows, rows[..3]);
+    }
+
+    #[test]
+    fn output_review_asked_for_claude_files_survive_beside_private_records() {
+        let dir = Dir::new("output-config");
+        let store = OutputStore::for_data_dir(&dir.0);
+        let account = crate::engine_profile::machine_claude_home().unwrap();
+        let rows: Vec<_> = [
+            ("skills/demo/SKILL.md", WriteSource::Tool),
+            ("settings.json", WriteSource::Hook),
+            ("commands/demo.md", WriteSource::Command),
+            ("CLAUDE.md", WriteSource::Tool),
+            ("sessions/active.json", WriteSource::Command),
+            ("todos/active.json", WriteSource::Command),
+            ("state/engine.json", WriteSource::Hook),
+            ("history.jsonl", WriteSource::Command),
+        ].into_iter().map(|(name, source)| {
+            WriteRow::witnessed(name.into(), "thr_out", Some("turn"), &account.join(name).to_string_lossy(),
+                                Actor::Rich, source, 1)
+        }).collect();
+        store.append("thr_out", &rows).unwrap();
+        assert_eq!(store.read("thr_out").unwrap().rows, rows[..4]);
+    }
+
+    #[test]
+    fn output_review_saved_home_state_is_private_but_the_same_project_name_is_allowed() {
+        let dir = Dir::new("output-home");
+        let store = OutputStore::for_data_dir(&dir.0.join("app"));
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let mut state = row("state", Some("turn"), &home.join(".claude.json").to_string_lossy());
+        state.source = WriteSource::Command;
+        let project = row("project", Some("turn"), &dir.file(".claude.json", "fixture"));
+        store.append("thr_out", &[state, project.clone()]).unwrap();
+        assert_eq!(store.read("thr_out").unwrap().rows, [project]);
     }
 
     #[test]

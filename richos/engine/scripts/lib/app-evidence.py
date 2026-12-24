@@ -87,7 +87,15 @@ def _excluded(path, excluded, allowed=()):
     return any(_under(path, root) for root in excluded)
 
 
-def _private_command_roots(payload):
+# Keep in step with output.rs. The rest of the account can contain user work.
+CLAUDE_STATE = (
+    "projects", "sessions", "session-env", "todos", "tasks", "teams",
+    "state", "debug", "telemetry", "statsig", "cache", "backups", "file-history", "paste-cache",
+    "shell-snapshots", "history.jsonl", "stats-cache.json", ".credentials.json", ".claude.json",
+)
+
+
+def _private_command_roots(payload, accounts):
     """Claude appends to its own records independently of the command. A read
     can name a whole directory of live sessions, including another lease's."""
     # The callback identifies the actual account, including a linked projects
@@ -101,11 +109,11 @@ def _private_command_roots(payload):
     # Also cover other sessions and calls with no transcript path. Candidates
     # use real paths, so resolve projects itself (added accounts share it).
     home = os.path.expanduser("~")
-    for folder in {os.path.join(home, ".claude"), os.environ.get("CLAUDE_CONFIG_DIR"),
-                   os.environ.get("RICHOS_CLAUDE_HOME")}:
-        if folder and os.path.isabs(folder):
-            yield os.path.realpath(folder)
-            yield os.path.realpath(os.path.join(folder, "projects"))
+    yield os.path.realpath(os.path.join(home, ".claude.json"))
+    for account in accounts:
+        for name in CLAUDE_STATE:
+            path = os.path.join(account, name)
+            yield os.path.realpath(path) if os.path.islink(path) else path
     yield os.path.realpath(os.environ.get("CODEX_COORDINATION_ROOT") or os.path.join(home, ".richos-coordination"))
 
 
@@ -158,7 +166,34 @@ def candidates(cwd, command, excluded, allowed=()):
             {f for f in files if not _excluded(f, excluded, allowed)})
 
 
-def scan(dirs, files, start_ns, excluded, allowed=()):
+def _named_user_files(cwd, command, roots, private):
+    """In mixed-use folders, compare only files the command names. An input
+    just uploaded can have the same whole-second timestamp as an output.
+    Keep only actual file paths and mtimes, never arbitrary command words."""
+    found = {}
+    cd = False
+    for word in command_tokens(command):
+        path = _absolute(word, cwd)
+        if cd:
+            cwd = path
+            cd = False
+            continue
+        if word == "cd":
+            cd = True
+            continue
+        if not path or not any(_under(path, root) for root in roots) or _excluded(path, private):
+            continue
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        real = os.path.realpath(path)
+        if stat.S_ISREG(st.st_mode) and any(_under(real, root) for root in roots) and not _excluded(real, private):
+            found[real] = st.st_mtime_ns
+    return found
+
+
+def scan(dirs, files, start_ns, excluded, allowed=(), named=None):
     """Every regular file (lstat, no follow) among the explicit files and one level inside
     each directory whose mtime is at or after the start. A directory over the entry cap is
     not listed; dot-entries are skipped; names and lstat only, never contents.
@@ -177,6 +212,16 @@ def scan(dirs, files, start_ns, excluded, allowed=()):
         if stat.S_ISREG(st.st_mode) and st.st_mtime_ns >= floor and not _excluded(path, excluded, allowed):
             found[path] = st.st_mtime_ns
 
+    # These paths were checked individually, outside the directory scan.
+    for path, previous in (named or {}).items():
+        if os.path.realpath(path) != path:
+            continue
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_mtime_ns != previous:
+            found[path] = st.st_mtime_ns
     for path in files:
         consider(path)
     for folder in dirs:
@@ -225,7 +270,7 @@ def _actor_file(commands, agent_id):
     return commands / "turn-lead.json"
 
 
-def witness_writes(payload, folder, excluded, allowed=()):
+def witness_writes(payload, folder, excluded, allowed=(), named_roots=(), private=()):
     """The rows witnesses (b) and (c) owe this callback, and the bookkeeping (c) needs.
     Runs under the evidence folder's lock, after the callback itself is kept."""
     event = payload.get("hook_event_name")
@@ -246,16 +291,21 @@ def witness_writes(payload, folder, excluded, allowed=()):
             rows.append(_write_row(payload, path, "hook", tool_use_id=tool_use_id))
     elif tool == "Bash" and isinstance(tool_use_id, str) and SAFE_NAME.fullmatch(tool_use_id):
         start = commands / f"{tool_use_id}.json"
+        command = (payload.get("tool_input") or {}).get("command")
+        cwd = payload.get("cwd")
         if event == "PreToolUse":
             # Taken BEFORE the command runs, which is what makes "mtime >= start" a write.
             commands.mkdir(mode=0o700, exist_ok=True)
-            _write_json(start, {"at_ns": time.time_ns(), "cwd": payload.get("cwd"), "agent_id": agent_id})
+            _write_json(start, {"at_ns": time.time_ns(), "cwd": cwd, "agent_id": agent_id,
+                                "named": _named_user_files(cwd, command, named_roots, private)})
         elif event in ("PostToolUse", "PostToolUseFailure"):
             began = _read_json(start)
             if isinstance(began, dict) and isinstance(began.get("at_ns"), int):
-                command = (payload.get("tool_input") or {}).get("command")
-                dirs, files = candidates(began.get("cwd") or payload.get("cwd"), command, excluded, allowed)
-                for path, mtime in sorted(scan(dirs, files, began["at_ns"], excluded, allowed).items()):
+                cwd = began.get("cwd") or cwd
+                dirs, files = candidates(cwd, command, excluded, allowed)
+                before = began.get("named", {})
+                named = {p: before.get(p) for p in _named_user_files(cwd, command, named_roots, private)}
+                for path, mtime in sorted(scan(dirs, files, began["at_ns"], excluded, allowed, named).items()):
                     rows.append(_write_row(payload, path, "command", tool_use_id=tool_use_id, mtime_ns=mtime))
                 # Kept for this actor's turn-end pass: its directories, and its earliest start.
                 ledger = _actor_file(commands, agent_id)
@@ -265,6 +315,7 @@ def witness_writes(payload, folder, excluded, allowed=()):
                         "at_ns": min(held.get("at_ns", began["at_ns"]), began["at_ns"]),
                         "dirs": sorted(set(held.get("dirs", [])) | dirs),
                         "files": sorted(set(held.get("files", [])) | files),
+                        "named": {**named, **held.get("named", {})},  # earliest observation wins
                     })
             try:
                 os.unlink(start)
@@ -277,7 +328,8 @@ def witness_writes(payload, folder, excluded, allowed=()):
         if isinstance(held, dict) and isinstance(held.get("at_ns"), int):
             dirs = {d for d in held.get("dirs", []) if isinstance(d, str)}
             files = {f for f in held.get("files", []) if isinstance(f, str)}
-            for path, mtime in sorted(scan(dirs, files, held["at_ns"], excluded, allowed).items()):
+            named = held.get("named", {})
+            for path, mtime in sorted(scan(dirs, files, held["at_ns"], excluded, allowed, named).items()):
                 rows.append(_write_row(payload, path, "command", mtime_ns=mtime))
             os.unlink(ledger)
     return rows
@@ -381,16 +433,25 @@ def capture(payload, state_root, app_data=None, worktrees=None):
     with _session_folder(state_root, session) as folder:
         root = folder.parent
         append(folder / "callbacks.jsonl", {"schema": 1, "callback": payload})
-        # The output record's witnesses. Never the app's own data, never this evidence, except
-        # the worker worktrees under the data directory (§4.1 (c)'s carve-out). The evidence
-        # root (`engine-state/evidence`) is not under `engine-state/target-worktrees`, so the
-        # carve-out never reaches it.
-        excluded = [os.path.realpath(root)] + ([os.path.realpath(app_data)] if app_data else [])
+        # Workers build in target-worktrees. In areas shared with user input
+        # (attachments and Claude configuration), never infer writes from siblings.
+        data = os.path.realpath(app_data) if app_data else None
+        excluded = [os.path.realpath(root)] + ([data] if data else [])
         allowed = [os.path.realpath(worktrees)] if worktrees else []
+        named_roots, private = [], []
         try:
             if payload.get("tool_name") == "Bash" or payload.get("hook_event_name") in ("Stop", "SubagentStop"):
-                excluded.extend(_private_command_roots(payload))
-            for row in witness_writes(payload, folder, excluded, allowed):
+                homes = (os.path.expanduser("~/.claude"), os.environ.get("CLAUDE_CONFIG_DIR"),
+                         os.environ.get("RICHOS_CLAUDE_HOME"))
+                accounts = {p for p in homes if p and os.path.isabs(p)}
+                resolved = {os.path.realpath(p) for p in accounts}
+                private = list(_private_command_roots(payload, resolved))
+                named_roots = list(accounts | resolved)
+                if data:
+                    named_roots.extend(os.path.join(p, "attachments") for p in {data, os.fspath(app_data)})
+                excluded.extend(private)
+                excluded.extend(named_roots)
+            for row in witness_writes(payload, folder, excluded, allowed, named_roots, private):
                 append(folder / WRITES_FILE, row)
         except (OSError, ValueError, TypeError) as error:
             print(f"RichOS output witness skipped this callback: {error}", file=sys.stderr)
