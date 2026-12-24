@@ -65,7 +65,8 @@ ENGINE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 PASS=0
 FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:?}/mutation-harness-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:?}/mutation-harness-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 # THE SUITE GETS ITS OWN $TMPDIR, the same shape as

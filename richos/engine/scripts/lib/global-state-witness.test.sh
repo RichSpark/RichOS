@@ -56,7 +56,7 @@ LIB="$SCRIPT_DIR/global-state-witness.sh"
 
 PASS=0
 FAIL=0
-SCRATCH="$(mktemp -d -t gswtest.XXXXXX)"
+SCRATCH="$(mktemp -d -t gswtest.XXXXXX)" && [ -n "$SCRATCH" ] || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }

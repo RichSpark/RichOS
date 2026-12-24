@@ -63,7 +63,8 @@ verdict() {
 }
 
 # --- the sandbox ------------------------------------------------------------
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ws-stopped.XXXXXX")" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/ws-stopped.XXXXXX")" && [ -n "$T" ] || exit 1
+T="$(CDPATH='' cd -- "$T" && pwd -P)" || exit 1
 SESS_PIDS=()
 cleanup() {
     for p in "${SESS_PIDS[@]+"${SESS_PIDS[@]}"}"; do kill "$p" 2>/dev/null || true; done

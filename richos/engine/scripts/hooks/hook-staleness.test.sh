@@ -108,7 +108,7 @@ SESSION_ID="cafebabe-0000-4000-8000-000000000000"
 SESSION_SHORT="cafebabe"
 # The parent owns one scratch root. Factories may run in command substitutions
 # without losing ownership of the children they allocate.
-SUITE_SCRATCH="$(mktemp -d "${TMPDIR:?}/hook-staleness-suite.XXXXXX")"
+SUITE_SCRATCH="$(mktemp -d "${TMPDIR:?}/hook-staleness-suite.XXXXXX")" && [ -n "$SUITE_SCRATCH" ] || exit 1
 cleanup() { rm -rf "$SUITE_SCRATCH"; }
 trap cleanup EXIT
 

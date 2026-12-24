@@ -47,7 +47,8 @@ bad() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }
 [ -f "$MANIFEST" ]   || { echo "FATAL: $MANIFEST missing" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 required" >&2; exit 1; }
 
-SANDBOX="$(cd "$(mktemp -d -t dispatch-pretooluse-test.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t dispatch-pretooluse-test.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 # --- the sandbox engine ----------------------------------------------------
@@ -495,7 +496,7 @@ fi
 # D19z NEGATIVE CONTROL. D19 can only be trusted if it still fails on the thing
 # it was written for, and the correction above widened what it accepts — so the
 # same-matcher double is planted here and must be caught.
-D19Z_DIR="$(mktemp -d -t d19z.XXXXXX)"
+D19Z_DIR="$(mktemp -d -t d19z.XXXXXX)" && [ -n "$D19Z_DIR" ] || exit 1
 python3 - "$HOOKS_JSON" "$D19Z_DIR/hooks.json" <<'PY'
 import json, sys
 src, dst = sys.argv[1:3]

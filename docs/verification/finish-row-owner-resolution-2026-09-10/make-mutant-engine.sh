@@ -16,8 +16,13 @@
 set -uo pipefail
 SRC="${1:?usage: make-mutant-engine.sh <source-engine-root> [dest]}"
 DST="${2:-}"
-[ -n "$DST" ] || DST="$(cd "$(mktemp -d -t mutant-engine.XXXXXX)" && pwd -P)/engine"
-rm -rf "$DST"
+if [ -z "$DST" ]; then
+    sandbox="$(mktemp -d -t mutant-engine.XXXXXX)" && [ -n "$sandbox" ] || exit 1
+    sandbox="$(CDPATH='' cd -- "$sandbox" && pwd -P)" || exit 1
+    DST="$sandbox/engine"
+fi
+[ ! "$DST" -ef . ] && [ ! "$DST" -ef / ] || exit 1
+rm -rf -- "$DST"
 mkdir -p "$DST"
 cp -R "$SRC/scripts" "$DST/scripts"
 python3 - "$DST/scripts/lib/worktree-ledger.py" <<'PY'

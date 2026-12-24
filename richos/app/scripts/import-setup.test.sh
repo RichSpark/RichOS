@@ -31,8 +31,8 @@ FAILS=0; PASSES=0
 ok()  { PASSES=$((PASSES + 1)); printf '  ok    %s\n' "$1"; }
 bad() { FAILS=$((FAILS + 1)); printf '  FAIL  %s\n        %s\n' "$1" "$2"; }
 
-SBOX="$(mktemp -d "${TMPDIR:-/tmp}/import-setup-test.XXXXXX")" || exit 2
-SBOX="$(cd "$SBOX" && pwd -P)"
+SBOX="$(mktemp -d "${TMPDIR:-/tmp}/import-setup-test.XXXXXX")" && [ -n "$SBOX" ] || exit 2
+SBOX="$(CDPATH='' cd -- "$SBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SBOX"' EXIT
 
 # A stub launchctl: `getenv NAME` prints the value from $SBOX/launchd/NAME when that file exists.

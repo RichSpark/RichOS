@@ -37,7 +37,8 @@ ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '        %s\n' "$2"; FAIL=$((FAIL + 1)); }
 check() { if eval "$2"; then ok "$1"; else bad "$1" "${3:-}"; fi; }
 
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ws-e2e.XXXXXX")" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/ws-e2e.XXXXXX")" && [ -n "$T" ] || exit 1
+T="$(CDPATH='' cd -- "$T" && pwd -P)" || exit 1
 SESS_PIDS=()
 cleanup() {
     for p in "${SESS_PIDS[@]+"${SESS_PIDS[@]}"}"; do kill "$p" 2>/dev/null || true; done

@@ -34,7 +34,7 @@ UPDATED_HOOK="$SCRIPT_DIR/worker-updated-handoff.sh"
 ENDED_HOOK="$SCRIPT_DIR/worker-ended-handoff.sh"
 ISOLATION_GUARD="$SCRIPT_DIR/guard-worktree-isolation.sh"
 
-SANDBOX="$(mktemp -d -t worker-lifecycle-test.XXXXXX)"
+SANDBOX="$(mktemp -d -t worker-lifecycle-test.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 # The cleanup trap is fenced to the TOP-LEVEL shell on purpose. Bash runs an
 # inherited EXIT trap when a PIPELINE SUBSHELL exits too, so a plain
 # `trap 'rm -rf "$SANDBOX"' EXIT` deletes the sandbox mid-suite the first time

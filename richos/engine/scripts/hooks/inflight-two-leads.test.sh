@@ -31,7 +31,7 @@ ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '         %s\n' "$2"; FAIL=$((FAIL + 1)); }
 say() { [ "$VERBOSE" -eq 1 ] && printf '\n----- %s -----\n%s\n' "$1" "$2"; return 0; }
 
-SANDBOX="$(mktemp -d -t inflight-two-leads.XXXXXX)"
+SANDBOX="$(mktemp -d -t inflight-two-leads.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 REPO="$SANDBOX/repo"

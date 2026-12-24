@@ -753,7 +753,8 @@ if [ -f "$SCRIPT_DIR/lib/scratch.sh" ]; then
     LOG_DIR="$(scratch_new ci-shard)" || die "the scratch allocator (lib/scratch.sh) could not allocate this run's folder." 2
     LOG_DIR_ALLOCATED=1
 else
-    LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ci-shard.XXXXXX")"
+    new_log_dir="$(mktemp -d "${TMPDIR:-/tmp}/ci-shard.XXXXXX")" && [ -n "$new_log_dir" ] || exit 1
+    LOG_DIR="$new_log_dir"
 fi
 tw_pick_mtime "$LOG_DIR"
 lc_add_root "$PWD"

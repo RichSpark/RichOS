@@ -53,7 +53,7 @@ TEST_SID="deadbeef-0000-4000-8000-000000000000"
 # invocation that forgets, so nothing this suite does can reach the operator's
 # real ~/.claude/state (it did once, on 2026-09-03, and W15 of the
 # session-start suite now watches for it).
-DEFAULT_TX_SANDBOX="$(mktemp -d -t detect-tx-default.XXXXXX)"
+DEFAULT_TX_SANDBOX="$(mktemp -d -t detect-tx-default.XXXXXX)" && [ -n "$DEFAULT_TX_SANDBOX" ] || exit 1
 export RICHOS_WORKSPACES_DIR="$DEFAULT_TX_SANDBOX/ws"
 export RICHOS_WORKTREE_LEDGER="$DEFAULT_TX_SANDBOX/wt-ledger.jsonl"
 TEST_AID="deadbeefcafe0001"
@@ -96,7 +96,7 @@ fi
 # the test was launched from.
 make_sandbox() {
     local root
-    root="$(mktemp -d -t detect-nonnative-worktree.XXXXXX)"
+    root="$(mktemp -d -t detect-nonnative-worktree.XXXXXX)" && [ -n "$root" ] || return 1
     mkdir -p "$root/scripts/hooks" "$root/scripts/lib"
     cp "$HOOK_SRC" "$root/scripts/hooks/detect-nonnative-worktree.sh"
     cp "$SCRIPT_DIR/../lib/resolve-roots.sh" "$SCRIPT_DIR/../lib/resolve-main-checkout.sh" \
@@ -240,7 +240,7 @@ run_case() {
 # normally. Mirrors the automation QA's fail-open repro (PATH lacking python3).
 make_fakebin_no_python3() {
     local dir
-    dir="$(mktemp -d -t fakebin-no-python3.XXXXXX)"
+    dir="$(mktemp -d -t fakebin-no-python3.XXXXXX)" && [ -n "$dir" ] || exit 1
     local tools="cat grep sed cut tr date mkdir git mktemp basename dirname rm ln awk sort uniq wc head tail shasum sha256sum env"
     local t p
     for t in $tools; do
@@ -276,7 +276,7 @@ $(printf '%s' "$json" | RICHOS_ENTITY_ROOT="$repo" RICHOS_WORKSPACES_DIR="$repo/
 echo "=== detect-nonnative-worktree tests ==="
 
 # --- non-Agent tool passes through untouched ---
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 run_case "non-Agent tool" clean "$ROOT" '{"tool_name":"Bash","tool_input":{"command":"ls"}}'
 rm -rf "$ROOT"
 
@@ -287,7 +287,7 @@ rm -rf "$ROOT"
 # agent's every write afterwards, and nothing anywhere said why. PostToolUse
 # cannot undo a spawn, so the exit stays 0 — what is asserted here is that it is
 # no longer silent, on all three degraded shapes.
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 for _shape in empty truncated non-json; do
     case "$_shape" in
         empty)     _payload="" ;;
@@ -314,7 +314,7 @@ fi
 rm -rf "$ROOT"
 
 # --- (a) file-capable, no isolation, no marker -> exit 2 warning ---
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 run_case "no isolation, no marker, dev -> warning" warn "$ROOT" \
     "$(json_agent 'dev' 'dev-1' '' 'Do the thing.')"
 run_case_msg "warning names the missing-isolation tell" "spawned WITHOUT native isolation" "$ROOT" \
@@ -322,13 +322,13 @@ run_case_msg "warning names the missing-isolation tell" "spawned WITHOUT native 
 rm -rf "$ROOT"
 
 # --- read-only type exempt from check (a), no worktree stray -> exit 0 ---
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 run_case "read-only type Explore, no isolation" clean "$ROOT" \
     "$(json_agent 'Explore' '' '' 'Find where the login button is defined.')"
 rm -rf "$ROOT"
 
 # --- (c) clean native-only worktree list + well-formed isolated launch -> exit 0 ---
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 add_worktree "$ROOT" "agent-deadbeef01" "worktree-deadbeef01"
 run_case "native-only worktree list + isolated launch -> clean" clean "$ROOT" \
     "$(json_agent 'dev' 'dev-1' 'worktree' 'Do the thing.')"
@@ -336,29 +336,29 @@ rm -rf "$ROOT"
 
 # --- (d) additional file-capable role types: NO isolation and NO marker ->
 # exit 2 warning. WITH isolation:"worktree" or WITH the marker -> exit 0.
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 run_case "deviceqa: no isolation, no marker -> warning" warn "$ROOT" \
     "$(json_agent 'deviceqa' 'deviceqa-1' '' 'Run device QA.')"
 rm -rf "$ROOT"
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 run_case "visualqa: no isolation, no marker -> warning" warn "$ROOT" \
     "$(json_agent 'visualqa' 'visualqa-1' '' 'Adversarially verify the visual verdict.')"
 rm -rf "$ROOT"
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 run_case "funcqa: no isolation, no marker -> warning" warn "$ROOT" \
     "$(json_agent 'funcqa' 'funcqa-1' '' 'Functional QA on staging.')"
 rm -rf "$ROOT"
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 run_case "deviceqa: isolation worktree, clean worktree list -> no warning" clean "$ROOT" \
     "$(json_agent 'deviceqa' 'deviceqa-1' 'worktree' 'Run device QA.')"
 rm -rf "$ROOT"
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 run_case "deviceqa: main-checkout-run marker, no isolation -> no warning" clean "$ROOT" \
     "$(json_agent 'deviceqa' 'deviceqa-oneoff1' '' $'Run a one-off task.\nmain-checkout-run: deliberate one-off main-checkout run.')"
 rm -rf "$ROOT"
 
 # --- (e) main-checkout-run: marker present -> no (a) warning ---
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 run_case "marker present, no isolation -> no (a) warning" clean "$ROOT" \
     "$(json_agent 'worker' 'worker-oneoff1' '' $'Do the task.\nmain-checkout-run: needs main checkout HEAD.')"
 rm -rf "$ROOT"
@@ -369,7 +369,7 @@ rm -rf "$ROOT"
 # teammate_spawned plus a teammate_id. The hook reads that answer and reports a
 # named roster agent that came back as anything else. K1 is the control: the
 # subagent answer stays silent, so K2 cannot pass by the hook speaking always.
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 run_case "K1 a named roster agent answered as a subagent launch -> silent" clean "$ROOT" \
     "$(json_agent 'dev' 'dev-kind1' 'worktree' 'Do the thing.')"
 K2_JSON="$(RESP_TEAMMATE=1 json_agent 'dev' 'dev-kind2' '' $'Do the task.\nmain-checkout-run: deliberate one-off main-checkout run.')"
@@ -379,7 +379,7 @@ run_case_msg "K2 the report names the status Claude Code returned" "teammate_spa
 rm -rf "$ROOT"
 
 # --- (b) a hand-rolled (non agent-<hex>) worktree present -> exit 2 warning ---
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 add_worktree "$ROOT" "design-echo-mirror" "design-echo-mirror"
 run_case "hand-rolled worktree present -> warning even for a clean launch" warn "$ROOT" \
     "$(json_agent 'dev' 'dev-1' 'worktree' 'Do the thing.')"
@@ -393,7 +393,7 @@ rm -rf "$ROOT"
 
 # --- (b) hand-rolled worktree present alongside a native one for the SAME
 # agent (cause 2: subagent went freelance from its own correct worktree) ---
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 add_worktree "$ROOT" "agent-cafefeed02" "worktree-cafefeed02"
 add_worktree "$ROOT" "design-freelance-mirror" "design-freelance-mirror"
 run_case "stray alongside a native worktree still warns" warn "$ROOT" \
@@ -402,13 +402,13 @@ rm -rf "$ROOT"
 
 # --- (f) the main-checkout-run: marker does not suppress check (b) — a stray
 # worktree still warns even for a properly-isolated launch ---
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 add_worktree "$ROOT" "design-echo-mirror" "design-echo-mirror"
 run_case "isolated deviceqa launch does not suppress (b) when a stray exists" warn "$ROOT" \
     "$(json_agent 'deviceqa' 'deviceqa-1' 'worktree' 'Run device QA.')"
 rm -rf "$ROOT"
 
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 add_worktree "$ROOT" "design-echo-mirror" "design-echo-mirror"
 run_case "marker present suppresses (a) but not (b) when a stray exists" warn "$ROOT" \
     "$(json_agent 'worker' 'worker-oneoff2' '' $'Do the task.\nmain-checkout-run: needs main checkout HEAD.')"
@@ -424,7 +424,7 @@ rm -rf "$ROOT"
 # --- (c) zombie residue DIR: on disk but ABSENT from the registry -> exit 2,
 # PRESERVED. Both unknown and registered paths keep their contents.
 # A native-shaped directory name never establishes safe deletion authority.
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 add_worktree "$ROOT" "agent-cafefeed10" "worktree-cafefeed10"   # REGISTERED
 mkdir -p "$ROOT/.claude/worktrees/agent-deaddead11"             # UNREGISTERED residue
 printf 'ghost\n' > "$ROOT/.claude/worktrees/agent-deaddead11/seal.json"
@@ -448,7 +448,7 @@ rm -rf "$ROOT"
 
 # --- (c) critical negative in isolation: ONLY a registered worktree, NO residue
 # -> exit 0, nothing reaped.
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 add_worktree "$ROOT" "agent-beefbeef12" "worktree-beefbeef12"
 run_case "registered-only worktree list -> silent (no false reap)" clean "$ROOT" \
     "$(json_agent 'dev' 'dev-1' 'worktree' 'Do the thing.')"
@@ -465,7 +465,7 @@ rm -rf "$ROOT"
 # skipped them — which is exactly why the skip is now WRITTEN DOWN. This case
 # is the regression that notices if that ever stops being true, whether the
 # cause is a `shopt -s dotglob` added for an unrelated reason or a rename.
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 add_worktree "$ROOT" "agent-cafefeed24" "worktree-cafefeed24"
 mkdir -p "$ROOT/.claude/worktrees/.richos-retired/agent-old25.richos-retired-ws-00000000feedface-20260906T000000Z"
 printf 'archived\n' > "$ROOT/.claude/worktrees/.richos-retired/agent-old25.richos-retired-ws-00000000feedface-20260906T000000Z/work.txt"
@@ -483,7 +483,7 @@ rm -rf "$ROOT"
 # + kill recommendation) at exit 0, never auto-killed. `exec -a` plants the
 # ghost path in argv[0] (macOS `bash -c 'cmd' name` exec-optimizes the name
 # away).
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 ROOT_PHYS="$(cd "$ROOT" && pwd -P)"
 GHOST_PATH="$ROOT_PHYS/.claude/worktrees/agent-ghostproc13/scripts/install-fresh.sh"
 bash -c 'exec -a "$1" sleep 30' _ "$GHOST_PATH" &
@@ -517,8 +517,8 @@ rm -rf "$ROOT"
 # --- python3 missing from PATH -> BLOCKS (fail-closed), loud stderr ---
 # Mirrors the automation QA's repro: with no python3 resolvable on PATH, the detector must
 # refuse (non-zero exit) rather than silently going blind.
-ROOT="$(make_sandbox)"
-FAKEBIN="$(make_fakebin_no_python3)"
+ROOT="$(make_sandbox)" || exit 1
+FAKEBIN="$(make_fakebin_no_python3)" || exit 1
 NOPY_JSON="$(json_agent 'dev' 'dev-1' '' 'Do the thing.')"
 NOPY_OUT="$(printf '%s' "$NOPY_JSON" | PATH="$FAKEBIN" "$BASH_BIN" "$ROOT/scripts/hooks/detect-nonnative-worktree.sh" 2>&1 1>/dev/null)"
 NOPY_RC=$?
@@ -539,8 +539,8 @@ rm -rf "$FAKEBIN" "$ROOT"
 # This hook owns the WRITE that guard-worktree-isolation.sh's name-reuse clause
 # READS. Every case below is a pair, because a hook that appends nothing and a
 # hook that appends everything both satisfy a single-sided assertion.
-ROOT="$(make_sandbox)"
-LEDGER_TEAMS="$(mktemp -d "${TMPDIR:-/tmp}/detect-ledger-teams.XXXXXX")"
+ROOT="$(make_sandbox)" || exit 1
+LEDGER_TEAMS="$(mktemp -d "${TMPDIR:-/tmp}/detect-ledger-teams.XXXXXX")" && [ -n "$LEDGER_TEAMS" ] || exit 1
 SESS="deadbeef-0000-4000-8000-000000000000"
 LEDGER_TEAM_DIR="$LEDGER_TEAMS/session-deadbeef"
 mkdir -p "$LEDGER_TEAM_DIR"
@@ -578,7 +578,7 @@ fi
 
 # (L4) the append is best-effort: an unwritable teams dir must not change the
 # hook's verdict for the launch it was actually asked about.
-UNWRITABLE="$(mktemp -d "${TMPDIR:-/tmp}/detect-ledger-ro.XXXXXX")"
+UNWRITABLE="$(mktemp -d "${TMPDIR:-/tmp}/detect-ledger-ro.XXXXXX")" && [ -n "$UNWRITABLE" ] || exit 1
 chmod 500 "$UNWRITABLE"
 printf '%s' "$(json_agent 'dev' 'dev-sonnet-led2' 'worktree' 'Do the thing.')" \
     | GUARD_ISOLATION_TEAMS_DIR="$UNWRITABLE" RICHOS_ENTITY_ROOT="$ROOT" RICHOS_WORKSPACES_DIR="$ROOT/ws" RICHOS_WORKTREE_LEDGER="$ROOT/wt-ledger.jsonl" \
@@ -617,7 +617,7 @@ rm -rf "$DEFAULT_TX_SANDBOX"
 # re-measured 2026-09-14 on PostToolUse), so a broken install announced itself
 # exactly as loudly as a clean pass. R2 is the control that stops R1 being
 # satisfied by a hook that simply speaks on every call.
-R1_DIR="$(mktemp -d -t detect-brokenroot.XXXXXX)"   # no orchestration.config -> "broken"
+R1_DIR="$(mktemp -d -t detect-brokenroot.XXXXXX)" && [ -n "$R1_DIR" ] || exit 1   # no orchestration.config -> "broken"
 R1_JSON="$(printf '%s' "$(json_agent 'dev' 'dev-1' 'worktree' 'Do the thing.')" \
     | RICHOS_ENTITY_ROOT="$R1_DIR" "$SCRIPT_DIR/detect-nonnative-worktree.sh" 2>/dev/null)"; R1_RC=$?
 R1_CTX="$(printf '%s' "$R1_JSON" | python3 -c 'import json,sys
@@ -631,7 +631,7 @@ else
 fi
 rm -rf "$R1_DIR"
 
-R2_DIR="$(mktemp -d -t detect-notadopted.XXXXXX)"
+R2_DIR="$(mktemp -d -t detect-notadopted.XXXXXX)" && [ -n "$R2_DIR" ] || exit 1
 R2_OUT="$(cd "$R2_DIR" && printf '%s' "$(json_agent 'dev' 'dev-1' '' 'Do the thing.')" \
     | env -u RICHOS_ENTITY_ROOT -u CLAUDE_PROJECT_DIR "$SCRIPT_DIR/detect-nonnative-worktree.sh" 2>/dev/null)"; R2_RC=$?
 if [ "$R2_RC" -eq 0 ] && [ -z "$R2_OUT" ]; then

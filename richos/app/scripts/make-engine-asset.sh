@@ -370,7 +370,7 @@ if [ "$CHECK" = "1" ] && [ -n "$CHECK_PROOF_DIR" ]; then
 fi
 if [ "$CHECK" = "1" ]; then
     echo "=== --check: building a second time, in a DIFFERENT environment, and comparing ==="
-    CHECK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/richos-engine-check.XXXXXX")"
+    CHECK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/richos-engine-check.XXXXXX")" && [ -n "$CHECK_TMP" ] || exit 1
     SECOND="$CHECK_TMP/second.tar.gz"
     echo "  second build runs under: umask 077, TMPDIR=$CHECK_TMP, LC_ALL=C, TZ=UTC"
     ( umask 077; TMPDIR="$CHECK_TMP" LC_ALL=C TZ=UTC build_into "$SECOND" ) || die "the second build failed"
@@ -398,7 +398,7 @@ fi
 
 # The archive is what the app will check, so check it here too — the same shape check
 # `install_engine` performs, run before anybody uploads anything.
-VERIFY="$(mktemp -d "${TMPDIR:-/tmp}/richos-engine-verify.XXXXXX")"
+VERIFY="$(mktemp -d "${TMPDIR:-/tmp}/richos-engine-verify.XXXXXX")" && [ -n "$VERIFY" ] || exit 1
 # Removed on EVERY exit, so a refusal by any `die` below leaves nothing behind (CEO rule, scratch is
 # always cleaned up however its maker ends).
 trap 'rm -rf "$VERIFY"' EXIT

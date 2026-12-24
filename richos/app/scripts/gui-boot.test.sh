@@ -941,7 +941,8 @@ rm -f "$SCAN_AWK"
 # `pwd -P` removes it rather than working around the rule. Measured 2026-09-10: without this
 # every boot ended on `[richos] application startup: Could not establish application update
 # exclusion: home is not a canonical directory`.
-TMP="$(cd "$(mktemp -d -t gui-boot-test.XXXXXX)" && pwd -P)"
+TMP="$(mktemp -d -t gui-boot-test.XXXXXX)" && [ -n "$TMP" ] || exit 1
+TMP="$(CDPATH='' cd -- "$TMP" && pwd -P)" || exit 1
 
 # EVERY PROCESS THIS RUN STARTS IS ENDED BY THIS RUN, ON EVERY PATH INCLUDING THE FAILING
 # ONES. A launched app outlives the harness that launched it, and deleting the temp

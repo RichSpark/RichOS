@@ -63,7 +63,7 @@ SRC_GUARD="$SRC_DIR/guard-worktree-removal.sh"
 # sandbox hosting a copy must host the library too — otherwise every case would
 # fail with "BROKEN INSTALL" rather than for the reason under test. And the
 # sandbox must carry orchestration.config, or the guard correctly stands down.
-TMPROOT="$(mktemp -d -t guard-wt-removal.XXXXXX)"
+TMPROOT="$(mktemp -d -t guard-wt-removal.XXXXXX)" && [ -n "$TMPROOT" ] || exit 1
 trap 'rm -rf "$TMPROOT"' EXIT
 mkdir -p "$TMPROOT/entity/scripts/hooks" "$TMPROOT/entity/scripts/lib"
 cp "$SRC_GUARD" "$TMPROOT/entity/scripts/hooks/guard-worktree-removal.sh"

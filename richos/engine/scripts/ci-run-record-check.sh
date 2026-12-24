@@ -163,7 +163,7 @@ done
 
 command -v python3 >/dev/null 2>&1 || die "python3 is required."
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/ci-run-record.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/ci-run-record.XXXXXX")" && [ -n "$WORK" ] || exit 1
 trap 'rm -rf "$WORK"' EXIT
 
 # --- gather ----------------------------------------------------------------

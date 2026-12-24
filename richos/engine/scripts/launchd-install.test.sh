@@ -48,7 +48,8 @@ for _c in "${DW_INSTALL_TEST_BASE:-}" "$HOME/.cache" "/Volumes/E1TB/tmp/claude" 
     [ -w "$_r" ] && { BASE="$_r"; break; }
 done
 [ -n "$BASE" ] || { echo "no usable base outside temp dirs"; exit 2; }
-SB="$(cd "$(mktemp -d "$BASE/launchd-install.XXXXXX")" && pwd -P)"
+SB="$(mktemp -d "$BASE/launchd-install.XXXXXX")" && [ -n "$SB" ] || exit 1
+SB="$(CDPATH='' cd -- "$SB" && pwd -P)" || exit 1
 STATE="$SB/home/.claude/state"
 
 # A WAITER THIS TEST STARTED IS STOPPED BEFORE ITS SANDBOX GOES: with the fake

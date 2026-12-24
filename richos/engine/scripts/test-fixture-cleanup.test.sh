@@ -19,7 +19,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORK="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/fixture-cleanup.XXXXXX")" && pwd -P)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/fixture-cleanup.XXXXXX")" && [ -n "$WORK" ] || exit 1
+WORK="$(CDPATH='' cd -- "$WORK" && pwd -P)" || exit 1
 SUITE_PID=""
 trap 'if [ -n "$SUITE_PID" ]; then kill -TERM "$SUITE_PID" 2>/dev/null; fi; rm -rf "$WORK"' EXIT
 
@@ -44,19 +45,19 @@ printf '%s\\n' "\$out"
 SHIM
 chmod +x "$T1/bin/mktemp"
 PATH="$T1/bin:$PATH" TMPDIR="$T1" bash "$HERE/entrypoint-currency-lint.test.sh" >"$WORK/c1.log" 2>&1
-left=""
+left=()
 if [ -s "$T1/made.list" ]; then
     while IFS= read -r d; do
-        case "$d" in */ep-lint*) [ -e "$d" ] && left="$left $d" ;; esac
+        case "$d" in */ep-lint*) [ -e "$d" ] && left+=("$d") ;; esac
     done < "$T1/made.list"
 fi
 if [ ! -s "$T1/made.list" ]; then
     bad "C1 the entrypoint suite allocated nothing through mktemp" "$(tail -3 "$WORK/c1.log" | tr '\n' ' ')"
-elif [ -z "$left" ]; then
+elif [ "${#left[@]}" -eq 0 ]; then
     ok "C1 entrypoint-currency-lint removes every sandbox and ledger it allocated"
 else
-    bad "C1 entrypoint-currency-lint left:$left"
-    for d in $left; do rm -rf "$d"; done
+    bad "C1 entrypoint-currency-lint left: ${left[*]}"
+    rm -rf -- "${left[@]}"
 fi
 
 # --- C2 ---------------------------------------------------------------------
@@ -118,6 +119,24 @@ else
         bad "C3 lead sleeper survived the suite:$alive"
     fi
 fi
+
+# C4. Read only the setup. The manual self-test stays manual and a regression
+# cannot run a destructive trap, even if the test runner has no temporary space.
+for script in "$HERE/hooks/guard-model-ceiling.test.sh" "$HERE/loro-capitalization-check.selftest.sh"; do
+    if awk '
+        /^[A-Z_]+="[$][(]mktemp -d / {
+            split($0, assignment, "=")
+            name = assignment[1]
+            checked = index($0, "&& [ -n \"$" name "\" ] || exit ")
+        }
+        /^trap / { safe = checked && index($0, "rm -rf \"$" name "\""); exit }
+        END { exit !safe }
+    ' "$script"; then
+        ok "C4 $script checks its sandbox before registering cleanup"
+    else
+        bad "C4 $script may clean up the working directory" "Check mktemp status and output before cd and trap."
+    fi
+done
 
 echo "=== $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

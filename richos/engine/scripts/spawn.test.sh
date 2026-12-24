@@ -38,7 +38,8 @@ PASS=0
 FAIL=0
 SKIP=0
 SKIP_LINES=()
-SANDBOX="$(cd "$(mktemp -d -t spawn-test.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t spawn-test.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 SESS_PID="$(sh -c 'sleep 3600 >/dev/null 2>&1 & echo $!')"
 # RICHOS_SPAWN_TEST_KEEP=1 leaves the sandbox on disk for a post-mortem.
 if [ -n "${RICHOS_SPAWN_TEST_KEEP:-}" ]; then

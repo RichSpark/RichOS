@@ -83,7 +83,7 @@ HOOK="$SCRIPT_DIR/guard-completeness-commits.sh"
 
 PASS=0
 FAIL=0
-SCRATCH="$(mktemp -d -t cctest-scratch.XXXXXX)"
+SCRATCH="$(mktemp -d -t cctest-scratch.XXXXXX)" && [ -n "$SCRATCH" ] || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }

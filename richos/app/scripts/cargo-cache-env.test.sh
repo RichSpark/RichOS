@@ -19,7 +19,8 @@ fi
 
 # sccache puts a Unix socket under the temp directories below (limit about 100 bytes), so they must
 # stay short whatever the caller's TMPDIR is: the nightly's own TMPDIR is too long (cleaned by the trap).
-work="$(cd "$(mktemp -d "${TMPDIR:-$(python3 -c 'import tempfile; print(tempfile.gettempdir())')}/cce.XXXXXX")" && pwd -P)"
+work="$(mktemp -d "${TMPDIR:-$(python3 -c 'import tempfile; print(tempfile.gettempdir())')}/cce.XXXXXX")" && [ -n "$work" ] || exit 1
+work="$(CDPATH='' cd -- "$work" && pwd -P)" || exit 1
 port=$((20000 + RANDOM % 20000))
 export SCCACHE_SERVER_PORT="$port"
 stop_server() { SCCACHE_DIR="$work/cache" SCCACHE_SERVER_PORT="$port" "$sccache_bin" --stop-server >/dev/null 2>&1 || true; }

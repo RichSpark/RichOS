@@ -17,7 +17,7 @@
 #
 # It writes only under $TMPDIR-ish scratch and reads the real repository.
 set -u
-T="$(mktemp -d "${TMPDIR:-/tmp}/decoy-registry-XXXXXX")"
+T="$(mktemp -d "${TMPDIR:-/tmp}/decoy-registry-XXXXXX")" && [ -n "$T" ] || exit 1
 trap 'rm -rf "$T"' EXIT
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 

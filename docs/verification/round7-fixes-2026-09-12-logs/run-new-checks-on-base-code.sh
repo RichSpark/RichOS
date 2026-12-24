@@ -9,7 +9,7 @@ set -uo pipefail
 S=/private/tmp/claude-501/-Users-alex-ab-femcboost/16a15be1-c2c1-4d79-82eb-f09c3f533143/scratchpad
 W=/Users/alex/ab/richos-wt/zach-fable-m2
 BASE=fa65987e26fb79e2e51b5dd3839063ba016141c5
-D="$(mktemp -d "${TMPDIR:-/tmp}/r7-on-base.XXXXXX")"
+D="$(mktemp -d "${TMPDIR:-/tmp}/r7-on-base.XXXXXX")" && [ -n "$D" ] || exit 1
 mkdir -p "$S/on-base"
 OUT="$S/on-base/fourteen.txt"
 {

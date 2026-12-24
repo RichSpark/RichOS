@@ -12,7 +12,7 @@ W=/Users/alex/ab/richos-wt/zach-fable-m3
 export CLAUDE_CONFIG_DIR="$S/outer-sandbox/config" RICHOS_WORKSPACES_DIR="$S/outer-sandbox/ws" RICHOS_SESSIONS_DIR="$S/outer-sandbox/sessions"
 mkdir -p "$CLAUDE_CONFIG_DIR" "$RICHOS_WORKSPACES_DIR" "$RICHOS_SESSIONS_DIR"
 BASE=fa65987e26fb79e2e51b5dd3839063ba016141c5
-D="$(mktemp -d "${TMPDIR:-/tmp}/r7-on-base.XXXXXX")"
+D="$(mktemp -d "${TMPDIR:-/tmp}/r7-on-base.XXXXXX")" && [ -n "$D" ] || exit 1
 mkdir -p "$S/on-base"
 OUT="$S/on-base/fourteen.txt"
 {

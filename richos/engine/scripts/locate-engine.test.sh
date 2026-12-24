@@ -38,7 +38,7 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE_ROOT_REAL="$(cd "$SRC_DIR/.." && pwd)"
 LOCATOR="$SRC_DIR/locate-engine.sh"
 
-TMP="$(mktemp -d -t locate-engine.XXXXXX)"
+TMP="$(mktemp -d -t locate-engine.XXXXXX)" && [ -n "$TMP" ] || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 # Snapshot the REAL operator global state BEFORE anything runs, so case 6c can

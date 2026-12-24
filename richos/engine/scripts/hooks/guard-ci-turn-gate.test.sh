@@ -52,7 +52,7 @@ bad() { printf '  FAIL  %s\n         %s\n' "$1" "$2"; FAIL=$((FAIL + 1)); }
 command -v python3 >/dev/null 2>&1 || { echo "ERROR: needs python3" >&2; exit 1; }
 command -v git >/dev/null 2>&1 || { echo "ERROR: needs git" >&2; exit 1; }
 
-SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/ci-turn-gate.XXXXXX")"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/ci-turn-gate.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 echo "=== the CI turn gate: it bites, and it lets go ==="

@@ -65,7 +65,7 @@ unset CLAUDE_PROJECT_DIR
 PASS=0
 FAIL=0
 
-SANDBOX="$(mktemp -d -t guard-unresolved-claims.XXXXXX)"
+SANDBOX="$(mktemp -d -t guard-unresolved-claims.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 # THE WORKSPACE REGISTRY IS A SANDBOX ONE. The gate asks
 # mega-lander/workspaces.py which branch this work integrates on (point 14),
 # and this suite RECORDS one for its fixture repository -- which must never

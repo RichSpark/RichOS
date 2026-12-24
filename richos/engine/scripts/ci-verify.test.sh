@@ -36,7 +36,8 @@ ENGINE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CIV="$SCRIPT_DIR/ci-verify.sh"
 
 PASS=0; FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ci-verify-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/ci-verify-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }

@@ -57,7 +57,7 @@ LIB="$SCRIPT_DIR/git-jurisdiction.sh"
 
 PASS=0
 FAIL=0
-SCRATCH="$(mktemp -d -t gjtest.XXXXXX)"
+SCRATCH="$(mktemp -d -t gjtest.XXXXXX)" && [ -n "$SCRATCH" ] || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
@@ -250,7 +250,7 @@ GUARDS=(
 
 guard_repo() { # <hook> <command> -> the repository that guard resolved
     local hook="$1" cmd="$2" tmp out
-    tmp="$(mktemp -d -t gjguard.XXXXXX)"
+    tmp="$(mktemp -d -t gjguard.XXXXXX)" && [ -n "$tmp" ] || exit 1
     out="$(payload "$cmd" "$CWDREPO" | TMPDIR="$tmp" RICHOS_ENTITY_ROOT="$SEAT" \
         bash "$ENGINE_ROOT/scripts/hooks/$hook" 2>&1 >/dev/null)"
     rm -rf "$tmp"

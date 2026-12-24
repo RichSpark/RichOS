@@ -44,7 +44,7 @@ no() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 # sandbox <name> — a throwaway repository root with an orchestration.config.
 sandbox() {
     local d
-    d="$(mktemp -d "$TMPBASE/ep-lint.XXXXXX")"
+    d="$(mktemp -d "$TMPBASE/ep-lint.XXXXXX")" && [ -n "$d" ] || exit 1
     printf '%s\n' "$d" >> "$SANDBOX_LEDGER"
     mkdir -p "$d/scripts/hooks" "$d/skills/demo" "$d/.claude/agents"
     printf '%s' "$d"
@@ -114,7 +114,7 @@ echo
 # ---------------------------------------------------------------------------
 echo "the paired case: it refuses today's defect and passes the correction"
 # ---------------------------------------------------------------------------
-SB="$(sandbox)"
+SB="$(sandbox)" || exit 1
 declare_config "$SB" "$SPEC_REAL" "$SURFACES_REAL"
 cat >"$SB/scripts/hooks/engine-status.sh" <<'BAD'
 #!/usr/bin/env bash
@@ -163,7 +163,7 @@ echo
 # ---------------------------------------------------------------------------
 echo "a legitimate mention stays possible, or the check gets waived"
 # ---------------------------------------------------------------------------
-SB2="$(sandbox)"
+SB2="$(sandbox)" || exit 1
 declare_config "$SB2" "$SPEC_REAL" "$SURFACES_REAL"
 cat >"$SB2/CLAUDE.md" <<'MIG'
 # Doctrine
@@ -178,7 +178,7 @@ else
     no "a migration note passes unmarked" "exit=$RC output: $OUT"
 fi
 
-SB3="$(sandbox)"
+SB3="$(sandbox)" || exit 1
 declare_config "$SB3" "$SPEC_REAL" "$SURFACES_REAL"
 cat >"$SB3/CLAUDE.md" <<'HIST'
 # Doctrine
@@ -192,7 +192,7 @@ else
     no "a declared exemption passes" "exit=$RC output: $OUT"
 fi
 
-SB4="$(sandbox)"
+SB4="$(sandbox)" || exit 1
 declare_config "$SB4" "$SPEC_REAL" "$SURFACES_REAL"
 cat >"$SB4/CLAUDE.md" <<'BARE'
 # Doctrine
@@ -215,7 +215,7 @@ echo
 # ---------------------------------------------------------------------------
 echo "it governs instructions only, and never anything that merely describes"
 # ---------------------------------------------------------------------------
-SB5="$(sandbox)"
+SB5="$(sandbox)" || exit 1
 declare_config "$SB5" "$SPEC_REAL" "$SURFACES_REAL"
 mkdir -p "$SB5/docs"
 cat >"$SB5/docs/reference.md" <<'REF'
@@ -231,7 +231,7 @@ else
     no "docs and README are out of scope" "exit=$RC output: $OUT"
 fi
 
-SB6="$(sandbox)"
+SB6="$(sandbox)" || exit 1
 declare_config "$SB6" "$SPEC_REAL" "$SURFACES_REAL"
 cat >"$SB6/scripts/hooks/engine-status.sh" <<'BAD2'
 emit_context "prepare its JSON with prepare-agent-spawn.py"
@@ -251,7 +251,7 @@ echo
 # ---------------------------------------------------------------------------
 echo "it never passes quietly over a defense that is not running"
 # ---------------------------------------------------------------------------
-SB7="$(sandbox)"
+SB7="$(sandbox)" || exit 1
 declare_config "$SB7" "" ""
 OUT="$("$LINT" --root "$SB7" --engine "$SB7" 2>&1)"; RC=$?
 if [ "$RC" -eq 0 ]; then
@@ -263,7 +263,7 @@ else
     no "a blank declaration exits 0 with an announcement" "exit=$RC output: $OUT"
 fi
 
-SB8="$(sandbox)"
+SB8="$(sandbox)" || exit 1
 declare_config "$SB8" 'broken record with no fields' "$SURFACES_REAL"
 OUT="$("$LINT" --root "$SB8" --engine "$SB8" 2>&1)"; RC=$?
 if [ "$RC" -eq 2 ]; then
@@ -274,9 +274,9 @@ fi
 
 # THE CWD TRAP. The surface patterns are DATA; a current working directory that
 # happens to contain a matching tree must not be able to rewrite them.
-SB9="$(sandbox)"
+SB9="$(sandbox)" || exit 1
 declare_config "$SB9" "$SPEC_REAL" "$SURFACES_REAL"
-DECOY="$(sandbox)"
+DECOY="$(sandbox)" || exit 1
 mkdir -p "$DECOY/skills/decoy"
 cat >"$DECOY/skills/decoy/SKILL.md" <<'DEC'
 Use create-teammate-worktree.sh for everything.
@@ -322,12 +322,12 @@ echo "the engine's OWN announcement is checked even when the governed repo is el
 # and the layer passed by having nothing to look at.
 EP_LAYER="$SCRIPT_DIR/hooks/contract-integrity-layer-ep.sh"
 if [ -x "$EP_LAYER" ]; then
-    SBENG="$(sandbox)"
+    SBENG="$(sandbox)" || exit 1
     declare_config "$SBENG" "$SPEC_REAL" "$SURFACES_REAL"
     cat >"$SBENG/scripts/hooks/engine-status.sh" <<'ENGBAD'
 emit_context "prepare its task-specific JSON with prepare-agent-spawn.py"
 ENGBAD
-    SBGOV="$(sandbox)"
+    SBGOV="$(sandbox)" || exit 1
     printf 'PROTECTED_PATHS="src"\n' >"$SBGOV/orchestration.config"
     cat >"$SBGOV/CLAUDE.md" <<'GOVCLEAN'
 Start a teammate with spawn.sh. Nothing stale here.
@@ -350,7 +350,7 @@ echo
 # ---------------------------------------------------------------------------
 echo "a space in the repository's own path must not hide its instruction surfaces (P5-43)"
 # ---------------------------------------------------------------------------
-SBP="$(sandbox)"
+SBP="$(sandbox)" || exit 1
 SPACED="$SBP/a repo with spaces"
 mkdir -p "$SPACED/skills/demo"
 declare_config "$SPACED" "$SPEC_REAL" "$SURFACES_REAL"
@@ -387,10 +387,10 @@ echo "Layer EP itself keeps a spaced root whole (hunt part 3, finding 38)"
 # clean governed repository at "a repo with spaces" was handed to the lint as
 # ".../a", "repo", "with" and "spaces", and the layer failed a valid checkout.
 if [ -x "$EP_LAYER" ]; then
-    SBLE="$(sandbox)"
+    SBLE="$(sandbox)" || exit 1
     declare_config "$SBLE" "$SPEC_REAL" "$SURFACES_REAL"
     printf 'emit_context "start a teammate with spawn.sh"\n' >"$SBLE/scripts/hooks/engine-status.sh"
-    SBLP="$(sandbox)"
+    SBLP="$(sandbox)" || exit 1
     SPACEDGOV="$SBLP/a governed repo with spaces"
     mkdir -p "$SPACEDGOV"
     printf 'PROTECTED_PATHS="src"\n' >"$SPACEDGOV/orchestration.config"

@@ -210,7 +210,7 @@ _section() { # <section-id>
 # operator's pointer at a temp directory that is deleted seconds later, leaving
 # a dangling symlink on the machine. Observed, once, before the variable
 # existed — which is also how BR6b's dangling-pointer branch got written.
-CLAUDE_CONFIG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity-cfg.XXXXXX")"
+CLAUDE_CONFIG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity-cfg.XXXXXX")" && [ -n "$CLAUDE_CONFIG_DIR" ] || exit 1
 export CLAUDE_CONFIG_DIR
 trap 'rm -rf "$CLAUDE_CONFIG_DIR"' EXIT
 
@@ -998,7 +998,7 @@ init_sandbox_repo() { # <root>
 build_sandbox_template() {
     local root _ts0 _ts1 _ts2 _ts3 _ts4 _ts5
     _ts0="$(_t)"
-    root="$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity-template.XXXXXX")"
+    root="$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity-template.XXXXXX")" && [ -n "$root" ] || return 1
     mkdir -p "$root/scripts/hooks" "$root/scripts/lib" "$root/.claude/state"
     cp "$SCRIPT_DIR/install.sh" "$root/scripts/hooks/"
     cp "$SCRIPT_DIR/contract-integrity-probe.sh" "$root/scripts/hooks/"
@@ -1064,7 +1064,7 @@ SANDBOX_TEMPLATE="$(build_sandbox_template)"
 [ -d "$SANDBOX_TEMPLATE" ] || { echo "FATAL: the sandbox template was not built — refusing to run a suite whose cases would each verify an empty directory" >&2; exit 1; }
 trap 'rm -rf "$CLAUDE_CONFIG_DIR" "$SANDBOX_TEMPLATE"' EXIT
 
-_CLONE_PROBE="$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity-clonetest.XXXXXX")"
+_CLONE_PROBE="$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity-clonetest.XXXXXX")" && [ -n "$_CLONE_PROBE" ] || exit 1
 if cp -c -R "$SANDBOX_TEMPLATE/." "$_CLONE_PROBE/" 2>/dev/null; then
     SANDBOX_COPY_FLAGS="-c -R"
 else
@@ -1083,7 +1083,7 @@ clone_sandbox_into() { # <existing-directory>
 make_sandbox() {
     local root _ts0 _ts1
     _ts0="$(_t)"
-    root="$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity.XXXXXX")"
+    root="$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity.XXXXXX")" && [ -n "$root" ] || return 1
     clone_sandbox_into "$root"
     _ts1="$(_t)"
     _trec sandbox "$_ts0" "$_ts1" TOTAL
@@ -1277,7 +1277,7 @@ if _section base; then
 # Case 1 — committed fresh clone with sidecars minted (settings.local.json +
 # hooks + sidecars, NO settings.json, NO install.sh run this case) → probe
 # PASSES. The committed source alone wires enforcement; the sidecars are seeded.
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 set +e; run_probe_in "$ROOT" >/dev/null; rc=$?; set -e
 emit_case "1.committed-source-passes" 0 "$rc"
 rm -rf "$ROOT"
@@ -1353,7 +1353,7 @@ if register == "1":
 PY
 }
 
-ROOT="$(make_sandbox)"
+ROOT="$(make_sandbox)" || exit 1
 add_tenth_agent_hook "$ROOT" 1 1
 set +e; C10_OUT="$(run_probe_in "$ROOT" 2>&1)"; rc=$?; set -e
 if [ "$rc" -ne 0 ]; then
@@ -1878,7 +1878,7 @@ fi  # _section — M
 if _section shim; then
 # Case 8 — Shim at non-canonical path with matching filename → FAIL.
 ROOT="$(make_sandbox)"
-SHIMDIR="$(mktemp -d "${TMPDIR:-/tmp}/shim.XXXXXX")"
+SHIMDIR="$(mktemp -d "${TMPDIR:-/tmp}/shim.XXXXXX")" && [ -n "$SHIMDIR" ] || exit 1
 SHIM="$SHIMDIR/guard-main-checkout-writes.sh"
 cat >"$SHIM" <<'SHIM_SH'
 #!/usr/bin/env bash
@@ -1907,7 +1907,7 @@ rm -rf "$ROOT"
 
 # Case 10 — Hook command points to symlink whose target is outside repo → FAIL.
 ROOT="$(make_sandbox)"
-OUTSIDE="$(mktemp -d "${TMPDIR:-/tmp}/outside.XXXXXX")"
+OUTSIDE="$(mktemp -d "${TMPDIR:-/tmp}/outside.XXXXXX")" && [ -n "$OUTSIDE" ] || exit 1
 cat >"$OUTSIDE/g.sh" <<'OUT_SH'
 #!/usr/bin/env bash
 exit 0
@@ -1926,7 +1926,7 @@ GUARD_ABS="$ROOT/scripts/hooks/guard-main-checkout-writes.sh"
 set_guard_command "$ROOT/.claude/settings.local.json" "$GUARD_ABS --flag"
 set +e; run_probe_in "$ROOT" >/dev/null; rc=$?; set -e
 emit_case "11.canonical-with-trailing-args-passes" 0 "$rc"
-SHIMDIR="$(mktemp -d "${TMPDIR:-/tmp}/shim.XXXXXX")"
+SHIMDIR="$(mktemp -d "${TMPDIR:-/tmp}/shim.XXXXXX")" && [ -n "$SHIMDIR" ] || exit 1
 SHIM="$SHIMDIR/guard-main-checkout-writes.sh"
 cp "$GUARD_ABS" "$SHIM"
 set_guard_command "$ROOT/.claude/settings.local.json" "$SHIM --flag"
@@ -2061,7 +2061,8 @@ fi  # _section — manifest
 # ---------------------------------------------------------------------------
 make_git_main() {
     local root
-    root="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity-git.XXXXXX")" && pwd -P)"
+    root="$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity-git.XXXXXX")" && [ -n "$root" ] || return 1
+    root="$(CDPATH='' cd -- "$root" && pwd -P)" || return 1
     # The same skeleton make_sandbox produces, from the same template. This
     # function used to carry its own copy of the inventory -- a second hand-
     # maintained list of the engine's files, in the suite whose entire subject
@@ -2122,7 +2123,7 @@ GI
 if _section worktree; then
 # Case 19 — probe passes from the MAIN checkout of a real git repo, and Layer N
 # emits its explicit git-tracked PASS line (positive shape).
-MAIN="$(make_git_main)"
+MAIN="$(make_git_main)" || exit 1
 set +e; PROBE_OUT="$(RICHOS_ENTITY_ROOT="$MAIN" "$MAIN/scripts/hooks/contract-integrity-probe.sh" 2>&1 1>/dev/null)"; rc=$?; set -e
 emit_case "19.git-main-checkout-passes" 0 "$rc"
 if printf '%s' "$PROBE_OUT" | grep -F >/dev/null 'N. .claude/settings.local.json is git-tracked'; then
@@ -2190,7 +2191,7 @@ printf '[core]\n\texcludesFile = /dev/null\n[user]\n\tname = contract-integrity\
 # Case 32 — THE TRAP: settings.local.json present on disk but untracked AND
 # matched by a (repo-local) gitignore rule -> Layer N HARD-fails and names the
 # git-add-f fix.
-MAIN="$(make_git_main)"
+MAIN="$(make_git_main)" || exit 1
 git -C "$MAIN" rm --cached -q .claude/settings.local.json
 printf '/.claude/settings.local.json\n' >> "$MAIN/.gitignore"
 git -C "$MAIN" add .gitignore
@@ -2210,7 +2211,7 @@ rm -rf "$MAIN"
 # Case 33 — NOT-YET-COMMITTED (no ignore rule matches): untracked but not
 # ignored -> Layer N WARNS, never HARD-fails (avoids the pre-first-commit false
 # positive). Probe still exits 0.
-MAIN="$(make_git_main)"
+MAIN="$(make_git_main)" || exit 1
 git -C "$MAIN" rm --cached -q .claude/settings.local.json
 git -C "$MAIN" commit -q -m "untrack settings.local.json, no ignore rule"
 set +e
@@ -2238,7 +2239,7 @@ fi  # _section — N
 # external tool these scripts need EXCEPT python3.
 make_fakebin_no_python3() {
     local dir
-    dir="$(mktemp -d "${TMPDIR:-/tmp}/fakebin-no-python3.XXXXXX")"
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/fakebin-no-python3.XXXXXX")" && [ -n "$dir" ] || exit 1
     local tools="cat grep sed cut tr date mkdir git mktemp basename dirname rm ln awk sort uniq wc head tail shasum sha256sum env mv"
     local t p
     for t in $tools; do
@@ -2253,7 +2254,7 @@ if _section python3; then
 # Case 22 — install.sh with no python3 on PATH -> refuses (non-zero), names
 # python3 in its diagnostic.
 ROOT="$(make_sandbox)"
-FAKEBIN="$(make_fakebin_no_python3)"
+FAKEBIN="$(make_fakebin_no_python3)" || exit 1
 set +e
 NOPY_OUT="$(PATH="$FAKEBIN" "$BASH_BIN" "$ROOT/scripts/hooks/install.sh" 2>&1 1>/dev/null)"
 rc=$?
@@ -2270,7 +2271,7 @@ rm -rf "$FAKEBIN" "$ROOT"
 # in its diagnostic. Confirms the probe itself does not silently degrade its
 # JSON-extraction / path-confinement checks when its interpreter is missing.
 ROOT="$(make_sandbox)"
-FAKEBIN="$(make_fakebin_no_python3)"
+FAKEBIN="$(make_fakebin_no_python3)" || exit 1
 set +e
 NOPY_OUT="$(PATH="$FAKEBIN" RICHOS_ENTITY_ROOT="$ROOT" "$BASH_BIN" "$ROOT/scripts/hooks/contract-integrity-probe.sh" 2>&1 1>/dev/null)"
 rc=$?
@@ -2676,7 +2677,7 @@ rm -rf "$ROOT"
 # an identity guard in the operator's core.hooksPath refused the fixture's seed
 # commit). The canary commits with GIT_CONFIG_GLOBAL=/dev/null; 41f removes that
 # from the seed commit and the probe must fail AND say the canary did not run.
-HOSTILE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity-hostile.XXXXXX")"
+HOSTILE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/contract-integrity-hostile.XXXXXX")" && [ -n "$HOSTILE_DIR" ] || exit 1
 mkdir -p "$HOSTILE_DIR/hooks"
 printf '#!/bin/sh\necho "ambient pre-commit hook refuses this commit" >&2\nexit 1\n' > "$HOSTILE_DIR/hooks/pre-commit"
 chmod +x "$HOSTILE_DIR/hooks/pre-commit"

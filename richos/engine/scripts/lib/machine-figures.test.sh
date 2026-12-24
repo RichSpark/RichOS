@@ -45,7 +45,7 @@ RAM_MB=$((RAM_BYTES / 1048576))
 RAM_GB=$((RAM_BYTES / 1073741824))
 OTHER_MB=$((RAM_MB + 1536))   # synthetic: never this host's size
 
-SB="$(mktemp -d "${TMPDIR:-/tmp}/machine-figures-test.XXXXXX")"
+SB="$(mktemp -d "${TMPDIR:-/tmp}/machine-figures-test.XXXXXX")" && [ -n "$SB" ] || exit 1
 trap 'rm -rf "$SB"' EXIT
 REPO="$SB/repo"
 mkdir -p "$REPO/src" "$REPO/tests" "$REPO/docs"

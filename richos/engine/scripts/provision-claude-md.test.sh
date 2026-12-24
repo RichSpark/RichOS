@@ -20,7 +20,7 @@ TEMPLATE="$ENGINE_ROOT/CLAUDE.md.template"
 
 PASS=0
 FAIL=0
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d)" && [ -n "$WORK" ] || exit 1
 trap 'rm -rf "$WORK"' EXIT
 
 ok() { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }

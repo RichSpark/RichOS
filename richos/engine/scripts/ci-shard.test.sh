@@ -97,7 +97,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 PASS=0; FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ci-shard-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/ci-shard-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }
@@ -1119,7 +1120,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 entity="$here"
 if [ "${SEAT_ON_SANDBOX:-}" = 1 ]; then
     . "$here/scripts/lib/entity-sandbox.sh"
-    entity="$(entity_sandbox "$here")"
+    entity="$(entity_sandbox "$here")" || exit 1
 fi
 mkdir -p "$entity/.claude/state"
 printf '2026-10-05T02:13:38Z\tunevaluated\thook=fixture-guard.sh\treason=not-json\n' >> "$entity/.claude/state/unevaluated-payloads.log"

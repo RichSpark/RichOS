@@ -50,7 +50,8 @@ bad() { FAIL=$((FAIL + 1)); FAIL_NAMES+=("$1"); printf '  FAIL  %s — %s\n' "$1
 # The launching session's own environment must not leak in as a candidate root.
 unset CLAUDE_PROJECT_DIR RICHOS_ENTITY_ROOT RICHOS_ENGINE_ROOT CLAUDE_PLUGIN_ROOT
 
-SANDBOX="$(cd "$(mktemp -d -t engine-status.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t engine-status.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 # ---------------------------------------------------------------------------

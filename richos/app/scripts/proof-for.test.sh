@@ -40,7 +40,7 @@ bad() { FAIL=$((FAIL + 1)); echo "  FAIL  $1"; [ -n "${2:-}" ] && echo "        
 # harness do is report green over a case that never executed.
 notrun() { NOTRUN=$((NOTRUN + 1)); echo "  NOT RUN  $1 — $2"; }
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/proof-for-test.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/proof-for-test.XXXXXX")" && [ -n "$WORK" ] || exit 1
 # §54: the scratch goes however this ends, including on a signal.
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 

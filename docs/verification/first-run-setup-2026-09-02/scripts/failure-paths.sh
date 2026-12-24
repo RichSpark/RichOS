@@ -20,7 +20,8 @@ BIN="$APP_DIR/target/debug/examples/setup_failures"
 
 ( cd "$APP_DIR" && "$CARGO" build -q -p richos-core --example setup_failures --offline ) || exit 1
 
-rm -rf "$SIM"
+[ ! "$SIM" -ef . ] && [ ! "$SIM" -ef / ] || exit 1
+rm -rf -- "$SIM"
 mkdir -p "$SIM"
 echo "=== a throwaway HOME, and nothing else in the environment: $SIM ==="
 echo
@@ -34,7 +35,7 @@ echo
 echo "=== what is left under the throwaway HOME ==="
 find "$SIM" -maxdepth 3 | sort
 
-rm -rf "$SIM"
+rm -rf -- "$SIM"
 echo
 echo "=== throwaway HOME removed ==="
 ls -d "$SIM" 2>&1 || echo "(gone)"

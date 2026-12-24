@@ -51,7 +51,8 @@ DICT="$ENGINE_ROOT/scripts/lib/dialect-en-US.dict"
 
 PASS=0
 FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:?}/dialect-guard-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:?}/dialect-guard-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 required" >&2; exit 1; }

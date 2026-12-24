@@ -47,7 +47,8 @@ sub() { # <label> <cond> [detail]
     fi
 }
 
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/pause-acceptance.XXXXXX")" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/pause-acceptance.XXXXXX")" && [ -n "$T" ] || exit 1
+T="$(CDPATH='' cd -- "$T" && pwd -P)" || exit 1
 OURS=()   # every pid this test started, recorded at spawn
 cleanup() {
     # Each fake agent's own record of what it started: its calls' process groups.

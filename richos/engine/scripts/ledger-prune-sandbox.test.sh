@@ -29,7 +29,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOOL="$SCRIPT_DIR/ledger-prune-sandbox.py"
 PASS=0
 FAIL=0
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:?}/ledger-prune-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:?}/ledger-prune-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 ok()  { printf '  PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '          %s\n' "$2"; FAIL=$((FAIL + 1)); }
@@ -40,7 +41,8 @@ if [ ! -x "$TOOL" ]; then
 fi
 
 # A sandbox directory that EXISTS, to stand in for a suite running right now.
-LIVE_TMP="$(cd "$(mktemp -d "${TMPDIR:?}/ledger-prune-live.XXXXXX")" && pwd -P)"
+LIVE_TMP="$(mktemp -d "${TMPDIR:?}/ledger-prune-live.XXXXXX")" && [ -n "$LIVE_TMP" ] || exit 1
+LIVE_TMP="$(CDPATH='' cd -- "$LIVE_TMP" && pwd -P)" || exit 1
 # A temp path that is guaranteed NOT to exist.
 # A nonexistent path string exercises the pruner's documented system-temp
 # predicate. No files are created there. Actual fixture data stays in TMPDIR,

@@ -86,7 +86,8 @@ else
 fi
 unset LARGE_OUTPUT
 
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/brief-scope.XXXXXX")" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/brief-scope.XXXXXX")" && [ -n "$T" ] || exit 1
+T="$(CDPATH='' cd -- "$T" && pwd -P)" || exit 1
 trap 'rm -rf "$T"' EXIT
 export RICHOS_WORKSPACES_DIR="$T/state/workspaces"
 mkdir -p "$RICHOS_WORKSPACES_DIR"

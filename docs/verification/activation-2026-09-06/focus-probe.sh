@@ -38,7 +38,7 @@ set -uo pipefail
 BIN="$1"; LABEL="$2"; SECS="${3:-6}"; ACT="${4:-}"
 OUT="${FOCUS_PROBE_OUT:-/private/tmp/richos-focus-probe}/probe-$LABEL"
 mkdir -p "$OUT"
-HOMEDIR="$(mktemp -d -t focus-probe.XXXXXX)"
+HOMEDIR="$(mktemp -d -t focus-probe.XXXXXX)" && [ -n "$HOMEDIR" ] || exit 1
 mkdir -p "$HOMEDIR/Library/Application Support"
 
 front() {

@@ -135,7 +135,7 @@ set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 QA="$DIR/qa"
 FIX="$QA/fixtures"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/qa-toolkit-test.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/qa-toolkit-test.XXXXXX")" && [ -n "$TMP" ] || exit 1
 trap 'rm -rf "$TMP"' EXIT
 # phone-ios.py raises a needs=ceo-hands escalation at its approval refusal
 # (2026-10-01). Every case here writes to this fixture ledger, never to the

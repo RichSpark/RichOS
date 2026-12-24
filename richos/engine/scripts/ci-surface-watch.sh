@@ -238,7 +238,7 @@ say "self-test: ok"
 # render — must come back with findings. If it comes back CLEAN the pipeline is
 # reporting clean over a corpus it was handed, which is precisely the defect
 # this engine keeps paying for.
-CONTROL="$(mktemp -d "${TMPDIR:-/tmp}/ci-surface-control.XXXXXX")"
+CONTROL="$(mktemp -d "${TMPDIR:-/tmp}/ci-surface-control.XXXXXX")" && [ -n "$CONTROL" ] || exit 1
 mkdir -p "$CONTROL/.g""ithub/workflows"
 cat > "$CONTROL/.g""ithub/workflows/control.yml" <<'CTL'
 name: negative-control

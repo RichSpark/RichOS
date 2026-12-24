@@ -38,7 +38,8 @@ say() { [ "$VERBOSE" -eq 1 ] && printf '\n----- %s -----\n%s\n' "$1" "$2"; retur
 
 command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 required" >&2; exit 1; }
 
-SANDBOX="$(cd "$(mktemp -d -t ceo-asks.XXXXXX)" && pwd -P)"
+SANDBOX="$(mktemp -d -t ceo-asks.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 ENGINE="$SANDBOX/engine"

@@ -119,7 +119,8 @@ HOOK="$SCRIPT_DIR/guard-worktree-isolation.sh"
 # pinned into a sandbox so no case can touch the operator's record, and the
 # session is a real process of the suite's own, so no registration ever borrows
 # the identity of the session that happens to be running this suite.
-TX_SANDBOX="$(cd "$(mktemp -d -t guard-isolation-tx.XXXXXX)" && pwd -P)"
+TX_SANDBOX="$(mktemp -d -t guard-isolation-tx.XXXXXX)" && [ -n "$TX_SANDBOX" ] || exit 1
+TX_SANDBOX="$(CDPATH='' cd -- "$TX_SANDBOX" && pwd -P)" || exit 1
 export RICHOS_WORKSPACES_DIR="$TX_SANDBOX/workspaces"
 # Land-record lookups create their directory even when no land is performed.
 # Keep it beside the private registry, outside both the caller HOME and registry.
@@ -227,7 +228,7 @@ run_case_msg() {
 # Mirrors the automation QA's fail-open repro (PATH lacking python3).
 make_fakebin_no_python3() {
     local dir
-    dir="$(mktemp -d -t fakebin-no-python3.XXXXXX)"
+    dir="$(mktemp -d -t fakebin-no-python3.XXXXXX)" && [ -n "$dir" ] || exit 1
     local tools="cat grep sed cut tr date mkdir git mktemp basename dirname rm ln awk sort uniq wc head tail shasum sha256sum env"
     local t p
     for t in $tools; do
@@ -535,7 +536,7 @@ fi # mutation witness fixture group
 if wti_group M16 M17 M18 M19; then
 # Sandbox entity: a judgment role defaulting to opus, and a declaration this
 # block rewrites per case. Same shape as the (i) sandbox above.
-C6SB="$(mktemp -d -t guard-c6.XXXXXX)"
+C6SB="$(mktemp -d -t guard-c6.XXXXXX)" && [ -n "$C6SB" ] || exit 1
 mkdir -p "$C6SB/.claude/agents"
 printf -- '---\nname: judge\nmodel: opus\n---\nA sandbox judgment role that exists only for these cases.\n' >"$C6SB/.claude/agents/judge.md"
 c6_config() { printf 'ALLOWED_MODELS="fable opus sonnet haiku"\nMODEL_TIERS="%s"\n' "$1" >"$C6SB/orchestration.config"; }
@@ -593,7 +594,7 @@ c6_case "a broken declaration is NOT announced on model:inherit" 0 "" \
 
 # Parser library missing -> allowed (fail-open), announced.
 if wti_want "parser library missing -> allowed (fail-open), announced"; then
-C6NOLIB="$(mktemp -d -t guard-c6-nolib.XXXXXX)"
+C6NOLIB="$(mktemp -d -t guard-c6-nolib.XXXXXX)" && [ -n "$C6NOLIB" ] || exit 1
 mkdir -p "$C6NOLIB/scripts/hooks" "$C6NOLIB/scripts/lib"
 cp "$HOOK" "$C6NOLIB/scripts/hooks/guard-worktree-isolation.sh"
 mkdir -p "$C6NOLIB/mega-lander"
@@ -639,7 +640,7 @@ run_case "tool_input is null (tool_name IS Agent)" 2 \
 run_case "totally invalid JSON body (no Agent tool_name resolvable)" 0 'not json'
 
 # --- (i) marker use is best-effort logged to .claude/state/ ---
-SANDBOX="$(mktemp -d -t guard-worktree-isolation-log-test.XXXXXX)"
+SANDBOX="$(mktemp -d -t guard-worktree-isolation-log-test.XXXXXX)" && [ -n "$SANDBOX" ] || exit 1
 mkdir -p "$SANDBOX/scripts/hooks" "$SANDBOX/scripts/lib" "$SANDBOX/.claude"
 cp "$HOOK" "$SANDBOX/scripts/hooks/guard-worktree-isolation.sh"
 chmod +x "$SANDBOX/scripts/hooks/guard-worktree-isolation.sh"
@@ -674,7 +675,7 @@ rm -rf "$SANDBOX"
 # --- python3 missing from PATH -> BLOCKED (fail-closed), loud stderr ---
 # Mirrors the automation QA's repro: with no python3 resolvable on PATH, the guard must
 # refuse (non-zero exit) rather than silently waving the spawn through.
-FAKEBIN="$(make_fakebin_no_python3)"
+FAKEBIN="$(make_fakebin_no_python3)" || exit 1
 NOPY_JSON="$(json_agent 'dev' 'dev-sonnet-high-1' 'worktree' 'Do the thing.')"
 NOPY_OUT="$(printf '%s' "$NOPY_JSON" | PATH="$FAKEBIN" "$BASH_BIN" "$HOOK" 2>&1 1>/dev/null)"
 NOPY_RC=$?
@@ -695,7 +696,7 @@ rm -rf "$FAKEBIN"
 # clause is active (the cases above use session "deadbeef…" with no team dir, so
 # the clause is inert for them — that inertness is itself the proof the existing
 # cases are unaffected).
-REUSE_TEAMS="$(mktemp -d -t guard-isolation-reuse.XXXXXX)"
+REUSE_TEAMS="$(mktemp -d -t guard-isolation-reuse.XXXXXX)" && [ -n "$REUSE_TEAMS" ] || exit 1
 REUSE_SESSION="cafef00d-0000-4000-8000-000000000000"
 REUSE_TEAM_DIR="$REUSE_TEAMS/session-cafef00d"
 mkdir -p "$REUSE_TEAM_DIR"
@@ -819,7 +820,8 @@ if wti_group M20 M21; then
 # registered for; codex/ is never worked in; creating anything else is refused.
 # Every refusal below sits beside the pass that differs from it in one fact.
 WS_PY="$SCRIPT_DIR/../../mega-lander/workspaces.py"
-CR="$(cd "$(mktemp -d -t guard-isolation-crossrepo.XXXXXX)" && pwd -P)"
+CR="$(mktemp -d -t guard-isolation-crossrepo.XXXXXX)" && [ -n "$CR" ] || exit 1
+CR="$(CDPATH='' cd -- "$CR" && pwd -P)" || exit 1
 CR_REPO="$CR/other"
 mkdir -p "$CR_REPO"
 git -C "$CR_REPO" init -q -b main
@@ -1055,7 +1057,8 @@ else
 fi
 
 # (q18) LIFECYCLE COMPONENT MISSING -> refused, naming it (fail-closed)
-NOTX="$(cd "$(mktemp -d -t guard-isolation-notx.XXXXXX)" && pwd -P)"
+NOTX="$(mktemp -d -t guard-isolation-notx.XXXXXX)" && [ -n "$NOTX" ] || exit 1
+NOTX="$(CDPATH='' cd -- "$NOTX" && pwd -P)" || exit 1
 mkdir -p "$NOTX/scripts/hooks" "$NOTX/scripts/lib" "$NOTX/.claude/agents"
 cp "$HOOK" "$SCRIPT_DIR/guard-sealed-worktree.sh" "$SCRIPT_DIR/workspace-lifecycle.sh" "$NOTX/scripts/hooks/"
 cp "$SCRIPT_DIR/../lib/resolve-roots.sh" "$SCRIPT_DIR/../lib/resolve-model.sh" "$SCRIPT_DIR/../lib/resolve-main-checkout.sh" "$SCRIPT_DIR/../lib/model-tiers.sh" "$SCRIPT_DIR/../lib/teammate-name.sh" "$NOTX/scripts/lib/"
@@ -1211,7 +1214,7 @@ run_case_msg "a roster-type refusal is the ISOLATION message, never the staffing
 # utility in the entity's own config is exempt; a type merely added to
 # READONLY_ALLOWLIST is NOT.
 if wti_want "undeclared allowlist type waved through"; then
-M9="$(mktemp -d -t guard-isolation-clause5.XXXXXX)"
+M9="$(mktemp -d -t guard-isolation-clause5.XXXXXX)" && [ -n "$M9" ] || exit 1
 mkdir -p "$M9/scripts/hooks" "$M9/scripts/lib" "$M9/.claude"
 cp "$HOOK" "$M9/scripts/hooks/guard-worktree-isolation.sh"; chmod +x "$M9/scripts/hooks/guard-worktree-isolation.sh"
 # workspaces.py is in this list because a read-only spawn is now REGISTERED

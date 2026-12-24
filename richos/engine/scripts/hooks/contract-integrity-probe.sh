@@ -719,7 +719,7 @@ MT_Q_EOF
             emit_fail "MT. spawn guard not found / not executable: $MT_GUARD"
             MT_OK=0
         else
-            MT_SB="$(mktemp -d -t mt-canary.XXXXXX)"
+            MT_SB="$(mktemp -d -t mt-canary.XXXXXX)" && [ -n "$MT_SB" ] || exit 1
             mkdir -p "$MT_SB/entity/.claude/agents" "$MT_SB/home"
             printf 'PROTECTED_PATHS=""\nREADONLY_ALLOWLIST="Explore Plan"\nALLOWED_MODELS="fable opus sonnet haiku"\nMODEL_TIERS="fable > opus > sonnet > haiku"\n' \
                 >"$MT_SB/entity/orchestration.config"
@@ -920,7 +920,7 @@ MC_Q_EOF
     fi
 
     if [ "$MC_OK" -eq 1 ]; then
-        MC_SB="$(mktemp -d -t mc-canary.XXXXXX)"
+        MC_SB="$(mktemp -d -t mc-canary.XXXXXX)" && [ -n "$MC_SB" ] || exit 1
         mkdir -p "$MC_SB/entity/.claude/agents" "$MC_SB/home"
         printf -- '---\nname: mcprobe\nmodel: opus\n---\nA sandbox role that exists only for this canary.\n' \
             >"$MC_SB/entity/.claude/agents/mcprobe.md"
@@ -1022,7 +1022,7 @@ run_layer_AL() {
     # own. All three verdicts are asserted, because a resolver that only ever
     # says one of them is broken in a way that no single question reveals.
     if [ "$AL_OK" -eq 1 ] && command -v python3 >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
-        AL_SB="$(mktemp -d 2>/dev/null || true)"
+        AL_SB="$(mktemp -d 2>/dev/null)" || AL_SB=
         if [ -n "$AL_SB" ] && [ -d "$AL_SB" ]; then
             AL_SB="$(cd "$AL_SB" && pwd -P)"
             AL_E="$AL_SB/e"
@@ -2001,7 +2001,7 @@ PY
 
     # --- BR8 — the announcement, on both channels, with its negative arm ---
     BR8_ADOPTED="$( { RICHOS_ENTITY_ROOT="$REPO_ROOT" bash "$ENGINE_ROOT/scripts/hooks/engine-status.sh" </dev/null; } 2>/dev/null || true)"
-    BR8_SANDBOX="$(mktemp -d -t br8-notadopted.XXXXXX)"
+    BR8_SANDBOX="$(mktemp -d -t br8-notadopted.XXXXXX)" && [ -n "$BR8_SANDBOX" ] || exit 1
     BR8_UNADOPTED="$( { cd "$BR8_SANDBOX" && env -u RICHOS_ENTITY_ROOT -u CLAUDE_PROJECT_DIR bash "$ENGINE_ROOT/scripts/hooks/engine-status.sh" </dev/null; } 2>/dev/null || true)"
     rm -rf "$BR8_SANDBOX"
 
@@ -2063,7 +2063,7 @@ PY
     # that blocks everything". Measured at 2ed41109, same script, same commit:
     # macOS arm 1 rc=0 silent, ubuntu:24.04 arm 1 rc=2 naming point 12.
     # br9-canary-0000 is a synthetic session, so it gets a synthetic process.
-    BR9_SB="$(mktemp -d -t br9-canary.XXXXXX)"
+    BR9_SB="$(mktemp -d -t br9-canary.XXXXXX)" && [ -n "$BR9_SB" ] || exit 1
     mkdir -p "$BR9_SB/entity/.claude/agents" "$BR9_SB/home"
     printf 'PROTECTED_PATHS=""\nREADONLY_ALLOWLIST="Explore Plan"\nALLOWED_MODELS="opus sonnet haiku"\n' \
         >"$BR9_SB/entity/orchestration.config"
@@ -3021,7 +3021,7 @@ else
         emit_warn "IL. idle-land guard wired + manifest-matched, but the functional canary needs python3 and git and one of them is absent — the MECHANISM was not exercised here."
     else
         IL_S="$(mktemp -d -t idleland-canary.XXXXXX)" && [ -n "$IL_S" ] || exit 1
-        IL_S="$(CDPATH= cd -- "$IL_S" && pwd -P)" || exit 1
+        IL_S="$(CDPATH='' cd -- "$IL_S" && pwd -P)" || exit 1
         IL_E="$IL_S/entity"
         mkdir -p "$IL_E" "$IL_S/nohooks"
         git -C "$IL_E" init -q -b main . >/dev/null 2>&1 || true
@@ -3138,7 +3138,7 @@ else
             # (exit 2). Force an empty teams dir so resolution can't succeed —
             # this proves the guard's block path has teeth, independent of the
             # live machine's actual team state.
-            SENDMSG_CANARY_TEAMS="$(mktemp -d -t integrity-resume-canary.XXXXXX)"
+            SENDMSG_CANARY_TEAMS="$(mktemp -d -t integrity-resume-canary.XXXXXX)" && [ -n "$SENDMSG_CANARY_TEAMS" ] || exit 1
             SENDMSG_CANARY_PAYLOAD='{"tool_name":"SendMessage","tool_input":{"to":"ghost-teammate","message":"are you there?"},"session_id":"00000000-no-such-session"}'
             set +e
             printf '%s' "$SENDMSG_CANARY_PAYLOAD" | RESUME_GUARD_TEAMS_DIR="$SENDMSG_CANARY_TEAMS" "$SENDMSG_PATH" >/dev/null 2>&1
@@ -3343,7 +3343,7 @@ done < <(printf '%s\n' "$UNIQ_PY")
 CANARY_GUARD="$REPO_ROOT/scripts/hooks/guard-resume-isolation.sh"
 if [ "$M_OK" -eq 1 ] && [ -x "$CANARY_GUARD" ] && command -v mktemp >/dev/null 2>&1; then
     FIRES="${RESUME_COUNT:-1}"; [ "$FIRES" -ge 1 ] 2>/dev/null || FIRES=1
-    CANARY_DIR="$(mktemp -d -t contract-integrity-canary.XXXXXX 2>/dev/null || true)"
+    CANARY_DIR="$(mktemp -d -t contract-integrity-canary.XXXXXX 2>/dev/null)" || CANARY_DIR=
     if [ -n "$CANARY_DIR" ]; then
         mkdir -p "$CANARY_DIR/scripts/hooks" "$CANARY_DIR/scripts/lib" "$CANARY_DIR/.claude" 2>/dev/null || true
         cp "$CANARY_GUARD" "$CANARY_DIR/scripts/hooks/guard-resume-isolation.sh" 2>/dev/null || true
@@ -3661,7 +3661,7 @@ done
 # passes if it is gutted into allowing everything. DEFINITION_DRIFT_ROOT pins both
 # hooks to the sandbox so this NEVER reads or writes the real .claude/state.
 if [ "$P_OK" -eq 1 ] && [ -x "$CANONICAL_DRIFTGUARD_HOOK" ] && [ -x "$CANONICAL_DEFSNAPSHOT_HOOK" ] && command -v mktemp >/dev/null 2>&1; then
-    P_DIR="$(mktemp -d -t contract-integrity-driftcanary.XXXXXX 2>/dev/null || true)"
+    P_DIR="$(mktemp -d -t contract-integrity-driftcanary.XXXXXX 2>/dev/null)" || P_DIR=
     if [ -n "$P_DIR" ]; then
         mkdir -p "$P_DIR/.claude/agents" "$P_DIR/.claude/state" 2>/dev/null || true
         # DEFINITION_DRIFT_ROOT now feeds the contract's DECLARED-root candidate,
@@ -3803,7 +3803,7 @@ done
 if [ "$Q_OK" -eq 1 ] && command -v git >/dev/null 2>&1 && command -v mktemp >/dev/null 2>&1 \
    && command -v python3 >/dev/null 2>&1; then
     Q_DIR="$(mktemp -d -t contract-integrity-workspaces.XXXXXX 2>/dev/null)" && [ -n "$Q_DIR" ] &&
-    Q_DIR="$(CDPATH= cd -- "$Q_DIR" 2>/dev/null && pwd -P)" || Q_DIR=
+    Q_DIR="$(CDPATH='' cd -- "$Q_DIR" 2>/dev/null && pwd -P)" || Q_DIR=
     if [ -n "$Q_DIR" ]; then
         Q_PROBLEMS=""
         Q_ENT="$Q_DIR/entity"
@@ -3926,7 +3926,7 @@ elif ! command -v mktemp >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1
     emit_warn "Q6. FAIL-CLOSED CANARY DID NOT RUN — mktemp or python3 unavailable. The lock-out's wiring is verified; its fail-closed BEHAVIOR IS NOT."
 else
     Q6_DIR="$(mktemp -d -t contract-integrity-q6.XXXXXX 2>/dev/null)" && [ -n "$Q6_DIR" ] &&
-    Q6_DIR="$(CDPATH= cd -- "$Q6_DIR" 2>/dev/null && pwd -P)" || Q6_DIR=
+    Q6_DIR="$(CDPATH='' cd -- "$Q6_DIR" 2>/dev/null && pwd -P)" || Q6_DIR=
     if [ -z "$Q6_DIR" ]; then
         emit_warn "Q6. FAIL-CLOSED CANARY DID NOT RUN — no sandbox directory could be created (mktemp). BEHAVIOR IS NOT verified."
     else

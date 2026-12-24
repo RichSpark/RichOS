@@ -43,7 +43,8 @@ bad() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }
 # The suite gets its OWN $TMPDIR and its own $HOME, so it allocates into a
 # throwaway tree and appends to a throwaway ledger. A test for a deleter that
 # ran against the real root would be a test that deletes the operator's work.
-SANDBOX="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/scratch-alloc-test.XXXXXX")" && pwd -P)"
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/scratch-alloc-test.XXXXXX")" && [ -n "$SANDBOX" ] || exit 1
+SANDBOX="$(CDPATH='' cd -- "$SANDBOX" && pwd -P)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export TMPDIR="$SANDBOX/tmp"
 export CLAUDE_CONFIG_DIR="$SANDBOX/claude"
