@@ -42,6 +42,11 @@ is how a branch's instruction files (rich.md, the bootstrap-interview skill) rea
   #    onboarding reads: --action linkedin=mcp__richos_linkedin__read_profile
   #    --action website=WebFetch~<company host> --expect linkedin=specialist --expect website=specialist
 
+  #    With --model opus, that model is chosen for Rich and the team in RichOS's own Settings before the
+  #    first message, and a reply of Fable, or a session started on another model, fails the walk
+  #    (app_model.py). RichOS is reopened for it, which also declines the first-run card, so the
+  #    conversation cannot press that card then.
+
   # 3. Read what Rich did, with the committed readers, unchanged:
   richos/app/scripts/qa/native-transcript.py OUT_DIR/native-projects --text
   richos/app/scripts/qa/ledger-timeline.py OUT_DIR/ledger.jsonl --turns
@@ -102,6 +107,8 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import app_model  # noqa: E402
+from relaunch import guest, relaunch  # noqa: E402
 
 RETURN_KEY = '36'
 CLOSED = ('TurnCompleted', 'TurnInterrupted', 'TurnStopped', 'TurnFailed')
@@ -596,6 +603,45 @@ class ConversationWalk(adopt_walk.Walk):
         except (StepFailed, subprocess.TimeoutExpired) as exc:
             return 'failed: %s' % str(exc)[-200:]
 
+    def ax_key_escape(self):
+        adopt_walk.command([HERE / 'ax.sh', self.vm, '--key', '53'], 60)
+
+    def enter(self):
+        """From the home screen to the conversation, as a user goes in, any first-run sheet declined."""
+        end = time.monotonic() + 90
+        while time.monotonic() < end:
+            if self.on_screen('home-enter'):
+                self.ax('click', '--id', 'home-enter', '--first')
+            elif self.present('Not now'):
+                self.press('Not now')
+            elif self.present('Message to Rich', role='AXTextArea'):
+                return
+            time.sleep(2)
+        self.shot('reopen-stuck.png')
+        raise StepFailed('no composer within 90 s of opening RichOS')
+
+    def on_screen(self, dom_id):
+        try:
+            return bool(self.ax('find', '--id', dom_id, '--first'))
+        except StepFailed:
+            return False
+
+    def reopen(self):
+        self.wait_idle(self.a.within)
+        state = Path(os.environ.get('TESTVM_ROOT', str(Path.home() / '.richos-testvm'))) / 'run' / self.vm
+        old = (state / 'app.pid').read_text().strip()
+        self.ax('click', '--title', 'Quit RichOS', '--role', 'AXMenuItem', '--in', 'menubar', '--first')
+        end = time.monotonic() + 45
+        while guest(self.vm, 'kill -0 %s 2>/dev/null && echo alive || true' % old) == 'alive':
+            if time.monotonic() > end:
+                self.shot('quit-stuck.png')
+                raise StepFailed('RichOS (pid %s) was still running 45 s after Quit' % old)
+            time.sleep(1)
+        started = relaunch(self.vm)
+        self.enter()
+        self.shot('reopened.png')
+        return {'quit_pid': old, 'pid': started['pid']}
+
     def pull(self):
         """Everything the run left, pulled even when a step failed. Each is best effort and says
         so on stderr, so a missing piece is never mistaken for an empty one."""
@@ -742,6 +788,7 @@ def main():
                    'step-<n>.png in --out (what shows between turns is not in the ledger)')
     p.add_argument('--memory', action='store_true', help='answer the memory question "Set it up" and count the user\'s '
                    'loro before and after the conversation (loro.json)')
+    p.add_argument('--model', choices=('opus', 'fable'), help='chosen for Rich and the team in Settings before the first message')
     p.add_argument('--loro-settle', type=float, default=90, help='with --memory: seconds the after-count may take to change')
     p.add_argument('--check', nargs='+', type=Path, metavar='FILE', help='check conversation files without a guest')
     p.add_argument('--action', action='append', default=[], help='NAME=TOOL[~TEXT]: an action whose actor is reported '
@@ -772,6 +819,8 @@ def main():
         requests.start()
     try:
         walk.setup()
+        if a.model:
+            print('model: %s' % json.dumps(app_model.choose(walk, a.model, walk.reopen)), flush=True)
         if a.site:
             profile = walk.prepare_site()
             print('stand-in profile: %s' % profile, flush=True)
@@ -800,6 +849,11 @@ def main():
                 ok = False
                 break
             record['failure'] = verdict(step, record)
+            if a.model and not record['failure']:
+                try:
+                    app_model.started(a.vm, a.model, 0)
+                except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                    record['failure'] = str(exc)
             if a.shot_each_step:
                 record['shot'] = walk.step_shot(n)
             walk.records.append(record)
@@ -829,6 +883,10 @@ def main():
             walk.pull()
             if a.action and not actors(a, walk.began_ms):
                 ok = False
+            if a.model:
+                found, why = app_model.problem(a.out / 'native-projects', a.model)
+                print('replies by model: ' + json.dumps(found) + (' - NOT RIGHT: ' + why if why else ''), flush=True)
+                ok = ok and not why
         finally:
             answers = check_answers(walk, ok and sys.exc_info()[0] is None, walk.began_ms or 0)
     ok = ok and answers != 'FAIL'
