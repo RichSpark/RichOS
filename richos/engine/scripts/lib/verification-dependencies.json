@@ -183,7 +183,7 @@
     },
     "scripts/hooks/contract-integrity-probe.sh#workspace-copy": {
       "source": "scripts/hooks/contract-integrity-probe.sh",
-      "sha256": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+      "sha256": "9dc0f62cf8258b1f90d9b92e240906af0f057e9db158fd1629c995d97772f35b",
       "evidence": "Q copies the governed config into Q_ENT before q_env executes the workspace guards. The enclosing Q consumer must follow those executed guards. Later changes add registration inventory literals outside the Q copy region only (guard-record-owner-memory.sh, 2026-09-28). Renewed 2026-09-28 (stall watcher): one BR_EXPECTED row and one R_ROOTLESS_HOOKS name (session-start-stall), registration inventory literals only; no reviewed function changed. Renewed 2026-10-01: the guard-shared-scratchpad.sh basename is added to the registration inventory literals as data (rootless list, oracle, acknowledged list); it is never executed here. Renewed 2026-10-02 (integration of zach-sonnet-rmguard1): the guard-unguarded-rm.sh basename is added beside it in the same literals, as data; it is never executed here. Recovery layer RC is dormant without entity-local .claude/recovery.json. When adopted it invokes the host recovery contract reader with the resolved engine/entity. No orchestration.config key is added.",
       "keys": [],
       "edges": [
@@ -5442,7 +5442,7 @@
     },
     "scripts/hooks/contract-integrity-probe.sh#seated-fixture": {
       "source": "scripts/hooks/contract-integrity-probe.sh",
-      "sha256": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+      "sha256": "9dc0f62cf8258b1f90d9b92e240906af0f057e9db158fd1629c995d97772f35b",
       "evidence": "Reviewed seated route and its shared R/AL/MT/MC/OF functions. The contract template keeps engine and entity in the same repository, including its linked-worktree case; the by-reference branch is unreachable. Parsed registration commands and sidecar inventories are data except the fixed canonical canary guards listed here. The test only replaces the write guard with literal inert shims or another copy of that same guard. q_hook has four fixed hook names; registry calls are integration/lifecycle. Q transports the fixture config. OF status and EP remain dependencies even when absent or undeclared in the generated fixture. The engine-status edge conservatively retains the literal execute floor outside this seated route. Renewed 2026-09-28 (stall watcher): one BR_EXPECTED row and one R_ROOTLESS_HOOKS name (session-start-stall), registration inventory literals only; no reviewed function changed. Renewed 2026-10-01: the guard-shared-scratchpad.sh basename is added to the registration inventory literals as data (rootless list, oracle, acknowledged list); it is never executed here. Renewed 2026-10-02 (integration of zach-sonnet-rmguard1): the guard-unguarded-rm.sh basename is added beside it in the same literals, as data; it is never executed here. Recovery layer RC is dormant without entity-local .claude/recovery.json. When adopted it invokes the host recovery contract reader with the resolved engine/entity. No orchestration.config key is added.",
       "keys": [
         "PROTECTED_PATHS",
@@ -11718,7 +11718,7 @@
     },
     "scripts/hooks/contract-integrity-probe.sh#by-reference-fixtures": {
       "source": "scripts/hooks/contract-integrity-probe.sh",
-      "sha256": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+      "sha256": "9dc0f62cf8258b1f90d9b92e240906af0f057e9db158fd1629c995d97772f35b",
       "evidence": "Entire by-reference branch and shared R/AL/MT/MC functions reviewed. Plugin/role/marketplace/registration rows are inspected as data. Actual execution is engine-status, the fixed BR9 worktree-isolation canary and the shared model/liveness canaries. Literal fixture shims introduce no additional reader. The shared whole-source contract retains the seated helper floor, but the branch returns before seated runtime checks. Renewed 2026-09-28 (stall watcher): one BR_EXPECTED row and one R_ROOTLESS_HOOKS name (session-start-stall), registration inventory literals only; no reviewed function changed. Renewed 2026-10-01: the guard-shared-scratchpad.sh basename is added to the registration inventory literals as data (rootless list, oracle, acknowledged list); it is never executed here. Renewed 2026-10-02 (integration of zach-sonnet-rmguard1): the guard-unguarded-rm.sh basename is added beside it in the same literals, as data; it is never executed here. Recovery layer RC is dormant without entity-local .claude/recovery.json. When adopted it invokes the host recovery contract reader with the resolved engine/entity. No orchestration.config key is added. Renewed 2026-11-13 (zach-opus-permhook3): guard-unguarded-rm leaves the rootless-hook and registration inventory literals, as data; no reviewed function changed.",
       "keys": [
         "PROTECTED_PATHS",
@@ -18370,7 +18370,7 @@
         "scripts/entrypoint-currency-lint.sh": "af9a1ff354871322e9f9741820c35b8569a052bf635b37b16be34e053cb0e3ae",
         "scripts/hooks/claim-roles.mutation.sh": "a944078a0adb68c9df51d1bc25a76faa2d9f7276d6ba627f03358aeb626406dd",
         "scripts/hooks/contract-integrity-layer-ep.sh": "6e0495fec5001db83cf350e6b2425c9fd86c2b83628a9dd7d24dbae072f877fe",
-        "scripts/hooks/contract-integrity-probe.sh": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+        "scripts/hooks/contract-integrity-probe.sh": "9dc0f62cf8258b1f90d9b92e240906af0f057e9db158fd1629c995d97772f35b",
         "scripts/hooks/contract-integrity.test.sh": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
         "scripts/hooks/engine-status.sh": "3bf3eba89cf1f19bddd0338a012d2306a7a533e6d383eaa9a5000dd8af0a771d",
         "scripts/hooks/guard-agent-state-claims.sh": "2d07a3110b962c142d97522a9fee1fed62d4dfcedbb7c03c5d2661ffc0a98581",
@@ -19322,7 +19322,7 @@
         "scripts/lib/global-state-witness.sh": "043848eeb2641037b1e56bce858035e05a80cce775098c7dfa36386f6f048f73",
         "scripts/hooks/install.sh": "0662dc8008ac3c1075808707ec0e39825600cd82e24f1e0715ae24bd57ee7542",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
-        "scripts/hooks/contract-integrity-probe.sh": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+        "scripts/hooks/contract-integrity-probe.sh": "9dc0f62cf8258b1f90d9b92e240906af0f057e9db158fd1629c995d97772f35b",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
         "scripts/lib/model-tiers.sh": "4f5e6c367433a717393b6ef2270a9b02b279a6b8122f439bc132350170d8c317",
@@ -19605,7 +19605,7 @@
         "scripts/lib/global-state-witness.sh": "043848eeb2641037b1e56bce858035e05a80cce775098c7dfa36386f6f048f73",
         "scripts/hooks/install.sh": "0662dc8008ac3c1075808707ec0e39825600cd82e24f1e0715ae24bd57ee7542",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
-        "scripts/hooks/contract-integrity-probe.sh": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+        "scripts/hooks/contract-integrity-probe.sh": "9dc0f62cf8258b1f90d9b92e240906af0f057e9db158fd1629c995d97772f35b",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
         "scripts/lib/model-tiers.sh": "4f5e6c367433a717393b6ef2270a9b02b279a6b8122f439bc132350170d8c317",
@@ -19663,7 +19663,7 @@
         "scripts/lib/global-state-witness.sh": "043848eeb2641037b1e56bce858035e05a80cce775098c7dfa36386f6f048f73",
         "scripts/hooks/install.sh": "0662dc8008ac3c1075808707ec0e39825600cd82e24f1e0715ae24bd57ee7542",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
-        "scripts/hooks/contract-integrity-probe.sh": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+        "scripts/hooks/contract-integrity-probe.sh": "9dc0f62cf8258b1f90d9b92e240906af0f057e9db158fd1629c995d97772f35b",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
         "scripts/lib/model-tiers.sh": "4f5e6c367433a717393b6ef2270a9b02b279a6b8122f439bc132350170d8c317",
@@ -19721,7 +19721,7 @@
         "scripts/lib/global-state-witness.sh": "043848eeb2641037b1e56bce858035e05a80cce775098c7dfa36386f6f048f73",
         "scripts/hooks/install.sh": "0662dc8008ac3c1075808707ec0e39825600cd82e24f1e0715ae24bd57ee7542",
         "scripts/lib/registered-hooks.sh": "98ec441495ccd133d75e965069acc3b0a9b1d09c415126936feb4f7dda32f719",
-        "scripts/hooks/contract-integrity-probe.sh": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
+        "scripts/hooks/contract-integrity-probe.sh": "9dc0f62cf8258b1f90d9b92e240906af0f057e9db158fd1629c995d97772f35b",
         "scripts/lib/resolve-roots.sh": "561e1a7b4bda39de4276822645a75f0235fa08234511a8d367e9cd2b2a5fa614",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
         "scripts/lib/model-tiers.sh": "4f5e6c367433a717393b6ef2270a9b02b279a6b8122f439bc132350170d8c317",

@@ -3020,8 +3020,8 @@ else
     elif ! command -v python3 >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
         emit_warn "IL. idle-land guard wired + manifest-matched, but the functional canary needs python3 and git and one of them is absent — the MECHANISM was not exercised here."
     else
-        IL_S="$(mktemp -d -t idleland-canary.XXXXXX)"
-        IL_S="$(cd "$IL_S" && pwd -P)"
+        IL_S="$(mktemp -d -t idleland-canary.XXXXXX)" && [ -n "$IL_S" ] || exit 1
+        IL_S="$(CDPATH= cd -- "$IL_S" && pwd -P)" || exit 1
         IL_E="$IL_S/entity"
         mkdir -p "$IL_E" "$IL_S/nohooks"
         git -C "$IL_E" init -q -b main . >/dev/null 2>&1 || true
@@ -3802,7 +3802,8 @@ done
 
 if [ "$Q_OK" -eq 1 ] && command -v git >/dev/null 2>&1 && command -v mktemp >/dev/null 2>&1 \
    && command -v python3 >/dev/null 2>&1; then
-    Q_DIR="$(cd "$(mktemp -d -t contract-integrity-workspaces.XXXXXX 2>/dev/null)" 2>/dev/null && pwd -P || true)"
+    Q_DIR="$(mktemp -d -t contract-integrity-workspaces.XXXXXX 2>/dev/null)" && [ -n "$Q_DIR" ] &&
+    Q_DIR="$(CDPATH= cd -- "$Q_DIR" 2>/dev/null && pwd -P)" || Q_DIR=
     if [ -n "$Q_DIR" ]; then
         Q_PROBLEMS=""
         Q_ENT="$Q_DIR/entity"
@@ -3924,7 +3925,8 @@ if [ ! -x "$Q6_GUARD" ]; then
 elif ! command -v mktemp >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
     emit_warn "Q6. FAIL-CLOSED CANARY DID NOT RUN — mktemp or python3 unavailable. The lock-out's wiring is verified; its fail-closed BEHAVIOR IS NOT."
 else
-    Q6_DIR="$(cd "$(mktemp -d -t contract-integrity-q6.XXXXXX 2>/dev/null)" 2>/dev/null && pwd -P || true)"
+    Q6_DIR="$(mktemp -d -t contract-integrity-q6.XXXXXX 2>/dev/null)" && [ -n "$Q6_DIR" ] &&
+    Q6_DIR="$(CDPATH= cd -- "$Q6_DIR" 2>/dev/null && pwd -P)" || Q6_DIR=
     if [ -z "$Q6_DIR" ]; then
         emit_warn "Q6. FAIL-CLOSED CANARY DID NOT RUN — no sandbox directory could be created (mktemp). BEHAVIOR IS NOT verified."
     else
