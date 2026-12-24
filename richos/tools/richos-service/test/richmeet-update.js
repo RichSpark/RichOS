@@ -166,11 +166,61 @@ test('intersect clues, exclude inactive calls and ask on ambiguity',async()=>{
   const result = await f.update({cancel:true});
   assert.equal(result.stage,'candidates');
   assert.deepEqual(result.meetings.map(m=>m.title).sort(),['Planning','Review']);
-  assert.equal((await f.update({match:{guest:'Sam',title:'Planning'},cancel:true})).stage,'refused');
+  const miss = await f.update({match:{guest:'Sam',title:'Planning'},cancel:true});
+  assert.deepEqual(miss,result);
   assert.deepEqual(f.writes,[]);
   f.active.pop();
   assert.equal((await f.update({match:{title:'planning',guest:'Lee'},title:'New'})).meeting.title,'New');
   assert.deepEqual(f.writes,['publish']);
+});
+
+for (const [match,record] of [
+  [{guest:'Lee Park'},{guests:['Lee']}],
+  [{guest:'Lee Park'},{title:'Lee: planning',guests:['Lee']}],
+  [{title:'the Acme call'},{title:'Acme: kickoff'}],
+  [{title:'budget'},{title:'Budget, hiring'}],
+  [{title:'Planning video meeting'},{}],
+  [{guest:"O'Brien"},{guests:['Sám O’Brien']}],
+  [{guest:'OBRIEN'},{guests:['Sam O’Brien']}],
+  [{guest:'my call with Jose'},{guests:['José Ruiz']}],
+  [{guest:'Marcus'},{title:'Marcus catch-up',guests:[]}],
+  [{title:'my video call with Lee'},{}],
+  [{title:'review quarterly'},{title:'Quarterly – budget review'}],
+  [{link:link.slice(8)},{}],
+]) test('ordinary clues select the meeting '+JSON.stringify({match,record}),async()=>{
+  const f = fixture();
+  write(path.join(f.dir,reference),{...f.record,...record});
+  assert.equal((await f.update({match,...move})).stage,'updated');
+  assert.deepEqual(f.writes,['move']);
+});
+
+test('unmatched clues return even a sole active call without acting on it',async()=>{
+  const f = fixture('google');
+  write(path.join(f.dir,reference),{...f.record,title:'Video call with Lee'});
+  for (const match of [{guest:'Sam'},{title:'my call with Sam'},{guest:'Leena'},{guest:'Lee Jones'},
+    {link:link+'x'},{reference:'b'.repeat(32)},{title:'!!!'}]) {
+    const result = await f.update({match,cancel:true});
+    assert.equal(result.stage,'candidates',JSON.stringify(match));
+    assert.deepEqual(result.meetings.map(m=>m.reference),[reference]);
+  }
+  f.active.length = 0;
+  const empty = await f.update({match:{guest:'Sam'},cancel:true});
+  assert.equal(empty.stage,'refused');
+  assert.match(empty.reason,/active meeting/);
+  assert.deepEqual(f.ranges,[]);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('word matching returns only the fitting candidates, including title-only guests',async()=>{
+  const f = fixture();
+  for (const [id,title] of [['two','Lee: catch-up'],['three','Sam']]) {
+    write(path.join(f.dir,id.padEnd(32,'x')),{...f.record,id,link:link+id,title,guests:[]});
+    f.active.push(id);
+  }
+  const r = await f.update({match:{guest:'lee'},cancel:true});
+  assert.equal(r.stage,'candidates');
+  assert.deepEqual(r.meetings.map(m=>m.title).sort(),['Lee: catch-up','Planning']);
+  assert.deepEqual(f.writes,[]);
 });
 
 test('refuse running cancellation and preserve the call',async()=>{
