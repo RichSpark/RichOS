@@ -1,7 +1,7 @@
 // RichMeet host client. Only the guest address belongs in calendar events.
 import {createHash, createPublicKey, createPrivateKey, generateKeyPairSync, sign, randomBytes} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
-import {mkdirSync, realpathSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync} from 'node:fs'
+import {openSync, closeSync, constants, fstatSync, readSync, mkdirSync, realpathSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync} from 'node:fs'
 import {join, isAbsolute, extname} from 'node:path'
 import {fileURLToPath, pathToFileURL} from 'node:url'
 
@@ -44,7 +44,12 @@ function hostKey(create) {
 }
 
 async function request(action, data) {
-  const privateKey = hostKey(action === 'claim')
+  let privateKey
+  try { privateKey = hostKey(action === 'claim') }
+  catch (error) {
+    error.failure = error.code === 'ETIMEDOUT' ? 'keychain_timeout' : 'keychain'
+    throw error
+  }
   const publicKey = createPublicKey(privateKey).export({type:'spki',format:'der'}).toString('base64url')
   const path = '/api/' + action
   const body = JSON.stringify(data)
@@ -70,11 +75,18 @@ async function request(action, data) {
       ['account','Free some space or use a text opening.'],
       ['ended','This meeting has ended.']
     ])
-    throw new Refusal(limits.get(response.headers.get('X-RichMeet-Limit')) ||
+    const failure=response.status===429?'rate_limit':response.status>=500?'service':
+      response.status===401||response.status===403?'permission':'request'
+    throw Object.assign(new Refusal(limits.get(response.headers.get('X-RichMeet-Limit')) ||
       (response.status === 429 ? 'RichMeet is busy. Please try again later.' :
-        'RichMeet could not complete the request. Retry with the same meeting reference.'))
+        'RichMeet could not complete the request. Retry with the same meeting reference.')),{failure})
   }
-  return response.json()
+  try { return await response.json() }
+  catch (error) {
+    error.failure = error.name === 'TimeoutError' ? 'timeout' :
+      error instanceof SyntaxError ? 'invalid_reply' : 'network'
+    throw error
+  }
 }
 
 function directory(path) {
@@ -86,7 +98,8 @@ function directory(path) {
 function save(path, data) {
   const tmp = path + '.' + random()
   writeFileSync(tmp, JSON.stringify(data), {mode:0o600, flag:'wx'})
-  renameSync(tmp, path)
+  try { renameSync(tmp, path) }
+  catch (error) { rmSync(tmp,{force:true}); throw error }
 }
 // One local hint for the next browser prompt. Never store the browser ticket.
 function rememberLaunch(dir,reference) {
@@ -247,14 +260,27 @@ async function upload(id, slot, source, dir, using, send) {
 
 const actions = ['prepare','publish','open','list','activity','move','change','cancel']
 const stages = [...actions,'details','claim','create','upload','ticket']
+// RichDoctor accepts only these finite values, including older five-field rows.
+// Never persist exception strings, request data, names or identifiers.
+const week = 7*86400000, maxHealth = 16384, maxRows = 64
+const failures = ['in_progress','rate_limit','permission','request','service','timeout','network',
+  'keychain','keychain_timeout','invalid_reply']
 function history(dir) {
   try {
-    const path = join(dir,'health.json')
-    if (lstatSync(path).size > 16384) return []
-    return JSON.parse(readFileSync(path,'utf8')).filter(row =>
-      Array.isArray(row) && row.length === 5 && Number.isSafeInteger(row[0]) &&
-      stages.includes(row[1]) && stages.includes(row[2]) && ['ok','refused','error'].includes(row[3]) &&
-      Number.isSafeInteger(row[4])).slice(-63)
+    const fd = openSync(join(dir,'health.json'),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
+    let data
+    try {
+      const stat = fstatSync(fd)
+      if (!stat.isFile() || stat.size > maxHealth) return []
+      data = Buffer.alloc(stat.size)
+      if (readSync(fd,data,0,data.length,0) !== stat.size) return []
+    } finally { closeSync(fd) }
+    const now = Date.now()
+    return JSON.parse(data.toString('utf8')).slice(-maxRows).filter(row =>
+      Array.isArray(row) && (row.length===5 || row.length===6 && failures.includes(row[5])) &&
+      Number.isSafeInteger(row[0]) && row[0]>=now-week && row[0]<=now &&
+      actions.includes(row[1]) && stages.includes(row[2]) && ['ok','refused','error'].includes(row[3]) &&
+      Number.isSafeInteger(row[4]) && row[4]>=0 && row[4]<=86400000)
   } catch { return [] }
 }
 
@@ -264,7 +290,7 @@ export async function meeting(action, input, send = request, open = invoke, prev
   if (action === 'diagnostics') return {version:2, recent:history(dir)}
   check(actions.includes(action))
   const start = performance.now()
-  let stage = action, outcome = 'ok'
+  let stage = action, outcome = 'ok', failure
   try {
     return await run(action,input,async (name,data) => {
       stage = name
@@ -274,14 +300,19 @@ export async function meeting(action, input, send = request, open = invoke, prev
     },open,dir,preview)
   } catch (error) {
     outcome = error instanceof Refusal ? 'refused' : 'error'
+    if (error?.code==='RICHMEET_IN_PROGRESS') failure='in_progress'
+    else if (failures.includes(error?.failure)) failure=error.failure
+    else if (error?.name==='TimeoutError') failure='timeout'
+    else if (error instanceof TypeError && error.message==='fetch failed') failure='network'
     throw error
   } finally {
     const row = [Date.now(),action,stage,outcome,Math.round(performance.now()-start)]
+    if(failure)row.push(failure)
     try {
       const prior=history(dir)
       // One long call must not evict diagnostic history from real operations.
       const keep=action==='activity'?prior.filter(entry=>entry[1]!=='activity'):prior
-      save(join(dir,'health.json'),[...keep,row])
+      save(join(dir,'health.json'),[...keep.slice(1-maxRows),row])
     } catch {}
   }
 }

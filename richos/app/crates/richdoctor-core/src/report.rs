@@ -500,7 +500,7 @@ pub const WITHOUT_AI_QUESTIONS: [&str; 3] = ["About what time did it happen?", "
 /// Whether an item belongs in the no-AI path's default collection.
 pub fn without_ai_categories(diagnostics: bool) -> Vec<crate::collect::Category> {
     use crate::collect::Category::*;
-    if diagnostics { vec![Installation, StartupCrash, ConversationFailure, Richscribe, RichFinder, ClaudeAvailability] } else { vec![Installation] }
+    if diagnostics { vec![Installation, StartupCrash, ConversationFailure, Richscribe, RichFinder, RichMeet, ClaudeAvailability] } else { vec![Installation] }
 }
 
 /// An item's status in the review's words, for the found-section header.

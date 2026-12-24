@@ -230,6 +230,48 @@ try {
     await assert.rejects(meeting('cancel',approved),{
       code:'RICHMEET_IN_PROGRESS',message:'The meeting is in progress. End it from the host page.'
     })
+    const diagnosticRows=(await meeting('diagnostics',{})).recent
+    assert.equal(diagnosticRows.at(-1)[5],'in_progress')
+    assert.ok(diagnosticRows.some(r=>r[2]==='claim' && r[5]==='rate_limit'))
+    const useKey=childProcess.execFileSync
+    for(const [expected,code] of [['keychain',1],['keychain_timeout','ETIMEDOUT']]){
+      childProcess.execFileSync=()=>{throw Object.assign(new Error('PRIVATE key detail'),{code})}
+      syncBuiltinESMExports()
+      await assert.rejects(meeting('cancel',approved))
+      assert.equal((await meeting('diagnostics',{})).recent.at(-1)[5],expected)
+    }
+    childProcess.execFileSync=useKey
+    syncBuiltinESMExports()
+    for(const [expected,err] of [['network',new TypeError('PRIVATE connection')],
+                                ['timeout',new DOMException('PRIVATE timeout','TimeoutError')],
+                                ['invalid_reply',new SyntaxError('PRIVATE document')]]){
+      globalThis.fetch=async()=>({ok:true,json:async()=>{throw err}})
+      await assert.rejects(meeting('cancel',approved))
+      assert.equal((await meeting('diagnostics',{})).recent.at(-1)[5],expected)
+    }
+    const file=join(root,'richmeet','health.json')
+    assert.doesNotMatch(readFileSync(file,'utf8'),/PRIVATE/)
+    const at=Date.now()
+    const event=[at,'list','list','ok',7]
+    writeFileSync(file,JSON.stringify([
+      [at-7*86400000-1,...event.slice(1)], [at+60000,...event.slice(1)],
+      [at,'open','ticket','error',5,'private title'],[at,'open','ticket','error',-4],
+      [at,'https://example.invalid','ticket','error',25],event
+    ]))
+    assert.deepEqual((await meeting('diagnostics',{})).recent,[event])
+    writeFileSync(file,' '.repeat(16385)+JSON.stringify([event]))
+    assert.deepEqual((await meeting('diagnostics',{})).recent,[])
+    for(let i=0;i<80;i++)await meeting('list',{},send)
+    assert.equal((await meeting('diagnostics',{})).recent.length,64)
+    assert.ok(statSync(file).size<=16384)
+    const {mkdirSync,symlinkSync,readdirSync}=await import('node:fs')
+    rmSync(file)
+    symlinkSync(path,file)
+    assert.deepEqual((await meeting('diagnostics',{})).recent,[])
+    rmSync(file)
+    mkdirSync(file)
+    await meeting('list',{},send)
+    assert.equal(readdirSync(join(root,'richmeet')).filter(f=>f.startsWith('health.json.')).length,0)
   } finally {
     globalThis.fetch = original.fetch
     childProcess.execFileSync = original.exec

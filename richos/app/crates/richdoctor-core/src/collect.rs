@@ -1,6 +1,6 @@
 //! **THE COLLECTORS: A SMALL INCIDENT PACKET, NOT A MACHINE DUMP** (PRD §5).
 //!
-//! Six categories, one read-only collector each, shared by Claude's support tool ([`crate::mcp`])
+//! Diagnostic categories, one read-only collector each, shared by Claude's support tool ([`crate::mcp`])
 //! and the no-AI path. The V1 source map, and nothing else:
 //!
 //! | Category | Sources |
@@ -9,6 +9,7 @@
 //! | startup_crash | `startup.log` and `launch.log` with their previous generations under `~/Library/Logs/RichOS/`; `launches.json` under `~/Library/Application Support/com.richos.app/`; matching `.ips` reports under `~/Library/Logs/DiagnosticReports/` |
 //! | conversation_failure | `conversation-ledger.jsonl` under the app data root: allowlisted failure, interruption and voice playback fields |
 //! | configuration | `config.json` current settings; bounded RichPass, RichFiles and update diagnostics |
+//! | richmeet | bounded, recent host actions with relative ages, stage, outcome and duration |
 //! | richscribe | `dictation.log`'s lines in the window (model, timing, errors; it never holds words) |
 //! | claude_availability | whether the CLI is found, its version, and whether the default sign-in answers |
 //!
@@ -32,12 +33,14 @@ pub enum Category {
     Configuration,
     Richscribe,
     RichFinder,
+    #[serde(rename = "richmeet")]
+    RichMeet,
     ClaudeAvailability,
 }
 
 impl Category {
-    pub const ALL: [Category; 7] =
-        [Category::Installation, Category::StartupCrash, Category::ConversationFailure, Category::Configuration, Category::Richscribe, Category::RichFinder, Category::ClaudeAvailability];
+    pub const ALL: [Category; 8] =
+        [Category::Installation, Category::StartupCrash, Category::ConversationFailure, Category::Configuration, Category::Richscribe, Category::RichFinder, Category::RichMeet, Category::ClaudeAvailability];
 
     pub fn parse(s: &str) -> Option<Category> {
         Category::ALL.into_iter().find(|c| c.as_str() == s)
@@ -50,6 +53,7 @@ impl Category {
             Category::Configuration => "configuration",
             Category::Richscribe => "richscribe",
             Category::RichFinder => "richfinder",
+            Category::RichMeet => "richmeet",
             Category::ClaudeAvailability => "claude_availability",
         }
     }
@@ -62,6 +66,7 @@ impl Category {
             Category::Configuration => "Checking a few RichOS settings…",
             Category::Richscribe => "Checking what RichScribe recorded…",
             Category::RichFinder => "Checking RichFinder timings…",
+            Category::RichMeet => "Checking recent RichMeet actions…",
             Category::ClaudeAvailability => "Checking whether Claude Code is working…",
         }
     }
@@ -74,6 +79,7 @@ impl Category {
             Category::Configuration => "Checked a few RichOS settings",
             Category::Richscribe => "Checked what RichScribe recorded",
             Category::RichFinder => "Checked RichFinder timings",
+            Category::RichMeet => "Checked recent RichMeet actions",
             Category::ClaudeAvailability => "Checked whether Claude Code is working",
         }
     }
@@ -234,6 +240,7 @@ pub fn collect(category: Category, scope: &Scope, ctx: &Context, used: u64) -> V
         ],
         Category::Richscribe => vec![richscribe(scope, ctx, &mut budget)],
         Category::RichFinder => vec![richfinder_timing(scope, ctx, &mut budget)],
+        Category::RichMeet => vec![richmeet_health(scope, ctx, &mut budget)],
         Category::ClaudeAvailability => vec![claude_availability(scope), api_credits(scope,ctx,&mut budget)],
     }
 }
@@ -833,6 +840,97 @@ same_user_processes={} matched_processes={} unreadable_processes={} capture_us={
     finish(item, &text, ctx, false)
 }
 
+// Read a single bounded, private file. A meeting directory also contains
+// invitations and host credentials, none of which are diagnostic sources.
+fn richmeet_health(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
+    let source = "RichMeet host history";
+    let category = Category::RichMeet;
+    let missing = |status| unread(category, source, status);
+    if !scope.diagnostics {
+        return missing(Status::Denied);
+    }
+    let root = scope.data_root();
+    let file = root.join("engine-state/richmeet/health.json");
+    let path = match contained(&root, &file, &scope.home) {
+        Ok(path) if path.ends_with("engine-state/richmeet/health.json") => path,
+        Ok(_) => return missing(Status::Unsupported),
+        Err(status) => return missing(status),
+    };
+    let limit = (*budget).min(16 * 1024);
+    if limit == 0 {
+        return missing(Status::Truncated);
+    }
+    let read = match crate::util::bounded_head(&path, limit, SOURCE_READ_BOUND) {
+        Ok(read) => read,
+        Err(e) => return missing(Status::from_io(&e)),
+    };
+    let bytes = read.bytes.len() as u64;
+    *budget -= bytes;
+    let failed = |status| Item { input_bytes: bytes, ..missing(status) };
+    if read.truncated {
+        return failed(Status::Truncated);
+    }
+    let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(&read.bytes) else {
+        return failed(Status::Unreadable);
+    };
+    let now = crate::util::now_millis();
+    let mut invalid = false;
+    let mut lines = Vec::new();
+    // Report::fit keeps the tail of a shortened excerpt. Keep the most
+    // recent action last, even if the report needs to shrink.
+    for row in &rows[rows.len().saturating_sub(64)..] {
+        let Some((at, line)) = richmeet_action(row, now) else {
+            invalid = true;
+            continue;
+        };
+        if at <= now && now - at <= 7 * 86_400_000 && scope.window.contains(at) {
+            lines.push(line);
+        }
+    }
+    if lines.is_empty() {
+        if invalid { return failed(Status::Unreadable); }
+        let mut item = failed(Status::Absent);
+        item.note = "No RichMeet host actions were recorded in this time window.".into();
+        item.summary = item.note.clone();
+        return item;
+    }
+    let mut item = Item::new(category, source).expect("random source");
+    item.input_bytes = bytes;
+    item.coverage = Coverage::InWindow;
+    item.label = source.into();
+    item.summary = format!("RichMeet host actions in the incident window ({}) with outcomes and durations.", lines.len());
+    if invalid { item.note = "Some RichMeet records could not be read.".into(); }
+    finish(item, &lines.join("\n"), ctx, rows.len() > 64)
+}
+
+// A fixed vocabulary on both sides of the file boundary. Never use a
+// value from a malformed row in the evidence, even as an error message.
+fn richmeet_action(row: &serde_json::Value, now: u64) -> Option<(u64, String)> {
+    let fields = row.as_array()?;
+    let at = row[0].as_u64()?;
+    let action = row[1].as_str()?;
+    let stage = row[2].as_str()?;
+    let outcome = row[3].as_str()?;
+    let ms = row[4].as_u64()?;
+    let operation = |s: &str| matches!(s, "prepare" | "publish" | "open" | "list" | "activity" | "move" | "change" | "cancel");
+    if !operation(action) || !(operation(stage) || matches!(stage, "details" | "claim" | "create" | "upload" | "ticket"))
+        || !matches!(outcome, "ok" | "error" | "refused") || ms > 86_400_000 {
+        return None;
+    }
+    let detail = match fields.len() {
+        5 => String::new(),
+        6 => match fields[5].as_str()? {
+            code @ ("rate_limit" | "in_progress" | "service" | "request" | "permission" | "timeout" | "network"
+                | "keychain" | "keychain_timeout" | "invalid_reply")
+                if outcome != "ok" => format!(" ({})", code.replace('_', " ")),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let hours = now.saturating_sub(at) / 3_600_000;
+    Some((at, format!("Age {hours} h  {action} / {stage}  {outcome}{detail}  {ms} ms")))
+}
+
 fn codex_channel_health(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
     let source = "Codex connection watcher";
     let category = Category::Configuration;
@@ -1276,6 +1374,93 @@ fn claude_availability(scope: &Scope) -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn richmeet_report_limits_the_window_and_never_copies_identifiers() {
+        use crate::report::{Input, Provenance, Report};
+        let h = home();
+        let now = crate::util::now_millis();
+        let scope = scope(&h.0, Window::unknown(now));
+        let path = scope.data_root().join("engine-state/richmeet/health.json");
+        let ctx = Context::default();
+        let read = |window: Window| {
+            collect(Category::RichMeet, &Scope { window, ..scope.clone() }, &ctx, 0)
+                .into_iter().find(|i| i.source == "RichMeet host history").expect("RichMeet evidence")
+        };
+        assert_eq!(read(scope.window.clone()).note, "RichMeet host history was not on this Mac.");
+        for code in ["keychain", "keychain_timeout", "invalid_reply"] {
+            let row = serde_json::json!([now,"list","list","error",47,code]);
+            assert!(richmeet_action(&row, now).unwrap().1.contains(&code.replace('_', " ")));
+        }
+        assert_eq!(Category::parse("richmeet"), Some(Category::RichMeet));
+        assert!(crate::report::without_ai_categories(true).contains(&Category::RichMeet));
+        assert!(!crate::report::without_ai_categories(false).contains(&Category::RichMeet));
+        assert_eq!(read(scope.window.clone()).status, Status::Absent);
+        let secrets = ["https://meet.richos.ceo/dana/qwrtp-123456", "qwrtp", "123456", "room-687",
+            "Deal review", "Dana Lake", "dana@example.invalid", "192.0.2.147", "Boardroom", "Studio microphone"];
+        let mut rows = vec![serde_json::json!([now, "publish", "create", "refused", 27, "rate_limit"]),
+            serde_json::json!([now-2*86_400_000, "move", "move", "ok", 58]),
+            serde_json::json!([now-8*86_400_000, "cancel", "cancel", "ok", 961]),
+            serde_json::json!([now+60_000, "list", "list", "ok", 100]),
+            serde_json::json!([now, "list", "list", "error", -5])];
+        for field in secrets {
+            for index in 1..6 {
+                let mut row = rows[0].clone();
+                row[index] = serde_json::json!(field);
+                rows.push(row);
+            }
+        }
+        rows.push(serde_json::json!([now,"list","list","error",42,"network","private extra field"]));
+        rows.push(serde_json::json!(["private timestamp","list","list","ok",42]));
+        write(&path, &serde_json::to_string(&rows).unwrap());
+        let denied = Scope { diagnostics: false, ..scope.clone() };
+        assert_eq!(collect(Category::RichMeet, &denied, &ctx, 0)[0].status, Status::Denied);
+        assert_eq!(collect(Category::RichMeet, &scope, &ctx, REPORT_INPUT_CAP - 10)[0].input_bytes, 10);
+        let item = read(scope.window.clone());
+        assert_eq!(item.status, Status::Collected);
+        assert_eq!(item.coverage, Coverage::InWindow);
+        assert!(item.text.contains("rate limit") && item.text.contains("27 ms"));
+        assert!(!item.text.contains("move") && !item.text.contains("cancel") && !item.text.contains("list"));
+        assert_eq!(item.text.lines().count(), 1);
+        let evidence = [item];
+        let report = Report::build(&Input {
+            report_id: "diagnostic-check", description: "RichMeet", answers: &[], when: "Today",
+            evidence: &evidence, drafted: None, provenance: Provenance::WithoutAi, screenshots: &[],
+            relay: "", ctx: &ctx,
+        });
+        let (title, body) = report.render();
+        assert_eq!(report.exact(), format!("{title}\n\n{body}"));
+        assert!(body.contains("rate limit"));
+        for value in secrets { assert!(!report.exact().contains(value)); }
+        assert!(!body.contains(&now.to_string()));
+        assert!(read(Window::around(now-2*86_400_000)).text.contains("58 ms"));
+        assert!(!read(Window::around(now-8*86_400_000)).status.has_text());
+        let mut many = vec![serde_json::json!([now,"publish","create","ok",9876])];
+        many.extend(vec![serde_json::json!([now,"list","list","ok",8]); 63]);
+        many.push(serde_json::json!([now,"publish","claim","refused",21,"rate_limit"]));
+        write(&path, &serde_json::to_string(&many).unwrap());
+        let truncated = read(scope.window.clone());
+        assert_eq!(truncated.status, Status::Truncated);
+        assert_eq!(truncated.text.lines().count(), 64);
+        assert!(!truncated.text.contains("9876"));
+        assert!(truncated.text.lines().last().unwrap().contains("rate limit"));
+        let short = Report::build(&Input {
+            report_id: "large", description: &"x".repeat(58_000), answers: &[], when: "Today",
+            evidence: &[truncated], drafted: None, provenance: Provenance::WithoutAi,
+            screenshots: &[], relay: "", ctx: &ctx,
+        }).exact();
+        assert!(short.contains("rate limit"));
+        write(&path, &"x".repeat(16385));
+        let large = read(scope.window.clone());
+        assert_eq!(large.status, Status::Truncated);
+        assert!(large.input_bytes <= 16384 && large.text.is_empty());
+        write(&path, "private broken json");
+        assert_eq!(read(scope.window.clone()).status, Status::Unreadable);
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("other", &path).unwrap();
+        write(&path.with_file_name("other"), &serde_json::to_string(&rows).unwrap());
+        assert!(read(scope.window.clone()).text.is_empty());
+    }
 
     #[test]
     fn api_credits_health_excludes_private_fields() {
