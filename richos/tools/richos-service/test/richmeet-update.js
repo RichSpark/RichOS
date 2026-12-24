@@ -181,6 +181,10 @@ test('intersect clues, exclude inactive calls and ask on ambiguity',async()=>{
 });
 
 for (const [match,record] of [
+  [{guest:'Lee'},{}],
+  [{title:'Acme'},{title:'Acme: kickoff'}],
+  [{title:'Planning call'},{}],
+  [{guest:"O'Brien"},{guests:['Sam O’Brien']}],
   [{title:'the Acme call'},{title:'Acme: kickoff'}],
   [{title:'budget'},{title:'Budget, hiring'}],
   [{title:'Planning video meeting'},{}],
@@ -229,11 +233,13 @@ test('word matching returns only the fitting candidates, including title-only gu
   assert.deepEqual(f.writes,[]);
 });
 
-// For a unique match the first call has a linked event. Inspect the
-// unsubmitted review. A miss must be safe even without a calendar.
+// Linked cases inspect the unsubmitted review. With no calendar, record
+// every attempted change, even if the mock server rejects it.
 const sam = 'Sam Jones', lee = 'Lee Park';
 const budget = ['Quarterly budget review',sam], review = ['Review',lee];
 const company = [['Catch-up',lee],['Acme',sam]];
+const both = [['Planning','Marcus Webb','Priya Shah'],['Budget',sam]];
+const twoLees = [['Budget','Lee'],['Planning',lee]];
 for (const [label,calls,match,expected,change={cancel:true}] of [
   ['separate title and guest',[budget,review],{title:'budget review',guest:'Sam'},'review'],
   ['guest in title clue',[budget,review],{title:'budget review with Sam'},'review'],
@@ -247,21 +253,52 @@ for (const [label,calls,match,expected,change={cancel:true}] of [
   ['surname missing',[['Planning','Lee']],{guest:lee},'miss'],
   ['surname missing in both fields',[['Lee: planning','Lee']],{guest:lee},'miss'],
   ['normalized title before longer title',[['Búdget: planning',sam],['Budget planning weekly',lee]],{title:'Budget PLANNING'},'review'],
-  ['exact guest before longer guest',[['Budget','Lee'],['Planning',lee]],{guest:'Lee'},'review'],
+  ['short and full guest names',twoLees,{guest:'Lee'},'tie'],
+  ['short and full guest names reversed',[...twoLees].reverse(),{guest:'Lee'},'tie'],
+  ['same guest in natural wording',twoLees,{guest:'my call with Lee'},'tie'],
+  ['move with a shared first name',[['Budget','Sam'],['Hiring',sam]],{guest:'Sam'},'tie',move],
+  ['two full names',[['Budget',lee],['Planning',lee]],{guest:'Lee'},'tie'],
+  ['title alone names the guest',[['Lee'],['Planning',lee]],{guest:'Lee'},'tie'],
+  ['two guests cannot supply one name',[['Planning',lee,sam]],{guest:'Sam Park'},'miss'],
+  ['title and guest cannot supply one name',[['Sam',lee]],{guest:'Sam Park'},'miss'],
+  ['one name recorded entirely in title',[['Sam Park: budget',lee]],{guest:'Sam Park'},'review'],
+  ['and inside an accented name',[['Budget','Andela'],['Planning','Ela']],{guest:'Anděla'},'review'],
+  ['two guests with and',both,{guest:'Marcus and Priya'},'cancel'],
+  ['two guests with comma',both,{guest:'Marcus, Priya'},'cancel'],
+  ['two guests with ampersand',both,{guest:'Marcus & Priya'},'cancel'],
+  ['two full names with AND',both,{guest:'Marcus Webb AND Priya Shah'},'review'],
+  ['one mismatched full name',both,{guest:'Marcus Shah and Priya'},'miss'],
+  ['connecting words',[['Budget',lee],['Hiring',sam]],{title:'the call about the budget'},'cancel'],
+  ['fuller name with an exact title',[['Planning','Lee'],['Budget','Sam']],{title:'Planning',guest:lee},'miss'],
+  ['exact title with short guest',[['Budget',lee],['Budget planning','Lee']],{title:'Budget',guest:'Lee'},'review'],
+  ['short title clue cannot prefer an exact guest',[['Budget','Lee'],['Planning',lee]],{title:'Lee'},'tie'],
+  ['generic words only with no exact title',twoLees,{title:'a video call'},'miss'],
+  ['generic guest alone',twoLees,{guest:'this meeting'},'miss'],
+  ['connecting words with a topic',[['Budget',lee]],{title:'a call on this budget'},'review'],
+  ['prepositions with a guest',[['Budget',lee]],{guest:'that call from Lee at the meeting'},'review'],
+  ['connectors between topic words',[['Review budget',lee]],{title:'an in depth review of the budget'},'miss'],
+  ['connectors in a description',[['Invite review budget',lee]],{title:'an invite to a review of the budget in this call'},'review'],
   ['exact title with contradictory guest',[['Planning',lee],['Other',sam]],{title:'Planning',guest:'Sam'},'miss'],
   ['exact ties exclude partial matches',[['Review',sam],review,['Budget review',lee]],{title:'review'},'tie'],
 ]) test('selection: '+label,async()=>{
   const f = fixture(expected==='review' ? 'google' : undefined);
-  const records = calls.map(([title,guest],i)=>{
+  const records = calls.map(([title,...guests],i)=>{
     const ref = 'abc'[i].repeat(32);
     const id = ['one','two','three'][i];
     const file = path.join(f.dir,ref);
-    const row = {...f.record,id,title,guests:[guest],link:i ? link.slice(0,-1)+'abc'[i] : link};
+    const row = {...f.record,id,title,guests,link:i ? link.slice(0,-1)+'abc'[i] : link};
     if (i) f.active.push(id);
     write(file,row);
     return {file,row,ref};
   });
   const result = await f.update({match,...change});
+  if (expected==='cancel') {
+    assert.deepEqual(f.attempts,[['cancel','one']]);
+    assert.deepEqual(f.writes,['cancel']);
+    assert.equal(result.reference,reference);
+    assert.equal(result.canceled,true);
+    return;
+  }
   assert.deepEqual(f.attempts,[]);
   assert.deepEqual(f.writes,[]);
   for (const {file,row} of records) assert.deepEqual(JSON.parse(fs.readFileSync(file)),row);
@@ -310,6 +347,17 @@ test('never claim success if the move reply was lost after a rename',async()=>{
   assert.match(result.reason,/renamed.*move/i);
   assert.equal(result.reference,reference);
   assert.deepEqual(f.writes,['publish']);
+});
+
+for (const [vendor,options,reason] of [
+  ['apple',{days:45}], ['apple',{days:100},'outside-window'], ['google',{fail:'duplicate'},'multiple-events']
+]) test('rename with '+vendor+' '+(reason ?? '45 days ahead'),async()=>{
+  const f = fixture(vendor,options);
+  const result = await f.update({title:'New'});
+  if (reason) assert.deepEqual(result,{stage:'event-cannot-be-changed',reason,reference});
+  else assert.equal(f.review(result).request.title,'New');
+  assert.deepEqual(f.writes,[]);
+  assert.deepEqual(f.read(),f.record);
 });
 
 test('a linked rename does not move the event and only the button applies it',async()=>{

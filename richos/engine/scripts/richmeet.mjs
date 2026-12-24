@@ -343,36 +343,48 @@ export async function meeting(action, input, send = request, open = invoke, prev
   }
 }
 
-const generic = new Set(['call','meeting','video','my','our','the','with','for'])
+const generic = new Set([
+  'call','meeting','video','my','our','the','with','for','and','about','a','an',
+  'on','from','to','in','of','at','this','that','by','between','regarding'
+])
 function normalized(value) {
   const folded = value.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'')
     .replace(/['’]s(?![\p{L}\p{N}])/gu,'').replace(/['’‘ʼ]/gu,'')
   return (folded.match(/[\p{L}\p{N}]+/gu) ?? []).join(' ')
 }
 
+const meaningful = text => text.split(' ').filter(word=>word && !generic.has(word))
+
 function matchingCalls(meetings,match) {
   const link = match.link?.trim().replace(/^https:\/\//i,'')
-  const eligible = meetings.filter(row=>
-    (link === undefined || 'https://'+link === row.link) &&
-    (!match.reference || match.reference === row.reference))
-  const clues = [match.title,match.guest].filter(Boolean).map(normalized)
-  if (!clues.length) return eligible
-  if (clues.includes('')) return []
+  const title = normalized(match.title ?? '')
+  // JS word boundaries would split accented names such as Anděla.
+  const names = (match.guest ?? '').split(/[&,]|(?<![\p{L}\p{M}\p{N}])and(?![\p{L}\p{M}\p{N}])/iu)
+    .map(name=>meaningful(normalized(name))).filter(words=>words.length)
+  if ((match.title && !title) || (match.guest && !names.length)) return []
 
-  // Even "Video call" can be the exact title. Require every supplied
-  // clue to match a full field before giving these calls priority.
-  const rows = eligible.map(call=>({call,fields:[call.title ?? '',...(call.guests ?? [])].map(normalized)}))
-  const exact = rows.filter(({fields})=>clues.every(clue=>fields.includes(clue)))
-  if (exact.length) return exact.map(row=>row.call)
+  // Each name has to fit one guest or the title. Never borrow a surname
+  // from another guest or prefer a booking just because it omits one.
+  const eligible = meetings.filter(call=>{
+    if (link !== undefined && 'https://'+link !== call.link) return false
+    if (match.reference && match.reference !== call.reference) return false
+    if (!names.length) return true
+    const fields = [call.title ?? '',...(call.guests ?? [])].map(value=>normalized(value).split(' '))
+    return names.every(name=>fields.some(field=>name.every(word=>field.includes(word))))
+  })
+  if (!title) return eligible
 
-  // The user can mix a title and names in one clue. All meaningful words
-  // must be present on the same call, including any supplied surname.
-  const required = clues.join(' ').split(' ').filter(word=>!generic.has(word))
-  if (!required.length) return []
-  return rows.filter(({fields})=>{
-    const words = new Set(fields.join(' ').split(' '))
+  // Only the requested title gets exact priority, including "Video call".
+  const exact = eligible.filter(call=>normalized(call.title ?? '') === title)
+  if (exact.length) return exact
+
+  // A title clue can also describe the topic and participants together.
+  const required = meaningful(title)
+  if (!required.length) return names.length ? eligible : []
+  return eligible.filter(call=>{
+    const words = new Set(normalized([call.title,...(call.guests ?? [])].join(' ')).split(' '))
     return required.every(word=>words.has(word))
-  }).map(row=>row.call)
+  })
 }
 
 function updateRequest(input) {
