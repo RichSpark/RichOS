@@ -2320,7 +2320,7 @@ function scheduleProse(messageId) {
       if (!item) continue;
       // If the node is not mounted yet, fall back to a full render — which will pick the
       // accumulated text up, because the model already holds it.
-      if (!window.RichTimeline.updateProse(messagesEl, id, item.text, item.closed || timelineModel.turns.get(item.turnId)?.status === "completed")) {
+      if (!window.RichTimeline.updateProse(messagesEl, id, item.text, item.closed, timelineModel.turns.get(item.turnId)?.status)) {
         scheduleRender();
         break;
       }

@@ -5042,6 +5042,7 @@ fn main() {
             chat_undo::set_chat_undo,
             chat_undo::native_undo,
             setup_view::setup_tour_diagnostic,
+            opener::open_answer_link,
         ])
         .build(context)
         .expect("error while building RichOS")

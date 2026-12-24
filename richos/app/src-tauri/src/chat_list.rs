@@ -749,7 +749,17 @@ mod tests {
         assert_eq!(loaded, text);
         assert!(measured_history::<()>("RichBrief notes", || Err(text.into())).is_err());
         crate::call_filing_host::call_history_rendered(128, 42, None);
+        // Exercise the opener here, before this same test fills the bounded buffer.
+        use crate::opener::open_answer_link_with;
+        let address = "https://example.org/private-query";
+        open_answer_link_with(address, |_| Ok(())).unwrap();
+        assert!(open_answer_link_with(address, |_| Err("unavailable".into())).is_err());
+        assert!(open_answer_link_with("file:///etc/hosts", |_| panic!("launched a file")).is_err());
         let report = crate::chat_list::recent_diagnostics().unwrap();
+        assert!(report.contains("answer link · opened"));
+        assert!(report.contains("answer link · open failed"));
+        assert!(report.contains("answer link · refused"));
+        assert!(!report.contains(address));
         assert!(report.contains("RichBrief list · first rows mounted · 42 ms"));
         assert!(report.contains("RichBrief list · read · "));
         assert!(report.contains("RichBrief search · read · "));

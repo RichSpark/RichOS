@@ -1,4 +1,7 @@
-//! **OPENING ONLY KNOWN DESTINATIONS.**
+//! **Opening screen destinations, conversation links and attachments.**
+//!
+//! Answer links use a separate HTTP(S) command below. The fixed screen
+//! destinations never accept addresses supplied by the conversation.
 //!
 //! CEO §61.1, from his own evening: Tailscale's own screens never say that the account IS the
 //! network, and he could not find the macOS download from `tailscale.com`'s home page or from the
@@ -122,6 +125,43 @@ pub fn open(asked: &str) -> Result<(), String> {
     }
 }
 
+/// Answer links have no href. Only the conversation window can request one,
+/// from the trusted click handler shared by pointer and keyboard activation.
+#[richos_command::command]
+pub fn open_answer_link(window: tauri::WebviewWindow, url: String) -> Result<(), String> {
+    use tauri::Manager;
+    if window.app_handle().config().app.windows.first().is_none_or(|main| main.label != window.label()) {
+        return Err("Not a conversation window.".into());
+    }
+    open_answer_link_with(&url, run)
+}
+
+fn answer_url(raw: &str) -> Option<tauri::Url> {
+    // URL parsers repair missing slashes, backslashes and control characters.
+    // Require an explicit authority before parsing and pass only the parsed URL to open.
+    let (scheme, rest) = raw.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    if rest.starts_with(['/', '?', '#']) || raw.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        return None;
+    }
+    let url = tauri::Url::parse(raw).ok()?;
+    (url.has_host() && url.username().is_empty() && url.password().is_none()).then_some(url)
+}
+
+pub(crate) fn open_answer_link_with(raw: &str, runner: impl FnOnce(&[&str]) -> Result<(), String>) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let Some(url) = answer_url(raw) else {
+        crate::chat_list::record("answer link", "refused", None);
+        return Err("Invalid web address.".into());
+    };
+    let result = runner(&["/usr/bin/open", url.as_str()]);
+    let outcome = if result.is_ok() { "opened" } else { "open failed" };
+    crate::chat_list::record("answer link", outcome, Some(started.elapsed().as_millis()));
+    result
+}
+
 /// By name first, then by each bundle identifier. `open -a Tailscale` covers both variants on a
 /// normal install; the identifiers are the fallback for a copy that is not in `/Applications`.
 fn open_tailscale() -> Result<(), String> {
@@ -140,7 +180,7 @@ fn open_tailscale() -> Result<(), String> {
 
 // ---- a file Rich put in front of the user (§138, build plan item 12) -------------------------
 //
-// **The one destination that is not in the table above, and the same rule holds for it.** The
+// Attachments have their own lookup, independent of both kinds of web links. The
 // key is an attachment id, never a path: it is looked up in the conversation's own record of the
 // files Rich and Stu attached (`richos-core`'s `rich_files.rs`), and only what that record holds
 // for THAT conversation opens. Anything else is refused by name, exactly like an address nobody
@@ -211,6 +251,35 @@ fn run(argv: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answer_links_open_one_parsed_web_address() {
+        let url = "https://example.org/guide_(print)?a=1&b=2#top";
+        assert!(resolve(url).is_none());
+        let called = std::cell::Cell::new(0);
+        open_answer_link_with(url, |args| {
+            called.set(called.get() + 1);
+            assert_eq!(args, ["/usr/bin/open", url]);
+            Ok(())
+        }).unwrap();
+        assert_eq!(called.get(), 1);
+        assert!(open_answer_link_with("http://example.org/", |args| {
+            assert_eq!(args, ["/usr/bin/open", "http://example.org/"]);
+            Err("unavailable".into())
+        }).is_err());
+    }
+
+    #[test]
+    fn refused_answer_links_never_reach_the_mac() {
+        for value in [
+            "javascript:alert(1)", "file:///etc/hosts", "mailto:a@example.org", "data:text/plain,hello",
+            "ftp://example.org", "https:example.org", "https:example.org://other", "https:///example.org", "https://", "//example.org",
+            "https://user@example.org/", "https://example.org:99999", "https://example.org\\@other.test",
+            "https://exam\nple.org/", "https://example.org/ -a Finder", "-a", " https://example.org/",
+        ] {
+            assert!(answer_url(value).is_none(), "{value}");
+        }
+    }
 
     /// **THE TABLE IS THE SCREENS' OWN ADDRESSES, proven against the screens.**
     ///
