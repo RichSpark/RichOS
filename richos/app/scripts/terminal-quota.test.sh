@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Terminal entrypoint authorization and state-path tests. No live account access.
-# run-tests: inputs richos/app/scripts/terminal-quota.test.sh richos/app/Cargo.toml richos/app/Cargo.lock richos/app/crates/richos-core richos/engine/scripts/quota-reset.sh
+# run-tests: inputs richos/app/scripts/terminal-quota.test.sh richos/app/Cargo.toml richos/app/Cargo.lock richos/app/crates/richos-core richos/engine/scripts/quota-reset.sh richos/engine/scripts/lib/quota_watch.py richos/engine/scripts/lib/quota_usage_store.py richos/engine/scripts/lib/quota_weekly.py richos/engine/scripts/lib/pause_protocol.py richos/engine/scripts/lib/host_child.py richos/engine/scripts/lib/quiet_wait.py
 # run-tests: covers richos/app/crates/richos-core/src/bin/richos-quota.rs richos/app/crates/richos-core/examples/terminal_quota_proof.rs richos/app/crates/richos-core/src/quota/terminal.rs
 # run-tests: no-host-screen: richos-quota and terminal_quota_proof are command-line binaries, and the "RichOS.app" it runs is a two-line shell stand-in in a temporary HOME that prints its arguments and exits; nothing is drawn
 # The wrapper's machine-wide slot (/Applications) is pointed at the temporary HOME too, so an
@@ -70,5 +70,66 @@ with tempfile.TemporaryDirectory(prefix='terminal-quota-cli-') as d:
     system_app.write_text('#!/bin/sh\n# --richos-quota-v1\necho SYSTEM-FIXTURE\nprintf "%s\\n" "$@"\n');system_app.chmod(0o700)
     r=subprocess.run([str(installed/'quota-reset.sh'),'tick'],env=env,capture_output=True,text=True)
     assert r.returncode==0 and r.stdout.splitlines()==['SYSTEM-FIXTURE','--richos-quota-v1','tick'],r
+    # Replay the shared answer through the watcher, actual CLI and on-disk guard state.
+    import sys, types
+    from unittest.mock import patch
+    sys.path.insert(0, str(pathlib.Path('../engine/scripts/lib').resolve()))
+    import quota_watch as watch
+    session = root/'session'
+    session.mkdir()
+    scripts = root/'engine/scripts'
+    scripts.mkdir(parents=True)
+    (scripts/'quota-reset.sh').symlink_to(exe['richos-quota'])
+    args = types.SimpleNamespace(engine_root=str(scripts.parent), usage_root=d, payload=str(root/'missing'), stale=300)
+    store = watch.quota_usage_store.Store(root, 'fixture')
+    store.folder.mkdir()
+    start = 1800000000
+    end = start + 6 * 86400
+    transcript = root/'worker.jsonl'
+    registry = types.SimpleNamespace(all_agents=lambda **_: [{'agent_id':'worker','session_id':'fixture'}],
+                                     platform_agent_transcript=lambda _: transcript if transcript.exists() else None)
+    def poll(elapsed, used, age=0):
+        now = start + elapsed
+        at = (now - age) * 1000
+        windows = [{'id':name,'label':name,'used':value,'resets_at':end}
+                   for name,value in [('seven_day',40),('model:Fable',used)]]
+        store.write(store.record, {'answer':watch.quota_usage_store.answer(at, windows)})
+        with patch.object(watch, 'app_state', return_value=''), patch.object(watch, 'claude_binary', return_value=None), \
+                patch.object(watch.quota_usage_store.Store, 'for_account', return_value=store), \
+                patch.object(watch, '_load_registry', return_value=(registry,'')), patch.object(watch.time,'time',return_value=now):
+            reading = watch.read_source(args, now)
+            watch.terminal_fable(args, reading, 99, watch.Out(sd=str(session)), now, 'fixture')
+        return json.loads((session/'fable.json').read_text())['onOpusUntil']
+    assert poll(0, 100) == end * 1000
+    transcript.write_text(json.dumps({'type':'rate_limit_event','timestamp':start+1,'rate_limit_info':{
+        'status':'rejected','rateLimitType':'seven_day_overage_included','resetsAt':end}})+'\n')
+    os.utime(transcript, (start+1, start+1))
+    assert poll(2, 100, 2) == end * 1000
+    assert json.loads((session/'fable.json').read_text())['notifiedWorkers'] == ['worker']
+    assert poll(3, 0, 2) == end * 1000
+    store.key = 'another'
+    assert poll(4, 0) == end * 1000, 'a different sign-in cleared the switch'
+    store.key = 'fixture'
+    store.verified = False
+    assert poll(5, 0) == end * 1000
+    store.verified = True
+    assert poll(6, 99) == end * 1000
+    assert poll(60, 0) is None
+    assert poll(61, 0, 1) is None
+    assert poll(3180, 13) is None
+    events = [json.loads(line)['kind'] for line in (session/'events.jsonl').read_text().splitlines()]
+    assert events == ['FABLE-OPUS','FABLE-WORKER','FABLE-READY'], events
+    # The same worker can later encounter a new refusal.
+    transcript.write_text(json.dumps({'type':'rate_limit_event','timestamp':start+3181,'rate_limit_info':{
+        'status':'rejected','rateLimitType':'seven_day_overage_included','resetsAt':end}})+'\n')
+    os.utime(transcript, (start+3181, start+3181))
+    assert poll(3182, 13, 2) == end * 1000
+    assert poll(3600, 0, 400) == end * 1000
+    assert poll(3601, 13) is None
+    (root/'claude-fable-switch.json').write_text(json.dumps({'enabled':False}))
+    assert poll(3602, 100) is None
+    assert poll(3603, 0) is None
+    assert not json.loads((session/'fable.json').read_text())['state']['enabled']
+    print('  PASS  Fable reset restores worker admission once with account and refusal checks')
 print('  PASS  noninteractive approval refusal, no yes flag, no credential read on refusal, live-proof opt-in and headless wrapper that runs no app outside its temporary HOME')
 PY

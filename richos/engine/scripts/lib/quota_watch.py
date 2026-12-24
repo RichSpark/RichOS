@@ -1045,6 +1045,8 @@ def shared_get_usage(a, now):
            "windows": windows, "used": None, "resets_at": None, "ended": False,
            "age": max(0, int(time.time()) - checked_at // 1000), "taken_at": checked_at // 1000,
            **schedule}
+    if store.verified and not refusal:
+        row["fable_checked_at"] = checked_at
     if not refusal:
         # ONE SHARING INTERVAL OLD IS ON TIME (2026-12-10). The shared reader asks get_usage once
         # per interval for every watcher of the account, so a watcher whose poll lands just after
@@ -1116,6 +1118,10 @@ def read_source(a, now):
             if (not old or window["used"] != old["used"] or not old["resets_at"] or not window["resets_at"]
                     or abs(window["resets_at"] - old["resets_at"]) >= 60):
                 f["provider_speeds"].pop(name, None)
+        # A newer general status line cannot refresh an older Fable figure.
+        # Only the shared provider answer is bound to a verified sign-in.
+        if not any(_is_fable_window(name) for name in status_windows):
+            f["fable_checked_at"] = g.get("fable_checked_at")
         windows.update(status_windows)
         f["windows"] = list(windows.values())
         f["observed_from_status"] = True
@@ -1734,6 +1740,22 @@ def _read_json(path):
         return {}
 
 
+def _is_fable_window(name):
+    return name.lower() in ("model:fable", "seven_day_overage_included", "seven_day_fable")
+
+
+def _worker_timestamp_ms(value):
+    if isinstance(value, str):
+        try:
+            stamp = _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return int(stamp.timestamp() * 1000) if stamp.tzinfo else None
+        except (ValueError, OverflowError, OSError):
+            return None
+    if _ms(value):
+        return int(value if value >= 1_000_000_000_000 else value * 1000)
+    return None
+
+
 def terminal_worker_refusals(engine_root, session, seen, now):
     """Find recent refusals in this session's worker transcripts."""
     if not session:
@@ -1755,8 +1777,8 @@ def terminal_worker_refusals(engine_root, session, seen, now):
             continue
         try:
             with open(path, "rb") as stream:
-                modified_at = int(os.fstat(stream.fileno()).st_mtime)
-                if modified_at < earliest:
+                modified_at = os.fstat(stream.fileno()).st_mtime_ns // 1_000_000
+                if modified_at < earliest * 1000:
                     continue
                 start = max(0, stream.seek(0, os.SEEK_END) - 64 * 1024)
                 stream.seek(start)
@@ -1773,7 +1795,7 @@ def terminal_worker_refusals(engine_root, session, seen, now):
                 continue
             if not isinstance(row, dict):
                 continue
-            if (_parse_reset(row.get("timestamp")) or modified_at) < earliest:
+            if (_worker_timestamp_ms(row.get("timestamp")) or modified_at) < earliest * 1000:
                 continue
             kind = row.get("type")
             if kind == "rate_limit_event":
@@ -1801,7 +1823,8 @@ def terminal_worker_refusals(engine_root, session, seen, now):
                     for part in message["content"] if isinstance(part, dict)
                     and part.get("type") == "text" and isinstance(part.get("text"), str)
                 ]}
-            refused[agent] = {"id": agent, "name": name, "frame": frame}
+            refused[agent] = {"id": agent, "name": name, "frame": frame,
+                              "at": _worker_timestamp_ms(candidate.get("timestamp")) or modified_at}
     return refused
 
 
@@ -1812,30 +1835,45 @@ def terminal_fable(a, reading, week_point, out, now, session):
         return None
     previous = out.fable
     account = reading.get("usage_account") or previous.get("account")
-    now_ms = now * 1000
+    now_ms = int(now * 1000)
+    now = int(now)
     windows = reading.get("windows", [])
-    has_fable = any(window["id"].lower() in ("model:fable", "seven_day_overage_included", "seven_day_fable")
-                    for window in windows)
+    has_fable = any(_is_fable_window(window["id"]) for window in windows)
     if not account:
         return None
-    seen = set(previous.get("notifiedWorkers", ()))
-    refused = terminal_worker_refusals(a.engine_root, session, seen, now)
-    if not (has_fable or previous.get("onOpusUntil") or refused):
-        return None
-    source = None
-    if has_fable and reading["state"] == "ok":
-        start = reading.get("taken_at") or now
-        next_at = _ms(reading.get("provider_next_at"))
-        source = {"windows": quota_usage_store.answer(now_ms, windows)["windows"],
-            "weeklyPausePoint": week_point,
-            "speedsPerSecond": {} if reading.get("provider_refused") else reading.get("provider_speeds", {}),
-            "providerWaitMs": max(0, next_at - start * 1000) if next_at is not None else None}
     root = (getattr(a, "usage_root", None) or os.environ.get("RICHOS_QUOTA_FIXTURE_STORE")
             or quota_usage_store.data_dir())
     settings = _read_json(os.path.join(root, "claude-fable-switch.json"))
-    request = {"now": now_ms, "reading": source, "enabled": settings.get("enabled") is not False,
+    enabled = settings.get("enabled") is not False
+    # The guard reads this session's single deadline. A different sign-in
+    # cannot overwrite a still-active decision for the original account.
+    until = _ms(previous.get("onOpusUntil"))
+    if enabled and until and until > now_ms and previous.get("account") != account:
+        return until
+    same_account = account == previous.get("account")
+    seen = set(previous.get("notifiedWorkers", ())) if same_account else set()
+    recovered = _ms(previous.get("recoveredAt")) if same_account else None
+    refused = terminal_worker_refusals(a.engine_root, session, seen, now)
+    if recovered:
+        refused = {key: row for key, row in refused.items() if row["at"] >= recovered}
+    if not (has_fable or previous.get("onOpusUntil") or refused):
+        return None
+    source = checked = None
+    if has_fable and reading["state"] == "ok":
+        start = reading.get("taken_at") or now
+        next_at = _ms(reading.get("provider_next_at"))
+        checked = _ms(reading.get("fable_checked_at"))
+        if (not reading.get("usage_account") or reading.get("provider_refused")
+                or (checked and not 0 <= now_ms - checked <= stale_limit(reading, a.stale) * 1000)):
+            checked = None
+        source = {"windows": quota_usage_store.answer(now_ms, windows)["windows"],
+            "checkedAt": checked,
+            "weeklyPausePoint": week_point,
+            "speedsPerSecond": {} if reading.get("provider_refused") else reading.get("provider_speeds", {}),
+            "providerWaitMs": max(0, next_at - start * 1000) if next_at is not None else None}
+    request = {"now": now_ms, "reading": source, "enabled": enabled,
                "refusals": list(refused.values())}
-    if account == previous.get("account") and "state" in previous:
+    if same_account and "state" in previous:
         request["state"] = previous["state"]
     helper = os.path.join(a.engine_root, "scripts", "quota-reset.sh")
     try:
@@ -1843,8 +1881,15 @@ def terminal_fable(a, reading, week_point, out, now, session):
                                    capture_output=True, text=True, timeout=15, check=True)
         answer = json.loads(completed.stdout)
         named = [agent for agent in answer.get("refusedWorkers", []) if agent in refused]
+        if answer.get("change") == "fable":
+            # Dedupe within one fallback only. Old transcript entries must not
+            # trigger another fallback, but the same worker can be refused again.
+            recovered = until if until and until <= now_ms else checked
+            seen.clear()
         state = {"account": account, "state": answer["state"], "onOpusUntil": answer["onOpusUntil"],
                  "notifiedWorkers": sorted(seen.union(named))}
+        if recovered:
+            state["recoveredAt"] = recovered
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print("Fable quota switch: could not read the core decision (%s)." % type(error).__name__, flush=True)
         return previous.get("onOpusUntil")
@@ -2199,7 +2244,7 @@ def _poll_loop(a, out, alive, health=None):
             fast_alerted = r["resets_at"]
         point = five_pause_point(a, r, now, speed)
         week_point = weekly_pause_point(a, r, now, expected)
-        fable_until = terminal_fable(a, r, week_point, out, now, w.get("session"))
+        fable_until = terminal_fable(a, r, week_point, out, time.time(), w.get("session"))
         verdict, why = rule_verdict(r, point, a.stale, now)
         if verdict != "unknown":
             blind_since = None

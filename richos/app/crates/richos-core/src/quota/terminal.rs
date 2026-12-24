@@ -24,6 +24,7 @@ struct FableTick {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FableReading {
+    checked_at: Option<u64>,
     windows: Vec<Window>,
     #[serde(default)]
     speeds_per_second: BTreeMap<String, f64>,
@@ -34,6 +35,7 @@ struct FableReading {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FableWorkerRefusal {
+    at: Option<u64>,
     id: String,
     frame: Value,
 }
@@ -43,7 +45,8 @@ struct FableWorkerRefusal {
 fn fable_tick(request: Value) -> Result<Value, String> {
     let FableTick { now, enabled, mut state, reading, refusals } =
         serde_json::from_value(request).map_err(|error| error.to_string())?;
-    let reading = reading.map(|reading| Reading {
+    let checked_at = reading.as_ref().and_then(|r| r.checked_at);
+    let mut reading = reading.map(|reading| Reading {
         provider_wait_ms: reading.windows.iter().filter_map(|window|
             reading.provider_wait_ms.map(|wait| (window.id.clone(), wait))).collect(),
         weekly_pause_points: reading.weekly_pause_point
@@ -53,24 +56,31 @@ fn fable_tick(request: Value) -> Result<Value, String> {
         windows: reading.windows,
         ..Reading::default()
     });
-    // The terminal monitors one sign-in. The watcher replaces this state if
-    // the shared reader binds to a different account.
+    if let (Some(r), Some(at)) = (&mut reading, checked_at) {
+        r.fable_observation = fable::fable_window(r).map(|window| fable::observation(r, window, at, true));
+    }
+    // The watcher binds this session's decision to its sign-in.
     let account = "terminal";
     let previous = state.period(account, 0);
     if state.enabled != enabled {
         state.set_enabled(enabled, now);
     }
-    state.observe(account, reading.as_ref(), now);
+    state.settle(account, None, now);
     let refused_workers: Vec<_> = refusals.into_iter().filter_map(|worker| {
         let limit = crate::native::worker_usage_limit_signal(&worker.frame)?;
         if !enabled || limit.window != crate::claude_accounts::LimitWindow::Fable {
             return None;
         }
+        let at = worker.at.unwrap_or(now).min(now);
         if let Some(reading) = &reading {
-            state.refused(account, reading, limit, now);
+            if fable::room_after(reading, at, now) { return None; }
+            state.refused(account, reading, limit, at);
+        } else {
+            state.refused_before_reading(account, limit, at);
         }
         Some(worker.id)
     }).collect();
+    state.observe(account, reading.as_ref(), now);
     let current = state.period(account, now);
     let change = match (previous, current) {
         (None, Some(_)) => Some("opus"),
@@ -234,6 +244,38 @@ mod tests {
         assert_eq!(resumed["change"], "fable");
         request["state"] = resumed["state"].clone();
         assert_eq!(fable_tick(request).unwrap()["change"], Value::Null);
+    }
+
+    #[test]
+    fn used_reset_clears_the_terminal_deadline_once_despite_a_worker_refusal() {
+        let now = 1_800_000_000_000_u64;
+        let end = now + 6 * 86_400_000;
+        let mut request = json!({"now":now, "enabled":true, "reading":{
+            "checkedAt":now, "windows":[
+                {"id":"seven_day","label":"Weekly","usedPercent":40.,"resetsAt":end,"durationMs":604_800_000},
+                {"id":"model:Fable","label":"Fable","usedPercent":100.,"resetsAt":end,"durationMs":604_800_000}
+            ]}});
+        let full = fable_tick(request.clone()).unwrap();
+        assert_eq!(full["change"], "opus");
+        request["state"] = full["state"].clone();
+        request["now"] = json!(now + 1_000);
+        request["refusals"] = json!([{"id":"worker","at":now + 1_000,"frame":{
+            "type":"rate_limit_event","rate_limit_info":{"status":"rejected",
+            "rateLimitType":"seven_day_overage_included","resetsAt":end / 1000}}}]);
+        let refused = fable_tick(request.clone()).unwrap();
+        assert_eq!(refused["refusedWorkers"], json!(["worker"]));
+        assert_eq!(refused["onOpusUntil"], end);
+        request["state"] = refused["state"].clone();
+        request["refusals"] = json!([]);
+        for (elapsed, used, change) in [(60_000, 0., json!("fable")), (3_180_000, 13., Value::Null)] {
+            request["now"] = json!(now + elapsed);
+            request["reading"]["checkedAt"] = request["now"].clone();
+            request["reading"]["windows"][1]["usedPercent"] = json!(used);
+            let answer = fable_tick(request.clone()).unwrap();
+            assert_eq!(answer["onOpusUntil"], Value::Null);
+            assert_eq!(answer["change"], change);
+            request["state"] = answer["state"].clone();
+        }
     }
 
     #[test]
