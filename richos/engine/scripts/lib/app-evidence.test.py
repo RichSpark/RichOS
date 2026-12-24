@@ -164,6 +164,97 @@ class OutputWitnessTests(unittest.TestCase):
         self.assertEqual([(r["path"], r["source"], r["agent_id"]) for r in self.rows()],
                          [(str(target), "hook", "agent-7")])
 
+    def mark_upload(self, path, stamp):
+        if sys.platform == "darwin":
+            import ctypes
+            result = ctypes.CDLL(None).setxattr(os.fsencode(path), b"user.com.richos.upload", stamp,
+                                                ctypes.c_size_t(len(stamp)), 0, 1)
+            self.assertEqual(result, 0)
+        else:
+            os.setxattr(path, "user.com.richos.upload", stamp)
+
+    def upload(self, path):
+        path.write_text("another attachment")
+        st = path.stat()
+        seconds, nanos = divmod(st.st_mtime_ns, 1_000_000_000)
+        stamp = f"{st.st_ino}:{seconds}:{nanos}:{st.st_size}".encode()
+        self.mark_upload(path, stamp)
+        return stamp
+
+    def attachment_run(self, command, product, *, cwd=False, background=False):
+        data, _ = self.app_data()
+        folder = data / "attachments/thread/message"
+        folder.mkdir(parents=True)
+        source = folder / "contract.docx"
+        source.write_text("input")
+        call = {**self.base, "tool_name": "Bash", "tool_use_id": "convert",
+                "cwd": str(folder if cwd else self.work),
+                "tool_input": {"command": command.format(folder=shlex.quote(str(folder)))}}
+        def event(name):
+            adapter.capture({**call, "hook_event_name": name}, self.state, app_data=data)
+        event("PreToolUse")
+        target = folder / product
+        if background:
+            event("PostToolUse")
+            self.assertEqual(self.rows(), [])
+        target.write_text("result")
+        self.upload(folder / "later.md")
+        if not background:
+            event("PostToolUse")
+        adapter.capture({**self.base, "hook_event_name": "Stop"}, self.state, app_data=data)
+        self.assertEqual([r["path"] for r in self.rows()], [str(target)] * (1 if background else 2))
+
+    def test_followup_attachment_converter_chooses_name_in_cwd(self):
+        self.attachment_run("soffice --convert-to pdf contract.docx", "contract.pdf", cwd=True)
+
+    def test_followup_attachment_converter_chooses_name_after_cd(self):
+        self.attachment_run("cd {folder} && soffice --convert-to pdf contract.docx", "contract.pdf")
+
+    def test_followup_attachment_outdir(self):
+        self.attachment_run("soffice --convert-to pdf --outdir {folder} {folder}/contract.docx", "contract.pdf")
+
+    def test_followup_attachment_heredoc(self):
+        self.attachment_run("cat > {folder}/clean.md <<'EOF'\nDon't sign yet.\nEOF", "clean.md")
+
+    def test_followup_attachment_finished_in_background(self):
+        self.attachment_run("pandoc {folder}/contract.docx -o {folder}/clean.pdf", "clean.pdf", background=True)
+
+    def test_followup_attachment_worker_stop_uses_first_snapshot_and_skips_links(self):
+        data, _ = self.app_data()
+        folder = data / "attachments/thread/message"
+        folder.mkdir(parents=True)
+        target = folder / "converted.pdf"
+        call = {**self.base, "tool_name": "Bash", "agent_id": "worker", "cwd": str(folder),
+                "tool_input": {"command": "convert --token=PRIVATE"}}
+        for tool in ("first", "second"):
+            for event in ("PreToolUse", "PostToolUse"):
+                adapter.capture({**call, "tool_use_id": tool, "hook_event_name": event}, self.state, app_data=data)
+            if tool == "first":
+                target.write_text("product")
+                (folder / "link").symlink_to(target)
+                self.upload(folder / "new.md")
+        self.assertEqual(self.rows(), [])
+        held = self.state / "session-1/commands/turn-agent-worker.json"
+        self.assertNotIn("PRIVATE", held.read_text())
+        adapter.capture({**self.base, "hook_event_name": "SubagentStop", "agent_id": "worker"}, self.state, app_data=data)
+        self.assertEqual([r["path"] for r in self.rows()], [str(target)])
+
+    def test_followup_attachment_edit_or_copy_is_no_longer_the_upload(self):
+        data, _ = self.app_data()
+        folder = data / "attachments/thread/message"
+        folder.mkdir(parents=True)
+        source, copy = folder / "draft.md", folder / "copy.md"
+        stamp = self.upload(source)
+        call = {**self.base, "tool_name": "Bash", "tool_use_id": "edit", "cwd": str(folder),
+                "tool_input": {"command": "cp -p draft.md copy.md && echo more >> draft.md"}}
+        adapter.capture({**call, "hook_event_name": "PreToolUse"}, self.state, app_data=data)
+        copy.write_bytes(source.read_bytes())
+        os.utime(copy, ns=(source.stat().st_atime_ns, source.stat().st_mtime_ns))
+        self.mark_upload(copy, stamp)
+        source.write_text("edited")
+        adapter.capture({**call, "hook_event_name": "PostToolUse"}, self.state, app_data=data)
+        self.assertCountEqual([r["path"] for r in self.rows()], [str(source), str(copy)])
+
     def test_review_command_output_beside_an_attachment_does_not_claim_inputs_or_siblings(self):
         data, _ = self.app_data()
         folder = data / "attachments/thread/message"
@@ -175,7 +266,7 @@ class OutputWitnessTests(unittest.TestCase):
                 "tool_input": {"command": command}}
         adapter.capture({**call, "hook_event_name": "PreToolUse"}, self.state, app_data=data)
         target.write_text("result")
-        (folder / "upload.md").write_text("another attachment")
+        self.upload(folder / "upload.md")
         adapter.capture({**call, "hook_event_name": "PostToolUse"}, self.state, app_data=data)
         adapter.capture({**self.base, "hook_event_name": "Stop"}, self.state, app_data=data)
         self.assertEqual([r["path"] for r in self.rows()], [str(target), str(target)])
