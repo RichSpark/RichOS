@@ -57,6 +57,10 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      the first button, choice or link on the browser's front page whose
                                      name contains BUTTON pressed; the page must show TEXT within 45 s
                                      (the host page takes 15 s to say that it could not save)
+  {"tab": NAME or "host", "shows": TEXT, "shot": LABEL}
+                                     the Safari tab already open on that link, or on the host page,
+                                     brought to the front, neither loaded again; it must show TEXT
+                                     within 45 s. So the host and a guest of one call are both seen
   {"page_type": TEXT, "into": FIELD} TEXT typed into that page's field FIELD, in place of what it held
   {"holds": TEXT, "in": FIELD, "shot": LABEL}
                                      that field holds exactly TEXT, waited for up to 45 s (the page
@@ -71,6 +75,9 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      be there, Rich must come back, and S seconds after his last message
                                      the line must be gone. What it said and how long it stayed is recorded
 Any step takes "allow_fail": true: a failure is recorded and the walk goes on, except as said above.
+
+--model opus chooses that model for Rich and the team in RichOS's own Settings before the first message;
+a reply of Fable after that fails the walk (app_model.py).
 
 THE SCREEN IS WATCHED for the whole walk: a frame every 3 s in the guest (screen/, named by guest
 epoch seconds), and with each frame which of macOS's own asking processes are alive (screen.log).
@@ -97,6 +104,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import app_model  # noqa: E402
 import richmeet_end  # noqa: E402
 from relaunch import guest, quit_app, relaunch  # noqa: E402
 
@@ -153,7 +161,7 @@ print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}
 KINDS = {'call_now': {'call_now', 'link'}, 'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
          'devices': {'devices', 'shot'}, 'leave': {'leave'}, 'press': {'press', 'shows'}, 'dark': {'dark'},
-         'page_press': {'page_press', 'shows', 'shot'}, 'page_type': {'page_type', 'into'}, 'holds': {'holds', 'in', 'shot'},
+         'page_press': {'page_press', 'shows', 'shot'}, 'tab': {'tab', 'shows', 'shot'}, 'page_type': {'page_type', 'into'}, 'holds': {'holds', 'in', 'shot'},
          'internet': {'internet'}, 'job': {'job', 'clear_within'}}
 CHIP = '. Open the work summary.'  # how the assignment line's accessible name ends (ui/main.js renderDrillChip)
 AFTER_JOIN = (3, 8, 15, 30)
@@ -208,7 +216,7 @@ def plan_problems(path):
                 bad.append('step %d: call_now needs a new link name' % n)
         if kind in ('approve', 'call_now') and isinstance(item['link'], str):
             links.add(item['link'])
-        elif kind in ('join', 'gone', 'devices') and item[kind] not in links:
+        elif kind in ('join', 'gone', 'devices', 'tab') and item[kind] not in links and (kind, item[kind]) != ('tab', 'host'):
             bad.append('step %d: no earlier step publishes the link "%s"' % (n, item[kind]))
     return bad
 
@@ -388,6 +396,20 @@ def name_field(nodes):
                  and re.search(r'name', '%s %s %s %s' % (n.get('title'), n.get('desc'), n.get('id'), n.get('value')), re.I)), None)
 
 
+HOST_PAGE = 'https://meet.richos.ceo/host'
+TAB = '''tell application "Safari"
+repeat with w in windows
+repeat with t in tabs of w
+if (URL of t as text) starts with %s then
+set current tab of w to t
+set index of w to 1
+activate
+return "front"
+end if
+end repeat
+end repeat
+end tell
+return "none"'''
 PRESSABLE = ('AXButton', 'AXRadioButton', 'AXCheckBox', 'AXLink')
 
 
@@ -620,18 +642,30 @@ class RichMeetWalk(conversation.ConversationWalk):
         if not control:
             raise StepFailed('the page has no "%s"; it says: %s' % (item['page_press'], json.dumps(page_text(nodes))[-600:]))
         self.ax('click', '--title', names_of(control)[0], '--role', control['role'], '--first', app='Safari')
+        return {'pressed': names_of(control)[0], **self.page_shows(item, '"%s" was pressed' % item['page_press'])}
+
+    def page_shows(self, item, did):
+        """The front page once it shows what ITEM names, waited for up to 45 s after what was DID."""
         end = time.monotonic() + 45
         while True:
             nodes = self.safari()
             if any(item['shows'] in w for w in page_text(nodes) + [str(v) for v in page_fields(nodes).values()]):
                 break
             if time.monotonic() > end:
-                raise StepFailed('"%s" was pressed and the page does not show "%s" 45 s later; it says: %s' % (
-                    item['page_press'], item['shows'], json.dumps(self.look(item['shot'])[1])[-600:]))
+                raise StepFailed('%s and the page does not show "%s" 45 s later; it says: %s' % (
+                    did, item['shows'], json.dumps(self.look(item['shot'])[1])[-600:]))
             time.sleep(1)
         time.sleep(2)  # it moves there
         nodes, words = self.look(item['shot'])
-        return {'pressed': names_of(control)[0], 'page': words, 'fields': page_fields(nodes)}
+        return {'page': words, 'fields': page_fields(nodes)}
+
+    def tab(self, item):
+        """A tab Safari already has, in front as a click on it puts it there."""
+        start = HOST_PAGE if item['tab'] == 'host' else self.links[item['tab']]
+        found = guest(self.vm, 'osascript -e ' + shlex.quote(TAB % json.dumps(start)), 60).strip()
+        if found != 'front':
+            raise StepFailed('Safari has no tab open on "%s"' % item['tab'])
+        return self.page_shows(item, 'the tab "%s" is in front' % item['tab'])
 
     def page_type(self, item):
         conversation.adopt_walk.command([HERE / 'ax.sh', self.vm, 'set the clipboard to "seed"'])
@@ -694,6 +728,9 @@ class RichMeetWalk(conversation.ConversationWalk):
                     return {'safari': 'quit' if how else 'ended', 'pid': pids}
                 time.sleep(1)
         raise StepFailed('Safari (pid %s) is still running' % ' '.join(pids))
+
+    def ax_key_escape(self):
+        conversation.adopt_walk.command([HERE / 'ax.sh', self.vm, '--key', '53'], 60)
 
     # --- RichOS ----------------------------------------------------------------------------------
     def told(self, n, text):
@@ -828,8 +865,8 @@ class RichMeetWalk(conversation.ConversationWalk):
         if 'call_now' in item:
             if meeting.get('revision') or meeting.get('guests') != [item['call_now']]:
                 raise NotApproved('the request only approved a new meeting with the named guest')
-            # Rich gives an immediate link six hours. Its time may be written to the minute.
-            now, end = self.clock(), meeting.get('end_at')
+            # Rich gives an immediate link six hours. Its time may be written to the minute, up or down.
+            now, end = self.clock() + 60000, meeting.get('end_at')
             start = meeting.get('start_at', requested)
             if (not end or not requested - 60000 <= start <= now
                     or not requested - 60000 <= end - 6 * 3600000 <= now):
@@ -992,7 +1029,7 @@ class RichMeetWalk(conversation.ConversationWalk):
             return self.job(n, item)
         if kind == 'press':
             return self.press_in_app(item)
-        if kind in ('join', 'leave', 'gone', 'devices', 'dark', 'page_press', 'page_type', 'holds', 'internet'):
+        if kind in ('join', 'leave', 'gone', 'devices', 'dark', 'page_press', 'tab', 'page_type', 'holds', 'internet'):
             return getattr(self, kind)(item)
         return getattr(self, kind)()
 
@@ -1005,6 +1042,7 @@ def main():
     p.add_argument('--file', type=Path, action='append', default=[], help="put into the company's folder before the first step")
     p.add_argument('--company', default='Acme')
     p.add_argument('--within', type=float, default=300, help='seconds for a reply (default 300)')
+    p.add_argument('--model', choices=('opus', 'fable'), help='chosen for Rich and the team in Settings before the first message')
     p.add_argument('--check', type=Path, metavar='FILE', help='check a plan without a guest')
     a = p.parse_args()
     if a.check:
@@ -1022,13 +1060,15 @@ def main():
               subprocess.CalledProcessError)
     ok = True
     richmeet_end.stoppable(a.vm)
-    if any('devices' in item or 'call_now' in item for item in walk.plan):
+    if any('devices' in item or 'call_now' in item or 'tab' in item for item in walk.plan):
         safari_devices.allow(a.vm)  # before Safari first starts
     walk.watch_screen()
     try:
         walk.setup()
         if walk.present('Start the questions'):
             walk.press('Not now')
+        if a.model:
+            print('model: %s' % json.dumps(app_model.choose(walk, a.model, walk.reopen)), flush=True)
         for f in a.file:
             conversation.adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', f, walk.company + '/' + f.name], 120)
         for n, item in enumerate(walk.plan, 1):
@@ -1037,6 +1077,11 @@ def main():
             kind = next(k for k in KINDS if k in item)
             try:
                 row['evidence'] = walk.step(n, item)
+                if a.model:
+                    try:
+                        app_model.started(a.vm, a.model, 0)
+                    except RuntimeError as exc:
+                        raise NotApproved(str(exc))
                 row['outcome'] = 'PASS'
                 claim = false_invitation(walk.last_reply) if kind in ('say', 'call_now', 'approve', 'confirm', 'job') else None
                 if claim:
@@ -1088,6 +1133,10 @@ def main():
         except errors as exc:
             print('screen frames not pulled: ' + str(exc)[:200], flush=True)
         walk.pull()
+        if a.model:
+            found, why = app_model.problem(a.out / 'native-projects', a.model)
+            print('replies by model: ' + json.dumps(found) + (' - NOT RIGHT: ' + why if why else ''), flush=True)
+            ok = ok and not why
     print('exit %d' % (0 if ok else 1), flush=True)
     return 0 if ok else 1
 

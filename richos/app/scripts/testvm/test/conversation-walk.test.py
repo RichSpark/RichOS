@@ -76,6 +76,12 @@ class Turns(unittest.TestCase):
     def test_an_unclosed_turn_is_open(self):
         self.assertEqual(walk.turn_record(ROWS[:3], 't1')['state'], 'open')
 
+    def test_a_turn_carried_on_by_another_has_that_turns_answer(self):
+        rows = ROWS[:2] + [row('TurnInterrupted', 't1', 170), row('TurnReplayed', 't1', 180, by_turn_id='t2')]
+        self.assertEqual(walk.turn_record(rows, 't1')['state'], 'open')
+        rows += [row('AssistantDelta', 't2', 190, text='Hello.'), row('TurnCompleted', 't2', 210)]
+        self.assertEqual(walk.turn_record(rows, 't1'), {'state': 'completed', 'reply': 'Hello.', 'closed_at_ms': 210})
+
 
 class Verdict(unittest.TestCase):
     say = {'kind': 'say', 'text': 'Alex', 'expect_reply': True}
