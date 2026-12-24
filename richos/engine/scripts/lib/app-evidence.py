@@ -87,12 +87,19 @@ def _excluded(path, excluded, allowed=()):
     return any(_under(path, root) for root in excluded)
 
 
-# Keep in step with output.rs. The rest of the account can contain user work.
-CLAUDE_STATE = (
-    "projects", "sessions", "session-env", "todos", "tasks", "teams",
-    "state", "debug", "telemetry", "statsig", "cache", "backups", "file-history", "paste-cache",
-    "shell-snapshots", "history.jsonl", "stats-cache.json", ".credentials.json", ".claude.json",
-)
+# Keep in step with output.rs. New engine logs and provider state are
+# private by default. This applies to account homes, never project folders.
+CLAUDE_AUTHOR_DIRS = ("skills", "commands", "agents", "rules", "hooks", "output-styles")
+CLAUDE_AUTHOR_FILES = ("settings.json", "settings.local.json", "CLAUDE.md", "CLAUDE.local.md",
+                       "keybindings.json", "statusline.sh")
+
+
+def _user_path(path, accounts, attachments):
+    for root in accounts:
+        if _under(path, root):
+            relative = os.path.relpath(path, root)
+            return relative in CLAUDE_AUTHOR_FILES or relative.partition("/")[0] in CLAUDE_AUTHOR_DIRS
+    return any(_under(path, root) for root in attachments)
 
 
 def _private_command_roots(payload, accounts):
@@ -111,9 +118,7 @@ def _private_command_roots(payload, accounts):
     home = os.path.expanduser("~")
     yield os.path.realpath(os.path.join(home, ".claude.json"))
     for account in accounts:
-        for name in CLAUDE_STATE:
-            path = os.path.join(account, name)
-            yield os.path.realpath(path) if os.path.islink(path) else path
+        yield os.path.realpath(os.path.join(account, "projects"))
     yield os.path.realpath(os.environ.get("CODEX_COORDINATION_ROOT") or os.path.join(home, ".richos-coordination"))
 
 
@@ -127,7 +132,11 @@ def command_tokens(command):
         lexer.whitespace_split = True
         lexer.commenters = ""
         words = list(lexer)
-    except ValueError:  # unbalanced quotes: fall back to the separators alone
+    except ValueError:
+        # An apostrophe in a heredoc body must not break the quoted paths
+        # on the redirection line (Application Support contains a space).
+        if "\n" in command:
+            return [word for line in command.splitlines() for word in command_tokens(line)]
         words = re.split(r"[\s;&|<>()]+", command)
     out = []
     for word in words:
@@ -166,34 +175,97 @@ def candidates(cwd, command, excluded, allowed=()):
             {f for f in files if not _excluded(f, excluded, allowed)})
 
 
-def _named_user_files(cwd, command, roots, private):
-    """In mixed-use folders, compare only files the command names. An input
-    just uploaded can have the same whole-second timestamp as an output.
-    Keep only actual file paths and mtimes, never arbitrary command words."""
-    found = {}
+def _command_paths(cwd, command):
+    yield _absolute(cwd, None)
     cd = False
     for word in command_tokens(command):
         path = _absolute(word, cwd)
         if cd:
             cwd = path
             cd = False
+            yield path
             continue
         if word == "cd":
             cd = True
             continue
-        if not path or not any(_under(path, root) for root in roots) or _excluded(path, private):
+        yield path
+
+
+def _stamp(st):
+    seconds, nanos = divmod(st.st_mtime_ns, 1_000_000_000)
+    return f"{st.st_ino}:{seconds}:{nanos}:{st.st_size}"
+
+
+def _is_upload(path, stamp):
+    # AttachmentDesk marks the staged copy before renaming it. Copies and
+    # edits no longer match, even if the extended attribute survives.
+    if sys.platform == "darwin":
+        # macOS Python lacks os.getxattr. Read a bounded stamp with
+        # XATTR_NOFOLLOW (1), without spawning a process in the hook.
+        import ctypes
+        buf = ctypes.create_string_buffer(128)
+        get = ctypes.CDLL(None).getxattr
+        get.restype = ctypes.c_ssize_t
+        size = get(os.fsencode(path), b"user.com.richos.upload", buf, ctypes.c_size_t(len(buf)), 0, 1)
+        return size == len(stamp) and buf.raw[:size] == stamp.encode()
+    try:
+        return os.getxattr(path, "user.com.richos.upload", follow_symlinks=False) == stamp.encode()
+    except (AttributeError, OSError):
+        return False
+
+
+def _snapshot(folder):
+    """One level, regular files only. An incomplete baseline is unusable."""
+    if os.path.realpath(folder) != folder:
+        return None
+    result = {}
+    try:
+        with os.scandir(folder) as entries:
+            for i, entry in enumerate(entries):
+                if i >= DIRECTORY_ENTRY_CAP:
+                    return None
+                if entry.name.startswith(".") or entry.name in NEVER_INSIDE:
+                    continue
+                st = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode):
+                    result[entry.name] = _stamp(st)
+    except OSError:
+        return None
+    return result
+
+
+def _attachment_snapshots(cwd, command, roots, private):
+    """A converter may pick its own output name beside a named input."""
+    if not roots:
+        return {}
+    folders = set()
+    for path in _command_paths(cwd, command):
+        if not path or not any(_under(path, root) for root in roots):
+            continue
+        folder = path if os.path.isdir(path) else os.path.dirname(path)
+        real = os.path.realpath(folder)
+        if any(_under(real, root) for root in roots) and not _excluded(real, private):
+            folders.add(real)
+    return {d: files for d in folders if (files := _snapshot(d)) is not None}
+
+
+def _named_user_files(cwd, command, accounts, attachments, private):
+    """Also keep explicit paths for account files and for folders over the cap."""
+    found = {}
+    for path in _command_paths(cwd, command):
+        if not path or not _user_path(path, accounts, attachments) or _excluded(path, private):
             continue
         try:
             st = os.lstat(path)
         except OSError:
             continue
         real = os.path.realpath(path)
-        if stat.S_ISREG(st.st_mode) and any(_under(real, root) for root in roots) and not _excluded(real, private):
-            found[real] = st.st_mtime_ns
+        if stat.S_ISREG(st.st_mode) and _user_path(real, accounts, attachments) and not _excluded(real, private):
+            found[real] = _stamp(st)
     return found
 
 
-def scan(dirs, files, start_ns, excluded, allowed=(), named=None):
+def scan(dirs, files, start_ns, excluded, allowed=(), named=None, snapshots=None):
     """Every regular file (lstat, no follow) among the explicit files and one level inside
     each directory whose mtime is at or after the start. A directory over the entry cap is
     not listed; dot-entries are skipped; names and lstat only, never contents.
@@ -212,15 +284,23 @@ def scan(dirs, files, start_ns, excluded, allowed=(), named=None):
         if stat.S_ISREG(st.st_mode) and st.st_mtime_ns >= floor and not _excluded(path, excluded, allowed):
             found[path] = st.st_mtime_ns
 
-    # These paths were checked individually, outside the directory scan.
-    for path, previous in (named or {}).items():
+    # Compare with the same pre-command baseline at PostToolUse and Stop.
+    # A read of an unchanged input, however recent, is never a write here.
+    comparisons = dict(named or {})
+    for folder, before in (snapshots or {}).items():
+        for name, stamp in (_snapshot(folder) or {}).items():
+            if before.get(name) != stamp:
+                comparisons[os.path.join(folder, name)] = before.get(name)
+    # Older actor ledgers have an integer mtime rather than a stamp.
+    for path, previous in comparisons.items():
         if os.path.realpath(path) != path:
             continue
         try:
             st = os.lstat(path)
         except OSError:
             continue
-        if stat.S_ISREG(st.st_mode) and st.st_mtime_ns != previous:
+        stamp = _stamp(st)
+        if stat.S_ISREG(st.st_mode) and previous not in (stamp, st.st_mtime_ns) and not _is_upload(path, stamp):
             found[path] = st.st_mtime_ns
     for path in files:
         consider(path)
@@ -270,7 +350,7 @@ def _actor_file(commands, agent_id):
     return commands / "turn-lead.json"
 
 
-def witness_writes(payload, folder, excluded, allowed=(), named_roots=(), private=()):
+def witness_writes(payload, folder, excluded, allowed=(), accounts=(), private=(), attachments=()):
     """The rows witnesses (b) and (c) owe this callback, and the bookkeeping (c) needs.
     Runs under the evidence folder's lock, after the callback itself is kept."""
     event = payload.get("hook_event_name")
@@ -297,15 +377,17 @@ def witness_writes(payload, folder, excluded, allowed=(), named_roots=(), privat
             # Taken BEFORE the command runs, which is what makes "mtime >= start" a write.
             commands.mkdir(mode=0o700, exist_ok=True)
             _write_json(start, {"at_ns": time.time_ns(), "cwd": cwd, "agent_id": agent_id,
-                                "named": _named_user_files(cwd, command, named_roots, private)})
+                                "snapshots": _attachment_snapshots(cwd, command, attachments, private),
+                                "named": _named_user_files(cwd, command, accounts, attachments, private)})
         elif event in ("PostToolUse", "PostToolUseFailure"):
             began = _read_json(start)
             if isinstance(began, dict) and isinstance(began.get("at_ns"), int):
                 cwd = began.get("cwd") or cwd
                 dirs, files = candidates(cwd, command, excluded, allowed)
                 before = began.get("named", {})
-                named = {p: before.get(p) for p in _named_user_files(cwd, command, named_roots, private)}
-                for path, mtime in sorted(scan(dirs, files, began["at_ns"], excluded, allowed, named).items()):
+                named = {p: before.get(p) for p in _named_user_files(cwd, command, accounts, attachments, private)}
+                snapshots = began.get("snapshots", {})
+                for path, mtime in sorted(scan(dirs, files, began["at_ns"], excluded, allowed, named, snapshots).items()):
                     rows.append(_write_row(payload, path, "command", tool_use_id=tool_use_id, mtime_ns=mtime))
                 # Kept for this actor's turn-end pass: its directories, and its earliest start.
                 ledger = _actor_file(commands, agent_id)
@@ -315,6 +397,7 @@ def witness_writes(payload, folder, excluded, allowed=(), named_roots=(), privat
                         "at_ns": min(held.get("at_ns", began["at_ns"]), began["at_ns"]),
                         "dirs": sorted(set(held.get("dirs", [])) | dirs),
                         "files": sorted(set(held.get("files", [])) | files),
+                        "snapshots": {**snapshots, **held.get("snapshots", {})},
                         "named": {**named, **held.get("named", {})},  # earliest observation wins
                     })
             try:
@@ -329,7 +412,7 @@ def witness_writes(payload, folder, excluded, allowed=(), named_roots=(), privat
             dirs = {d for d in held.get("dirs", []) if isinstance(d, str)}
             files = {f for f in held.get("files", []) if isinstance(f, str)}
             named = held.get("named", {})
-            for path, mtime in sorted(scan(dirs, files, held["at_ns"], excluded, allowed, named).items()):
+            for path, mtime in sorted(scan(dirs, files, held["at_ns"], excluded, allowed, named, held.get("snapshots")).items()):
                 rows.append(_write_row(payload, path, "command", mtime_ns=mtime))
             os.unlink(ledger)
     return rows
@@ -433,12 +516,12 @@ def capture(payload, state_root, app_data=None, worktrees=None):
     with _session_folder(state_root, session) as folder:
         root = folder.parent
         append(folder / "callbacks.jsonl", {"schema": 1, "callback": payload})
-        # Workers build in target-worktrees. In areas shared with user input
-        # (attachments and Claude configuration), never infer writes from siblings.
+        # Workers build in target-worktrees. Attachment folders and Claude
+        # configuration need a pre-command comparison instead of an mtime floor.
         data = os.path.realpath(app_data) if app_data else None
         excluded = [os.path.realpath(root)] + ([data] if data else [])
         allowed = [os.path.realpath(worktrees)] if worktrees else []
-        named_roots, private = [], []
+        accounts, private, attachments = [], [], []
         try:
             if payload.get("tool_name") == "Bash" or payload.get("hook_event_name") in ("Stop", "SubagentStop"):
                 homes = (os.path.expanduser("~/.claude"), os.environ.get("CLAUDE_CONFIG_DIR"),
@@ -446,12 +529,13 @@ def capture(payload, state_root, app_data=None, worktrees=None):
                 accounts = {p for p in homes if p and os.path.isabs(p)}
                 resolved = {os.path.realpath(p) for p in accounts}
                 private = list(_private_command_roots(payload, resolved))
-                named_roots = list(accounts | resolved)
+                accounts |= resolved
                 if data:
-                    named_roots.extend(os.path.join(p, "attachments") for p in {data, os.fspath(app_data)})
+                    attachments = [os.path.join(p, "attachments") for p in {data, os.fspath(app_data)}]
+                    excluded.extend(attachments)
                 excluded.extend(private)
-                excluded.extend(named_roots)
-            for row in witness_writes(payload, folder, excluded, allowed, named_roots, private):
+                excluded.extend(accounts)
+            for row in witness_writes(payload, folder, excluded, allowed, accounts, private, attachments):
                 append(folder / WRITES_FILE, row)
         except (OSError, ValueError, TypeError) as error:
             print(f"RichOS output witness skipped this callback: {error}", file=sys.stderr)
