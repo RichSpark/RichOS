@@ -492,6 +492,21 @@ async function main() {
     return "table of one row, then one quotation with its `|` kept, in both modes";
   });
 
+  await run.check("17 a wide answer table leaves room for the horizontal scrollbar", async () => {
+    await md(page, "| First | Second |\n|---|---|\n| " + "wide".repeat(80) + " | Last |");
+    const gap = await page.evaluate(() => {
+      const wrap = document.querySelector("#md-host .tl-md-table-wrap");
+      const bottom = wrap.querySelector("table").getBoundingClientRect().bottom;
+      return {
+        overflow: wrap.scrollWidth > wrap.clientWidth,
+        space: wrap.getBoundingClientRect().top + wrap.clientHeight - bottom,
+      };
+    });
+    assert(gap.overflow, "the table must actually scroll");
+    assert(gap.space >= 10, "scrollbar clearance below the last row: " + gap.space);
+    return gap.space + "px below the table inside the scroll area";
+  });
+
   await run.check("10 no page errors anywhere in this suite", async () => {
     assertEqual(page.__errors, [], "the renderer logged errors");
     return "0 uncaught errors, 0 console errors";

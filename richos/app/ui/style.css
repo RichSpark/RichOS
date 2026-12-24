@@ -5607,6 +5607,7 @@ body.bp-narrow .tl-user-bubble {
 
 .tl-prose .tl-md-table-wrap {
   overflow-x: auto;
+  padding-bottom: 12px; /* Keep the overlay scrollbar below the last row. */
 }
 
 .tl-prose .tl-md-table {
