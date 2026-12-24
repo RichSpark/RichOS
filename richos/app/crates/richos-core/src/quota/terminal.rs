@@ -25,6 +25,7 @@ struct FableTick {
 #[serde(rename_all = "camelCase")]
 struct FableReading {
     checked_at: Option<u64>,
+    fresh_for_ms: Option<u64>,
     windows: Vec<Window>,
     #[serde(default)]
     speeds_per_second: BTreeMap<String, f64>,
@@ -47,6 +48,7 @@ fn fable_tick(request: Value) -> Result<Value, String> {
         serde_json::from_value(request).map_err(|error| error.to_string())?;
     let checked_at = reading.as_ref().and_then(|r| r.checked_at);
     let mut reading = reading.map(|reading| Reading {
+        fable_fresh_for_ms: reading.fresh_for_ms,
         provider_wait_ms: reading.windows.iter().filter_map(|window|
             reading.provider_wait_ms.map(|wait| (window.id.clone(), wait))).collect(),
         weekly_pause_points: reading.weekly_pause_point

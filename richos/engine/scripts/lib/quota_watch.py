@@ -1878,11 +1878,12 @@ def terminal_fable(a, reading, week_point, out, now, session):
         start = reading.get("taken_at") or now
         next_at = _ms(reading.get("provider_next_at"))
         checked = _ms(reading.get("fable_checked_at"))
+        fresh_for_ms = int(stale_limit(reading, a.stale) * 1000) if checked else None
         if (not reading.get("usage_account") or reading.get("provider_refused")
-                or (checked and not 0 <= now_ms - checked <= stale_limit(reading, a.stale) * 1000)):
+                or (checked and not 0 <= now_ms - checked <= fresh_for_ms)):
             checked = None
         source = {"windows": quota_usage_store.answer(now_ms, windows)["windows"],
-            "checkedAt": checked,
+            "checkedAt": checked, "freshForMs": fresh_for_ms,
             "weeklyPausePoint": week_point,
             "speedsPerSecond": {} if reading.get("provider_refused") else reading.get("provider_speeds", {}),
             "providerWaitMs": max(0, next_at - start * 1000) if next_at is not None else None}

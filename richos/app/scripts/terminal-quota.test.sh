@@ -145,8 +145,10 @@ with tempfile.TemporaryDirectory(prefix='terminal-quota-cli-') as d:
         'status':'rejected','rateLimitType':'seven_day_overage_included','resetsAt':end}})+'\n')
     os.utime(transcript, (start+3181, start+3181))
     assert poll(3182, 13, 2) == end * 1000
-    assert poll(3600, 0, 400) == end * 1000
-    assert poll(3601, 13) is None
+    # A second watcher can see the saved answer while a provider read is in flight.
+    with patch.dict(os.environ, {'QUOTA_WATCH_GET_USAGE_SECONDS':'20'}):
+        assert poll(3600, 0, 341) == end * 1000, 'a stale shared reading cleared the switch'
+        assert poll(3601, 13, 340) is None, 'a current shared reading was ignored'
     (root/'claude-fable-switch.json').write_text(json.dumps({'enabled':False}))
     assert poll(3602, 100) is None
     assert poll(3603, 0) is None

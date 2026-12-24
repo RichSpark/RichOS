@@ -80,6 +80,8 @@ pub struct Reading {
     pub(crate) weekly_pause_points: BTreeMap<String, f64>,
     pub(crate) fable_estimated_used: Option<f64>,
     pub(crate) fable_observation: Option<fable::Observation>,
+    /// The terminal allows a shared answer to cover one in-flight provider read.
+    pub(crate) fable_fresh_for_ms: Option<u64>,
 }
 
 /// **H, the work the weekly point leaves room for after it: 5 minutes at the measured speed.**

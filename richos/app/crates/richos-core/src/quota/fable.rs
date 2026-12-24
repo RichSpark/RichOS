@@ -64,7 +64,7 @@ const RECOVERY_MARGIN: f64 = 5.;
 pub(super) fn room_after(reading: &Reading, after: u64, now: u64) -> bool {
     let Some(window) = fable_window(reading) else { return false };
     reading.fable_observation.is_some_and(|o| o.fresh && !o.at_point && o.at > after
-        && o.at <= now && now - o.at <= super::REFRESH_INTERVAL_MS)
+        && o.at <= now && now - o.at <= reading.fable_fresh_for_ms.unwrap_or(super::REFRESH_INTERVAL_MS))
         && window.resets_at.is_some_and(|end| end > now)
         && window.used_percent >= 0. && window.used_percent + RECOVERY_MARGIN <= switch_point(reading, window)
 }
