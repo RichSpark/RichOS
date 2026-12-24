@@ -30,13 +30,13 @@ To change an opening or the guests run `change` with the reference or link and o
 
 ## Cancel, move or rename a meeting
 
-A clear request to cancel, move or rename a meeting is the approval. Run `update` once. It finds the meeting and its calendar event and either changes the meeting or prepares one calendar card for both.
+A clear request to cancel, move or rename a meeting is the approval. Run `update` once and look nothing up first. It finds the meeting and its calendar event itself and either changes the meeting or prepares one calendar card for both.
 
     "$RICHOS_ENGINE_ROOT/runtime/bin/node" "$RICHOS_ENGINE_ROOT/scripts/richmeet.mjs" update <<'MEETING'
     {"match":{"guest":"Lee"},"title":"Studio plans","start":"2027-05-06T15:00:00+01:00","end":"2027-05-06T15:30:00+01:00"}
     MEETING
 
-`match` holds what the user said about the meeting: its present `title`, one `guest`, the `link`, the `reference` or several of these. Use `{}` when they said none. Send only what changes: `title` for a new name, `start` and `end` for a new time or `"cancel":true` alone to cancel. A move keeps the day and length the user did not mention. If you do not know them, `list` has them.
+`match` holds what the user said about the meeting: its present `title`, one `guest`, the `link`, the `reference` or several of these. Use `{}` when they said none. Send only what changes: `title` for a new name, `start` and `end` for a new time or `"cancel":true` alone to cancel. A move keeps the day and length the user did not mention. Only if you do not know them, run `list` first.
 
 Answer from the `stage` that comes back.
 
@@ -44,11 +44,11 @@ With `review`, answer with only its `control`, which shows the card. Nothing has
 
 With `updated`, the change is made. Say what the meeting is now and that nobody has been notified, after a rename too. The link stays the same. `event` says why the calendar had no part. Bring that up only when the user asked for something in the calendar.
 
-With `event-cannot-be-changed`, nothing has changed. Ask once whether to change only the meeting and say what the user then has to change in the calendar. After a yes, run `update` again with the returned `reference`, the same change and `"onlyCall":true`. Then say again what is left to do in the calendar.
+With `event-cannot-be-changed`, nothing has changed. Ask once whether to change only the meeting and say what the user then has to change in the calendar. After a yes, run `update` again with `"match":{"reference":"…"}`, the same change and `"onlyCall":true`. Then say again what is left to do in the calendar.
 
-With `candidates`, nothing has changed. If the user's words fit only one of them, such as by its day, run `update` again with its `reference`. Otherwise ask which one they mean.
+With `candidates`, nothing has changed. These are the calls that fit or, when none does, every call still open. If the user clearly means one of them, such as by its day or a title in nearly their words, run `update` again with its `reference` in `match`. Otherwise ask which one they mean. Never take a call just because it is the only one.
 
-With `refused`, tell the user in plain words what stands in the way. If the command fails without an answer, the change may still have been made: run `list` before you say anything about it.
+With `refused`, tell the user in plain words what stands in the way. If the change could not be confirmed or the command ends without an answer, it may still have been made, so run `list` before you say anything about it.
 
 When only the event has to change, because the user wants to keep the meeting as it is or because the meeting has changed and the calendar has not, prepare the calendar `edit` or `cancel` from `$RICHOS_ENGINE_ROOT/app/meeting-history.md`.
 
