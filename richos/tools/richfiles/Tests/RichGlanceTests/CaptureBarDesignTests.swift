@@ -395,6 +395,12 @@ final class CaptureWindowTests: XCTestCase {
         XCTAssertEqual(CaptureFrame.selectable(windows, pins: [6]).map(\.id), [1, 2, 3, 4, 5, 6, 7, 9])
     }
 
+    func testFloatingInspectorKeepsItsAppActiveWithoutChangingPinsOrDocuments() {
+        let windows = [surface(1, 3), surface(2, 3), surface(3, 0)]
+        let targets = CaptureFrame.selectable(windows, pins: [2])
+        XCTAssertEqual(targets.map(\.mayHideOnDeactivate), [true, false, false])
+    }
+
     func testMenuAndHelpSurfacesStayOutOfTheWindowPicker() {
         let excluded: [CGWindowLevelKey] = [.desktopWindow, .desktopIconWindow, .dockWindow, .mainMenuWindow,
                                             .popUpMenuWindow, .helpWindow, .cursorWindow]

@@ -365,7 +365,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
             $0.bundleID == "com.apple.SecurityAgent" || $0.bundleID == "com.apple.LocalAuthentication.UIAgent"
         }
         let windows = Self.captureWindows(for: frames.map { $0.0 },
-                                          preserveFocus: !authentication.isEmpty || !notifications.existing.isEmpty)
+                                          preserveFocus: candidates.contains(where: \.mayHideOnDeactivate) || !notifications.existing.isEmpty)
         for ((screen, image), window) in zip(frames, windows) {
             CaptureFrame.excludeFromCapture(window)
             window.hasShadow = false

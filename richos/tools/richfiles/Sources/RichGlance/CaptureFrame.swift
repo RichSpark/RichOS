@@ -59,6 +59,7 @@ enum CaptureFrame {
         let pid: pid_t
         let name: String?
         var bundleID: String? = nil
+        var mayHideOnDeactivate = false
     }
 
     struct WindowSurface {
@@ -151,7 +152,7 @@ enum CaptureFrame {
         let excluded = [menuBarLevel, cursorLevel, tooltipLevel, helpLevel, NSWindow.Level.popUpMenu.rawValue,
                         Int(CGWindowLevelForKey(.dockWindow)), Int(CGWindowLevelForKey(.backstopMenu))]
         return windows.compactMap { surface in
-            let target = surface.target
+            var target = surface.target
             guard target.frame.width >= 24, target.frame.height >= 24 else { return nil }
             guard !notifications.excludes(target.id, owner: target.bundleID) else { return nil }
             if surface.layer == 0 || pins.contains(target.id) { return target }
@@ -163,6 +164,9 @@ enum CaptureFrame {
             if surface.layer == NSWindow.Level.statusBar.rawValue, bars.contains(where: { $0.contains(target.frame) }) {
                 return nil
             }
+            // NSPanel defaults to hiding when its owner deactivates. Keep both
+            // the panel and any document it overlaps available for window reads.
+            target.mayHideOnDeactivate = true
             return target
         }
     }
