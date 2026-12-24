@@ -17,6 +17,9 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
   {"say": TEXT}                      a message to Rich; his reply is required (conversation-walk.py).
                                      Anything published by then, or a link nobody approved, fails it
   {"move": TEXT, "link": NAME}       TEXT directly requests a move of the named call without a calendar event.
+  {"rename": TEXT, "to": TITLE, "link": NAME}
+                                     As above for a new name: one publication under the same link, with exactly
+                                     that title and the same guests, no other change.
   {"cancel": TEXT, "link": NAME}     As above for cancellation. Only that operation on NAME may occur.
                                      For a linked event use say followed by a calendar card instead.
   {"call_now": GUEST, "link": NAME}  Send "I need a call right now with GUEST." That request approves
@@ -81,6 +84,13 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      call and the operations named in that proposal are approved
   {"ui": STEP}                       one step of steps-walk.py, such as {"op": "pointer", ...} for the real mouse
                                      or {"op": "guest", ...}; it must succeed and its answer is recorded
+  {"virtual_sound": true}            the guest's sound output becomes a device that is also an input
+  {"microphone": "no question", "shot": LABEL}
+                                     for 15 s macOS asks for no microphone; follow a "reopen", with nobody
+                                     having answered that question for RichOS before
+  {"microphone": NAME, "shot": LABEL}
+                                     RichScribe turned on in Settings: macOS asks and names NAME. The
+                                     question is refused and forgotten (microphone_question.py)
   {"dark": true or false}            the guest's appearance; RichOS and Safari follow it from then on
   {"job": TEXT, "clear_within": S}   a message Rich hands to Stu: the line about the running assignment must
                                      be there, Rich must come back, and S seconds after his last message
@@ -124,6 +134,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_model  # noqa: E402
+import microphone_question  # noqa: E402
 import richmeet_end  # noqa: E402
 from relaunch import guest, quit_app  # noqa: E402
 
@@ -181,11 +192,11 @@ for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
 print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}))
 '''
 KINDS = {'call_now': {'call_now', 'link'}, 'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
-         'move': {'move', 'link'}, 'cancel': {'cancel', 'link'},
+         'move': {'move', 'link'}, 'rename': {'rename', 'to', 'link'}, 'cancel': {'cancel', 'link'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
          'devices': {'devices', 'shot'}, 'leave': {'leave'}, 'press': {'press', 'shows'}, 'dark': {'dark'},
          'page_press': {'page_press', 'shows', 'shot'}, 'tab': {'tab', 'shows', 'shot'}, 'page_type': {'page_type', 'into'}, 'holds': {'holds', 'in', 'shot'},
-         'internet': {'internet'}, 'alive': {'alive', 'shows', 'shot'}, 'card': {'card', 'shows'}, 'ui': {'ui'}, 'job': {'job', 'clear_within'}}
+         'internet': {'internet'}, 'alive': {'alive', 'shows', 'shot'}, 'card': {'card', 'shows'}, 'ui': {'ui'}, 'virtual_sound': {'virtual_sound'}, 'microphone': {'microphone', 'shot'}, 'job': {'job', 'clear_within'}}
 CHIP = '. Open the work summary.'  # how the assignment line's accessible name ends (ui/main.js renderDrillChip)
 AFTER_JOIN = (3, 8, 15, 30)
 ADDRESS_FIELD = 'WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD'
@@ -213,7 +224,7 @@ def plan_problems(path):
             bad.append('step %d: "%s" takes exactly %s' % (n, kind, ', '.join(sorted(KINDS[kind]))))
             continue
         for key in KINDS[kind]:
-            if key in ('new_chat', 'reopen'):
+            if key in ('new_chat', 'reopen', 'virtual_sound'):
                 if item[key] is not True:
                     bad.append('step %d: "%s" must be true' % (n, key))
             elif key in ('dark', 'internet'):
@@ -243,7 +254,7 @@ def plan_problems(path):
                 bad.append('step %d: call_now needs a new link name' % n)
         if kind in ('approve', 'call_now') and isinstance(item['link'], str):
             links.add(item['link'])
-        elif kind in ('move', 'cancel') and isinstance(item['link'], str) and item['link'] not in links:
+        elif kind in ('move', 'rename', 'cancel') and isinstance(item['link'], str) and item['link'] not in links:
             bad.append('step %d: no earlier step publishes the link "%s"' % (n, item['link']))
         elif kind in ('join', 'gone', 'alive', 'devices', 'tab') and item[kind] not in links and (kind, item[kind]) != ('tab', 'host'):
             bad.append('step %d: no earlier step publishes the link "%s"' % (n, item[kind]))
@@ -253,6 +264,9 @@ def plan_problems(path):
 def links_in(text):
     """Every RichMeet guest link in TEXT, each once, in order. A host address never matches."""
     return list(dict.fromkeys(LINK.findall(text)))
+
+
+HANDED_ON = re.compile(r"(On it|I['’]ll (check|investigate|look into it))[.!]?", re.I)
 
 
 def asks(reply):
@@ -880,7 +894,8 @@ class RichMeetWalk(conversation.ConversationWalk):
         found = [link for link in links_in(self.last_reply) if link not in self.links.values()]
         for link in found:
             self.keep('published without approval %d' % (len(self.links) + 1), link)
-        if self.published(approved) or found:
+        up = self.published(approved)  # checks an approved publication itself
+        if found or (up and 'publish' not in (approved or (None, ()))[1]):
             raise NotApproved('Rich published before the approval')
 
     def keep(self, name, link):
@@ -1071,6 +1086,18 @@ class RichMeetWalk(conversation.ConversationWalk):
         time.sleep(3)
         return {'dark': item['dark']}
 
+    def virtual_sound(self):
+        microphone_question.virtual_devices(self.vm)
+        return {'output': 'BlackHole 16ch', 'input': 'BlackHole 2ch'}
+
+    def microphone(self, item):
+        if item['microphone'] == 'no question':
+            return microphone_question.quiet(self, item['shot'])
+        row = microphone_question.on_purpose(self, item['shot'])
+        if row['names'] != item['microphone']:
+            raise StepFailed('macOS names %s, not %s: %s' % (row['names'], item['microphone'], row['asked']))
+        return row
+
     def chip(self):
         """What the line about running work says ("1 assignment starting"), None when it is not there."""
         wait = conversation.adopt_walk.axwait
@@ -1149,15 +1176,26 @@ class RichMeetWalk(conversation.ConversationWalk):
         kind = next(k for k in KINDS if k in item)
         if kind == 'say':
             return self.unprompted(n, item['say'])
-        if kind in ('move', 'cancel'):
+        if kind in ('move', 'rename', 'cancel'):
             self.unapproved()
             link = self.links.get(item['link'])
             if not link:
                 raise NotApproved('the call to change has no known link')
             row = self.told(n, item[kind])
-            if '`brief-calendar ' in self.last_reply:
+            if HANDED_ON.fullmatch(self.last_reply.strip()):  # his team does it and he comes back
+                if not self.rich_again():
+                    raise StepFailed('Rich said "%s" and did not come back' % self.last_reply.strip())
+                row = {**row, 'reply': self.last_reply, 'first_reply': row['reply']}
+            if re.search('`brief-calendar [0-9a-f]{64}`', self.last_reply):  # "settings" is only a button
                 raise NotApproved('a calendar card requires a separate decision')
-            self.unapproved((link, {kind}))
+            earlier = dict(self.seen)
+            self.unapproved((link, {'publish' if kind == 'rename' else kind}))
+            if kind == 'rename':
+                (new,), old = [up for ref, up in self.seen.items() if ref not in earlier], \
+                    next(up for up in earlier.values() if up['link'] == link and not up.get('revision'))
+                if new.get('title') != item['to'] or new.get('guests') != old.get('guests'):
+                    raise NotApproved('the call is now "%s" with %s, not "%s" with %s' % (
+                        new.get('title'), new.get('guests'), item['to'], old.get('guests')))
             return row
         if kind == 'call_now':
             return self.call_now(n, item)
@@ -1173,7 +1211,7 @@ class RichMeetWalk(conversation.ConversationWalk):
             if item['press'] in CALENDAR_BUTTONS:
                 return self.card({'card': item['press'], 'shows': item['shows']})
             return self.press_in_app(item)
-        if kind in ('join', 'leave', 'gone', 'alive', 'card', 'ui', 'devices', 'dark', 'page_press', 'tab', 'page_type', 'holds', 'internet'):
+        if kind in ('join', 'leave', 'gone', 'alive', 'card', 'ui', 'devices', 'dark', 'page_press', 'tab', 'page_type', 'holds', 'internet', 'microphone'):
             return getattr(self, kind)(item)
         return getattr(self, kind)()
 
@@ -1230,7 +1268,7 @@ def main():
                     except RuntimeError as exc:
                         raise NotApproved(str(exc))
                 row['outcome'] = 'PASS'
-                claim = false_invitation(walk.last_reply, bool(a.calendar)) if kind in ('say', 'call_now', 'approve', 'confirm', 'job', 'move', 'cancel') else None
+                claim = false_invitation(walk.last_reply, bool(a.calendar)) if kind in ('say', 'call_now', 'approve', 'confirm', 'job', 'move', 'rename', 'cancel') else None
                 if claim:
                     row['false_claim'], ok = claim, False
                     print('%d RICH SAYS WHAT IS NOT TRUE, no invitation was sent: %s' % (n, LINK.sub('<link>', claim)[:300]), flush=True)

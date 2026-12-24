@@ -34,8 +34,8 @@ end = walk.richmeet_end
 class Plan(unittest.TestCase):
     def test_direct_change_requires_a_known_link(self):
         first = {'approve': 'Yes', 'link': 'call', 'shown': ['Plans'], 'times': []}
-        for op in ('move', 'cancel'):
-            step = {op: 'Change the call.', 'link': 'call'}
+        for op in ('move', 'rename', 'cancel'):
+            step = {op: 'Change the call.', 'link': 'call', **({'to': 'Samples'} if op == 'rename' else {})}
             self.assertEqual(self.problems([first, step]), [])
             self.assertTrue(self.problems([step]))
             self.assertTrue(self.problems([first, {**step, 'link': 'another'}]))
@@ -639,6 +639,11 @@ class NothingLeftUp(unittest.TestCase):
                 with patch.object(update.richmeet_end, 'close', return_value={'meetings': meetings}):
                     self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
                                                asks=Mock(return_value=[])), code)
+            # The one asked for with --call-now is no surprise; it must be gone like any other.
+            for status, code in (('410', 0), ('200', 1)):
+                with patch.object(update.richmeet_end, 'close', return_value={'meetings': [{'name': update.CALL_NOW, 'status': status}]}):
+                    self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
+                                               asks=Mock(return_value=[])), code)
 
     def test_a_stop_during_the_ending_does_not_cut_it_short(self):
         code = ('import os, signal, sys; sys.path.insert(0, %r); import richmeet_end; richmeet_end.stoppable()\n'
@@ -1213,6 +1218,9 @@ class InTheApp(unittest.TestCase):
                 if ref == 'one':
                     self.assertEqual(w.step(1, item)['reply'], 'Done.')
                     w.told.assert_called_once_with(1, item[op])
+                    w = self.calendar_walk(before, after)
+                    w.told = Mock(side_effect=lambda *_: setattr(w, 'last_reply', 'Done.\n\n`brief-calendar settings`') or {'reply': w.last_reply})
+                    self.assertIn('settings', w.step(1, item)['reply'])
                 else:
                     self.assertRaises(walk.NotApproved, w.step, 1, item)
                 w = self.calendar_walk(before, after)
@@ -1222,6 +1230,39 @@ class InTheApp(unittest.TestCase):
                 w.told = Mock()
                 self.assertRaises(walk.NotApproved, w.step, 1, item)
                 w.told.assert_not_called()
+
+    def test_a_change_his_team_makes_is_checked_when_rich_comes_back(self):
+        before = {'up': {'one': {'link': LINK, 'end_at': 1}}, 'rows': []}
+        after = {'up': {'one': {'link': LINK, 'end_at': 2}}, 'rows': [[11, 'move', 'move', 'ok', 1]]}
+        item = {'move': 'Move it to 4 pm.', 'link': 'call'}
+        for came in (True, False):
+            w = self.calendar_walk(before, after)
+            w.told = Mock(side_effect=lambda *_: setattr(w, 'last_reply', 'On it!') or {'reply': 'On it!'})
+            w.rich_again = Mock(side_effect=lambda: came and (setattr(w, 'last_reply', 'It is now at 4 pm.') or True))
+            if came:
+                row = w.step(1, item)
+                self.assertEqual((row['first_reply'], row['reply']), ('On it!', 'It is now at 4 pm.'))
+            else:
+                self.assertRaisesRegex(walk.StepFailed, 'did not come back', w.step, 1, item)
+
+    def test_a_direct_rename_publishes_the_named_call_once_and_changes_nothing_else(self):
+        before = {'up': {'one': {'link': LINK, 'end_at': 101, 'guests': ['Mia']}, 'two': {'link': LINK + 'x'}}, 'rows': []}
+        item = {'rename': 'Rename the call to Samples.', 'to': 'Samples', 'link': 'call'}
+        done = [[11, 'change', 'details', 'ok', 1], [12, 'publish', 'publish', 'ok', 1]]
+        revision = {'link': LINK, 'revision': True, 'title': 'Samples', 'guests': ['Mia']}
+        for up, rows, right in (({'rev': revision}, done, True),
+                                ({'rev': {**revision, 'title': 'Other'}}, done, False),
+                                ({'rev': {**revision, 'guests': ['Mia', 'Tom']}}, done, False),
+                                ({'rev': {**revision, 'link': LINK + 'x'}}, done, False),
+                                ({'new': {'link': LINK}}, done, False),
+                                ({'rev': revision, 'one': {'link': LINK, 'end_at': 201}}, done + [[13, 'move', 'move', 'ok', 1]], False),
+                                ({}, [], False)):
+            w = self.calendar_walk(before, {'up': {**before['up'], **up}, 'rows': rows})
+            w.told = Mock(return_value={'reply': 'Done.'})
+            if right:
+                self.assertEqual(w.step(1, item)['reply'], 'Done.')
+            else:
+                self.assertRaises(walk.NotApproved, w.step, 1, item)
 
     def test_only_the_reviewed_link_can_move_or_be_canceled(self):
         other = LINK + 'x'

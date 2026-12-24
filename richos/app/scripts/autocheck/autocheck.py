@@ -963,8 +963,8 @@ def branch_range(repo, paths):
     return [f"{base.stdout.strip()}..{head.stdout.strip()}"]
 
 
-# Use the land selector's input declarations. A commit runs just the two
-# source inventories regardless of the full suites' timings or the fast budget.
+# These source inventories use the land selector's input declarations.
+# The screen inventory also covers new test files outside that selection.
 COMMIT_SCANS = {
     ("richos/app/ui/tests", "affordances.js"): ["node", "affordances.js", "--inventory-only"],
     ("richos/app", "gui-boot-launch-lines"): ["python3", "scripts/gui-boot-launch-lines.py"],
@@ -1094,10 +1094,15 @@ def fast_candidates(repo, commands, durations):
     return scans + sorted(chosen, key=lambda row: (row[0], row[1]))
 
 
-def run_fast_checks(repo, what, commands):
+def run_fast_checks(repo, what, commands, paths):
     """Run mandatory inventory scans, then checks that are fast by their recorded duration until
     FAST_TOTAL_SECONDS of recorded time is spent. Returns (ran labels, 1 on a refusal else 0)."""
     candidates = fast_candidates(repo, commands, recorded_durations(repo))
+    # S6 reads every top-level suite. A new suite need not select the
+    # runner's own tests. Check the staged tree before running any of them.
+    if any(re.fullmatch(r"richos/app/scripts/[^/]+\.test\.sh", path) for path in paths):
+        candidates.insert(0, (None, "screen inventory", "richos/app",
+                              ["bash", "scripts/run-tests.test.sh", "--screen-inventory-only"]))
     ran, spent = [], 0.0
     for seconds, label, cwd, argv in candidates:
         if seconds is not None:
@@ -1125,6 +1130,7 @@ def run_fast_checks(repo, what, commands):
         if result.returncode:
             sys.stderr.write((result.stdout + result.stderr)[-4000:])
             banner(f"{what.upper()} REFUSED: {label} failed for this branch", [
+                "S6 checks the screen declaration of each suite in the staged tree. The nightly" if label == "screen inventory" else
                 "This inventory is part of the selected suite. The land" if seconds is None else
                 f"proof-for.sh selects it for this change and it takes {seconds:g} s, so it runs here; the land",
                 "would run it too and refuse. Its output is just above. Fix the branch and commit again.",
@@ -1184,7 +1190,7 @@ def branch_selection(repo, what, run_quick=True):
         # What the land would run, minus what it leaves to the nightly (mutation passes, devices).
         kept, _moved = for_the_nightly(repo, commands)
         kept = [c for c in kept if not (c.startswith(UI_SUITE_LINE) and c[len(UI_SUITE_LINE):].strip() in quick)]
-        fast, rc = run_fast_checks(repo, what, kept + anchors_command(repo, paths))
+        fast, rc = run_fast_checks(repo, what, kept + anchors_command(repo, paths), paths)
         if rc:
             return 1
     later = len(commands) - len(quick) - len(fast)

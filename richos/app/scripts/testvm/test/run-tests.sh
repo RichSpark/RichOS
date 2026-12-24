@@ -2147,6 +2147,10 @@ t "prepare-calendar: guest-only Calendar grants and a writable local default wit
   python3 -B "$HERE/prepare-calendar.test.py" >"$TMP/prepare-calendar.log" 2>&1; ok $? "$(cat "$TMP/prepare-calendar.log")"
 t_done
 
+t "microphone_question: whom macOS names, and that silence counts only while nobody has answered"
+  python3 -B "$HERE/microphone_question.test.py" >"$TMP/microphone-question.log" 2>&1; ok $? "$(cat "$TMP/microphone-question.log")"
+t_done
+
 t "mail-loopback and mail-account: the empty mailbox answers IMAP over TLS, SMTP refuses every message, each refusal, and nothing trusted outside a virtual machine"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/mail-loopback.test.py" >"$TMP/mail-loopback.log" 2>&1; ok $? "$(cat "$TMP/mail-loopback.log")"
 t_done
