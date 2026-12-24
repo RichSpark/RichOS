@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run-tests: inputs richos/app/native/splash richos/app/ui/openings-catalog.js richos/app/src-tauri/tauri.conf.json
+# run-tests: inputs richos/app/native/splash richos/app/native/notifications/chat.m richos/app/ui/assets/sounds/two-note.wav richos/app/ui/openings-catalog.js richos/app/src-tauri/tauri.conf.json
 # run-tests: covers richos/app/native/splash/packs.json richos/app/native/splash/player.m richos/app/native/splash/render.swift richos/app/native/splash/render-packs.sh richos/app/native/splash/write-still.m richos/app/native/splash/starter/midnight-suede.bar.json richos/app/native/splash/starter/ruled-standard.bar.json richos/app/native/splash/starter/midnight-suede.frame0.png richos/app/native/splash/starter/ruled-standard.frame0.png
 set -euo pipefail
 app="$(cd "$(dirname "$0")/.." && pwd)"
@@ -49,10 +49,40 @@ if [ "$(uname -s)" = Darwin ]; then
     scratch="$(mktemp -d "${TMPDIR:?}/richos-splash-assets.XXXXXXXX")"
     trap 'rm -rf "$scratch"' EXIT
     xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -Wno-deprecated-declarations \
-        -framework AppKit -framework AVFoundation -framework AudioToolbox -framework CoreAudio \
+        -framework AppKit -framework UserNotifications -framework AVFoundation -framework AudioToolbox -framework CoreAudio \
         -framework CoreMedia -framework CoreVideo -framework ImageIO -framework QuartzCore -framework VideoToolbox \
         -I "$app/native/splash" -x objective-c -o "$scratch/prepare" - <<'C'
+#import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <AppKit/AppKit.h>
+#import <UserNotifications/UserNotifications.h>
+
+// Never open a real device. Even construction of a playback unit can cause
+// macOS to ask for the microphone before the app has configured its buses.
+static int direct, systemSounds;
+static AVAuthorizationStatus micStatus = AVAuthorizationStatusNotDetermined;
+@interface FreshInstall : NSObject
+@end
+@implementation FreshInstall
++ (AVAuthorizationStatus)authorizationStatusForMediaType:(AVMediaType)type {
+    return micStatus;
+}
+@end
+#define AVCaptureDevice FreshInstall
+#define AudioComponentInstanceNew(component, unit) (++direct, -1)
+// Fail creation so we also catch a fallback to direct playback.
+#define AudioServicesCreateSystemSoundID(url, sound) (++systemSounds, -1)
+@interface TestPlayer : AVAudioPlayer
+@end
+@implementation TestPlayer
++ (instancetype)alloc { ++direct; return nil; }
+@end
+#define AVAudioPlayer TestPlayer
 #import "player.m"
+#import "../notifications/chat.m"
+void richos_open_chat_notification(const char *thread) {}
+void richos_chat_clock_changed(void) {}
+void richos_chat_notification_observation(unsigned int event) {}
 #import <objc/runtime.h>
 #include <assert.h>
 #include <stddef.h>
@@ -205,6 +235,19 @@ static void missingStillIsKeptOnlyWhenAllowed(const char *movie, NSString *scrat
 
 int main(int argc, char **argv) {
     cueFollowsTheHostClock();
+    @autoreleasepool {
+        NSString *path = [NSBundle.mainBundle pathForResource:@"test" ofType:@"wav" inDirectory:@"ChatSounds"];
+        assert(path);
+        [[RichSplashCue new] prepare:path];
+        richos_chat_answer_sound("test.wav");
+        if (direct || systemSounds != 2) {
+            fprintf(stderr, "Expected two system sounds and no device opens, got %d and %d\n", systemSounds, direct);
+            return 1;
+        }
+        micStatus = AVAuthorizationStatusAuthorized;
+        [[RichSplashCue new] prepare:path];
+        assert(direct == 1 && systemSounds == 2); // Keep sample timing once authorized.
+    }
     NSString *scratch = [NSString stringWithUTF8String:argv[1]];
     for (int i = 2; i < argc; i++) {
         NSString *movie = [NSString stringWithUTF8String:argv[i]];
@@ -231,6 +274,8 @@ int main(int argc, char **argv) {
     puts("Every pack's first picture and its movie's first sample are its frame zero; a missing still is decoded, and kept only for a downloaded pack.");
 }
 C
+    mkdir -p "$scratch/ChatSounds"
+    cp "$app/ui/assets/sounds/two-note.wav" "$scratch/ChatSounds/test.wav"
     "$scratch/prepare" "$scratch" "$app/native/splash/starter/"{ruled-standard,midnight-suede}.mp4
     xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -Wno-deprecated-declarations \
         -I "$app/native/splash" -fsyntax-only "$app/native/splash/write-still.m"
