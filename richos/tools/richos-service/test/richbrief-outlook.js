@@ -152,6 +152,26 @@ async function exerciseEvents(mode, backend) {
   assert.deepEqual(body.body,{contentType:'text',content:'Open the RichMeet link to join the video call in your browser.'});
   assert.equal(record.proposal.joining,body.body.content);
   assert.ok(body.transactionId);
+  {
+    const link = create.location, actions = [];
+    event.location={displayName:link};
+    opts.meeting = async op => {
+      if (op === 'list') return {meetings:[{link,title:'Agenda'}]};
+      actions.push(op);
+      return {canceled:true};
+    };
+    const together = await prepare({...ref,action:'cancel',richmeet:link});
+    assert.deepEqual(actions,[]);
+    const outcome = await submitCalendarReview(together,{...opts,http:async (url,init)=>{
+      if (!init.method) return http(url,init);
+      actions.push(init.method);
+      return new Response(null,{status:204});
+    }});
+    assert.equal(outcome.stage,'ready');
+    assert.deepEqual(actions,['cancel','DELETE']);
+    delete opts.meeting;
+    delete event.location;
+  }
   const patch = await prepare(edit);
   event['@odata.etag'] = 'W/"new"';
   const stale = await submitCalendarReview(patch,opts);

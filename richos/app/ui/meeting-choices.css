@@ -142,6 +142,7 @@ button.rb-choice:hover .rb-link { color: var(--gold-text); }
 .rb-cal-answer .rb-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: .2rem 0 .4rem !important; font-size: 1rem; }
 /* round 151: the calendar change Rich asks you to approve, in the existing before-and-after group (.rb-change) */
 .rb-calx .rb-change-h { overflow-wrap: anywhere; }
+.rb-calx .rb-address-part { display: inline-block; max-width: 100%; overflow-wrap: anywhere; vertical-align: top; }
 .rb-calx > div span { text-decoration: none; }   /* nothing has changed yet, so Before is not struck through */
 .rb-calx > .rb-acts { margin: 12px 0 2px !important; }
 .rb-calx > .rb-state { grid-column: 1 / -1; margin-top: 12px !important; }

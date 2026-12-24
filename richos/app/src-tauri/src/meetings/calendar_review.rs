@@ -197,10 +197,31 @@ fn approve(m: &Meetings, proposal: &Value, bytes: &[u8], state: &Path) -> Value 
             return json!({"stage":"read-only"});
         }
     }
-    if proposal["vendor"] == "apple" {
-        return super::apple::apply(m, bytes).unwrap_or(json!({"stage":"inactive"}));
+    apply_review(proposal, || submit(bytes, state), || super::apple::apply(m, bytes))
+}
+
+// Only the original, claimed approval reaches this point. Linked Apple
+// changes need the same call-first check as Google and Outlook, followed
+// by the native EventKit write. An empty receipt must never cause a replay.
+fn apply_review(
+    proposal: &Value,
+    submit: impl FnOnce() -> Option<Value>,
+    apple: impl FnOnce() -> Option<Value>,
+) -> Value {
+    let native = proposal["vendor"] == "apple";
+    if native && proposal.get("richmeet").is_none() {
+        return apple().unwrap_or(json!({"stage":"inactive"}));
     }
-    submit(bytes, state).unwrap_or(json!({"stage":"uncertain"}))
+    let result = submit().unwrap_or(json!({"stage":"uncertain"}));
+    if !native || result["stage"] != "apply-apple" {
+        return result;
+    }
+    let receipt = apple().unwrap_or(json!({"stage":"uncertain"}));
+    match receipt["stage"].as_str() {
+        Some("ready") => receipt,
+        Some("uncertain") | None => json!({"stage":"calendar-unconfirmed"}),
+        _ => json!({"stage":"calendar-failed"}),
+    }
 }
 
 #[richos_command::command]
@@ -291,6 +312,28 @@ fn in_conversation(
 mod tests {
     use super::*;
     use richos_core::ledger::Message;
+
+    #[test]
+    fn apple_changes_only_after_the_linked_call_succeeds() {
+        let linked = json!({"vendor":"apple","richmeet":{"link":"test"}});
+        let refused = apply_review(&linked, || Some(json!({"stage":"call-unconfirmed"})),
+            || panic!("refused call must not reach Calendar"));
+        assert_eq!(refused["stage"], "call-unconfirmed");
+        let changed = || Some(json!({"stage":"apply-apple"}));
+        for (reply, stage) in [
+            (Some(json!({"stage":"ready"})), "ready"),
+            (Some(json!({"stage":"changed"})), "calendar-failed"),
+            (None, "calendar-unconfirmed"),
+        ] {
+            assert_eq!(apply_review(&linked, changed, || reply)["stage"], stage);
+        }
+        let local = apply_review(&json!({"vendor":"apple"}), || panic!("calendar alone"),
+            || Some(json!({"stage":"ready"})));
+        assert_eq!(local["stage"], "ready");
+        let cloud = apply_review(&json!({"richmeet":{"link":"test"}}), || None,
+            || panic!("no EventKit write for cloud calendars"));
+        assert_eq!(cloud["stage"], "uncertain");
+    }
 
     #[test]
     fn calendar_return_belongs_to_one_real_user_request() {

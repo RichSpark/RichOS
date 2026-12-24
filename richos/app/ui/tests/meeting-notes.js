@@ -1829,6 +1829,14 @@ async function main() {
         const after = await row.locator(".is-now").innerText();
         assert(after.includes("join the video call in your browser."));
         assert(after.indexOf("Planning") >= 0 && after.indexOf("Planning") < after.indexOf("https://"));
+        const parts = row.locator(".is-now .rb-address-part");
+        assertEqual(await parts.allTextContents(),["https://meet.richos.ceo/","alex/","tg5b4-7kf9mx"]);
+        assert(await parts.evaluateAll(nodes=>nodes.every(node=>{
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getClientRects().length === 1 && node.scrollWidth <= node.clientWidth + 1;
+        })),"each part of a RichMeet link fits without splitting a word");
+        assert((await row.locator(".is-now").textContent()).includes("https://meet.richos.ceo/alex/tg5b4-7kf9mx"));
       }
       if (invitation) assert((await row.innerText()).includes("without guests"));
       await row.getByRole("button",{name:invitation ? "Create, then open in Calendar" : "Create event",exact:true}).click();
@@ -1915,6 +1923,14 @@ async function main() {
       bridge.invoke = async (cmd,args) => {
         if (cmd !== "meeting_calendar_review") return invoke(cmd,args);
         window.approvals.push([args.action,args.revision]);
+        if (window.joint) {
+          const call = {...before,location:"https://meet.richos.ceo/alex/tg5b4-7kf9mx"};
+          const after = proposal.action === "cancel" ? call :
+            {...event,title:"Packaging review",location:call.location};
+          return {proposal:{...proposal,before:call,event:after,richmeet:{link:call.location}},
+            revision:"joint",stage:args.action === "show" ? "review" :
+              args.action === "decline" ? "declined" : window.joint};
+        }
         if (args.action === "decline") return {proposal,stage:"declined"};
         if (args.action === "approve" && args.revision === "old") {
           return {proposal:{...proposal,before:{...before,location:"Room B"},event:{...event,location:"Room B"}},stage:"stale",revision:"new"};
@@ -1963,7 +1979,43 @@ async function main() {
       await row.getByText("Nothing changed.",{exact:true}).waitFor();
       assertEqual(await row.locator("button").count(),0);
     }
-    await page.evaluate(()=>window.calendarFixture("read-only"));
+    const joint = async (result,action="cancel") => {
+      await page.evaluate(([stage,kind])=>{
+        window.joint = stage;
+        window.approvals = [];
+        window.calendarFixture("c".repeat(64),kind);
+      },[result,action]);
+      await row.getByText(action === "cancel" ? /This cancels the RichMeet call/ : /This changes both/).waitFor();
+      assertEqual(await page.evaluate(()=>window.approvals),[["show",null]]);
+    };
+    for (const [kind,no] of [["cancel","Keep event"],["edit","Don’t change"]]) {
+      await joint("ready",kind);
+      await row.getByRole("button",{name:no}).click();
+      await row.getByText("The RichMeet call and calendar event are unchanged.").waitFor();
+      assertEqual(await page.evaluate(()=>window.approvals),[["show",null],["decline","joint"]]);
+      assertEqual(await row.locator(".is-now").count(),0);
+    }
+    for (const [stage,detail,kind="cancel"] of [
+      ["ready","The RichMeet call is canceled."],
+      ["call-unconfirmed","I left the calendar event alone."],
+      ["calendar-failed","The calendar change failed."],
+      ["calendar-unconfirmed","I couldn’t confirm the calendar change."],
+      ["uncertain","Check the RichMeet call and Google Calendar"],
+      ["rename-only","Renamed the RichMeet call to Packaging review.","edit"],
+      ["call-conflict","Review the opening first.","edit"],
+      ["ready","The RichMeet call is updated.","edit"]
+    ]) {
+      await joint(stage,kind);
+      await row.getByRole("button",{name:kind === "cancel" ? "Cancel event" : "Save changes"}).click();
+      await row.getByText(detail,{exact:false}).first().waitFor();
+      assertEqual(await page.evaluate(()=>window.approvals),[["show",null],["approve","joint"]]);
+      assertEqual(await row.locator("button").count(),0);
+      if (stage !== "ready") {
+        assert(!(await row.innerText()).includes("Nothing changed."),"a partial write must not look like a refusal");
+        assertEqual(await row.locator(".is-now").count(),0);
+      }
+    }
+    await page.evaluate(()=>{window.joint=null; window.calendarFixture("read-only");});
     await row.getByText("Open RichBrief settings",{exact:true}).click();
     await page.locator("#bp-calendar-access").waitFor();
     await page.close();
