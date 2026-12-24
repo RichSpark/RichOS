@@ -252,6 +252,51 @@ final class CaptureBarDesignTests: XCTestCase {
         XCTAssertEqual(bar.gold, .save, "resizing keeps the button Space chose, and Space waited for the release")
     }
 
+    func testLiveDialogHintsReplaceDimensionsOnlyWhileChoosing() throws {
+        let dialog = CGRect(x: 590, y: 148, width: 260, height: 308)
+        let region = try canvas(mode: .region)
+        region.authenticationFrames = [dialog]
+        let instruction = "Press Shift-Return to set a corner"
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+        let width = (instruction as NSString).size(withAttributes: [.font: font]).width + 8
+        for _ in 0..<2 {
+            XCTAssertEqual(region.guideText, instruction)
+            XCTAssertGreaterThanOrEqual(region.lensAndReadout.label.width, width)
+            XCTAssertFalse(region.lensAndReadout.label.intersects(dialog))
+            XCTAssertTrue(region.handleKey(try key(46, "m")))
+        }
+        XCTAssertTrue(region.handleKey(try key(36, "\r", .shift)))
+        XCTAssertEqual(region.guideText, instruction)
+        XCTAssertTrue(region.handleKey(try key(124, "")))
+        XCTAssertTrue(region.handleKey(try key(125, "")))
+        XCTAssertTrue(region.handleKey(try key(36, "\r", .shift)))
+        XCTAssertEqual(region.guideText, "1 × 1 px")
+
+        let window = try canvas(mode: .window)
+        window.authenticationFrames = [dialog]
+        window.updateTarget(dialog, description: "260 × 308 px", locked: false)
+        XCTAssertEqual(window.guideText, "Press Return to capture")
+        var choices = 0
+        window.chooseTarget = { _ in choices += 1 }
+        XCTAssertTrue(window.handleKey(try key(36, "\r")))
+        XCTAssertEqual(choices, 1)
+        window.updateTarget(dialog, description: "260 × 308 px", locked: true)
+        XCTAssertEqual(window.guideText, "260 × 308 px")
+        window.updateTarget(CGRect(x: 50, y: 50, width: 260, height: 308), description: "260 × 308 px", locked: false)
+        XCTAssertEqual(window.guideText, "260 × 308 px")
+    }
+
+    func testAuthenticationDialogCannotHideWindowOutlineOrLens() throws {
+        let canvas = try canvas(mode: .region)
+        let dialog = CGRect(x: 590, y: 148, width: 260, height: 308)
+        canvas.authenticationFrames = [dialog]
+        let outline = canvas.targetOutline(dialog)
+        XCTAssertTrue(outline.contains(dialog.insetBy(dx: -1, dy: -1)))
+        XCTAssertFalse(canvas.lensAndReadout.lens.intersects(dialog))
+        XCTAssertFalse(canvas.lensAndReadout.label.intersects(dialog))
+        XCTAssertTrue(canvas.bounds.contains(canvas.lensAndReadout.lens))
+    }
+
     func testTheAfterCaptureBarNeverCoversTheLensOrTheSize() throws {
         func mouse(_ canvas: CaptureCanvas, _ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: canvas.bounds.height - y), modifierFlags: [],
@@ -329,5 +374,117 @@ final class CaptureBarDesignTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(ratio(mark, ground), 3, "\(theme): \(name)")
             }
         }
+    }
+}
+
+@MainActor
+final class CaptureWindowTests: XCTestCase {
+    private func surface(_ id: CGWindowID, _ layer: Int, owner: String? = nil, width: CGFloat = 400) -> CaptureFrame.WindowSurface {
+        let rect = CGRect(x: -200, y: 120, width: width, height: 180)
+        let target = CaptureFrame.WindowTarget(id: id, frame: rect, pid: 42, name: nil, bundleID: owner)
+        return .init(target: target, layer: layer, hasTitle: false)
+    }
+
+    func testWindowsRemainInFrontToBackOrderAcrossLevels() {
+        // WindowServer can order authentication above numerically higher windows.
+        let windows = [surface(1, 1000, owner: "com.apple.SecurityAgent"),
+                       surface(2, 1000, owner: "com.apple.LocalAuthentication.UIAgent"),
+                       surface(3, 1601), surface(4, 8),
+                       surface(5, 3), surface(6, 3), surface(7, 0), surface(8, 0, width: 23),
+                       surface(9, 25), surface(10, 2006, owner: "com.apple.dock")]
+        XCTAssertEqual(CaptureFrame.selectable(windows, pins: [6]).map(\.id), [1, 2, 3, 4, 5, 6, 7, 9])
+    }
+
+    func testFloatingInspectorKeepsItsAppActiveWithoutChangingPinsOrDocuments() {
+        let windows = [surface(1, 3), surface(2, 3), surface(3, 0)]
+        let targets = CaptureFrame.selectable(windows, pins: [2])
+        XCTAssertEqual(targets.map(\.mayHideOnDeactivate), [true, false, false])
+    }
+
+    func testFreezeQuickAccessBeforeKeyLossAndKeepItInItsDocument() {
+        let panel = surface(1, 3)
+        let document = CaptureFrame.WindowSurface(target: surface(2, 0).target, layer: 0, hasTitle: true)
+        func frozen(_ rows: [CaptureFrame.WindowSurface], pins: Set<CGWindowID> = []) -> Set<CGWindowID> {
+            let targets = CaptureFrame.selectable(rows, pins: pins)
+            let scene = CaptureFrame.windowScene(rows, targets: targets, menuOwner: nil, screens: [], pointer: .zero)
+            return Set(scene.groups.filter { $0.value.hasTransient }.keys)
+        }
+        XCTAssertEqual(frozen([panel]), [1])
+        XCTAssertEqual(frozen([panel, document]), [1, 2])
+        XCTAssertEqual(frozen([surface(3, 1000), surface(4, 8)]), [3, 4])
+        XCTAssertTrue(frozen([document]).isEmpty)
+        XCTAssertTrue(frozen([panel], pins: [1]).isEmpty)
+    }
+
+    func testFrozenWindowCropsOnlyVisiblePixelsAcrossDisplays() throws {
+        func display(_ x: CGFloat, _ scale: Int, _ color: CGColor) throws -> CaptureFrame.DisplayImage {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 100 * scale, height: 80 * scale,
+                                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(color)
+            context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+            return .init(frame: CGRect(x: x, y: 10, width: 100, height: 80), image: try XCTUnwrap(context.makeImage()))
+        }
+        let displays = try [display(-100, 1, NSColor.red.cgColor), display(0, 2, NSColor.blue.cgColor)]
+        let inside = CGRect(x: 10, y: 20, width: 30, height: 18)
+        let panel = try XCTUnwrap(CaptureFrame.frozenWindow(in: inside, displays: displays, scale: 2))
+        XCTAssertEqual(panel.frame, inside)
+        XCTAssertEqual(panel.image.width, 60)
+        XCTAssertEqual(panel.image.height, 36)
+        let across = CGRect(x: -20, y: 5, width: 50, height: 25)
+        let clipped = try XCTUnwrap(CaptureFrame.frozenWindow(in: across, displays: displays, scale: 2))
+        XCTAssertEqual(clipped.frame, CGRect(x: -20, y: 10, width: 50, height: 20))
+        XCTAssertEqual(clipped.image.width, 100)
+        XCTAssertEqual(clipped.image.height, 40)
+        let bitmap = NSBitmapImageRep(cgImage: clipped.image)
+        XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: 2, y: 10)).redComponent, 0.95)
+        XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: 98, y: 10)).blueComponent, 0.95)
+        XCTAssertNil(CaptureFrame.frozenWindow(in: inside.offsetBy(dx: 200, dy: 0), displays: displays, scale: 2))
+    }
+
+    func testTitledToolsCanShareSystemLevels() {
+        let levels = [20, 101, 103, 200]
+        let windows = levels.map { level in
+            let item = surface(CGWindowID(level), level, owner: "test.inspector")
+            return CaptureFrame.WindowSurface(target: item.target, layer: level, hasTitle: true)
+        }
+        XCTAssertEqual(CaptureFrame.selectable(windows, pins: []).map(\.id), [20, 101, 103, 200])
+    }
+
+    func testMenuAndHelpSurfacesStayOutOfTheWindowPicker() {
+        let excluded: [CGWindowLevelKey] = [.desktopWindow, .desktopIconWindow, .dockWindow, .mainMenuWindow,
+                                            .popUpMenuWindow, .helpWindow, .cursorWindow]
+        let levels = excluded.map { Int(CGWindowLevelForKey($0)) } + [Int(CGWindowLevelForKey(.overlayWindow)) + 1]
+        let windows = levels.enumerated().map { surface(CGWindowID($0.offset + 1), $0.element) }
+        XCTAssertTrue(CaptureFrame.selectable(windows, pins: []).isEmpty)
+    }
+
+    func testOnlyNotificationWindowsPresentBeforeCaptureAreEligible() {
+        let owner = "com.apple.UserNotificationCenter"
+        let prompts = CaptureFrame.Notifications(existing: [4])
+        let windows = [surface(5, 8, owner: owner), surface(4, 8, owner: owner), surface(6, 8)]
+        XCTAssertEqual(CaptureFrame.selectable(windows, pins: [], notifications: prompts).map(\.id), [4, 6])
+        XCTAssertFalse(prompts.excludes(4, owner: owner))
+        XCTAssertTrue(prompts.excludes(5, owner: owner))
+        XCTAssertFalse(prompts.excludes(5, owner: "another.app"))
+        XCTAssertFalse(prompts.pauses(visible: [4]))
+        XCTAssertTrue(prompts.pauses(visible: [4, 5]))
+        XCTAssertTrue(prompts.pauses(visible: []), "activation may precede publication of the window")
+        XCTAssertTrue(CaptureFrame.Notifications(existing: []).pauses(visible: [4]))
+    }
+
+    func testMenuBarItemsAreNotFloatingPanels() {
+        let bar = surface(1, 24)
+        let item = surface(2, 25, width: 30)
+        XCTAssertTrue(CaptureFrame.selectable([item, bar], pins: []).isEmpty)
+    }
+
+    func testCaptureLevelClearsDialogsAndFloatingPanels() {
+        let level = CaptureController.overlayLevel.rawValue
+        for layer in [3, 8, 1000, 1500, 1800] {
+            XCTAssertGreaterThan(level, layer)
+        }
+        XCTAssertLessThan(level, Int(CGWindowLevelForKey(.cursorWindow)))
     }
 }
