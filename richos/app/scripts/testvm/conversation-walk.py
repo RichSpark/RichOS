@@ -884,7 +884,7 @@ def main():
             if a.action and not actors(a, walk.began_ms):
                 ok = False
             if a.model:
-                found, why = app_model.problem(a.out / 'native-projects', a.model)
+                found, why = app_model.problem(a.out / 'native-projects', a.model, walk.records)
                 print('replies by model: ' + json.dumps(found) + (' - NOT RIGHT: ' + why if why else ''), flush=True)
                 ok = ok and not why
         finally:
