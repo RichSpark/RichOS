@@ -16,7 +16,7 @@
 //! - [`INSTRUCTIONS`]: the user's own standing instructions, created empty on first run.
 //! - [`ORCHESTRATION_CONFIG`]: the user's values for the engine's checks. The coordination
 //!   folder's generated config is that file plus the app's own keys ([`orchestration_config`]).
-//! - [`SETTINGS`]: the user's own environment additions, hooks and commit attribution, in
+//! - [`SETTINGS`]: the user's environment additions, hooks, compact windows and commit attribution, in
 //!   Claude Code's settings format ([`LeaseSettings`]).
 //!
 //! The user's teammates, the rest of what a terminal keeps in `.claude/agents`, already load
@@ -198,11 +198,15 @@ fn read_optional(path: &Path) -> Result<Option<String>, RuntimeError> {
     }
 }
 
+const COMPACT_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+
 /// **Names the app sets for itself on every lease**, which a user's environment never
 /// replaces: its own (`RICHOS_`, `LORO_`, `ECS_`), the Git names it sets, and which Claude
 /// account and settings a lease runs on (`CLAUDE`, `ANTHROPIC_`: the account in use is the
 /// app's choice, fill-first). `PATH` is composed, never replaced.
 pub fn app_owned(name: &str) -> bool {
+    // Claude Code gives this one user preference priority over all file settings.
+    if name == COMPACT_ENV { return false; }
     name == "PATH" || ["RICHOS_", "LORO_", "ECS_", "GIT_", "CLAUDE", "ANTHROPIC_"].iter().any(|prefix| name.starts_with(prefix))
 }
 
@@ -269,7 +273,7 @@ pub fn orchestration_config(folder: Option<&Path>, engine: &str, teams: &str) ->
 }
 
 /// **What the user's `settings.json` adds to a lease**: its `env` (strings only), its
-/// `hooks` and its commit and pull-request attribution ([`ATTRIBUTION`]), as Claude Code's own
+/// `hooks`, compact windows and commit and pull-request attribution ([`ATTRIBUTION`]), as Claude Code's own
 /// settings file would. Every other key is Claude Code's or the app's to set and is not read. A
 /// file that is not a JSON object is reported and adds nothing, as Claude Code itself skips a
 /// settings file it cannot parse.
@@ -277,6 +281,8 @@ pub fn orchestration_config(folder: Option<&Path>, engine: &str, teams: &str) ->
 pub struct LeaseSettings {
     pub env: BTreeMap<String, String>,
     pub hooks: Option<serde_json::Value>,
+    pub compact_window: Option<u64>,
+    pub model_windows: serde_json::Map<String, serde_json::Value>,
     /// The [`ATTRIBUTION`] keys the user set, as written: every lease's `--settings` carries
     /// them (`EngineProfile::lease_settings`).
     pub attribution: serde_json::Map<String, serde_json::Value>,
@@ -309,22 +315,43 @@ pub fn lease_settings(folder: &Path) -> Result<LeaseSettings, RuntimeError> {
     let env = value.get("env").and_then(|env| env.as_object()).map(|env| env.iter()
         .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_string()))).collect()).unwrap_or_default();
     let hooks = value.get("hooks").filter(|hooks| hooks.is_object()).cloned();
-    Ok(LeaseSettings { env, hooks, attribution: attribution_of(&value) })
+    let mut settings = LeaseSettings { env, hooks, attribution: attribution_of(&value), ..Default::default() };
+    settings.add_windows(&value);
+    Ok(settings)
 }
 
 impl LeaseSettings {
-    /// **The attribution the user set in the terminal, when the app's file sets none.**
-    /// `terminal` is the terminal's own user settings file (`settings.json` in the Claude folder
-    /// a terminal reads, `EngineProfile::prepare`), where a user who switched the co-author line
-    /// off did it. Only the [`ATTRIBUTION`] keys are taken, and only when the user's
-    /// `settings.json` in the app's folder sets neither: that file is the app's and wins. An
-    /// unreadable terminal file adds nothing.
-    pub fn with_terminal_attribution(mut self, terminal: &Path) -> Self {
-        if !self.attribution.is_empty() { return self; }
+    // Keep model IDs intact. Claude Code resolves the active model at use time,
+    // including a model change or a subagent on a different model.
+    fn add_windows(&mut self, value: &serde_json::Map<String, serde_json::Value>) {
+        let tokens = |v: &serde_json::Value| v.as_u64().filter(|n| *n >= 100_000);
+        if self.compact_window.is_none() {
+            self.compact_window = value.get("autoCompactWindow").and_then(tokens);
+        }
+        if let Some(models) = value.get("modelSettings").and_then(|v| v.as_object()) {
+            for (model, options) in models {
+                if let Some(window) = options.get("autoCompactWindow") {
+                    if tokens(window).is_some() || window == "auto" {
+                        self.model_windows.entry(model).or_insert_with(|| serde_json::json!({"autoCompactWindow": window}));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Import only attribution and window preferences from the user's Claude
+    /// settings. The central file wins when both supply the same preference.
+    pub fn with_terminal_settings(mut self, terminal: &Path) -> Self {
         match settings_object(terminal) {
-            Ok(Some(value)) => self.attribution = attribution_of(&value),
+            Ok(Some(value)) => {
+                if self.attribution.is_empty() { self.attribution = attribution_of(&value); }
+                self.add_windows(&value);
+                if let Some(window) = value.get("env").and_then(|env| env.get(COMPACT_ENV)).and_then(|v| v.as_str()) {
+                    self.env.entry(COMPACT_ENV.into()).or_insert_with(|| window.to_owned());
+                }
+            }
             Ok(None) => {}
-            Err(e) => eprintln!("[richos] the terminal's attribution setting was not read: {}", e.0),
+            Err(e) => eprintln!("[richos] the terminal's settings were not read: {}", e.0),
         }
         self
     }
