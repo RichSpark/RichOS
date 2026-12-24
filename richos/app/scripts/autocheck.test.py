@@ -117,6 +117,10 @@ if printf '%s\\n' "$paths" | grep -q 'claims'; then
     echo "  cd richos/app/ui/tests && node quick.js"
     echo "  cd richos/app/ui/tests && node heavy.js"
 fi
+if printf '%s\\n' "$paths" | grep -q 'inventory-input'; then
+    echo "  cd richos/app/ui/tests && node affordances.js"
+    echo "  cd richos/app && scripts/run-tests.sh --no-host-screen --only gui-boot-launch-lines.test.sh"
+fi
 if printf '%s\\n' "$paths" | grep -q 'state'; then
     echo "  cd richos/app && bash scripts/state.sh"
 fi
@@ -791,6 +795,37 @@ class Commit(Fixture):
         self.assertIn("node quick.js", self.tools())
         self.assertNotIn("node heavy.js", self.tools())
         self.assertEqual(self.recorded(), "")
+
+    def test_commit_checks_selected_inventories_without_a_browser_or_duration_history(self):
+        self.make()
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("richos/app/ui/tests/affordances.js", """
+            const fs = require("fs");
+            if (process.argv[2] !== "--inventory-only") throw Error("ran the browser suite");
+            if (fs.readFileSync("../../src/inventory-input", "utf8").includes("unclassified"))
+                throw Error("unclassified UI state");
+        """)
+        self.write("richos/app/scripts/gui-boot-launch-lines.py", """
+from pathlib import Path
+if "unlisted" in Path("src/inventory-input").read_text():
+    raise SystemExit("unlisted launch line")
+""")
+        path = "richos/app/src/inventory-input"
+        self.write(path, "unclassified")
+        self.git("add", "-A")
+        self.write(path, "unstaged correction")
+        out = self.git("commit", "-m", "unclassified", expect=1)
+        self.assertIn("unclassified UI state", out.stderr)
+        self.write(path, "unlisted")
+        self.git("add", "-A")
+        out = self.git("commit", "-m", "unlisted", expect=1)
+        self.assertIn("unlisted launch line", out.stderr)
+        self.write(path, "classified")
+        self.git("add", "-A")
+        out = self.git("commit", "-m", "accounted for")
+        self.assertIn("node affordances.js --inventory-only", out.stderr)
+        self.assertIn("python3 scripts/gui-boot-launch-lines.py", out.stderr)
+        self.assertNotIn("scripts/run-tests.sh --no-host-screen", out.stderr)
 
     def test_a_selected_check_that_is_fast_by_its_recorded_duration_refuses_the_commit(self):
         # 2026-10-09: a merge was refused at the end of a 25-minute gate by two checks of 3 and 4

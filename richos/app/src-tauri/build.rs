@@ -48,6 +48,7 @@ fn main() {
     check_icons(Path::new("tauri.conf.json"), Path::new("icons"));
     stage_frontend(Path::new("tauri.conf.json"), Path::new("../ui"));
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo::rerun-if-changed=../native/sound.h");
         println!("cargo::rerun-if-changed=../native/splash/player.m");
         cc::Build::new()
             .file("../native/splash/player.m")

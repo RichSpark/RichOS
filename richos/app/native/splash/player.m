@@ -1,6 +1,6 @@
 // Present the whole authored timeline in the app's own window.
 #import <AppKit/AppKit.h>
-#import <AudioToolbox/AudioToolbox.h>
+#import "../sound.h"
 #import <CoreAudio/HostTime.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
@@ -140,6 +140,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 @interface RichSplashCue : NSObject {
     RichSplashPCM _pcm;
     AudioUnit _unit;
+    SystemSoundID _sound;
 }
 @property(nonatomic, strong) AVAudioPCMBuffer *buffer;
 @property(nonatomic, strong) dispatch_queue_t queue;
@@ -170,7 +171,13 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 }
 
 - (void)prepare:(NSString *)path {
-    AVAudioFile *file = [[AVAudioFile alloc] initForReading:[NSURL fileURLWithPath:path] error:NULL];
+    NSURL *url = [NSURL fileURLWithPath:path];
+    if (richUseSystemSound()) {
+        _sound = richSystemSound(url);
+        if (_sound && self.report) self.report(SoundOutputReady);
+        return;
+    }
+    AVAudioFile *file = [[AVAudioFile alloc] initForReading:url error:NULL];
     if (file.length <= 0 || file.length > UINT32_MAX) return;
     AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat
                                                            frameCapacity:(AVAudioFrameCount)file.length];
@@ -201,6 +208,10 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 }
 
 - (void)clearOutput {
+    if (_sound) {
+        AudioServicesDisposeSystemSoundID(_sound);
+        _sound = 0;
+    }
     if (!_unit) return;
     AudioOutputUnitStop(_unit);
     AudioComponentInstanceDispose(_unit);
@@ -215,11 +226,24 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 - (void)playAt:(CMTime)time {
     atomic_store_explicit(&_pcm.start, CMClockConvertHostTimeToSystemUnits(time), memory_order_release);
     dispatch_async(self.queue, ^{
+        double lead = CMTimeGetSeconds(CMTimeSubtract(time, CMClockGetTime(CMClockGetHostTimeClock())));
+        if (self->_sound) {
+            if (self.report) self.report(SoundScheduled);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(lead, 0) * NSEC_PER_SEC)), self.queue, ^{
+                SystemSoundID sound = self->_sound;
+                if (!sound) return;
+                self->_sound = 0; // The completion owns it from here.
+                AudioServicesPlaySystemSoundWithCompletion(sound, ^{
+                    AudioServicesDisposeSystemSoundID(sound);
+                    if (self.report) self.report(SoundFinished);
+                });
+            });
+            return;
+        }
         if (!self->_unit) {
             if (self.report) self.report(SoundPrepareFailed);
             return;
         }
-        double lead = CMTimeGetSeconds(CMTimeSubtract(time, CMClockGetTime(CMClockGetHostTimeClock())));
         double duration = self.buffer.frameLength / self.buffer.format.sampleRate;
         if (self.report) self.report(SoundScheduled);
         // Leave the unit alive independently of the splash view through the

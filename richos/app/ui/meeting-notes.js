@@ -1809,7 +1809,7 @@
         } else state = apple ? "Saved on this Mac. Calendar syncs the change to " + service + "." :
           (outlook ? "Done in Outlook." : "Done on Google Calendar.") + (notify ? " " + who + " was asked to notify " + notify + "." : "");
       } else if (stage === "declined") {
-        lead("Nothing changed.");
+        lead(linked && cancel ? "You kept the event. No need to send a cancellation." : "Nothing changed.");
         state = linked ? "The RichMeet call and calendar event are unchanged." : "Not " + what + ". " + nobody;
       } else if (stage === "otheracct") {
         lead("Not " + what + ": RichBrief now uses " + other + " and this was for " + account + ".");

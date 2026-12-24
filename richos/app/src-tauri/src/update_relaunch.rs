@@ -81,6 +81,63 @@ pub fn spawn_helper(regular: bool) -> std::io::Result<()> {
         .map(|_| ())
 }
 
+// The running helper moves with the displaced bundle during publication. A direct
+// child inherits that bundle as its responsible path for macOS privacy prompts.
+// LaunchServices starts the installed app with its own identity and inherits our
+// environment. Preserve file-backed output too, including the update walk's log.
+fn relaunch_command(exe: &std::path::Path, app_args: &[OsString]) -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = crate::activation::bundle_root(exe) {
+        let mut open = std::process::Command::new("/usr/bin/open");
+        open.args(["-n", "-a"]).arg(bundle);
+        for (flag, fd) in [("--stdout", libc::STDOUT_FILENO), ("--stderr", libc::STDERR_FILENO)] {
+            if let Some(path) = regular_output_path(fd) {
+                open.arg(flag).arg(path);
+            }
+        }
+        if !app_args.is_empty() {
+            open.arg("--args").args(app_args);
+        }
+        return open;
+    }
+    let mut command = std::process::Command::new(exe);
+    command.args(app_args);
+    command
+}
+
+#[cfg(target_os = "macos")]
+fn regular_output_path(fd: libc::c_int) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut bytes = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most PATH_MAX bytes into this buffer.
+    if unsafe { libc::fcntl(fd, libc::F_GETPATH, bytes.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let path = std::ffi::CStr::from_bytes_until_nul(&bytes).ok()?;
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
+    path.is_file().then(|| path.to_owned())
+}
+
+fn relaunch(
+    exe: &std::path::Path,
+    app_args: &[OsString],
+    mut start: impl FnMut(std::process::Command) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let command = relaunch_command(exe, app_args);
+    let direct = command.get_program() == exe;
+    match start(command) {
+        Err(error) if !direct => {
+            // The old app has already quit. Prefer a direct launch with the old
+            // privacy attribution to leaving the user without a running app.
+            eprintln!("[richos] update relaunch: LaunchServices failed ({error}), starting RichOS directly");
+            let mut fallback = std::process::Command::new(exe);
+            fallback.args(app_args);
+            start(fallback)
+        }
+        result => result,
+    }
+}
+
 /// The helper itself. Runs first in `main`, before any lease, alert or runtime exists.
 /// Returns `None` when this process is not the helper.
 pub fn helper_main(compiled_version: &str) -> Option<i32> {
@@ -109,7 +166,19 @@ pub fn helper_main(compiled_version: &str) -> Option<i32> {
         let _ = compiled_version;
         // The publisher returns after releasing its locks. On a deferred publication
         // the normal startup path remains the recovery path.
-        std::process::Command::new(exe).args(&app_args).stdin(std::process::Stdio::null()).spawn()
+        relaunch(&exe, &app_args, |mut command| {
+            command.stdin(std::process::Stdio::null());
+            #[cfg(target_os = "macos")]
+            if command.get_program() == "/usr/bin/open" {
+                // Wait for the launch request only. Without -W, open returns as soon as
+                // LaunchServices accepts or rejects it.
+                let status = command.status()?;
+                return if status.success() { Ok(()) } else {
+                    Err(std::io::Error::other(format!("open failed with {status}")))
+                };
+            }
+            command.spawn().map(|_| ())
+        })
     }) {
         Ok(_) => 0,
         Err(error) => {
@@ -344,6 +413,51 @@ fn parent_pid() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn relaunch_gives_the_installed_app_its_own_launch_services_identity() {
+        use std::path::Path;
+        let bundle = Path::new("/Some Folder/RichOS.app");
+        let args = [OsString::from("--flag"), OsString::from("two words")];
+        let cmd = relaunch_command(&bundle.join("Contents/MacOS/richos-tauri"), &args);
+        assert_eq!(cmd.get_program(), "/usr/bin/open");
+        let sent: Vec<_> = cmd.get_args().collect();
+        assert_eq!(&sent[..3], &["-n", "-a", "/Some Folder/RichOS.app"]);
+        assert_eq!(&sent[sent.len() - 3..], &["--args", "--flag", "two words"]);
+        let plain = relaunch_command(Path::new("target/debug/richos-tauri"), &args);
+        assert_eq!(plain.get_program(), "target/debug/richos-tauri");
+        assert!(plain.get_args().eq(args.iter()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refused_launch_retries_the_installed_executable_once_with_original_arguments() {
+        let exe = std::path::Path::new("/Some Folder/RichOS.app/Contents/MacOS/richos-tauri");
+        let args = [OsString::from("--flag"), OsString::from("two words")];
+        let mut attempts = Vec::new();
+        relaunch(exe, &args, |command| {
+            attempts.push(command.get_program().to_owned());
+            if command.get_program() == "/usr/bin/open" {
+                return Err(std::io::Error::other("request refused"));
+            }
+            assert!(command.get_args().eq(args.iter()));
+            Ok(())
+        }).unwrap();
+        assert_eq!(attempts, [OsString::from("/usr/bin/open"), exe.as_os_str().to_owned()]);
+
+        let mut accepted = 0;
+        relaunch(exe, &args, |_| { accepted += 1; Ok(()) }).unwrap();
+        assert_eq!(accepted, 1);
+
+        let mut direct = 0;
+        let failure = relaunch(std::path::Path::new("target/debug/richos-tauri"), &args, |_| {
+            direct += 1;
+            Err(std::io::Error::other("cannot execute"))
+        });
+        assert!(failure.is_err());
+        assert_eq!(direct, 1);
+    }
 
     #[test]
     fn helper_arguments_round_trip_and_carry_the_apps_own_arguments() {

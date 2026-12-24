@@ -557,6 +557,7 @@
 [richos] turn interrupted [{}]: {}
 [richos] update ready and nothing is running: relaunching into {}
 [richos] update relaunch: RichOS did not quit, so nothing was started
+[richos] update relaunch: LaunchServices failed ({}), starting RichOS directly
 [richos] update relaunch: could not start RichOS again: {}
 [richos] update relaunch: could not start the helper: {}
 [richos] update remains deferred: {}

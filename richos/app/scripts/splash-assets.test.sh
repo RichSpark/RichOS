@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# run-tests: inputs richos/app/native/splash richos/app/ui/openings-catalog.js richos/app/src-tauri/tauri.conf.json
-# run-tests: covers richos/app/native/splash/packs.json richos/app/native/splash/player.m richos/app/native/splash/render.swift richos/app/native/splash/render-packs.sh richos/app/native/splash/write-still.m richos/app/native/splash/starter/midnight-suede.bar.json richos/app/native/splash/starter/ruled-standard.bar.json richos/app/native/splash/starter/midnight-suede.frame0.png richos/app/native/splash/starter/ruled-standard.frame0.png
+# run-tests: inputs richos/app/native/sound.h richos/app/native/splash richos/app/native/notifications/chat.m richos/app/ui/assets/sounds/two-note.wav richos/app/ui/openings-catalog.js richos/app/src-tauri/tauri.conf.json
+# run-tests: covers richos/app/native/sound.h richos/app/native/notifications/chat.m richos/app/native/splash/packs.json richos/app/native/splash/player.m richos/app/native/splash/render.swift richos/app/native/splash/render-packs.sh richos/app/native/splash/write-still.m richos/app/native/splash/starter/midnight-suede.bar.json richos/app/native/splash/starter/ruled-standard.bar.json richos/app/native/splash/starter/midnight-suede.frame0.png richos/app/native/splash/starter/ruled-standard.frame0.png
 set -euo pipefail
 app="$(cd "$(dirname "$0")/.." && pwd)"
 python3 - "$app" <<'PY'
@@ -49,10 +49,65 @@ if [ "$(uname -s)" = Darwin ]; then
     scratch="$(mktemp -d "${TMPDIR:?}/richos-splash-assets.XXXXXXXX")"
     trap 'rm -rf "$scratch"' EXIT
     xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -Wno-deprecated-declarations \
-        -framework AppKit -framework AVFoundation -framework AudioToolbox -framework CoreAudio \
+        -framework AppKit -framework UserNotifications -framework AVFoundation -framework AudioToolbox -framework CoreAudio \
         -framework CoreMedia -framework CoreVideo -framework ImageIO -framework QuartzCore -framework VideoToolbox \
         -I "$app/native/splash" -x objective-c -o "$scratch/prepare" - <<'C'
+#import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <AppKit/AppKit.h>
+#import <UserNotifications/UserNotifications.h>
+#import <CoreAudio/CoreAudio.h>
+#include <assert.h>
+
+// Never open a real device. Even construction of a playback unit can cause
+// macOS to ask for the microphone before the app has configured its buses.
+static int direct, systemSounds, nonUI;
+static BOOL duplex, refuseSound;
+static AVAuthorizationStatus micStatus = AVAuthorizationStatusNotDetermined;
+@interface FreshInstall : NSObject
+@end
+@implementation FreshInstall
++ (AVAuthorizationStatus)authorizationStatusForMediaType:(AVMediaType)type {
+    return micStatus;
+}
+@end
+#define AVCaptureDevice FreshInstall
+#define AudioComponentFindNext(prev, description) ((AudioComponent)1)
+#define AudioComponentInstanceNew(component, unit) (++direct, -1)
+static OSStatus defaultOutput(AudioObjectID object, const AudioObjectPropertyAddress *address, void *output) {
+    assert(object == kAudioObjectSystemObject && address->mSelector == kAudioHardwarePropertyDefaultOutputDevice);
+    *(AudioDeviceID *)output = 42;
+    return noErr;
+}
+static OSStatus inputStreams(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32 *size) {
+    assert(object == 42 && address->mSelector == kAudioDevicePropertyStreams);
+    assert(address->mScope == kAudioDevicePropertyScopeInput);
+    *size = duplex ? sizeof(AudioStreamID) : 0;
+    return noErr;
+}
+#define AudioObjectGetPropertyData(obj, addr, n, q, len, out) defaultOutput(obj, addr, out)
+#define AudioObjectGetPropertyDataSize(obj, addr, n, q, out) inputStreams(obj, addr, out)
+#define AudioServicesCreateSystemSoundID(url, sound) (++systemSounds, *(sound) = 57, refuseSound ? -1 : noErr)
+static OSStatus setProperty(UInt32 key, UInt32 size, const void *id, UInt32 bytes, const void *value) {
+    assert(key == kAudioServicesPropertyIsUISound && size == sizeof(SystemSoundID));
+    assert(*(const SystemSoundID *)id == 57 && bytes == sizeof(UInt32) && *(const UInt32 *)value == 0);
+    ++nonUI;
+    return noErr;
+}
+#define AudioServicesSetProperty setProperty
+#define AudioServicesPlaySystemSoundWithCompletion(sound, block) (block)()
+#define AudioServicesDisposeSystemSoundID(sound) ((void)0)
+@interface TestPlayer : AVAudioPlayer
+@end
+@implementation TestPlayer
++ (instancetype)alloc { ++direct; return nil; }
+@end
+#define AVAudioPlayer TestPlayer
 #import "player.m"
+#import "../notifications/chat.m"
+void richos_open_chat_notification(const char *thread) {}
+void richos_chat_clock_changed(void) {}
+void richos_chat_notification_observation(unsigned int event) {}
 #import <objc/runtime.h>
 #include <assert.h>
 #include <stddef.h>
@@ -205,6 +260,28 @@ static void missingStillIsKeptOnlyWhenAllowed(const char *movie, NSString *scrat
 
 int main(int argc, char **argv) {
     cueFollowsTheHostClock();
+    @autoreleasepool {
+        NSString *path = [NSBundle.mainBundle pathForResource:@"test" ofType:@"wav" inDirectory:@"ChatSounds"];
+        assert(path);
+        int failures = 0;
+        for (int test = 0; test < 5; ++test) {
+            duplex = test == 1 || test == 3 || test == 4;
+            micStatus = test == 2 || test == 3 ? AVAuthorizationStatusAuthorized : AVAuthorizationStatusNotDetermined;
+            refuseSound = test == 4;
+            direct = systemSounds = nonUI = 0;
+            RichSplashCue *cue = [RichSplashCue new];
+            [cue prepare:path];
+            [cue clearOutput];
+            richos_chat_answer_sound("test.wav");
+            // Both players take the same route. A failed service must never
+            // cause a retry through a device that could ask for the mic.
+            int expected = test == 1 || test == 4 ? 2 : 0;
+            fprintf(stderr, "duplex=%d decided=%d refused=%d direct=%d system=%d nonUI=%d\n",
+                    duplex, micStatus != AVAuthorizationStatusNotDetermined, refuseSound, direct, systemSounds, nonUI);
+            if (direct != 2 - expected || systemSounds != expected || nonUI != (refuseSound ? 0 : expected)) ++failures;
+        }
+        if (failures) return 1;
+    }
     NSString *scratch = [NSString stringWithUTF8String:argv[1]];
     for (int i = 2; i < argc; i++) {
         NSString *movie = [NSString stringWithUTF8String:argv[i]];
@@ -231,6 +308,8 @@ int main(int argc, char **argv) {
     puts("Every pack's first picture and its movie's first sample are its frame zero; a missing still is decoded, and kept only for a downloaded pack.");
 }
 C
+    mkdir -p "$scratch/ChatSounds"
+    cp "$app/ui/assets/sounds/two-note.wav" "$scratch/ChatSounds/test.wav"
     "$scratch/prepare" "$scratch" "$app/native/splash/starter/"{ruled-standard,midnight-suede}.mp4
     xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -Wno-deprecated-declarations \
         -I "$app/native/splash" -fsyntax-only "$app/native/splash/write-still.m"
