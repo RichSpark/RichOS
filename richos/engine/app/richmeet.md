@@ -40,11 +40,11 @@ A clear request to cancel, move or rename a meeting is the approval. Run `update
 
 Beside `match` send only what changes: `title`, `start` with `end` or `"cancel":true` alone. A move keeps the day and length the user did not mention. Run `list` first only when you don't know those or `match` cannot hold a clue, such as “next week”.
 
-Answer from the `stage` that comes back:
+Answer from the returned `stage`:
 
-- `review`: answer with only its `control`, which shows the card. Nothing has changed yet and the card reports the outcome, so never write that it has. Only above a cancellation may one sentence stand: when someone in `guests` who needs to know is not among the `eventGuests`, the user has to tell them once it is canceled.
+- `review`: answer with only its `control`, which shows the card. Nothing has changed yet and the card reports the outcome, so never write that it has. Above a cancellation add one sentence when someone in `guests` who needs to know is not among the `eventGuests`: the user has to tell them once it is canceled.
 - `updated`: say what the meeting is now and that nobody has been notified, after a rename too. The link stays the same. Mention the calendar only when the user asked for something in it. `event` says why it had no part.
-- `event-cannot-be-changed`: nothing has changed. Say why in plain words. `outside-window` is too far ahead to see in Apple Calendar, so there may be an event. `multiple-events` is several events with its link. Ask once whether to change only the meeting, with what the user then has to do in the calendar. After a yes, repeat the change with `"match":{"reference":"…"}` and `"onlyCall":true` and say again what is left to do.
+- `event-cannot-be-changed`: nothing has changed. Say why in plain words. `outside-window` means too far ahead to see in Apple Calendar, so there may be an event. `multiple-events` means several events with its link. Ask once whether to change only the meeting, with what the user then has to do in the calendar. After a yes, repeat the change with `"match":{"reference":"…"}` and `"onlyCall":true` and say again what is left to do.
 - `candidates`: nothing has changed. Several meetings fit or, with `"matched":false`, none does and these are all that are open. Ask which one they mean. Only when it can be no other, such as a title in nearly their words, repeat the change with only its `reference` in `match`. One on another day, at another time or with someone else is not theirs, even when it is the only one.
 - `refused`: say in plain words what stands in the way. A change that could not be confirmed or got no answer may still have been made. Before you say anything about it, run `list` for a cancellation and the same `update` again for a move or new name.
 
