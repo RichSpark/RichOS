@@ -120,6 +120,46 @@ async function run() {
     } finally { await page.evaluate(() => window.finishSwitch()); }
     await page.waitForFunction(() => mainView === "conversation" && activeThreadId === "ecs");
   }, {meetingNotes:{}});
+  await check("selection, scrolling and divider drags allow stream and header paints", async page => {
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    const held = [];
+    async function paint(label) {
+      held.push(await page.evaluate(label => {
+        const turn = {threadId:activeThreadId, entityId:timelineModel.entityId, turnId:"stream",
+          at:Date.now(), startedAt:Date.now(), status:"working"};
+        const message = {...turn, messageId:"answer", phase:"unknown", textDelta:label};
+        const api = window.__RICHOS_MOCK__;
+        api.emit("rich://turn-status", turn);
+        api.emit("rich://message-started", message);
+        api.emit("rich://message-delta", message);
+        flushRender();
+        threadRow(activeThreadId).display_title = label;
+        renderScopeHeader();
+        return [document.getElementById("messages").innerText.includes(label),
+          document.getElementById("scope-thread").textContent === label];
+      }, label));
+    }
+    // WebKit may draw a native scrollbar outside the DOM. Target its scroll
+    // container directly, then drive the actual dividers with the mouse.
+    for (const selector of ["#messages .tl-prose", "#conversation"]) {
+      const target = page.locator(selector).first();
+      const pointer = type => target.dispatchEvent(type, {pointerId:12, isPrimary:true, pointerType:"mouse", buttons:type === "pointerdown" ? 1 : 0});
+      await pointer("pointerdown");
+      try { await paint(selector === "#conversation" ? "Scrolling" : "Selecting"); }
+      finally { await pointer("pointerup"); }
+    }
+    for (const selector of ["#rail-resizer", "#op-resizer"]) {
+      if (selector === "#op-resizer") await page.click("#out-top");
+      await page.hover(selector);
+      await page.mouse.down();
+      try {
+        const r = await page.locator(selector).boundingBox();
+        await page.mouse.move(r.x + (selector === "#op-resizer" ? -30 : 30), r.y + r.height/2);
+        await paint(selector === "#op-resizer" ? "Output drag" : "Sidebar drag");
+      } finally { await page.mouse.up(); }
+    }
+    assertEqual(held, Array(4).fill([true,true]), "stream and header updated before each release");
+  });
   await check("RichBrief keeps call, search and filter controls on a chat refresh", async page => {
     await page.evaluate(() => {
       const api = window.RichBridge, invoke = api.invoke.bind(api);

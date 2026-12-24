@@ -608,7 +608,7 @@ const deferWhilePressed = (() => {
   let press;
   const pending = new Map();
   function begin(event) {
-    const target = event.target.closest?.("button, label, input, select, textarea, a, summary, [tabindex], [role=button], [role=option]");
+    const target = event.target.closest?.("button, label, input, select, textarea, a, summary, [role=button], [role=option], [role=listitem][tabindex]");
     press = { id: event.pointerId, target };
   }
   function release(event) {
