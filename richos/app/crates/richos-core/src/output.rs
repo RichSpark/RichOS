@@ -495,17 +495,19 @@ fn root_spellings(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
 
 #[derive(Clone, Default)]
 struct InternalRoots {
+    accounts: Vec<PathBuf>,
     private: Vec<PathBuf>,
     data: Vec<PathBuf>,
 }
 
-// Keep in step with app-evidence.py. Skills, commands, settings and other
-// user-authored files can share this account folder with the provider's state.
-const CLAUDE_STATE: &[&str] = &[
-    crate::claude_accounts::RECORDS, "sessions", "session-env", "todos", "tasks", "teams",
-    "state", "debug", "telemetry", "statsig", "cache", "backups", "file-history", "paste-cache",
-    "shell-snapshots", "history.jsonl", "stats-cache.json", ".credentials.json", ".claude.json",
-];
+// Keep in step with app-evidence.py. New engine and provider state is private
+// by default. These names apply only inside an actual account home.
+fn authored_configuration(relative: &Path) -> bool {
+    ["skills", "commands", "agents", "rules", "hooks", "output-styles"]
+        .iter().any(|dir| relative.starts_with(dir))
+        || ["settings.json", "settings.local.json", "CLAUDE.md", "CLAUDE.local.md", "keybindings.json", "statusline.sh"]
+            .iter().any(|file| relative == Path::new(file))
+}
 
 impl InternalRoots {
     fn for_data_dir(data: &Path) -> Self {
@@ -516,18 +518,22 @@ impl InternalRoots {
             private.push(home.join(".richos-coordination"));
             private.push(home.join(".claude.json"));
         }
-        accounts.dedup();
-        for account in accounts {
+        if let Some(home) = std::env::var_os("RICHOS_CLAUDE_HOME") {
+            accounts.push(PathBuf::from(home));
+        }
+        let accounts = root_spellings(accounts);
+        for account in &accounts {
             // Added accounts live under app data and link projects to the shared
             // records. Resolve that child too: the command witness uses real paths.
-            private.extend(CLAUDE_STATE.iter().map(|name| account.join(name)));
+            private.push(account.join(crate::claude_accounts::RECORDS));
         }
-        Self { private: root_spellings(private), data: root_spellings(vec![data.to_owned()]) }
+        Self { accounts, private: root_spellings(private), data: root_spellings(vec![data.to_owned()]) }
     }
 
     fn contains(&self, row: &WriteRow) -> bool {
         let internal = |path: &Path| {
             self.private.iter().any(|root| path.starts_with(root))
+                || self.accounts.iter().any(|root| path.strip_prefix(root).is_ok_and(|p| !authored_configuration(p)))
                 || self.data.iter().any(|root| {
                     // Attachment edits and copies are user files only in this chat.
                     // Witness (e) explicitly delivers app files such as meeting notes.
@@ -1850,6 +1856,22 @@ mod tests {
         }).collect();
         store.append("thr_out", &rows).unwrap();
         assert_eq!(store.read("thr_out").unwrap().rows, rows[..4]);
+    }
+
+    #[test]
+    fn output_followup_account_replays_only_user_authored_files() {
+        let dir = Dir::new("output-account");
+        let store = OutputStore::for_data_dir(&dir.0);
+        let account = crate::engine_profile::machine_claude_home().unwrap();
+        let authored = ["agents/editor.md", "hooks/check.sh", "rules/review.md", "settings.local.json",
+                        "output-styles/short.md", "keybindings.json", "CLAUDE.local.md"];
+        let internal = ["worker-events.jsonl", "teammate-idle-events.jsonl", "plans/p.md",
+                        "plugins/installed_plugins.json", "policy-limits.json", "future-state.json"];
+        let rows: Vec<_> = authored.iter().chain(&internal)
+            .map(|name| row(name, Some("turn"), &account.join(name).to_string_lossy()))
+            .collect();
+        store.append("thr_out", &rows).unwrap();
+        assert_eq!(store.read("thr_out").unwrap().rows, rows[..authored.len()]);
     }
 
     #[test]

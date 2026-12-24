@@ -87,12 +87,19 @@ def _excluded(path, excluded, allowed=()):
     return any(_under(path, root) for root in excluded)
 
 
-# Keep in step with output.rs. The rest of the account can contain user work.
-CLAUDE_STATE = (
-    "projects", "sessions", "session-env", "todos", "tasks", "teams",
-    "state", "debug", "telemetry", "statsig", "cache", "backups", "file-history", "paste-cache",
-    "shell-snapshots", "history.jsonl", "stats-cache.json", ".credentials.json", ".claude.json",
-)
+# Keep in step with output.rs. New engine logs and provider state are
+# private by default. This applies to account homes, never project folders.
+CLAUDE_AUTHOR_DIRS = ("skills", "commands", "agents", "rules", "hooks", "output-styles")
+CLAUDE_AUTHOR_FILES = ("settings.json", "settings.local.json", "CLAUDE.md", "CLAUDE.local.md",
+                       "keybindings.json", "statusline.sh")
+
+
+def _user_path(path, accounts, attachments):
+    for root in accounts:
+        if _under(path, root):
+            relative = os.path.relpath(path, root)
+            return relative in CLAUDE_AUTHOR_FILES or relative.partition("/")[0] in CLAUDE_AUTHOR_DIRS
+    return any(_under(path, root) for root in attachments)
 
 
 def _private_command_roots(payload, accounts):
@@ -111,9 +118,7 @@ def _private_command_roots(payload, accounts):
     home = os.path.expanduser("~")
     yield os.path.realpath(os.path.join(home, ".claude.json"))
     for account in accounts:
-        for name in CLAUDE_STATE:
-            path = os.path.join(account, name)
-            yield os.path.realpath(path) if os.path.islink(path) else path
+        yield os.path.realpath(os.path.join(account, "projects"))
     yield os.path.realpath(os.environ.get("CODEX_COORDINATION_ROOT") or os.path.join(home, ".richos-coordination"))
 
 
@@ -244,18 +249,18 @@ def _attachment_snapshots(cwd, command, roots, private):
     return {d: files for d in folders if (files := _snapshot(d)) is not None}
 
 
-def _named_user_files(cwd, command, roots, private):
+def _named_user_files(cwd, command, accounts, attachments, private):
     """Also keep explicit paths for account files and for folders over the cap."""
     found = {}
     for path in _command_paths(cwd, command):
-        if not path or not any(_under(path, root) for root in roots) or _excluded(path, private):
+        if not path or not _user_path(path, accounts, attachments) or _excluded(path, private):
             continue
         try:
             st = os.lstat(path)
         except OSError:
             continue
         real = os.path.realpath(path)
-        if stat.S_ISREG(st.st_mode) and any(_under(real, root) for root in roots) and not _excluded(real, private):
+        if stat.S_ISREG(st.st_mode) and _user_path(real, accounts, attachments) and not _excluded(real, private):
             found[real] = _stamp(st)
     return found
 
@@ -345,7 +350,7 @@ def _actor_file(commands, agent_id):
     return commands / "turn-lead.json"
 
 
-def witness_writes(payload, folder, excluded, allowed=(), named_roots=(), private=(), attachments=()):
+def witness_writes(payload, folder, excluded, allowed=(), accounts=(), private=(), attachments=()):
     """The rows witnesses (b) and (c) owe this callback, and the bookkeeping (c) needs.
     Runs under the evidence folder's lock, after the callback itself is kept."""
     event = payload.get("hook_event_name")
@@ -373,14 +378,14 @@ def witness_writes(payload, folder, excluded, allowed=(), named_roots=(), privat
             commands.mkdir(mode=0o700, exist_ok=True)
             _write_json(start, {"at_ns": time.time_ns(), "cwd": cwd, "agent_id": agent_id,
                                 "snapshots": _attachment_snapshots(cwd, command, attachments, private),
-                                "named": _named_user_files(cwd, command, named_roots, private)})
+                                "named": _named_user_files(cwd, command, accounts, attachments, private)})
         elif event in ("PostToolUse", "PostToolUseFailure"):
             began = _read_json(start)
             if isinstance(began, dict) and isinstance(began.get("at_ns"), int):
                 cwd = began.get("cwd") or cwd
                 dirs, files = candidates(cwd, command, excluded, allowed)
                 before = began.get("named", {})
-                named = {p: before.get(p) for p in _named_user_files(cwd, command, named_roots, private)}
+                named = {p: before.get(p) for p in _named_user_files(cwd, command, accounts, attachments, private)}
                 snapshots = began.get("snapshots", {})
                 for path, mtime in sorted(scan(dirs, files, began["at_ns"], excluded, allowed, named, snapshots).items()):
                     rows.append(_write_row(payload, path, "command", tool_use_id=tool_use_id, mtime_ns=mtime))
@@ -516,7 +521,7 @@ def capture(payload, state_root, app_data=None, worktrees=None):
         data = os.path.realpath(app_data) if app_data else None
         excluded = [os.path.realpath(root)] + ([data] if data else [])
         allowed = [os.path.realpath(worktrees)] if worktrees else []
-        named_roots, private, attachments = [], [], []
+        accounts, private, attachments = [], [], []
         try:
             if payload.get("tool_name") == "Bash" or payload.get("hook_event_name") in ("Stop", "SubagentStop"):
                 homes = (os.path.expanduser("~/.claude"), os.environ.get("CLAUDE_CONFIG_DIR"),
@@ -524,13 +529,13 @@ def capture(payload, state_root, app_data=None, worktrees=None):
                 accounts = {p for p in homes if p and os.path.isabs(p)}
                 resolved = {os.path.realpath(p) for p in accounts}
                 private = list(_private_command_roots(payload, resolved))
-                named_roots = list(accounts | resolved)
+                accounts |= resolved
                 if data:
                     attachments = [os.path.join(p, "attachments") for p in {data, os.fspath(app_data)}]
-                    named_roots.extend(attachments)
+                    excluded.extend(attachments)
                 excluded.extend(private)
-                excluded.extend(named_roots)
-            for row in witness_writes(payload, folder, excluded, allowed, named_roots, private, attachments):
+                excluded.extend(accounts)
+            for row in witness_writes(payload, folder, excluded, allowed, accounts, private, attachments):
                 append(folder / WRITES_FILE, row)
         except (OSError, ValueError, TypeError) as error:
             print(f"RichOS output witness skipped this callback: {error}", file=sys.stderr)

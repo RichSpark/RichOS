@@ -305,6 +305,32 @@ class OutputWitnessTests(unittest.TestCase):
                       between=make)
         self.assertEqual(sorted(r["path"] for r in self.rows()), sorted([str(skill), str(settings)]))
 
+    def test_followup_account_rules_do_not_apply_to_a_projects_own_folder(self):
+        env = own_home(self.root)
+        project = self.work / ".claude"
+        project.mkdir()
+        path = project / "plans.md"
+        with patch.dict(os.environ, env):
+            self.bash("export", "generate > .claude/plans.md", between=lambda: path.write_text("project"))
+        self.assertEqual([r["path"] for r in self.rows()], [str(path)])
+
+    def test_followup_account_keeps_authored_files_only(self):
+        env = own_home(self.root)
+        account = Path(env["CLAUDE_CONFIG_DIR"])
+        authored = ["agents/editor.md", "rules/review.md", "output-styles/short.md", "hooks/check.sh",
+                    "settings.local.json", "keybindings.json", "CLAUDE.local.md"]
+        internal = ["worker-events.jsonl", "teammate-idle-events.jsonl", "plans/p.md",
+                    "plugins/installed_plugins.json", "policy-limits.json", "future-state.json"]
+        with patch.dict(os.environ, env):
+            for i, name in enumerate(authored + internal):
+                path = account / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                self.old(path)
+                command = f"cat ~/.claude/{name}" if name in internal else f"build -o ~/.claude/{name}"
+                self.bash(f"change{i}", command, between=lambda: path.write_text("changed"))
+            self.event("Stop")
+        self.assertCountEqual([r["path"] for r in self.rows()], [str(account / name) for name in authored] * 2)
+
     def test_review_a_read_of_home_state_is_not_output_when_claude_updates_it(self):
         env = own_home(self.root)
         state = Path(env["HOME"]) / ".claude.json"
