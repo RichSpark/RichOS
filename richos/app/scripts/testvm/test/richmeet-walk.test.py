@@ -639,6 +639,11 @@ class NothingLeftUp(unittest.TestCase):
                 with patch.object(update.richmeet_end, 'close', return_value={'meetings': meetings}):
                     self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
                                                asks=Mock(return_value=[])), code)
+            # The one asked for with --call-now is no surprise; it must be gone like any other.
+            for status, code in (('410', 0), ('200', 1)):
+                with patch.object(update.richmeet_end, 'close', return_value={'meetings': [{'name': update.CALL_NOW, 'status': status}]}):
+                    self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
+                                               asks=Mock(return_value=[])), code)
 
     def test_a_stop_during_the_ending_does_not_cut_it_short(self):
         code = ('import os, signal, sys; sys.path.insert(0, %r); import richmeet_end; richmeet_end.stoppable()\n'
