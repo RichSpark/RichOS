@@ -2,6 +2,23 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.17-nightly.20261224.175
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261224.175)
+
+- Changed canceling, moving or renaming a RichMeet call that is also in your calendar: one press on the calendar card now changes both the call and the event, while Keep event, Don't move or Don't change leaves both as they were
+- Changed canceling a RichMeet call when Rich can't change its calendar event: he now asks before he cancels the call and tells you what is left to do in your calendar
+- Changed renaming a RichMeet call that isn't in your calendar: Rich now does it right away instead of asking first
+- Improved setting up a RichMeet call: Rich uses the name you set in RichOS as the host's name instead of asking you for it, unless you give him another one
+- Improved canceling a RichMeet call because a guest can't make it: Rich no longer reminds you to tell that guest
+- Fixed web links in Rich's answers showing as raw text in a conversation on your Mac; once he finishes, you can click them to open the page in your browser
+- Fixed a finished reply being treated as cut off when you reached a Claude usage limit just as it ended, which could make Rich or Stu answer again
+- Fixed the switch from Fable to Opus not happening when you reached the Fable limit before RichOS had its first reading of your usage, if Switch automatically is on
+- Fixed a case where RichOS could restart for an update just after you opened a RichMeet call because it couldn't reach RichMeet; each call you open now gets its own extra minute for that check, starting with the next update after this one
+- Fixed the RichMeet link on the calendar card breaking in the middle of a word
+- Fixed the scroll bar of a wide table in Rich's answers sitting tight against the table's last row
+- [technical] Changed long conversations to be summarized automatically based on a 1-million-token window for Rich, Stu and their workers, unless your Claude Code settings name a different auto-compact window, which RichOS now follows
+
 ## 1.3.17-nightly.20261223.174
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261223.174)
