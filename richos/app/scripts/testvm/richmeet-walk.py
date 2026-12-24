@@ -508,6 +508,8 @@ def check_welcome(vm, meeting):
 
 
 class RichMeetWalk(conversation.ConversationWalk):
+    last_turn = None
+    lost_presses = ()  # presses that reached no control, each with its time
     routes = None  # the guest's ways to the internet while a step has them removed
 
     def __init__(self, a):
@@ -515,7 +517,7 @@ class RichMeetWalk(conversation.ConversationWalk):
         self.company = self.home + '/' + a.company
         self.plan = json.loads(a.plan.read_text())
         self.welcome = None
-        self.links, self.records, self.last_reply = {}, [], ''
+        self.links, self.records, self.last_reply, self.lost_presses = {}, [], '', []
         self.screen = self.payload + '/screen'
         self.engine = self.payload + '/engine'
         self.state = self.data + '/engine-state'
@@ -1041,8 +1043,9 @@ class RichMeetWalk(conversation.ConversationWalk):
     def card(self, item):
         label, shows = item['card'], item['shows']
         decline = label.startswith(('Keep ', 'Don’t ', "Don't "))
-        if HANDED_ON.fullmatch(self.last_reply.strip()):  # his team prepares the card and he comes back with it
-            self.rich_again()
+        if self.last_turn:
+            while not re.search('`brief-calendar [0-9a-f]{64}`', self.last_reply) and not asks(self.last_reply) and self.rich_again():
+                pass  # his team prepares the card and he comes back with it
         key, link, actions = self.calendar_review()
         prior = self.receipt_count(shows)
         if self.receipt(key) is not None or self.published():
@@ -1146,11 +1149,16 @@ class RichMeetWalk(conversation.ConversationWalk):
         self.wait_idle(self.a.within)
         try:
             self.ax('click', '--title', title, '--first')
-        except StepFailed as exc:  # -25202: the list was redrawn between finding the row and the press, so nothing was pressed
+        except StepFailed as exc:  # -25202: the control was gone by the press, as when the list is redrawn under it
             if 'AXError -25202' not in str(exc):
                 raise
-            time.sleep(2)
+            # A user would meet that as a press that does nothing: pictured, counted and said at the end, never hidden.
+            self.lost_presses.append({'at_ms': self.clock(), 'pressed': title})
+            self.shot('lost-press-%d.png' % len(self.lost_presses))
+            print('LOST PRESS %d on "%s" (accessibility press, not a mouse click); pressed again' % (len(self.lost_presses), title), flush=True)
             self.ax('click', '--title', title, '--first')
+            time.sleep(2)
+            return {'pressed': title, 'lost_presses': 1}
         time.sleep(2)
         return {'pressed': title}
 
@@ -1321,6 +1329,7 @@ def main():
         except errors as exc:
             print('SAFARI NOT QUIT: ' + str(exc)[:300], flush=True)
             ok = False
+        print('lost presses: %d' % len(walk.lost_presses), flush=True)
         try:
             print('screen frames: %d' % walk.pull_screen(), flush=True)
         except errors as exc:

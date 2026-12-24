@@ -646,16 +646,18 @@ class NothingLeftUp(unittest.TestCase):
                                                asks=Mock(return_value=[])), code)
 
     def test_the_call_made_before_the_update_must_be_only_renamed(self):
-        booked = {'link': LINK, 'title': update.KEPT_TITLE, 'guests': ['Priya Nair']}
+        booked = {'link': LINK, 'title': update.KEPT_TITLE, 'guests': ['Priya Nair'], 'start_at': 1, 'end_at': 2}
         renamed = {**booked, 'title': update.KEPT_NEW_TITLE, 'revision': True}
         for new, good in (([renamed], True), ([], False), ([{**renamed, 'title': 'Lobby'}], False), ([{**renamed, 'guests': ['Lena']}], False),
-                          ([{**renamed, 'link': LINK + 'x'}], False), ([{**renamed, 'revision': None}], False), ([renamed, renamed], False)):
+                          ([{**renamed, 'link': LINK + 'x'}], False), ([{**renamed, 'revision': None}], False), ([renamed, renamed], False),
+                          ([{**renamed, 'start_at': 3, 'end_at': 4}], False)):
             w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
             w.vm, w.a, w.call_links = 'vm', Mock(call_kept='Priya Nair'), {}
             after = {'a': booked, **{str(n): up for n, up in enumerate(new)}}
             stores = iter([{}, {}, {'a': booked}, {'a': booked}, after])
-            replies = iter(['Shall I create this meeting?', 'Your meeting link is ready. ' + LINK, 'It is now called that.'])
-            page = Mock(links_in=walk.links_in)
+            replies = iter(['**Sample check** with Priya Nair, 3:00–3:30 PM UTC. Shall I create this meeting?',
+                            'Your meeting link is ready. ' + LINK, 'It is now called that.'])
+            page = Mock(links_in=walk.links_in, review_problem=walk.review_problem)
             with patch.multiple(w, richmeet_page=lambda: page, store=lambda _: next(stores), new_conversation=Mock(), open_kept=Mock(), shot=Mock(),
                                 ask=lambda words, name: {'asked': words, 'reply': next(replies)},
                                 offers_join=Mock(return_value={'text': update.KEPT_NEW_TITLE})):
@@ -1257,10 +1259,11 @@ class InTheApp(unittest.TestCase):
         for why, presses in (('AXPress failed (AXError -25202)', 2), ('AXPress failed (AXError -25204)', 1)):
             w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
             w.a, w.wait_for, w.wait_idle = Mock(company='Acme', within=1), Mock(), Mock()
-            w.ax = Mock(side_effect=[walk.StepFailed(why), []])
+            w.ax, w.shot, w.clock, w.lost_presses = Mock(side_effect=[walk.StepFailed(why), []]), Mock(), lambda: 7, []
             with patch.object(walk.time, 'sleep'):
                 if presses == 2:
-                    self.assertEqual(w.new_chat(), {'pressed': 'New chat in Acme'})
+                    self.assertEqual(w.new_chat(), {'pressed': 'New chat in Acme', 'lost_presses': 1})
+                    self.assertEqual(w.lost_presses, [{'at_ms': 7, 'pressed': 'New chat in Acme'}])
                 else:
                     self.assertRaises(walk.StepFailed, w.new_chat)
             self.assertEqual(w.ax.call_count, presses)

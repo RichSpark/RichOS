@@ -59,7 +59,7 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
 --call-kept GUEST makes one scheduled call in the previous build (asked for in `before`, with "Yes, please." to the
 review) and runs one more step right after `engine`:
   call_kept the first message after the update, in a new conversation: "Rename my call with GUEST to Lobby
-            furniture review.": the same link carries exactly that title and the same guest, and its page
+            furniture review.": the same link carries exactly that title, the same guest and time, and its page
             in Safari shows the new title and offers Join. The walk cancels the call at its end
 
 --microphone runs one more step after `engine`. The guest gets a sound output that is also an input
@@ -632,6 +632,9 @@ done
                          % (self.a.call_kept, KEPT_TITLE), 'call-kept-asked')
         if self.store(page_of).keys() - before.keys():
             raise StepFailed('Rich published the call before the yes')
+        why = page_of.review_problem(asked['reply'], {'shown': [self.a.call_kept, KEPT_TITLE], 'times': ['3:00 pm', '3:30 pm']})
+        if why:
+            raise StepFailed('no yes was sent: ' + why)
         booked = self.ask('Yes, please.', 'call-kept-booked')
         self.one_new_call(page_of, before, booked['reply'], CALL_KEPT, {'guests': [self.a.call_kept], 'title': KEPT_TITLE})
         return [self.hide(asked), self.hide(booked)]
@@ -642,8 +645,9 @@ done
         self.new_conversation()
         row = self.ask('Rename my call with %s to %s.' % (self.a.call_kept.split()[0], KEPT_NEW_TITLE), 'call-kept-renamed')
         new = [up for ref, up in self.store(page_of).items() if ref not in before]
-        if [(up.get('link'), up.get('title'), up.get('guests'), up.get('revision')) for up in new] != [
-                (link, KEPT_NEW_TITLE, [self.a.call_kept], True)]:
+        when = next(((up.get('start_at'), up.get('end_at')) for up in before.values() if up.get('link') == link), None)
+        if [(up.get('link'), up.get('title'), up.get('guests'), up.get('revision'), (up.get('start_at'), up.get('end_at'))) for up in new] != [
+                (link, KEPT_NEW_TITLE, [self.a.call_kept], True, when)]:
             raise StepFailed('the call made before the update was not just renamed; Rich wrote: ' + self.hide(row)['reply'][-400:])
         page = self.offers_join(page_of, link, KEPT_NEW_TITLE)
         self.shot('call-kept-guest-page.png')
