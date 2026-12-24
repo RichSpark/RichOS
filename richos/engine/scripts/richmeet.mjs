@@ -291,7 +291,7 @@ export async function meeting(action, input, send = request, open = invoke, prev
   if (action === 'diagnostics') return {version:2, recent:history(dir)}
   check(actions.includes(action))
   const start = performance.now()
-  let stage = action, outcome = 'ok', failure
+  let stage = action, outcome = 'ok', failure, reference
   try {
     if (action === 'update') {
       const mark = name => { stage = name }
@@ -299,9 +299,22 @@ export async function meeting(action, input, send = request, open = invoke, prev
         mark(name)
         return meeting(name,data,send,open,preview)
       }
-      const result = await update(input,client,dir,calendarOptions,mark)
+      const requested = updateRequest(input)
+      const {meetings} = await client('list',{})
+      check(meetings.length,'No active meetings on this Mac.')
+      const matches = meetings.filter(requested.fits)
+      if (matches.length !== 1) {
+        mark('candidates')
+        const candidates = matches.length ? matches : meetings
+        return {stage:'candidates',meetings:candidates.map(({reference,title,guests,start,end})=>
+          ({reference,title,guests,start,end}))}
+      }
+      const [call] = matches
+      check(call.link && valid(call.reference))
+      reference = call.reference
+      const result = await update(call,requested,client,dir,calendarOptions,mark)
       if (['refused','event-cannot-be-changed'].includes(result.stage)) outcome = 'refused'
-      return result
+      return {...result,reference}
     }
     return await run(action,input,async (name,data) => {
       stage = name
@@ -315,7 +328,7 @@ export async function meeting(action, input, send = request, open = invoke, prev
     else if (failures.includes(error?.failure)) failure=error.failure
     else if (error?.name==='TimeoutError') failure='timeout'
     else if (error instanceof TypeError && error.message==='fetch failed') failure='network'
-    if (action === 'update') return {stage:'refused',reason:error instanceof Refusal ? error.message :
+    if (action === 'update') return {stage:'refused',...(reference && {reference}),reason:error instanceof Refusal ? error.message :
       'Could not verify the meeting or calendar. Check the current state before retrying.'}
     throw error
   } finally {
@@ -389,19 +402,7 @@ function updateRequest(input) {
   return {fits:callMatcher(match),changes,onlyCall}
 }
 
-async function update(input,client,dir,options,mark) {
-  const {fits,changes,onlyCall} = updateRequest(input)
-  const {meetings} = await client('list',{})
-  check(meetings.length,'No active meetings on this Mac.')
-  const matches = meetings.filter(fits)
-  if (matches.length !== 1) {
-    mark('candidates')
-    const candidates = matches.length ? matches : meetings
-    return {stage:'candidates',meetings:candidates.map(({reference,title,guests,start,end})=>
-      ({reference,title,guests,start,end}))}
-  }
-  const [call] = matches
-  check(call.link && valid(call.reference))
+async function update(call,{changes,onlyCall},client,dir,options,mark) {
   // The bundled engine carries the service under service/, the checkout beside engine/.
   const base = existsSync(new URL('../service/',import.meta.url)) ? '../service/' : '../../'
   const workspace = new URL(base+'tools/richos-service/lib/workspace/',import.meta.url)
@@ -419,7 +420,15 @@ async function update(input,client,dir,options,mark) {
     event = result.event
   }
   // Use the button's apply path, including draft protection and partial results.
-  const result = await changeCall(changes,call,client)
+  const result = await changeCall(changes,call,client,(error,renamed)=>{
+    // Only forward explicit refusals. Transport errors and lost replies
+    // still need the uncertainty handling below.
+    if (error?.failure === 'service') return
+    if (error instanceof Refusal || ['request','permission','rate_limit'].includes(error?.failure)) {
+      const reason = (renamed ? 'The meeting was renamed. ' : '') + error.message
+      throw Object.assign(new Refusal(reason),{failure:error.failure})
+    }
+  })
   if (result === 'call-running') throw running()
   check(result !== 'call-conflict','There are unapproved browser edits. Nothing changed.')
   check(result !== 'rename-only','The meeting was renamed. The move could not be confirmed. Check the meeting before retrying.')

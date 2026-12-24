@@ -47,6 +47,7 @@ function fixture(vendor, {days=2, crowded=false, guests=[], organizer=true, writ
     if (op === 'details') return {version:2,final:read().final,draft,
       cards:{host:{name:record.host,title:read().title},a:{name:'Lee Park'}}};
     if (op==='cancel' && fail==='running') throw Object.assign(Error(),{code:'RICHMEET_IN_PROGRESS'});
+    if (op==='move' && fail==='limit') throw Object.assign(Error('Choose an end date within 18 months.'),{failure:'request'});
     if (op==='move' && fail==='lost') throw new TypeError('fetch failed');
     writes.push(op);
     if (op==='publish') return {path:new URL(link).pathname};
@@ -89,6 +90,7 @@ function fixture(vendor, {days=2, crowded=false, guests=[], organizer=true, writ
       const to = Date.parse(query.get(outlook?'endDateTime':'timeMax'));
       ranges.push([from,to]);
       const rows = from<end && to>start ? [event] : [];
+      if (fail==='duplicate' && rows.length) rows.push({...event,id:'duplicate'});
       if (crowded) for (let i=1;i<=100;i++) {
         const at = start-i*60000;
         if (at+60000>from && at<to) rows.unshift({...event,id:'before'+i,location:'Room',start:time(at),end:time(at+60000)});
@@ -120,6 +122,7 @@ for (const vendor of ['google','outlook','apple']) test(vendor+' prepares a link
   const changes = cancel ? {cancel:true} : vendor==='apple' ? move : {title:'Studio',...move};
   const result = await f.update(changes);
   const card = f.review(result);
+  assert.equal(result.reference,reference);
   assert.equal(card.request.richmeet,link);
   assert.equal(card.proposal.richmeet.title,'Planning');
   assert.equal(card.request.action,cancel?'cancel':'edit');
@@ -136,6 +139,7 @@ for (const vendor of ['google','outlook','apple']) test(vendor+' prepares a link
 });
 
 for (const [vendor,options,reason] of [
+  ['apple',{days:100},'outside-window'],['google',{fail:'duplicate'},'multiple-events'],
   ['google',{writable:false},'read-only'],['apple',{guests:['lee@example.org']},'apple-guests'],
   ['outlook',{organizer:false},'other-organizer'],['google',{organizer:false},'other-organizer']
 ]) test(vendor+' '+reason+' waits for onlyCall',async()=>{
@@ -144,7 +148,7 @@ for (const [vendor,options,reason] of [
   assert.deepEqual(f.read(),f.record);
   assert.deepEqual(f.writes,[]);
   assert.deepEqual(await f.update({match:{reference},cancel:true,onlyCall:true}),
-    {stage:'updated',event:'only-call',canceled:true,guests:f.record.guests});
+    {stage:'updated',reference,event:'only-call',canceled:true,guests:f.record.guests});
   assert.deepEqual(f.writes,['cancel']);
 });
 
@@ -152,7 +156,7 @@ test('disconnected or no exact link applies only the requested changes',async()=
   for (const vendor of [undefined,'google']) {
     const f = fixture(vendor,{location:link+'x'});
     const result = await f.update({match:{link},title:'Studio',...move});
-    assert.deepEqual(result,{stage:'updated',event:vendor?'none':'no-calendar',meeting:{reference,link,title:'Studio',host:'Taylor',guests:['Lee Park'],
+    assert.deepEqual(result,{stage:'updated',reference,event:vendor?'none':'no-calendar',meeting:{reference,link,title:'Studio',host:'Taylor',guests:['Lee Park'],
       start:iso(Date.parse(move.start)),end:iso(Date.parse(move.end))}});
     assert.deepEqual(f.writes,['publish','move']);
   }
@@ -225,7 +229,7 @@ test('word matching returns only the fitting candidates, including title-only gu
 
 test('refuse running cancellation and preserve the call',async()=>{
   const f = fixture(undefined,{fail:'running'});
-  assert.deepEqual(await f.update({cancel:true}),{stage:'refused',reason:'The meeting is in progress. End it from the host page.'});
+  assert.deepEqual(await f.update({cancel:true}),{stage:'refused',reference,reason:'The meeting is in progress. End it from the host page.'});
   assert.deepEqual(f.read(),f.record);
   const {recent} = await meeting('diagnostics',{});
   assert.deepEqual(recent.at(-1).slice(1,4),['update','cancel','refused']);
@@ -236,7 +240,9 @@ test('refuse running cancellation and preserve the call',async()=>{
 test('incomplete reads, drafts and invalid requests do not authorize writes',async()=>{
   for (const fail of ['offline','incomplete','draft']) {
     const f = fixture('google',{fail,location:'Room',draft:true});
-    assert.equal((await f.update({title:'New'})).stage,'refused');
+    const refusal = await f.update({title:'New'});
+    assert.equal(refusal.stage,'refused');
+    assert.equal(refusal.reference,reference);
     assert.deepEqual(f.writes,[]);
   }
   const f = fixture();
@@ -252,6 +258,7 @@ test('never claim success if the move reply was lost after a rename',async()=>{
   const result = await f.update({title:'Studio',...move});
   assert.equal(result.stage,'refused');
   assert.match(result.reason,/renamed.*move/i);
+  assert.equal(result.reference,reference);
   assert.deepEqual(f.writes,['publish']);
 });
 
@@ -276,7 +283,18 @@ test('a linked cancellation still checks for a running call at approval',async()
 
 test('a complete second read with no link permits cancellation',async()=>{
   const f = fixture('google',{days:45,location:link+'?extra'});
-  assert.deepEqual(await f.update({match:{},cancel:true}),{stage:'updated',event:'none',canceled:true,guests:['Lee Park']});
+  assert.deepEqual(await f.update({match:{},cancel:true}),{stage:'updated',reference,event:'none',canceled:true,guests:['Lee Park']});
   assert.equal(f.ranges.length,2);
   assert.deepEqual(f.writes,['cancel']);
+});
+
+test('definite refusals retain their reason and any completed rename',async()=>{
+  for (const rename of [false,true]) {
+    const f = fixture(undefined,{fail:'limit'});
+    const result = await f.update(rename ? {...move,title:'Studio'} : move);
+    assert.equal(result.stage,'refused');
+    assert.equal(result.reason,(rename?'The meeting was renamed. ':'')+'Choose an end date within 18 months.');
+    assert.equal(result.reference,reference);
+    assert.deepEqual(f.writes,rename?['publish']:[]);
+  }
 });

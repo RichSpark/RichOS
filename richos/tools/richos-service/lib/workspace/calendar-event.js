@@ -199,6 +199,7 @@ export async function prepareCallUpdate(call, changes, options = {}) {
   const refused = {stage:'refused',reason:'Could not verify the calendar event. Nothing changed. Try again.'};
   if (!expected) return refused;
   if (expected.disconnected) return {event:'no-calendar'};
+  const blocked = reason => ({stage:'event-cannot-be-changed',reason,reference:call.reference});
   const pinned = {...options,expected};
   const seconds = ms => new Date(ms).toISOString().slice(0,19)+'Z';
   const list = (from,to) => calendarEvent({action:'list',start:seconds(from),end:seconds(to)},pinned);
@@ -212,18 +213,19 @@ export async function prepareCallUpdate(call, changes, options = {}) {
     // Overlap the original slot, excluding earlier events even on a busy day.
     // Older bookings only record the end. Never infer a start for the edit.
     page = await list(start,Math.min(start+31*day,end+1000));
+    if (page.stage === 'outside-window') return blocked(page.stage);
     if (page.stage !== 'ready') return refused;
     found = matches(page);
     if (!found.length && (page.more || end > start+31*day)) return refused;
   }
   if (!found.length) return {event:'none'};
-  if (found.length !== 1) return {stage:'refused',reason:'Several calendar events have this link. Nothing changed.'};
+  if (found.length !== 1) return blocked('multiple-events');
   const {id,etag,guests} = found[0];
   const result = await prepareCalendarEvent({...changes,id,etag,richmeet:call.link},pinned);
   if (result.stage === 'review') return changes.action === 'cancel'
     ? {...result,guests:call.guests ?? [],eventGuests:guests} : result;
   if (['read-only','unsupported','changed'].includes(result.stage)) {
-    return {stage:'event-cannot-be-changed',reason:result.reason ?? result.stage,reference:call.reference};
+    return blocked(result.reason ?? result.stage);
   }
   return refused;
 }

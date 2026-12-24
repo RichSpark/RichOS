@@ -233,6 +233,13 @@ try {
     const diagnosticRows=(await meeting('diagnostics',{})).recent
     assert.equal(diagnosticRows.at(-1)[5],'in_progress')
     assert.ok(diagnosticRows.some(r=>r[2]==='claim' && r[5]==='rate_limit'))
+    for (const [limit,reason] of [['minute','Too many requests. Try again in a minute.'],['ended','This meeting has ended.']]) {
+      globalThis.fetch=async url=>url.endsWith('/list') ? Response.json({active:['live']}) :
+        new Response(null,{status:429,headers:{'X-RichMeet-Limit':limit}})
+      const reference=fresh.reference
+      assert.deepEqual(await meeting('update',{match:{reference},cancel:true,onlyCall:true}),
+        {stage:'refused',reference,reason})
+    }
     const useKey=childProcess.execFileSync
     for(const [expected,code] of [['keychain',1],['keychain_timeout','ETIMEDOUT']]){
       childProcess.execFileSync=()=>{throw Object.assign(new Error('PRIVATE key detail'),{code})}
