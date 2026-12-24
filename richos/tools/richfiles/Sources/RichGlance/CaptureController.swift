@@ -813,23 +813,18 @@ final class CaptureController: NSObject, NSWindowDelegate {
                             fresh: Bool) async throws -> CaptureFrame.WindowImage {
         if !fresh {
             if let image = frozenWindows[target.id] { return image }
-            if windowGroups[target.id]?.hasTransient == true {
+            if let group = windowGroups[target.id], group.hasTransient {
                 let started = ProcessInfo.processInfo.systemUptime
                 let pending = pendingWindows.removeValue(forKey: target.id)
-                let desktopTop = primaryTop
-                let displays = surfaces.map { surface in
-                    let frame = surface.display.frame
-                    return CaptureFrame.DisplayImage(
-                        frame: CGRect(x: frame.minX, y: desktopTop - frame.maxY, width: frame.width, height: frame.height),
-                        image: surface.canvas.image
-                    )
-                }
+                let displays = frozenDisplays()
                 let captured = try? await pending?.image(displays: displays)
                 try Task.checkCancellation()
                 recordWindowComposite(since: started, expected: 1, actual: captured == nil ? 0 : 1)
-                if let captured {
-                    frozenWindows[target.id] = captured
-                    return captured
+                let fallback = captured == nil && group.includesElevated
+                    ? CaptureFrame.frozenWindow(in: group.frame, displays: displays, scale: display.scale) : nil
+                if let image = captured ?? fallback {
+                    frozenWindows[target.id] = image
+                    return image
                 }
             }
         }
@@ -844,7 +839,28 @@ final class CaptureController: NSObject, NSWindowDelegate {
             recordWindowComposite(since: started, expected: 1, actual: captured == nil ? 0 : 1)
             if let captured { return captured }
         }
-        return try await CaptureFrame.read(windowID: target.id, scale: display.scale, pointer: fresh && includesPointer)
+        do {
+            return try await CaptureFrame.read(windowID: target.id, scale: display.scale, pointer: fresh && includesPointer)
+        } catch {
+            // WindowServer does not distinguish a titled normal-level panel from
+            // a document. A hidden panel may have no live image left to request.
+            try Task.checkCancellation()
+            guard !fresh, let image = CaptureFrame.frozenWindow(in: target.frame, displays: frozenDisplays(),
+                                                               scale: display.scale) else { throw error }
+            frozenWindows[target.id] = image
+            return image
+        }
+    }
+
+    private func frozenDisplays() -> [CaptureFrame.DisplayImage] {
+        let desktopTop = primaryTop
+        return surfaces.map { surface in
+            let frame = surface.display.frame
+            return CaptureFrame.DisplayImage(
+                frame: CGRect(x: frame.minX, y: desktopTop - frame.maxY, width: frame.width, height: frame.height),
+                image: surface.canvas.image
+            )
+        }
     }
 
     private func drawPointer(on image: CGImage, at point: CGPoint, scale: CGFloat) -> CGImage {

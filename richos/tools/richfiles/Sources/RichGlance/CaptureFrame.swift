@@ -72,6 +72,7 @@ enum CaptureFrame {
         fileprivate let members: [WindowTarget]
         fileprivate let popups: [PopupSurface]
         let hasTransient: Bool
+        let includesElevated: Bool
 
         var frame: CGRect { members.reduce(CGRect.null) { $0.union($1.frame) }.integral }
     }
@@ -104,6 +105,29 @@ enum CaptureFrame {
                                                          y: CGFloat(image.height) / frame.height))
             return image.cropping(to: pixels.integral)
         }
+    }
+
+    // Only the visible part survives if the window was dismissed. Use the
+    // original display pixels, including the backdrop of translucent panels.
+    static func frozenWindow(in rect: CGRect, displays: [DisplayImage], scale: CGFloat) -> WindowImage? {
+        let parts = displays.compactMap { display -> (CGRect, CGImage)? in
+            let visible = rect.intersection(display.frame)
+            guard !visible.isEmpty, let pixels = display.crop(visible) else { return nil }
+            return (visible, pixels)
+        }
+        guard let first = parts.first else { return nil }
+        if parts.count == 1 {
+            return WindowImage(image: first.1, frame: first.0, scale: CGFloat(first.1.width) / first.0.width)
+        }
+        let frame = parts.reduce(CGRect.null) { $0.union($1.0) }
+        guard let context = bitmap(width: Int((frame.width * scale).rounded()),
+                                   height: Int((frame.height * scale).rounded())) else { return nil }
+        for (part, pixels) in parts {
+            context.draw(pixels, in: CGRect(x: (part.minX - frame.minX) * scale, y: (frame.maxY - part.maxY) * scale,
+                                            width: part.width * scale, height: part.height * scale))
+        }
+        guard let image = context.makeImage() else { return nil }
+        return WindowImage(image: image, frame: frame, scale: scale)
     }
 
     private static func visibleWindows() -> [WindowSurface] {
@@ -186,12 +210,18 @@ enum CaptureFrame {
     static func windowScene(menuOwner: pid_t?, notifications: Notifications) -> WindowScene {
         let surfaces = visibleWindows().filter { !notifications.excludes($0.target.id, owner: $0.target.bundleID) }
         let targets = selectable(surfaces, pins: pinIDs, notifications: notifications)
-        let targetIDs = Set(targets.map(\.id))
-        let popupLevel = NSWindow.Level.popUpMenu.rawValue
         let screens = NSScreen.screens
         let desktopTop = screens.first?.frame.maxY ?? 0
         let mouse = NSEvent.mouseLocation
         let pointer = CGPoint(x: mouse.x, y: desktopTop - mouse.y)
+        return windowScene(surfaces, targets: targets, menuOwner: menuOwner, screens: screens, pointer: pointer)
+    }
+
+    static func windowScene(_ surfaces: [WindowSurface], targets: [WindowTarget], menuOwner: pid_t?,
+                            screens: [NSScreen], pointer: CGPoint) -> WindowScene {
+        let targetIDs = Set(targets.map(\.id))
+        let popupLevel = NSWindow.Level.popUpMenu.rawValue
+        let desktopTop = screens.first?.frame.maxY ?? 0
         let popups = surfaces.filter {
             $0.layer == popupLevel && $0.target.pid == menuOwner && !targetIDs.contains($0.target.id)
         }.map(\.target)
@@ -273,6 +303,9 @@ enum CaptureFrame {
             }
         }
 
+        // Even a nonactivating selector takes the keyboard. Quick access panels
+        // can close then, so submit them and their composites with the display.
+        let elevated = Set(targets.filter(\.mayHideOnDeactivate).map(\.id))
         var groups: [CGWindowID: WindowGroup] = [:]
         for target in targets {
             // Independent windows must cover some of the selected window. The
@@ -281,10 +314,12 @@ enum CaptureFrame {
                 $0.pid == target.pid && !attached.contains($0.id) && overlap($0.frame, target.frame) > 0
             }
             let owned = companions[target.id] ?? []
-            if !overlapping.isEmpty || !owned.isEmpty {
+            let includesElevated = target.mayHideOnDeactivate || overlapping.contains { elevated.contains($0.id) }
+            let transient = !owned.isEmpty || includesElevated
+            if transient || !overlapping.isEmpty {
                 groups[target.id] = WindowGroup(members: [target] + overlapping + owned,
                                                 popups: owned.compactMap { popupSurfaces[$0.id] },
-                                                hasTransient: !owned.isEmpty)
+                                                hasTransient: transient, includesElevated: includesElevated)
             }
         }
         return WindowScene(targets: targets, groups: groups)
@@ -492,6 +527,11 @@ enum CaptureFrame {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == preferred.0.displayID
         }) else { throw Failure.displayUnavailable }
         let scale = screen.backingScaleFactor
+        if group.members.count == 1, let window = windows.first {
+            // A standalone panel needs one image, with no display mask or compositing pass.
+            let part = requestIsolated(window, frame: window.frame, scale: scale, pointer: pointer)
+            return PendingWindowImage(parts: [part], popups: [], scale: scale)
+        }
         let excluded = content.windows.filter { !ids.contains($0.windowID) && $0.isOnScreen }
         let capturePID = getpid()
         let captureApp = content.applications.first { $0.processID == capturePID }
@@ -504,7 +544,7 @@ enum CaptureFrame {
         let popups = group.popups.reversed().map { popup in
             let frame = popup.target.frame
             let snapshot = windows.first(where: { $0.windowID == popup.target.id }).map { window in
-                requestPopup(window, frame: frame, scale: scale)
+                requestIsolated(window, frame: frame, scale: scale, pointer: false)
             }
             return PopupPart(frame: frame, snapshot: snapshot, cornerRadius: popup.cornerRadius,
                              useDisplayColors: popup.useDisplayColors)
@@ -516,15 +556,15 @@ enum CaptureFrame {
         return PendingWindowImage(parts: requested, popups: popups, scale: scale)
     }
 
-    private static func requestPopup(_ popup: SCWindow, frame: CGRect, scale: CGFloat) -> WindowPart {
+    private static func requestIsolated(_ window: SCWindow, frame: CGRect, scale: CGFloat, pointer: Bool) -> WindowPart {
         let size = CGSize(width: (frame.width * scale).rounded(), height: (frame.height * scale).rounded())
-        let config = configuration(size: size, pointer: false)
+        let config = configuration(size: size, pointer: pointer)
         if #available(macOS 14.0, *) {
             config.ignoreShadowsSingleWindow = true
             config.ignoreGlobalClipSingleWindow = true
         }
         if #available(macOS 14.2, *) { config.includeChildWindows = false }
-        let filter = SCContentFilter(desktopIndependentWindow: popup)
+        let filter = SCContentFilter(desktopIndependentWindow: window)
         return WindowPart(frame: frame, colors: submit(filter: filter, config: config), shape: nil)
     }
 

@@ -401,6 +401,48 @@ final class CaptureWindowTests: XCTestCase {
         XCTAssertEqual(targets.map(\.mayHideOnDeactivate), [true, false, false])
     }
 
+    func testFreezeQuickAccessBeforeKeyLossAndKeepItInItsDocument() {
+        let panel = surface(1, 3)
+        let document = CaptureFrame.WindowSurface(target: surface(2, 0).target, layer: 0, hasTitle: true)
+        func frozen(_ rows: [CaptureFrame.WindowSurface], pins: Set<CGWindowID> = []) -> Set<CGWindowID> {
+            let targets = CaptureFrame.selectable(rows, pins: pins)
+            let scene = CaptureFrame.windowScene(rows, targets: targets, menuOwner: nil, screens: [], pointer: .zero)
+            return Set(scene.groups.filter { $0.value.hasTransient }.keys)
+        }
+        XCTAssertEqual(frozen([panel]), [1])
+        XCTAssertEqual(frozen([panel, document]), [1, 2])
+        XCTAssertEqual(frozen([surface(3, 1000), surface(4, 8)]), [3, 4])
+        XCTAssertTrue(frozen([document]).isEmpty)
+        XCTAssertTrue(frozen([panel], pins: [1]).isEmpty)
+    }
+
+    func testFrozenWindowCropsOnlyVisiblePixelsAcrossDisplays() throws {
+        func display(_ x: CGFloat, _ scale: Int, _ color: CGColor) throws -> CaptureFrame.DisplayImage {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 100 * scale, height: 80 * scale,
+                                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(color)
+            context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+            return .init(frame: CGRect(x: x, y: 10, width: 100, height: 80), image: try XCTUnwrap(context.makeImage()))
+        }
+        let displays = try [display(-100, 1, NSColor.red.cgColor), display(0, 2, NSColor.blue.cgColor)]
+        let inside = CGRect(x: 10, y: 20, width: 30, height: 18)
+        let panel = try XCTUnwrap(CaptureFrame.frozenWindow(in: inside, displays: displays, scale: 2))
+        XCTAssertEqual(panel.frame, inside)
+        XCTAssertEqual(panel.image.width, 60)
+        XCTAssertEqual(panel.image.height, 36)
+        let across = CGRect(x: -20, y: 5, width: 50, height: 25)
+        let clipped = try XCTUnwrap(CaptureFrame.frozenWindow(in: across, displays: displays, scale: 2))
+        XCTAssertEqual(clipped.frame, CGRect(x: -20, y: 10, width: 50, height: 20))
+        XCTAssertEqual(clipped.image.width, 100)
+        XCTAssertEqual(clipped.image.height, 40)
+        let bitmap = NSBitmapImageRep(cgImage: clipped.image)
+        XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: 2, y: 10)).redComponent, 0.95)
+        XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: 98, y: 10)).blueComponent, 0.95)
+        XCTAssertNil(CaptureFrame.frozenWindow(in: inside.offsetBy(dx: 200, dy: 0), displays: displays, scale: 2))
+    }
+
     func testTitledToolsCanShareSystemLevels() {
         let levels = [20, 101, 103, 200]
         let windows = levels.map { level in
