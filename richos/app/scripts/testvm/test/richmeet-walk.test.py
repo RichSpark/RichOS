@@ -654,7 +654,7 @@ class NothingLeftUp(unittest.TestCase):
             w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
             w.vm, w.a, w.call_links = 'vm', Mock(call_kept='Priya Nair'), {}
             after = {'a': booked, **{str(n): up for n, up in enumerate(new)}}
-            stores = iter([{}, {}, {'a': booked}, {'a': booked}, after])
+            stores = iter([{}, {}, {'a': booked}, {'a': booked}, {'a': booked}, after])
             replies = iter(['**Sample check** with Priya Nair, 3:00–3:30 PM UTC. Shall I create this meeting?',
                             'Your meeting link is ready. ' + LINK, 'It is now called that.'])
             page = Mock(links_in=walk.links_in, review_problem=walk.review_problem)
@@ -1274,7 +1274,7 @@ class InTheApp(unittest.TestCase):
         item = {'move': 'Move it to 4 pm.', 'link': 'call'}
         for came in (True, False):
             w = self.calendar_walk(before, after)
-            on_it = 'Got it. On it!' if came else 'On it!'
+            on_it = 'I’ll take care of that move.' if came else 'Got it. On it!'
             w.told = Mock(side_effect=lambda *_: setattr(w, 'last_reply', on_it) or {'reply': on_it})
             w.rich_again = Mock(side_effect=lambda: came and (setattr(w, 'last_reply', 'It is now at 4 pm.') or True))
             if came:

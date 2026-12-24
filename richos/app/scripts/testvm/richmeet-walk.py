@@ -266,7 +266,7 @@ def links_in(text):
     return list(dict.fromkeys(LINK.findall(text)))
 
 
-HANDED_ON = re.compile(r"(?:(?:Got it|Okay|Sure|Understood)[.,!] )?(On it|I['’]ll (check|investigate|look into it))[.!]?", re.I)
+HANDED_ON = re.compile(r"(?:(?:Got it|Okay|Sure|Understood)[.,!] )?(On it|I['’]ll [^.?!\n]+)[.!]?", re.I)  # a promise and nothing else
 
 
 def asks(reply):

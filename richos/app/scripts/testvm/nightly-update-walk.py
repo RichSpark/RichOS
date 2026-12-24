@@ -636,7 +636,8 @@ done
         if why:
             raise StepFailed('no yes was sent: ' + why)
         booked = self.ask('Yes, please.', 'call-kept-booked')
-        self.one_new_call(page_of, before, booked['reply'], CALL_KEPT, {'guests': [self.a.call_kept], 'title': KEPT_TITLE})
+        link = self.one_new_call(page_of, before, booked['reply'], CALL_KEPT, {'guests': [self.a.call_kept], 'title': KEPT_TITLE})
+        self.kept_when = next((up.get('start_at'), up.get('end_at')) for up in self.store(page_of).values() if up.get('link') == link)
         return [self.hide(asked), self.hide(booked)]
 
     def call_kept(self):
@@ -645,9 +646,8 @@ done
         self.new_conversation()
         row = self.ask('Rename my call with %s to %s.' % (self.a.call_kept.split()[0], KEPT_NEW_TITLE), 'call-kept-renamed')
         new = [up for ref, up in self.store(page_of).items() if ref not in before]
-        when = next(((up.get('start_at'), up.get('end_at')) for up in before.values() if up.get('link') == link), None)
         if [(up.get('link'), up.get('title'), up.get('guests'), up.get('revision'), (up.get('start_at'), up.get('end_at'))) for up in new] != [
-                (link, KEPT_NEW_TITLE, [self.a.call_kept], True, when)]:
+                (link, KEPT_NEW_TITLE, [self.a.call_kept], True, self.kept_when)]:  # as booked, before the update
             raise StepFailed('the call made before the update was not just renamed; Rich wrote: ' + self.hide(row)['reply'][-400:])
         page = self.offers_join(page_of, link, KEPT_NEW_TITLE)
         self.shot('call-kept-guest-page.png')
