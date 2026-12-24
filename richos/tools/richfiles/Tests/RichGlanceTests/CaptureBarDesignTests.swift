@@ -331,3 +331,44 @@ final class CaptureBarDesignTests: XCTestCase {
         }
     }
 }
+
+@MainActor
+final class CaptureWindowTests: XCTestCase {
+    private func surface(_ id: CGWindowID, _ layer: Int, owner: String? = nil, width: CGFloat = 400) -> CaptureFrame.WindowSurface {
+        let rect = CGRect(x: -200, y: 120, width: width, height: 180)
+        let target = CaptureFrame.WindowTarget(id: id, frame: rect, pid: 42, name: nil, bundleID: owner)
+        return .init(target: target, layer: layer, hasTitle: false)
+    }
+
+    func testWindowsRemainInFrontToBackOrderAcrossLevels() {
+        // WindowServer can order authentication above numerically higher windows.
+        let windows = [surface(1, 1000, owner: "com.apple.SecurityAgent"),
+                       surface(2, 1000, owner: "com.apple.LocalAuthentication.UIAgent"),
+                       surface(3, 1601), surface(4, 8),
+                       surface(5, 3), surface(6, 3), surface(7, 0), surface(8, 0, width: 23),
+                       surface(9, 25), surface(10, 2006, owner: "com.apple.dock")]
+        XCTAssertEqual(CaptureFrame.selectable(windows, pins: [6]).map(\.id), [1, 2, 3, 4, 5, 6, 7, 9])
+    }
+
+    func testMenuAndHelpSurfacesStayOutOfTheWindowPicker() {
+        let excluded: [CGWindowLevelKey] = [.desktopWindow, .desktopIconWindow, .dockWindow, .mainMenuWindow,
+                                            .popUpMenuWindow, .helpWindow, .cursorWindow]
+        let levels = excluded.map { Int(CGWindowLevelForKey($0)) } + [Int(CGWindowLevelForKey(.overlayWindow)) + 1]
+        let windows = levels.enumerated().map { surface(CGWindowID($0.offset + 1), $0.element) }
+        XCTAssertTrue(CaptureFrame.selectable(windows, pins: []).isEmpty)
+    }
+
+    func testMenuBarItemsAreNotFloatingPanels() {
+        let bar = surface(1, 24)
+        let item = surface(2, 25, width: 30)
+        XCTAssertTrue(CaptureFrame.selectable([item, bar], pins: []).isEmpty)
+    }
+
+    func testCaptureLevelClearsDialogsAndFloatingPanels() {
+        let level = CaptureController.overlayLevel.rawValue
+        for layer in [3, 8, 1000, 1500, 1800] {
+            XCTAssertGreaterThan(level, layer)
+        }
+        XCTAssertLessThan(level, Int(CGWindowLevelForKey(.cursorWindow)))
+    }
+}

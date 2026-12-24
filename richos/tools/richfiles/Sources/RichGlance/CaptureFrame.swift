@@ -31,9 +31,10 @@ enum CaptureFrame {
         let frame: CGRect
         let pid: pid_t
         let name: String?
+        var bundleID: String? = nil
     }
 
-    private struct WindowSurface {
+    struct WindowSurface {
         let target: WindowTarget
         let layer: Int
         let hasTitle: Bool
@@ -81,6 +82,7 @@ enum CaptureFrame {
         let excluded = Set(captureWindows.compactMap(windowID))
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
+        var owners: [pid_t: String] = [:]
         return rows.compactMap { row in
             guard let number = row[kCGWindowNumber as String] as? NSNumber, !excluded.contains(number.uint32Value),
                   let pid = row[kCGWindowOwnerPID as String] as? NSNumber,
@@ -92,8 +94,12 @@ enum CaptureFrame {
                   (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0 else { return nil }
             let name = (row[kCGWindowName as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let owner = row[kCGWindowOwnerName as String] as? String
-            let target = WindowTarget(id: number.uint32Value, frame: rect, pid: pid.int32Value,
-                                      name: name?.isEmpty == false ? name : owner)
+            let process = pid.int32Value
+            if layer.intValue != 0, owners[process] == nil {
+                owners[process] = NSRunningApplication(processIdentifier: process)?.bundleIdentifier ?? ""
+            }
+            let target = WindowTarget(id: number.uint32Value, frame: rect, pid: process,
+                                      name: name?.isEmpty == false ? name : owner, bundleID: owners[process])
             return WindowSurface(target: target, layer: layer.intValue, hasTitle: name?.isEmpty == false)
         }
     }
@@ -102,28 +108,45 @@ enum CaptureFrame {
         pid == getpid() && layer == NSWindow.Level.popUpMenu.rawValue
     }
 
-    private static func selectable(_ windows: [WindowSurface]) -> [WindowTarget] {
-        let pins = Set(NSApp.windows.compactMap { ($0 as? ScreenshotPin).flatMap(windowID) })
+    private static var pinIDs: Set<CGWindowID> {
+        Set(NSApp.windows.compactMap { ($0 as? ScreenshotPin).flatMap(windowID) })
+    }
+
+    // AppKit help tags use the level immediately above the overlay level.
+    private static let tooltipLevel = Int(CGWindowLevelForKey(.overlayWindow)) + 1
+    private static let helpLevel = Int(CGWindowLevelForKey(.helpWindow))
+    private static let menuBarLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
+    private static let cursorLevel = Int(CGWindowLevelForKey(.cursorWindow))
+
+    static func selectable(_ windows: [WindowSurface], pins: Set<CGWindowID>) -> [WindowTarget] {
+        let bars = windows.filter { $0.layer == menuBarLevel }.map(\.target.frame)
+        let excluded = [menuBarLevel, cursorLevel, tooltipLevel, helpLevel, NSWindow.Level.popUpMenu.rawValue,
+                        Int(CGWindowLevelForKey(.dockWindow)), Int(CGWindowLevelForKey(.backstopMenu))]
         return windows.compactMap { surface in
             let target = surface.target
-            guard surface.layer == 0 || pins.contains(target.id),
-                  target.frame.width >= 24, target.frame.height >= 24 else { return nil }
+            guard target.frame.width >= 24, target.frame.height >= 24 else { return nil }
+            if surface.layer == 0 || pins.contains(target.id) { return target }
+            // The Dock also owns a display-sized wallpaper surface above the screen saver.
+            guard target.bundleID != "com.apple.dock", target.bundleID != "com.apple.UserNotificationCenter",
+                  surface.layer > Int(CGWindowLevelForKey(.desktopIconWindow)),
+                  !excluded.contains(surface.layer) else { return nil }
+            // Status items share a level with real floating panels.
+            if surface.layer == NSWindow.Level.statusBar.rawValue, bars.contains(where: { $0.contains(target.frame) }) {
+                return nil
+            }
             return target
         }
     }
 
     static func targets() -> [WindowTarget] {
-        selectable(visibleWindows())
+        selectable(visibleWindows(), pins: pinIDs)
     }
 
     static func windowScene(menuOwner: pid_t?) -> WindowScene {
         let surfaces = visibleWindows()
-        let targets = selectable(surfaces)
+        let targets = selectable(surfaces, pins: pinIDs)
         let targetIDs = Set(targets.map(\.id))
         let popupLevel = NSWindow.Level.popUpMenu.rawValue
-        // AppKit help tags use the level immediately above the overlay level.
-        let tooltipLevel = Int(CGWindowLevelForKey(.overlayWindow)) + 1
-        let helpLevel = Int(CGWindowLevelForKey(.helpWindow))
         let screens = NSScreen.screens
         let desktopTop = screens.first?.frame.maxY ?? 0
         let mouse = NSEvent.mouseLocation
@@ -132,8 +155,6 @@ enum CaptureFrame {
             $0.layer == popupLevel && $0.target.pid == menuOwner && !targetIDs.contains($0.target.id)
         }.map(\.target)
         let trackingPopup = popups.contains { $0.frame.contains(pointer) }
-        let menuBarLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
-        let cursorLevel = Int(CGWindowLevelForKey(.cursorWindow))
         let menuBars = surfaces.filter { $0.layer == menuBarLevel }.map(\.target.frame)
         // WindowServer orders a submenu above its parent menu. Follow adjacent
         // popup frames back to the root so the whole menu uses the same anchor.
@@ -147,7 +168,7 @@ enum CaptureFrame {
         var popupSurfaces: [CGWindowID: PopupSurface] = [:]
         for (index, surface) in surfaces.enumerated() where surface.layer != 0 || !surface.hasTitle {
             let window = surface.target
-            // Pins are independent capture targets even though they have an elevated level.
+            // Elevated windows and pins are independent targets. Keep menus and help tags attached.
             guard surface.layer == 0 || !targetIDs.contains(window.id) else { continue }
             let below = surfaces.dropFirst(index + 1).filter {
                 $0.target.pid == window.pid && targetIDs.contains($0.target.id)

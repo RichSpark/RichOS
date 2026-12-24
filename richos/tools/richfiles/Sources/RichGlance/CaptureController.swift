@@ -319,6 +319,9 @@ final class CaptureController: NSObject, NSWindowDelegate {
         clearSurfaces()
     }
 
+    // Leave the system pointer above the selector, including on full-screen Spaces.
+    static let overlayLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.cursorWindow)) - 1)
+
     private func show(_ frames: [(Display, CGImage)], on display: Display, point: CGPoint) {
         if Self.isCaptureConsent(NSWorkspace.shared.frontmostApplication) {
             waitForCaptureConsent()
@@ -329,7 +332,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
             let window = CaptureWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             CaptureFrame.excludeFromCapture(window)
             window.setFrame(screen.frame, display: false)
-            window.level = .screenSaver
+            window.level = Self.overlayLevel
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
             window.isReleasedWhenClosed = false
             window.hasShadow = false
