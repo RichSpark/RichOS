@@ -1109,6 +1109,57 @@ class Point03_TheLeadIsNeverLockedOutByASubagent(Base):
         self.assertEqual(rec["cwd"], os.path.realpath(self.entity))
         self.assertFalse(rec.get("forbidden"), rec.get("forbidden"))
 
+    def test_terminal_early_compaction_is_one_lead_only_context_line(self):
+        path = os.path.join(self.env.root, "lead.jsonl")
+        payload = {"hook_event_name": "SessionStart", "source": "compact", "session_id": self.sid,
+                   "cwd": self.entity, "model": "claude-future", "transcript_path": path}
+        with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "", "RICHOS_APP_THREAD": "",
+                                     "RICHOS_APP_SCOPE": "", "RICHOS_APP_STATE": ""}):
+            with open(path, "w") as f:
+                f.write(json.dumps({"type": "system", "subtype": "compact_boundary",
+                                    "compactMetadata": {"trigger": "auto", "preTokens": 365123}}) + "\n")
+                f.write(json.dumps({"type": "user", "message": {"content": "private summary"}}) + "\n")
+            ctx, notices = ws.lifecycle(payload, self.entity)
+            self.assertEqual(ctx, "Early automatic compaction at 365,123 tokens in a 1,000,000-token window.")
+            self.assertEqual(notices, [])
+            self.assertEqual(ws.lifecycle(dict(payload, agent_id="worker"), self.entity), ("", []))
+            for name in ("RICHOS_APP_THREAD", "RICHOS_APP_STATE", "RICHOS_APP_SCOPE"):
+                with patch.dict(os.environ, {name: "fixture"}):
+                    self.assertEqual(ws.lifecycle(payload, self.entity), ("", []))
+            self.assertEqual(ws._early_compaction(dict(payload, source="resume")), "")
+
+    def test_terminal_compaction_uses_latest_boundary_and_selected_window(self):
+        path = os.path.join(self.env.root, "lead.jsonl")
+        payload = {"source": "compact", "transcript_path": path}
+        settings = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "settings.json")
+        key = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+
+        def boundary(tokens, trigger="auto"):
+            with open(path, "a") as f:
+                f.write(json.dumps({"type": "assistant", "message": {"model": "claude-future"}}) + "\n")
+                f.write(json.dumps({"type": "system", "subtype": "compact_boundary",
+                                    "compactMetadata": {"trigger": trigger, "preTokens": tokens}}) + "\n")
+            return ws._early_compaction(payload)
+
+        with patch.dict(os.environ, {key: "", "RICHOS_APP_THREAD": "", "RICHOS_APP_SCOPE": "",
+                                     "RICHOS_APP_STATE": ""}):
+            self.assertEqual(ws._early_compaction(payload), "")
+            self.assertEqual(boundary(967000), "")
+            self.assertEqual(boundary(940000), "")
+            self.assertIn("939,999", boundary(939999))
+            self.assertEqual(boundary(310000, "manual"), "")
+            self.assertEqual(boundary(None), "")
+            ws.write_json(settings, {"autoCompactWindow": 700000})
+            self.assertIn("700,000", boundary(300000))
+            ws.write_json(settings, {"autoCompactWindow": 700000, "modelSettings": {
+                "claude-future": {"autoCompactWindow": 400000}}})
+            self.assertEqual(boundary(367000), "")
+            self.assertIn("400,000", boundary(300000))
+            os.environ[key] = "600k"
+            self.assertIn("600,000", boundary(367000))
+            os.environ[key] = "400000"
+            self.assertEqual(boundary(367000), "")
+
     def test_point_03_a_subagent_compaction_never_locks_out_the_lead(self):
         self.platform(self.sid, self.entity)
         wt = self.subagent_workspace()
