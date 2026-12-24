@@ -90,10 +90,12 @@ function summary(e) {
 // Only a trusted caller can supply the approval callback. A request cannot
 // approve itself. A missing, dismissed or ambiguous response refuses the write.
 export async function calendarEvent(r, { env = process.env, backend = defaultSecretBackend(),
-  http = globalThis.fetch, approve, review } = {}) {
+  http = globalThis.fetch, approve, review, expected } = {}) {
   let sent = false;
   try {
     const selected = active(env, review);
+    if (expected && JSON.stringify(selected) !== JSON.stringify(expected)) return {stage:'inactive'};
+    const unsupported = reason => expected ? {stage:'unsupported',reason} : {stage:'unsupported'};
     if (!r || !valid(r, selected?.vendor)) return {stage:'invalid'};
     if (!selected) return {stage:'inactive'};
     if (selected.disconnected) return {stage:'inactive', disconnected:true};
@@ -103,10 +105,10 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
     const request = (url, init) => http(url, {...init, redirect:'error', signal: AbortSignal.timeout(20000)});
     const joining = r.action === 'create' && /^https:\/\/meet\.richos\.ceo\/[^/?#\s]+\/[a-z1-9]{5}-[a-z1-9]{6}$/.test(r.location?.trim())
       ? 'Open the RichMeet link to join the video call in your browser.' : undefined;
-    if (selected.vendor === 'apple') return await appleEvent(r, {selected,approve,stillActive,
+    if (selected.vendor === 'apple') return await appleEvent(r, {selected,approve,stillActive,unsupported,
       snapshot:loadClientConfig(path.join(zone,'_apple_calendar.json'))});
     if (selected.vendor === 'microsoft') return await outlookEvent(r,
-      {selected,backend,service,request,approve,review,stillActive,joining});
+      {selected,backend,service,request,approve,review,stillActive,joining,unsupported});
     const opts = { backend, service, accountId:account, config:{clientId, scopes}, http:request };
     const reader = new TokenManager(opts);
     const grants = parseGrantedScopes(reader.load()?.scope);
@@ -121,6 +123,7 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
       const res = await request(events+'?'+query, {headers});
       if (!res.ok || !stillActive()) return {stage:'unavailable'};
       const page = await res.json();
+      if (expected && !Array.isArray(page.items)) return {stage:'unavailable'};
       return {stage:'ready',account,canInvite,events:(page.items || []).map(summary),more:!!page.nextPageToken};
     }
     const creating = r.action === 'create', cancel = r.action === 'cancel';
@@ -131,7 +134,8 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
       if (!res.ok) return {stage:'unavailable'};
       before = await res.json();
       if ((!review && before.etag !== r.etag) || before.id !== r.id || before.status === 'cancelled') return {stage:'changed'};
-      if (!before.organizer?.self || before.recurrence || before.attendeesOmitted ||
+      if (!before.organizer?.self) return unsupported('other-organizer');
+      if (before.recurrence || before.attendeesOmitted ||
           (before.eventType && before.eventType !== 'default')) return {stage:'unsupported'};
     }
     const body = {};
@@ -186,6 +190,42 @@ export async function calendarEvent(r, { env = process.env, backend = defaultSec
   } catch (e) {
     return {stage:sent ? 'uncertain' : ['denied','timeout','canceled','nobrowser'].includes(e.stage) ? e.stage : 'unavailable'};
   }
+}
+
+// A missing link is permission to change the call alone only after a complete
+// read. Pin the selected calendar and turn across the lookup and preparation.
+export async function prepareCallUpdate(call, changes, options = {}) {
+  const expected = active(options.env ?? process.env);
+  const refused = {stage:'refused',reason:'Could not verify the calendar event. Nothing changed. Try again.'};
+  if (!expected) return refused;
+  if (expected.disconnected) return {event:'no-calendar'};
+  const pinned = {...options,expected};
+  const seconds = ms => new Date(ms).toISOString().slice(0,19)+'Z';
+  const list = (from,to) => calendarEvent({action:'list',start:seconds(from),end:seconds(to)},pinned);
+  const day = 86400000, from = Math.floor(Date.now()/1000)*1000, to = from+31*day;
+  const end = Date.parse(call.end), start = call.start ? Date.parse(call.start) : end-day;
+  const matches = page => page.events.filter(e=>e.location === call.link);
+  let page = await list(from,to);
+  if (page.stage !== 'ready') return refused;
+  let found = matches(page);
+  if (!found.length && (page.more || start < from || end > to)) {
+    // Overlap the original slot, excluding earlier events even on a busy day.
+    // Older bookings only record the end. Never infer a start for the edit.
+    page = await list(start,Math.min(start+31*day,end+1000));
+    if (page.stage !== 'ready') return refused;
+    found = matches(page);
+    if (!found.length && (page.more || end > start+31*day)) return refused;
+  }
+  if (!found.length) return {event:'none'};
+  if (found.length !== 1) return {stage:'refused',reason:'Several calendar events have this link. Nothing changed.'};
+  const {id,etag,guests} = found[0];
+  const result = await prepareCalendarEvent({...changes,id,etag,richmeet:call.link},pinned);
+  if (result.stage === 'review') return changes.action === 'cancel'
+    ? {...result,guests:call.guests ?? [],eventGuests:guests} : result;
+  if (['read-only','unsupported','changed'].includes(result.stage)) {
+    return {stage:'event-cannot-be-changed',reason:result.reason ?? result.stage,reference:call.reference};
+  }
+  return refused;
 }
 
 // A conversation can prepare a review, never submit one. The content address

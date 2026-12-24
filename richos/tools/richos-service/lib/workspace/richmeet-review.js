@@ -24,7 +24,7 @@ export async function withCall(r, proposal, meeting = client) {
   return {...proposal, richmeet:{link,title,start,end,guests}};
 }
 
-// Called only from the claimed review, after the calendar was revalidated.
+// Apply a claimed review after revalidation or an authorized call-only update.
 // Never use a browser draft or replace pending edits on the host's behalf.
 export async function changeCall(r, before, meeting = client) {
   const link = before.link;
