@@ -4110,7 +4110,8 @@ async function main() {
   process.exitCode = failed || pageErrors ? 1 : 0;
 }
 
-main().catch((e) => {
+module.exports = { SURFACES, openApp, declaredPanels, panelsOnScreen };
+if (require.main === module) main().catch((e) => {
   console.error(e);
   process.exit(1);
 });

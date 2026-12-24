@@ -254,6 +254,7 @@ async function run() {
     await page.focus(more);
     await pressAcross(page, more, reload);
     await page.locator("#op-menu").waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
     await reload();
     assert(await page.locator("#op-menu").evaluate(menu => menu.contains(document.activeElement)), "menu retained focus");
     await page.keyboard.press("Escape");

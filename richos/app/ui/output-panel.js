@@ -2629,7 +2629,10 @@
     },
     true
   );
-  window.addEventListener("resize", () => closeMenu({ focus: false }));
+  window.addEventListener("resize", event => {
+    // A layout notification from Home or SwearMeter is not a window resize.
+    if (event.isTrusted) closeMenu({ focus: false });
+  });
   if (el("op-body")) el("op-body").addEventListener("scroll", () => closeMenu({ focus: false }), { passive: true });
 
   window.RichOutput = {

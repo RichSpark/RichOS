@@ -692,9 +692,10 @@
     }
     if (!menu.hidden && !menu.contains(e.target)) closeMenu(false);
   });
-  window.addEventListener("resize", () => {
+  window.addEventListener("resize", event => {
     if (isOpen()) place();
-    if (!menu.hidden) closeMenu(false);
+    // Home and SwearMeter also dispatch resize to refresh their own layout.
+    if (event.isTrusted && !menu.hidden) closeMenu(false);
   });
 
   // The user's type size moves the square on the rail without a window resize. Keep an open card
