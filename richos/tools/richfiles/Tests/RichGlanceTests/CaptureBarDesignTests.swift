@@ -252,6 +252,40 @@ final class CaptureBarDesignTests: XCTestCase {
         XCTAssertEqual(bar.gold, .save, "resizing keeps the button Space chose, and Space waited for the release")
     }
 
+    func testLiveDialogHintsReplaceDimensionsOnlyWhileChoosing() throws {
+        let dialog = CGRect(x: 590, y: 148, width: 260, height: 308)
+        let region = try canvas(mode: .region)
+        region.authenticationFrames = [dialog]
+        let instruction = "Press Shift-Return to set a corner"
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+        let width = (instruction as NSString).size(withAttributes: [.font: font]).width + 8
+        for _ in 0..<2 {
+            XCTAssertEqual(region.guideText, instruction)
+            XCTAssertGreaterThanOrEqual(region.lensAndReadout.label.width, width)
+            XCTAssertFalse(region.lensAndReadout.label.intersects(dialog))
+            XCTAssertTrue(region.handleKey(try key(46, "m")))
+        }
+        XCTAssertTrue(region.handleKey(try key(36, "\r", .shift)))
+        XCTAssertEqual(region.guideText, instruction)
+        XCTAssertTrue(region.handleKey(try key(124, "")))
+        XCTAssertTrue(region.handleKey(try key(125, "")))
+        XCTAssertTrue(region.handleKey(try key(36, "\r", .shift)))
+        XCTAssertEqual(region.guideText, "1 × 1 px")
+
+        let window = try canvas(mode: .window)
+        window.authenticationFrames = [dialog]
+        window.updateTarget(dialog, description: "260 × 308 px", locked: false)
+        XCTAssertEqual(window.guideText, "Press Return to capture")
+        var choices = 0
+        window.chooseTarget = { _ in choices += 1 }
+        XCTAssertTrue(window.handleKey(try key(36, "\r")))
+        XCTAssertEqual(choices, 1)
+        window.updateTarget(dialog, description: "260 × 308 px", locked: true)
+        XCTAssertEqual(window.guideText, "260 × 308 px")
+        window.updateTarget(CGRect(x: 50, y: 50, width: 260, height: 308), description: "260 × 308 px", locked: false)
+        XCTAssertEqual(window.guideText, "260 × 308 px")
+    }
+
     func testAuthenticationDialogCannotHideWindowOutlineOrLens() throws {
         let canvas = try canvas(mode: .region)
         let dialog = CGRect(x: 590, y: 148, width: 260, height: 308)

@@ -336,7 +336,7 @@ final class CaptureCanvas: NSView {
         guard isActiveDisplay || targetRect != nil else { return }
         if mode != .region {
             if let targetRect { drawTarget(targetRect, context: context) }
-            drawMessage()
+            drawFailure()
             return
         }
         let target = geometry.viewPoint(selection.target)
@@ -362,14 +362,14 @@ final class CaptureCanvas: NSView {
             if selection.phase == .refining, let crop = selection.crop { drawHandles(geometry.viewRect(crop), context: context) }
         }
         let position = lensPlacement(around: target)
-        label(readout, in: position.label, size: 16, compact: true)
+        label(guideText, in: position.label, size: 16, compact: true)
         if selection.showsLens { drawLens(in: position.lens, context: context) }
-        drawMessage()
+        drawFailure()
         if let window {
             drawsLens = selection.showsLens
             lensElement.setAccessibilityFrame(window.convertToScreen(convert(position.lens, to: nil)))
             readoutElement.setAccessibilityFrame(window.convertToScreen(convert(position.label, to: nil)))
-            readoutElement.setAccessibilityValue(readout)
+            readoutElement.setAccessibilityValue(guideText)
         }
     }
 
@@ -378,14 +378,8 @@ final class CaptureCanvas: NSView {
         return (super.accessibilityChildren() ?? []) + own
     }
 
-    private func drawMessage() {
-        var message = failure
-        if message == nil, !authenticationFrames.isEmpty, isActiveDisplay, !ready, mode != .display {
-            message = mode == .region
-                ? "The dialog is live. Press Shift–Return to place each corner."
-                : "The dialog is live. Press Return to select it."
-        }
-        if let message {
+    private func drawFailure() {
+        if let message = failure {
             let width = min(bounds.width - 2 * Self.margin, 675)
             label(message, in: CGRect(x: (bounds.width - width) / 2, y: Self.margin, width: width, height: 34), size: 16)
         }
@@ -432,6 +426,26 @@ final class CaptureCanvas: NSView {
 
     private var dimensions: String {
         "\(selection.crop == nil ? "Display" : "Crop") \(readout)"
+    }
+
+    private static let cornerHint = "Press Shift-Return to set a corner"
+    private static let cornerHintWidth = ceil((cornerHint as NSString).size(withAttributes: [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+    ]).width) + 24
+
+    // A mouse down here belongs to the live dialog. Keep dimensions during an
+    // existing drag (which AppKit delivers to us) and once the choice is made.
+    private var needsCornerHint: Bool {
+        guard selection.phase == .aiming || selection.phase == .placing else { return false }
+        return authenticationFrames.contains { $0.contains(geometry.viewPoint(selection.target)) }
+    }
+
+    var guideText: String {
+        if mode == .region { return needsCornerHint ? Self.cornerHint : readout }
+        if mode == .window, !locked, let targetRect, authenticationFrames.contains(targetRect.intersection(bounds)) {
+            return "Press Return to capture"
+        }
+        return targetDescription
     }
 
     private var readout: String {
@@ -531,8 +545,9 @@ final class CaptureCanvas: NSView {
         }
         let width = min(450, bounds.width - 16)
         let labelX = min(bounds.maxX - width - 8, max(8, box.midX - width / 2))
-        label(targetDescription, in: CGRect(x: labelX, y: box.minY > 30 ? box.minY - 30 : box.minY + 8,
-                                           width: width, height: 26), size: 16)
+        let below = authenticationFrames.contains(rect.intersection(bounds)) ? box.maxY + 4 : box.minY + 8
+        let labelY = box.minY > 30 ? box.minY - 30 : below
+        label(guideText, in: CGRect(x: labelX, y: labelY, width: width, height: 26), size: 16)
     }
 
     /// The lens and its size sit diagonally off the target, in the first quadrant clear of the selection
@@ -562,7 +577,7 @@ final class CaptureCanvas: NSView {
     private func preferredLensPlacement(around center: CGPoint) -> (lens: CGRect, label: CGRect) {
         let size = Self.lensSize
         let outside = size + 2 * Self.rim
-        let labelWidth: CGFloat = selection.showsLens ? outside : 184
+        let labelWidth: CGFloat = needsCornerHint ? Self.cornerHintWidth : (selection.showsLens ? outside : 184)
         let labelHeight: CGFloat = 26
         let usable = bounds.insetBy(dx: Self.margin, dy: Self.margin)
         let quadrants: [(CGFloat, CGFloat)] = [(-1, 1), (1, 1), (-1, -1), (1, -1)]
