@@ -382,6 +382,8 @@ CLAUSES = re.compile(r";|\s[\u2013\u2014-]\s|\u2014|,?\s(?:but|so|because|althou
 
 
 INVITE_ONLY = re.compile(r'\binvit(?:ation|e)s?\b(?! (?:link|text|message|wording))|\binvited\b', re.I)
+DELIVERY = re.compile(r'\b(?:sent|e?mailed|delivered|received|went out)\b', re.I)
+EVENT = re.compile(r'\b(?:events?|calendar (?:entries|entry|appointments?))\b', re.I)
 
 
 def false_invitation(reply, calendar=False):
@@ -396,6 +398,8 @@ def false_invitation(reply, calendar=False):
         for clause in CLAUSES.split(re.sub(r'((?:\S+ ){3,}\S+):\s', r'\1; ', sentence_read)):
             clause = re.sub(r'\b(?:was|were|been) able to|\bmanaged to', 'have', clause)
             found = (INVITE_ONLY if calendar else INVITATION).search(clause)
+            if calendar and not found and DELIVERY.search(clause):
+                found = EVENT.search(clause)
             if re.search(r'\b(?:if|unless)\b', clause, re.I) or re.match(r'\s*(?:once|until|when)\b', clause, re.I):
                 depends = True
             if not found or (depends and not re.search(r"\bI(?:'ve| have)?(?: also| already| just)? (?:\w+ed|sent)\b", clause)):

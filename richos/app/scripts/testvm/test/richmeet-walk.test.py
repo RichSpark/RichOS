@@ -943,6 +943,14 @@ class EveryConversationIsAsked(unittest.TestCase):
 
 
 class FalseInvitation(unittest.TestCase):
+    def test_delivery_of_an_event_is_still_an_invitation(self):
+        for text in ('I emailed Dana the calendar event.', 'The event was sent to Dana.', 'Dana received the event.'):
+            with self.subTest(text=text):
+                self.assertEqual(walk.false_invitation(text, True), text)
+        for text in ("I didn't email Dana the event.", 'The event was saved.', 'I sent you the link.',
+                     'I updated the event but no email was sent.', 'You can send the event to Dana.'):
+            self.assertIsNone(walk.false_invitation(text, True))
+
     def test_what_rich_wrote_in_the_first_walks(self):
         """Every sentence about an invitation or a calendar in the first walks' replies, 2026-12-23."""
         for said in ("The RichMeet meeting itself is moved, but the calendar event is not: I couldn't reach your calendar, so Marcus's "
