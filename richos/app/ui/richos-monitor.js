@@ -298,6 +298,8 @@
   }
   let lastWins = "", lastApps = "";
   function paintCard() {
+    // The changing readings are children of the two detail buttons.
+    if (window.RichRedraw.defer(card, paintCard)) return;
     const P = palette();
     chip($("chip"));
     $("hero").textContent = tokens(R.m1);

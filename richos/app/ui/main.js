@@ -608,7 +608,7 @@ const deferWhilePressed = (() => {
   let press;
   const pending = new Map();
   function begin(event) {
-    const target = event.target.closest?.("button, label, input, select, a, [role=button], [role=option]");
+    const target = event.target.closest?.("button, label, input, select, a, [role=button], [role=option], [role=listitem][tabindex]");
     press = { id: event.pointerId, target };
   }
   function release(event) {
@@ -4529,9 +4529,8 @@ const composerTipEl = el("composer-tip");
 var composerTipFor = null;
 let composerTipTimer = null;
 
-/// The status line is rebuilt whenever its counts change, which replaces the chip a tooltip may be
-/// showing for. The new chip takes the tooltip over (the rail's `keepRailTip`); no chip at all
-/// puts it away.
+/// Count updates keep the button. If it was removed, transfer its tooltip
+/// to the next chip or dismiss it when the status line is empty.
 function keepComposerTip(chip) {
   if (!composerTipFor || composerTipFor.isConnected || !composerTipFor.classList.contains("drill-chip")) return;
   if (!chip) return hideComposerTip();

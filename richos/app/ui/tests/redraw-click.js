@@ -35,14 +35,14 @@ async function working(page) {
 async function run() {
   const run = createRun("Click through a live redraw");
   const browser = await loadPlaywright().webkit.launch();
-  async function check(name, test) {
+  async function check(name, test, preset = {}) {
     await run.check(name, async () => {
       const page = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 1440, height: 900 } });
       try {
         page.setDefaultTimeout(5000);
         const errors = [];
         page.on("pageerror", error => errors.push(String(error)));
-        await page.addInitScript(() => { window.__RICHOS_MOCK_PRESET__ = { output: "round-17" }; });
+        await page.addInitScript(extra => { window.__RICHOS_MOCK_PRESET__ = { output: "round-17", ...extra }; }, preset);
         await page.goto("file://" + path.join(UI_DIR, "index.html"));
         await leaveHome(page);
         await shellSettled(page);
@@ -189,6 +189,54 @@ async function run() {
     await page.keyboard.press("Escape");
     assert(await page.locator(more).evaluate(b => b === document.activeElement), "Escape returns to file action");
   });
+  const checkedAt = Date.now();
+  const windows = [
+    { id: "five_hour", label: "Five-hour", usedPercent: 10, resetsAt: checkedAt + 7200000, durationMs: 18000000 },
+    { id: "seven_day", label: "Weekly", usedPercent: 20, resetsAt: checkedAt + 86400000, durationMs: 604800000 },
+  ];
+  const quota = { state: "fresh", checkedAt, windows, accounts: [
+    { id: "1", label: "Home", inUse: true, checkedAt, windows },
+    { id: "2", label: "Work", inUse: false, checkedAt, windows },
+  ] };
+  await check("Accounts refresh keeps the action on the correct card", async page => {
+    await page.evaluate(() => window.RichAccounts.open());
+    const remove = '.acc-card button[data-act="remove"][data-id="2"]';
+    await page.waitForSelector(remove);
+    await pressAcross(page, remove, () => page.evaluate(async () => {
+      const bridge = window.RichBridge;
+      const invoke = bridge.invoke.bind(bridge);
+      bridge.invoke = async (cmd, args) => {
+        const value = await invoke(cmd, args);
+        if (cmd === "claude_quota") value.accounts.find(a => a.id === "2").label = "Revised";
+        return value;
+      };
+      await window.RichAccounts.refresh();
+    }));
+    assertEqual(await page.textContent("#acc-remove-yes"), "Remove Revised", "current account label");
+    await page.click("#acc-remove-no");
+    assert(await page.locator(remove).evaluate(b => b === document.activeElement), "focus returned to the action");
+  }, { quota });
+  await check("Usage account actions survive the one-second timer", async page => {
+    await page.click("#set-btn");
+    await page.click("#set-techy");
+    if (await page.isVisible("#techy-scope")) await page.click("#techy-scope-confirm");
+    if (!await page.isVisible("#set-menu")) await page.click("#set-btn");
+    await page.clock.install();
+    await page.click("#set-quota-open");
+    const remove = '.quota-lane[data-id="2"] .quota-lane-remove';
+    await page.waitForSelector(remove);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    const tick = () => page.clock.runFor(1000);
+    await pressAcross(page, remove, tick);
+    await tick();
+    assert(await page.locator("#quota-remove-yes").evaluate(b => b === document.activeElement),
+      "timer kept focus on the confirmation");
+    await pressAcross(page, "#quota-remove-no", tick);
+    await tick();
+    assertEqual(await page.locator(".quota-lane").count(), 2, "Keep it retained both accounts");
+    assert(await page.locator(remove).evaluate(b => b === document.activeElement),
+      "timer kept focus on the right account");
+  }, { quota });
   await browser.close();
   if (run.report()) process.exitCode = 1;
 }

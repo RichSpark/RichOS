@@ -525,6 +525,7 @@
     if (sheet.hidden || !view || !col) return;
     const html = sheetHtml();
     if (html !== col.dataset.painted) {
+      if (window.RichRedraw.defer(col, paintSheet)) return;
       const active = document.activeElement && col.contains(document.activeElement) ? document.activeElement : null;
       const selection = active && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
       const back = active ? (active.id || (active.dataset.act + ":" + (active.dataset.k || active.dataset.v || active.dataset.pane || ""))) : null;

@@ -721,8 +721,16 @@
     } finally { savingKey = false; render(); }
   }
 
+  // The same action can occur on several account cards. Return to the exact
+  // account or plan even if a poll changed their order.
+  function restoreControl(region, previous) {
+    if (!previous) return;
+    const again = previous.id ? $(previous.id) : [...region.querySelectorAll("[data-act], [data-note-act]")]
+      .find(b => ["act", "id", "plan", "link", "noteAct"].every(key => b.dataset[key] === previous.dataset[key]));
+    again?.focus({ preventScroll: true });
+  }
   function renderCol() {
-    const focus = document.activeElement && col.contains(document.activeElement) ? (document.activeElement.id || document.activeElement.dataset.act + (document.activeElement.dataset.id || "")) : null;
+    const focus = col.contains(document.activeElement) ? document.activeElement : null;
     const cr = credits(), active = view.apiCredits?.selected;
     let html = cr.banner() || banner();
     const cards = ordered(), nx = nextAcct();
@@ -735,6 +743,7 @@
     // The DOM is only replaced when what it says changed, so a press, a hover or a focus is never
     // lost to a repaint that would draw the same thing.
     if (html === col.dataset.painted && !(add && add.focus)) return;
+    if (window.RichRedraw.defer(col, render)) return;
     col.dataset.painted = html;
     const previous = $("cr-key-input");
     const priorPlan = previous?.closest("#cr-setup")?.previousElementSibling?.dataset.plan;
@@ -747,10 +756,7 @@
       const input = $(multi() || add.cur ? "acc-nu" : "acc-cur") || $("acc-open-signin") || $("acc-try-again");
       if (input) { input.focus(); if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length); }
       add.focus = false;
-    } else if (focus) {
-      const back = $(focus) || col.querySelector(`[data-act="${focus.replace(/[^a-z-].*$/, "")}"]`);
-      if (back) back.focus();
-    }
+    } else restoreControl(col, focus);
   }
   function changeText(c) {
     if (c.credit) return c.credit;
@@ -808,10 +814,11 @@
   }
   function paintHow(html) {
     if (html === how.dataset.painted) return;
-    const focus = document.activeElement && how.contains(document.activeElement) ? document.activeElement.id : null;
+    if (window.RichRedraw.defer(how, render)) return;
+    const focus = how.contains(document.activeElement) ? document.activeElement : null;
     how.dataset.painted = html;
     how.innerHTML = html;
-    if (focus && $(focus)) $(focus).focus();
+    restoreControl(how, focus);
   }
   function render() {
     paintRow();
@@ -1038,6 +1045,8 @@
     const kind = noteKind(slot.dataset.accountsNote);
     const key = kind + "|" + (multi() ? list().map(a => a.label).join(",") : "") + "|" + ((view && view.nudge && view.nudge.answer) || "");
     if (slot.dataset.painted === key) return;
+    if (window.RichRedraw.defer(slot, () => fillNote(slot))) return;
+    const focus = slot.contains(document.activeElement) ? document.activeElement : null;
     slot.dataset.painted = key;
     if (kind === "nudge") {
       if (multi()) slot.innerHTML = `<p class="acc-after">${esc(list()[1].label)} is added. I will switch to it when ${esc(list()[0].label)} is nearly full.</p>`;
@@ -1048,6 +1057,7 @@
     } else if (kind === "bothNear") {
       slot.innerHTML = `<div class="acc-note-acts"><button class="acc-btn acc-btn-primary" type="button" data-note-act="add">${ICON.plus}Add another account</button><button class="acc-btn acc-btn-quiet" type="button" data-note-act="see">See your accounts</button></div>`;
     } else slot.innerHTML = "";
+    restoreControl(slot, focus);
   }
   function paintNotes() { for (const slot of document.querySelectorAll("[data-accounts-note]")) fillNote(slot); }
   function noteSlot(turnId) {

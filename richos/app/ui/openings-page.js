@@ -249,7 +249,7 @@
   /// The wall and the count, from what is his now. Called on every open and after every
   /// change, so an opening earned since the page was built is on it.
   function fill() {
-    if (!page) return;
+    if (!page || window.RichRedraw.defer(page.querySelector(".opg-wall"), fill)) return;
     var had = document.activeElement && page.contains(document.activeElement) ? document.activeElement : null;
     var hadOpening = had && had.closest(".opg-card") ? had.closest(".opg-card").dataset.opening : null;
     var hadClass = had ? (had.className.match(/opg-btn--\w+|opg-poster/) || [null])[0] : null;
