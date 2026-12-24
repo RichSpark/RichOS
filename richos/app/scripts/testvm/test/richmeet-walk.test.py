@@ -570,9 +570,9 @@ class NothingLeftUp(unittest.TestCase):
             w.out = Path(tmp)
             return module.main()
 
-    def richmeet(self, result, calls=1, **on):
+    def richmeet(self, result, calls=1, argv=(), **on):
         with patch.object(walk, 'plan_problems', return_value=[]), patch.object(walk.richmeet_end, 'close', return_value=result) as close:
-            code = self.main(walk, walk.RichMeetWalk, ['--plan', 'plan.json'],
+            code = self.main(walk, walk.RichMeetWalk, ['--plan', 'plan.json', *argv],
                              **{'step': Mock(return_value={}), 'published': Mock(return_value=[]), **on})
         self.assertEqual(close.call_count, calls)
         return code
@@ -584,6 +584,13 @@ class NothingLeftUp(unittest.TestCase):
         self.assertEqual(self.richmeet({'refused': 'no answer'}), 1)
         self.assertEqual(self.richmeet({'refused': 'no answer', 'key_file': '/k'}), 1)
         self.assertEqual(self.richmeet(gone, last_reply="Moved, but Priya's invitation still shows the old time."), 1)
+
+    def test_with_a_calendar_rich_may_speak_of_events(self):
+        said = dict(last_reply='The calendar event is updated.', false_claims=Mock(return_value=['The calendar event is updated.']))
+        self.assertEqual(self.richmeet({'meetings': []}, **said), 1)
+        with patch.object(walk.conversation.adopt_walk, 'command', return_value='{}') as ran:
+            self.assertEqual(self.richmeet({'meetings': []}, argv=['--calendar', __file__], **said), 0)
+        self.assertEqual([str(w) for w in ran.call_args[0][0][1:]], ['-B', __file__, 'offline'])
 
     def test_a_publication_after_the_last_step_fails_even_when_it_was_canceled(self):
         gone = {'meetings': [{'name': 'a', 'canceled_by': 'the walk', 'status': '410'}]}
@@ -1099,6 +1106,37 @@ class InTheApp(unittest.TestCase):
             self.assertEqual(w.leave({'leave': 'x'})['page'], ['AXStaticText: You left the meeting'])
             w.look = Mock(return_value=([{'role': 'AXButton', 'title': 'Leave'}], []))
             self.assertRaisesRegex(walk.StepFailed, 'still offers it', w.leave, {'leave': 'x'})
+
+    def test_a_calendar_card_approves_only_what_its_own_press_publishes(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.press_in_app = Mock(return_value={'pressed': 'Save changes'})
+        w.published = Mock(side_effect=[[], ['link']])
+        self.assertEqual(w.card({'card': 'Save changes', 'shows': 'Saved.'}), {'pressed': 'Save changes', 'published': 1})
+        w.published = Mock(side_effect=[['link']])
+        w.press_in_app.reset_mock()
+        self.assertRaises(walk.NotApproved, w.card, {'card': 'Save changes', 'shows': 'Saved.'})
+        w.press_in_app.assert_not_called()
+
+    def test_a_link_is_alive_only_when_its_page_offers_join(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm, w.links, w.open_link = 'offline', {'now': 'https://meet.richos.ceo/dana/tg5b4-7kf9mw'}, Mock()
+        w.page_shows, w.safari = Mock(return_value={'page': ['Paint colors']}), Mock(return_value=[{'role': 'AXButton', 'title': 'Join meeting'}])
+        item = {'alive': 'now', 'shows': 'Paint colors', 'shot': 'x'}
+        with patch.object(walk, 'guest'):
+            self.assertEqual(w.alive(item), {'page': ['Paint colors']})
+            w.safari.return_value = []
+            self.assertRaisesRegex(walk.StepFailed, 'offers no Join', w.alive, item)
+
+    def test_a_step_of_the_steps_walk_must_succeed(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm, w.out, step = 'offline', Path('/tmp'), {'op': 'guest', 'command': 'date'}
+        with patch.object(walk.steps_walk, 'step_run', return_value=(0, 'today')):
+            self.assertEqual(w.ui({'ui': step}), {'answer': 'today'})
+        with patch.object(walk.steps_walk, 'step_run', return_value=(1, 'no such file')):
+            self.assertRaisesRegex(walk.StepFailed, 'no such file', w.ui, {'ui': step})
+        self.assertEqual(Plan.problems(self, [{'ui': step}, {'card': 'Keep', 'shows': 'Nothing changed.'}]), [])
+        self.assertTrue(Plan.problems(self, [{'ui': {'op': 'guest'}}]))
+        self.assertIn('no earlier step publishes', Plan.problems(self, [{'alive': 'now', 'shows': 'a', 'shot': 'b'}])[0])
 
     def test_the_plan_of_the_new_steps_is_checked(self):
         problems = Plan.problems(self, [{'leave': 'x'}, {'press': 'A', 'shows': 'B'}, {'dark': False}, {'job': 'x', 'clear_within': 60}])
