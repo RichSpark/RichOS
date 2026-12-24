@@ -1023,7 +1023,7 @@ impl PendingTurn {
         match self.sink {
             TurnSink::Prompt(sink) => { let _ = sink.tx.send(ChunkMsg::Done(frame)); }
             TurnSink::Input { completed, limit, overload, .. } => {
-                let result = if let Some(limit) = limit.filter(|limit| !completed_at_fable_limit(*limit, &frame)) {
+                let result = if let Some(limit) = turn_usage_limit(limit, &frame) {
                     Err(NativeError::Protocol(limit.error(&frame.to_string())))
                 } else {
                     // A turn that ended normally after Claude Code said it was overloaded is that
@@ -1872,15 +1872,17 @@ pub fn usage_limit_signal(frame: &Value) -> Option<crate::claude_accounts::Usage
     }
 }
 
-// A Fable window can close on the request that delivered the answer. Keep the
-// streamed reading for the next turn, but never replay a confirmed completion.
-// Partial text alone proves nothing, and a refusal in the result still wins.
-fn completed_at_fable_limit(limit: crate::claude_accounts::UsageLimit, result: &Value) -> bool {
-    limit.window == crate::claude_accounts::LimitWindow::Fable
-        && result["subtype"] == "success" && result["stop_reason"] == "end_turn"
+// A window can close on the request that delivered the answer. Keep its
+// reading for the next turn, but never replay a clean completion, even if
+// the provider omitted the window name. Partial text alone proves nothing.
+pub(crate) fn turn_usage_limit(
+    streamed: Option<crate::claude_accounts::UsageLimit>, result: &Value,
+) -> Option<crate::claude_accounts::UsageLimit> {
+    let completed = result["subtype"] == "success" && result["stop_reason"] == "end_turn"
         && (result["terminal_reason"].is_null() || result["terminal_reason"] == "completed")
         && result["is_error"] != true && result["api_error_status"].is_null()
-        && (result["errors"].is_null() || result["errors"].as_array().is_some_and(Vec::is_empty))
+        && (result["errors"].is_null() || result["errors"].as_array().is_some_and(Vec::is_empty));
+    if completed { None } else { streamed.or_else(|| usage_limit_signal(result)) }
 }
 
 fn rejected_usage_limit(info: &Value) -> Option<crate::claude_accounts::UsageLimit> {
@@ -4121,8 +4123,7 @@ impl NativeResponse {
                     // spine and the work host continue on the next account instead of reading an
                     // ordinary failure. Whether the child stays alive afterwards is not known
                     // (Frank's finding 1), so the signal is honored on either ending.
-                    let limit = limit.filter(|limit| !completed_at_fable_limit(*limit, &result));
-                    if let Some(limit) = limit.or_else(|| usage_limit_signal(&result)) {
+                    if let Some(limit) = turn_usage_limit(limit, &result) {
                         let detail = result.get("errors").or_else(|| result.get("result"))
                             .map(Value::to_string).unwrap_or_else(|| reason.clone());
                         return Err(NativeError::Protocol(limit.error(&detail)));
@@ -5792,6 +5793,21 @@ read -r prompt
 printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1790150400,"rateLimitType":"five_hour"}}'
 printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["request refused"]}'
 "#), Some(1_790_150_400_000));
+    }
+
+    #[test]
+    fn a_completed_reply_survives_an_unnamed_or_other_window_rejection() {
+        for (name, info) in [
+            ("unnamed", json!({"status":"rejected"})),
+            ("overage", json!({"status":"rejected","rateLimitType":"overage"})),
+        ] {
+            let frames = format!(r#"
+printf '%s\n' '{{"type":"rate_limit_event","rate_limit_info":{info}}}'
+printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"All done."}}]}}}}'
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"All done."}}'
+"#);
+            assert_eq!(one_limited_turn(name, &frames).expect("the reply completed"), "end_turn");
+        }
     }
 
     #[test]
