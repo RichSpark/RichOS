@@ -91,6 +91,7 @@ module.exports = [
   { s: "When RichOS is in the background", c: "INFORMATIONAL", why: "Describes when the neighboring Mac notifications switch applies." },
   { s: "Your team is working on this", c: "INFORMATIONAL", why: "Shows current team activity and the age of its assignment." },
   { s: "RichOS can't confirm its current status.", c: "INFORMATIONAL", why: "A saved assignment has no confirmed current activity or outcome." },
+  { s: "open failed with {status}", c: "NOT-RENDERED", why: "The update helper logs a refused LaunchServices request before retrying the installed executable directly." },
   // RichFinder saved view activation.
   { s: "This saved view could not open.", c: "ACTIONABLE", control: "button[data-key^='saved-view:']", why: "The saved view result stays visible and enabled for a retry, as checked by search-documents.js." },
   { s: "Saved view is unavailable.", c: "NOT-RENDERED", why: "The open command rejects a stale or invalid view ID. RichFinder displays its own message on the result." },
