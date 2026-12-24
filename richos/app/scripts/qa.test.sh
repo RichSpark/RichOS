@@ -124,13 +124,12 @@
 #           the blank frames between; a film with no content after the motion exits 1; a film of
 #           another size exits 2. SF1 richdesktop-sweep-film.py refuses a path that is no app, exit 2,
 #           before it touches any guest
-#   DK1-DK4 desk.swift: the state of the screen it runs on; a click where the named app owns no
-#           window is refused and nothing is sent; no owner and a two-line text exit 2
+#   DK      desk.swift with simulated windows, hardware events and focus changes
 #   X1      the committed fixtures still match their generator
 #
 # run-tests: no-host-screen: its only capture/keystroke references are the strings it asserts those two tools REFUSE to act on, and its frames are committed PNG fixtures
 # run-tests: inputs richos/app/scripts/qa.test.sh richos/app/scripts/qa richos/app/scripts/testvm/richdesktop-sweep-film.py richos/mobile/conformance/vectors/fingerprint.json richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
-# run-tests: covers richos/app/scripts/qa/desk.swift richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/mockup-shot.js richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/connect-probe.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/prompt-cache.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/app/scripts/qa/palette-rows.py richos/app/scripts/qa/code-identities.py richos/app/scripts/qa/sweep-reveal-frames.py richos/app/scripts/testvm/richdesktop-sweep-film.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
+# run-tests: covers richos/app/scripts/qa/desk.swift richos/app/scripts/qa/test/desk-fixture.swift richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/mockup-shot.js richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/connect-probe.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/prompt-cache.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/app/scripts/qa/palette-rows.py richos/app/scripts/qa/code-identities.py richos/app/scripts/qa/sweep-reveal-frames.py richos/app/scripts/testvm/richdesktop-sweep-film.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -2277,19 +2276,53 @@ run python3 "$DIR/testvm/richdesktop-sweep-film.py" no-such-vm --app "$TMP/not-a
 expect "SF1 richdesktop-sweep-film.py refuses a path that is no app, before any guest" 2 "not an app bundle"
 
 echo ""
-echo "=== DK. desk.swift: look first, then click, on the Mac a person is using ==="
-if command -v swiftc >/dev/null 2>&1 && swiftc "$QA/desk.swift" -o "$TMP/desk" 2>"$TMP/desk.err"; then
-  run "$TMP/desk" state
-  expect "DK1 state names what is held and how long a person has been quiet" 0 "person: last input"
-  run "$TMP/desk" click --owner "No Such App" --at -90000,-90000
-  expect "DK2 a click where no window is gets refused before anything is sent" 3 "no window is at"
-  run "$TMP/desk" click --at 10,10
-  expect "DK3 a click without the app's name exits 2" 2 "--owner APP is needed"
-  printf 'one\ntwo\n' > "$TMP/desk-two-lines.txt"
-  run "$TMP/desk" type --owner "No Such App" --file "$TMP/desk-two-lines.txt"
-  expect "DK4 a text of two lines is refused, a line break would send it early" 2 "more than one line"
+echo "=== DK. desk.swift with simulated windows and an in-memory event sink ==="
+if ! command -v swiftc >/dev/null 2>&1; then
+  skip "DK desk.swift" "swiftc is not installed"
+elif ! swiftc "$QA/desk.swift" -o "$TMP/desk-build-only" 2>"$TMP/desk.err" ||
+     ! cp "$QA/desk.swift" "$TMP/main.swift" ||
+     ! swiftc -D DESK_FIXTURE "$TMP/main.swift" "$QA/test/desk-fixture.swift" -o "$TMP/desk-offline" 2>>"$TMP/desk.err"; then
+  bad "DK desk.swift builds" "$(head -c 500 "$TMP/desk.err")"
 else
-  skip "DK1-DK4 desk.swift" "swiftc is not here or could not compile it: $(head -c 200 "$TMP/desk.err" 2>/dev/null)"
+  desk_case() {
+    local title="$1" scenario="$2" status="$3" needle="$4" events="$5"
+    shift 5
+    run env "DESK_CASE=$scenario" "$TMP/desk-offline" "$@"
+    if [ "$(grep -Ec '^(keys=|pointer )' <<< "$OUT")" != "$events" ]; then
+      bad "$title" "expected $events events, got $OUT"
+    else
+      expect "$title" "$status" "$needle"
+    fi
+  }
+  printf 'yes\n' > "$TMP/line"
+  printf 'one\ntwo\n' > "$TMP/lf"
+  printf 'one\r\ntwo\r\n' > "$TMP/crlf"
+  printf 'one\r' > "$TMP/cr"
+  printf 'one\r\n' > "$TMP/trailing"
+  desk_case "DK state is simulated" clean 0 "window 41" 0 state
+  desk_case "DK require an owner" clean 2 "--owner APP" 0 click --at 20,20
+  desk_case "DK owner alone cannot click" other 2 "--window" 0 click --owner Example --at 20,20
+  desk_case "DK owner alone cannot drag" clean 2 "--window" 0 drag --owner Example --from 20,20 --to 30,30
+  desk_case "DK owner alone cannot type" clean 2 "--window" 0 type --owner Example --file "$TMP/line"
+  desk_case "DK owner alone cannot press Return" clean 2 "--window" 0 key --owner Example return
+  target=(--owner Example --window 41 --wait 0)
+  desk_case "DK empty point" clean 3 "no window" 0 click "${target[@]}" --at -90000,-90000
+  desk_case "DK same app, wrong window" other 3 "topmost" 0 click "${target[@]}" --at 20,20
+  desk_case "DK window changes under pointer" after-move 3 "topmost" 1 click "${target[@]}" --at 20,20
+  desk_case "DK stationary press" held 3 "person" 0 click "${target[@]}" --at 20,20
+  desk_case "DK click in requested window" clean 0 "clicked" 3 click "${target[@]}" --at 20,20
+  desk_case "DK release an interrupted drag" drag-input 3 "pressed=false drags=1" 4 drag "${target[@]}" --from 20,20 --to 50,50
+  desk_case "DK Return needs exact focus" other 3 "focus" 0 key "${target[@]}" return
+  desk_case "DK unknown focus" unknown-focus 3 "focus" 0 type "${target[@]}" --file "$TMP/line"
+  desk_case "DK press Return" clean 0 "keys=1 down=false" 2 key "${target[@]}" return
+  desk_case "DK one trailing LF is stripped" clean 0 "typed 3" 6 type "${target[@]}" --file "$TMP/line"
+  for scenario in focus-switch modifier resumed input; do
+    desk_case "DK stop before second press on $scenario" "$scenario" 3 "keys=1 down=false" 2 type "${target[@]}" --file "$TMP/line"
+  done
+  desk_case "DK input also stops typing with zero quiet time" input 3 "keys=1 down=false" 2 type "${target[@]}" --quiet 0 --file "$TMP/line"
+  for ending in lf crlf cr trailing; do
+    desk_case "DK refuse $ending before input" clean 2 "more than one line" 0 type "${target[@]}" --file "$TMP/$ending"
+  done
 fi
 
 echo ""
