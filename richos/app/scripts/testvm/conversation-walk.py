@@ -210,6 +210,10 @@ def turn_record(rows, tid):
         elif event in CLOSED and state == 'open':
             state, closed_at = event[len('Turn'):].lower(), r.get('at')
         elif event == 'TurnReplayed':
+            # Carried on by another turn, as when one model's limit is reached in the middle of an
+            # answer and the app goes on with the next: the user reads that turn's answer.
+            if r.get('by_turn_id') not in (None, tid):
+                return turn_record(rows, r['by_turn_id'])
             state, closed_at = 'open', None
     return {'state': state, 'reply': ''.join(reply), 'closed_at_ms': closed_at}
 
@@ -455,7 +459,9 @@ class ConversationWalk(adopt_walk.Walk):
             while True:
                 rows = self.ledger_rows()
                 record = turn_record(rows, tid)
-                if record['state'] != 'open' or time.monotonic() >= end:
+                # The turn that carries an interrupted one on is a row of its own, a moment later.
+                carried = record['state'] == 'interrupted' and self.clock() - record['closed_at_ms'] < 20000
+                if (record['state'] != 'open' and not carried) or time.monotonic() >= end:
                     break
                 time.sleep(2)
             record.update(turn=tid, waited_s=grace,
