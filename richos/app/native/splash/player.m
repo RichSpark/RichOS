@@ -1,6 +1,6 @@
 // Present the whole authored timeline in the app's own window.
 #import <AppKit/AppKit.h>
-#import <AudioToolbox/AudioToolbox.h>
+#import "../sound.h"
 #import <CoreAudio/HostTime.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
@@ -172,15 +172,9 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 
 - (void)prepare:(NSString *)path {
     NSURL *url = [NSURL fileURLWithPath:path];
-    // On a duplex output even constructing DefaultOutput can prompt for the
-    // microphone, before we can configure the unit. Until the user has made
-    // that decision, leave device access to the system sound service.
-    if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] == AVAuthorizationStatusNotDetermined) {
-        SystemSoundID sound;
-        if (AudioServicesCreateSystemSoundID((__bridge CFURLRef)url, &sound) == noErr) {
-            _sound = sound;
-            if (self.report) self.report(SoundOutputReady);
-        }
+    if (richUseSystemSound()) {
+        _sound = richSystemSound(url);
+        if (_sound && self.report) self.report(SoundOutputReady);
         return;
     }
     AVAudioFile *file = [[AVAudioFile alloc] initForReading:url error:NULL];

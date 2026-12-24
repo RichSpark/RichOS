@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# run-tests: inputs richos/app/native/splash richos/app/native/notifications/chat.m richos/app/ui/assets/sounds/two-note.wav richos/app/ui/openings-catalog.js richos/app/src-tauri/tauri.conf.json
-# run-tests: covers richos/app/native/splash/packs.json richos/app/native/splash/player.m richos/app/native/splash/render.swift richos/app/native/splash/render-packs.sh richos/app/native/splash/write-still.m richos/app/native/splash/starter/midnight-suede.bar.json richos/app/native/splash/starter/ruled-standard.bar.json richos/app/native/splash/starter/midnight-suede.frame0.png richos/app/native/splash/starter/ruled-standard.frame0.png
+# run-tests: inputs richos/app/native/sound.h richos/app/native/splash richos/app/native/notifications/chat.m richos/app/ui/assets/sounds/two-note.wav richos/app/ui/openings-catalog.js richos/app/src-tauri/tauri.conf.json
+# run-tests: covers richos/app/native/sound.h richos/app/native/notifications/chat.m richos/app/native/splash/packs.json richos/app/native/splash/player.m richos/app/native/splash/render.swift richos/app/native/splash/render-packs.sh richos/app/native/splash/write-still.m richos/app/native/splash/starter/midnight-suede.bar.json richos/app/native/splash/starter/ruled-standard.bar.json richos/app/native/splash/starter/midnight-suede.frame0.png richos/app/native/splash/starter/ruled-standard.frame0.png
 set -euo pipefail
 app="$(cd "$(dirname "$0")/.." && pwd)"
 python3 - "$app" <<'PY'
@@ -56,10 +56,13 @@ if [ "$(uname -s)" = Darwin ]; then
 #import <AudioToolbox/AudioToolbox.h>
 #import <AppKit/AppKit.h>
 #import <UserNotifications/UserNotifications.h>
+#import <CoreAudio/CoreAudio.h>
+#include <assert.h>
 
 // Never open a real device. Even construction of a playback unit can cause
 // macOS to ask for the microphone before the app has configured its buses.
-static int direct, systemSounds;
+static int direct, systemSounds, nonUI;
+static BOOL duplex, refuseSound;
 static AVAuthorizationStatus micStatus = AVAuthorizationStatusNotDetermined;
 @interface FreshInstall : NSObject
 @end
@@ -69,9 +72,31 @@ static AVAuthorizationStatus micStatus = AVAuthorizationStatusNotDetermined;
 }
 @end
 #define AVCaptureDevice FreshInstall
+#define AudioComponentFindNext(prev, description) ((AudioComponent)1)
 #define AudioComponentInstanceNew(component, unit) (++direct, -1)
-// Fail creation so we also catch a fallback to direct playback.
-#define AudioServicesCreateSystemSoundID(url, sound) (++systemSounds, -1)
+static OSStatus defaultOutput(AudioObjectID object, const AudioObjectPropertyAddress *address, void *output) {
+    assert(object == kAudioObjectSystemObject && address->mSelector == kAudioHardwarePropertyDefaultOutputDevice);
+    *(AudioDeviceID *)output = 42;
+    return noErr;
+}
+static OSStatus inputStreams(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32 *size) {
+    assert(object == 42 && address->mSelector == kAudioDevicePropertyStreams);
+    assert(address->mScope == kAudioDevicePropertyScopeInput);
+    *size = duplex ? sizeof(AudioStreamID) : 0;
+    return noErr;
+}
+#define AudioObjectGetPropertyData(obj, addr, n, q, len, out) defaultOutput(obj, addr, out)
+#define AudioObjectGetPropertyDataSize(obj, addr, n, q, out) inputStreams(obj, addr, out)
+#define AudioServicesCreateSystemSoundID(url, sound) (++systemSounds, *(sound) = 57, refuseSound ? -1 : noErr)
+static OSStatus setProperty(UInt32 key, UInt32 size, const void *id, UInt32 bytes, const void *value) {
+    assert(key == kAudioServicesPropertyIsUISound && size == sizeof(SystemSoundID));
+    assert(*(const SystemSoundID *)id == 57 && bytes == sizeof(UInt32) && *(const UInt32 *)value == 0);
+    ++nonUI;
+    return noErr;
+}
+#define AudioServicesSetProperty setProperty
+#define AudioServicesPlaySystemSoundWithCompletion(sound, block) (block)()
+#define AudioServicesDisposeSystemSoundID(sound) ((void)0)
 @interface TestPlayer : AVAudioPlayer
 @end
 @implementation TestPlayer
@@ -238,15 +263,24 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         NSString *path = [NSBundle.mainBundle pathForResource:@"test" ofType:@"wav" inDirectory:@"ChatSounds"];
         assert(path);
-        [[RichSplashCue new] prepare:path];
-        richos_chat_answer_sound("test.wav");
-        if (direct || systemSounds != 2) {
-            fprintf(stderr, "Expected two system sounds and no device opens, got %d and %d\n", systemSounds, direct);
-            return 1;
+        int failures = 0;
+        for (int test = 0; test < 5; ++test) {
+            duplex = test == 1 || test == 3 || test == 4;
+            micStatus = test == 2 || test == 3 ? AVAuthorizationStatusAuthorized : AVAuthorizationStatusNotDetermined;
+            refuseSound = test == 4;
+            direct = systemSounds = nonUI = 0;
+            RichSplashCue *cue = [RichSplashCue new];
+            [cue prepare:path];
+            [cue clearOutput];
+            richos_chat_answer_sound("test.wav");
+            // Both players take the same route. A failed service must never
+            // cause a retry through a device that could ask for the mic.
+            int expected = test == 1 || test == 4 ? 2 : 0;
+            fprintf(stderr, "duplex=%d decided=%d refused=%d direct=%d system=%d nonUI=%d\n",
+                    duplex, micStatus != AVAuthorizationStatusNotDetermined, refuseSound, direct, systemSounds, nonUI);
+            if (direct != 2 - expected || systemSounds != expected || nonUI != (refuseSound ? 0 : expected)) ++failures;
         }
-        micStatus = AVAuthorizationStatusAuthorized;
-        [[RichSplashCue new] prepare:path];
-        assert(direct == 1 && systemSounds == 2); // Keep sample timing once authorized.
+        if (failures) return 1;
     }
     NSString *scratch = [NSString stringWithUTF8String:argv[1]];
     for (int i = 2; i < argc; i++) {
