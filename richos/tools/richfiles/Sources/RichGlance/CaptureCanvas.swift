@@ -177,7 +177,7 @@ final class CaptureCanvas: NSView {
             // On entry the dialog can install its arrow after our last mouse move.
             // Reassert after a frame and cover late updates without polling at rest.
             crosshairRestore = Task { [weak self] in
-                for delay in [16, 48, 150] {
+                for delay in [16, 48, 150, 250] {
                     try? await Task.sleep(for: .milliseconds(delay))
                     guard !Task.isCancelled, let self, let window, window.isKeyWindow, window.isVisible,
                           needsAuthenticationCrosshair(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
@@ -195,10 +195,14 @@ final class CaptureCanvas: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        // A quick crossing can leave the final move on our side of the event boundary.
-        if !authenticationFrames.isEmpty, needsAuthenticationCrosshair(at: convert(event.locationInWindow, from: nil)) {
-            trackAuthenticationPointer(event.locationInWindow)
-            return
+        // A move crossing into a live dialog can arrive relative to the dialog.
+        // Use the same screen position as the global monitor, even for a local move.
+        if !authenticationFrames.isEmpty, usesGuides, let window {
+            let location = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+            if needsAuthenticationCrosshair(at: convert(location, from: nil)) {
+                trackAuthenticationPointer(location)
+                return
+            }
         }
         aim?(event.locationInWindow)
         if isActiveDisplay, mode == .region { movePointer(event) }
