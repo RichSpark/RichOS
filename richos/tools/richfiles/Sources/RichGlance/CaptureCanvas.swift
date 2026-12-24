@@ -163,7 +163,7 @@ final class CaptureCanvas: NSView {
     }
 
     // The live authentication panel stays above even the highest public window level.
-    // WindowServer still draws the pointer there, but sends mouse moves to the panel.
+    // WindowServer draws the pointer there and normally sends moves to the panel.
     func trackAuthenticationPointer(_ location: CGPoint) {
         crosshairRestore?.cancel()
         let point = convert(location, from: nil)
@@ -175,9 +175,9 @@ final class CaptureCanvas: NSView {
             if previous != selection.target { refresh() }
             NSCursor.crosshair.set()
             // On entry the dialog can install its arrow after our last mouse move.
-            // Reassert on the next frame and once more for a late cursor update.
+            // Reassert after a frame and cover late updates without polling at rest.
             crosshairRestore = Task { [weak self] in
-                for delay in [16, 150] {
+                for delay in [16, 48, 150] {
                     try? await Task.sleep(for: .milliseconds(delay))
                     guard !Task.isCancelled, let self, let window, window.isKeyWindow, window.isVisible,
                           needsAuthenticationCrosshair(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
@@ -195,6 +195,11 @@ final class CaptureCanvas: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        // A quick crossing can leave the final move on our side of the event boundary.
+        if !authenticationFrames.isEmpty, needsAuthenticationCrosshair(at: convert(event.locationInWindow, from: nil)) {
+            trackAuthenticationPointer(event.locationInWindow)
+            return
+        }
         aim?(event.locationInWindow)
         if isActiveDisplay, mode == .region { movePointer(event) }
     }
