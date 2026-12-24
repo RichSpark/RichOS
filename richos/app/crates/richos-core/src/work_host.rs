@@ -4379,18 +4379,23 @@ mod tests {
         assert!(store.project(thread).unwrap().files.is_empty());
         m.host.set_output_store(store);
         automatic_turn_starts(&m);
-        let file = m.h.root.join("comparison.md");
+        let workspace = m.h.state.join("target-worktrees/scope/worker");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let file = workspace.join("comparison.md");
         std::fs::write(&file, "For review").unwrap();
         let evidence = m.h.state.join("evidence").join(&session);
         std::fs::create_dir_all(&evidence).unwrap();
         let write = serde_json::json!({"schema":1, "session_id":session, "agent_id":null,
             "tool_use_id":"save", "path":file, "at":crate::util::now_millis(), "source":"hook"});
-        std::fs::write(evidence.join(WRITES_FILE), format!("{write}\n")).unwrap();
+        let private = serde_json::json!({"schema":1, "session_id":session, "agent_id":null,
+            "mtime_ns":42, "path":evidence.join("callbacks.jsonl"), "at":crate::util::now_millis(), "source":"command"});
+        std::fs::write(evidence.join(WRITES_FILE), format!("{write}\n{private}\n")).unwrap();
         automatic_turn_ends(&m);
         let events = panel.0.lock().unwrap().clone();
         assert_eq!(events.len(), 1, "the open panel never heard about the saved comparison");
         assert_eq!(events[0]["threadId"], thread);
         assert_eq!(events[0]["count"], 1);
+        assert_eq!(events[0]["added"].as_array().unwrap().len(), 1);
         assert_eq!(events[0]["added"][0]["path"], file.to_str().unwrap());
         automatic_turn(&m);
         assert_eq!(panel.0.lock().unwrap().len(), 1, "the next turn announced the same file again");

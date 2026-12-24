@@ -576,7 +576,7 @@ fn a_turns_written_files_reach_the_output_record_with_whoever_wrote_them() {
     let ledger = Ledger::open(dir.join("conversation-ledger.jsonl")).unwrap();
     let mut spine = support::spine(ledger);
     spine.set_machinery_journal(MachineryJournal::new(dir.join("machinery")));
-    let store = OutputStore::for_data_dir(&dir);
+    let store = OutputStore::for_data_dir(&dir.join("data"));
     spine.set_output_store(store.clone(), Some(evidence));
     let thread = spine.ensure_active_thread_in(&femcboost()).unwrap().thread_id().to_string();
     spine.attach_lease(Box::new(HookedCognition { inner: ReplayCognition::new("sess-1", script), during }));
