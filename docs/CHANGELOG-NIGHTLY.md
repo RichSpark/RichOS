@@ -2,6 +2,21 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.17-nightly.20261224.177
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261224.177)
+
+- Improved canceling, moving or renaming a RichMeet call: Rich now goes by everything you say about it, such as the title, guest, day and time; when he can't tell which call you mean, he asks
+- Improved what Rich says when he can't change the calendar event of a RichMeet call: he now tells you why, for example because someone else organizes the event
+- Fixed Rich sometimes showing a note to himself, such as "No calendar connected: change the meeting at once", above his answer when you cancel, move or rename a RichMeet call
+- Fixed Rich and your team staying on Opus for up to a week after you used a quota reset Claude offered you; they now go back to Fable as soon as RichOS sees that you have enough of it again
+- Fixed internal files of RichOS and Claude sometimes being listed under Rich's answers and in the Output panel as if they had been made for you; they disappear from older conversations too
+- Fixed a file Rich or his team made from something you attached, such as a PDF of a Word document, sometimes missing under Rich's answer and in the Output panel
+- Fixed RichGlance's Window capture not letting you pick password prompts, permission questions already on your screen or windows that stay on top of others, such as Spotlight
+- Fixed RichGlance's Region capture hiding the crosshair behind a password prompt and leaving permission questions out of the picture; over a password prompt it now shows which keys to press, because a click there goes to the prompt
+- Fixed RichGlance's crosshair sometimes not appearing over an app in full screen, for example when you use two displays
+- [technical] Added to RichDoctor's reports whether switching from Fable to Opus by itself is on, how many accounts are on Opus because of it and whether the last switch ended because Fable was available again
+
 ## 1.3.17-nightly.20261224.176
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261224.176)
