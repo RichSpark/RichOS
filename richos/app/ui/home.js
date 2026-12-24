@@ -2219,7 +2219,7 @@ window.RichHome = (function () {
     if (root.contains(t)) return;
     if (t.closest && t.closest(".settings")) return;
     // ...AND THE COMPANY-BUTTONS PANEL, for exactly the same reason, which this file was
-    // missing. `openSettings()` focuses the first label field; `#home-prefs` is appended to
+    // missing. `openSettings()` focuses the dialog. `#home-prefs` is appended to
     // `document.body` rather than to `#home`, so `root.contains` is false for everything in it
     // and this listener pulled focus straight back to the door. Measured, driving the real
     // panel: focus landed on the field and was on `#home-enter` before the next keystroke, so
@@ -2305,9 +2305,10 @@ window.RichHome = (function () {
       document.body.appendChild(prefsEl);
     }
     prefsEl.hidden = false;
+    // The first field may still belong to the previous opening. Start on
+    // the dialog so the fresh rows only restore a choice the user made.
+    if (!prefsEl.contains(document.activeElement)) prefsEl.querySelector(".home-prefs-panel").focus({ preventScroll: true });
     refreshPrefs();
-    var first = prefsEl.querySelector(".home-prefs-label");
-    if (first && first.focus) first.focus();
   }
 
   function closeSettings() {
@@ -2325,6 +2326,7 @@ window.RichHome = (function () {
     // with focus on its label field, WebKit would leave the Settings button out of the
     // accessibility tree, and Settings is above every overlay (§15).
     var panel = elem("div", "home-prefs-panel", {
+      tabindex: "-1",
       role: "dialog",
       "aria-labelledby": "home-prefs-title",
     });
