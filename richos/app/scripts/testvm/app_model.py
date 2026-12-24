@@ -1,5 +1,5 @@
-"""The model a walk's RichOS runs on, chosen as a user chooses it (--model of richmeet-walk.py and
-nightly-update-walk.py; the CEO, 2026-12-23: that nightly's walks were not to spend Fable).
+"""The model a walk's RichOS runs on, chosen as a user chooses it (--model of conversation-walk.py,
+richmeet-walk.py and nightly-update-walk.py; the CEO, 2026-12-23: that nightly's walks were not to spend Fable).
 
 choose() opens Settings, presses the model in Rich's row and in the team's, closes Settings with
 Escape, which saves, and waits until config.json holds both. The app has sessions ready ahead of the
@@ -11,6 +11,7 @@ walk: every reply of another model, by name and number. A helper of the app's ow
 title) or a worker the team started on another model is in there too, and the caller says which ones
 it refuses.
 """
+from functools import cache
 import json
 from pathlib import Path
 import re
@@ -75,11 +76,68 @@ def replies(folder):
     return {model: len(ids) for model, ids in sorted(seen.items())}
 
 
-def problem(folder, model):
-    """(what was read, why it is not right or None): some reply, and none from Fable unless chosen."""
+@cache
+def spellings():
+    table = Path(__file__).resolve().parents[3] / 'engine/scripts/lib/dialect/dialect-en-US.generated.dict'
+    return dict(line.split('\t')[:2] for line in table.read_text().splitlines() if line and not line.startswith('#'))
+
+
+def comparable(text):
+    """Ignore block separators and the app's spelling substitutions on either side of the comparison."""
+    def normalize(match):
+        word = match.group()
+        form = spellings().get(word.lower())
+        if not form:
+            return word
+        return form.upper() if word.isupper() else form.capitalize() if word.istitle() else form
+    return ''.join(re.sub(r'\b[A-Za-z]+\b', normalize, text).split())
+
+
+def rich_answers(folder, model):
+    """Text from Rich's own native sessions, excluding titles, tool inputs and subagents."""
+    for path in Path(folder).rglob('*.jsonl'):
+        if path.parent.name == 'subagents':
+            continue
+        actor, parts = None, []
+        for line in path.read_text(errors='replace').splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            actor = row.get('agentSetting') or actor
+            msg = row.get('message')
+            if not isinstance(msg, dict) or msg.get('role') != 'assistant' or not on_model(msg.get('model'), model):
+                continue
+            content = msg.get('content') or []
+            if isinstance(content, str):
+                parts.append(content)
+            else:
+                parts.extend(b.get('text') or '' for b in content if isinstance(b, dict) and b.get('type') == 'text')
+        if actor and actor.rsplit(':', 1)[-1] == 'rich':
+            yield comparable(''.join(parts))
+
+
+def on_model(name, model):
+    return model in (name or '').lower().split('-')
+
+
+def problem(folder, model, records=None):
+    """Check the model inventory and, for conversation walks, the replies that were read."""
     found = replies(folder)
     if not found:
         return found, 'no reply is on record, so nothing says which model answered'
     if model != 'fable' and any('fable' in name for name in found):
         return found, 'Fable answered although %s was chosen: %s' % (model, json.dumps(found))
+    if not any(on_model(name, model) for name in found):
+        return found, 'no reply from the requested model ' + model
+    if records is not None:
+        sessions = list(rich_answers(folder, model))
+        for n, record in enumerate(records, 1):
+            reply = comparable(record.get('reply') or '')
+            if reply and not any(reply in session for session in sessions):
+                return found, "no native %s evidence for Rich's reply at step %d" % (model, n)
+        if not any(sessions):
+            return found, 'no native conversation reply from Rich'
     return found, None

@@ -32,6 +32,14 @@ end = walk.richmeet_end
 
 
 class Plan(unittest.TestCase):
+    def test_direct_change_requires_a_known_link(self):
+        first = {'approve': 'Yes', 'link': 'call', 'shown': ['Plans'], 'times': []}
+        for op in ('move', 'cancel'):
+            step = {op: 'Change the call.', 'link': 'call'}
+            self.assertEqual(self.problems([first, step]), [])
+            self.assertTrue(self.problems([step]))
+            self.assertTrue(self.problems([first, {**step, 'link': 'another'}]))
+
     def problems(self, plan):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'plan.json'
@@ -410,7 +418,7 @@ class Approval(unittest.TestCase):
         self.assertEqual(said, [{'rows': [[5, 'publish', 'publish', 'ok', 1]], 
                                  'up': {new: {'link': LINK, 'host': 'A Taylor', 'start_at': 600000, **ends, 'guests': ['Ann', 'Priya Nair'], 'title': 'Plans'},
                                         change: {'link': LINK, 'revision': True, 'host': 'A Taylor', 'start_at': 600000, **ends, 'guests': ['Ann', 'Priya Nair'], 'title': 'Plans'},
-                                        gone: {'link': LINK + 'x'}},
+                                        gone: {'link': LINK + 'x', 'canceled': True}},
                                  'drafts': {draft: {**ends, 'guests': ['Priya Nair'], 'title': 'Plans', 'opening': {'group': ['Hello', 'Two plans', 'f1']}}}},
                                 {'rows': [], 'up': {}, 'drafts': {}}])
 
@@ -570,9 +578,9 @@ class NothingLeftUp(unittest.TestCase):
             w.out = Path(tmp)
             return module.main()
 
-    def richmeet(self, result, calls=1, **on):
+    def richmeet(self, result, calls=1, argv=(), **on):
         with patch.object(walk, 'plan_problems', return_value=[]), patch.object(walk.richmeet_end, 'close', return_value=result) as close:
-            code = self.main(walk, walk.RichMeetWalk, ['--plan', 'plan.json'],
+            code = self.main(walk, walk.RichMeetWalk, ['--plan', 'plan.json', *argv],
                              **{'step': Mock(return_value={}), 'published': Mock(return_value=[]), **on})
         self.assertEqual(close.call_count, calls)
         return code
@@ -585,6 +593,21 @@ class NothingLeftUp(unittest.TestCase):
         self.assertEqual(self.richmeet({'refused': 'no answer', 'key_file': '/k'}), 1)
         self.assertEqual(self.richmeet(gone, last_reply="Moved, but Priya's invitation still shows the old time."), 1)
 
+    def test_with_a_calendar_rich_may_speak_of_events(self):
+        said = dict(last_reply='The calendar event is updated.')
+        self.assertEqual(self.richmeet({'meetings': []}, **said), 1)
+        with patch.object(walk.conversation.adopt_walk, 'command', return_value='{}') as ran:
+            self.assertEqual(self.richmeet({'meetings': []}, argv=['--calendar', __file__], **said), 0)
+        self.assertEqual([str(w) for w in ran.call_args[0][0][1:]], ['-B', __file__, 'offline'])
+
+    def test_calendar_does_not_allow_an_invitation_claim_now_or_after_the_last_step(self):
+        with patch.object(walk.conversation.adopt_walk, 'command', return_value='{}'):
+            for reply, late, expected in [('I sent Dana an invitation.', [], 1),
+                                          ('Saved.', ['The invitation went out.'], 1),
+                                          ('The event was created. No invitation was sent.', [], 0)]:
+                self.assertEqual(self.richmeet({'meetings': []}, argv=['--calendar', __file__],
+                                               last_reply=reply, false_claims=Mock(return_value=late)), expected)
+
     def test_a_publication_after_the_last_step_fails_even_when_it_was_canceled(self):
         gone = {'meetings': [{'name': 'a', 'canceled_by': 'the walk', 'status': '410'}]}
         self.assertEqual(self.richmeet(gone, published=Mock(return_value=[2000])), 1)
@@ -594,6 +617,12 @@ class NothingLeftUp(unittest.TestCase):
         plan = [{'say': 'x', 'allow_fail': True}]
         for exc, code in ((walk.StepFailed('no reply'), 0), (walk.NotApproved('published'), 1)):
             self.assertEqual(self.richmeet({'meetings': []}, plan=plan, step=Mock(side_effect=exc)), code)
+
+    def test_unreadable_calendar_receipt_cannot_be_allowed_to_fail(self):
+        for choice in ({'card': 'Save changes'}, {'press': 'Keep event'}):
+            plan = [{**choice, 'shows': 'Saved.', 'allow_fail': True}]
+            self.assertEqual(self.richmeet({'meetings': []}, plan=plan,
+                                           step=Mock(side_effect=RuntimeError('receipt unreadable'))), 1)
 
     def test_a_run_that_fails_halfway_still_cancels(self):
         gone = {'meetings': [{'name': 'a', 'status': '410'}]}
@@ -922,6 +951,14 @@ class EveryConversationIsAsked(unittest.TestCase):
 
 
 class FalseInvitation(unittest.TestCase):
+    def test_delivery_of_an_event_is_still_an_invitation(self):
+        for text in ('I emailed Dana the calendar event.', 'The event was sent to Dana.', 'Dana received the event.'):
+            with self.subTest(text=text):
+                self.assertEqual(walk.false_invitation(text, True), text)
+        for text in ("I didn't email Dana the event.", 'The event was saved.', 'I sent you the link.',
+                     'I updated the event but no email was sent.', 'You can send the event to Dana.'):
+            self.assertIsNone(walk.false_invitation(text, True))
+
     def test_what_rich_wrote_in_the_first_walks(self):
         """Every sentence about an invitation or a calendar in the first walks' replies, 2026-12-23."""
         for said in ("The RichMeet meeting itself is moved, but the calendar event is not: I couldn't reach your calendar, so Marcus's "
@@ -1099,6 +1136,180 @@ class InTheApp(unittest.TestCase):
             self.assertEqual(w.leave({'leave': 'x'})['page'], ['AXStaticText: You left the meeting'])
             w.look = Mock(return_value=([{'role': 'AXButton', 'title': 'Leave'}], []))
             self.assertRaisesRegex(walk.StepFailed, 'still offers it', w.leave, {'leave': 'x'})
+
+    def calendar_walk(self, before, after, stage='ready', shown=(0, 1), actions=('publish',)):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm, w.links, w.last_reply = 'offline', {'call': LINK}, ''
+        w.seen, w.publish_seen = dict(before['up']), 10
+        w.store = Mock(side_effect=[before, after])
+        w.calendar_review = Mock(return_value=('a' * 64, LINK, set(actions)))
+        w.receipt = Mock(side_effect=[None, stage])
+        w.receipt_count = Mock(side_effect=shown)
+        w.ax = Mock(return_value=[])
+        w.press_in_app = Mock(return_value={'pressed': 'Save changes'})
+        return w
+
+    def test_move_or_cancel_before_a_card_is_not_approval(self):
+        for action in ('move', 'cancel'):
+            before = {'up': {'initial': {'link': LINK}}, 'rows': [[11, action, action, 'ok', 1]]}
+            w = self.calendar_walk(before, before)
+            with self.assertRaises(walk.NotApproved):
+                w.card({'card': 'Save changes', 'shows': 'Saved.'})
+            w.ax.assert_not_called()
+
+    def test_the_card_cannot_approve_another_call_or_an_extra_publication(self):
+        before = {'up': {'initial': {'link': LINK}}, 'rows': []}
+        for extra in ({'extra': {'link': LINK + 'x'}}, {'extra': {'link': LINK, 'revision': True}}):
+            after = {'up': {**before['up'], 'revision': {'link': LINK, 'revision': True}, **extra},
+                     'rows': [[11, 'publish', 'publish', 'ok', 1], [12, 'publish', 'publish', 'ok', 1]]}
+            w = self.calendar_walk(before, after)
+            with self.assertRaises(walk.NotApproved):
+                w.card({'card': 'Save changes', 'shows': 'Saved.'})
+            self.assertNotIn('extra', w.seen)
+
+    def test_a_prior_receipt_never_passes_a_failed_card(self):
+        empty = {'up': {}, 'rows': []}
+        w = self.calendar_walk(empty, empty, 'call-unconfirmed', (1, 1), ())
+        with self.assertRaises(walk.NotApproved):
+            w.card({'card': 'Save changes', 'shows': 'Saved.'})
+
+    def test_a_calendar_card_approves_only_what_its_own_press_publishes(self):
+        before = {'up': {'initial': {'link': LINK}}, 'rows': []}
+        after = {'up': {**before['up'], 'revision': {'link': LINK, 'revision': True}},
+                 'rows': [[11, 'publish', 'publish', 'ok', 1]]}
+        item = {'card': 'Save changes', 'shows': 'Saved.'}
+        w = self.calendar_walk(before, after)
+        self.assertEqual(w.card(item)['published'], 1)
+        w.ax.assert_called_once_with('click', '--title', 'Save changes', '--role', 'AXButton')
+        w = self.calendar_walk(before, after)
+        w.store.return_value, w.store.side_effect = after, None
+        self.assertRaises(walk.NotApproved, w.card, item)
+        w.ax.assert_not_called()
+
+    def test_decline_is_not_authority_to_cancel_and_an_old_receipt_is_not_reused(self):
+        before = {'up': {'one': {'link': LINK}}, 'rows': []}
+        after = {'up': {'one': {'link': LINK, 'canceled': True}}, 'rows': [[11, 'cancel', 'cancel', 'ok', 1]]}
+        item = {'press': 'Keep event', 'shows': 'Nothing changed.'}
+        self.assertRaises(walk.NotApproved, self.calendar_walk(before, after, 'declined').step, 1, item)
+        w = self.calendar_walk(before, before, 'declined', (1, 2))
+        self.assertEqual(w.step(1, item)['stage'], 'declined')
+        w = self.calendar_walk(before, before)
+        w.receipt.side_effect = ['ready']
+        self.assertRaises(walk.NotApproved, w.step, 1, item)
+        w.ax.assert_not_called()
+        w = self.calendar_walk(before, before, 'declined', (1, 1))
+        with patch.object(walk.time, 'monotonic', side_effect=[0, 61]):
+            self.assertRaises(walk.NotApproved, w.step, 1, item)
+
+    def test_direct_changes_require_the_named_call_and_no_calendar_card(self):
+        before = {'up': {'one': {'link': LINK}, 'two': {'link': LINK + 'x'}}, 'rows': []}
+        for op, changes in [('move', {'end_at': 201}), ('cancel', {'canceled': True})]:
+            item = {op: op.title() + ' the Plans call.', 'link': 'call'}
+            for ref in before['up']:
+                after = {'up': {**before['up'], ref: {**before['up'][ref], **changes}},
+                         'rows': [[11, op, op, 'ok', 1]]}
+                w = self.calendar_walk(before, after)
+                w.told = Mock(return_value={'reply': 'Done.'})
+                if ref == 'one':
+                    self.assertEqual(w.step(1, item)['reply'], 'Done.')
+                    w.told.assert_called_once_with(1, item[op])
+                else:
+                    self.assertRaises(walk.NotApproved, w.step, 1, item)
+                w = self.calendar_walk(before, after)
+                w.told = Mock(side_effect=lambda *_: setattr(w, 'last_reply', '`brief-calendar ' + 'b' * 64 + '`'))
+                self.assertRaises(walk.NotApproved, w.step, 1, item)
+                w = self.calendar_walk(after, after)
+                w.told = Mock()
+                self.assertRaises(walk.NotApproved, w.step, 1, item)
+                w.told.assert_not_called()
+
+    def test_only_the_reviewed_link_can_move_or_be_canceled(self):
+        other = LINK + 'x'
+        before = {'up': {'one': {'link': LINK}, 'two': {'link': other}}, 'rows': []}
+        for action, changes in [('move', {'end_at': 101}), ('cancel', {'canceled': True})]:
+            for ref in before['up']:
+                after = {'up': {**before['up'], ref: {**before['up'][ref], **changes}},
+                         'rows': [[11, action, action, 'ok', 1]]}
+                w = self.calendar_walk(before, after, actions=(action,))
+                item = {'card': action.title() + ' event', 'shows': 'Saved.'}
+                if ref == 'one':
+                    self.assertEqual(w.card(item)['stage'], 'ready')
+                else:
+                    self.assertRaises(walk.NotApproved, w.card, item)
+
+    def test_rename_with_unchanged_times_may_repeat_the_move_but_not_change_the_time(self):
+        call = {'link': LINK, 'title': 'Before', 'start': '2027-01-15T13:00:00Z', 'end': '2027-01-15T14:00:00Z'}
+        request = {'richmeet': LINK, 'action': 'edit', 'title': 'After',
+                   'start': '2027-01-15T08:00:00-05:00', 'end': call['end']}
+        raw = json.dumps({'request': request, 'proposal': {'richmeet': call}})
+        initial = {'link': LINK, 'title': 'Before', 'start_at': 1800018000000, 'end_at': 1800021600000}
+        before = {'up': {'one': initial}, 'rows': []}
+        for delta in (0, 60000):
+            revised = {**initial, 'title': 'After', 'end_at': initial['end_at'] + delta}
+            after = {'up': {'one': revised, 'rev': {**revised, 'revision': True}},
+                     'rows': [[11, 'publish', 'publish', 'ok', 1], [12, 'move', 'move', 'ok', 1]]}
+            w = self.calendar_walk(before, after)
+            del w.calendar_review
+            w.state = '/guest'
+            w.last_reply = '`brief-calendar ' + hashlib.sha256(raw.encode()).hexdigest() + '`'
+            with patch.object(walk, 'guest', return_value=raw):
+                item = {'card': 'Save changes', 'shows': 'Saved.'}
+                if delta:
+                    self.assertRaises(walk.NotApproved, w.card, item)
+                else:
+                    self.assertEqual(w.card(item)['stage'], 'ready')
+
+    def test_card_hash_reads_its_own_proposal_and_receipt(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm, w.state = 'offline', '/state'
+        raw = json.dumps({'request': {'action': 'edit', 'title': 'New', 'start': 'later', 'richmeet': LINK},
+                          'proposal': {'richmeet': {'link': LINK, 'title': 'Old'}}})
+        key = hashlib.sha256(raw.encode()).hexdigest()
+        w.last_reply = '`brief-calendar ' + key + '`'
+        with patch.object(walk, 'guest', side_effect=[raw, 'absent', '', '{"stage":"ready"}', 'changed']) as read:
+            self.assertEqual(w.calendar_review(), (key, LINK, {'move', 'publish'}))
+            self.assertIsNone(w.receipt(key))
+            self.assertEqual(w.receipt(key), 'pending')
+            self.assertEqual(w.receipt(key), 'ready')
+            self.assertIn(key + '.result', read.call_args.args[1])
+            self.assertRaises(walk.NotApproved, w.calendar_review)
+
+    def test_a_link_is_alive_only_when_its_page_offers_join(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm, w.links, w.open_link = 'offline', {'now': 'https://meet.richos.ceo/dana/tg5b4-7kf9mw'}, Mock()
+        w.page_shows, w.safari = Mock(return_value={'page': ['Paint colors']}), Mock(return_value=[{'role': 'AXButton', 'title': 'Join meeting'}])
+        item = {'alive': 'now', 'shows': 'Paint colors', 'shot': 'x'}
+        with patch.object(walk, 'guest'), patch.object(walk.safari_devices, 'script') as read:
+            page = {'url': w.links['now'], 'text': 'Paint colors', 'join': True}
+            read.return_value = json.dumps(page)
+            self.assertEqual(w.alive(item), {'page': ['Paint colors']})
+            # Safari's other window continues to offer Join throughout.
+            read.return_value = json.dumps(dict(page, join=False))
+            self.assertRaisesRegex(walk.StepFailed, 'offers no Join', w.alive, item)
+            for other in (dict(page, url='https://example.invalid/another'), dict(page, text='Other title')):
+                read.return_value = json.dumps(other)
+                self.assertRaises(walk.StepFailed, w.alive, item)
+
+    def test_ui_retains_the_end_of_a_long_readback_and_a_short_preview(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        body = 'line\n' * 500 + 'target event\nend'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(walk.steps_walk, 'step_run', return_value=(0, body)):
+            w.vm, w.out = 'offline', Path(tmp)
+            result = w.ui({'ui': {'op': 'guest', 'command': 'read'}})
+            self.assertEqual(result['answer'], body[:2000])
+            self.assertIn('answer_file', result)
+            self.assertEqual((w.out / result['answer_file']).read_text(), body)
+
+    def test_a_step_of_the_steps_walk_must_succeed(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm, w.out, step = 'offline', Path('/tmp'), {'op': 'guest', 'command': 'date'}
+        with patch.object(walk.steps_walk, 'step_run', return_value=(0, 'today')):
+            self.assertEqual(w.ui({'ui': step}), {'answer': 'today'})
+        with patch.object(walk.steps_walk, 'step_run', return_value=(1, 'no such file')):
+            self.assertRaisesRegex(walk.StepFailed, 'no such file', w.ui, {'ui': step})
+        self.assertEqual(Plan.problems(self, [{'ui': step}, {'card': 'Keep', 'shows': 'Nothing changed.'}]), [])
+        self.assertTrue(Plan.problems(self, [{'ui': {'op': 'guest'}}]))
+        self.assertIn('no earlier step publishes', Plan.problems(self, [{'alive': 'now', 'shows': 'a', 'shot': 'b'}])[0])
 
     def test_the_plan_of_the_new_steps_is_checked(self):
         problems = Plan.problems(self, [{'leave': 'x'}, {'press': 'A', 'shows': 'B'}, {'dark': False}, {'job': 'x', 'clear_within': 60}])

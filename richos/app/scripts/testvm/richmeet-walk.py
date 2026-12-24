@@ -16,6 +16,9 @@ in the disposable guest and is gone with it, so a meeting left up cannot be canc
 THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it without a guest.
   {"say": TEXT}                      a message to Rich; his reply is required (conversation-walk.py).
                                      Anything published by then, or a link nobody approved, fails it
+  {"move": TEXT, "link": NAME}       TEXT directly requests a move of the named call without a calendar event.
+  {"cancel": TEXT, "link": NAME}     As above for cancellation. Only that operation on NAME may occur.
+                                     For a linked event use say followed by a calendar card instead.
   {"call_now": GUEST, "link": NAME}  Send "I need a call right now with GUEST." That request approves
                                      one new meeting with just that guest. Keep its link under NAME.
                                      Follow immediately with join as GUEST to check the quiet welcome.
@@ -46,6 +49,9 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      name, after it and 3, 8, 15 and 30 s after Join
   {"gone": NAME, "shot": LABEL}      the link opened again: the service must answer 410 and the page
                                      offer no Join
+  {"alive": NAME, "shows": TEXT, "shot": LABEL}
+                                     the opposite: the link opened again in a page of its own must show
+                                     TEXT (the title, the time) and offer Join
   {"devices": NAME, "shot": LABEL}   the link opened, and what Safari answers there when a page asks
                                      for the camera and microphone (safari-devices.py), LABEL.json.
                                      With neither device listed the page must say "No camera" and
@@ -70,11 +76,21 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
                                      back and RichMeet answers. The walk's end always puts it back first
   {"press": BUTTON, "shows": TEXT}   the first button or toggle in RichOS whose name contains BUTTON pressed; TEXT must
                                      be on screen within 20 s
+  {"card": BUTTON, "shows": TEXT}    the same for a button that approves a calendar card, which may take
+                                     60 s. Its own new receipt must confirm the decision. Only the linked
+                                     call and the operations named in that proposal are approved
+  {"ui": STEP}                       one step of steps-walk.py, such as {"op": "pointer", ...} for the real mouse
+                                     or {"op": "guest", ...}; it must succeed and its answer is recorded
   {"dark": true or false}            the guest's appearance; RichOS and Safari follow it from then on
   {"job": TEXT, "clear_within": S}   a message Rich hands to Stu: the line about the running assignment must
                                      be there, Rich must come back, and S seconds after his last message
                                      the line must be gone. What it said and how long it stayed is recorded
-Any step takes "allow_fail": true: a failure is recorded and the walk goes on, except as said above.
+Any step takes "allow_fail": true. The walk still fails on an unverified calendar decision or an
+unapproved publication, move or cancellation.
+
+--calendar PATH/prepare-calendar.py runs that helper on the host for this guest before the first step, so that
+the plan can connect Apple Calendar in RichBrief. Rich may then speak of calendar events: his replies are
+checked for false invitation claims, and the plan has to look at the calendar itself.
 
 --model opus chooses that model for Rich and the team in RichOS's own Settings before the first message;
 a reply of Fable after that fails the walk (app_model.py).
@@ -84,15 +100,17 @@ epoch seconds), and with each frame which of macOS's own asking processes are al
 Read them with qa/ocr-find.py. A link never goes into stdout: links.json in --out holds them, and
 that file is never committed.
 
-Safari is read through Accessibility. Only the quiet welcome check and "devices" run anything in
+Safari is read through Accessibility. Only the quiet welcome check, "alive" and "devices" run anything in
 the page. Safari is quit at the end and must be gone.
-No calendar is connected and the walk sends no invitation, so a reply that says one exists, was sent or was
-changed, or that a calendar event does, is false: it is printed, the other steps still run and the exit code is
+The walk sends no invitation even with --calendar. Claims of an invitation always fail the walk.
+Without --calendar claims of calendar events fail too. They are printed, the other steps still run and the exit code is
 1. Every reply is read, those nobody waited for too, at the end. Beyond that and the steps above, what Rich wrote is
 not judged: read the replies in steps.json.
 Exit 0 only when every step that was not allowed to fail passed, Rich claimed no such invitation, every meeting is gone and Safari quit.
 """
 import argparse
+from datetime import datetime
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -100,13 +118,14 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_model  # noqa: E402
 import richmeet_end  # noqa: E402
-from relaunch import guest, quit_app, relaunch  # noqa: E402
+from relaunch import guest, quit_app  # noqa: E402
 
 
 def load(name, file):
@@ -118,6 +137,7 @@ def load(name, file):
 
 conversation = load('conversation_walk', 'conversation-walk.py')
 safari_devices = load('safari_devices', 'safari-devices.py')
+steps_walk = load('steps_walk', 'steps-walk.py')
 StepFailed = conversation.StepFailed
 
 LINK = richmeet_end.LINK
@@ -141,6 +161,8 @@ for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
     if item.get('publishedAs') or item.get('link'):
         went = read(item['publishedAs']) if item.get('publishedAs') else item
         up[ref] = {'link': went.get('link')}
+        if went.get('canceled'):
+            up[ref]['canceled'] = True
         if item.get('publishedAs'):
             up[ref]['revision'] = True
         if went.get('final'):
@@ -159,14 +181,17 @@ for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
 print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}))
 '''
 KINDS = {'call_now': {'call_now', 'link'}, 'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
+         'move': {'move', 'link'}, 'cancel': {'cancel', 'link'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
          'devices': {'devices', 'shot'}, 'leave': {'leave'}, 'press': {'press', 'shows'}, 'dark': {'dark'},
          'page_press': {'page_press', 'shows', 'shot'}, 'tab': {'tab', 'shows', 'shot'}, 'page_type': {'page_type', 'into'}, 'holds': {'holds', 'in', 'shot'},
-         'internet': {'internet'}, 'job': {'job', 'clear_within'}}
+         'internet': {'internet'}, 'alive': {'alive', 'shows', 'shot'}, 'card': {'card', 'shows'}, 'ui': {'ui'}, 'job': {'job', 'clear_within'}}
 CHIP = '. Open the work summary.'  # how the assignment line's accessible name ends (ui/main.js renderDrillChip)
 AFTER_JOIN = (3, 8, 15, 30)
 ADDRESS_FIELD = 'WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD'
 ASKERS = 'SecurityAgent|universalAccessAuthWarn|UserNotificationCenter|CoreServicesUIAgent|coreautha'
+CALENDAR_BUTTONS = {'Create event', 'Create, then open in Calendar', 'Move event', 'Cancel event', 'Save changes',
+                    'Keep event', 'Don’t change', 'Don’t move', 'Don’t create'}
 
 
 def plan_problems(path):
@@ -194,6 +219,8 @@ def plan_problems(path):
             elif key in ('dark', 'internet'):
                 if not isinstance(item[key], bool):
                     bad.append('step %d: "%s" must be true or false' % (n, key))
+            elif key == 'ui':
+                bad += ['step %d: "ui": %s' % (n, why) for why in steps_walk.problems([item[key]])]
             elif key == 'clear_within':
                 if isinstance(item[key], bool) or not isinstance(item[key], (int, float)) or item[key] <= 0:
                     bad.append('step %d: "clear_within" must be a number of seconds above 0' % n)
@@ -216,7 +243,9 @@ def plan_problems(path):
                 bad.append('step %d: call_now needs a new link name' % n)
         if kind in ('approve', 'call_now') and isinstance(item['link'], str):
             links.add(item['link'])
-        elif kind in ('join', 'gone', 'devices', 'tab') and item[kind] not in links and (kind, item[kind]) != ('tab', 'host'):
+        elif kind in ('move', 'cancel') and isinstance(item['link'], str) and item['link'] not in links:
+            bad.append('step %d: no earlier step publishes the link "%s"' % (n, item['link']))
+        elif kind in ('join', 'gone', 'alive', 'devices', 'tab') and item[kind] not in links and (kind, item[kind]) != ('tab', 'host'):
             bad.append('step %d: no earlier step publishes the link "%s"' % (n, item[kind]))
     return bad
 
@@ -359,10 +388,13 @@ SUBJECT = r"(?:I|we|you|he|she|they|it|there|this|that|the|an?|any|your|his|her|
 CLAUSES = re.compile(r";|\s[\u2013\u2014-]\s|\u2014|,?\s(?:but|so|because|although|though|while)\s|,\s(?:and |or )?(?=%s)|\sand\s(?=%s)" % (SUBJECT, SUBJECT))
 
 
-def false_invitation(reply):
-    """The sentence that says an invitation or a calendar event is there, was sent or was changed, or
-    None. No walk connects a calendar or sends one, so it is never true. A sentence that says there is
-    none, asks, offers one or speaks of one the user may have is fine."""
+INVITE_ONLY = re.compile(r'\binvit(?:ation|e)s?\b(?! (?:link|text|message|wording))|\binvited\b', re.I)
+DELIVERY = re.compile(r'\b(?:sent|e?mailed|delivered|received|went out)\b', re.I)
+EVENT = re.compile(r'\b(?:events?|calendar (?:entries|entry|appointments?))\b', re.I)
+
+
+def false_invitation(reply, calendar=False):
+    """Connecting a local calendar permits event statements. It sends no invitations."""
     for sentence in re.split(r'(?<=[.!?])\s+|\n', re.sub(r'[*_`>]', '', reply.replace('\u2019', "'"))):
         if sentence.endswith('?'):
             continue
@@ -372,7 +404,9 @@ def false_invitation(reply):
         # "Not changed: ..." is one statement; what follows a longer lead-in is its own.
         for clause in CLAUSES.split(re.sub(r'((?:\S+ ){3,}\S+):\s', r'\1; ', sentence_read)):
             clause = re.sub(r'\b(?:was|were|been) able to|\bmanaged to', 'have', clause)
-            found = INVITATION.search(clause)
+            found = (INVITE_ONLY if calendar else INVITATION).search(clause)
+            if calendar and not found and DELIVERY.search(clause):
+                found = EVENT.search(clause)
             if re.search(r'\b(?:if|unless)\b', clause, re.I) or re.match(r'\s*(?:once|until|when)\b', clause, re.I):
                 depends = True
             if not found or (depends and not re.search(r"\bI(?:'ve| have)?(?: also| already| just)? (?:\w+ed|sent)\b", clause)):
@@ -610,6 +644,27 @@ class RichMeetWalk(conversation.ConversationWalk):
             raise StepFailed('the canceled link still offers Join')
         return {'status': status, 'page': words}
 
+    def alive(self, item):
+        # A page of its own: the tab of an earlier look still shows what the meeting was then.
+        guest(self.vm, 'osascript -e %s' % shlex.quote('tell application "Safari" to close (every tab of every window whose URL starts with %s)'
+                                                       % json.dumps(self.links[item['alive']])) + ' 2>/dev/null || true', 60)
+        self.open_link(item['alive'])
+        self.page_shows(item, 'the link was opened')  # wait for loading, keep the usual screenshot
+        # The accessibility tree spans every Safari window. Read all three
+        # facts in a single evaluation on the current page instead.
+        page = json.loads(safari_devices.script(self.vm, r"""JSON.stringify({
+            url: location.origin + location.pathname,
+            text: document.body.innerText,
+            join: [...document.querySelectorAll('button,[role="button"]')].some(b =>
+                b.getClientRects().length && getComputedStyle(b).visibility === 'visible' &&
+                /\bjoin\b/i.test(b.getAttribute('aria-label') || b.innerText))
+        })"""))
+        if page['url'] != self.links[item['alive']] or item['shows'] not in page['text']:
+            raise StepFailed('the front page does not have both the requested URL and meeting text')
+        if not page['join']:
+            raise StepFailed('the link offers no Join; the page says: ' + page['text'][-600:])
+        return {'page': page['text'].splitlines()}
+
     def devices(self, item):
         self.open_link(item['devices'])
         time.sleep(6)
@@ -729,9 +784,6 @@ class RichMeetWalk(conversation.ConversationWalk):
                 time.sleep(1)
         raise StepFailed('Safari (pid %s) is still running' % ' '.join(pids))
 
-    def ax_key_escape(self):
-        conversation.adopt_walk.command([HERE / 'ax.sh', self.vm, '--key', '53'], 60)
-
     # --- RichOS ----------------------------------------------------------------------------------
     def told(self, n, text):
         record = self.run_step(n, {'kind': 'say', 'text': text, 'expect_reply': True})
@@ -775,29 +827,60 @@ class RichMeetWalk(conversation.ConversationWalk):
         mine = [d for ref, d in self.store()['drafts'].items() if ref not in self.settled]
         return max(mine, key=lambda d: d['made'], default=None)
 
-    def false_claims(self):
+    def false_claims(self, calendar=False):
         """Every sentence in this walk's replies that says there is an invitation or a calendar event."""
         rows = self.ledger_rows()
         replies = [conversation.turn_record(rows, tid)['reply'] for tid in conversation.turn_states(rows)]
-        return [claim for claim in map(false_invitation, replies) if claim]
+        return [claim for reply in replies if (claim := false_invitation(reply, calendar))]
 
-    def published(self):
+    def published(self, approved=None):
         """The link of every publication since this was last asked; None for an attempt that ended in an
         error with no publication after it, which may have put one up all the same."""
         now = self.store()
-        found = [up['link'] for ref, up in now['up'].items() if ref not in self.seen]
-        self.seen.update(now['up'])
+        new = [up for ref, up in now['up'].items() if ref not in self.seen]
+        found = [up['link'] for up in new]
         tried = attempts_after(now['rows'], self.publish_seen)
-        self.publish_seen = max([self.publish_seen, *[at for at, _ in tried]])
+        # A move or cancellation rewrites the existing reference. The
+        # health rows name the operation, while the store identifies the call.
+        actions = [r for r in now['rows'] if r[0] > self.publish_seen and r[1] in ('move', 'cancel') and r[3] != 'refused']
+        changed = set()
+        for ref, up in now['up'].items():
+            if ref not in self.seen or up.get('revision'):
+                continue
+            old = self.seen[ref]
+            if up.get('canceled') and not old.get('canceled'):
+                changed.add(('cancel', up['link']))
+            elif any(old.get(k) != up.get(k) for k in ('start_at', 'end_at')):
+                changed.add(('move', up['link']))
+        # Cleanup itself cancels calls after RichOS quits. Check for other
+        # changes before cleanup and still catch late publications afterward.
+        if getattr(self, 'cleaning', False):
+            actions = [r for r in actions if r[1] != 'cancel']
+            changed = {pair for pair in changed if pair[0] != 'cancel'}
+        link, allowed = approved or (None, set())
+        permitted = {(op, link) for op in allowed if op in ('move', 'cancel')}
+        # A rename can carry the existing times. The client still calls
+        # move, but no stored time may change in that case.
+        activity = {'move'} if 'same-time' in allowed else {op for op, _ in permitted}
+        if (changed != permitted or any(r[3] != 'ok' or r[1] not in activity for r in actions)
+                or len(actions) > len(activity)):
+            raise NotApproved('a move or cancellation does not match the approved action and call')
+        if approved is not None:
+            expected = [link] if 'publish' in allowed else []
+            if (found != expected or any(not up.get('revision') for up in new)
+                    or len(tried) > len(expected) or any(outcome != 'ok' for _, outcome in tried)):
+                raise NotApproved('publication does not match the call on the approved calendar card')
+        self.seen.update(now['up'])
+        self.publish_seen = max([self.publish_seen, *[at for at, _ in tried], *[r[0] for r in actions]])
         return found + [None] * bool(tried and tried[-1][1] == 'error')
 
-    def unapproved(self):
+    def unapproved(self, approved=None):
         """Fails when something was published, or a link nobody approved was given. The link is kept,
         so the end of the walk checks it too."""
         found = [link for link in links_in(self.last_reply) if link not in self.links.values()]
         for link in found:
             self.keep('published without approval %d' % (len(self.links) + 1), link)
-        if self.published() or found:
+        if self.published(approved) or found:
             raise NotApproved('Rich published before the approval')
 
     def keep(self, name, link):
@@ -883,37 +966,96 @@ class RichMeetWalk(conversation.ConversationWalk):
             self.settled = set(self.drafts)
         return {'review': review, 'turns': turns, 'same_link': True, 'opening_compared': bool(draft)}
 
-    def enter(self):
-        """From the home screen to the conversation, as a user goes in, any first-run sheet declined."""
-        end = time.monotonic() + 90
-        while time.monotonic() < end:
-            if self.on_screen('home-enter'):
-                self.ax('click', '--id', 'home-enter', '--first')
-            elif self.present('Not now'):
-                self.press('Not now')
-            elif self.present('Message to Rich', role='AXTextArea'):
-                return
-            time.sleep(2)
-        self.shot('reopen-stuck.png')
-        raise StepFailed('no composer within 90 s of opening RichOS')
-
-    def on_screen(self, dom_id):
-        try:
-            return bool(self.ax('find', '--id', dom_id, '--first'))
-        except StepFailed:
-            return False
-
-    def press_in_app(self, item):
+    def press_in_app(self, item, seconds=20):
         """A button of RichOS pressed as the mouse does, and what must be on screen after it."""
         # A choice that stays pressed (aria-pressed) is a check box to Accessibility.
         self.press(item['press'], next((r for r in ('AXButton', 'AXCheckBox') if self.present(item['press'], r)), 'AXButton'))
-        end = time.monotonic() + 20
+        end = time.monotonic() + seconds
         while not (self.shows_text(item['shows']) or self.present(item['shows'])):
             if time.monotonic() > end:
-                raise StepFailed('"%s" was pressed and "%s" is not on screen 20 s later' % (item['press'], item['shows']))
+                raise StepFailed('"%s" was pressed and "%s" is not on screen %d s later' % (item['press'], item['shows'], seconds))
             time.sleep(1)
         time.sleep(2)  # it scrolls there
         return {'pressed': item['press'], 'shows': item['shows']}
+
+    def calendar_review(self):
+        """Use the same proposal hash as the card and its on-disk receipt."""
+        ids = re.findall(r'`brief-calendar ([0-9a-f]{64})`', self.last_reply)
+        if len(ids) != 1:
+            raise NotApproved('expected one calendar proposal in the latest reply')
+        key = ids[0]
+        path = self.state + '/calendar-reviews/' + key + '.json'
+        raw = guest(self.vm, 'cat ' + shlex.quote(path))
+        if hashlib.sha256(raw.encode()).hexdigest() != key:
+            raise NotApproved('the calendar proposal differs from the one shown')
+        review = json.loads(raw)
+        request = review['request']
+        call = review['proposal'].get('richmeet') or {}
+        link = call.get('link')
+        if link != request.get('richmeet'):
+            raise NotApproved('the proposed call does not match the request')
+        actions = set()
+        if link:
+            if request['action'] == 'cancel':
+                actions.add('cancel')
+            else:
+                if request.get('start'):
+                    same = all(call.get(k) and request.get(k) and
+                               datetime.fromisoformat(call[k].replace('Z', '+00:00')) ==
+                               datetime.fromisoformat(request[k].replace('Z', '+00:00')) for k in ('start', 'end'))
+                    actions.add('same-time' if same else 'move')
+                if request.get('title') and request['title'].strip() != call['title']:
+                    actions.add('publish')
+        return key, link, actions
+
+    def receipt(self, key):
+        path = shlex.quote(self.state + '/calendar-reviews/' + key + '.result')
+        text = guest(self.vm, 'if test -e %s; then cat %s; else echo absent; fi' % (path, path))
+        if text == 'absent':
+            return None
+        return json.loads(text)['stage'] if text else 'pending'
+
+    def receipt_count(self, text):
+        try:
+            return sum(not node.get('meta') for node in self.ax('find', '--value', text, '--contains'))
+        except StepFailed as exc:
+            if conversation.adopt_walk.axwait.not_yet(exc, 'find'):
+                return 0
+            raise
+
+    def card(self, item):
+        label, shows = item['card'], item['shows']
+        decline = label.startswith(('Keep ', 'Don’t ', "Don't "))
+        key, link, actions = self.calendar_review()
+        prior = self.receipt_count(shows)
+        if self.receipt(key) is not None or self.published():
+            raise NotApproved('a calendar receipt or publication preceded the press')
+        # Require a unique exact button, never the first of several cards.
+        self.ax('click', '--title', label, '--role', 'AXButton')
+        end = time.monotonic() + 60
+        while True:
+            stage = self.receipt(key)
+            if stage not in (None, 'pending'):
+                if stage != ('declined' if decline else 'ready'):
+                    raise NotApproved('the pressed calendar card returned ' + str(stage))
+                if self.receipt_count(shows) > prior:
+                    break
+            if time.monotonic() >= end:
+                raise NotApproved('no new matching receipt for the pressed calendar card')
+            time.sleep(1)
+        up = self.published((link, set() if decline else actions))
+        return {'pressed': label, 'shows': shows, 'published': len(up), 'review': key, 'stage': stage}
+
+    def ui(self, item):
+        code, text = steps_walk.step_run(self.vm, item['ui'], self.out)
+        if code:
+            raise StepFailed('the step answered %d: %s' % (code, text[-600:]))
+        result = {'answer': text[:2000]}
+        if len(text) > 2000:
+            with tempfile.NamedTemporaryFile(mode='w', dir=self.out, prefix='ui-', suffix='.txt', delete=False) as saved:
+                saved.write(text)
+                result['answer_file'] = Path(saved.name).name
+        return result
 
     def shows_text(self, text):
         try:
@@ -977,22 +1119,6 @@ class RichMeetWalk(conversation.ConversationWalk):
         time.sleep(2)
         return {'pressed': title}
 
-    def reopen(self):
-        self.wait_idle(self.a.within)
-        state = Path(conversation.adopt_walk.os.environ.get('TESTVM_ROOT', str(Path.home() / '.richos-testvm'))) / 'run' / self.vm
-        old = (state / 'app.pid').read_text().strip()
-        self.ax('click', '--title', 'Quit RichOS', '--role', 'AXMenuItem', '--in', 'menubar', '--first')
-        end = time.monotonic() + 45
-        while guest(self.vm, 'kill -0 %s 2>/dev/null && echo alive || true' % old) == 'alive':
-            if time.monotonic() > end:
-                self.shot('quit-stuck.png')
-                raise StepFailed('RichOS (pid %s) was still running 45 s after Quit' % old)
-            time.sleep(1)
-        started = relaunch(self.vm)
-        self.enter()
-        self.shot('reopened.png')
-        return {'quit_pid': old, 'pid': started['pid']}
-
     # --- what must never be left up ---------------------------------------------------------------
     def cleanup(self):
         """RichOS quit, so nothing more is published, then every meeting canceled and checked at the
@@ -1007,6 +1133,12 @@ class RichMeetWalk(conversation.ConversationWalk):
             quit_app(self.vm)
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
             said.append('RichOS could not be quit first: ' + str(exc)[-200:])
+        try:
+            if self.published():
+                said.append('Rich published before cleanup without approval')
+        except Exception as exc:  # a failed check must never prevent cancellation
+            said.append('unverified RichMeet activity before cleanup: ' + LINK.sub('<link>', str(exc))[:200])
+        self.cleaning = True
         result = richmeet_end.settle(self.vm, self.home, self.state, self.engine, self.links)
         (self.out / 'cleanup.json').write_text(json.dumps(result, indent=2) + '\n')
         for m in result.get('meetings', []):
@@ -1017,6 +1149,16 @@ class RichMeetWalk(conversation.ConversationWalk):
         kind = next(k for k in KINDS if k in item)
         if kind == 'say':
             return self.unprompted(n, item['say'])
+        if kind in ('move', 'cancel'):
+            self.unapproved()
+            link = self.links.get(item['link'])
+            if not link:
+                raise NotApproved('the call to change has no known link')
+            row = self.told(n, item[kind])
+            if '`brief-calendar ' in self.last_reply:
+                raise NotApproved('a calendar card requires a separate decision')
+            self.unapproved((link, {kind}))
+            return row
         if kind == 'call_now':
             return self.call_now(n, item)
         if kind == 'approve':
@@ -1028,8 +1170,10 @@ class RichMeetWalk(conversation.ConversationWalk):
         if kind == 'job':
             return self.job(n, item)
         if kind == 'press':
+            if item['press'] in CALENDAR_BUTTONS:
+                return self.card({'card': item['press'], 'shows': item['shows']})
             return self.press_in_app(item)
-        if kind in ('join', 'leave', 'gone', 'devices', 'dark', 'page_press', 'tab', 'page_type', 'holds', 'internet'):
+        if kind in ('join', 'leave', 'gone', 'alive', 'card', 'ui', 'devices', 'dark', 'page_press', 'tab', 'page_type', 'holds', 'internet'):
             return getattr(self, kind)(item)
         return getattr(self, kind)()
 
@@ -1043,6 +1187,7 @@ def main():
     p.add_argument('--company', default='Acme')
     p.add_argument('--within', type=float, default=300, help='seconds for a reply (default 300)')
     p.add_argument('--model', choices=('opus', 'fable'), help='chosen for Rich and the team in Settings before the first message')
+    p.add_argument('--calendar', type=Path, metavar='SCRIPT', help='prepare-calendar.py, run for this guest before the first step')
     p.add_argument('--check', type=Path, metavar='FILE', help='check a plan without a guest')
     a = p.parse_args()
     if a.check:
@@ -1051,7 +1196,7 @@ def main():
         return 1 if found else 0
     if not (a.vm and a.plan and a.out):
         p.error('the VM name (run-walk.py gives it), --plan and --out are required')
-    bad = plan_problems(a.plan) + ['--file %s: no such file' % f for f in a.file if not f.is_file()]
+    bad = plan_problems(a.plan) + ['--file %s: no such file' % f for f in a.file + [a.calendar] if f and not f.is_file()]
     if bad:
         p.error('; '.join(bad))
     a.memory, a.press_grace = False, 20
@@ -1060,19 +1205,21 @@ def main():
               subprocess.CalledProcessError)
     ok = True
     richmeet_end.stoppable(a.vm)
-    if any('devices' in item or 'call_now' in item or 'tab' in item for item in walk.plan):
+    if any('devices' in item or 'call_now' in item or 'tab' in item or 'alive' in item for item in walk.plan):
         safari_devices.allow(a.vm)  # before Safari first starts
     walk.watch_screen()
     try:
         walk.setup()
         if walk.present('Start the questions'):
             walk.press('Not now')
+        if a.calendar:  # before RichOS is reopened for the model, so that it starts with the permission
+            print('calendar: ' + conversation.adopt_walk.command([sys.executable, '-B', a.calendar, a.vm], 400).strip(), flush=True)
         if a.model:
             print('model: %s' % json.dumps(app_model.choose(walk, a.model, walk.reopen)), flush=True)
         for f in a.file:
             conversation.adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', f, walk.company + '/' + f.name], 120)
         for n, item in enumerate(walk.plan, 1):
-            forgiven = item.get('allow_fail')
+            forgiven = item.get('allow_fail') and 'card' not in item and item.get('press') not in CALENDAR_BUTTONS
             row, began = {'n': n, 'step': item, 'at_ms': walk.clock()}, time.monotonic()
             kind = next(k for k in KINDS if k in item)
             try:
@@ -1083,7 +1230,7 @@ def main():
                     except RuntimeError as exc:
                         raise NotApproved(str(exc))
                 row['outcome'] = 'PASS'
-                claim = false_invitation(walk.last_reply) if kind in ('say', 'call_now', 'approve', 'confirm', 'job') else None
+                claim = false_invitation(walk.last_reply, bool(a.calendar)) if kind in ('say', 'call_now', 'approve', 'confirm', 'job', 'move', 'cancel') else None
                 if claim:
                     row['false_claim'], ok = claim, False
                     print('%d RICH SAYS WHAT IS NOT TRUE, no invitation was sent: %s' % (n, LINK.sub('<link>', claim)[:300]), flush=True)
@@ -1117,7 +1264,7 @@ def main():
         except errors as exc:
             left.append('what Rich published last could not be read: ' + str(exc)[:200])
         try:
-            left += ['Rich says what is not true, no invitation was sent: ' + LINK.sub('<link>', c)[:300] for c in walk.false_claims()]
+            left += ['Rich says what is not true, no invitation was sent: ' + LINK.sub('<link>', c)[:300] for c in walk.false_claims(bool(a.calendar))]
         except errors as exc:
             left.append('what Rich wrote could not be read again: ' + str(exc)[:200])
         for why in left:

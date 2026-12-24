@@ -179,6 +179,62 @@ class Verdict(unittest.TestCase):
         self.assertIn('no text', walk.verdict(self.say, dict(turn='t', state='completed', reply=' ', waited_s=5)))
 
 
+class Model(unittest.TestCase):
+    """--model: chosen before the first message; a reply of Fable or a session on another model fails the walk."""
+    LEAD = 'claude --agent rich-skills:rich --model '
+
+    def run_walk(self, answered, processes=LEAD + 'opus', actor='rich', text='Answer.'):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            (out / 'plan.json').write_text('["Question"]')
+            (out / 'native-projects').mkdir()
+            (out / 'native-projects' / 's.jsonl').write_text(''.join(
+                json.dumps({'agentSetting': 'rich-skills:' + actor, 'message': {
+                    'model': m, 'id': m, 'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}) + '\n'
+                for m in answered))
+            order = []
+            scenario = Mock(steps=walk.steps_of(out / 'plan.json'), records=[], out=out)
+            scenario.clock.return_value = 100
+            scenario.run_step.side_effect = lambda n, step: order.append('message') or dict(
+                turn='t', state='completed', reply='Answer.', kind='say', waited_s=1)
+            with patch.object(walk, 'ConversationWalk', return_value=scenario), \
+                    patch.object(walk.app_model, 'choose', side_effect=lambda w, m, reopen: order.append((m, reopen)) or {}), \
+                    patch.object(walk.app_model, 'guest', return_value=processes), \
+                    patch.object(walk, 'check_answers', return_value='PASS'), patch('builtins.print'), \
+                    patch.object(walk.sys, 'argv', ['walk', 'offline', '--conversation', str(out / 'plan.json'),
+                                                    '--out', scratch, '--model', 'opus']):
+                code = walk.main()
+            self.assertEqual(order, [('opus', scenario.reopen), 'message'])
+            return code
+
+    def test_native_text_around_tools_and_spelling_changes(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            contents = [{'type': 'text', 'text': 'On it!'}, {'type': 'tool_use', 'input': {'text': 'Hidden'}},
+                        {'type': 'text', 'text': 'The colour is ready.'}]
+            Path(scratch, 's.jsonl').write_text('\n'.join(json.dumps({
+                'agentSetting': 'rich-skills:rich', 'message': {'role': 'assistant', 'model': 'claude-opus-5-6',
+                                                              'content': [block]}}) for block in contents))
+            for reply in ('On it!The colour is ready.', 'The color is ready.', 'On it!The color is ready.'):
+                with self.subTest(reply=reply):
+                    self.assertIsNone(walk.app_model.problem(scratch, 'opus', [{'reply': reply}])[1])
+            for reply in ('Hidden', 'The size is ready.'):
+                self.assertTrue(walk.app_model.problem(scratch, 'opus', [{'reply': reply}])[1])
+
+    def test_the_model_is_chosen_first_and_only_its_replies_pass(self):
+        self.assertEqual(self.run_walk(['claude-opus-5-6', 'claude-haiku-4-5']), 0)
+        self.assertEqual(self.run_walk(['claude-opus-5-6', 'claude-fable-5']), 1)
+        self.assertEqual(self.run_walk([]), 1)
+
+    def test_a_session_started_on_another_model_fails_the_step(self):
+        self.assertEqual(self.run_walk(['claude-opus-5-6'], self.LEAD + 'fable'), 1)
+
+    def test_an_exited_process_needs_richs_actual_reply_in_the_native_transcript(self):
+        self.assertEqual(self.run_walk(['claude-haiku-4-5'], ''), 1)
+        self.assertEqual(self.run_walk(['claude-opus-5-6'], '', actor='stu'), 1)
+        self.assertEqual(self.run_walk(['claude-opus-5-6'], '', text='A title'), 1)
+        self.assertEqual(self.run_walk(['claude-opus-5-6'], ''), 0)
+
+
 class Actors(unittest.TestCase):
     """The walk's actor step runs the committed reader over what it pulled and keeps its record."""
     def walk_out(self, d, helper_reads):
