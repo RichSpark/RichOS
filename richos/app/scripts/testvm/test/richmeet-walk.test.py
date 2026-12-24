@@ -639,11 +639,35 @@ class NothingLeftUp(unittest.TestCase):
                 with patch.object(update.richmeet_end, 'close', return_value={'meetings': meetings}):
                     self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
                                                asks=Mock(return_value=[])), code)
-            # The one asked for with --call-now is no surprise; it must be gone like any other.
-            for status, code in (('410', 0), ('200', 1)):
-                with patch.object(update.richmeet_end, 'close', return_value={'meetings': [{'name': update.CALL_NOW, 'status': status}]}):
+            # Those asked for with --call-now and --call-kept are no surprise; they must be gone like any other.
+            for name, status, code in ((n, *w) for n in (update.CALL_NOW, update.CALL_KEPT) for w in (('410', 0), ('200', 1))):
+                with patch.object(update.richmeet_end, 'close', return_value={'meetings': [{'name': name, 'status': status}]}):
                     self.assertEqual(self.main(update, update.NightlyUpdateWalk, ['--candidate', '.', '--from-sha', 'a', '--from-sha256', 'f'],
                                                asks=Mock(return_value=[])), code)
+
+    def test_the_call_made_before_the_update_must_be_only_renamed(self):
+        booked = {'link': LINK, 'title': update.KEPT_TITLE, 'guests': ['Priya Nair'], 'start_at': 1, 'end_at': 2}
+        renamed = {**booked, 'title': update.KEPT_NEW_TITLE, 'revision': True}
+        for new, good in (([renamed], True), ([], False), ([{**renamed, 'title': 'Lobby'}], False), ([{**renamed, 'guests': ['Lena']}], False),
+                          ([{**renamed, 'link': LINK + 'x'}], False), ([{**renamed, 'revision': None}], False), ([renamed, renamed], False),
+                          ([{**renamed, 'start_at': 3, 'end_at': 4}], False)):
+            w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
+            w.vm, w.a, w.call_links = 'vm', Mock(call_kept='Priya Nair'), {}
+            after = {'a': booked, **{str(n): up for n, up in enumerate(new)}}
+            stores = iter([{}, {}, {'a': booked}, {'a': booked}, {'a': booked}, after])
+            replies = iter(['**Sample check** with Priya Nair, 3:00–3:30 PM UTC. Shall I create this meeting?',
+                            'Your meeting link is ready. ' + LINK, 'It is now called that.'])
+            page = Mock(links_in=walk.links_in, review_problem=walk.review_problem)
+            with patch.multiple(w, richmeet_page=lambda: page, store=lambda _: next(stores), new_conversation=Mock(), open_kept=Mock(), shot=Mock(),
+                                ask=lambda words, name: {'asked': words, 'reply': next(replies)},
+                                offers_join=Mock(return_value={'text': update.KEPT_NEW_TITLE})):
+                w.book_call()
+                self.assertEqual(w.call_links, {update.CALL_KEPT: LINK})
+                if good:
+                    self.assertIn('renamed', w.call_kept())
+                else:
+                    with self.assertRaises(update.StepFailed):
+                        w.call_kept()
 
     def test_a_stop_during_the_ending_does_not_cut_it_short(self):
         code = ('import os, signal, sys; sys.path.insert(0, %r); import richmeet_end; richmeet_end.stoppable()\n'
@@ -1231,17 +1255,31 @@ class InTheApp(unittest.TestCase):
                 self.assertRaises(walk.NotApproved, w.step, 1, item)
                 w.told.assert_not_called()
 
+    def test_a_new_chat_is_pressed_again_only_when_the_list_was_redrawn_under_the_press(self):
+        for why, presses in (('AXPress failed (AXError -25202)', 2), ('AXPress failed (AXError -25204)', 1)):
+            w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+            w.a, w.wait_for, w.wait_idle = Mock(company='Acme', within=1), Mock(), Mock()
+            w.ax, w.shot, w.clock, w.lost_presses = Mock(side_effect=[walk.StepFailed(why), []]), Mock(), lambda: 7, []
+            with patch.object(walk.time, 'sleep'):
+                if presses == 2:
+                    self.assertEqual(w.new_chat(), {'pressed': 'New chat in Acme', 'lost_presses': 1})
+                    self.assertEqual(w.lost_presses, [{'at_ms': 7, 'pressed': 'New chat in Acme'}])
+                else:
+                    self.assertRaises(walk.StepFailed, w.new_chat)
+            self.assertEqual(w.ax.call_count, presses)
+
     def test_a_change_his_team_makes_is_checked_when_rich_comes_back(self):
         before = {'up': {'one': {'link': LINK, 'end_at': 1}}, 'rows': []}
         after = {'up': {'one': {'link': LINK, 'end_at': 2}}, 'rows': [[11, 'move', 'move', 'ok', 1]]}
         item = {'move': 'Move it to 4 pm.', 'link': 'call'}
         for came in (True, False):
             w = self.calendar_walk(before, after)
-            w.told = Mock(side_effect=lambda *_: setattr(w, 'last_reply', 'On it!') or {'reply': 'On it!'})
+            on_it = 'I’ll take care of that move.' if came else 'Got it. On it!'
+            w.told = Mock(side_effect=lambda *_: setattr(w, 'last_reply', on_it) or {'reply': on_it})
             w.rich_again = Mock(side_effect=lambda: came and (setattr(w, 'last_reply', 'It is now at 4 pm.') or True))
             if came:
                 row = w.step(1, item)
-                self.assertEqual((row['first_reply'], row['reply']), ('On it!', 'It is now at 4 pm.'))
+                self.assertEqual((row['first_reply'], row['reply']), (on_it, 'It is now at 4 pm.'))
             else:
                 self.assertRaisesRegex(walk.StepFailed, 'did not come back', w.step, 1, item)
 
