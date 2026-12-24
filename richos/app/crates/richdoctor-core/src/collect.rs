@@ -11,7 +11,7 @@
 //! | configuration | `config.json` current settings; bounded RichPass, RichFiles and update diagnostics |
 //! | richmeet | bounded, recent host actions with relative ages, stage, outcome and duration |
 //! | richscribe | `dictation.log`'s lines in the window (model, timing, errors; it never holds words) |
-//! | claude_availability | whether the CLI is found, its version, and whether the default sign-in answers |
+//! | claude_availability | CLI version, sign-in, API credit routing and automatic Fable fallback |
 //!
 //! Nothing under `~/Library/Application Support/RichOS/` (the engine, corpus and loro root) is
 //! ever read. Every source is opened read-only, never through RichOS's own store openers
@@ -241,7 +241,7 @@ pub fn collect(category: Category, scope: &Scope, ctx: &Context, used: u64) -> V
         Category::Richscribe => vec![richscribe(scope, ctx, &mut budget)],
         Category::RichFinder => vec![richfinder_timing(scope, ctx, &mut budget)],
         Category::RichMeet => vec![richmeet_health(scope, ctx, &mut budget)],
-        Category::ClaudeAvailability => vec![claude_availability(scope), api_credits(scope,ctx,&mut budget)],
+        Category::ClaudeAvailability => vec![claude_availability(scope), claude_quota(scope,ctx,&mut budget)],
     }
 }
 
@@ -1324,8 +1324,8 @@ pub fn sign_in_words(state: &richos_core::provider_auth::AuthState) -> &'static 
 
 // Whitelist aggregate routing facts. Never forward the account list,
 // credential references, provider text or any part of a Keychain entry.
-fn api_credits(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
-    let source = "Claude API credits";
+fn claude_quota(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
+    let source = "Claude quota and API credits";
     let category = Category::ClaudeAvailability;
     let root = scope.data_root();
     let read = match read_source(&root, &root.join("engine-state/claude-quota.json"), scope, budget, false) {
@@ -1336,6 +1336,8 @@ fn api_credits(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
     struct Snapshot {
         #[serde(rename = "apiCredits")]
         credits: richos_core::quota::credits::Status,
+        #[serde(rename = "fableSwitch")]
+        fable: Option<richos_core::quota::fable::View>,
     }
     let Ok(snapshot) = serde_json::from_str::<Snapshot>(&read.text) else {
         return unread(category, source, if read.truncated {Status::Truncated} else {Status::Unsupported});
@@ -1345,7 +1347,16 @@ fn api_credits(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
     let status = snapshot.credits;
     let enabled = status.connections.values().filter(|c| c.enabled).count();
     let reasons: Vec<_> = status.connections.values().filter_map(|c| c.stopped).take(8).collect();
-    let summary = format!("API credits enabled on {enabled} plans. Selected {}. Recorded stops {reasons:?}.",status.selected.is_some());
+    let mut summary = format!("API credits enabled on {enabled} plans. Selected {}. Recorded stops {reasons:?}.",status.selected.is_some());
+    if let Some(fable) = snapshot.fable {
+        let active = fable.active.len();
+        let setting = if fable.enabled { "on" } else { "off" };
+        summary.push_str(&format!(" Automatic Fable fallback is {setting}. Active switches {active}."));
+        if fable.changes.last().is_some_and(|change|
+            change.reason == Some(richos_core::quota::fable::ChangeReason::FableRoomConfirmed)) {
+            summary.push_str(" The latest switch ended when a reading showed Fable quota available.");
+        }
+    }
     item.summary = summary.clone();
     finish(item,&summary,ctx,read.truncated)
 }
@@ -1476,6 +1487,28 @@ mod tests {
         let item=read(0);
         assert!(item.text.contains("InvalidKey") && !item.text.contains("private"));
         assert_eq!(read(REPORT_INPUT_CAP).status,Status::Truncated);
+    }
+
+    #[test]
+    fn fable_recovery_reports_only_aggregate_switch_state() {
+        let h = home();
+        let scope = scope(&h.0, Window::around(T));
+        let now = crate::util::now_millis();
+        let service = richos_core::quota::Service::open(&scope.data_root()).unwrap();
+        let sample = |used, at| {
+            let window = |id: &str, used_percent| richos_core::quota::Window {
+                id: id.into(), label: "private label".into(), used_percent,
+                resets_at: Some(now + 600_000), duration_ms: 604_800_000,
+            };
+            service.before_turn("1", Some((vec![window("seven_day", 40.), window("model:Fable", used)], at)));
+            service.mark_fable_conversation("private thread");
+            let item = collect(Category::ClaudeAvailability, &scope, &Context::default(), 0).pop().unwrap();
+            assert_eq!(item.status, Status::Collected);
+            assert!(!item.text.contains("private") && !item.summary.contains("private"));
+            item.text
+        };
+        assert!(sample(100., now - 60_000).contains("Active switches 1."));
+        assert!(sample(0., now).contains("Active switches 0. The latest switch ended when a reading showed Fable quota available."));
     }
 
     #[test]
