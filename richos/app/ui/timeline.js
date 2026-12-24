@@ -2141,6 +2141,9 @@
       const para = elem("div", "tl-md-p");
       const buf = [];
       const firstLine = i + 1;
+      // A numbered item's continuation becomes a separate pre-wrapped paragraph.
+      // Consume its Markdown indent on each source line so wrapped lines align.
+      const indent = root.lastElementChild?.tagName === "OL" ? /^[ \t]*/.exec(line)[0] : "";
       while (
         i < lines.length &&
         lines[i].trim() &&
@@ -2149,7 +2152,8 @@
         !MD_BULLET.test(lines[i]) &&
         !mdStartsDocumentBlock(lines, i)
       ) {
-        buf.push(lines[i]);
+        const part = lines[i];
+        buf.push(indent && part.startsWith(indent) ? part.slice(indent.length) : part);
         i += 1;
       }
       markdownInline(buf.join("\n"), para, links, opts);
