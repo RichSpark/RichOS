@@ -90,6 +90,7 @@
     let listening = false;
 
     function paintSurface() {
+      if (window.RichRedraw.defer(root, paintSurface)) return;
       for (const button of [open, copy, history, remove]) button.disabled = !workflow || workflowBusy;
       open.setAttribute("aria-pressed", String(workflow?.opensEditor === true));
       copy.setAttribute("aria-pressed", String(workflow?.opensEditor !== true));

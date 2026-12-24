@@ -300,6 +300,7 @@
   /// that could not be read, there is no count and the name says only "Output" — never a number
   /// nobody has read (§6.7: "the buttons show no count").
   function paintButtons() {
+    if (window.RichRedraw.defer(el("out-top"), paintButtons)) return;
     const known = !!state.list && !state.error;
     const n = known ? state.list.count : 0;
     const name = !known

@@ -239,6 +239,7 @@
   function layout() {
     // (a header no longer in the document: the document was replaced under this script)
     if (laying || !header || !header.isConnected) return;
+    if (window.RichRedraw.defer(header, layout)) return;
     laying = true;
     var meter = document.querySelector(".ctx-meter");
     var steps = meter && !meter.hidden ? STEPS_ON : STEPS_OFF;

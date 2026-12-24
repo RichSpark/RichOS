@@ -476,6 +476,7 @@
     return null;
   }
   function renderStatus() {
+    if (window.RichRedraw.defer(field("quota-status-card"), renderStatus)) return;
     const held = activity?.held || [], released = activity?.released || [];
     const weeklyHeld = view?.windows?.some(w => w.id === "seven_day" && w.usedPercent >= (view.actAt?.seven_day ?? 99) && w.resetsAt > Date.now());
     const enabled = view?.policy.enabled, state = view?.admission?.state, now = Date.now();
@@ -816,6 +817,7 @@
   }
 
   function render() {
+    if (window.RichRedraw.defer(sheet, render)) return;
     paintMenu();
     // Refresh always shows the shared answer. The reader owns the next request slot.
     field("quota-refresh").disabled = busy || saving;

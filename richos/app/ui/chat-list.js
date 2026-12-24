@@ -374,6 +374,7 @@ window.RichChatList = (() => {
 
   let band;
   function paintBand(row) {
+    if (window.RichRedraw.defer(document.getElementById("composer-row"), () => paintBand(mainView === "conversation" ? threadRow(activeThreadId) : null))) return;
     const zone = document.getElementById("composer-zone");
     if (!zone) return;
     if (!band) {

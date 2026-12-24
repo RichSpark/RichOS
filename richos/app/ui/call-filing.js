@@ -146,6 +146,7 @@
   // line, or its open list, under a press (the walk of 2026-12-10 lost a press that way).
   const shows = (c, extra) => JSON.stringify([c, menus.has(c.id), pending.get(c.id) || null, extra]);
   function fillSlot(slot) {
+    if (window.RichRedraw.defer(slot, () => fillSlot(slot))) return;
     const c = view.multi && view.calls.find((x) => (x.turns || []).includes(slot.dataset.ccTurn));
     if (!c) { slot.replaceChildren(); slot.dataset.ccShows = ""; return; }
     // The old week's notes in a series conversation keep their own line and their own Change.
@@ -305,16 +306,20 @@
     return rows.sort((a,b) => days.get(b) - days.get(a) || a.startsAt - b.startsAt);
   }
 
-  function changeSearch(next, nextFilter, immediate = false, restoreScroll = 0) {
+  function changeSearch(next, nextFilter, immediate = false, refreshing = false) {
     const start = performance.now();
     term = next;
     filter = nextFilter;
     clearTimeout(queryTimer);
     const ticket = ++queryTicket;
+    // Keep matching rows until a background re-read of the same search
+    // finishes. New terms and filters must clear the old results at once.
     searching = !!term.trim();
-    results = null;
+    if (!refreshing) {
+      results = null;
+      if (list) list.scrollTop = 0;
+    }
     unmatched = searchFailure = false;
-    if (list) list.scrollTop = 0;
     drawn = null;
     paintCalls();
     if (!searching) return;
@@ -327,12 +332,12 @@
         searchFailure = !!reply.unavailable;
       } catch (_) {
         if (ticket !== queryTicket || !history || page.hidden) return;
+        results = null;
         searchFailure = true;
       }
       searching = false;
       drawn = null;
       paintCalls();
-      if (list && restoreScroll) { list.scrollTop = restoreScroll; drawRows(); }
       if (!searchFailure && !unmatched) requestAnimationFrame(() => {
         if (ticket !== queryTicket || sheetCall || page.hidden) return;
         bridge.invoke("call_history_rendered", {
@@ -383,12 +388,12 @@
     return true;
   }
 
-  function askFromHistory(parent) {
+  function askFromHistory(parent, host) {
     const ask = document.createElement("button");
     ask.type = "button";
     ask.className = "bp-btn cc-ask";
     ask.textContent = "Ask Rich";
-    calls.append(ask);
+    host.append(ask);
     ask.onclick = () => {
       const form = document.createElement("form");
       form.className = "cc-question";
@@ -486,16 +491,16 @@
     return field;
   }
 
-  function drawAsk() {
-    const ask = calls.querySelector(".cc-ask");
+  function drawAsk(host = calls) {
+    const ask = host.querySelector(".cc-ask");
     if (!ask) return;
     const asking = !!editor.querySelector(".cc-question");
     ask.hidden = asking;
-    calls.querySelector(".cc-empty")?.toggleAttribute("hidden", asking);
+    host.querySelector(".cc-empty")?.toggleAttribute("hidden", asking);
     if (asking) return;
-    const actions = calls.querySelector(".cc-empty div");
+    const actions = host.querySelector(".cc-empty div");
     ask.textContent = actions && term.trim() ? "Ask Rich instead" : "Ask Rich";
-    const result = calls.querySelector(".cc-earlier-options");
+    const result = host.querySelector(".cc-earlier-options");
     if (actions) actions.append(ask);
     else if (result) result.append(ask);
     else ask.hidden = true;
@@ -536,6 +541,7 @@
       const other = near.includes(person);
       const button = document.createElement("button");
       button.type = "button";
+      button.dataset.company = person.id;
       button.className = "cc-person" + (other ? " is-near" : "");
       const n = other ? person.count : person.hits;
       button.innerHTML = (other ? "<small>Similar name</small>" : "") + "<b>" + esc(person.name) + "</b><span>" +
@@ -575,7 +581,7 @@
       clear.onclick = () => { changeSearch("", filter); input.focus(); };
       input.after(clear);
     }
-    choices.replaceChildren();
+    const filters = [];
     const companies = new Map(history.rows.concat(history.agenda || []).filter(r => r.companyId).map(r => [r.companyId, r.companyName]));
     const choice = (id, name) => {
       const button = document.createElement("button");
@@ -592,12 +598,14 @@
         changeSearch(term, id, true);
         page.querySelector('.cc-filters [aria-pressed="true"]')?.focus({preventScroll:true});
       };
-      choices.append(button);
+      button.dataset.filterId = id;
+      filters.push(button);
     };
     choice("", "All calls");
     for (const [id,name] of companies) choice(id, name);
     choice("!gaps", "Without full notes");
-    if (history.companies?.length) askFromHistory(field);
+    window.RichRedraw.rows(choices, filters, button => button.dataset.filterId, paintCalls);
+    if (history.companies?.length) askFromHistory(field, parent);
     if (searching) {
       const status = document.createElement("p");
       status.setAttribute("role","status");
@@ -648,7 +656,7 @@
       }
       parent.append(empty);
     }
-    drawAsk();
+    drawAsk(parent);
   }
 
   let askSaved = false;
@@ -729,7 +737,7 @@
         } else edit();
         // Without a reliable match, ask the CEO to supply the missing topic or company.
         function edit() {
-          parent.querySelector(".cc-ask")?.click();
+          calls.querySelector(".cc-ask")?.click();
           const input = $("cc-question-text");
           if (input) {
             input.value = text;
@@ -759,6 +767,7 @@
   }
 
   async function loadHistory() {
+    if (window.RichRedraw.defer(calls, loadHistory)) return;
     if (!calls || page.hidden) return;
     historyFailed = false;
     const request = ++listRequest;
@@ -773,6 +782,7 @@
       const prompt = promptNumber;
       const next = await bridge.invoke("call_history_rows", {prompt});
       if (request !== listRequest) return;
+      if (window.RichRedraw.defer(calls, loadHistory)) return;
       if (!next?.rows) throw Error();
       next.gaps = (next.gaps || []).map(gapRow);
       if (askSaved && !next.companies?.some(c => c.id === filter)) filter = "";
@@ -809,7 +819,7 @@
       nextAgenda = setTimeout(() => {
         if (!page.hidden) loadHistory();
       }, Math.max(1000, Math.min(expiry, midnight) - Date.now() + 1));
-      if (term.trim()) changeSearch(term, filter, true, sheetCall ? listScroll : list?.scrollTop);
+      if (term.trim()) changeSearch(term, filter, true, true);
       if (paletteHit) {
         const row = history.rows.find(c => resultKey(c) === resultKey(paletteHit));
         const passage = paletteHit.passage;
@@ -842,6 +852,7 @@
       }
     } catch (_) {
       if (request !== listRequest) return;
+      if (window.RichRedraw.defer(calls, loadHistory)) return;
       history = null;
       drawn = null;
       list = null;
@@ -862,33 +873,36 @@
   let displayed = [], items = [], list = null, listHeight = 0, drawn = null;
   function paintCalls() {
     if (!calls || !history || drawn === history) return;
+    if (window.RichRedraw.defer(choices, paintCalls)) return;
     drawn = history;
     const scroll = sheetCall ? listScroll : list?.scrollTop || 0;
-    const focus = document.activeElement?.closest?.("[data-cc-row]")?.dataset.ccRow;
     const rows = visibleRows();
     displayed = rows.filter(c => !c.live && !c.onCalendar);
-    const chip = document.activeElement?.closest?.(".cc-filter")?.textContent;
     calls.hidden = false;
     const destination = editor.querySelector(".cc-question select")?.value;
     if ((!history.companies?.length && editor.querySelector(".cc-question")) ||
         (destination && !history.companies?.some(c => c.id === destination))) editor.replaceChildren();
-    calls.replaceChildren();
+    const extras = document.createElement("div");
     $("cc-calls-h").firstChild.textContent = earlier ? "Earlier calls" : "Your calls";
     $("cc-calls-h").querySelector("span").textContent = String(rows.length);
-    drawSearch(calls, rows);
+    drawSearch(extras, rows);
+    if (history.unavailable) showReadProblem(extras, "Some calls could not be read.");
+    if (history.gapStatusUnavailable) showReadProblem(extras, "Could not read the status of unrecorded calls.");
+    earlierOptions(extras, rows.length);
+    // Keep identical search actions mounted too. Rebuild changed groups
+    // together, since invitation buttons close over a specific person.
+    const prior = [...calls.children].filter(child => child !== list);
+    const next = [...extras.children];
+    if (prior.length !== next.length || next.some((child, i) => !prior[i].isEqualNode(child))) {
+      for (const child of prior) child.remove();
+      for (const child of next) calls.insertBefore(child, list);
+    }
     if (askSaved) {
       askSaved = false;
       calls.querySelector(".cc-ask")?.click();
     }
-    if (chip) {
-      Array.from(choices.querySelectorAll("button")).find(b => b.textContent === chip)?.focus({preventScroll:true});
-    }
-    if (history.unavailable) {
-      showReadProblem(calls, "Some calls could not be read.");
-    }
-    if (history.gapStatusUnavailable) showReadProblem(calls, "Could not read the status of unrecorded calls.");
-    earlierOptions(calls, rows.length);
     if (!rows.length) {
+      list?.remove();
       list = null;
       return;
     }
@@ -906,98 +920,119 @@
       items.push({ top: listHeight, c, index: c.onCalendar || c.live ? null : index++, day: label });
       listHeight += rowHeight;
     });
-    list = document.createElement("div");
-    list.className = "cc-scroll";
-    list.style.setProperty("--cc-row", rowHeight + "rem");
-    list.style.setProperty("--cc-day", dayHeight + "rem");
-    list.setAttribute("aria-labelledby", "cc-calls-h");
-    const space = document.createElement("div");
-    space.style.height = listHeight + "rem";
-    list.append(space);
-    calls.append(list);
-    list.addEventListener("scroll", drawRows, { passive: true });
-    list.addEventListener("keydown", navigateRows);
+    if (!list) {
+      list = document.createElement("div");
+      list.className = "cc-scroll";
+      list.style.setProperty("--cc-row", rowHeight + "rem");
+      list.style.setProperty("--cc-day", dayHeight + "rem");
+      list.setAttribute("aria-labelledby", "cc-calls-h");
+      list.append(document.createElement("div"));
+      calls.append(list);
+      list.addEventListener("scroll", drawRows, { passive: true });
+      list.addEventListener("keydown", navigateRows);
+    }
+    list.firstChild.style.height = listHeight + "rem";
     list.scrollTop = scroll;
     drawRows();
-    if (focus) Array.from(list.querySelectorAll("[data-cc-row]")).find(b => b.dataset.ccRow === focus)?.focus({ preventScroll: true });
+  }
+
+  function itemKey({c, day}) {
+    if (!c) return day;
+    if (c.live || c.onCalendar) return JSON.stringify([c.companyId, c.startsAt, c.title, !!c.live]);
+    return resultKey(c);
   }
 
   function drawRows() {
-    if (!list || !list.clientHeight) return;
+    if (!list || !list.clientHeight || window.RichRedraw.defer(list, drawRows)) return;
     const scale = parseFloat(getComputedStyle(document.documentElement).fontSize);
     const from = list.scrollTop / scale - 18, to = (list.scrollTop + list.clientHeight) / scale + 18;
     const space = list.firstChild;
-    const keep = new Map(Array.from(space.children, n => [Number(n.dataset.item), n]));
+    // Reuse the existing window on scroll. A new history has new item
+    // objects, so its rows are patched by identity, even after a reorder.
+    const nodes = [];
+    const mounted = new Map(Array.from(space.children, node => [node.dataset.itemKey, node]));
     let lo = 0, hi = items.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
       if (items[mid].top + rowHeight < from) lo = mid + 1;
       else hi = mid;
     }
-    let before = null;
-    let end = lo;
-    while (end < items.length && items[end].top < to) end++;
-    for (let i = end - 1; i >= lo; i--) {
+    const indices = [];
+    for (let i = lo; i < items.length && items[i].top < to; i++) indices.push(i);
+    if (space.contains(document.activeElement)) {
+      const active = document.activeElement.dataset.itemKey;
+      const position = Number(document.activeElement.dataset.item);
+      const index = items[position] && itemKey(items[position]) === active
+        ? position : items.findIndex(item => itemKey(item) === active);
+      if (index >= 0 && !indices.includes(index)) {
+        if (index < lo) indices.unshift(index);
+        else indices.push(index);
+      }
+    }
+    for (const i of indices) {
       const { top, c, day, date, index } = items[i];
-      let node = keep.get(i);
-      keep.delete(i);
-      if (!node) {
-        node = document.createElement(!c ? "h3" : index === null ? "div" : "button");
-        node.className = c ? "cc-call" : "cc-day";
-        node.style.top = top + "rem";
-        node.dataset.item = i;
-        if (!c) {
-          const now = new Date(), yesterday = new Date(now);
-          yesterday.setDate(now.getDate() - 1);
-          node.textContent = new Date(date).getFullYear() === now.getFullYear() ? localDay.format(date) : day;
-          const tag = day === dayFormat.format(now) ? "Today" : day === dayFormat.format(yesterday) ? "Yesterday" : "";
-          if (tag) {
-            const badge = document.createElement("b");
-            badge.textContent = tag;
-            node.append(badge);
-            if (tag === "Today" && !filter && !earlier) {
-              const count = history.agenda?.filter(c => c.onCalendar).length;
-              if (count) {
-                const summary = document.createElement("span");
-                summary.textContent = count + " on your calendar";
-                node.append(summary);
-              }
+      const key = itemKey(items[i]);
+      const old = mounted.get(key);
+      if (old && old.ccItem === items[i]) {
+        nodes.push(old);
+        continue;
+      }
+      const node = document.createElement(!c ? "h3" : index === null ? "div" : "button");
+      node.dataset.itemKey = key;
+      node.className = c ? "cc-call" : "cc-day";
+      node.style.top = top + "rem";
+      node.dataset.item = i;
+      if (!c) {
+        const now = new Date(), yesterday = new Date(now);
+        yesterday.setDate(now.getDate() - 1);
+        node.textContent = new Date(date).getFullYear() === now.getFullYear() ? localDay.format(date) : day;
+        const tag = day === dayFormat.format(now) ? "Today" : day === dayFormat.format(yesterday) ? "Yesterday" : "";
+        if (tag) {
+          const badge = document.createElement("b");
+          badge.textContent = tag;
+          node.append(badge);
+          if (tag === "Today" && !filter && !earlier) {
+            const count = history.agenda?.filter(c => c.onCalendar).length;
+            if (count) {
+              const summary = document.createElement("span");
+              summary.textContent = count + " on your calendar";
+              node.append(summary);
             }
           }
-        } else {
-          if (index !== null) {
-            node.type = "button";
-            node.dataset.ccRow = c.id;
-            node.dataset.index = index;
-          }
-          const record = c.filed && call(c.id);
-          const company = c.gap ? "" : record?.question ? "Which company?" : homeLabel(c);
-          const invited = !c.onCalendar && c.invited ? c.invited + " (invited)" : "";
-          const sub = c.gap ? c.detail || "" : c.onCalendar ? (c.invited ? c.invited + " (invited)" : "") :
-            c.live ? "Take Notes was pressed at " + timeFormat.format(c.startsAt) + "." :
-            c.breaks?.length ? "Saved audio through " + timeFormat.format(c.breaks.at(-1)[0]) +
-              (c.breaks.at(-1)[1] ? ". Recording resumed at " + timeFormat.format(c.breaks.at(-1)[1]) + "." : ". Nothing after that.") :
-            c.writing && !c.interrupted ? "Recording saved." :
-            c.counts && !c.missing && !c.interrupted ? "Decisions " + c.counts[0] + " · Your actions " + c.counts[1] :
-            results?.get(resultKey(c))?.detail || (c.scheduled ? "Scheduled " + timeFormat.format(c.scheduled) : record?.reason || "");
-          const [marker, state] = rowState(c);
-          node.title = [day, c.gap === "private" ? rowTime(c) : timeRange(c), c.title, invited, sub, company, state].filter(Boolean).join(" · ");
-          node.setAttribute("aria-label", node.title);
-          const prefix = (term.trim() ? "<b>" + esc(shortDay.format(c.startsAt)) + "</b> · " : "") + (c.live ? "from " : "");
-          node.innerHTML = '<span class="cc-call-t">' + prefix + esc(rowTime(c)) +
-            '</span><span class="cc-call-m"><span class="cc-call-h"><b>' + esc(c.title) + '</b>' +
-            (invited ? '<span>' + esc(invited) + '</span>' : '') + '</span><span class="cc-call-s">' + esc(sub) +
-            '</span></span><span class="cc-call-co">' + (c.gap ? "" : c.personal ? I.none : I.co) + '<span>' + esc(company) +
-            '</span></span><span class="cc-call-st is-' + marker + '" data-company="' + esc(company) +
-            '"><i aria-hidden="true"></i><span>' + esc(state) + '</span></span>';
-          if (c.gap) node.classList.add("is-" + c.gap);
-          if (record?.question) node.classList.add("is-held");
         }
-        space.insertBefore(node, before);
+      } else {
+        if (index !== null) {
+          node.type = "button";
+          node.dataset.ccRow = c.id;
+          node.dataset.index = index;
+        }
+        const record = c.filed && call(c.id);
+        const company = c.gap ? "" : record?.question ? "Which company?" : homeLabel(c);
+        const invited = !c.onCalendar && c.invited ? c.invited + " (invited)" : "";
+        const sub = c.gap ? c.detail || "" : c.onCalendar ? (c.invited ? c.invited + " (invited)" : "") :
+          c.live ? "Take Notes was pressed at " + timeFormat.format(c.startsAt) + "." :
+          c.breaks?.length ? "Saved audio through " + timeFormat.format(c.breaks.at(-1)[0]) +
+            (c.breaks.at(-1)[1] ? ". Recording resumed at " + timeFormat.format(c.breaks.at(-1)[1]) + "." : ". Nothing after that.") :
+          c.writing && !c.interrupted ? "Recording saved." :
+          c.counts && !c.missing && !c.interrupted ? "Decisions " + c.counts[0] + " · Your actions " + c.counts[1] :
+          results?.get(resultKey(c))?.detail || (c.scheduled ? "Scheduled " + timeFormat.format(c.scheduled) : record?.reason || "");
+        const [marker, state] = rowState(c);
+        node.title = [day, c.gap === "private" ? rowTime(c) : timeRange(c), c.title, invited, sub, company, state].filter(Boolean).join(" · ");
+        node.setAttribute("aria-label", node.title);
+        const prefix = (term.trim() ? "<b>" + esc(shortDay.format(c.startsAt)) + "</b> · " : "") + (c.live ? "from " : "");
+        node.innerHTML = '<span class="cc-call-t">' + prefix + esc(rowTime(c)) +
+          '</span><span class="cc-call-m"><span class="cc-call-h"><b>' + esc(c.title) + '</b>' +
+          (invited ? '<span>' + esc(invited) + '</span>' : '') + '</span><span class="cc-call-s">' + esc(sub) +
+          '</span></span><span class="cc-call-co">' + (c.gap ? "" : c.personal ? I.none : I.co) + '<span>' + esc(company) +
+          '</span></span><span class="cc-call-st is-' + marker + '" data-company="' + esc(company) +
+          '"><i aria-hidden="true"></i><span>' + esc(state) + '</span></span>';
+        if (c.gap) node.classList.add("is-" + c.gap);
+        if (record?.question) node.classList.add("is-held");
       }
-      before = node;
+      nodes.push(node);
     }
-    for (const old of keep.values()) if (old !== document.activeElement) old.remove();
+    window.RichRedraw.rows(space, nodes, node => node.dataset.itemKey, drawRows);
+    for (const node of space.children) node.ccItem = items[Number(node.dataset.item)];
   }
 
   function navigateRows(e) {
@@ -1267,6 +1302,7 @@
   }
 
   function paintSheet() {
+    if (window.RichRedraw.defer(sheet, paintSheet)) return;
     if (!sheet || !sheetCall) return;
     const c = call(sheetCall);
     // Preserve the existing path when a held call was just answered.
@@ -1668,13 +1704,14 @@
       // The active page refreshes this itself after the write returns.
       if (!page.hidden && sheetCall !== changed.call) loadHistory();
     });
-    bridge.listen("call-filing", event => {
+    bridge.listen("call-filing", function filingChanged(event) {
       const changed = event?.payload ?? event;
       window.RichSearch?.refreshCalls?.();
       if (!page?.hidden) {
         // Still refresh the list and any search. A different call being
         // filed must not interrupt a passage or a question on this one.
         if (sheetCall && (!changed || typeof changed !== "string" || changed === sheetCall)) {
+          if (window.RichRedraw.defer(page, () => filingChanged(event))) return;
           detailRequest++;
           sheet.dataset.ccShows = "";
           stopPlayback();

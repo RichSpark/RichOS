@@ -601,14 +601,14 @@ document.addEventListener("richos-questions-changed", refreshQuestionCounts);
 window.addEventListener("DOMContentLoaded", refreshQuestionCounts);
 
 // WebKit needs the original control through mouseup and click (or Space
-// keyup). Never replay input. Only postpone destructive paints of the
-// affected surface. A drag away, cancellation or blur must also release it.
+// keyup). A sibling can move the target too, so hold layout-changing
+// paints across the document. Coalesce by paint region, never replay input.
 let lastRedrawPress = "";
 const deferWhilePressed = (() => {
   let press;
   const pending = new Map();
   function begin(event) {
-    const target = event.target.closest?.("button, label, input, select, a, [role=button], [role=option], [role=listitem][tabindex]");
+    const target = event.target.closest?.("button, label, input, select, textarea, a, summary, [tabindex], [role=button], [role=option]");
     press = { id: event.pointerId, target };
   }
   function release(event) {
@@ -645,10 +645,12 @@ const deferWhilePressed = (() => {
     if (press && !event.buttons) release(event);
   }, true);
   return (region, paint) => {
-    if (!press?.target || !region.contains(press.target)) return false;
+    if (!press?.target || !region?.isConnected) return false;
     // One finite outcome for Bust a bug. No element text, paths or IDs.
-    press.surface = region === railNavEl ? "sidebar" : region === messagesEl ? "conversation"
-      : region.id === "op-body" ? "output" : region.id === "set-menu" ? "settings" : "other control";
+    if (!press.surface || region.contains(press.target)) {
+      press.surface = region === railNavEl ? "sidebar" : region === messagesEl ? "conversation"
+        : region.id === "op-body" ? "output" : region.id === "set-menu" ? "settings" : "other control";
+    }
     pending.set(region, paint);
     return true;
   };
@@ -658,6 +660,7 @@ const deferWhilePressed = (() => {
 // must depend on the key alone. Each list has its own keys: the same chat
 // can occur in Needs you, its company and the overview at the same time.
 function reconcileRows(parent, rows, key, repaint) {
+  if (deferWhilePressed(parent, repaint)) return;
   const previous = new Map(Array.from(parent.children, child => [key(child), child]));
   const next = rows.map(row => {
     const id = key(row);
@@ -667,10 +670,7 @@ function reconcileRows(parent, rows, key, repaint) {
     patchRow(old, row, repaint);
     return old;
   });
-  // Status and labels above are already current. Hold insertions and moves
-  // that could put a different row under a stationary pointer.
   if (next.length === parent.children.length && next.every((row, i) => row === parent.children[i])) return;
-  if (deferWhilePressed(parent.closest("#rail-nav") || parent, repaint)) return;
   const focused = document.activeElement;
   for (const removed of previous.values()) removed.remove();
   let cursor = parent.firstChild;
@@ -1272,6 +1272,28 @@ document.addEventListener("richos-call-filing-changed", () => {
   paintEntityPickerCounts();
 });
 
+// During a press only a plain, single-line Working mark can change now.
+// A pinned company tag wraps, a technical detail adds a line and even a
+// count badge can change height. Leave those to the queued full paint.
+function paintInlineWorking() {
+  const rows = new Map(allRows().map(row => [row.id, row]));
+  for (const button of railNavEl.querySelectorAll(".nav-thread[data-thread-id]")) {
+    if (button.matches(":active") || button.querySelector(".nav-thread-entity, .chat-list-sub, .chat-count")) continue;
+    const row = rows.get(button.dataset.threadId);
+    if (!row || row.archived || (row.chat?.technical && row.chat.detail)) continue;
+    const mark = button.querySelector(".chat-mark");
+    const state = statusFor(row);
+    if (mark && !mark.classList.contains("chat-mark--working")) continue;
+    if (state && state.key !== "working") continue;
+    if (!!state === !!mark) continue;
+    const fresh = buildThreadRow(row).querySelector(".nav-thread");
+    if (state) button.append(fresh.querySelector(".chat-mark"));
+    else mark.remove();
+    button.title = fresh.title;
+    button.setAttribute("aria-label", fresh.getAttribute("aria-label"));
+  }
+}
+
 function renderRail() {
   // A rename open in the rail is not torn down under his typing by a turn event's rebuild; the
   // rebuild runs the moment the rename closes (`finishRename`).
@@ -1283,6 +1305,7 @@ function renderRail() {
     companyDrag.railStale = true;
     return;
   }
+  if (deferWhilePressed(railNavEl, renderRail)) return paintInlineWorking();
   const sections = [];
   window.RichProfile.renderWork();
 
@@ -1489,6 +1512,7 @@ function showEntityView(entityId, mode) {
 /// The overview's chat rows, drawn from `navTree` as it is now. A rename open in one of them
 /// is not torn down under his typing; the rows are drawn again when it closes (`finishRename`).
 function renderEntityRows() {
+  if (deferWhilePressed(entityViewEl, renderEntityRows)) return;
   const attentionList = el("entity-view-attention-list");
   const threadList = el("entity-view-thread-list");
   if (renaming && (attentionList.contains(renaming.wrap) || threadList.contains(renaming.wrap))) {
@@ -1512,6 +1536,7 @@ function renderEntityRows() {
 /// Read from `activeContext` (the binding) whenever one exists, so the header states what
 /// the SPINE thinks the scope is rather than what this file believes it selected.
 function renderScopeHeader() {
+  if (deferWhilePressed(scopeEntityEl, renderScopeHeader)) return;
   paintMeetingScope();
   if (mainView === "opening" && openingThread) {
     const row = threadRow(openingThread.threadId);
@@ -2807,6 +2832,7 @@ function renderToolsNote() {
 let voiceHintWanted = false;
 let voiceHintRead = 0;
 async function paintVoiceHint() {
+  if (deferWhilePressed(voiceHintEl, paintVoiceHint)) return;
   if (!window.RichSuiteTools) return;
   const ticket = ++voiceHintRead;
   let want = false;
@@ -3487,6 +3513,7 @@ function anyStoppingTurn() {
 ///           field stays editable, because taking the keyboard away mid-sentence would lose
 ///           whatever he was in the middle of typing.
 function syncComposerMode() {
+  if (deferWhilePressed(composerEl, syncComposerMode)) return;
   syncComposerModeControls();
   syncComposerShell(false);
 }
@@ -4045,6 +4072,7 @@ function renderWaitPace(band, copy) {
 }
 
 function renderWaitBand() {
+  if (deferWhilePressed(el("composer-zone"), renderWaitBand)) return;
   const pending = visiblePendingSend();
   const opening = mainView === "opening" && openingThread;
   if ((!opening && mainView !== "conversation") || (!opening && !waitTurn && !pending)) {
@@ -5089,6 +5117,7 @@ function counted(n, singular, plural) {
 let quotaWorking = 0;
 function renderQuotaWorkStatus() {
   const status = el("quota-work-status");
+  if (deferWhilePressed(status, renderQuotaWorkStatus)) return;
   if (!status) return; // A pending read can finish after this document has been replaced.
   const n = (quotaActivity.held || []).filter(row => row.kind === "agent").length;
   // Round 16's working row: with two or more Claude accounts, the agents working say which
@@ -6679,6 +6708,7 @@ function formatFableReset(at) {
 
 function updateFableQuota(next) {
   if (!next) return;
+  if (deferWhilePressed(el("fable-setting"), () => updateFableQuota(next))) return;
   const changed = JSON.stringify(fableQuota?.changes) !== JSON.stringify(next.changes);
   fableQuota = next;
   const period = next.active?.[next.account];
@@ -7458,6 +7488,7 @@ function threadCountLabel(n) {
 /// created behind it (background work opens one, as RichBrief did on the 2026-12-14 guest), and
 /// a count painted once at opening then disagrees with the rail beside it.
 function paintEntityPickerCounts() {
+  if (deferWhilePressed(entityPickerListEl, paintEntityPickerCounts)) return;
   if (entityPickerEl.hidden) return;
   for (const row of entityPickerListEl.querySelectorAll(".picker-item")) {
     const group = navTree.groups.find((g) => g.entity.id === row.dataset.company);
@@ -10542,6 +10573,7 @@ window.RichBriefPrepare = (thread, text) => {
   inputEl.focus();
 };
 function paintMeetingScope() {
+  if (deferWhilePressed(el("meeting-scope"), paintMeetingScope)) return;
   paintCallCoverage();
   if (currentCallQuestion()?.pending && waitBandEl?.isConnected) offerCallList(waitBandEl, Date.now());
   window.RichMeetingNotes?.refreshChecks?.();

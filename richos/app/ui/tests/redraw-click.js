@@ -13,10 +13,12 @@ async function pressAcross(page, selector, redraw) {
     window.clicks = [];
     button.addEventListener("click", event => window.clicks.push(event.isTrusted));
   });
+  const before = await target.boundingBox();
   await page.mouse.down();
   try {
     await redraw();
     assert(await target.evaluate(button => button === window.pressed), selector + " remains attached through release");
+    assertEqual(await target.boundingBox(), before, selector + " stayed in place");
   } finally {
     await page.mouse.up();
   }
@@ -60,6 +62,74 @@ async function run() {
     await pressAcross(page, company + " .nav-group-add", () => working(page));
     assert(await page.locator(company + " .is-draft").isVisible(), "composer is on the new chat");
   });
+  for (const mode of ["pinned", "technical"]) {
+    for (const start of [true, false]) {
+      for (const kind of ["plus", "chat"]) {
+        await check(mode + " above " + kind + (start ? " starts" : " stops") + " Working", async page => {
+          const target = kind === "plus" ? '.nav-group--entity[data-entity="harbor"] .nav-group-add'
+            : '#rail-nav .nav-group--entity [data-thread-id="ecs"]';
+          const update = on => page.evaluate(({mode, on}) => {
+            const row = threadRow("acme");
+            row.pinned = mode === "pinned";
+            row.chat = on ? { working_since: Date.now(), technical: !row.pinned, detail: "Team" } : {};
+            renderRail();
+          }, {mode, on});
+          await update(!start);
+          await pressAcross(page, target, () => update(start));
+          await page.waitForFunction(on => !!document.querySelector('#rail-nav [data-thread-id="acme"] .chat-word') === on, start);
+          await page.waitForSelector(kind === "plus" ? ".is-draft" : target + '[aria-current="true"]');
+        });
+      }
+    }
+  }
+  await check("a new attention group above the overview list", async page => {
+    await page.click("#nav-label-northwind");
+    await pressAcross(page, '#entity-view-thread-list [data-thread-id="acme"]', () => page.evaluate(() => {
+      threadRow("acme").chat = { question_count: 1 };
+      renderEntityRows();
+    }));
+    await page.waitForSelector('#rail-nav [data-thread-id="acme"][aria-current="true"]');
+  });
+  await check("RichBrief keeps call, search and filter controls on a chat refresh", async page => {
+    await page.evaluate(() => {
+      const api = window.RichBridge, invoke = api.invoke.bind(api);
+      const row = { id:"weekly", title:"Weekly", companyId:"a", companyName:"Able", startsAt:1800000000000,
+        endsAt:1800000900000, recordings:1, ready:true };
+      api.invoke = async (cmd, args) => {
+        if (cmd === "call_history_rows") return {rows:[row], companies:[{id:"a",name:"Able"}]};
+        if (cmd === "call_history_search") return {rows:[row]};
+        if (cmd === "call_history_notes") return "Confirmed " + args.call;
+        if (cmd === "call_filing_state") return {multi:true, calls:[], companies:[{id:"a",name:"Able"}]};
+        return invoke(cmd, args);
+      };
+    });
+    await page.click("#nr-brief");
+    const call = '[data-cc-row="weekly"]';
+    await page.waitForSelector(call);
+    const refresh = () => page.evaluate(async () => {
+      window.__RICHOS_MOCK__.emit("rich://chat-list-changed", null);
+      await new Promise(requestAnimationFrame);
+    });
+    await page.focus(".cc-filter");
+    await page.evaluate(() => { window.beforeRefresh = [...document.querySelectorAll(".cc-filter,#cc-query,[data-cc-row]")]; });
+    await refresh();
+    assert(await page.evaluate(() => window.beforeRefresh.every(n => n.isConnected)), "refresh retained the list controls");
+    await pressAcross(page, '.cc-filter:text-is("Able")', refresh);
+    await pressAcross(page, "#cc-query", refresh);
+    await page.fill("#cc-query", "Weekly");
+    await page.waitForSelector(".cc-res");
+    await page.focus(call);
+    await page.evaluate(async () => {
+      window.priorCall = document.activeElement;
+      await window.RichCallFiling.loadHistory();
+    });
+    await page.waitForSelector(".cc-res");
+    assert(await page.evaluate(() => window.priorCall === document.activeElement && window.priorCall.isConnected),
+      "a background search refresh retained the focused result");
+    await pressAcross(page, ".cc-clear", refresh);
+    await pressAcross(page, call, refresh);
+    await page.locator(".cc-sheet .tl-prose").filter({hasText:"Confirmed weekly"}).waitFor();
+  }, {meetingNotes:{}});
   await check("Settings during the same refresh", async (page) => {
     await pressAcross(page, "#set-btn", () => working(page));
     assertEqual(await page.getAttribute("#set-btn", "aria-expanded"), "true", "Settings opened");

@@ -66,7 +66,7 @@
 "use strict";
 
 module.exports = [
-  { s: "button, label, input, select, a, [role=button], [role=option], [role=listitem][tabindex]", c: "NOT-RENDERED", why: "Selector for the control that owns a press during a redraw." },
+  { s: "button, label, input, select, textarea, a, summary, [tabindex], [role=button], [role=option]", c: "NOT-RENDERED", why: "Selector for the control that owns a press during a redraw." },
   { s: ", click observed", c: "NOT-RENDERED", why: "Local support detail when a native click reached the pressed control." },
   { s: ", no matching click observed", c: "NOT-RENDERED", why: "Local support detail for a press that ended without a matching click, including cancellation." },
   // Chat list and reminder actions.

@@ -837,6 +837,7 @@ window.RichSettings = (function () {
 
   function paint() {
     if (!menuEl) return;
+    if (window.RichRedraw?.defer(btnEl, paint)) return;
     var opts = menuEl.querySelectorAll(".theme-opt");
     for (var i = 0; i < opts.length; i++) {
       opts[i].setAttribute("aria-pressed", String(opts[i].dataset.th === T.theme()));

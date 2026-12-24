@@ -556,6 +556,7 @@ window.RichUpdates = (function () {
 
   function paint() {
     if (!nodes || !view) return;
+    if (window.RichRedraw?.defer(nodes.container, paint)) return;
     var v = view;
     var s = sentences(v);
 
