@@ -118,6 +118,26 @@ fn regular_output_path(fd: libc::c_int) -> Option<std::path::PathBuf> {
     path.is_file().then(|| path.to_owned())
 }
 
+fn relaunch(
+    exe: &std::path::Path,
+    app_args: &[OsString],
+    mut start: impl FnMut(std::process::Command) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let command = relaunch_command(exe, app_args);
+    let direct = command.get_program() == exe;
+    match start(command) {
+        Err(error) if !direct => {
+            // The old app has already quit. Prefer a direct launch with the old
+            // privacy attribution to leaving the user without a running app.
+            eprintln!("[richos] update relaunch: LaunchServices failed ({error}), starting RichOS directly");
+            let mut fallback = std::process::Command::new(exe);
+            fallback.args(app_args);
+            start(fallback)
+        }
+        result => result,
+    }
+}
+
 /// The helper itself. Runs first in `main`, before any lease, alert or runtime exists.
 /// Returns `None` when this process is not the helper.
 pub fn helper_main(compiled_version: &str) -> Option<i32> {
@@ -146,18 +166,19 @@ pub fn helper_main(compiled_version: &str) -> Option<i32> {
         let _ = compiled_version;
         // The publisher returns after releasing its locks. On a deferred publication
         // the normal startup path remains the recovery path.
-        let mut command = relaunch_command(&exe, &app_args);
-        command.stdin(std::process::Stdio::null());
-        #[cfg(target_os = "macos")]
-        if command.get_program() == "/usr/bin/open" {
-            // Wait for the launch request only. Without -W, open returns as soon as
-            // LaunchServices accepts or rejects it.
-            let status = command.status()?;
-            return if status.success() { Ok(()) } else {
-                Err(std::io::Error::other(format!("open failed with {status}")))
-            };
-        }
-        command.spawn().map(|_| ())
+        relaunch(&exe, &app_args, |mut command| {
+            command.stdin(std::process::Stdio::null());
+            #[cfg(target_os = "macos")]
+            if command.get_program() == "/usr/bin/open" {
+                // Wait for the launch request only. Without -W, open returns as soon as
+                // LaunchServices accepts or rejects it.
+                let status = command.status()?;
+                return if status.success() { Ok(()) } else {
+                    Err(std::io::Error::other(format!("open failed with {status}")))
+                };
+            }
+            command.spawn().map(|_| ())
+        })
     }) {
         Ok(_) => 0,
         Err(error) => {
@@ -407,6 +428,35 @@ mod tests {
         let plain = relaunch_command(Path::new("target/debug/richos-tauri"), &args);
         assert_eq!(plain.get_program(), "target/debug/richos-tauri");
         assert!(plain.get_args().eq(args.iter()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refused_launch_retries_the_installed_executable_once_with_original_arguments() {
+        let exe = std::path::Path::new("/Some Folder/RichOS.app/Contents/MacOS/richos-tauri");
+        let args = [OsString::from("--flag"), OsString::from("two words")];
+        let mut attempts = Vec::new();
+        relaunch(exe, &args, |command| {
+            attempts.push(command.get_program().to_owned());
+            if command.get_program() == "/usr/bin/open" {
+                return Err(std::io::Error::other("request refused"));
+            }
+            assert!(command.get_args().eq(args.iter()));
+            Ok(())
+        }).unwrap();
+        assert_eq!(attempts, [OsString::from("/usr/bin/open"), exe.as_os_str().to_owned()]);
+
+        let mut accepted = 0;
+        relaunch(exe, &args, |_| { accepted += 1; Ok(()) }).unwrap();
+        assert_eq!(accepted, 1);
+
+        let mut direct = 0;
+        let failure = relaunch(std::path::Path::new("target/debug/richos-tauri"), &args, |_| {
+            direct += 1;
+            Err(std::io::Error::other("cannot execute"))
+        });
+        assert!(failure.is_err());
+        assert_eq!(direct, 1);
     }
 
     #[test]
