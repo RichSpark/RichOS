@@ -1923,13 +1923,16 @@
     }
   }
 
-  function answerLink(label, url) {
+  function answerLink(label, url, formatLabel = false) {
     // A button has the file links' keyboard behavior and no navigable href.
-    const b = elem("button", "tl-web-link", label);
+    const b = elem("button", "tl-web-link");
+    // Format the label without nesting another web or file control.
+    if (formatLabel) markdownInline(label, b, null);
+    else b.textContent = label;
     b.type = "button";
     b.setAttribute("role", "link");
     b.title = url;
-    b.setAttribute("aria-label", label === url ? url : label + " " + url);
+    b.setAttribute("aria-label", b.textContent === url ? url : b.textContent + " " + url);
     b.addEventListener("click", (event) => {
       if (!event.isTrusted || !b.isConnected) return;
       window.RichBridge.invoke("open_answer_link", { url }).catch(() => {
@@ -1942,7 +1945,7 @@
   // Keep balanced parentheses in a path and brackets around IPv6. Leave
   // sentence punctuation and unmatched closing brackets in the surrounding text.
   function bareAddressAt(text, at) {
-    if (at && !/[\s([{"'<“‘]/.test(text[at - 1])) return null;
+    if (at && !/[\s([{"'<“‘:\u2013\u2014-]/.test(text[at - 1])) return null;
     if (text[at - 1] === "(" && text[at - 2] === "]") return null; // unfinished Markdown
     if (!/^https?:\/\//i.test(text.slice(at, at + 8))) return null;
     let parens = 0;
@@ -2009,8 +2012,9 @@
             into.appendChild(span);
           } else {
             const url = c === "[" && link.label.trim() && answerUrl(link.target);
-            if (url) into.appendChild(answerLink(link.label, url));
-            else plain += text.slice(i, link.end);
+            if (url) into.appendChild(answerLink(link.label, url, true));
+            // Keep the original inline treatment, including recorded files.
+            else markdownInline(text.slice(i, link.end), into, links);
           }
           i = link.end;
           continue;
@@ -2182,23 +2186,42 @@
   const MD_QUOTE = /^[ \t]{0,3}>[ \t]?(.*)$/;
   const MD_TABLE_DELIM = /^[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)*[ \t]*:?-+:?[ \t]*\|?[ \t]*$/;
 
-  // One flat label. Balance parentheses in answer URLs. Documents keep
-  // their existing rule of ending the target at the first closing parenthesis.
+  // Ordinary labels and numbered citations. Skip code spans so their
+  // brackets can't terminate the label. Output retains its flat-label rule.
   function mdLinkAt(text, at, answer) {
     let close = at + 1;
-    while (close < text.length && text[close] !== "]" && text[close] !== "[") close++;
+    if (answer && text[close] === "[") {
+      close++;
+      while (/\d/.test(text[close])) close++;
+      if (close === at + 2 || text[close] !== "]") return null;
+      close++;
+    } else {
+      while (close < text.length && text[close] !== "]") {
+        if (text[close] === "[") return null;
+        if (answer && text[close] === "`") {
+          close = text.indexOf("`", close + 1);
+          if (close < 0) return null;
+        }
+        close++;
+      }
+    }
     if (text[close] !== "]" || text[close + 1] !== "(") return null;
+
+    // Balance parentheses in answer URLs. The optional Markdown title is
+    // never used for hover or speech, both expose the actual destination.
     let depth = 1;
     for (let end = close + 2; end < text.length; end++) {
-      // A new link opener ends a malformed target. Repeated incomplete
-      // links must not each scan the entire remainder of the answer.
       if (answer && text[end] === "]" && text[end + 1] === "(") return null;
       if (answer && text[end] === "(") depth++;
-      if (text[end] === ")" && --depth === 0) {
-        const target = text.slice(close + 2, end);
-        if (!target || /\s/.test(target.trim())) return null;
-        return { label: text.slice(at + 1, close), target, end: end + 1 };
+      if (text[end] !== ")" || --depth !== 0) continue;
+      let target = text.slice(close + 2, end);
+      if (answer) {
+        const titled = /^(\S+)[ \t]+(?:"[^"\n]*"|'[^'\n]*')$/.exec(target);
+        if (titled) target = titled[1];
+        if (target.startsWith("<") && target.endsWith(">")) target = target.slice(1, -1);
       }
+      if (!target || /\s/.test(target.trim())) return null;
+      return { label: text.slice(at + 1, close), target, end: end + 1 };
     }
     return null;
   }
@@ -2323,7 +2346,7 @@
   /// See the header of this file before adding a second one.
   // A live message has its own closed flag. A reloaded ledger snapshot
   // carries completion on the turn's duration record instead.
-  function renderRichMessage(item, opts, completed = false) {
+  function renderRichMessage(item, opts, status) {
     const art = elem("article", "tl-rich");
     art.dataset.messageId = item.id;
     if (item.phase === "proactive") art.classList.add("tl-rich--proactive");
@@ -2354,9 +2377,7 @@
     }
     const body = elem("div", "tl-prose");
     body.id = "prose:" + item.id;
-    const closed = completed || item.closed;
-    renderRichProse(body, item.text, opts.output, closed);
-    if (!closed && item.text) body.classList.add("is-streaming");
+    renderRichProse(body, item.text, opts.output, item.closed, status);
     art.appendChild(body);
 
     // ROUND 18's BUTTONS UNDER RICH'S LINES ABOUT CLAUDE ACCOUNTS (the CEO 2026-10-06, feedback
@@ -3239,7 +3260,7 @@
         flush();
         if (item.kind === "question") lane.appendChild(window.RichQuestions.render(item, opts));
         else if (isLocalNotice(item) && item.text) lane.appendChild(renderLocalNotice(item));
-        else if (isProse(item) && item.text) lane.appendChild(renderRichMessage(item, opts, turn.record?.status === "completed"));
+        else if (isProse(item) && item.text) lane.appendChild(renderRichMessage(item, opts, turn.record.status));
       }
       flush();
 
@@ -3494,19 +3515,23 @@
   /// `scheduleProse` (main.js) coalesces on `requestAnimationFrame`, so this runs at most
   /// once per frame per streaming message. At 3938 bytes that is 0.1300 / 16.7 = 0.78% of a
   /// 60Hz frame — and a four-kilobyte answer is a long one.
-  function renderRichProse(node, text, links, closed) {
+  function renderRichProse(node, text, links, messageClosed, status) {
+    const closed = messageClosed || status === "completed";
+    // Stopped and interrupted answers can link their sources without
+    // activating meeting actions from an incomplete control payload.
+    const ended = closed || status === "stopped" || status === "interrupted";
     // Wait for the complete reply before offering actions. In particular,
     // never flash a partially streamed quote payload in the conversation.
     const shown = closed ? text : text.replace(/`brief-(?:quote|source|coverage|watch|event|live|job|calendar)\b[^`]*(?:`|$)/g, "");
-    renderMarkdownInto(node, said(shown), links, { answer: closed });
+    renderMarkdownInto(node, said(shown), links, { answer: ended });
+    node.classList.toggle("is-streaming", !ended && !!text);
     if (closed) window.RichMeetingNotes?.decorate?.(node);
   }
 
-  function updateProse(container, messageId, text, closed) {
+  function updateProse(container, messageId, text, closed, status) {
     const node = container.querySelector('[id="prose:' + cssEscape(messageId) + '"]');
     if (!node) return false;
-    renderRichProse(node, text, outputLinks, closed);
-    node.classList.toggle("is-streaming", !closed && !!text);
+    renderRichProse(node, text, outputLinks, closed, status);
     return true;
   }
 

@@ -605,6 +605,64 @@ async function main() {
     return ratios.join(", ");
   });
 
+  await run.check("23 non-web Markdown keeps existing file controls and formatted prose", async () => {
+    const text = "[`plan.md`](docs/plan.md) [**notes**](file:///notes)";
+    const r = await page.evaluate(snap => {
+      window.__files = [];
+      window.__render(snap, { output: {
+        forText: name => name === "plan.md" ? { id: "plan" } : null,
+        openFile: id => window.__files.push(id),
+      } });
+      const host = document.querySelector(".tl-rich .tl-prose");
+      return [host.textContent, host.querySelector("strong")?.textContent, host.querySelector(".tl-file-link")?.textContent,
+        host.querySelectorAll('[role="link"]').length];
+    }, F.snapshot([F.richMessage(0, text, 0), F.duration("completed", 1000)]));
+    assertEqual(r, ["[plan.md](docs/plan.md) [notes](file:///notes)", "notes", "plan.md", 0], "old inline formatting remains");
+    await page.locator(".tl-file-link").click();
+    assertEqual(await page.evaluate(() => window.__files), ["plan"], "the file still opens through Output");
+    return "recorded code span opens the file and the non-web targets stay text";
+  });
+
+  await run.check("24 web labels format their words and speak them without marks", async () => {
+    await drawAnswer("[**Print** *with* `paper`](" + source + ")");
+    const label = await page.evaluate(() => {
+      const link = document.querySelector('.tl-prose [role="link"]');
+      return [link?.getAttribute("aria-label"), ...["strong", "em", "code"].map(tag => link?.querySelector(tag)?.textContent)];
+    });
+    assertEqual(label, ["Print with paper " + source, "Print", "with", "paper"], "the spoken label and inline spans");
+    const stars = "https://example.org/a*b*c";
+    assertEqual((await drawAnswer(stars)).links, [[stars, stars]], "a bare URL is never a formatted label");
+    return "one link with strong, emphasis and code";
+  });
+
+  await run.check("25 stopped and interrupted messages retain their links", async () => {
+    for (const state of ["stopped", "interrupted"]) {
+      const expected = [["Print guide", source], [plain, plain]];
+      assertEqual((await drawAnswer(answer, state)).links, expected, state + " snapshot");
+      const titles = await page.evaluate(({ answer, state }) => {
+        const host = document.getElementById("messages");
+        window.RichTimeline.updateProse(host, "turn_ok:text:0", answer, false, state);
+        return Array.from(host.querySelectorAll('[role="link"]'), el => el.title);
+      }, { answer, state });
+      assertEqual(titles, [source, plain], state + " final frame");
+    }
+    return "both ended states agree on reload and on a pending repaint";
+  });
+
+  await run.check("26 citations, quoted titles, angle targets and adjacent punctuation", async () => {
+    const r = await drawAnswer('[[1]](' + source + ') [Guide](' + source + ' "Print guide") [site](<' + plain + '>) Source:' + source + ' site\u2014' + plain);
+    assertEqual(r.links, [["[1]", source], ["Guide", source], ["site", plain], [source, source], [plain, plain]], "all five spellings");
+    return "numbered, titled, angle-bracketed, after a colon and after a dash";
+  });
+
+  await run.check("27 a closing bracket inside code cannot finish an outside link", async () => {
+    const code = "b](" + source + ") c";
+    const r = await drawAnswer("[a `" + code + "`");
+    assertEqual([r.text, r.links], ["[a " + code, []], "the code span owns its apparent destination");
+    assertEqual(await page.locator(".tl-prose code").textContent(), code, "code is intact");
+    return "the URL remains code";
+  });
+
   await run.check("10 no page errors anywhere in this suite", async () => {
     assertEqual(page.__errors, [], "the renderer logged errors");
     return "0 uncaught errors, 0 console errors";
