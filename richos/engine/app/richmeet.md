@@ -46,7 +46,7 @@ With `updated`, the change is made. Say what the meeting is now and that nobody 
 
 With `event-cannot-be-changed`, nothing has changed. Say why in plain words. `outside-window` means that the meeting is further ahead than RichOS can see in Apple Calendar, so it may have an event there. `multiple-events` means that more than one event has its link. Ask once whether to change only the meeting and say what the user then has to change in the calendar. After a yes, run `update` again with `"match":{"reference":"…"}`, the same change and `"onlyCall":true`. Then say again what is left to do in the calendar.
 
-With `candidates`, nothing has changed. These are the calls that fit or, when none does, every call still open. If the user clearly means one of them, such as by its day or a title in nearly their words, run `update` again with its `reference` in `match`. Otherwise ask which one they mean. Never take a call just because it is the only one.
+With `candidates`, nothing has changed. With `"matched":true` several calls fit. With `"matched":false` none fits every word the user said, so these are all the calls still open. If the user clearly means one of them, such as by its day, a fuller name or a title in nearly their words, run `update` again with its `reference` in `match`. Otherwise ask which one they mean. Never take a call just because it is the only one.
 
 With `refused`, tell the user in plain words what stands in the way. If the change could not be confirmed or the command ends without an answer, it may still have been made, so run `list` before you say anything about it.
 
