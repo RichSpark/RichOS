@@ -558,6 +558,16 @@ impl AttachmentDesk {
         if missing.is_empty() { Ok(found) } else { Err(Missing(missing)) }
     }
 
+    // The Output hook may be watching the destination while another message arrives.
+    // Stamp only our staged copy, before rename. The inode distinguishes copies even
+    // when cp preserves attributes and times. An in-place edit changes the time or size.
+    fn mark_upload(path: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = path.metadata()?;
+        let stamp = format!("{}:{}:{}:{}", meta.ino(), meta.mtime(), meta.mtime_nsec(), meta.len());
+        xattr::set(path, "user.com.richos.upload", stamp.as_bytes())
+    }
+
     /// **Move a committed message's files into the conversation's folder**, under their
     /// sanitized names, in the order the message listed them. A name already used in that folder
     /// becomes `name (2).ext`, `name (3).ext`, … — compared case-insensitively, because the Mac's
@@ -583,7 +593,12 @@ impl AttachmentDesk {
             }
             taken.push(name.to_lowercase());
             let path = to.join(&name);
-            std::fs::rename(from.join(format!("{}.bin", file.id)), &path).map_err(io)?;
+            let staged = from.join(format!("{}.bin", file.id));
+            if let Err(error) = Self::mark_upload(&staged) {
+                // A volume without extended attributes must still accept attachments.
+                eprintln!("[richos] upload marker unavailable for Output: {error}");
+            }
+            std::fs::rename(staged, &path).map_err(io)?;
             stored.push(Stored { id: file.id.clone(), name, media_type: file.media_type.clone(), size: file.size, path });
         }
         sync_dir(&to)?;
@@ -868,6 +883,10 @@ mod tests {
         for s in &stored {
             assert!(s.path.starts_with(dir.0.join("attachments").join("thr_5c1e").join("msg-9")), "{}", s.path.display());
             assert!(s.path.is_absolute());
+            use std::os::unix::fs::MetadataExt;
+            let meta = s.path.metadata().unwrap();
+            let stamp = format!("{}:{}:{}:{}", meta.ino(), meta.mtime(), meta.mtime_nsec(), meta.len());
+            assert_eq!(xattr::get(&s.path, "user.com.richos.upload").unwrap(), Some(stamp.into_bytes()));
         }
         assert_eq!(std::fs::read(&stored[2].path).unwrap(), PDF);
         assert!(!desk.message_dir("dev_1", "msg-9").exists(), "staging was not emptied");

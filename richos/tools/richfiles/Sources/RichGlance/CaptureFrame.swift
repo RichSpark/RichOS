@@ -8,6 +8,33 @@ import ScreenCaptureKit
 enum CaptureFrame {
     enum Failure: Error { case displayUnavailable, windowUnavailable, captureUIUnavailable }
 
+    struct Notifications {
+        let existing: Set<CGWindowID>
+        static let owner = "com.apple.UserNotificationCenter"
+
+        func excludes(_ id: CGWindowID, owner: String?) -> Bool {
+            owner == Self.owner && !existing.contains(id)
+        }
+
+        func pauses(visible: Set<CGWindowID>) -> Bool {
+            visible.isEmpty || !visible.isSubset(of: existing)
+        }
+
+        // macOS provides no requesting app on a UserNotificationCenter window. Keep
+        // only those already visible before this session made any capture request.
+        static func visibleIDs() -> Set<CGWindowID> {
+            let owners = Set(NSRunningApplication.runningApplications(withBundleIdentifier: owner).map(\.processIdentifier))
+            guard !owners.isEmpty else { return [] }
+            let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] ?? []
+            return Set(rows.compactMap { row in
+                guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, owners.contains(pid),
+                      (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0 else { return nil }
+                return row[kCGWindowNumber as String] as? CGWindowID
+            })
+        }
+    }
+
     private static let captureUI = NSHashTable<NSWindow>.weakObjects()
 
     /// Keep transient capture surfaces out of display reads and window targeting.
@@ -31,9 +58,11 @@ enum CaptureFrame {
         let frame: CGRect
         let pid: pid_t
         let name: String?
+        var bundleID: String? = nil
+        var mayHideOnDeactivate = false
     }
 
-    private struct WindowSurface {
+    struct WindowSurface {
         let target: WindowTarget
         let layer: Int
         let hasTitle: Bool
@@ -43,6 +72,7 @@ enum CaptureFrame {
         fileprivate let members: [WindowTarget]
         fileprivate let popups: [PopupSurface]
         let hasTransient: Bool
+        let includesElevated: Bool
 
         var frame: CGRect { members.reduce(CGRect.null) { $0.union($1.frame) }.integral }
     }
@@ -77,10 +107,34 @@ enum CaptureFrame {
         }
     }
 
+    // Only the visible part survives if the window was dismissed. Use the
+    // original display pixels, including the backdrop of translucent panels.
+    static func frozenWindow(in rect: CGRect, displays: [DisplayImage], scale: CGFloat) -> WindowImage? {
+        let parts = displays.compactMap { display -> (CGRect, CGImage)? in
+            let visible = rect.intersection(display.frame)
+            guard !visible.isEmpty, let pixels = display.crop(visible) else { return nil }
+            return (visible, pixels)
+        }
+        guard let first = parts.first else { return nil }
+        if parts.count == 1 {
+            return WindowImage(image: first.1, frame: first.0, scale: CGFloat(first.1.width) / first.0.width)
+        }
+        let frame = parts.reduce(CGRect.null) { $0.union($1.0) }
+        guard let context = bitmap(width: Int((frame.width * scale).rounded()),
+                                   height: Int((frame.height * scale).rounded())) else { return nil }
+        for (part, pixels) in parts {
+            context.draw(pixels, in: CGRect(x: (part.minX - frame.minX) * scale, y: (frame.maxY - part.maxY) * scale,
+                                            width: part.width * scale, height: part.height * scale))
+        }
+        guard let image = context.makeImage() else { return nil }
+        return WindowImage(image: image, frame: frame, scale: scale)
+    }
+
     private static func visibleWindows() -> [WindowSurface] {
         let excluded = Set(captureWindows.compactMap(windowID))
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
+        var owners: [pid_t: String] = [:]
         return rows.compactMap { row in
             guard let number = row[kCGWindowNumber as String] as? NSNumber, !excluded.contains(number.uint32Value),
                   let pid = row[kCGWindowOwnerPID as String] as? NSNumber,
@@ -92,8 +146,12 @@ enum CaptureFrame {
                   (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0 else { return nil }
             let name = (row[kCGWindowName as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let owner = row[kCGWindowOwnerName as String] as? String
-            let target = WindowTarget(id: number.uint32Value, frame: rect, pid: pid.int32Value,
-                                      name: name?.isEmpty == false ? name : owner)
+            let process = pid.int32Value
+            if owners[process] == nil {
+                owners[process] = NSRunningApplication(processIdentifier: process)?.bundleIdentifier ?? ""
+            }
+            let target = WindowTarget(id: number.uint32Value, frame: rect, pid: process,
+                                      name: name?.isEmpty == false ? name : owner, bundleID: owners[process])
             return WindowSurface(target: target, layer: layer.intValue, hasTitle: name?.isEmpty == false)
         }
     }
@@ -102,39 +160,73 @@ enum CaptureFrame {
         pid == getpid() && layer == NSWindow.Level.popUpMenu.rawValue
     }
 
-    private static func selectable(_ windows: [WindowSurface]) -> [WindowTarget] {
-        let pins = Set(NSApp.windows.compactMap { ($0 as? ScreenshotPin).flatMap(windowID) })
+    private static var pinIDs: Set<CGWindowID> {
+        Set(NSApp.windows.compactMap { ($0 as? ScreenshotPin).flatMap(windowID) })
+    }
+
+    // AppKit help tags use the level immediately above the overlay level.
+    private static let tooltipLevel = Int(CGWindowLevelForKey(.overlayWindow)) + 1
+    private static let helpLevel = Int(CGWindowLevelForKey(.helpWindow))
+    private static let menuBarLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
+    private static let cursorLevel = Int(CGWindowLevelForKey(.cursorWindow))
+
+    static func selectable(_ windows: [WindowSurface], pins: Set<CGWindowID>,
+                           notifications: Notifications = Notifications(existing: [])) -> [WindowTarget] {
+        let bars = windows.filter { $0.layer == menuBarLevel && $0.target.bundleID?.isEmpty != false }.map(\.target.frame)
+        let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
+        let menuBackdrop = Int(CGWindowLevelForKey(.backstopMenu))
+        let popupLevel = NSWindow.Level.popUpMenu.rawValue
         return windows.compactMap { surface in
-            let target = surface.target
-            guard surface.layer == 0 || pins.contains(target.id),
-                  target.frame.width >= 24, target.frame.height >= 24 else { return nil }
+            var target = surface.target
+            guard target.frame.width >= 24, target.frame.height >= 24 else { return nil }
+            guard !notifications.excludes(target.id, owner: target.bundleID) else { return nil }
+            if surface.layer == 0 || pins.contains(target.id) { return target }
+            // The Dock also owns a display-sized wallpaper surface above the screen saver.
+            guard target.bundleID != "com.apple.dock",
+                  surface.layer > Int(CGWindowLevelForKey(.desktopIconWindow)),
+                  surface.layer != cursorLevel else { return nil }
+            // A tool can choose a system level. WindowServer owns the actual menu bar
+            // and its backdrop. AppKit menus and help tags have no window title.
+            if surface.layer == menuBarLevel || surface.layer == menuBackdrop {
+                guard target.pid != 0, target.bundleID?.isEmpty == false else { return nil }
+            }
+            if surface.layer == dockLevel, target.bundleID?.isEmpty != false, !surface.hasTitle { return nil }
+            if !surface.hasTitle, [popupLevel, tooltipLevel, helpLevel].contains(surface.layer) { return nil }
+            // Status items share a level with real floating panels.
+            if surface.layer == NSWindow.Level.statusBar.rawValue, bars.contains(where: { $0.contains(target.frame) }) {
+                return nil
+            }
+            // NSPanel defaults to hiding when its owner deactivates. Keep both
+            // the panel and any document it overlaps available for window reads.
+            target.mayHideOnDeactivate = true
             return target
         }
     }
 
     static func targets() -> [WindowTarget] {
-        selectable(visibleWindows())
+        selectable(visibleWindows(), pins: pinIDs)
     }
 
-    static func windowScene(menuOwner: pid_t?) -> WindowScene {
-        let surfaces = visibleWindows()
-        let targets = selectable(surfaces)
-        let targetIDs = Set(targets.map(\.id))
-        let popupLevel = NSWindow.Level.popUpMenu.rawValue
-        // AppKit help tags use the level immediately above the overlay level.
-        let tooltipLevel = Int(CGWindowLevelForKey(.overlayWindow)) + 1
-        let helpLevel = Int(CGWindowLevelForKey(.helpWindow))
+    static func windowScene(menuOwner: pid_t?, notifications: Notifications) -> WindowScene {
+        let surfaces = visibleWindows().filter { !notifications.excludes($0.target.id, owner: $0.target.bundleID) }
+        let targets = selectable(surfaces, pins: pinIDs, notifications: notifications)
         let screens = NSScreen.screens
         let desktopTop = screens.first?.frame.maxY ?? 0
         let mouse = NSEvent.mouseLocation
         let pointer = CGPoint(x: mouse.x, y: desktopTop - mouse.y)
+        return windowScene(surfaces, targets: targets, menuOwner: menuOwner, screens: screens, pointer: pointer)
+    }
+
+    static func windowScene(_ surfaces: [WindowSurface], targets: [WindowTarget], menuOwner: pid_t?,
+                            screens: [NSScreen], pointer: CGPoint) -> WindowScene {
+        let targetIDs = Set(targets.map(\.id))
+        let popupLevel = NSWindow.Level.popUpMenu.rawValue
+        let desktopTop = screens.first?.frame.maxY ?? 0
         let popups = surfaces.filter {
             $0.layer == popupLevel && $0.target.pid == menuOwner && !targetIDs.contains($0.target.id)
         }.map(\.target)
         let trackingPopup = popups.contains { $0.frame.contains(pointer) }
-        let menuBarLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
-        let cursorLevel = Int(CGWindowLevelForKey(.cursorWindow))
-        let menuBars = surfaces.filter { $0.layer == menuBarLevel }.map(\.target.frame)
+        let menuBars = surfaces.filter { $0.layer == menuBarLevel && !targetIDs.contains($0.target.id) }.map(\.target.frame)
         // WindowServer orders a submenu above its parent menu. Follow adjacent
         // popup frames back to the root so the whole menu uses the same anchor.
         var popupRoots: [CGWindowID: WindowTarget] = [:]
@@ -147,7 +239,7 @@ enum CaptureFrame {
         var popupSurfaces: [CGWindowID: PopupSurface] = [:]
         for (index, surface) in surfaces.enumerated() where surface.layer != 0 || !surface.hasTitle {
             let window = surface.target
-            // Pins are independent capture targets even though they have an elevated level.
+            // Elevated windows and pins are independent targets. Keep menus and help tags attached.
             guard surface.layer == 0 || !targetIDs.contains(window.id) else { continue }
             let below = surfaces.dropFirst(index + 1).filter {
                 $0.target.pid == window.pid && targetIDs.contains($0.target.id)
@@ -211,6 +303,9 @@ enum CaptureFrame {
             }
         }
 
+        // Even a nonactivating selector takes the keyboard. Quick access panels
+        // can close then, so submit them and their composites with the display.
+        let elevated = Set(targets.filter(\.mayHideOnDeactivate).map(\.id))
         var groups: [CGWindowID: WindowGroup] = [:]
         for target in targets {
             // Independent windows must cover some of the selected window. The
@@ -219,10 +314,12 @@ enum CaptureFrame {
                 $0.pid == target.pid && !attached.contains($0.id) && overlap($0.frame, target.frame) > 0
             }
             let owned = companions[target.id] ?? []
-            if !overlapping.isEmpty || !owned.isEmpty {
+            let includesElevated = target.mayHideOnDeactivate || overlapping.contains { elevated.contains($0.id) }
+            let transient = !owned.isEmpty || includesElevated
+            if transient || !overlapping.isEmpty {
                 groups[target.id] = WindowGroup(members: [target] + overlapping + owned,
                                                 popups: owned.compactMap { popupSurfaces[$0.id] },
-                                                hasTransient: !owned.isEmpty)
+                                                hasTransient: transient, includesElevated: includesElevated)
             }
         }
         return WindowScene(targets: targets, groups: groups)
@@ -251,19 +348,22 @@ enum CaptureFrame {
     }
 
     static func read(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false,
-                     excluding window: NSWindow? = nil) async throws -> CGImage {
-        let (filter, config) = try await configuration(displayID: displayID, size: size, pointer: pointer, excluding: window)
+                     excluding window: NSWindow? = nil, notifications: Notifications = Notifications(existing: [])) async throws -> CGImage {
+        let (filter, config, _) = try await displayRequest(displayID: displayID, size: size, pointer: pointer,
+                                                          excluding: window, notifications: notifications)
         return try await read(filter: filter, configuration: config)
     }
 
-    static func readInitialDisplay(displayID: CGDirectDisplayID, size: CGSize, groups: [CGWindowID: WindowGroup])
+    static func readInitialDisplay(displayID: CGDirectDisplayID, size: CGSize, groups: [CGWindowID: WindowGroup],
+                                   notifications: Notifications)
         async throws -> (CGImage, [CGWindowID: PendingWindowImage]) {
         let transient = groups.filter { $0.value.hasTransient }
         // Keep desktop surfaces in the display compositor's backdrop. The
         // group filter only needs the windows it can remove from that backdrop.
         let (filter, config, content) = try await displayRequest(displayID: displayID, size: size,
                                                                 pointer: false, excluding: nil,
-                                                                withoutDesktopWindows: !transient.isEmpty)
+                                                                withoutDesktopWindows: !transient.isEmpty,
+                                                                notifications: notifications)
         guard !transient.isEmpty else { return (try await read(filter: filter, configuration: config), [:]) }
         // Give the selector frame priority in ScreenCaptureKit. Queue the
         // transient requests before the selector can take focus.
@@ -283,7 +383,8 @@ enum CaptureFrame {
     }
 
     private static func displayRequest(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool,
-                                       excluding window: NSWindow?, withoutDesktopWindows: Bool = false)
+                                       excluding window: NSWindow?, withoutDesktopWindows: Bool = false,
+                                       notifications: Notifications = Notifications(existing: []))
         async throws -> (SCContentFilter, SCStreamConfiguration, SCShareableContent) {
         // AppKit can order a window in before ScreenCaptureKit lists it. Give the window
         // server a bounded chance to publish it before accepting any pixels.
@@ -302,7 +403,7 @@ enum CaptureFrame {
                 // AppKit owns the File menu's popup window, which can still be closing after the action.
                 if isOwnMenu(pid: owner.processID, layer: window.windowLayer) { return true }
                 // The macOS capture reminder can appear without taking foreground focus.
-                return owner.bundleIdentifier == "com.apple.UserNotificationCenter"
+                return notifications.excludes(window.windowID, owner: owner.bundleIdentifier)
             }
             if visible.isSubset(of: Set(excluded.map(\.windowID))) {
                 return (SCContentFilter(display: display, excludingWindows: excluded),
@@ -426,6 +527,11 @@ enum CaptureFrame {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == preferred.0.displayID
         }) else { throw Failure.displayUnavailable }
         let scale = screen.backingScaleFactor
+        if group.members.count == 1, let window = windows.first {
+            // A standalone panel needs one image, with no display mask or compositing pass.
+            let part = requestIsolated(window, frame: window.frame, scale: scale, pointer: pointer)
+            return PendingWindowImage(parts: [part], popups: [], scale: scale)
+        }
         let excluded = content.windows.filter { !ids.contains($0.windowID) && $0.isOnScreen }
         let capturePID = getpid()
         let captureApp = content.applications.first { $0.processID == capturePID }
@@ -438,7 +544,7 @@ enum CaptureFrame {
         let popups = group.popups.reversed().map { popup in
             let frame = popup.target.frame
             let snapshot = windows.first(where: { $0.windowID == popup.target.id }).map { window in
-                requestPopup(window, frame: frame, scale: scale)
+                requestIsolated(window, frame: frame, scale: scale, pointer: false)
             }
             return PopupPart(frame: frame, snapshot: snapshot, cornerRadius: popup.cornerRadius,
                              useDisplayColors: popup.useDisplayColors)
@@ -450,15 +556,15 @@ enum CaptureFrame {
         return PendingWindowImage(parts: requested, popups: popups, scale: scale)
     }
 
-    private static func requestPopup(_ popup: SCWindow, frame: CGRect, scale: CGFloat) -> WindowPart {
+    private static func requestIsolated(_ window: SCWindow, frame: CGRect, scale: CGFloat, pointer: Bool) -> WindowPart {
         let size = CGSize(width: (frame.width * scale).rounded(), height: (frame.height * scale).rounded())
-        let config = configuration(size: size, pointer: false)
+        let config = configuration(size: size, pointer: pointer)
         if #available(macOS 14.0, *) {
             config.ignoreShadowsSingleWindow = true
             config.ignoreGlobalClipSingleWindow = true
         }
         if #available(macOS 14.2, *) { config.includeChildWindows = false }
-        let filter = SCContentFilter(desktopIndependentWindow: popup)
+        let filter = SCContentFilter(desktopIndependentWindow: window)
         return WindowPart(frame: frame, colors: submit(filter: filter, config: config), shape: nil)
     }
 

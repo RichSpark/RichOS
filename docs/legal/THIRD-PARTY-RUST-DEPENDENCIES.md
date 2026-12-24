@@ -20,8 +20,8 @@ Identity is the lockfile, not a date. Regenerate after any dependency change and
 | `richos/app/crates/richdoctor/Cargo.lock` | `richos/app/crates/richdoctor` | `47c495f59f8d110e97bcbde7defa97cd56680647de0af7d27014e4ac3ee45db9` |
 | `richos/app/crates/richos-devtools/Cargo.lock` | `richos/app/crates/richos-devtools` | `6c65c04d1dd1fd3a1241bd481140e306e211ad1f05676536d292854f63b5a3ab` |
 | `richos/app/crates/richos-user-update/Cargo.lock` | `richos/app/crates/richos-user-update` | `118ddf8fa6c5ef1494cfa3a8e12aa7b29fc5ef973ef1253f897f8e0f2674b68c` |
-| `richos/app/src-tauri/Cargo.lock` | `richos/app/src-tauri` | `1152bdcb2aa729ec9cbcddb466c3a734702c201a81e1c658f4b0178731a5171f` |
-| `richos/mobile/conformance/verifier/Cargo.lock` | `richos/mobile/conformance/verifier` | `8036e74423f9ef07b0d595dca1b305e4319f85a9ba03b56ffc54c1433034f2f6` |
+| `richos/app/src-tauri/Cargo.lock` | `richos/app/src-tauri` | `5d81c64dcc07152b821be4a8771d7f29abf9194d9d3e87cfcbf2d2f25a258183` |
+| `richos/mobile/conformance/verifier/Cargo.lock` | `richos/mobile/conformance/verifier` | `5fc79b07648e75919d367f9b1e3e7e7e2ffe7ee85f93f063580ef0dd0a94445b` |
 | `richos/tools/native-claude-stdio/Cargo.lock` | `richos/tools/native-claude-stdio` | `3f99c5fc84319ab96697e7c2086644362f6d472ebd7825425753e52e0a43380e` |
 | `richos/tools/richfiles/archive/Cargo.lock` | `richos/tools/richfiles/archive` | `9abfc715f8ad400827fb993025c80d012dee7b71fe06792ffd09feb95c82c36f` |
 
@@ -152,7 +152,7 @@ It is also worth stating what carries the offer-versus-obligation distinction: m
 | `bit-vec` | 0.6.3 | `MIT/Apache-2.0` | no (other targets or tests only) | `richos/app`, `richos/app/src-tauri` |
 | `bit-vec` | 0.8.0 | `Apache-2.0 OR MIT` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `bitflags` | 1.3.2 | `MIT/Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/src-tauri` |
-| `bitflags` | 2.13.1 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/crates/richos-devtools`, `richos/app/crates/richos-user-update`, `richos/app/src-tauri`, `richos/tools/richfiles/archive` |
+| `bitflags` | 2.13.1 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/crates/richos-devtools`, `richos/app/crates/richos-user-update`, `richos/app/src-tauri`, `richos/mobile/conformance/verifier`, `richos/tools/richfiles/archive` |
 | `bitm` | 0.4.3 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/src-tauri` |
 | `bitpacking` | 0.9.3 | `MIT` | yes | `richos/app`, `richos/app/src-tauri` |
 | `bitvec` | 1.1.1 | `MIT` | yes | `richos/app`, `richos/app/src-tauri` |
@@ -280,7 +280,7 @@ It is also worth stating what carries the offer-versus-obligation distinction: m
 | `equator-macro` | 0.4.2 | `MIT` | yes | `richos/app`, `richos/app/src-tauri` |
 | `equivalent` | 1.0.2 | `Apache-2.0 OR MIT` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/crates/richos-user-update`, `richos/app/src-tauri`, `richos/tools/richfiles/archive` |
 | `erased-serde` | 0.4.10 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
-| `errno` | 0.3.14 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/crates/richos-devtools`, `richos/app/crates/richos-user-update`, `richos/app/src-tauri`, `richos/tools/richfiles/archive` |
+| `errno` | 0.3.14 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/crates/richos-devtools`, `richos/app/crates/richos-user-update`, `richos/app/src-tauri`, `richos/mobile/conformance/verifier`, `richos/tools/richfiles/archive` |
 | `esaxx-rs` | 0.1.10 | `Apache-2.0` | yes | `richos/app`, `richos/app/src-tauri` |
 | `euclid` | 0.22.14 | `MIT OR Apache-2.0` | build only | `richos/app`, `richos/app/src-tauri` |
 | `event-listener` | 5.4.2 | `Apache-2.0 OR MIT` | no (other targets or tests only) | `richos/app`, `richos/app/src-tauri` |
@@ -454,7 +454,7 @@ It is also worth stating what carries the offer-versus-obligation distinction: m
 | `libm` | 0.2.16 | `MIT` | yes | `richos/app`, `richos/app/src-tauri` |
 | `libredox` | 0.1.23 | `MIT` | no (other targets or tests only) | `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `libsqlite3-sys` | 0.30.1 | `MIT` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/src-tauri` |
-| `linux-raw-sys` | 0.12.1 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | no (other targets or tests only) | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/crates/richos-devtools`, `richos/app/crates/richos-user-update`, `richos/app/src-tauri`, `richos/tools/richfiles/archive` |
+| `linux-raw-sys` | 0.12.1 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | no (other targets or tests only) | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/crates/richos-devtools`, `richos/app/crates/richos-user-update`, `richos/app/src-tauri`, `richos/mobile/conformance/verifier`, `richos/tools/richfiles/archive` |
 | `linux-raw-sys` | 0.4.15 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | no (other targets or tests only) | `richos/app`, `richos/app/src-tauri` |
 | `litemap` | 0.8.3 | `Unicode-3.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `lock_api` | 0.4.14 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
@@ -658,7 +658,7 @@ It is also worth stating what carries the offer-versus-obligation distinction: m
 | `rustc_version` | 0.4.1 | `MIT OR Apache-2.0` | build only | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `rustix` | 0.38.44 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | yes | `richos/app`, `richos/app/src-tauri` |
 | `rustix` | 1.1.4 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | yes | `richos/app/crates/richdoctor-core`, `richos/app/crates/richos-user-update`, `richos/app/src-tauri` |
-| `rustix` | 1.1.5 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richos-devtools`, `richos/tools/richfiles/archive` |
+| `rustix` | 1.1.5 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richos-devtools`, `richos/mobile/conformance/verifier`, `richos/tools/richfiles/archive` |
 | `rustls` | 0.23.46 | `Apache-2.0 OR ISC OR MIT` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `rustls-native-certs` | 0.8.4 | `Apache-2.0 OR ISC OR MIT` | no (other targets or tests only) | `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `rustls-pki-types` | 1.15.1 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
@@ -935,7 +935,7 @@ It is also worth stating what carries the offer-versus-obligation distinction: m
 | `wyz` | 0.5.1 | `MIT` | yes | `richos/app`, `richos/app/src-tauri` |
 | `x11` | 2.21.0 | `MIT` | no (other targets or tests only) | `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
 | `x11-dl` | 2.21.0 | `MIT` | no (other targets or tests only) | `richos/app/crates/richdoctor`, `richos/app/src-tauri` |
-| `xattr` | 1.6.1 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/crates/richos-user-update`, `richos/app/src-tauri` |
+| `xattr` | 1.6.1 | `MIT OR Apache-2.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/crates/richdoctor-core`, `richos/app/crates/richos-user-update`, `richos/app/src-tauri`, `richos/mobile/conformance/verifier` |
 | `xmlwriter` | 0.1.0 | `MIT` | build only | `richos/app`, `richos/app/src-tauri` |
 | `xxhash-rust` | 0.8.19 | `BSL-1.0` | yes | `richos/app`, `richos/app/src-tauri` |
 | `yoke` | 0.8.3 | `Unicode-3.0` | yes | `richos/app`, `richos/app/crates/richdoctor`, `richos/app/src-tauri` |

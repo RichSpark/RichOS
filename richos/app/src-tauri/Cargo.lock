@@ -5565,6 +5565,7 @@ dependencies = [
  "tokenizers",
  "tokio",
  "tokio-rustls",
+ "xattr",
  "zip",
 ]
 
