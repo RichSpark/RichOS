@@ -1016,8 +1016,13 @@ async function main() {
         load() {}
       };
       bridge.invoke = async (cmd, a) => {
-        if (cmd === "call_history_rows") return { rows: [{ id: "first", title: "My title", companyId: "a",
-          companyName: "Acme", startsAt: 1, endsAt: 1000, missing: 1, recordings: 2, ready: true }] };
+        if (cmd === "call_history_rows") {
+          const first = { id: "first", title: "My title", companyId: "a",
+            companyName: "Acme", startsAt: 1, endsAt: 1000, missing: 1, recordings: 2, ready: true };
+          const rows = [first];
+          if (window.otherFiled) rows.push({ ...first, id: "other", title: "Another call", startsAt: 2000, endsAt: 3000 });
+          return { rows };
+        }
         if (cmd === "call_history_notes") return "Decision `meeting-source second 3 00:10`\n\nUnrelated `meeting-source other 3 00:10`";
         if (cmd === "call_history_transcript") {
           window.sources.push(a);
@@ -1048,11 +1053,17 @@ async function main() {
     assert(text.includes("June 2") && text.includes("Transcript unavailable."), "each part states date and availability");
     await page.click(".cc-passages p:focus button");
     await page.waitForFunction(() => window.seek === 10.5);
+    const count = "#cc-calls-h span";
+    assertEqual(await page.textContent(count), "1");
     await page.evaluate(() => {
-      window.beforeRefresh = document.querySelector(".cc-call");
+      window.beforeRefresh = document.querySelector('[data-cc-row="first"]');
+      window.otherFiled = true;
       window.__RICHOS_MOCK__.callFiled("other");
     });
-    await page.waitForFunction(() => window.beforeRefresh && !window.beforeRefresh.isConnected);
+    // The count proves a fresh history landed even while the transcript is open.
+    await page.waitForFunction(selector => document.querySelector(selector)?.textContent === "2", count);
+    assert(await page.evaluate(() => window.beforeRefresh?.isConnected &&
+      window.beforeRefresh === document.querySelector('[data-cc-row="first"]')), "the original call stayed mounted");
     assertEqual(await page.evaluate(() => !!window.closedId), false);
     assert(await page.locator(".cc-passages").isVisible());
     assertEqual(await page.evaluate(() => window.sources), [{call:"first",company:"a"},
