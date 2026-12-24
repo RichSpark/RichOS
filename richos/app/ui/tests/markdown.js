@@ -158,11 +158,12 @@ async function main() {
   await run.check("3b  numbered list paragraphs wrap flush with their first line", async () => {
     const text = "Every line of this description should start at the same left edge.";
     await md(page, ["9. **Alpha**", "", "   " + text, "", "10. Beta", "    " + text,
-      "    Second line.", "", "Plain prose", "  kept as written"].join("\n"));
+      "    Second line.", "", "    " + text, "", "    - Nested bullet", "", "    " + text,
+      "", "Plain prose", "  kept as written", "", "   Still plain"].join("\n"));
     const result = await page.evaluate(() => {
       const host = document.getElementById("md-host");
       const paragraphs = [...host.querySelectorAll(".tl-md-p")];
-      const offsets = paragraphs.slice(0, 2).map(p => {
+      const offsets = paragraphs.slice(0, 4).map(p => {
         p.style.width = "14em";
         const range = document.createRange();
         range.selectNodeContents(p);
@@ -172,8 +173,8 @@ async function main() {
       });
       return { offsets, words: paragraphs.map(p => p.textContent) };
     });
-    assertEqual(result.offsets, [0, 0], "first line offset from wrapped text in pixels");
-    assertEqual(result.words, [text, text + "\nSecond line.", "Plain prose\n  kept as written"]);
+    assertEqual(result.offsets, [0, 0, 0, 0], "first line offset from wrapped text in pixels");
+    assertEqual(result.words, [text, text + "\nSecond line.", text, text, "Plain prose\n  kept as written", "   Still plain"]);
   });
 
   await run.check("4  a heading is a heading, and it is announced as one", async () => {

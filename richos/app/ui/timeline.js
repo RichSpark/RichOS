@@ -2091,6 +2091,7 @@
     root.textContent = "";
     const doc = !!(opts && opts.document);
     const lines = String(text == null ? "" : text).split("\n");
+    let inList = false;
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
@@ -2099,6 +2100,9 @@
         continue;
       }
 
+      // Blank lines separate paragraphs within an item. An unindented block
+      // ends the continuation unless it starts a new list below.
+      if (!/^[ \t]/.test(line)) inList = false;
       const block = mdDocumentBlock(lines, i, links, opts);
       if (block) {
         root.appendChild(block.node);
@@ -2134,6 +2138,7 @@
           list.appendChild(li);
           i += 1;
         }
+        inList = true;
         root.appendChild(list);
         continue;
       }
@@ -2141,9 +2146,9 @@
       const para = elem("div", "tl-md-p");
       const buf = [];
       const firstLine = i + 1;
-      // A numbered item's continuation becomes a separate pre-wrapped paragraph.
+      // A list item's continuation becomes a separate pre-wrapped paragraph.
       // Consume its Markdown indent on each source line so wrapped lines align.
-      const indent = root.lastElementChild?.tagName === "OL" ? /^[ \t]*/.exec(line)[0] : "";
+      const indent = inList ? /^[ \t]*/.exec(line)[0] : "";
       while (
         i < lines.length &&
         lines[i].trim() &&
