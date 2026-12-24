@@ -1144,7 +1144,13 @@ class RichMeetWalk(conversation.ConversationWalk):
         title = 'New chat in ' + self.a.company
         self.wait_for(title)
         self.wait_idle(self.a.within)
-        self.ax('click', '--title', title, '--first')
+        try:
+            self.ax('click', '--title', title, '--first')
+        except StepFailed as exc:  # -25202: the list was redrawn between finding the row and the press, so nothing was pressed
+            if 'AXError -25202' not in str(exc):
+                raise
+            time.sleep(2)
+            self.ax('click', '--title', title, '--first')
         time.sleep(2)
         return {'pressed': title}
 

@@ -1253,6 +1253,18 @@ class InTheApp(unittest.TestCase):
                 self.assertRaises(walk.NotApproved, w.step, 1, item)
                 w.told.assert_not_called()
 
+    def test_a_new_chat_is_pressed_again_only_when_the_list_was_redrawn_under_the_press(self):
+        for why, presses in (('AXPress failed (AXError -25202)', 2), ('AXPress failed (AXError -25204)', 1)):
+            w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+            w.a, w.wait_for, w.wait_idle = Mock(company='Acme', within=1), Mock(), Mock()
+            w.ax = Mock(side_effect=[walk.StepFailed(why), []])
+            with patch.object(walk.time, 'sleep'):
+                if presses == 2:
+                    self.assertEqual(w.new_chat(), {'pressed': 'New chat in Acme'})
+                else:
+                    self.assertRaises(walk.StepFailed, w.new_chat)
+            self.assertEqual(w.ax.call_count, presses)
+
     def test_a_change_his_team_makes_is_checked_when_rich_comes_back(self):
         before = {'up': {'one': {'link': LINK, 'end_at': 1}}, 'rows': []}
         after = {'up': {'one': {'link': LINK, 'end_at': 2}}, 'rows': [[11, 'move', 'move', 'ok', 1]]}
