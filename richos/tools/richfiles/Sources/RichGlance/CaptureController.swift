@@ -26,7 +26,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
 
     private struct Surface {
         let display: Display
-        let window: CaptureWindow
+        let window: NSWindow
         let canvas: CaptureCanvas
     }
     private enum Shot {
@@ -52,7 +52,8 @@ final class CaptureController: NSObject, NSWindowDelegate {
     private let previousApp: NSRunningApplication?
     private var display: Display?
     private var acquisition: Task<Void, Never>?
-    private var overlay: CaptureWindow?
+    private var overlay: NSWindow?
+    private var authenticationMouse: Any?
     private var repeatFlash: NSPanel?
     private var surfaces: [Surface] = []
     private var mode = CaptureMode.region
@@ -328,8 +329,19 @@ final class CaptureController: NSObject, NSWindowDelegate {
             return
         }
         clearSurfaces()
+        let authentication = candidates.filter {
+            $0.bundleID == "com.apple.SecurityAgent" || $0.bundleID == "com.apple.LocalAuthentication.UIAgent"
+        }
         for (screen, image) in frames {
-            let window = CaptureWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            let window: NSWindow
+            if authentication.isEmpty {
+                window = CaptureWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            } else {
+                // Borrow key status without deactivating the password field or disabling secure input.
+                window = AuthenticationCapturePanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                                    backing: .buffered, defer: false)
+                window.hidesOnDeactivate = false
+            }
             CaptureFrame.excludeFromCapture(window)
             window.setFrame(screen.frame, display: false)
             window.level = Self.overlayLevel
@@ -345,7 +357,12 @@ final class CaptureController: NSObject, NSWindowDelegate {
             let canvas = CaptureCanvas(image: image, frame: frame, pointer: pointer)
             if let repeatSize { canvas.prefillRepeat(repeatSize) }
             canvas.copiesText = copiesText
-            window.canvas = canvas
+            canvas.authenticationFrames = authentication.compactMap {
+                let local = $0.frame.offsetBy(dx: -screen.frame.minX, dy: screen.frame.maxY - primaryTop)
+                return local.intersects(frame) ? local.intersection(frame) : nil
+            }
+            (window as? CaptureWindow)?.canvas = canvas
+            (window as? AuthenticationCapturePanel)?.canvas = canvas
             canvas.copy = { [weak self] in self?.deliver(.copy) }
             canvas.edit = { [weak self] in self?.deliver(.editor) }
             canvas.save = { [weak self] in self?.deliver(.save) }
@@ -382,7 +399,12 @@ final class CaptureController: NSObject, NSWindowDelegate {
         }
         selectDisplay(display)
         prepareOverlay()
-        if NSApp.isActive {
+        if !authentication.isEmpty {
+            focusCapture()
+            authenticationMouse = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+                MainActor.assumeIsolated { self?.trackAuthenticationPointer() }
+            }
+        } else if NSApp.isActive {
             focusCapture()
         } else {
             let configuration = NSWorkspace.OpenConfiguration()
@@ -397,7 +419,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
 
     private func prepareOverlay() {
         refreshOverlay()
-        activate()
+        if !(overlay is AuthenticationCapturePanel) { activate() }
         for surface in surfaces where surface.window !== overlay { surface.window.orderFrontRegardless() }
     }
 
@@ -405,6 +427,15 @@ final class CaptureController: NSObject, NSWindowDelegate {
         guard let overlay, let canvas else { return }
         overlay.makeKeyAndOrderFront(nil)
         canvas.focusAction()
+        trackAuthenticationPointer()
+    }
+
+    private func trackAuthenticationPointer() {
+        guard overlay is AuthenticationCapturePanel, overlay?.isKeyWindow == true, savePanel == nil,
+              countdown == nil, scrolling == nil, output == nil else { return }
+        let location = NSEvent.mouseLocation
+        guard let surface = surfaces.first(where: { $0.display.frame.contains(location) }) else { return }
+        surface.canvas.trackAuthenticationPointer(surface.window.convertPoint(fromScreen: location))
     }
 
     private func selectDisplay(_ target: Display) {
@@ -415,6 +446,10 @@ final class CaptureController: NSObject, NSWindowDelegate {
     }
 
     private func clearSurfaces() {
+        if let authenticationMouse {
+            NSEvent.removeMonitor(authenticationMouse)
+            self.authenticationMouse = nil
+        }
         for surface in surfaces {
             surface.window.delegate = nil
             surface.window.orderOut(nil)
@@ -1031,6 +1066,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
     }
 
     private func restoreOrigin() {
+        if overlay is AuthenticationCapturePanel, !NSApp.isActive { return }
         if let previousWindow, previousWindow.isVisible, !previousWindow.isMiniaturized {
             previousWindow.makeKeyAndOrderFront(nil)
         } else if let previousApp, !previousApp.isTerminated {
@@ -1090,4 +1126,13 @@ private final class CaptureWindow: NSWindow {
     }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+}
+
+private final class AuthenticationCapturePanel: NSPanel {
+    weak var canvas: CaptureCanvas?
+    override var canBecomeKey: Bool { true }
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, attachedSheet == nil, canvas?.handleKey(event) == true { return }
+        super.sendEvent(event)
+    }
 }

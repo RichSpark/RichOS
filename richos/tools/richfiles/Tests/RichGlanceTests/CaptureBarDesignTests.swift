@@ -252,6 +252,17 @@ final class CaptureBarDesignTests: XCTestCase {
         XCTAssertEqual(bar.gold, .save, "resizing keeps the button Space chose, and Space waited for the release")
     }
 
+    func testAuthenticationDialogCannotHideWindowOutlineOrLens() throws {
+        let canvas = try canvas(mode: .region)
+        let dialog = CGRect(x: 590, y: 148, width: 260, height: 308)
+        canvas.authenticationFrames = [dialog]
+        let outline = canvas.targetOutline(dialog)
+        XCTAssertTrue(outline.contains(dialog.insetBy(dx: -1, dy: -1)))
+        XCTAssertFalse(canvas.lensAndReadout.lens.intersects(dialog))
+        XCTAssertFalse(canvas.lensAndReadout.label.intersects(dialog))
+        XCTAssertTrue(canvas.bounds.contains(canvas.lensAndReadout.lens))
+    }
+
     func testTheAfterCaptureBarNeverCoversTheLensOrTheSize() throws {
         func mouse(_ canvas: CaptureCanvas, _ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: canvas.bounds.height - y), modifierFlags: [],

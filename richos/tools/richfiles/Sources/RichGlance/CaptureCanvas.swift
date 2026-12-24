@@ -52,6 +52,7 @@ final class CaptureCanvas: NSView {
     private(set) var mode = CaptureMode.region
     private(set) var isActiveDisplay = true
     private(set) var locked = false
+    var authenticationFrames: [CGRect] = []
     private var targetRect: CGRect?
     private var targetDescription = ""
     private var originTitle = ""
@@ -143,7 +144,8 @@ final class CaptureCanvas: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let pointerTracking { removeTrackingArea(pointerTracking) }
-        let tracking = NSTrackingArea(rect: .zero, options: [.mouseMoved, .inVisibleRect, .activeInActiveApp],
+        let activity: NSTrackingArea.Options = window is NSPanel ? .activeAlways : .activeInActiveApp
+        let tracking = NSTrackingArea(rect: .zero, options: [.mouseMoved, .inVisibleRect, activity],
                                       owner: self, userInfo: nil)
         addTrackingArea(tracking)
         pointerTracking = tracking
@@ -152,7 +154,26 @@ final class CaptureCanvas: NSView {
     override func resetCursorRects() {
         let usesGuides = mode == .region && isActiveDisplay && selection.phase != .refining
         addCursorRect(bounds, cursor: usesGuides ? Self.blankCursor : .arrow)
+        if usesGuides {
+            for frame in authenticationFrames { addCursorRect(frame, cursor: .crosshair) }
+        }
         if usesGuides, !controls.isHidden { addCursorRect(controls.frame, cursor: .arrow) }
+    }
+
+    // The live authentication panel stays above even the highest public window level.
+    // WindowServer still draws the pointer there, but sends mouse moves to the panel.
+    func trackAuthenticationPointer(_ location: CGPoint) {
+        let point = convert(location, from: nil)
+        guard authenticationFrames.contains(where: { $0.contains(point) }) else { return }
+        aim?(location)
+        if mode == .region, selection.phase != .refining {
+            let previous = selection.target
+            selection.movePointer(to: geometry.sourcePoint(point))
+            if previous != selection.target { refresh() }
+            NSCursor.crosshair.set()
+        } else {
+            NSCursor.arrow.set()
+        }
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -315,7 +336,7 @@ final class CaptureCanvas: NSView {
         guard isActiveDisplay || targetRect != nil else { return }
         if mode != .region {
             if let targetRect { drawTarget(targetRect, context: context) }
-            drawFailure()
+            drawMessage()
             return
         }
         let target = geometry.viewPoint(selection.target)
@@ -343,7 +364,7 @@ final class CaptureCanvas: NSView {
         let position = lensPlacement(around: target)
         label(readout, in: position.label, size: 16, compact: true)
         if selection.showsLens { drawLens(in: position.lens, context: context) }
-        drawFailure()
+        drawMessage()
         if let window {
             drawsLens = selection.showsLens
             lensElement.setAccessibilityFrame(window.convertToScreen(convert(position.lens, to: nil)))
@@ -357,10 +378,16 @@ final class CaptureCanvas: NSView {
         return (super.accessibilityChildren() ?? []) + own
     }
 
-    private func drawFailure() {
-        if let failure {
+    private func drawMessage() {
+        var message = failure
+        if message == nil, !authenticationFrames.isEmpty, isActiveDisplay, !ready, mode != .display {
+            message = mode == .region
+                ? "The dialog is live. Press Shift–Return to place each corner."
+                : "The dialog is live. Press Return to select it."
+        }
+        if let message {
             let width = min(bounds.width - 2 * Self.margin, 675)
-            label(failure, in: CGRect(x: (bounds.width - width) / 2, y: Self.margin, width: width, height: 34), size: 16)
+            label(message, in: CGRect(x: (bounds.width - width) / 2, y: Self.margin, width: width, height: 34), size: 16)
         }
     }
 
@@ -461,9 +488,17 @@ final class CaptureCanvas: NSView {
         }
     }
 
+    func targetOutline(_ rect: CGRect) -> CGRect {
+        let box = rect.intersection(bounds)
+        if authenticationFrames.contains(box) {
+            return box.insetBy(dx: -4, dy: -4).intersection(bounds.insetBy(dx: 2, dy: 2))
+        }
+        return box.insetBy(dx: 2, dy: 2)
+    }
+
     private func drawTarget(_ rect: CGRect, context: CGContext) {
         context.saveGState()
-        let box = rect.intersection(bounds).insetBy(dx: 2, dy: 2)
+        let box = targetOutline(rect)
         defer { context.restoreGState() }
         guard box.width > 0, box.height > 0 else { return }
         if locked {
@@ -504,6 +539,27 @@ final class CaptureCanvas: NSView {
     /// and the after-capture bar. The bar never covers either: when every quadrant meets the bar, the
     /// nearest one slides just past the bar's edge, keeping clear of the target itself.
     private func lensPlacement(around center: CGPoint) -> (lens: CGRect, label: CGRect) {
+        let normal = preferredLensPlacement(around: center)
+        guard !authenticationFrames.isEmpty else { return normal }
+        let area = selection.showsLens ? normal.lens.union(normal.label) : normal.label
+        let usable = bounds.insetBy(dx: Self.margin, dy: Self.margin)
+        for dialog in authenticationFrames where dialog.intersects(area) {
+            let shifts = [CGPoint(x: dialog.minX - Self.clearance - area.maxX, y: 0),
+                          CGPoint(x: dialog.maxX + Self.clearance - area.minX, y: 0),
+                          CGPoint(x: 0, y: dialog.minY - Self.clearance - area.maxY),
+                          CGPoint(x: 0, y: dialog.maxY + Self.clearance - area.minY)]
+            for shift in shifts {
+                let moved = area.offsetBy(dx: shift.x, dy: shift.y)
+                guard usable.contains(moved), !moved.contains(center),
+                      actions.isHidden || !actions.frame.intersects(moved),
+                      !authenticationFrames.contains(where: { $0.intersects(moved) }) else { continue }
+                return (normal.lens.offsetBy(dx: shift.x, dy: shift.y), normal.label.offsetBy(dx: shift.x, dy: shift.y))
+            }
+        }
+        return normal
+    }
+
+    private func preferredLensPlacement(around center: CGPoint) -> (lens: CGRect, label: CGRect) {
         let size = Self.lensSize
         let outside = size + 2 * Self.rim
         let labelWidth: CGFloat = selection.showsLens ? outside : 184
@@ -572,7 +628,11 @@ final class CaptureCanvas: NSView {
         let room = bounds.insetBy(dx: 6, dy: 6)
         let rows = mode == .display ? [bounds.maxY - 14 - size.height]
             : [box.maxY + 14, box.minY - 14 - size.height, box.maxY - 14 - size.height, (bounds.height - size.height) / 2]
-        let y = rows.first { room.contains(CGRect(x: x, y: $0, width: size.width, height: size.height)) } ?? rows[rows.count - 1]
+        let alternatives = rows + authenticationFrames.flatMap { [$0.maxY + 14, $0.minY - 14 - size.height] }
+        let y = alternatives.first { y in
+            let frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
+            return room.contains(frame) && !authenticationFrames.contains(where: { $0.intersects(frame) })
+        } ?? rows[rows.count - 1]
         return CGRect(x: x, y: y, width: size.width, height: size.height)
     }
 
