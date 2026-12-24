@@ -1942,8 +1942,9 @@ async function main() {
       document.querySelector("#meeting-checks").before(answer);
       window.calendarFixture = (control,action) => {
         proposal.action = action;
-        const source = "`brief-calendar " + control + "`";
-        if (window.RichMeetingNotes.copyText(source) !== "") throw Error("calendar control exposed");
+        const note = window.joint && action === "cancel" ? "If you cancel, tell your guest." : "";
+        const source = (note ? note + "\n\n" : "") + "`brief-calendar " + control + "`";
+        if (window.RichMeetingNotes.copyText(source) !== note) throw Error("calendar control exposed");
         answer.replaceChildren();
         window.RichTimeline.renderMarkdownInto(answer,source);
         window.RichMeetingNotes.decorate(answer);
@@ -1992,6 +1993,9 @@ async function main() {
       await joint("ready",kind);
       await row.getByRole("button",{name:no}).click();
       await row.getByText("The RichMeet call and calendar event are unchanged.").waitFor();
+      assertEqual(await row.locator(".rb-l1").innerText(),kind === "cancel" ?
+        "You kept the event. No need to send a cancellation." : "Nothing changed.");
+      if (kind === "cancel") assertEqual(await row.locator(".tl-md-p").first().innerText(),"If you cancel, tell your guest.");
       assertEqual(await page.evaluate(()=>window.approvals),[["show",null],["decline","joint"]]);
       assertEqual(await row.locator(".is-now").count(),0);
     }

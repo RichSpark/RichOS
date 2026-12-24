@@ -7539,6 +7539,7 @@ module.exports = [
   {"s": "Not a conversation window.", "c": "UNREACHABLE", "why": "The answer link handler catches the native error and shows the browser toast instead."},
   {"s": "The RichMeet call is still in progress.", "c": "INFORMATIONAL", "why": "Reports why RichMeet refused cancellation."},
   {"s": "The RichMeet call and calendar event are unchanged.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},
+  {"s": "You kept the event. No need to send a cancellation.", "c": "INFORMATIONAL", "why": "Declining a linked cancellation leaves the call in place."},
   {"s": "The RichMeet call is canceled.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},
   {"s": "The RichMeet call is canceled. Its guest link no longer works.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},
   {"s": "The RichMeet call is updated.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},
