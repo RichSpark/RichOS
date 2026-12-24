@@ -29,6 +29,26 @@ try {
   assert.equal((await run(create)).stage,'read-only');
   access(true);
   assert.equal((await run({action:'list',...interval})).canInvite,false);
+  {
+    const link = 'https://meet.richos.ceo/alex/tg5b4-7kf9mx';
+    save({events:[{...row,location:link}]});
+    const actions = [];
+    const linked = {...opts,meeting:async op=>{
+      if (op === 'list') return {meetings:[{link,title:row.title}]};
+      actions.push(op);
+      return {canceled:true};
+    }};
+    const plan = await prepareCalendarEvent({...ref,action:'cancel',richmeet:link},linked);
+    assert.equal(plan.stage,'review');
+    const pending = JSON.parse(fs.readFileSync(path.join(env.RICHOS_APP_STATE,'calendar-reviews',plan.control.split(' ')[1].slice(0,-1)+'.json')));
+    save({writable:false});
+    assert.equal((await submitCalendarReview(pending,linked)).stage,'read-only');
+    assert.deepEqual(actions,[]);
+    save({events:[{...row,location:link}]});
+    assert.equal((await submitCalendarReview(pending,linked)).stage,'apply-apple');
+    assert.deepEqual(actions,['cancel']);
+    save({});
+  }
   const invite = await run({...create,guests:['guest@example.org']});
   assert.equal(invite.stage,'review');
   const invited = JSON.parse(fs.readFileSync(path.join(env.RICHOS_APP_STATE,'calendar-reviews',invite.control.split(' ')[1].slice(0,-1)+'.json')));

@@ -1,3 +1,4 @@
+import { validCallRequest, withCall, changeCall } from './richmeet-review.js';
 import { appleEvent } from './richbrief-apple.js';
 import { outlookEvent } from './richbrief-microsoft.js';
 // RichBrief actions from a live CEO conversation. The app selects the account,
@@ -58,9 +59,10 @@ const instant = t => typeof t === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)
 const clean = s => typeof s === 'string' && s.trim() && s.length <= 220 && !/[\p{Cc}\p{Cf}]/u.test(s);
 function valid(r, vendor) {
   const timed = instant(r.start) && instant(r.end) && Date.parse(r.start) < Date.parse(r.end);
+  if (r.richmeet !== undefined && !validCallRequest(r)) return false;
   const fields = {
     list: ['start','end'], create: ['title','start','end','location','guests'],
-    edit: ['id','etag','title','start','end','location'], cancel: ['id','etag'],
+    edit: ['id','etag','title','start','end','location','richmeet'], cancel: ['id','etag','richmeet'],
   };
   if (!Object.hasOwn(fields,r.action) || Object.keys(r).some(k => k !== 'action' && !fields[r.action].includes(k))) return false;
   if (r.action === 'list') return timed && Date.parse(r.end)-Date.parse(r.start) <= 31*86400000;
@@ -192,13 +194,14 @@ export async function prepareCalendarEvent(request, options = {}) {
   const env = options.env ?? process.env;
   let record;
   const result = await calendarEvent(request, { ...options, review:undefined,
-    approve: (proposal, selected) => {
+    approve: async (proposal, selected) => {
       const {binding, instruction, ledger, replayOf, zone, clientId} = selected;
       // A delegated continuation has the original instruction, but no
       // matching CEO message in this turn to confirm against.
       if (binding.thread_id && binding.entity_id &&
           ledger === 'ledger:'+binding.thread_id+':'+(replayOf ?? binding.turn_id)) {
-        record = JSON.stringify({binding, instruction, zone, clientId, request, proposal});
+        const checked = await withCall(request, proposal, options.meeting);
+        if (checked) record = JSON.stringify({binding, instruction, zone, clientId, request, proposal:checked});
       }
       return false;
     }
@@ -206,7 +209,7 @@ export async function prepareCalendarEvent(request, options = {}) {
   if (result.disconnected) return {stage:'inactive',...(request?.action === 'list' ? {canInvite:false} : {}),control:'`brief-calendar disconnected`'};
   if (result.stage === 'read-only') return {...result,control:'`brief-calendar read-only`'};
   if (result.stage !== 'declined') return result;
-  if (!record) return {stage:'inactive'};
+  if (!record) return {stage:request.richmeet ? 'changed' : 'inactive'};
   const id = createHash('sha256').update(record).digest('hex');
   const directory = path.join(env.RICHOS_APP_STATE,'calendar-reviews');
   const file = path.join(directory, id+'.json');
@@ -225,10 +228,24 @@ export async function submitCalendarReview(record, options = {}) {
   const {binding,instruction,zone,clientId,request,proposal} = record;
   const review = {version:1,actions_allowed:true,binding,user_instruction:{sha256:instruction}};
   const check = approve => calendarEvent(request, { ...options, review, approve });
-  let result = await check(
-    (current,selected) => selected.zone === zone && selected.clientId === clientId &&
-      JSON.stringify(current) === JSON.stringify(proposal)
-  );
+  let call;
+  let result = await check(async (current,selected) => {
+    if (selected.zone !== zone || selected.clientId !== clientId) return false;
+    const checked = await withCall(request, current, options.meeting);
+    if (!checked || JSON.stringify(checked) !== JSON.stringify(proposal)) return false;
+    if (!checked.richmeet) return true;
+    call = await changeCall(request, checked.richmeet, options.meeting);
+    return call === 'done';
+  });
+  if (call) {
+    if (call !== 'done') return {stage:call};
+    // The native handler owns the actual EventKit write.
+    if (proposal.vendor === 'apple') return {stage:'apply-apple'};
+    if (result.stage !== 'ready') return {stage:result.stage === 'uncertain' ? 'calendar-unconfirmed' : 'calendar-failed'};
+  }
+  // A different event revision needs a new review of both halves. Never
+  // reapply a successful call operation after a calendar conflict.
+  if (request.richmeet && result.stage === 'changed') return {stage:'changed'};
   // A 412 can also arrive between the GET and PATCH. Fetch once, with
   // approval disabled, so the CEO sees the new version before any retry.
   if (result.stage === 'changed' && !result.current && request.action !== 'create') {
