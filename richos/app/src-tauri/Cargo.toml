@@ -204,6 +204,8 @@ base64 = "0.22"
 # never go through a link (Output side panel PRD §5.2 step 5). Already in the lock at 0.2.189
 # beneath tokio, tao and ring (`cargo tree -i libc`); naming it adds no package.
 libc = "0.2"
+# Mark the staged copy before it becomes visible to the Output witness. Already locked via tar.
+xattr = "1.6"
 
 # THE OUTPUT PANEL'S *SAVE A COPY…* (src/output_files.rs `output_save_copy`, Output side panel
 # PRD §5.4 and slice S6 §12.6): the system save sheet. Tauri's own first-party plugin, run from
