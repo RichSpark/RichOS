@@ -1026,7 +1026,8 @@ def shared_get_usage(a, now):
     answer = record.get("answer")
     refusal = record.get("refusal")
     observed_at = int(time.time() * 1000)
-    schedule = {"usage_account": store.key, "provider_next_at": store.next_request_at(record, observed_at),
+    schedule = {"usage_account": store.key, "usage_account_verified": store.verified,
+                "provider_next_at": store.next_request_at(record, observed_at),
                 "provider_interval_ms": store.interval(record, observed_at)}
     reason = "get_usage was refused" if isinstance(refusal, dict) and refusal.get("explicitRefusal") else None
     if not isinstance(answer, dict):
@@ -1098,7 +1099,7 @@ def read_source(a, now):
         g["why"] += " (login alarm %s)" % ("raised" if told else "NOT raised")
     f = read_reading(a.payload, now)
     f["source"] = "the status line"
-    for field in ("usage_account", "provider_refused", "provider_refusal_at", "provider_retry_at", "provider_age",
+    for field in ("usage_account", "usage_account_verified", "provider_refused", "provider_refusal_at", "provider_retry_at", "provider_age",
                   "provider_interval_ms", "provider_next_at"):
         if field in g:
             f[field] = g[field]
@@ -1834,7 +1835,11 @@ def terminal_fable(a, reading, week_point, out, now, session):
     if app_state():
         return None
     previous = out.fable
-    account = reading.get("usage_account") or previous.get("account")
+    prior = previous.get("account")
+    account = reading.get("usage_account") or prior
+    if prior and account != prior and reading.get("usage_account_verified") is False:
+        # A fallback store key is not evidence of a different sign-in.
+        account, reading = prior, {}
     now_ms = int(now * 1000)
     now = int(now)
     windows = reading.get("windows", [])
@@ -1845,18 +1850,28 @@ def terminal_fable(a, reading, week_point, out, now, session):
             or quota_usage_store.data_dir())
     settings = _read_json(os.path.join(root, "claude-fable-switch.json"))
     enabled = settings.get("enabled") is not False
-    # The guard reads this session's single deadline. A different sign-in
-    # cannot overwrite a still-active decision for the original account.
-    until = _ms(previous.get("onOpusUntil"))
-    if enabled and until and until > now_ms and previous.get("account") != account:
-        return until
-    same_account = account == previous.get("account")
-    seen = set(previous.get("notifiedWorkers", ())) if same_account else set()
-    recovered = _ms(previous.get("recoveredAt")) if same_account else None
+    # The guard reads the top-level deadline only. Park the previous
+    # sign-in's live switch separately, including its refusal timestamps.
+    switched = prior is not None and prior != account
+    others = {key: entry for key, entry in previous.get("otherAccounts", {}).items()
+              if enabled and (_ms(entry.get("onOpusUntil")) or 0) > now_ms}
+    current = previous
+    if switched:
+        if enabled and (_ms(previous.get("onOpusUntil")) or 0) > now_ms:
+            others[prior] = {key: previous[key] for key in ("state", "onOpusUntil", "notifiedWorkers", "recoveredAt")
+                             if key in previous}
+        current = others.pop(account, {})
+    until = _ms(current.get("onOpusUntil"))
+    seen = set(current.get("notifiedWorkers", ()))
+    recovered = _ms(current.get("recoveredAt"))
+    # Worker transcripts belong to the session and outlive a sign-in change.
+    # Do not replay a previous sign-in's refusal against the new one.
+    switched_at = now_ms if switched else _ms(previous.get("switchedAt"))
     refused = terminal_worker_refusals(a.engine_root, session, seen, now)
-    if recovered:
-        refused = {key: row for key, row in refused.items() if row["at"] >= recovered}
-    if not (has_fable or previous.get("onOpusUntil") or refused):
+    since = max(switched_at or 0, recovered or 0)
+    if since:
+        refused = {key: row for key, row in refused.items() if row["at"] >= since}
+    if not (has_fable or until or refused or switched or others != previous.get("otherAccounts", {})):
         return None
     source = checked = None
     if has_fable and reading["state"] == "ok":
@@ -1873,8 +1888,8 @@ def terminal_fable(a, reading, week_point, out, now, session):
             "providerWaitMs": max(0, next_at - start * 1000) if next_at is not None else None}
     request = {"now": now_ms, "reading": source, "enabled": enabled,
                "refusals": list(refused.values())}
-    if same_account and "state" in previous:
-        request["state"] = previous["state"]
+    if "state" in current:
+        request["state"] = current["state"]
     helper = os.path.join(a.engine_root, "scripts", "quota-reset.sh")
     try:
         completed = subprocess.run([helper, "fable-watch-v1"], input=json.dumps(request),
@@ -1892,7 +1907,16 @@ def terminal_fable(a, reading, week_point, out, now, session):
             state["recoveredAt"] = recovered
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print("Fable quota switch: could not read the core decision (%s)." % type(error).__name__, flush=True)
-        return previous.get("onOpusUntil")
+        if not switched:
+            return previous.get("onOpusUntil")
+        # Even without the helper, never leave the other account's deadline
+        # exposed to the guard. Retry the decision at the next poll.
+        state = {"account": account, "onOpusUntil": until, **current}
+        answer, named = {}, []
+    if others:
+        state["otherAccounts"] = others
+    if switched_at:
+        state["switchedAt"] = switched_at
     notices = []
     if answer.get("change") == "opus":
         notices.append(("FABLE-OPUS",

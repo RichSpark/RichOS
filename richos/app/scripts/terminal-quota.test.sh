@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix='terminal-quota-cli-') as d:
     r=subprocess.run([str(installed/'quota-reset.sh'),'tick'],env=env,capture_output=True,text=True)
     assert r.returncode==0 and r.stdout.splitlines()==['SYSTEM-FIXTURE','--richos-quota-v1','tick'],r
     # Replay the shared answer through the watcher, actual CLI and on-disk guard state.
-    import sys, types
+    import contextlib, io, sys, types
     from unittest.mock import patch
     sys.path.insert(0, str(pathlib.Path('../engine/scripts/lib').resolve()))
     import quota_watch as watch
@@ -83,6 +83,8 @@ with tempfile.TemporaryDirectory(prefix='terminal-quota-cli-') as d:
     args = types.SimpleNamespace(engine_root=str(scripts.parent), usage_root=d, payload=str(root/'missing'), stale=300)
     store = watch.quota_usage_store.Store(root, 'fixture')
     store.folder.mkdir()
+    first = store
+    second = watch.quota_usage_store.Store(root, 'another')
     start = 1800000000
     end = start + 6 * 86400
     transcript = root/'worker.jsonl'
@@ -91,8 +93,8 @@ with tempfile.TemporaryDirectory(prefix='terminal-quota-cli-') as d:
     def poll(elapsed, used, age=0):
         now = start + elapsed
         at = (now - age) * 1000
-        windows = [{'id':name,'label':name,'used':value,'resets_at':end}
-                   for name,value in [('seven_day',40),('model:Fable',used)]]
+        windows = [{'id':name,'label':name,'used':value,'resets_at':end if store is first else end + 3600}
+                   for name,value in [('seven_day',40),('model:Fable',used)] if value is not None]
         store.write(store.record, {'answer':watch.quota_usage_store.answer(at, windows)})
         with patch.object(watch, 'app_state', return_value=''), patch.object(watch, 'claude_binary', return_value=None), \
                 patch.object(watch.quota_usage_store.Store, 'for_account', return_value=store), \
@@ -107,18 +109,37 @@ with tempfile.TemporaryDirectory(prefix='terminal-quota-cli-') as d:
     assert poll(2, 100, 2) == end * 1000
     assert json.loads((session/'fable.json').read_text())['notifiedWorkers'] == ['worker']
     assert poll(3, 0, 2) == end * 1000
-    store.key = 'another'
-    assert poll(4, 0) == end * 1000, 'a different sign-in cleared the switch'
-    store.key = 'fixture'
+    # The guard sees only the current sign-in. Reopen from disk on each poll.
+    store = second
     store.verified = False
-    assert poll(5, 0) == end * 1000
+    assert poll(4, 5) == end * 1000, "a cached identity cannot change the sign-in"
     store.verified = True
-    assert poll(6, 99) == end * 1000
+    assert poll(4, 5) is None, "the first account blocked the second"
+    assert poll(5, 8) is None
+    store = first
+    assert poll(6, 99) == end * 1000, "the first switch was lost"
+    assert json.loads((session/'fable.json').read_text())['notifiedWorkers'] == ['worker']
+    store.verified = False
+    assert poll(7, 0) == end * 1000
+    store.verified = True
+    store = second
+    assert poll(8, 100) == (end + 3600) * 1000
+    store = first
+    assert poll(9, None) == end * 1000
+    store = second
+    assert poll(10, None) == (end + 3600) * 1000
+    store = first
     assert poll(60, 0) is None
     assert poll(61, 0, 1) is None
     assert poll(3180, 13) is None
     events = [json.loads(line)['kind'] for line in (session/'events.jsonl').read_text().splitlines()]
-    assert events == ['FABLE-OPUS','FABLE-WORKER','FABLE-READY'], events
+    assert events == ['FABLE-OPUS','FABLE-WORKER','FABLE-OPUS','FABLE-READY'], events
+    store = second
+    assert poll(3180, 99) == (end + 3600) * 1000
+    store = first
+    with contextlib.redirect_stdout(io.StringIO()) as log, patch.object(watch.subprocess, 'run', side_effect=OSError):
+        assert poll(3180, None) is None
+    assert 'could not read the core decision' in log.getvalue()
     # The same worker can later encounter a new refusal.
     transcript.write_text(json.dumps({'type':'rate_limit_event','timestamp':start+3181,'rate_limit_info':{
         'status':'rejected','rateLimitType':'seven_day_overage_included','resetsAt':end}})+'\n')
@@ -129,6 +150,8 @@ with tempfile.TemporaryDirectory(prefix='terminal-quota-cli-') as d:
     (root/'claude-fable-switch.json').write_text(json.dumps({'enabled':False}))
     assert poll(3602, 100) is None
     assert poll(3603, 0) is None
+    store = second
+    assert poll(3604, 100) is None
     assert not json.loads((session/'fable.json').read_text())['state']['enabled']
     print('  PASS  Fable reset restores worker admission once with account and refusal checks')
 print('  PASS  noninteractive approval refusal, no yes flag, no credential read on refusal, live-proof opt-in and headless wrapper that runs no app outside its temporary HOME')
