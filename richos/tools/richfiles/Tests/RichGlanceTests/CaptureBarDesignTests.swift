@@ -401,6 +401,15 @@ final class CaptureWindowTests: XCTestCase {
         XCTAssertEqual(targets.map(\.mayHideOnDeactivate), [true, false, false])
     }
 
+    func testTitledToolsCanShareSystemLevels() {
+        let levels = [20, 101, 103, 200]
+        let windows = levels.map { level in
+            let item = surface(CGWindowID(level), level, owner: "test.inspector")
+            return CaptureFrame.WindowSurface(target: item.target, layer: level, hasTitle: true)
+        }
+        XCTAssertEqual(CaptureFrame.selectable(windows, pins: []).map(\.id), [20, 101, 103, 200])
+    }
+
     func testMenuAndHelpSurfacesStayOutOfTheWindowPicker() {
         let excluded: [CGWindowLevelKey] = [.desktopWindow, .desktopIconWindow, .dockWindow, .mainMenuWindow,
                                             .popUpMenuWindow, .helpWindow, .cursorWindow]

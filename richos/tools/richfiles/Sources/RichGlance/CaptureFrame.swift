@@ -148,9 +148,10 @@ enum CaptureFrame {
 
     static func selectable(_ windows: [WindowSurface], pins: Set<CGWindowID>,
                            notifications: Notifications = Notifications(existing: [])) -> [WindowTarget] {
-        let bars = windows.filter { $0.layer == menuBarLevel }.map(\.target.frame)
-        let excluded = [menuBarLevel, cursorLevel, tooltipLevel, helpLevel, NSWindow.Level.popUpMenu.rawValue,
-                        Int(CGWindowLevelForKey(.dockWindow)), Int(CGWindowLevelForKey(.backstopMenu))]
+        let bars = windows.filter { $0.layer == menuBarLevel && $0.target.bundleID?.isEmpty != false }.map(\.target.frame)
+        let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
+        let menuBackdrop = Int(CGWindowLevelForKey(.backstopMenu))
+        let popupLevel = NSWindow.Level.popUpMenu.rawValue
         return windows.compactMap { surface in
             var target = surface.target
             guard target.frame.width >= 24, target.frame.height >= 24 else { return nil }
@@ -159,7 +160,14 @@ enum CaptureFrame {
             // The Dock also owns a display-sized wallpaper surface above the screen saver.
             guard target.bundleID != "com.apple.dock",
                   surface.layer > Int(CGWindowLevelForKey(.desktopIconWindow)),
-                  !excluded.contains(surface.layer) else { return nil }
+                  surface.layer != cursorLevel else { return nil }
+            // A tool can choose a system level. WindowServer owns the actual menu bar
+            // and its backdrop. AppKit menus and help tags have no window title.
+            if surface.layer == menuBarLevel || surface.layer == menuBackdrop {
+                guard target.pid != 0, target.bundleID?.isEmpty == false else { return nil }
+            }
+            if surface.layer == dockLevel, target.bundleID?.isEmpty != false, !surface.hasTitle { return nil }
+            if !surface.hasTitle, [popupLevel, tooltipLevel, helpLevel].contains(surface.layer) { return nil }
             // Status items share a level with real floating panels.
             if surface.layer == NSWindow.Level.statusBar.rawValue, bars.contains(where: { $0.contains(target.frame) }) {
                 return nil
@@ -188,7 +196,7 @@ enum CaptureFrame {
             $0.layer == popupLevel && $0.target.pid == menuOwner && !targetIDs.contains($0.target.id)
         }.map(\.target)
         let trackingPopup = popups.contains { $0.frame.contains(pointer) }
-        let menuBars = surfaces.filter { $0.layer == menuBarLevel }.map(\.target.frame)
+        let menuBars = surfaces.filter { $0.layer == menuBarLevel && !targetIDs.contains($0.target.id) }.map(\.target.frame)
         // WindowServer orders a submenu above its parent menu. Follow adjacent
         // popup frames back to the root so the whole menu uses the same anchor.
         var popupRoots: [CGWindowID: WindowTarget] = [:]
