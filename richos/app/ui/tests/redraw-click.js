@@ -90,6 +90,22 @@ async function run() {
     }));
     await page.waitForSelector('#rail-nav [data-thread-id="acme"][aria-current="true"]');
   });
+  async function openBrief(page) {
+    await page.evaluate(() => {
+      const api = window.RichBridge, invoke = api.invoke.bind(api);
+      const row = { id:"weekly", title:"Weekly", companyId:"a", companyName:"Able", startsAt:1800000000000,
+        endsAt:1800000900000, recordings:1, ready:true };
+      api.invoke = async (cmd, args) => {
+        if (cmd === "call_history_rows") return {rows:[row], companies:[{id:"a",name:"Able"}]};
+        if (cmd === "call_history_search") return {rows:[row]};
+        if (cmd === "call_history_notes") return window.notes || "Confirmed " + args.call;
+        if (cmd === "call_filing_state") return {multi:true, calls:[], companies:[{id:"a",name:"Able"}]};
+        return invoke(cmd, args);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.waitForSelector('[data-cc-row="weekly"]');
+  }
   await check("a finding clears before another company's chat has finished opening", async page => {
     await page.evaluate(() => window.RichBriefOpenThread("acme"));
     await page.evaluate(async () => {
@@ -160,20 +176,28 @@ async function run() {
     }
     assertEqual(held, Array(4).fill([true,true]), "stream and header updated before each release");
   });
+  await check("filing and meeting state both repaint after one press", async page => {
+    await openBrief(page);
+    await page.click('[data-cc-row="weekly"]');
+    const notes = page.locator(".cc-sheet .tl-prose");
+    await notes.filter({hasText:"Confirmed weekly"}).waitFor();
+    await page.hover(".cc-transcript");
+    await page.mouse.down();
+    try {
+      await page.evaluate(async () => {
+        window.notes = "Revised weekly";
+        const state = await window.RichBridge.invoke("meeting_state");
+        window.__RICHOS_MOCK__.callFiled("weekly");
+        window.__RICHOS_MOCK__.emit("meeting-state", {...state, available:true, paused:true});
+      });
+      assertEqual(await notes.innerText(), "Confirmed weekly", "no replacement during press");
+      await page.mouse.move(1,1);
+    } finally { await page.mouse.up(); }
+    await page.waitForFunction(() => !document.getElementById("mn-paused-chip").hidden);
+    assertEqual(await notes.innerText(), "Revised weekly", "filing refresh also ran");
+  }, {meetingNotes:{}});
   await check("RichBrief keeps call, search and filter controls on a chat refresh", async page => {
-    await page.evaluate(() => {
-      const api = window.RichBridge, invoke = api.invoke.bind(api);
-      const row = { id:"weekly", title:"Weekly", companyId:"a", companyName:"Able", startsAt:1800000000000,
-        endsAt:1800000900000, recordings:1, ready:true };
-      api.invoke = async (cmd, args) => {
-        if (cmd === "call_history_rows") return {rows:[row], companies:[{id:"a",name:"Able"}]};
-        if (cmd === "call_history_search") return {rows:[row]};
-        if (cmd === "call_history_notes") return "Confirmed " + args.call;
-        if (cmd === "call_filing_state") return {multi:true, calls:[], companies:[{id:"a",name:"Able"}]};
-        return invoke(cmd, args);
-      };
-    });
-    await page.click("#nr-brief");
+    await openBrief(page);
     const call = '[data-cc-row="weekly"]';
     await page.waitForSelector(call);
     const refresh = () => page.evaluate(async () => {

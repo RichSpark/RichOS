@@ -644,14 +644,15 @@ const deferWhilePressed = (() => {
   window.addEventListener("pointermove", event => {
     if (press && !event.buttons) release(event);
   }, true);
-  return (region, paint) => {
+  // Independent updates on one surface can supply their own stable key.
+  return (region, paint, key = region) => {
     if (!press?.target || !region?.isConnected) return false;
     // One finite outcome for Bust a bug. No element text, paths or IDs.
     if (!press.surface || region.contains(press.target)) {
       press.surface = region === railNavEl ? "sidebar" : region === messagesEl ? "conversation"
         : region.id === "op-body" ? "output" : region.id === "set-menu" ? "settings" : "other control";
     }
-    pending.set(region, paint);
+    pending.set(key, paint);
     return true;
   };
 })();

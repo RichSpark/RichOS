@@ -1711,7 +1711,9 @@
         // Still refresh the list and any search. A different call being
         // filed must not interrupt a passage or a question on this one.
         if (sheetCall && (!changed || typeof changed !== "string" || changed === sheetCall)) {
-          if (window.RichRedraw.defer(page, () => filingChanged(event))) return;
+          // Meeting state also paints this page. Its refresh cannot
+          // replace the invalidation of this call's notes.
+          if (window.RichRedraw.defer(page, () => filingChanged(event), filingChanged)) return;
           detailRequest++;
           sheet.dataset.ccShows = "";
           stopPlayback();
