@@ -87,6 +87,28 @@ def _excluded(path, excluded, allowed=()):
     return any(_under(path, root) for root in excluded)
 
 
+def _private_command_roots(payload):
+    """Claude appends to its own records independently of the command. A read
+    can name a whole directory of live sessions, including another lease's."""
+    # The callback identifies the actual account, including a linked projects
+    # folder and subagent transcripts below the session directory.
+    transcript = _absolute(payload.get("transcript_path"), None)
+    if transcript:
+        for parent in Path(transcript).parents:
+            if parent.name == "projects":
+                yield os.path.realpath(parent)
+                break
+    # Also cover other sessions and calls with no transcript path. Candidates
+    # use real paths, so resolve projects itself (added accounts share it).
+    home = os.path.expanduser("~")
+    for folder in {os.path.join(home, ".claude"), os.environ.get("CLAUDE_CONFIG_DIR"),
+                   os.environ.get("RICHOS_CLAUDE_HOME")}:
+        if folder and os.path.isabs(folder):
+            yield os.path.realpath(folder)
+            yield os.path.realpath(os.path.join(folder, "projects"))
+    yield os.path.realpath(os.environ.get("CODEX_COORDINATION_ROOT") or os.path.join(home, ".richos-coordination"))
+
+
 def command_tokens(command):
     """The command's words: split on whitespace and ; && || | > >> ( ), quotes stripped,
     --flag=value split on '='. Bare flags are not paths."""
@@ -366,6 +388,8 @@ def capture(payload, state_root, app_data=None, worktrees=None):
         excluded = [os.path.realpath(root)] + ([os.path.realpath(app_data)] if app_data else [])
         allowed = [os.path.realpath(worktrees)] if worktrees else []
         try:
+            if payload.get("tool_name") == "Bash" or payload.get("hook_event_name") in ("Stop", "SubagentStop"):
+                excluded.extend(_private_command_roots(payload))
             for row in witness_writes(payload, folder, excluded, allowed):
                 append(folder / WRITES_FILE, row)
         except (OSError, ValueError, TypeError) as error:

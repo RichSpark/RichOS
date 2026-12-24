@@ -163,6 +163,32 @@ class OutputWitnessTests(unittest.TestCase):
         self.assertEqual([(r["path"], r["source"], r["agent_id"]) for r in self.rows()],
                          [(str(target), "hook", "agent-7")])
 
+    def test_reading_a_session_does_not_claim_either_growing_log_as_command_output(self):
+        sessions = self.root / ".claude/projects/work"
+        sessions.mkdir(parents=True)
+        desk, worker = sessions / "desk.jsonl", sessions / "worker.jsonl"
+        self.base["transcript_path"] = str(worker)
+        self.old(desk, "prior")
+        # Only the directory and one input are named. Claude appends during the
+        # command and again before Stop, independently of the read.
+        self.bash("lookup", f"cd {shlex.quote(str(sessions))} && cat desk.jsonl",
+                  between=lambda: worker.write_text("active"))
+        desk.write_text("resumed")
+        self.event("Stop")
+        self.assertEqual(self.rows(), [])
+
+    def test_another_accounts_records_are_private_but_a_project_export_is_output(self):
+        sessions = self.root / "other account/projects/work"
+        sessions.mkdir(parents=True)
+        log = sessions / "chat.jsonl"
+        self.base["transcript_path"] = str(log)
+        export = self.work / "chat.jsonl"
+        def write():
+            log.write_text("active")
+            export.write_text("export")
+        self.bash("export", f"cat {shlex.quote(str(log))} > chat.jsonl", between=write)
+        self.assertEqual([r["path"] for r in self.rows()], [str(export)])
+
     def test_a_pandoc_shaped_command_records_its_output_and_not_what_it_only_read(self):
         source = self.old("brief.md")
         self.old("unrelated.txt")
