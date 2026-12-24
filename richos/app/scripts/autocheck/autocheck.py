@@ -963,6 +963,14 @@ def branch_range(repo, paths):
     return [f"{base.stdout.strip()}..{head.stdout.strip()}"]
 
 
+# Use the land selector's input declarations. A commit runs just the two
+# source inventories regardless of the full suites' timings or the fast budget.
+COMMIT_SCANS = {
+    ("richos/app/ui/tests", "affordances.js"): ["node", "affordances.js", "--inventory-only"],
+    ("richos/app", "gui-boot-launch-lines"): ["python3", "scripts/gui-boot-launch-lines.py"],
+}
+
+
 def quick_suites(repo, commands):
     """The selected UI suites whose measured weight is 0, i.e. under a second (the file's
     own convention). A suite with no row is not assumed quick; it runs at the land."""
@@ -973,7 +981,9 @@ def quick_suites(repo, commands):
     for line in weights.read_text(errors="replace").splitlines():
         parts = line.split("\t")
         if len(parts) == 2 and not line.startswith("#") and parts[1].strip() == "0":
-            quick.add(parts[0].strip())
+            suite = parts[0].strip()
+            if ("richos/app/ui/tests", suite) not in COMMIT_SCANS:
+                quick.add(suite)
     return [c[len(UI_SUITE_LINE):].strip() for c in commands
             if c.startswith(UI_SUITE_LINE) and c[len(UI_SUITE_LINE):].strip() in quick]
 
@@ -1035,7 +1045,8 @@ def recorded_durations(repo):
 
 def fast_candidates(repo, commands, durations):
     """[(seconds, label, cwd, argv)] for the selected commands that proof-run.py would label and
-    whose recorded duration is under FAST_SECONDS. Labels follow proof-run.py plan(): an engine
+    whose recorded duration is under FAST_SECONDS, plus mandatory scans first (seconds=None).
+    Labels follow proof-run.py plan(): an engine
     unit is `engine <unit>`, a run-tests.sh suite is its name without `.test.sh`, a script is its
     basename without `.test.sh`/`.sh`. A node suite is labeled by its file name (`heavy.js`), `node --test` is `web-app`.
     Any other shape (cargo, unreadable) is not a candidate."""
@@ -1067,25 +1078,32 @@ def fast_candidates(repo, commands, durations):
         elif argv[0] in ("bash", "python3", "node") and len(argv) >= 2 and not argv[1].startswith("-"):
             label = re.sub(r"\.test\.sh$|\.sh$", "", os.path.basename(argv[1]))
             out.append((label, cwd, argv))
-    seen, chosen = set(), []
+    seen, scans, chosen = set(), [], []
     for label, cwd, argv in out:
+        scan = COMMIT_SCANS.get((cwd, label))
+        if scan:
+            if (cwd, label) not in seen:
+                scans.append((None, label + " inventory", cwd, scan))
+                seen.add((cwd, label))
+            continue
         key = (cwd, tuple(argv))
         if key in seen or label not in durations or durations[label] >= FAST_SECONDS:
             continue
         seen.add(key)
         chosen.append((durations[label], label, cwd, argv))
-    return sorted(chosen, key=lambda row: (row[0], row[1]))
+    return scans + sorted(chosen, key=lambda row: (row[0], row[1]))
 
 
 def run_fast_checks(repo, what, commands):
-    """Run the selected checks that are fast by their recorded duration, fastest first, until
+    """Run mandatory inventory scans, then checks that are fast by their recorded duration until
     FAST_TOTAL_SECONDS of recorded time is spent. Returns (ran labels, 1 on a refusal else 0)."""
     candidates = fast_candidates(repo, commands, recorded_durations(repo))
     ran, spent = [], 0.0
     for seconds, label, cwd, argv in candidates:
-        if spent + seconds > FAST_TOTAL_SECONDS:
-            continue
-        spent += seconds
+        if seconds is not None:
+            if spent + seconds > FAST_TOTAL_SECONDS:
+                continue
+            spent += seconds
         say("+ (cd " + cwd + " && " + " ".join(shlex.quote(a) for a in argv) + ")")
         try:
             result = run_admitted(repo, argv, cwd=repo.top / cwd, env={**repo.env, **MUTATION_SWITCH},
@@ -1093,7 +1111,8 @@ def run_fast_checks(repo, what, commands):
                                     timeout=FAST_HANG_SECONDS)
         except subprocess.TimeoutExpired:
             banner(f"{what.upper()} REFUSED: {label} did not finish in {FAST_HANG_SECONDS} s of execution",
-                   [f"Its recorded duration is {seconds:g} s; a hang is a failure, not a pass."])
+                   ["The source inventory must finish without launching the full suite." if seconds is None else
+                    f"Its recorded duration is {seconds:g} s; a hang is a failure, not a pass."])
             return ran, 1
         if result.returncode == 75 and not getattr(result, "admitted", True):
             banner(f"{what.upper()} REFUSED: {label} was not admitted", [
@@ -1106,6 +1125,7 @@ def run_fast_checks(repo, what, commands):
         if result.returncode:
             sys.stderr.write((result.stdout + result.stderr)[-4000:])
             banner(f"{what.upper()} REFUSED: {label} failed for this branch", [
+                "This inventory is part of the selected suite. The land" if seconds is None else
                 f"proof-for.sh selects it for this change and it takes {seconds:g} s, so it runs here; the land",
                 "would run it too and refuse. Its output is just above. Fix the branch and commit again.",
             ])

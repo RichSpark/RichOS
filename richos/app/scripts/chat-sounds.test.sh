@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run-tests: inputs richos/app/scripts/chat-sounds.test.sh richos/app/scripts/chat-sounds.py richos/app/scripts/package-app.sh richos/app/scripts/testvm/branch-bundle.sh richos/app/src-tauri/src/chat_notifications.rs richos/app/native/notifications/chat.m
+# run-tests: inputs richos/app/native/sound.h richos/app/scripts/chat-sounds.test.sh richos/app/scripts/chat-sounds.py richos/app/scripts/package-app.sh richos/app/scripts/testvm/branch-bundle.sh richos/app/src-tauri/src/chat_notifications.rs richos/app/native/notifications/chat.m
 # run-tests: covers richos/app/scripts/chat-sounds.py richos/app/scripts/testvm/branch-bundle.sh
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -91,6 +91,7 @@ module.exports = [
   { s: "When RichOS is in the background", c: "INFORMATIONAL", why: "Describes when the neighboring Mac notifications switch applies." },
   { s: "Your team is working on this", c: "INFORMATIONAL", why: "Shows current team activity and the age of its assignment." },
   { s: "RichOS can't confirm its current status.", c: "INFORMATIONAL", why: "A saved assignment has no confirmed current activity or outcome." },
+  { s: "open failed with {status}", c: "NOT-RENDERED", why: "The update helper logs a refused LaunchServices request before retrying the installed executable directly." },
   // RichFinder saved view activation.
   { s: "This saved view could not open.", c: "ACTIONABLE", control: "button[data-key^='saved-view:']", why: "The saved view result stays visible and enabled for a retry, as checked by search-documents.js." },
   { s: "Saved view is unavailable.", c: "NOT-RENDERED", why: "The open command rejects a stale or invalid view ID. RichFinder displays its own message on the result." },
@@ -7539,6 +7540,7 @@ module.exports = [
   {"s": "Not a conversation window.", "c": "UNREACHABLE", "why": "The answer link handler catches the native error and shows the browser toast instead."},
   {"s": "The RichMeet call is still in progress.", "c": "INFORMATIONAL", "why": "Reports why RichMeet refused cancellation."},
   {"s": "The RichMeet call and calendar event are unchanged.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},
+  {"s": "You kept the event. No need to send a cancellation.", "c": "INFORMATIONAL", "why": "Declining a linked cancellation leaves the call in place."},
   {"s": "The RichMeet call is canceled.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},
   {"s": "The RichMeet call is canceled. Its guest link no longer works.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},
   {"s": "The RichMeet call is updated.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},

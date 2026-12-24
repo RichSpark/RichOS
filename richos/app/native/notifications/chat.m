@@ -1,5 +1,5 @@
 #import <AppKit/AppKit.h>
-#import <AVFoundation/AVFoundation.h>
+#import "../sound.h"
 #import <UserNotifications/UserNotifications.h>
 
 extern void richos_open_chat_notification(const char *thread);
@@ -50,12 +50,22 @@ static void rich_sound(NSString *file) {
         fprintf(stderr, "[richos] chat-list sound=%s outcome=trace-only\n", file.UTF8String);
         return;
     }
-    static NSMutableDictionary<NSString *, AVAudioPlayer *> *players;
-    NSError *error = nil;
-    AVAudioPlayer *sound = url ? [[AVAudioPlayer alloc] initWithContentsOfURL:url error:&error] : nil;
-    if (!players) players = [NSMutableDictionary new];
-    if (sound) players[file] = sound;
-    BOOL playing = [sound play];
+    BOOL playing = NO;
+    if (url && richUseSystemSound()) {
+        SystemSoundID sound = richSystemSound(url);
+        if (sound) {
+            AudioServicesPlaySystemSoundWithCompletion(sound, ^{
+                AudioServicesDisposeSystemSoundID(sound);
+            });
+            playing = YES;
+        }
+    } else if (url) {
+        static NSMutableDictionary<NSString *, AVAudioPlayer *> *players;
+        AVAudioPlayer *sound = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:NULL];
+        if (!players) players = [NSMutableDictionary new];
+        if (sound) players[file] = sound;
+        playing = [sound play];
+    }
     richos_chat_notification_observation(playing ? 1 : url ? 2 : 3);
     fprintf(stderr, "[richos] chat-list sound=%s outcome=%s\n", file.UTF8String,
         playing ? "started" : url ? "failed" : "unavailable");

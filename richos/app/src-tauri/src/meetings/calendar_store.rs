@@ -282,9 +282,15 @@ mod tests {
         assert!(clear(&marker, 19).is_err());
         assert!(other.join("keep").exists());
     }
+    // A populated legacy slot rejects symlinks in every ancestor. macOS may
+    // give the test runner a TMPDIR under /var, itself a symlink.
+    fn legacy_fixture() -> tempfile::TempDir {
+        tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+    }
+
     #[test]
     fn retry_after_engine_install_in_the_same_launch() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = legacy_fixture();
         let marker = tmp.path().join("meeting-notes.json");
         let old = legacy(tmp.path(), 31).unwrap();
         fs::create_dir_all(&old).unwrap();
@@ -333,7 +339,7 @@ mod tests {
 
     #[test]
     fn replacement_and_disconnect_clear_only_their_own_slot() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = legacy_fixture();
         let marker = tmp.path().join("meeting-notes.json");
         let before = private_zone(&marker, 101).unwrap();
         let after = private_zone(&marker, 202).unwrap();
