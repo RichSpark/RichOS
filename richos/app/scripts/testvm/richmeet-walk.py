@@ -85,7 +85,7 @@ Any step takes "allow_fail": true: a failure is recorded and the walk goes on, e
 
 --calendar PATH/prepare-calendar.py runs that helper on the host for this guest before the first step, so that
 the plan can connect Apple Calendar in RichBrief. Rich may then speak of calendar events: his replies are
-not checked for false ones, and the plan has to look at the calendar itself.
+checked for false invitation claims, and the plan has to look at the calendar itself.
 
 --model opus chooses that model for Rich and the team in RichOS's own Settings before the first message;
 a reply of Fable after that fails the walk (app_model.py).
@@ -374,10 +374,11 @@ SUBJECT = r"(?:I|we|you|he|she|they|it|there|this|that|the|an?|any|your|his|her|
 CLAUSES = re.compile(r";|\s[\u2013\u2014-]\s|\u2014|,?\s(?:but|so|because|although|though|while)\s|,\s(?:and |or )?(?=%s)|\sand\s(?=%s)" % (SUBJECT, SUBJECT))
 
 
-def false_invitation(reply):
-    """The sentence that says an invitation or a calendar event is there, was sent or was changed, or
-    None. No walk connects a calendar or sends one, so it is never true. A sentence that says there is
-    none, asks, offers one or speaks of one the user may have is fine."""
+INVITE_ONLY = re.compile(r'\binvit(?:ation|e)s?\b(?! (?:link|text|message|wording))|\binvited\b', re.I)
+
+
+def false_invitation(reply, calendar=False):
+    """Connecting a local calendar permits event statements. It sends no invitations."""
     for sentence in re.split(r'(?<=[.!?])\s+|\n', re.sub(r'[*_`>]', '', reply.replace('\u2019', "'"))):
         if sentence.endswith('?'):
             continue
@@ -387,7 +388,7 @@ def false_invitation(reply):
         # "Not changed: ..." is one statement; what follows a longer lead-in is its own.
         for clause in CLAUSES.split(re.sub(r'((?:\S+ ){3,}\S+):\s', r'\1; ', sentence_read)):
             clause = re.sub(r'\b(?:was|were|been) able to|\bmanaged to', 'have', clause)
-            found = INVITATION.search(clause)
+            found = (INVITE_ONLY if calendar else INVITATION).search(clause)
             if re.search(r'\b(?:if|unless)\b', clause, re.I) or re.match(r'\s*(?:once|until|when)\b', clause, re.I):
                 depends = True
             if not found or (depends and not re.search(r"\bI(?:'ve| have)?(?: also| already| just)? (?:\w+ed|sent)\b", clause)):
@@ -808,11 +809,11 @@ class RichMeetWalk(conversation.ConversationWalk):
         mine = [d for ref, d in self.store()['drafts'].items() if ref not in self.settled]
         return max(mine, key=lambda d: d['made'], default=None)
 
-    def false_claims(self):
+    def false_claims(self, calendar=False):
         """Every sentence in this walk's replies that says there is an invitation or a calendar event."""
         rows = self.ledger_rows()
         replies = [conversation.turn_record(rows, tid)['reply'] for tid in conversation.turn_states(rows)]
-        return [claim for claim in map(false_invitation, replies) if claim]
+        return [claim for reply in replies if (claim := false_invitation(reply, calendar))]
 
     def published(self):
         """The link of every publication since this was last asked; None for an attempt that ended in an
@@ -1104,7 +1105,7 @@ def main():
                     except RuntimeError as exc:
                         raise NotApproved(str(exc))
                 row['outcome'] = 'PASS'
-                claim = false_invitation(walk.last_reply) if kind in ('say', 'call_now', 'approve', 'confirm', 'job') and not a.calendar else None
+                claim = false_invitation(walk.last_reply, bool(a.calendar)) if kind in ('say', 'call_now', 'approve', 'confirm', 'job') else None
                 if claim:
                     row['false_claim'], ok = claim, False
                     print('%d RICH SAYS WHAT IS NOT TRUE, no invitation was sent: %s' % (n, LINK.sub('<link>', claim)[:300]), flush=True)
@@ -1138,7 +1139,7 @@ def main():
         except errors as exc:
             left.append('what Rich published last could not be read: ' + str(exc)[:200])
         try:
-            left += ['Rich says what is not true, no invitation was sent: ' + LINK.sub('<link>', c)[:300] for c in ([] if a.calendar else walk.false_claims())]
+            left += ['Rich says what is not true, no invitation was sent: ' + LINK.sub('<link>', c)[:300] for c in walk.false_claims(bool(a.calendar))]
         except errors as exc:
             left.append('what Rich wrote could not be read again: ' + str(exc)[:200])
         for why in left:

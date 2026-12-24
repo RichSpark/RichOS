@@ -586,11 +586,19 @@ class NothingLeftUp(unittest.TestCase):
         self.assertEqual(self.richmeet(gone, last_reply="Moved, but Priya's invitation still shows the old time."), 1)
 
     def test_with_a_calendar_rich_may_speak_of_events(self):
-        said = dict(last_reply='The calendar event is updated.', false_claims=Mock(return_value=['The calendar event is updated.']))
+        said = dict(last_reply='The calendar event is updated.')
         self.assertEqual(self.richmeet({'meetings': []}, **said), 1)
         with patch.object(walk.conversation.adopt_walk, 'command', return_value='{}') as ran:
             self.assertEqual(self.richmeet({'meetings': []}, argv=['--calendar', __file__], **said), 0)
         self.assertEqual([str(w) for w in ran.call_args[0][0][1:]], ['-B', __file__, 'offline'])
+
+    def test_calendar_does_not_allow_an_invitation_claim_now_or_after_the_last_step(self):
+        with patch.object(walk.conversation.adopt_walk, 'command', return_value='{}'):
+            for reply, late, expected in [('I sent Dana an invitation.', [], 1),
+                                          ('Saved.', ['The invitation went out.'], 1),
+                                          ('The event was created. No invitation was sent.', [], 0)]:
+                self.assertEqual(self.richmeet({'meetings': []}, argv=['--calendar', __file__],
+                                               last_reply=reply, false_claims=Mock(return_value=late)), expected)
 
     def test_a_publication_after_the_last_step_fails_even_when_it_was_canceled(self):
         gone = {'meetings': [{'name': 'a', 'canceled_by': 'the walk', 'status': '410'}]}
