@@ -353,7 +353,32 @@ function normalized(value) {
   return (folded.match(/[\p{L}\p{N}]+/gu) ?? []).join(' ')
 }
 
-const meaningful = text => text.split(' ').filter(word=>word && !generic.has(word))
+function titleWords(title) {
+  const words = title.split(' ')
+  while (['video','call','meeting'].includes(words.at(-1))) words.pop()
+  return words.filter((word,i)=>{
+    if (!generic.has(word)) return true
+    // A short name can also appear in a title clue, e.g. "with An Nguyen".
+    if (words[i-1] === 'with' && word.length <= 2) return true
+    // Keep labels such as "Series A funding" and final words such as
+    // "In" in "Check In", even when followed by "call".
+    if (!i || generic.has(words[i-1])) return false
+    return word === 'a' || word === 'an' || i === words.length-1
+  })
+}
+
+function guestNames(clue) {
+  // JS word boundaries would split accented names such as Anděla.
+  const separator = /[&,/]|(?<![\p{L}\p{M}\p{N}])(?:and|with|plus)(?![\p{L}\p{M}\p{N}])/iu
+  return clue.split(separator).map(part=>{
+    // Remove wording around a name, never stop words inside it. "An"
+    // and "To" can be the only difference between two guests.
+    const name = normalized(part)
+      .replace(/^(?:(?:my|our|the|this|that|a) )?(?:video )?(?:call|meeting)\b(?: (?:from|for|to|about)\b)? */,'')
+      .replace(/ (?:at|in|on) (?:(?:the|this|that) )?(?:video )?(?:call|meeting)$/,'')
+    return name.split(' ').filter(Boolean)
+  }).filter(words=>words.length)
+}
 
 // Compare the existing instant in the requested zone. A repeated local hour
 // can match two calls and a skipped hour cannot match either side of the gap.
@@ -381,23 +406,32 @@ function startMatcher({day,time,zone}) {
   }
 }
 
+function matchesGuests(call,names) {
+  if (!names.length) return true
+  const fits = (name,field) => name.every(word=>field.includes(word))
+  // Only guestless bookings can use the title as evidence of a guest.
+  if (!call.guests?.length) {
+    const words = normalized(call.title ?? '').split(' ')
+    return names.every(name=>fits(name,words))
+  }
+  const guests = call.guests.map(value=>normalized(value).split(' '))
+  if (names.length === 1) return guests.some(guest=>fits(names[0],guest))
+  // RichMeet supports two guests. Try both orders without reusing one.
+  if (names.length !== 2 || guests.length !== 2) return false
+  return (fits(names[0],guests[0]) && fits(names[1],guests[1])) ||
+    (fits(names[0],guests[1]) && fits(names[1],guests[0]))
+}
+
 function matchingCalls(meetings,{match,matchesStart}) {
   const link = match.link?.trim().replace(/^https:\/\//i,'')
   const title = normalized(match.title ?? '')
-  // JS word boundaries would split accented names such as Anděla.
-  const names = (match.guest ?? '').split(/[&,]|(?<![\p{L}\p{M}\p{N}])and(?![\p{L}\p{M}\p{N}])/iu)
-    .map(name=>meaningful(normalized(name))).filter(words=>words.length)
+  const names = guestNames(match.guest ?? '')
   if ((match.title && !title) || (match.guest && !names.length)) return []
 
-  // Each name has to fit one guest or the title. Never borrow a surname
-  // from another guest or prefer a booking just because it omits one.
   const eligible = meetings.filter(call=>{
     if (link !== undefined && 'https://'+link !== call.link) return false
     if (match.reference && match.reference !== call.reference) return false
-    if (!matchesStart(call.start)) return false
-    if (!names.length) return true
-    const fields = [call.title ?? '',...(call.guests ?? [])].map(value=>normalized(value).split(' '))
-    return names.every(name=>fields.some(field=>name.every(word=>field.includes(word))))
+    return matchesStart(call.start) && matchesGuests(call,names)
   })
   if (!title) return eligible
 
@@ -406,7 +440,7 @@ function matchingCalls(meetings,{match,matchesStart}) {
   if (exact.length) return exact
 
   // A title clue can also describe the topic and participants together.
-  const required = meaningful(title)
+  const required = titleWords(title)
   if (!required.length) return names.length ? eligible : []
   return eligible.filter(call=>{
     const words = new Set(normalized([call.title,...(call.guests ?? [])].join(' ')).split(' '))
