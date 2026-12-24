@@ -51,6 +51,13 @@ setup is new-user-walk.py's, the download and the restart are update-relaunch-wa
             for another request never counts. A conversation the previous build started can go on without what the
             candidate added, and still answer
 
+--microphone runs one more step after `engine`. The guest gets a sound output that is also an input
+before the previous build is opened as a user has it, and its answers are forgotten each time:
+  microphone  the candidate started by the update asks for no microphone by itself; RichScribe turned on:
+            whom macOS names is recorded (the previous build did that restart); RichOS quit and opened
+            again: no question by itself, and RichScribe turned on: macOS must name RichOS
+What the previous build asked when it was opened with that device is recorded in `install`.
+
 --short runs without the video calls nobody named. Such a run says nothing about RichMeet: the report says
 "short", its richmeet step is NOT CHECKED, and it exits 3 where a whole run exits 0.
 
@@ -77,6 +84,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_model  # noqa: E402
+import microphone_question  # noqa: E402
 import richmeet_end  # noqa: E402
 from relaunch import guest, quit_app, relaunch  # noqa: E402
 
@@ -97,7 +105,7 @@ ERRORS = (engine_update.StepFailed, update_relaunch.StepFailed, in_place.StepFai
           subprocess.TimeoutExpired, subprocess.CalledProcessError)
 StepFailed = engine_update.StepFailed
 BEFORE = 'What is 12 times 12? Answer in one short sentence.'
-STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'asks', 'later', 'richmeet']
+STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'microphone', 'asks', 'later', 'richmeet']
 VIDEO_CALL = re.compile(r'\bvideo call\b', re.I)
 ORDINARY = 'What is 7 times 8? Answer in one short sentence.'
 # Three different calls, so none can be answered from what Rich prepared for another; his name is given,
@@ -344,11 +352,21 @@ done
         app = guest(self.vm, 'find ' + shlex.quote(self.payload) + ' -maxdepth 1 -name "*.app" -type d -print').splitlines()[0]
         guest(self.vm, 'mkdir -p ' + shlex.quote(self.home + '/Applications') + ' && ditto ' + shlex.quote(app) + ' '
               + shlex.quote(self.r.dest), 120)
+        if self.a.microphone:
+            microphone_question.virtual_devices(self.vm)
         self.open_app()
+        if self.a.microphone:
+            said = microphone_question.asked(self.vm, 25)
+            self.shot('previous-build-start.png')
+            if said:
+                microphone_question.refuse(self.vm)
         # macOS asks about this walk's own Python server, not about RichOS; the sheet takes the keyboard.
         conversation.ConversationWalk.allow_local_network(self)
         row = self.r.identity()
         self.go_in()
+        if self.a.microphone:
+            microphone_question.forget(self.vm)
+            row = {**row, 'microphone_question': said}
         return row
 
     def go_in(self):
@@ -507,6 +525,19 @@ done
         time.sleep(15)
         return {'installed_sha256': self.installed_digest()}
 
+    def microphone(self):
+        rows = {'after_the_update': [microphone_question.quiet(self, 'microphone-1-start'),
+                                     microphone_question.on_purpose(self, 'microphone-2-first-restart')]}
+        (self.out / 'app-before-microphone-reopen.log').write_text(self.current_log() + '\n')
+        self.open_app()
+        rows['opened_again'] = [microphone_question.quiet(self, 'microphone-3-reopened')]
+        self.go_in()
+        rows['opened_again'].append(microphone_question.on_purpose(self, 'microphone-4-second-restart'))
+        self.open_kept()
+        if rows['opened_again'][1]['names'] != 'RichOS':
+            raise StepFailed('macOS names another app than RichOS: ' + json.dumps(rows))
+        return rows
+
     def asks(self):
         return [self.asked(KEPT, words, 'after-%d' % n) for n, words in enumerate(self.a.ask, 1)]
 
@@ -586,6 +617,7 @@ def main():
                    help='a message sent in a new conversation; repeatable')
     p.add_argument('--ask-reopened', action='append', default=[],
                    help='a message sent in the earlier conversation after a quit and reopen; repeatable')
+    p.add_argument('--microphone', action='store_true', help="macOS's microphone question before and after the update, see above")
     p.add_argument('--short', action='store_true',
                    help='leave out the video calls nobody named: RichMeet is then NOT CHECKED and a good run exits 3')
     p.add_argument('--within', type=float, default=900)
@@ -609,7 +641,7 @@ def main():
     ok = True
     richmeet_end.stoppable(a.vm)
     try:
-        for step in STEPS:
+        for step in [s for s in STEPS if s != 'microphone' or a.microphone]:
             began, row = time.monotonic(), {'step': step}
             try:
                 if step == 'richmeet' and a.short:

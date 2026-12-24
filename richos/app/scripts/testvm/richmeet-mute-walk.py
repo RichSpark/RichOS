@@ -135,6 +135,24 @@ def bundle_identity(g, path):
     return {'version': version, 'cdhash': digest.group(1)}
 
 
+def push(vm, path, dest):
+    subprocess.run([HERE / 'guest.sh', vm, '--push', path, dest], check=True, timeout=150)
+
+
+def virtual_devices(vm, payload):
+    """BlackHole in the guest: 2ch as its default input, 16ch as its default output. Each is an input
+    and an output at once, as the sound device of a headset can be."""
+    lab, q = Path('/Volumes/E1TB/caches/richos-mac-call-lab'), shlex.quote
+    for item in ('BlackHole2ch-0.6.1.pkg', 'BlackHole16ch-0.6.1.pkg', 'bin/mac-audio-lab'):
+        push(vm, lab / item, payload + '/')
+    guest(vm, 'cd ' + q(payload) + ' && sudo -n installer -pkg BlackHole2ch-0.6.1.pkg -target /'
+          ' && sudo -n installer -pkg BlackHole16ch-0.6.1.pkg -target /', 180)
+    guest(vm, 'sudo -n killall coreaudiod; sleep 4')
+    guest(vm, 'cd ' + q(payload) + ' && chmod +x mac-audio-lab && ./mac-audio-lab default-input "BlackHole 2ch"'
+          ' && ./mac-audio-lab default-output "BlackHole 16ch"')
+    print('Virtual devices ready', flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('vm')
@@ -159,22 +177,10 @@ def exercise(a, on_phase=None, app=None, app_log_path=None):
     companion = marker.split('meeting notes: companion', 1)[1].strip().split('/Contents/MacOS/')[0]
     watcher = q(companion + '/Contents/MacOS/richos-companion')
     g('test -x ' + watcher)
-    lab = Path('/Volumes/E1TB/caches/richos-mac-call-lab')
     site = walk.payload + '/mic-site'
     g('mkdir -p ' + q(site))
-
-    def push(path, dest):
-        subprocess.run([HERE / 'guest.sh', a.vm, '--push', path, dest], check=True, timeout=150)
-
-    for item in ('BlackHole2ch-0.6.1.pkg', 'BlackHole16ch-0.6.1.pkg', 'bin/mac-audio-lab'):
-        push(lab / item, walk.payload + '/')
-    g('cd ' + q(walk.payload) + ' && sudo -n installer -pkg BlackHole2ch-0.6.1.pkg -target /'
-      ' && sudo -n installer -pkg BlackHole16ch-0.6.1.pkg -target /', 180)
-    g('sudo -n killall coreaudiod; sleep 4')
-    g('cd ' + q(walk.payload) + ' && chmod +x mac-audio-lab && ./mac-audio-lab default-input "BlackHole 2ch"'
-      ' && ./mac-audio-lab default-output "BlackHole 16ch"')
-    print('Virtual devices ready', flush=True)
-    push(a.media_js, site + '/media.js')
+    virtual_devices(a.vm, walk.payload)
+    push(a.vm, a.media_js, site + '/media.js')
     g('cd ' + q(site) + ' && printf %s ' + q(PAGE) + ' > index.html')
     prepared = getattr(a, 'prepared_path', None)
     server = ('-c ' + q(WAIT_FOR_PREPARED) + ' ' + q(prepared)) if prepared else '-m http.server 18791 --bind 127.0.0.1'

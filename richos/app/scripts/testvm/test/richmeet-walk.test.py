@@ -34,7 +34,7 @@ end = walk.richmeet_end
 class Plan(unittest.TestCase):
     def test_direct_change_requires_a_known_link(self):
         first = {'approve': 'Yes', 'link': 'call', 'shown': ['Plans'], 'times': []}
-        for op in ('move', 'cancel'):
+        for op in ('move', 'rename', 'cancel'):
             step = {op: 'Change the call.', 'link': 'call'}
             self.assertEqual(self.problems([first, step]), [])
             self.assertTrue(self.problems([step]))
@@ -1222,6 +1222,23 @@ class InTheApp(unittest.TestCase):
                 w.told = Mock()
                 self.assertRaises(walk.NotApproved, w.step, 1, item)
                 w.told.assert_not_called()
+
+    def test_a_direct_rename_publishes_the_named_call_once_and_changes_nothing_else(self):
+        before = {'up': {'one': {'link': LINK, 'end_at': 101}, 'two': {'link': LINK + 'x'}}, 'rows': []}
+        item = {'rename': 'Rename the call to Samples.', 'link': 'call'}
+        done = [[11, 'change', 'details', 'ok', 1], [12, 'publish', 'publish', 'ok', 1]]
+        revision = {'link': LINK, 'revision': True}
+        for up, rows, right in (({'rev': revision}, done, True),
+                                ({'rev': {**revision, 'link': LINK + 'x'}}, done, False),
+                                ({'new': {'link': LINK}}, done, False),
+                                ({'rev': revision, 'one': {'link': LINK, 'end_at': 201}}, done + [[13, 'move', 'move', 'ok', 1]], False),
+                                ({}, [], False)):
+            w = self.calendar_walk(before, {'up': {**before['up'], **up}, 'rows': rows})
+            w.told = Mock(return_value={'reply': 'Done.'})
+            if right:
+                self.assertEqual(w.step(1, item)['reply'], 'Done.')
+            else:
+                self.assertRaises(walk.NotApproved, w.step, 1, item)
 
     def test_only_the_reviewed_link_can_move_or_be_canceled(self):
         other = LINK + 'x'
