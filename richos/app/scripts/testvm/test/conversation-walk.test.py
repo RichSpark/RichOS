@@ -207,6 +207,19 @@ class Model(unittest.TestCase):
             self.assertEqual(order, [('opus', scenario.reopen), 'message'])
             return code
 
+    def test_native_text_around_tools_and_spelling_changes(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            contents = [{'type': 'text', 'text': 'On it!'}, {'type': 'tool_use', 'input': {'text': 'Hidden'}},
+                        {'type': 'text', 'text': 'The colour is ready.'}]
+            Path(scratch, 's.jsonl').write_text('\n'.join(json.dumps({
+                'agentSetting': 'rich-skills:rich', 'message': {'role': 'assistant', 'model': 'claude-opus-5-6',
+                                                              'content': [block]}}) for block in contents))
+            for reply in ('On it!The colour is ready.', 'The color is ready.', 'On it!The color is ready.'):
+                with self.subTest(reply=reply):
+                    self.assertIsNone(walk.app_model.problem(scratch, 'opus', [{'reply': reply}])[1])
+            for reply in ('Hidden', 'The size is ready.'):
+                self.assertTrue(walk.app_model.problem(scratch, 'opus', [{'reply': reply}])[1])
+
     def test_the_model_is_chosen_first_and_only_its_replies_pass(self):
         self.assertEqual(self.run_walk(['claude-opus-5-6', 'claude-haiku-4-5']), 0)
         self.assertEqual(self.run_walk(['claude-opus-5-6', 'claude-fable-5']), 1)

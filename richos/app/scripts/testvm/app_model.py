@@ -11,6 +11,7 @@ walk: every reply of another model, by name and number. A helper of the app's ow
 title) or a worker the team started on another model is in there too, and the caller says which ones
 it refuses.
 """
+from functools import cache
 import json
 from pathlib import Path
 import re
@@ -75,6 +76,23 @@ def replies(folder):
     return {model: len(ids) for model, ids in sorted(seen.items())}
 
 
+@cache
+def spellings():
+    table = Path(__file__).resolve().parents[3] / 'engine/scripts/lib/dialect/dialect-en-US.generated.dict'
+    return dict(line.split('\t')[:2] for line in table.read_text().splitlines() if line and not line.startswith('#'))
+
+
+def comparable(text):
+    """Ignore block separators and the app's spelling substitutions on either side of the comparison."""
+    def normalize(match):
+        word = match.group()
+        form = spellings().get(word.lower())
+        if not form:
+            return word
+        return form.upper() if word.isupper() else form.capitalize() if word.istitle() else form
+    return ''.join(re.sub(r'\b[A-Za-z]+\b', normalize, text).split())
+
+
 def rich_answers(folder, model):
     """Text from Rich's own native sessions, excluding titles, tool inputs and subagents."""
     for path in Path(folder).rglob('*.jsonl'):
@@ -98,7 +116,7 @@ def rich_answers(folder, model):
             else:
                 parts.extend(b.get('text') or '' for b in content if isinstance(b, dict) and b.get('type') == 'text')
         if actor and actor.rsplit(':', 1)[-1] == 'rich':
-            yield ' '.join(' '.join(parts).split())
+            yield comparable(''.join(parts))
 
 
 def on_model(name, model):
@@ -117,7 +135,7 @@ def problem(folder, model, records=None):
     if records is not None:
         sessions = list(rich_answers(folder, model))
         for n, record in enumerate(records, 1):
-            reply = ' '.join((record.get('reply') or '').split())
+            reply = comparable(record.get('reply') or '')
             if reply and not any(reply in session for session in sessions):
                 return found, "no native %s evidence for Rich's reply at step %d" % (model, n)
         if not any(sessions):
