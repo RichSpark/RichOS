@@ -10,12 +10,19 @@ private var moved = false
 private var pressed = false
 private var keys = 0
 private var drags = 0
+private var originY: CGFloat = 0
 
 func windows() -> [Win] {
     let swap = scenario == "other" || (scenario == "after-move" && moved)
-    return (swap ? [42, 41] : [41, 42]).map {
-        Win(number: $0, owner: "Example", pid: 7, layer: 0, box: CGRect(x: 0, y: 0, width: 500, height: 300))
+    var list = (swap ? [42, 41] : [41, 42]).map {
+        Win(number: $0, owner: "Example", pid: 7, layer: 0, box: CGRect(x: 0, y: originY, width: 500, height: 300))
     }
+    if scenario == "menu" {
+        list.insert(Win(number: 77, owner: "Example", pid: 7, layer: 101,
+                        box: CGRect(x: 10, y: 10, width: 90, height: 70)), at: 0)
+    }
+    if scenario == "closed" && drags > 0 { list.removeFirst() }
+    return list
 }
 func front() -> String? { "Example" }
 func focusedWindow(pid: Int) -> Int? {
@@ -33,7 +40,9 @@ func mouse(_ action: CGEventType, _ point: CGPoint) {
     switch action {
     case .mouseMoved: moved = true
     case .leftMouseDown, .rightMouseDown: pressed = true
-    case .leftMouseDragged: drags += 1
+    case .leftMouseDragged:
+        drags += 1
+        if scenario == "moving" { originY = point.y - 10 }
     case .leftMouseUp, .rightMouseUp: pressed = false
     default: fatalError("unexpected mouse event")
     }

@@ -2300,6 +2300,11 @@ else
   printf 'one\r' > "$TMP/cr"
   printf 'one\r\n' > "$TMP/trailing"
   desk_case "DK state is simulated" clean 0 "window 41" 0 state
+  desk_case "DK state lists the menu" menu 0 "window 77" 0 state
+  desk_case "DK menu covers the original window" menu 3 "window 77" 0 click --owner Example --window 41 --at 20,20
+  desk_case "DK click on the menu itself" menu 0 "clicked" 3 click --owner Example --window 77 --at 20,20
+  desk_case "DK drag a title bar beyond its old frame" moving 0 "pressed=false drags=20" 23 drag --owner Example --window 41 --from 100,10 --to 100,-390
+  desk_case "DK release if the dragged window closes" closed 3 "pressed=false drags=1" 4 drag --owner Example --window 41 --from 20,20 --to 40,40
   desk_case "DK require an owner" clean 2 "--owner APP" 0 click --at 20,20
   desk_case "DK owner alone cannot click" other 2 "--window" 0 click --owner Example --at 20,20
   desk_case "DK owner alone cannot drag" clean 2 "--window" 0 drag --owner Example --from 20,20 --to 30,30

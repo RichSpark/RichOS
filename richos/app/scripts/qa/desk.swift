@@ -149,13 +149,17 @@ func interrupted(_ counts: [UInt32]) -> Bool {
     buttonHeld() || !held().isEmpty || personIdle() < number("quiet", 2) || inputCounts() != counts
 }
 
-// The Dock and Window Server keep see-through windows over the whole screen.
+// Menus and panels have their own numbers above layer zero. List exactly
+// the windows we can target, excluding the full-screen system overlays.
+func targets() -> [Win] {
+    windows().filter { !["Dock", "Window Server"].contains($0.owner) }
+}
 func top(at point: CGPoint) -> Win? {
-    windows().first { !["Dock", "Window Server"].contains($0.owner) && $0.box.contains(point) }
+    targets().first { $0.box.contains(point) }
 }
 func target(at point: CGPoint, name: String, number: Int) -> Win {
     guard let w = top(at: point) else { refuse("no window is at the point") }
-    guard w.owner == name, w.number == number else { refuse("the topmost window is not \(name) window \(number)") }
+    guard w.owner == name, w.number == number else { refuse("the topmost window is \(w.owner) window \(w.number)") }
     return w
 }
 
@@ -164,7 +168,7 @@ case "state":
     say("front: \(front() ?? "unknown")")
     say("held: \(held().isEmpty ? "none" : held().joined(separator: ", "))")
     say("person: last input \(String(format: "%.1f", personIdle())) s ago")
-    for w in windows() where w.layer == 0 {
+    for w in targets() {
         say("window \(w.number)  \(w.owner)  pid \(w.pid)  \(Int(w.box.minX)),\(Int(w.box.minY)) \(Int(w.box.width))x\(Int(w.box.height))")
     }
 case "click", "drag":
@@ -191,8 +195,10 @@ case "click", "drag":
         for step in 1...20 {
             let t = CGFloat(step) / 20
             let p = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
-            let current = top(at: p)
-            guard current?.number == number, current?.pid == w.pid, !interrupted(counts) else {
+            // Mouse-down established the drag target. The next point can
+            // be outside its current bounds when moving or resizing it.
+            guard targets().contains(where: { $0.number == number && $0.pid == w.pid && $0.owner == name }),
+                  !interrupted(counts) else {
                 mouse(.leftMouseUp, previous)
                 refuse("drag stopped because the window or the person's input changed")
             }
