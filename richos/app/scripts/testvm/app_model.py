@@ -75,11 +75,51 @@ def replies(folder):
     return {model: len(ids) for model, ids in sorted(seen.items())}
 
 
-def problem(folder, model):
-    """(what was read, why it is not right or None): some reply, and none from Fable unless chosen."""
+def rich_answers(folder, model):
+    """Text from Rich's own native sessions, excluding titles, tool inputs and subagents."""
+    for path in Path(folder).rglob('*.jsonl'):
+        if path.parent.name == 'subagents':
+            continue
+        actor, parts = None, []
+        for line in path.read_text(errors='replace').splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            actor = row.get('agentSetting') or actor
+            msg = row.get('message')
+            if not isinstance(msg, dict) or msg.get('role') != 'assistant' or not on_model(msg.get('model'), model):
+                continue
+            content = msg.get('content') or []
+            if isinstance(content, str):
+                parts.append(content)
+            else:
+                parts.extend(b.get('text') or '' for b in content if isinstance(b, dict) and b.get('type') == 'text')
+        if actor and actor.rsplit(':', 1)[-1] == 'rich':
+            yield ' '.join(' '.join(parts).split())
+
+
+def on_model(name, model):
+    return model in (name or '').lower().split('-')
+
+
+def problem(folder, model, records=None):
+    """Check the model inventory and, for conversation walks, the replies that were read."""
     found = replies(folder)
     if not found:
         return found, 'no reply is on record, so nothing says which model answered'
     if model != 'fable' and any('fable' in name for name in found):
         return found, 'Fable answered although %s was chosen: %s' % (model, json.dumps(found))
+    if not any(on_model(name, model) for name in found):
+        return found, 'no reply from the requested model ' + model
+    if records is not None:
+        sessions = list(rich_answers(folder, model))
+        for n, record in enumerate(records, 1):
+            reply = ' '.join((record.get('reply') or '').split())
+            if reply and not any(reply in session for session in sessions):
+                return found, "no native %s evidence for Rich's reply at step %d" % (model, n)
+        if not any(sessions):
+            return found, 'no native conversation reply from Rich'
     return found, None

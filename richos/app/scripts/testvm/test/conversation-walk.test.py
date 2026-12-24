@@ -183,13 +183,15 @@ class Model(unittest.TestCase):
     """--model: chosen before the first message; a reply of Fable or a session on another model fails the walk."""
     LEAD = 'claude --agent rich-skills:rich --model '
 
-    def run_walk(self, answered, processes=LEAD + 'opus'):
+    def run_walk(self, answered, processes=LEAD + 'opus', actor='rich', text='Answer.'):
         with tempfile.TemporaryDirectory() as scratch:
             out = Path(scratch)
             (out / 'plan.json').write_text('["Question"]')
             (out / 'native-projects').mkdir()
             (out / 'native-projects' / 's.jsonl').write_text(''.join(
-                json.dumps({'message': {'model': m, 'id': m}}) + '\n' for m in answered))
+                json.dumps({'agentSetting': 'rich-skills:' + actor, 'message': {
+                    'model': m, 'id': m, 'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}) + '\n'
+                for m in answered))
             order = []
             scenario = Mock(steps=walk.steps_of(out / 'plan.json'), records=[], out=out)
             scenario.clock.return_value = 100
@@ -212,6 +214,12 @@ class Model(unittest.TestCase):
 
     def test_a_session_started_on_another_model_fails_the_step(self):
         self.assertEqual(self.run_walk(['claude-opus-5-6'], self.LEAD + 'fable'), 1)
+
+    def test_an_exited_process_needs_richs_actual_reply_in_the_native_transcript(self):
+        self.assertEqual(self.run_walk(['claude-haiku-4-5'], ''), 1)
+        self.assertEqual(self.run_walk(['claude-opus-5-6'], '', actor='stu'), 1)
+        self.assertEqual(self.run_walk(['claude-opus-5-6'], '', text='A title'), 1)
+        self.assertEqual(self.run_walk(['claude-opus-5-6'], ''), 0)
 
 
 class Actors(unittest.TestCase):
