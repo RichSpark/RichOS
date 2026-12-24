@@ -56,6 +56,25 @@ async function run() {
     });
   }
 
+  await check("a step joins the reply while Open in Preview is pressed", async page => {
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    const id = "rf_0a1b2c3d4e5f6071";
+    const card = '.tl-rfile[data-file-id="' + id + '"]';
+    await page.waitForSelector(card);
+    await pressAcross(page, card + " .tl-rfile-open", async () => {
+      await page.evaluate(card => {
+        const turnId = document.querySelector(card).closest("[data-turn-id]").dataset.turnId;
+        window.__RICHOS_MOCK__.emit("rich://activity-upserted", {
+          turnId, threadId:activeThreadId, entityId:timelineModel.entityId,
+          at:Date.now(), id:"file-step", kind:"activity", summary:"Reading"
+        });
+      }, card);
+      await page.waitForFunction(() => timelineModel.items.has("file-step"));
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    });
+    assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.richFileActions().map(a => [a.cmd,a.id])),
+      [["rich_file_open",id]], "opened the right file exactly once");
+  }, {richFiles:"round-36"});
   await check("a reply ends with the waiting band above the composer", async page => {
     await page.setViewportSize({width:1440, height:800});
     await page.evaluate(() => window.RichBriefOpenThread("acme"));

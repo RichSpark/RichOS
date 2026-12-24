@@ -8,6 +8,25 @@ const { loadPlaywright, createRun, assert } = require("./lib/harness");
 const { SURFACES, openApp, declaredPanels, panelsOnScreen } = require("./contrast");
 
 function instrument() {
+  // Register before any shell script. Keep weak keys so replaced rows can
+  // still be collected. A new custom control must not need a test selector.
+  const listeners = window.pressListeners = new WeakMap();
+  const add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function(type, listener, ...options) {
+    if (this instanceof Element && listener && /^(click$|mousedown$|pointer)/.test(type)) {
+      if (!listeners.has(this)) listeners.set(this, new Set());
+      listeners.get(this).add(type);
+    }
+    return add.call(this, type, listener, ...options);
+  };
+  window.sweepTurn = () => ({threadId:timelineModel.threadId, entityId:timelineModel.entityId,
+    turnId:"sweep", at:Date.now(), status:"working", startedAt:Date.now()});
+  window.startSweepTurn = () => {
+    const turn = sweepTurn();
+    window.__RICHOS_MOCK__.emit("rich://turn-started", turn);
+    window.__RICHOS_MOCK__.emit("rich://turn-status", turn);
+    return turn;
+  };
   const timers = new Map();
   const install = window.setInterval, cancel = window.clearInterval;
   window.setInterval = (fn, delay, ...args) => {
@@ -46,11 +65,18 @@ function instrument() {
       row.chat = {technical:true, detail:"Team", working_since: Date.now()};
     }
     api.emit("rich://chat-list-changed", tree);
-    const turn = {threadId:timelineModel.threadId, entityId:timelineModel.entityId,
-      turnId:"sweep", at:Date.now(), status:"working", startedAt:Date.now()};
+    // Appending to the very reply under the mouse rebuilds its stream.
+    // A separate new turn alone does not exercise that path.
+    const reply = probe.target.closest("[data-turn-id]");
+    if (reply) {
+      api.emit("rich://activity-upserted", {...sweepTurn(),turnId:reply.dataset.turnId,
+        id:"same-reply-step",kind:"activity",summary:"Reading"});
+      await new Promise(requestAnimationFrame);
+      probe.measure();
+      probe.sameReply = timelineModel.items.get("same-reply-step")?.turnId === reply.dataset.turnId;
+    }
+    const turn = startSweepTurn();
     const message = {...turn, messageId:"sweep-message", phase:"unknown", text:"A reply", textDelta:"A reply"};
-    api.emit("rich://turn-started", turn);
-    api.emit("rich://turn-status", turn);
     api.emit("rich://message-started", message);
     api.emit("rich://message-delta", message);
     api.emit("rich://message-completed", message);
@@ -66,6 +92,9 @@ function instrument() {
     probe.measure();
     api.emit("rich://turn-status", {...turn,status:"completed"});
     api.emit("rich://turn-completed", turn);
+    await new Promise(requestAnimationFrame);
+    probe.measure();
+    if (probe.pill && !document.querySelector("#turn-wait")?.getClientRects().length) probe.error ||= "band removed";
     api.emit("rich://thread-summary-updated", turn);
     api.emit("rich://update", await window.RichBridge.invoke("update_state",{read:true}));
     api.emit("rich://context-meter", {...turn, rich:{used:4500}, team:{used:1100}});
@@ -110,6 +139,7 @@ async function video(p) {
   await p.click("#video-anywhere");
 }
 const extra = [
+  ["file-cards", p => p.evaluate(() => window.RichBriefOpenThread("acme")), ".tl-rfile-open", {richFiles:"round-36"}],
   ["meters", p => enable(p, "ctxmeter richosmon swearmeter"), "#ctx-meter"],
   ["monitor-card", async p => { await enable(p,"richosmon"); await p.hover("#rom-square"); }, "#rom-card.is-open"],
   ["monitor-detail", async p => { await enable(p,"richosmon"); await p.hover("#rom-square"); await p.click('#rom-card [data-go="tokens"]'); }, "#rom-sheet"],
@@ -171,11 +201,25 @@ const extra = [
 
 function collect() {
   const controls = 'button, input, textarea, select, a[href], summary, label, [role=button], [role=option], [role=menuitem], [role=tab], [role=switch], [role=listitem][tabindex], [contenteditable=true]';
-  const path = el => el.id ? "#" + CSS.escape(el.id) : el.parentElement ?
+  const path = el => el.matches(".tl-rfile[data-file-id]") ? '.tl-rfile[data-file-id="' + CSS.escape(el.dataset.fileId) + '"]' :
+    el.id ? "#" + CSS.escape(el.id) : el.parentElement ?
     path(el.parentElement) + " > :nth-child(" + (Array.prototype.indexOf.call(el.parentElement.children,el)+1) + ")" : "html";
-  const candidates = [...document.querySelectorAll(controls)].filter(el =>
-    el.getClientRects().length && !el.closest("[hidden],[inert],:disabled") &&
-    !(el.localName === "label" && !el.control) && getComputedStyle(el).visibility === "visible");
+  // These handle scrolling, selection and resizing. Only exclude the
+  // elements themselves. A button inside a scroller is still a target.
+  const drag = "#conversation, #messages, #rail-nav, #rail-resizer, #op-resizer, #inspector-resizer, .srch-resize";
+  const candidates = [...document.querySelectorAll("*")].filter(el =>
+    (el.matches(controls) || pressListeners.has(el) || el.onclick || el.onmousedown || el.onpointerdown) &&
+    !el.matches(drag) && el.getClientRects().length && !el.closest("[hidden],[inert],:disabled") &&
+    !(el.localName === "label" && !el.control && !pressListeners.has(el)) && getComputedStyle(el).visibility === "visible");
+  // Press these too, but their own background only delegates to child
+  // buttons or hides a tooltip. The buttons get separate, mandatory holds.
+  const delegates = "#nav-rail, #composer-zone, .cc-calls, .cc-sheet, #cc-pointer, #richpass-page, #res-menu, #rom-sheet";
+  const action = el => el.matches(controls) || (!el.matches(delegates) &&
+    (el.onclick || el.onmousedown || el.onpointerdown ||
+      ["click","mousedown","pointerdown","pointerup"].some(type => pressListeners.get(el)?.has(type))));
+  window.ownsPress = el => !!action(el);
+  // Aim at the backdrop itself, not arbitrary text inside a dialog.
+  window.directOnly = el => !action(el) || el.matches("[role=dialog], .rf-folders-scrim");
   // Walk transient panels before any press outside can dismiss them.
   const front = el => el.closest("#op-menu") ? 2 : Number(!!el.closest(".is-open,[role=menu],[role=listbox],[role=dialog],[role=alertdialog],#set-menu,#video-anywhere-choices,#thread-menu,#new-chat-menu"));
   candidates.sort((a,b) => front(b) - front(a));
@@ -191,6 +235,13 @@ function collect() {
     e.stopImmediatePropagation();
     e.preventDefault();
   }, true);
+  // These three backdrops dismiss on down instead of click. Suppress
+  // just the dismissal, after the shell has seen the real pointerdown.
+  for (const type of ["pointerdown","mousedown"]) {
+    window.addEventListener(type, e => {
+      if (window.probe && e.target.matches("#terminal-setup, #git-name-sheet, .rf-folders-scrim")) e.stopPropagation();
+    }, true);
+  }
   // Keep a native select popup or a drag from taking over the mouse.
   window.addEventListener("mousedown", e => { if (window.probe) e.preventDefault(); }, true);
   return candidates.length;
@@ -199,20 +250,35 @@ function collect() {
 async function sweep(page) {
   const count = await page.evaluate(collect);
   const problems = [];
-  let checked = 0, covered = 0;
+  let checked = 0, covered = 0, listeners = 0, pills = 0;
   for (let i=0; i<count; i++) {
-    const point = await page.evaluate(i => {
+    const point = await page.evaluate(async i => {
       const {el, selector} = targets[i];
+      if (el.matches(".tl-rfile")) {
+        startSweepTurn();
+        await new Promise(requestAnimationFrame);
+        if (!document.querySelector("#turn-wait")?.getClientRects().length) throw Error("missing live band");
+      }
       const target = el.isConnected ? el : document.querySelector(selector);
       if (!target || !target.getClientRects().length) return;
       target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-      const r = target.getBoundingClientRect();
-      for (const dx of [0.5,0.2,0.8]) {
-        const x = Math.floor(r.left+r.width*dx), y = Math.floor(r.top+r.height/2);
-        const hit = document.elementFromPoint(x,y);
-        if (!target.contains(hit) || (target.matches("label") && hit.closest("input,select"))) continue;
-        window.probe = {target, clicks:0};
-        return {x,y,max:target.matches('.ef-step[data-l="max"]')};
+      // Aim at a visible part of the listener's own surface. A button
+      // inside a card would mask a missing hold on the card itself.
+      const pill = target.matches(".tl-rfile") && target.querySelector(".tl-rfile-open");
+      const spots = pill ? [pill,target] : [target];
+      for (const spot of spots) {
+        const r = spot.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+        for (const dy of [0.5,0.15,0.85,0.02,0.98]) for (const dx of [0.5,0.2,0.8,0.02,0.98]) {
+          const x = Math.floor(r.left+r.width*dx), y = Math.floor(r.top+r.height*dy);
+          const hit = document.elementFromPoint(x,y);
+          if (!spot.contains(hit) || (directOnly(target) && hit !== target)) continue;
+          let owner = hit;
+          while (owner !== target && !ownsPress(owner)) owner = owner.parentElement;
+          if (owner !== target) continue;
+          window.probe = {target, clicks:0, pill:spot === pill};
+          return {x,y,max:target.matches('.ef-step[data-l="max"]')};
+        }
       }
     }, i);
     if (!point) { covered++; continue; }
@@ -234,6 +300,10 @@ async function sweep(page) {
         for (const a of probe.target.getAnimations()) {
           if (a.playState === "running" && a.effect.getComputedTiming().iterations !== Infinity) a.finish();
         }
+        // Use an independent key so this check never replaces a real paint.
+        if (ownsPress(probe.target) && !window.RichRedraw.defer(probe.target, () => {}, probe)) {
+          probe.error = "unprotected listener or control";
+        }
         probe.rect = probe.target.getBoundingClientRect();
         probe.measure = () => {
           const {target,rect} = probe;
@@ -247,19 +317,22 @@ async function sweep(page) {
         probe.measure();
       });
     } finally { await page.mouse.up(); }
-    const failure = await page.evaluate(() => {
-      const {target,clicks,error} = probe;
+    const {failure,listener,pill} = await page.evaluate(() => {
+      const {target,clicks,error,pill,sameReply} = probe;
       window.probe = null;
-      return (error || clicks !== 1) && [(target.id || target.className || target.tagName), error, clicks];
+      return {listener:pressListeners.has(target), pill:pill && sameReply,
+        failure:(error || clicks !== 1) && [(target.id || target.className || target.tagName), error, clicks]};
     });
     if (point.max && await page.isVisible(".efw.is-open")) {
       await page.keyboard.press("Escape");
       await page.waitForSelector(".efw",{state:"hidden"});
     }
+    if (listener) listeners++;
+    if (pill) pills++;
     checked++;
     if (failure) problems.push(failure);
   }
-  return {checked,covered,problems};
+  return {checked,covered,listeners,pills,problems};
 }
 
 async function main() {
@@ -288,6 +361,7 @@ async function main() {
         for (const id of await panelsOnScreen(p,[...panels])) panels.delete(id);
         const result = await sweep(p);
         console.log("PRESS",state.name,JSON.stringify(result));
+        if (state.name === "file-cards") assert(result.pills === 2, "press both file pills during a step and band finish");
         assert(result.checked || state.holdSplash,"no reachable controls");
         assert(!result.problems.length,JSON.stringify(result.problems));
         assert(!p.__errors.length,p.__errors.join(" | "));
