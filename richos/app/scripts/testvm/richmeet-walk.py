@@ -17,7 +17,9 @@ THE PLAN is a JSON list, run in order; `richmeet-walk.py --check FILE` checks it
   {"say": TEXT}                      a message to Rich; his reply is required (conversation-walk.py).
                                      Anything published by then, or a link nobody approved, fails it
   {"move": TEXT, "link": NAME}       TEXT directly requests a move of the named call without a calendar event.
-  {"rename": TEXT, "link": NAME}     As above for a new name: one publication under the same link, no other change.
+  {"rename": TEXT, "to": TITLE, "link": NAME}
+                                     As above for a new name: one publication under the same link, with exactly
+                                     that title and the same guests, no other change.
   {"cancel": TEXT, "link": NAME}     As above for cancellation. Only that operation on NAME may occur.
                                      For a linked event use say followed by a calendar card instead.
   {"call_now": GUEST, "link": NAME}  Send "I need a call right now with GUEST." That request approves
@@ -190,7 +192,7 @@ for ref in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
 print(json.dumps({'rows': read('health.json') or [], 'up': up, 'drafts': drafts}))
 '''
 KINDS = {'call_now': {'call_now', 'link'}, 'say': {'say'}, 'approve': {'approve', 'link', 'shown', 'times'}, 'confirm': {'confirm'}, 'new_chat': {'new_chat'},
-         'move': {'move', 'link'}, 'rename': {'rename', 'link'}, 'cancel': {'cancel', 'link'},
+         'move': {'move', 'link'}, 'rename': {'rename', 'to', 'link'}, 'cancel': {'cancel', 'link'},
          'reopen': {'reopen'}, 'join': {'join', 'as', 'shot'}, 'gone': {'gone', 'shot'}, 'browser': {'browser'},
          'devices': {'devices', 'shot'}, 'leave': {'leave'}, 'press': {'press', 'shows'}, 'dark': {'dark'},
          'page_press': {'page_press', 'shows', 'shot'}, 'tab': {'tab', 'shows', 'shot'}, 'page_type': {'page_type', 'into'}, 'holds': {'holds', 'in', 'shot'},
@@ -262,6 +264,9 @@ def plan_problems(path):
 def links_in(text):
     """Every RichMeet guest link in TEXT, each once, in order. A host address never matches."""
     return list(dict.fromkeys(LINK.findall(text)))
+
+
+HANDED_ON = re.compile(r"(On it|I['’]ll (check|investigate|look into it))[.!]?", re.I)
 
 
 def asks(reply):
@@ -1177,9 +1182,20 @@ class RichMeetWalk(conversation.ConversationWalk):
             if not link:
                 raise NotApproved('the call to change has no known link')
             row = self.told(n, item[kind])
+            if HANDED_ON.fullmatch(self.last_reply.strip()):  # his team does it and he comes back
+                if not self.rich_again():
+                    raise StepFailed('Rich said "%s" and did not come back' % self.last_reply.strip())
+                row = {**row, 'reply': self.last_reply, 'first_reply': row['reply']}
             if re.search('`brief-calendar [0-9a-f]{64}`', self.last_reply):  # "settings" is only a button
                 raise NotApproved('a calendar card requires a separate decision')
+            earlier = dict(self.seen)
             self.unapproved((link, {'publish' if kind == 'rename' else kind}))
+            if kind == 'rename':
+                (new,), old = [up for ref, up in self.seen.items() if ref not in earlier], \
+                    next(up for up in earlier.values() if up['link'] == link and not up.get('revision'))
+                if new.get('title') != item['to'] or new.get('guests') != old.get('guests'):
+                    raise NotApproved('the call is now "%s" with %s, not "%s" with %s' % (
+                        new.get('title'), new.get('guests'), item['to'], old.get('guests')))
             return row
         if kind == 'call_now':
             return self.call_now(n, item)

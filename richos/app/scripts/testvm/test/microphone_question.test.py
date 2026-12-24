@@ -32,6 +32,17 @@ class Question(unittest.TestCase):
                 else:
                     self.assertRaises(RuntimeError, mic.quiet, w, 'x')
 
+    def test_a_look_that_was_not_answered_is_no_silence(self):
+        ran = lambda code, out='', err='': Mock(returncode=code, stdout=out, stderr=err)
+        for reads, right in (([ran(124)] * 9, False), ([ran(124), ran(1, '', 'ax: noprocess')], True), ([ran(1, 'ax: nowindow')], True), ([ran(0, '{}')], True)):
+            clock = iter(range(0, 1000, 20))
+            with patch.object(mic.subprocess, 'run', side_effect=reads), patch.object(mic.time, 'sleep'), \
+                    patch.object(mic.time, 'monotonic', side_effect=lambda: next(clock)):
+                if right:
+                    self.assertIsNone(mic.asked('offline', 15))
+                else:
+                    self.assertRaisesRegex(RuntimeError, 'did not say', mic.asked, 'offline', 15)
+
     def test_an_answer_that_stays_on_record_is_not_forgotten(self):
         with patch.object(mic, 'guest', side_effect=['', '0']):
             self.assertRaises(RuntimeError, mic.forget, 'offline')

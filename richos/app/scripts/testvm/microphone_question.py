@@ -54,13 +54,18 @@ def names(said):
 
 
 def asked(vm, seconds):
+    """The question's words, None when it did not come. Silence needs a last look that was answered: the
+    rows, or that the process that shows such questions is not there or has no window."""
     end = time.monotonic() + seconds
     while True:
         r = subprocess.run([str(HERE / 'ax.sh'), vm, 'tree', '--app', OWNER, '--depth', '25', '--json'],
                            capture_output=True, text=True, timeout=60)
         said = question(r.stdout)
-        if said or time.monotonic() > end:
+        looked = not r.returncode or any(word in r.stdout + r.stderr for word in ('noprocess', 'nowindow'))
+        if said or (looked and time.monotonic() > end):
             return said
+        if time.monotonic() > end + 30:
+            raise RuntimeError('the guest did not say whether macOS asks something: ' + (r.stderr or r.stdout)[-300:])
         time.sleep(1)
 
 

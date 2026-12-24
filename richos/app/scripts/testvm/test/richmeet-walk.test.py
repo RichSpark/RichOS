@@ -35,7 +35,7 @@ class Plan(unittest.TestCase):
     def test_direct_change_requires_a_known_link(self):
         first = {'approve': 'Yes', 'link': 'call', 'shown': ['Plans'], 'times': []}
         for op in ('move', 'rename', 'cancel'):
-            step = {op: 'Change the call.', 'link': 'call'}
+            step = {op: 'Change the call.', 'link': 'call', **({'to': 'Samples'} if op == 'rename' else {})}
             self.assertEqual(self.problems([first, step]), [])
             self.assertTrue(self.problems([step]))
             self.assertTrue(self.problems([first, {**step, 'link': 'another'}]))
@@ -1231,12 +1231,28 @@ class InTheApp(unittest.TestCase):
                 self.assertRaises(walk.NotApproved, w.step, 1, item)
                 w.told.assert_not_called()
 
+    def test_a_change_his_team_makes_is_checked_when_rich_comes_back(self):
+        before = {'up': {'one': {'link': LINK, 'end_at': 1}}, 'rows': []}
+        after = {'up': {'one': {'link': LINK, 'end_at': 2}}, 'rows': [[11, 'move', 'move', 'ok', 1]]}
+        item = {'move': 'Move it to 4 pm.', 'link': 'call'}
+        for came in (True, False):
+            w = self.calendar_walk(before, after)
+            w.told = Mock(side_effect=lambda *_: setattr(w, 'last_reply', 'On it!') or {'reply': 'On it!'})
+            w.rich_again = Mock(side_effect=lambda: came and (setattr(w, 'last_reply', 'It is now at 4 pm.') or True))
+            if came:
+                row = w.step(1, item)
+                self.assertEqual((row['first_reply'], row['reply']), ('On it!', 'It is now at 4 pm.'))
+            else:
+                self.assertRaisesRegex(walk.StepFailed, 'did not come back', w.step, 1, item)
+
     def test_a_direct_rename_publishes_the_named_call_once_and_changes_nothing_else(self):
-        before = {'up': {'one': {'link': LINK, 'end_at': 101}, 'two': {'link': LINK + 'x'}}, 'rows': []}
-        item = {'rename': 'Rename the call to Samples.', 'link': 'call'}
+        before = {'up': {'one': {'link': LINK, 'end_at': 101, 'guests': ['Mia']}, 'two': {'link': LINK + 'x'}}, 'rows': []}
+        item = {'rename': 'Rename the call to Samples.', 'to': 'Samples', 'link': 'call'}
         done = [[11, 'change', 'details', 'ok', 1], [12, 'publish', 'publish', 'ok', 1]]
-        revision = {'link': LINK, 'revision': True}
+        revision = {'link': LINK, 'revision': True, 'title': 'Samples', 'guests': ['Mia']}
         for up, rows, right in (({'rev': revision}, done, True),
+                                ({'rev': {**revision, 'title': 'Other'}}, done, False),
+                                ({'rev': {**revision, 'guests': ['Mia', 'Tom']}}, done, False),
                                 ({'rev': {**revision, 'link': LINK + 'x'}}, done, False),
                                 ({'new': {'link': LINK}}, done, False),
                                 ({'rev': revision, 'one': {'link': LINK, 'end_at': 201}}, done + [[13, 'move', 'move', 'ok', 1]], False),

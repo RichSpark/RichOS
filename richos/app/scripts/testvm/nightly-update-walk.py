@@ -578,11 +578,16 @@ done
         self.ax('click', '--title', 'New chat in ', '--contains', '--first')
         self.thread, self.new = None, True
         time.sleep(2)
+        store = lambda: json.loads(guest(self.vm, 'python3 -c %s %s' % (shlex.quote(page_of.STORE), shlex.quote(self.data + '/engine-state/richmeet'))))['up']
+        before = store()
         asked = self.ask("I'm Dana Whitfield. I need a call right now with %s." % self.a.call_now, 'call-now')
         found = page_of.links_in(asked['reply'])
         if len(found) != 1:
             raise StepFailed('the reply carries %d guest links, not one' % len(found))
         self.call_link = found[0]
+        new = [up for ref, up in store().items() if ref not in before]
+        if [(up.get('link'), up.get('guests'), up.get('revision')) for up in new] != [(self.call_link, [self.a.call_now], None)]:
+            raise StepFailed('the link is not that of one new call with %s alone' % self.a.call_now)
         guest(self.vm, 'open -a Safari ' + shlex.quote(self.call_link))
         end, page = time.monotonic() + 45, {}
         while not (page.get('url') == self.call_link and page.get('join')):
@@ -638,7 +643,13 @@ done
         result = richmeet_end.settle(self.vm, self.home, self.data + '/engine-state', str(Path(self.stamp).parent), {CALL_NOW: self.call_link} if self.call_link else {})
         (self.out / 'cleanup.json').write_text(json.dumps(result, indent=2) + '\n')
         said += ['Rich published "%s" without approval' % m['name'] for m in result.get('meetings', []) if m['name'] != CALL_NOW]
-        return said + richmeet_end.problems(result)
+        said += richmeet_end.problems(result)
+        if self.call_link:  # only that step opens Safari; after the cancel, which nothing may stop
+            try:
+                load('richmeet_walk', 'richmeet-walk.py').RichMeetWalk.quit_safari(self)
+            except Exception as exc:
+                said.append('Safari was not quit: ' + str(exc)[-200:])
+        return said
 
 
 def main():
