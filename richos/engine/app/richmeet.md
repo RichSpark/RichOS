@@ -36,7 +36,7 @@ A clear request to cancel, move or rename a meeting is the approval. Run `update
     {"match":{"guest":"Lee","day":"2027-05-05","time":"14:00"},"start":"2027-05-06T15:00:00+01:00","end":"2027-05-06T15:30:00+01:00"}
     MEETING
 
-`match` is the meeting as it is now. Put in everything the user said to name it, because a clue left out can change the wrong meeting: `title`, `guest` with one or more names, `day`, `time`, `link` or `reference`. In “move my 3 pm call with Mia tomorrow to 4”, Mia, tomorrow and 3 pm go in and 4 pm is the new `start`. Add `zone`, such as `"America/Toronto"`, for a time in a zone other than this Mac's. Use `{}` when they gave no clue.
+`match` is the meeting as it is now. Put in everything the user said to name it, because a clue left out can change the wrong meeting: `title`, `guest` as one text such as `"Lee and Sam"`, `day`, `time`, `link` or `reference`. In “move my 3 pm call with Mia tomorrow to 4”, Mia, tomorrow and 3 pm go in and 4 pm is the new `start`. Add `zone`, such as `"America/Toronto"`, for a time in a zone other than this Mac's. Use `{}` when they gave no clue.
 
 Beside `match` send only what changes: `title`, `start` with `end` or `"cancel":true` alone. A move keeps the day and length the user did not mention. Run `list` first only when you don't know those or `match` cannot hold a clue, such as “next week”.
 
