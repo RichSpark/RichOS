@@ -80,6 +80,8 @@ pub struct Reading {
     pub(crate) weekly_pause_points: BTreeMap<String, f64>,
     pub(crate) fable_estimated_used: Option<f64>,
     pub(crate) fable_observation: Option<fable::Observation>,
+    /// The terminal allows a shared answer to cover one in-flight provider read.
+    pub(crate) fable_fresh_for_ms: Option<u64>,
 }
 
 /// **H, the work the weekly point leaves room for after it: 5 minutes at the measured speed.**
@@ -780,7 +782,15 @@ impl Snapshot {
         let mut reading = Reading { windows, speeds,
             expected: self.rise_until.is_some_and(|t| t > now), rises: self.rises.clone(),
             weekly_cutoff, provider_wait_ms, ..Reading::default() };
-        reading.fable_observation = fable::observation(&reading, &self.window_observed_at);
+        reading.fable_observation = fable::fable_window(&reading).and_then(|window| {
+            // A streamed update of another window must not refresh Fable.
+            let at = *self.window_observed_at.get(&window.id)?;
+            let due = self.shared_next_at.filter(|_| self.shared_checked_at == Some(at))
+                .unwrap_or_else(|| at.saturating_add(reading.interval()));
+            let fresh = now < due && self.empty_at.is_none_or(|empty| empty < at)
+                && (self.error.is_none() || self.empty_at.is_some());
+            Some(fable::observation(&reading, window, at, fresh))
+        });
         for window in reading.windows.iter_mut().filter(|window| fable::is_window(&window.id)) {
             let observed = self.window_observed_at.get(&window.id).copied();
             let Some(estimate) = self.fable_estimate.filter(|estimate| Some(estimate.observed_at) == observed) else {
@@ -1949,11 +1959,15 @@ impl Service {
             return self.accounts.in_use().id != account || self.using_opus_for_fable(account);
         }
         let Ok((retry, changed)) = self.update_fable(|state| {
-            state.observe(account, reading, now);
-            match reading {
+            // Register the refusal before considering a cached low reading.
+            // Otherwise this turn could announce both a recovery and a switch.
+            state.settle(account, None, now);
+            let retry = match reading {
                 Some(reading) => state.refused(account, reading, limit, now),
                 None => state.refused_before_reading(account, limit, now),
-            }
+            };
+            state.observe(account, reading, now);
+            retry
         }) else { return false };
         if changed {
             eprintln!("[richos] quota: Fable usage refusal, trying the model fallback");
@@ -1972,7 +1986,8 @@ impl Service {
         };
         let mut fable_departure = None;
         let mut settled = false;
-        if enabled && mode == fable::Mode::OtherAccountFirst && self.accounts.count() >= 2 {
+        let choose_account = enabled && mode == fable::Mode::OtherAccountFirst && self.accounts.count() >= 2;
+        if choose_account {
             let selected = self.update_fable(|state| {
                 readings.iter().filter_map(|(id, reading)| {
                     let corrected = state.settle(id, Some(reading), now);
@@ -1993,6 +2008,12 @@ impl Service {
         }
         let account = self.accounts.in_use();
         let changed = match self.update_fable(|state| {
+            if enabled && !choose_account {
+                // A lease can still be running on an account we have left.
+                for (id, reading) in &readings {
+                    if id != &account.id { state.settle(id, Some(reading), now); }
+                }
+            }
             if let Some(leaving) = &fable_departure {
                 state.observe_departure(leaving, readings.get(leaving), now);
             }
@@ -2680,6 +2701,65 @@ pub(crate) mod tests {
         service.before_turn(one, Some((windows(99.95, home_reset + 168 * hour, 100., wall + 5 * hour), wall)));
         assert!(!service.using_opus_for_fable(one));
         assert!(service.view().held_until.is_some(), "the existing hold applies when both general weeks are gone");
+    }
+
+    #[test]
+    fn used_reset_restores_fable_for_messages_and_workers_in_the_same_week() {
+        use crate::claude_accounts::{LimitWindow, UsageLimit, ACCOUNT_ONE};
+        use crate::config::{EffortChoices, LeaseModels, ModelChoice};
+        let one = ACCOUNT_ONE;
+        let root = Scratch::new();
+        let now = crate::util::now_millis();
+        let end = now + 6 * 86_400_000;
+        let windows = |used| vec![
+            Window { id: "seven_day".into(), label: "Weekly".into(), used_percent: 40.,
+                resets_at: Some(end), duration_ms: 604_800_000 },
+            Window { id: "model:Fable".into(), label: "Fable".into(), used_percent: used,
+                resets_at: Some(end), duration_ms: 604_800_000 },
+        ];
+        let service = Service::open(root.path()).unwrap();
+        let mut snapshot = Snapshot::default();
+        snapshot.accept(windows(100.), now - 62_000);
+        let full = snapshot.reading_with(None, now - 62_000);
+        service.update_fable(|state| {
+            state.observe(one, Some(&full), now - 62_000);
+            assert!(state.refused(one, &full, UsageLimit {
+                window: LimitWindow::Fable, resets_at: Some(end),
+            }, now - 61_000));
+        }).unwrap();
+        service.mark_fable_conversation("chat");
+        let service = Service::open(root.path()).unwrap();
+        let models = |saved| fable::lease_choices(service.using_opus_for_fable(one),
+            saved, EffortChoices::default()).0;
+        let saved = LeaseModels::default();
+        assert_eq!(models(saved).rich, ModelChoice::Opus);
+        assert_eq!(models(saved).stu, ModelChoice::Opus);
+        assert_eq!(service.view().fable_switch.active[one].resets_at, end);
+
+        for (used, at) in [(0., now - 2_000), (13., now)] {
+            service.before_turn(one, Some((windows(used), at)));
+            service.mark_fable_conversation("chat");
+            let view = service.view().fable_switch;
+            assert!(!view.active.contains_key(one), "the composer still shows the Opus deadline");
+            assert!(service.included_fable_available(one));
+            assert_eq!(models(saved), saved);
+            let manual = LeaseModels { rich: ModelChoice::Opus, ..saved };
+            assert_eq!(models(manual), manual);
+            assert_eq!(view.changes.len(), 2);
+            assert_eq!(view.changes[1].reason, Some(fable::ChangeReason::FableRoomConfirmed));
+            assert_eq!(view.changes[1].thread_id.as_deref(), Some("chat"));
+        }
+        let published: View = gate::read_json(&root.path().join("engine-state/claude-quota.json")).unwrap();
+        assert_eq!(published.fable_switch, service.fable_view());
+        let reopened = Service::open(root.path()).unwrap();
+        assert!(!reopened.using_opus_for_fable(one));
+        reopened.set_fable_switch(false).unwrap();
+        for (used, at) in [(100., now - 1), (0., now)] {
+            reopened.before_turn(one, Some((windows(used), at)));
+            assert!(!reopened.fable_view().enabled);
+            assert!(!reopened.using_opus_for_fable(one));
+            assert_eq!(reopened.fable_view().changes.len(), 2);
+        }
     }
 
     #[test]

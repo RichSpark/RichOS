@@ -23,7 +23,7 @@ pub(super) fn has_general_window(windows: &[Window]) -> bool {
     windows.iter().any(|window| window.id == "seven_day")
 }
 
-fn fable_window(reading: &Reading) -> Option<&Window> {
+pub(super) fn fable_window(reading: &Reading) -> Option<&Window> {
     reading.windows.iter().find(|window| is_window(&window.id))
 }
 
@@ -51,14 +51,22 @@ pub(crate) struct Week {
 pub(crate) struct Observation {
     at: u64,
     at_point: bool,
+    fresh: bool,
 }
 
-pub(super) fn observation(reading: &Reading, observed_at: &BTreeMap<String, u64>) -> Option<Observation> {
-    let window = fable_window(reading)?;
-    Some(Observation {
-        at: *observed_at.get(&window.id)?,
-        at_point: window.used_percent >= switch_point(reading, window),
-    })
+pub(super) fn observation(reading: &Reading, window: &Window, at: u64, fresh: bool) -> Observation {
+    Observation { at, fresh, at_point: window.used_percent >= switch_point(reading, window) }
+}
+
+// Leave a margin for rounding and movement of the speed-adjusted switch point.
+const RECOVERY_MARGIN: f64 = 5.;
+
+pub(super) fn room_after(reading: &Reading, after: u64, now: u64) -> bool {
+    let Some(window) = fable_window(reading) else { return false };
+    reading.fable_observation.is_some_and(|o| o.fresh && !o.at_point && o.at > after
+        && o.at <= now && now - o.at <= reading.fable_fresh_for_ms.unwrap_or(super::REFRESH_INTERVAL_MS))
+        && window.resets_at.is_some_and(|end| end > now)
+        && window.used_percent >= 0. && window.used_percent + RECOVERY_MARGIN <= switch_point(reading, window)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,6 +126,9 @@ pub(super) struct State {
     active: BTreeMap<String, Period>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     refused_until: BTreeMap<String, u64>,
+    /// Latest Fable evidence for a switch or refusal. The visible start stays fixed.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    evidence_at: BTreeMap<String, u64>,
     changes: Vec<Change>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_account_move: Option<u64>,
@@ -126,7 +137,7 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self { enabled: true, mode: Mode::Opus, active: BTreeMap::new(),
-            refused_until: BTreeMap::new(), changes: Vec::new(), last_account_move: None }
+            refused_until: BTreeMap::new(), evidence_at: BTreeMap::new(), changes: Vec::new(), last_account_move: None }
     }
 }
 
@@ -149,6 +160,7 @@ impl State {
         self.enabled = enabled;
         if !enabled {
             self.refused_until.clear();
+            self.evidence_at.clear();
             for (account, period) in std::mem::take(&mut self.active) {
                 if !period.departing { self.record(account, now, false, period.resets_at, None); }
             }
@@ -163,35 +175,35 @@ impl State {
             self.active.remove(&id);
             if !period.departing { self.record(id, period.resets_at, false, period.resets_at, None); }
         }
+        self.evidence_at.retain(|id, _| self.active.contains_key(id) || self.refused_until.contains_key(id));
         let Some(reading) = reading else { return false };
-        let Some(window) = fable_window(reading) else { return false };
-        let Some(until) = window.resets_at.filter(|until| *until > now) else { return false };
-        let actual = reading.fable_observation;
-        if !at_point(reading, window) && self.fable_refusal_until(account, now)
-            .is_some_and(|deadline| until > deadline && !super::same_reset(until, deadline)) {
-            self.refused_until.remove(account);
-        }
-        if let Some(period) = self.active.get_mut(account) {
-            // Only a later Fable observation can confirm or overturn the estimate.
-            if let Some(observation) = actual.filter(|o| period.estimate_based_on.is_some_and(|at| o.at > at)) {
-                if observation.at_point {
-                    period.estimate_based_on = None;
-                } else {
-                    let visible = !period.departing;
-                    self.active.remove(account);
-                    if visible { self.record(account.into(), now, false, until, Some(ChangeReason::FableRoomConfirmed)); }
-                    return true;
-                }
+        let Some(actual) = reading.fable_observation else { return false };
+        let period = self.period(account, now);
+        if period.is_none() && !self.refused_until.contains_key(account) { return false; }
+        // Older files have only the start of the switch or the estimate's source.
+        let after = self.evidence_at.get(account).copied()
+            .or_else(|| period.map(|p| p.estimate_based_on.unwrap_or(p.since))).unwrap_or(0);
+        if actual.at <= after || actual.at > now { return false; }
+        self.remember(account, actual.at);
+        if actual.at_point {
+            if let Some(period) = self.active.get_mut(account) {
+                period.estimate_based_on = None;
             }
         }
-        // An early reset has a fresh window and a new deadline. Re-reading a low
-        // number from the same window cannot undo a refusal that named Fable.
-        if !at_point(reading, window) && self.period(account, now).is_some_and(|period| {
-            until > period.resets_at && !super::same_reset(until, period.resets_at)
-        }) && self.active.remove(account).is_some_and(|period| !period.departing) {
-            self.record(account.into(), now, false, now, None);
+        // A redeemed reset can leave the weekly deadline unchanged. Both the
+        // lease override and any refusal held for account choice end together.
+        if !room_after(reading, after, now) { return false; }
+        self.refused_until.remove(account);
+        self.evidence_at.remove(account);
+        if let Some(period) = self.active.remove(account).filter(|p| !p.departing) {
+            self.record(account.into(), now, false, period.resets_at, Some(ChangeReason::FableRoomConfirmed));
         }
-        false
+        true
+    }
+
+    fn remember(&mut self, account: &str, at: u64) {
+        let latest = self.evidence_at.entry(account.into()).or_default();
+        *latest = (*latest).max(at);
     }
 
     pub fn observe(&mut self, account: &str, reading: Option<&Reading>, now: u64) {
@@ -213,6 +225,9 @@ impl State {
         let Some(until) = window.resets_at.filter(|until| *until > now) else { return };
         if at_point(reading, window) || self.period(account, now).is_some() {
             let estimate_based_on = reading.fable_observation.filter(|o| !o.at_point).map(|o| o.at);
+            if self.enabled && !self.active.contains_key(account) {
+                self.remember(account, reading.fable_observation.map_or(now, |o| o.at.min(now)));
+            }
             self.activate(account, now, until, estimate_based_on, departing);
         }
     }
@@ -240,6 +255,7 @@ impl State {
 
     pub fn refuse_before_account_choice(&mut self, account: &str, reading: &Reading, limit: UsageLimit, now: u64) -> bool {
         let Some((Some(until), None)) = self.refusal_period(reading, limit, now) else { return false };
+        self.remember(account, now);
         self.refused_until.insert(account.into(), until);
         if let Some(period) = self.active.get_mut(account) {
             period.estimate_based_on = None;
@@ -285,6 +301,7 @@ impl State {
     pub(super) fn refused_before_reading(&mut self, account: &str, limit: UsageLimit, now: u64) -> bool {
         if !self.enabled || limit.window != LimitWindow::Fable { return false; }
         let Some(until) = limit.resets_at.filter(|t| *t > now) else { return false };
+        self.remember(account, now);
         self.activate(account, now, until, None, false);
         true
     }
@@ -292,6 +309,7 @@ impl State {
     pub fn refused(&mut self, account: &str, reading: &Reading, limit: UsageLimit, now: u64) -> bool {
         let Some((until, estimate_based_on)) = self.refusal_period(reading, limit, now) else { return false };
         if let Some(until) = until {
+            self.remember(account, now);
             if estimate_based_on.is_none() {
                 if let Some(period) = self.active.get_mut(account) {
                     period.estimate_based_on = None;
@@ -406,11 +424,11 @@ mod tests {
     #[test]
     fn an_estimated_switch_stays_after_the_provider_confirms_fable_has_run_out() {
         let mut estimate = reading(40., 99.95);
-        estimate.fable_observation = Some(Observation { at: NOW - 1, at_point: false });
+        estimate.fable_observation = Some(Observation { at: NOW - 1, at_point: false, fresh: true });
         let mut full = reading(40., 100.);
-        full.fable_observation = Some(Observation { at: NOW + 2, at_point: true });
+        full.fable_observation = Some(Observation { at: NOW + 2, at_point: true, fresh: true });
         let mut low = reading(40., 95.);
-        low.fable_observation = Some(Observation { at: NOW + 3, at_point: false });
+        low.fable_observation = Some(Observation { at: NOW + 3, at_point: false, fresh: true });
 
         for named_refusal in [false, true] {
             let mut state = State::default();
@@ -464,11 +482,64 @@ mod tests {
     }
 
     #[test]
+    fn used_reset_needs_fresh_room_after_the_last_refusal_on_that_account() {
+        let mut state = State { mode: Mode::OtherAccountFirst, ..State::default() };
+        let sample = |used, at| {
+            let mut r = reading(40., used);
+            r.windows[1].resets_at = Some(END + 600_000);
+            r.fable_observation = Some(observation(&r, &r.windows[1], at, true));
+            r
+        };
+        let full = sample(100., NOW);
+        state.observe("1", Some(&full), NOW);
+        let refusal = UsageLimit { window: LimitWindow::Fable, resets_at: Some(END + 600_000) };
+        assert!(state.refuse_before_account_choice("1", &full, refusal, NOW + 10));
+        let mut state: State = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+        state.observe("2", Some(&sample(0., NOW + 11)), NOW + 11);
+        for (at, used) in [(NOW + 9, 0.), (NOW + 10, 0.), (NOW + 12, 99.), (NOW + 13, 95.)] {
+            state.observe("1", Some(&sample(used, at)), NOW + 13);
+            assert!(state.on_opus("1", NOW + 13));
+            assert!(state.fable_refusal_until("1", NOW + 13).is_some());
+        }
+        let mut near = sample(90., NOW + 15);
+        near.speeds.insert("model:Fable".into(), 7. / super::super::FAST_REFRESH_INTERVAL_MS as f64);
+        state.observe("1", Some(&near), NOW + 15);
+        assert!(state.on_opus("1", NOW + 15), "allow for the measured pace");
+        state.observe("1", Some(&sample(0., NOW + 16)), END + 17);
+        assert!(state.on_opus("1", END + 17), "a stale Fable window cannot release the switch");
+        state.observe("1", Some(&sample(13., END + 18)), END + 18);
+        assert_eq!(state.fable_refusal_until("1", END + 18), None);
+        assert!(!state.on_opus("1", END + 18));
+    }
+
+    #[test]
+    fn used_reset_releases_a_legacy_switch_only_on_a_new_fable_sample() {
+        let mut state: State = serde_json::from_value(serde_json::json!({
+            "active":{"1":{"since":NOW, "resetsAt":END}}, "refusedUntil":{"1":END}
+        })).unwrap();
+        let mut snapshot = super::super::Snapshot::default();
+        snapshot.accept(reading(40., 0.).windows, NOW - 1);
+        snapshot.observe(&reading(42., 0.).windows[..1], NOW + 1);
+        let observe = |state: &mut State, snapshot: &super::super::Snapshot, at| {
+            state.observe("1", Some(&snapshot.reading_with(None, at)), at);
+            state.on_opus("1", at)
+        };
+        assert!(observe(&mut state, &snapshot, NOW + 1));
+        snapshot.accept(reading(42., 0.).windows, NOW + 2);
+        snapshot.empty(super::super::ReadError::NoReading, NOW + 3);
+        assert!(observe(&mut state, &snapshot, NOW + 3));
+        snapshot.accept(reading(42., 13.).windows, NOW + 4);
+        assert!(!observe(&mut state, &snapshot, NOW + 4));
+        assert_eq!(state.fable_refusal_until("1", NOW + 4), None);
+    }
+
+    #[test]
     fn a_new_fable_window_brings_everyone_back_early() {
         let mut state = State::default();
         state.observe("1", Some(&reading(40., 100.)), NOW);
         let mut reset = reading(40., 0.);
         reset.windows[1].resets_at = Some(END + 120_000);
+        reset.fable_observation = Some(observation(&reset, &reset.windows[1], NOW + 1, true));
         state.observe("1", Some(&reset), NOW + 1);
         assert!(!state.on_opus("1", NOW + 1));
         assert_eq!(state.view(None, None, NOW + 1).changes.last().map(|c| (c.at, c.on_opus)),
