@@ -1119,6 +1119,78 @@ fn the_users_orchestration_config_reaches_the_coordination_folder_beside_the_app
     assert!(written.contains("# fixture user values"), "the user's file is copied as written");
 }
 
+#[test]
+fn compact_window_defaults_to_one_million_and_keeps_user_precedence() {
+    use serde_json::json;
+    let f = Scratch::new();
+    let terminal = f.0.join("settings.json");
+    let mut profile = prepare_fixture(&engine(), &f.0, f.runtime()).unwrap();
+    let launch = |profile: &EngineProfile| {
+        let mut command = std::process::Command::new("/fixture/provider");
+        profile.configure(&mut command, Path::new("/fixture/provider"), "session", &f.0.join("scope.json"));
+        let args: Vec<_> = command.get_args().collect();
+        let raw = args.windows(2).find(|pair| pair[0] == "--settings").unwrap()[1];
+        let settings: serde_json::Value = serde_json::from_str(raw.to_str().unwrap()).unwrap();
+        let env: BTreeMap<_, _> = command.get_envs().filter_map(|(k,v)| Some((k.to_str()?.to_owned(), v?.to_str()?.to_owned()))).collect();
+        (settings, env)
+    };
+    let (settings, env) = launch(&profile);
+    assert_eq!(settings["autoCompactWindow"], 1_000_000);
+    assert!(settings.get("modelSettings").is_none());
+    assert!(!env.contains_key("CLAUDE_CODE_AUTO_COMPACT_WINDOW"));
+
+    let load = |value: serde_json::Value| {
+        std::fs::write(&terminal, value.to_string()).unwrap();
+        richos_core::user_settings::LeaseSettings::default().with_terminal_settings(&terminal)
+    };
+    profile.user.settings = load(json!({"autoCompactWindow": 700_000}));
+    assert_eq!(launch(&profile).0["autoCompactWindow"], 700_000);
+
+    let mut user = json!({"autoCompactWindow": 700_000, "modelSettings": {
+        "claude-future": {"autoCompactWindow": 450_000, "effortLevel": "high"},
+        "claude-other": {"autoCompactWindow": "auto"},
+        "unrelated": {"effortLevel": "max"}, "invalid": {"autoCompactWindow": 1}
+    }});
+    profile.user.settings = load(user.clone());
+    let (settings, _) = launch(&profile);
+    assert_eq!(settings["autoCompactWindow"], 700_000);
+    assert_eq!(settings["modelSettings"], json!({
+        "claude-future": {"autoCompactWindow": 450_000}, "claude-other": {"autoCompactWindow": "auto"}
+    }));
+
+    user["env"] = json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "600k", "CLAUDE_CONFIG_DIR": "/fixture/other",
+                         "UNRELATED": "ignored"});
+    profile.user.settings = load(user);
+    let (with_env, env) = launch(&profile);
+    assert_eq!(with_env, settings);
+    assert_eq!(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "600k");
+    assert!(!env.contains_key("CLAUDE_CONFIG_DIR") && !env.contains_key("UNRELATED"));
+}
+
+#[test]
+fn compact_window_accepts_login_and_central_settings_without_opening_other_claude_names() {
+    let f = Scratch::new();
+    let folder = f.0.join("central");
+    let mut profile = prepare_for_user(&f, &folder);
+    let key = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+    profile.user.login = Some(std::sync::Arc::new([(key.into(), "500000".into()),
+        ("CLAUDE_CODE_DISABLE_1M_CONTEXT".into(), "1".into())].into()));
+    let check = |profile: &EngineProfile, expected: &str| {
+        let mut command = std::process::Command::new("/fixture/provider");
+        profile.configure(&mut command, Path::new("/fixture/provider"), "session", &f.0.join("scope.json"));
+        assert!(command.get_envs().any(|(k,v)| k == key && v == Some(expected.as_ref())));
+        assert!(!command.get_envs().any(|(k,_)| k == "CLAUDE_CODE_DISABLE_1M_CONTEXT"));
+    };
+    check(&profile, "500000");
+    std::fs::write(folder.join("settings.json"), r#"{"autoCompactWindow":800000,
+        "modelSettings":{"future":{"autoCompactWindow":350000}},
+        "env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"650000"}}"#).unwrap();
+    profile.user.settings = richos_core::user_settings::lease_settings(&folder).unwrap();
+    check(&profile, "650000");
+    assert_eq!(profile.lease_settings()["autoCompactWindow"], 800_000);
+    assert_eq!(profile.lease_settings()["modelSettings"]["future"]["autoCompactWindow"], 350_000);
+}
+
 /// The user's `settings.json` adds environment and hooks to every lease; the names the app sets
 /// for itself stay the app's. A file that is not JSON adds nothing.
 #[test]
@@ -1201,7 +1273,7 @@ fn the_users_attribution_setting_reaches_every_lease_as_in_the_terminal() {
     std::fs::write(folder.join("settings.json"), "{}").unwrap();
     let mut profile = prepare_for_user(&f, &folder);
     assert!(profile.lease_settings()["attribution"].is_null(), "nothing set, nothing passed: Claude Code's own default");
-    profile.user.settings = profile.user.settings.clone().with_terminal_attribution(&terminal);
+    profile.user.settings = profile.user.settings.clone().with_terminal_settings(&terminal);
     let settings = profile.lease_settings();
     assert_eq!(settings["attribution"], off, "{settings}");
     assert_eq!(settings["includeCoAuthoredBy"], false, "{settings}");
@@ -1209,15 +1281,15 @@ fn the_users_attribution_setting_reaches_every_lease_as_in_the_terminal() {
     let mine = serde_json::json!({"commit": "Made with my team", "pr": ""});
     std::fs::write(folder.join("settings.json"), serde_json::json!({"attribution": mine}).to_string()).unwrap();
     let mut profile = prepare_for_user(&f, &folder);
-    profile.user.settings = profile.user.settings.clone().with_terminal_attribution(&terminal);
+    profile.user.settings = profile.user.settings.clone().with_terminal_settings(&terminal);
     let settings = profile.lease_settings();
     assert_eq!(settings["attribution"], mine, "{settings}");
     assert!(settings["includeCoAuthoredBy"].is_null(), "the app's file wins as a whole: {settings}");
     // A terminal file that is not there, or not JSON, adds nothing.
-    let none = richos_core::user_settings::LeaseSettings::default().with_terminal_attribution(&f.0.join("missing.json"));
+    let none = richos_core::user_settings::LeaseSettings::default().with_terminal_settings(&f.0.join("missing.json"));
     assert!(none.attribution.is_empty());
     std::fs::write(&terminal, "{ not json").unwrap();
-    assert!(richos_core::user_settings::LeaseSettings::default().with_terminal_attribution(&terminal).attribution.is_empty());
+    assert!(richos_core::user_settings::LeaseSettings::default().with_terminal_settings(&terminal).attribution.is_empty());
 }
 
 /// The digest that renews a session moves when any of the user's files is created, changed or
