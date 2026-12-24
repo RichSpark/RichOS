@@ -1,5 +1,5 @@
-"""The model a walk's RichOS runs on, chosen as a user chooses it (--model of richmeet-walk.py and
-nightly-update-walk.py; the CEO, 2026-12-23: that nightly's walks were not to spend Fable).
+"""The model a walk's RichOS runs on, chosen as a user chooses it (--model of conversation-walk.py,
+richmeet-walk.py and nightly-update-walk.py; the CEO, 2026-12-23: that nightly's walks were not to spend Fable).
 
 choose() opens Settings, presses the model in Rich's row and in the team's, closes Settings with
 Escape, which saves, and waits until config.json holds both. The app has sessions ready ahead of the

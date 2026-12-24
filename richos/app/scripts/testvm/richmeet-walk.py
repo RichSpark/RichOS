@@ -106,7 +106,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_model  # noqa: E402
 import richmeet_end  # noqa: E402
-from relaunch import guest, quit_app, relaunch  # noqa: E402
+from relaunch import guest, quit_app  # noqa: E402
 
 
 def load(name, file):
@@ -729,9 +729,6 @@ class RichMeetWalk(conversation.ConversationWalk):
                 time.sleep(1)
         raise StepFailed('Safari (pid %s) is still running' % ' '.join(pids))
 
-    def ax_key_escape(self):
-        conversation.adopt_walk.command([HERE / 'ax.sh', self.vm, '--key', '53'], 60)
-
     # --- RichOS ----------------------------------------------------------------------------------
     def told(self, n, text):
         record = self.run_step(n, {'kind': 'say', 'text': text, 'expect_reply': True})
@@ -883,26 +880,6 @@ class RichMeetWalk(conversation.ConversationWalk):
             self.settled = set(self.drafts)
         return {'review': review, 'turns': turns, 'same_link': True, 'opening_compared': bool(draft)}
 
-    def enter(self):
-        """From the home screen to the conversation, as a user goes in, any first-run sheet declined."""
-        end = time.monotonic() + 90
-        while time.monotonic() < end:
-            if self.on_screen('home-enter'):
-                self.ax('click', '--id', 'home-enter', '--first')
-            elif self.present('Not now'):
-                self.press('Not now')
-            elif self.present('Message to Rich', role='AXTextArea'):
-                return
-            time.sleep(2)
-        self.shot('reopen-stuck.png')
-        raise StepFailed('no composer within 90 s of opening RichOS')
-
-    def on_screen(self, dom_id):
-        try:
-            return bool(self.ax('find', '--id', dom_id, '--first'))
-        except StepFailed:
-            return False
-
     def press_in_app(self, item):
         """A button of RichOS pressed as the mouse does, and what must be on screen after it."""
         # A choice that stays pressed (aria-pressed) is a check box to Accessibility.
@@ -976,22 +953,6 @@ class RichMeetWalk(conversation.ConversationWalk):
         self.ax('click', '--title', title, '--first')
         time.sleep(2)
         return {'pressed': title}
-
-    def reopen(self):
-        self.wait_idle(self.a.within)
-        state = Path(conversation.adopt_walk.os.environ.get('TESTVM_ROOT', str(Path.home() / '.richos-testvm'))) / 'run' / self.vm
-        old = (state / 'app.pid').read_text().strip()
-        self.ax('click', '--title', 'Quit RichOS', '--role', 'AXMenuItem', '--in', 'menubar', '--first')
-        end = time.monotonic() + 45
-        while guest(self.vm, 'kill -0 %s 2>/dev/null && echo alive || true' % old) == 'alive':
-            if time.monotonic() > end:
-                self.shot('quit-stuck.png')
-                raise StepFailed('RichOS (pid %s) was still running 45 s after Quit' % old)
-            time.sleep(1)
-        started = relaunch(self.vm)
-        self.enter()
-        self.shot('reopened.png')
-        return {'quit_pid': old, 'pid': started['pid']}
 
     # --- what must never be left up ---------------------------------------------------------------
     def cleanup(self):
