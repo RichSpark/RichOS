@@ -582,10 +582,9 @@ impl EngineProfile {
     pub fn prepare(engine: &Path, data: &Path, runtime: EngineRuntime) -> Result<Self, RuntimeError> {
         let mut profile = Self::prepare_for(engine, data, runtime, crate::machine_settings::Settings::current().map_err(RuntimeError)?,
             crate::company::install_central_root(), Some(crate::login_environment::current()))?;
-        // The co-author line the user switched off in the terminal stays off here (Hank's parity
-        // audit 2026-10-30, item 3): the terminal reads it from its Claude folder's settings file.
+        // Keep the user's terminal attribution and compact windows despite --setting-sources ''.
         if let Some(home) = machine_claude_home() {
-            profile.user.settings = std::mem::take(&mut profile.user.settings).with_terminal_attribution(&home.join("settings.json"));
+            profile.user.settings = std::mem::take(&mut profile.user.settings).with_terminal_settings(&home.join("settings.json"));
         }
         Ok(profile)
     }
@@ -992,6 +991,12 @@ impl EngineProfile {
     pub fn lease_settings(&self) -> serde_json::Value {
         let mut settings = json!({"autoMemoryEnabled":crate::user_settings::AUTO_MEMORY_ENABLED,
             "claudeMdExcludes":["**/CLAUDE.md", "**/CLAUDE.local.md", "**/.claude/rules/**"]});
+        // A model's 1M context does not guarantee a 1M auto-compact window.
+        // One general pin covers every model, including future ones.
+        settings["autoCompactWindow"] = json!(self.user.settings.compact_window.unwrap_or(1_000_000));
+        if !self.user.settings.model_windows.is_empty() {
+            settings["modelSettings"] = json!(self.user.settings.model_windows);
+        }
         if let Some(hooks) = &self.user.settings.hooks { settings["hooks"] = hooks.clone(); }
         for (key, value) in &self.user.settings.attribution { settings[key] = value.clone(); }
         settings

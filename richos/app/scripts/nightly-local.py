@@ -58,6 +58,7 @@ GATE_BUDGETS = {
     "gates/workspace-mutants": 8000,
     "gates/ui-suite": 4800,
     "gates/privacy-sweep": 300,
+    "gates/compact-window": 480,
 }
 # The operator's private profile of the services RichOS runs on the internet, read by the live check
 # before every publish (require_live_services).
@@ -493,7 +494,7 @@ UI_QUARANTINE = ()
 # the run that actually ran the gates.
 PASSED_GATES_FLAG = "--gates-passed-in"
 GATE_NAMES = ("gates/release-smoke", LAND_PROVEN_GATE, "gates/updater-tests", "gates/script-suites",
-              "gates/lint-tauri", WORKSPACE_MUTANTS_GATE, UI_SUITE_GATE, "gates/privacy-sweep")
+              "gates/lint-tauri", WORKSPACE_MUTANTS_GATE, UI_SUITE_GATE, "gates/privacy-sweep", "gates/compact-window")
 
 GATES_AT_ONCE_FLAG = "--gates-at-once"
 # `stable` reuses the passing gates of the run that built the promoted nightly. Running them
@@ -2752,6 +2753,13 @@ class Runner:
                              "richos/app/Cargo.toml", "-p", "richos-core",
                              timeout=self.phase_limit(LAND_PROVEN_GATE)[0])
 
+        def compact_window():
+            # A land receipt for core tests cannot certify the installed Claude Code.
+            with self.phase("gates/compact-window"):
+                self.command(self.source / SCRIPTS / "bin" / "cargo", "run", "--locked", "--manifest-path",
+                             "richos/app/Cargo.toml", "-p", "richos-core", "--example", "compact_window",
+                             timeout=self.phase_limit("gates/compact-window")[0])
+
         def updater_tests():
             with self.phase("gates/updater-tests"):
                 self.command(self.source / SCRIPTS / "bin" / "cargo", "test", "--locked", "--manifest-path",
@@ -2819,6 +2827,7 @@ class Runner:
             (WORKSPACE_MUTANTS_GATE, workspace_mutants),
             (UI_SUITE_GATE, lambda: self.ui_suite(checks_done_at_land)),
             ("gates/privacy-sweep", privacy_sweep),
+            ("gates/compact-window", compact_window),
         ]
         # `--gates-passed-in` checks a recorded run against GATE_NAMES; a gate added here
         # and not there would be waved through by every resume.
@@ -2955,7 +2964,8 @@ class Runner:
             if name in fresh:
                 pending.append((name, body))
                 continue
-            saved = store.reusable(name, identity)
+            # The provider can update independently of the checkout. Seal a new observation.
+            saved = None if name == "gates/compact-window" else store.reusable(name, identity)
             if saved:
                 record = saved[1]
                 payload = record.get("artifacts") or {}

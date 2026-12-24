@@ -5607,6 +5607,7 @@ body.bp-narrow .tl-user-bubble {
 
 .tl-prose .tl-md-table-wrap {
   overflow-x: auto;
+  padding-bottom: 12px; /* Keep the overlay scrollbar below the last row. */
 }
 
 .tl-prose .tl-md-table {
@@ -11739,6 +11740,7 @@ body.bp-narrow #out-bottom .out-word {
 }
 
 /* ---- the links in the conversation (§6.5) ---- */
+.tl-web-link,
 .tl-file-link {
   display: inline-flex;
   align-items: center;
@@ -11757,6 +11759,13 @@ body.bp-narrow #out-bottom .out-word {
   vertical-align: baseline;
 }
 
+.tl-web-link {
+  display: inline;
+  max-width: 100%;
+  text-align: inherit;
+  overflow-wrap: anywhere;
+}
+
 .tl-file-link svg {
   width: 14px;
   height: 14px;
@@ -11764,10 +11773,12 @@ body.bp-narrow #out-bottom .out-word {
   color: var(--gold-text);
 }
 
+.tl-web-link:hover,
 .tl-file-link:hover {
   color: var(--accent-text);
 }
 
+.tl-web-link:focus-visible,
 .tl-file-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;

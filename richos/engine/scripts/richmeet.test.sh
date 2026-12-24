@@ -60,6 +60,23 @@ const send = async (step,data) => {
   if(step === 'ticket')return {ticket:'s'.repeat(32)}
 }
 try {
+  // Empty meeting history must not mean forgetting the name set in RichOS.
+  process.env.RICHOS_APP_STATE = join(root,'engine-state')
+  const config = join(root,'config.json')
+  const unnamed = {title:spec.title,end:spec.end}
+  for (const value of ['{', '{"user_name":"  "}', '{"user_name":18}', '{"account":"Somebody Else"}']) {
+    writeFileSync(config,value)
+    assert.deepEqual(await meeting('list',{},send),{meetings:[]})
+    await assert.rejects(meeting('prepare',unnamed,send))
+  }
+  writeFileSync(config,JSON.stringify({user_name:'  Ana Lima  ',account:'Private data'}))
+  assert.deepEqual(await meeting('list',{},send),{hostName:'Ana Lima',meetings:[]})
+  const instant = await meeting('prepare',unnamed,send)
+  assert.equal(instant.cards.host.name,'Ana Lima')
+  assert.equal(instant.firstName,'Ana')
+  assert.equal((await meeting('prepare',spec,send)).cards.host.name,spec.name)
+  assert.deepEqual(calls,[])
+  process.env.RICHOS_APP_STATE = root
   await assert.rejects(meeting('prepare',{...spec,guests:[{},{},{}]},send))
   for (const opening of [undefined,{quiet:true}]) {
     const welcome = await meeting('prepare',{...spec,opening},send)
@@ -205,6 +222,14 @@ try {
     globalThis.fetch = async () => new Response(null,{status:429,headers:{'X-RichMeet-Limit':'claims'}})
     const fresh = await meeting('prepare',spec)
     await assert.rejects(meeting('publish',{reference:fresh.reference,approved:true}),/new host limit\. Try again after midnight UTC\./)
+    const approved = {reference:fresh.reference,approved:true}
+    await meeting('publish',approved,async step=>({
+      claim:{},create:{id:'live'},publish:{path:'/example/wwwww-qqqqqq'}
+    })[step])
+    globalThis.fetch = async () => new Response(null,{status:409})
+    await assert.rejects(meeting('cancel',approved),{
+      code:'RICHMEET_IN_PROGRESS',message:'The meeting is in progress. End it from the host page.'
+    })
   } finally {
     globalThis.fetch = original.fetch
     childProcess.execFileSync = original.exec

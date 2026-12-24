@@ -58,7 +58,8 @@ async function request(action, data) {
   })
   if (!response.ok) {
     if (action === 'cancel' && response.status === 409)
-      throw new Refusal('The meeting is in progress. End it from the host page.')
+      throw Object.assign(new Refusal('The meeting is in progress. End it from the host page.'),
+        {code:'RICHMEET_IN_PROGRESS'})
     const limits = new Map([
       ['claims','This network has reached today’s new host limit. Try again after midnight UTC.'],
       ['daily','The daily request limit has been reached. Try again after midnight UTC.'],
@@ -285,8 +286,22 @@ export async function meeting(action, input, send = request, open = invoke, prev
   }
 }
 
+// Use only the name the user set in RichOS. An empty call history is normal.
+function configuredHost() {
+  const state = process.env.RICHOS_APP_STATE
+  if (!state.endsWith('/engine-state')) return
+  try {
+    const {user_name} = JSON.parse(readFileSync(join(state,'..','config.json'),'utf8'))
+    return text(user_name?.trim())
+  } catch { return undefined }
+}
+
 async function run(action,input,send,open,dir,preview) {
-  if (action === 'prepare') return prepare(input,dir,undefined,preview)
+  if (action === 'prepare') {
+    const name = input.name ?? configuredHost()
+    check(name !== undefined,'Ask what name guests should see.')
+    return prepare({...input,name},dir,undefined,preview)
+  }
   const read = reference => {
     check(valid(reference))
     return JSON.parse(readFileSync(join(dir,reference),'utf8'))
@@ -313,9 +328,9 @@ async function run(action,input,send,open,dir,preview) {
   }
   if (action === 'list') {
     const local = records()
-    if (!local.length) return {meetings:[]}
-    const active = await activeMeetings()
-    return {meetings:local.flatMap(({id,...row})=>active.has(id) ? [row] : [])}
+    const hostName = configuredHost()
+    const active = local.length ? await activeMeetings() : new Set()
+    return {...(hostName && {hostName}),meetings:local.flatMap(({id,...row})=>active.has(id) ? [row] : [])}
   }
   let reference = input.reference ?? records().find(row => row.link === input.link)?.reference
   check(valid(reference),'No matching meeting on this Mac.')

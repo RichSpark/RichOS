@@ -1928,7 +1928,7 @@ impl WorkHost {
                 }
                 if frame["type"] != "result" { continue }
                 let overload = said.lock().unwrap().take();
-                let limit = limited.lock().unwrap().take();
+                let limit = crate::native::turn_usage_limit(limited.lock().unwrap().take(), &frame);
                 let result = match limit {
                     Some(limit) => Err(limit.error(&frame.to_string())),
                     None => crate::native::native_result(&frame).map_err(|error| error.to_string())
@@ -5371,6 +5371,29 @@ mod tests {
         assert_eq!(*stu.clock.0.lock().unwrap(),[std::time::Duration::ZERO],"Home had room: no hold");
         assert!(stu.notices.0.lock().unwrap().is_empty(),"nothing is held, so no hold is shown");
         assert!(stu.failures().is_empty());
+        stu.end();
+    }
+
+    #[test]
+    fn a_completed_automatic_turn_settles_work_even_when_a_limit_arrives() {
+        let h = harness(0);
+        let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+        let stu = native_stu(h, quota);
+        let backend = stu.backend();
+        // An end_turn settles outstanding work synchronously. A recovery would
+        // leave it open and ask Stu to continue it on another turn.
+        stu.host.note_cut(&backend, Some("stu-native"), InputReceipt::Peer(1));
+        let sink = stu.sink.lock().unwrap().clone().unwrap();
+        sink(vec![
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"All done."}]}}),
+            serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected",
+                "rateLimitType":"seven_day_overage_included","resetsAt":4070908800_u64}}),
+            serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",
+                "terminal_reason":"completed","result":"All done."}),
+        ]);
+        assert!(backend.inner.lock().unwrap().cut.is_empty(), "the completed work is still open");
+        assert!(stu.reached("turn_usage_limit").is_empty());
+        assert!(stu.clock.0.lock().unwrap().is_empty());
         stu.end();
     }
 

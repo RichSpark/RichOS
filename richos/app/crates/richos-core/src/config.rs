@@ -242,6 +242,9 @@ pub enum ModelChoice {
 }
 
 impl ModelChoice {
+    /// The choices accepted by Settings and exercised against Claude Code every nightly.
+    pub const OFFERED: [Self; 2] = [Self::Opus, Self::Fable];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             ModelChoice::Opus => "opus",
@@ -262,11 +265,7 @@ impl ModelChoice {
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "opus" => Some(ModelChoice::Opus),
-            "fable" => Some(ModelChoice::Fable),
-            _ => None,
-        }
+        Self::OFFERED.into_iter().find(|model| model.as_str() == s)
     }
 
     fn resolved(self) -> Self {

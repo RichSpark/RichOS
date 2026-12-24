@@ -142,10 +142,10 @@ class LocalTests(unittest.TestCase):
 
         with patch.object(m, "owned_run", side_effect=record), contextlib.redirect_stdout(io.StringIO()):
             r.gates()
-        # Eight gates (workspace-mutants runs two commands: the fourteen-point pass and, since hunt
+        # Nine gates (workspace-mutants runs two commands: the fourteen-point pass and, since hunt
         # part 4 finding 19, the other workspace passes), the UI suite's own worktree
         # (rev-parse, worktree add), its cleanup.
-        self.assertEqual(len(seen), 12)
+        self.assertEqual(len(seen), 13)
         for env in seen:
             self.assertEqual([name for name in env if m.is_credential(name)], [])
             self.assertEqual(env["RICHOS_NAMED_PERSONS_FILE"], "/fixture/list")
@@ -3419,7 +3419,7 @@ time.sleep(120)
 
     def test_default_runs_every_gate_and_names_each_one_in_the_timings(self):
         r, seen = self.gate_commands()
-        self.assertEqual(len(seen), 12)
+        self.assertEqual(len(seen), 13)
         self.assertEqual(r.skipped, {})
         # ORDER IS PART OF THE ASSERTION, not incidental. The release smoke is first
         # because it is the cheapest refusal in the build (0.2 s against ~950 s), and the
@@ -3428,7 +3428,7 @@ time.sleep(120)
         self.assertEqual([name for name, _, _ in r.timings],
                          ["gates/release-smoke", "gates/core-tests", "gates/updater-tests",
                           "gates/script-suites", "gates/lint-tauri", m.WORKSPACE_MUTANTS_GATE,
-                          m.UI_SUITE_GATE, "gates/privacy-sweep", "gates-wall-clock"])
+                          m.UI_SUITE_GATE, "gates/privacy-sweep", "gates/compact-window", "gates-wall-clock"])
         # The workspace-spec mutation pass runs HERE, before every nightly, and on no land
         # (CEO, 2026-09-23, "Only before nightlies"): the unit through ci-shard.sh, with the
         # opt-in stated at this call site.
@@ -3475,7 +3475,7 @@ time.sleep(120)
         """
         r, seen = self.gate_commands("a" * 40)
         joined = [" ".join(argv) for argv in seen]
-        self.assertTrue([c for c in joined if "-p richos-core" in c], joined)
+        self.assertTrue([c for c in joined if "cargo test " in c and "-p richos-core" in c], joined)
         self.assertNotIn(m.LAND_PROVEN_GATE, r.skipped)
         self.assertTrue([c for c in joined if "richos-user-update" in c], joined)
         self.assertTrue([c for c in joined if "run-tests.sh" in c], joined)
@@ -3484,7 +3484,7 @@ time.sleep(120)
         # its input is the release path itself rather than a tree whose sha was proved.
         self.assertTrue([c for c in joined if "release-smoke" in c], joined)
         # NO PROOF ON THIS MACHINE: every gate runs, and none is recorded as skipped.
-        self.assertEqual(len(seen), 12)
+        self.assertEqual(len(seen), 13)
         # The workspace-spec mutation pass is never dropped by this flag: a land does not run it
         # (CEO, 2026-09-23, "Only before nightlies"), so there is nothing a land proved.
         self.assertTrue([c for c in joined if "fourteen.txt" in c], joined)
@@ -3535,7 +3535,8 @@ time.sleep(120)
         with patch.object(m, "owned_run", side_effect=record), \
                 contextlib.redirect_stdout(io.StringIO()):
             r.gates(sha)
-        return r, any("-p richos-core" in c for c in seen)
+        self.assertEqual(sum("--example compact_window" in c for c in seen), 1)
+        return r, any("cargo test " in c and "-p richos-core" in c for c in seen)
 
     def test_the_core_tests_are_skipped_only_on_a_land_receipt_that_ran_the_whole_crate(self):
         """A land's receipt for this tree has to show `cargo test -p richos-core` unfiltered.
@@ -4268,7 +4269,7 @@ class GatesAtOnceTests(unittest.TestCase):
     # Every gate that reads nothing another gate writes. GATE_AFTER holds the other one.
     INDEPENDENT = ("gates/release-smoke", "gates/core-tests", "gates/updater-tests",
                    "gates/script-suites", "gates/workspace-mutants", "gates/ui-suite",
-                   "gates/privacy-sweep")
+                   "gates/privacy-sweep", "gates/compact-window")
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -4357,7 +4358,7 @@ class GatesAtOnceTests(unittest.TestCase):
                                      ["gates/release-smoke", "gates/core-tests",
                                       "gates/updater-tests", "gates/script-suites",
                                       "gates/lint-tauri", m.WORKSPACE_MUTANTS_GATE,
-                                      m.UI_SUITE_GATE, "gates/privacy-sweep"])
+                                      m.UI_SUITE_GATE, "gates/privacy-sweep", "gates/compact-window"])
 
     def test_the_desktop_build_runs_only_the_desktop_apps_suites(self):
         """CEO, 2026-09-26: "the native mobile apps are 2 COMPLETELY INDEPENDENT DIFFERENT
@@ -5510,6 +5511,17 @@ class GateReconciliationTests(unittest.TestCase):
                      io.StringIO(), gates_at_once=1)
         r.gate_input_identity = Mock(return_value={"source_commit": "a" * 40, "inputs_sha256": "b" * 64})
         return r
+
+    def test_provider_window_is_checked_again_even_after_a_pass(self):
+        name = "gates/compact-window"
+        first = self.retry_runner("20261007T170000Z-11111111")
+        second = self.retry_runner("20261007T170100Z-22222222")
+        with contextlib.redirect_stdout(io.StringIO()):
+            first.run_gates(first.reconcile_gates([(name, lambda: None)], None, False))
+            self.assertIn(name, first.gate_evidence.selected)
+            with self.assertRaisesRegex(RuntimeError, "provider default"):
+                second.run_gates(second.reconcile_gates(
+                    [(name, Mock(side_effect=RuntimeError("provider default")))], None, False))
 
     def test_runner_retries_only_unresolved_gates_and_keeps_prerequisites(self):
         seen = []

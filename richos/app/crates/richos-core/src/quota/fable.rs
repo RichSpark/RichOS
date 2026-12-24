@@ -280,6 +280,15 @@ impl State {
         Some((until.filter(|t| *t > now), estimate_based_on))
     }
 
+    /// Before the first reading only a named, time-bounded Fable refusal
+    /// identifies a model switch. Never infer one from a generic 429.
+    pub(super) fn refused_before_reading(&mut self, account: &str, limit: UsageLimit, now: u64) -> bool {
+        if !self.enabled || limit.window != LimitWindow::Fable { return false; }
+        let Some(until) = limit.resets_at.filter(|t| *t > now) else { return false };
+        self.activate(account, now, until, None, false);
+        true
+    }
+
     pub fn refused(&mut self, account: &str, reading: &Reading, limit: UsageLimit, now: u64) -> bool {
         let Some((until, estimate_based_on)) = self.refusal_period(reading, limit, now) else { return false };
         if let Some(until) = until {

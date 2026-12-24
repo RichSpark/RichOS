@@ -1739,6 +1739,7 @@
       const [service,...names] = apple ? account.split(" · ") : [];
       const target = names.length ? names.join(" · ") + " (" + service + ")" : account;
       const create = action === "create", cancel = action === "cancel";
+      const linked = !!proposal.richmeet;
       const rename = before && before.title !== event.title, relocate = before && before.location !== event.location;
       const moving = before && (before.start !== event.start || before.end !== event.end);
       const move = moving && !rename && !relocate;
@@ -1758,8 +1759,31 @@
         "Saved. The event is now " + (event.title || title) + where + ".";
       const ask = stage === "review" || stage === "stale";
       let state, recover = false;
-      if (stage === "review") lead(question + "? Nothing changes until you approve.");
-      else if (stage === "stale") {
+      if (stage === "review") {
+        lead(question + "? Nothing changes until you approve.");
+        if (linked) part(host,"p",cancel ? "This cancels the RichMeet call and the calendar event. The guest link will stop working." :
+          "This changes both the RichMeet call and the calendar event. The guest link stays the same.");
+      } else if (linked && stage === "call-conflict") {
+        lead("Your RichMeet opening has unsaved changes.");
+        state = "The call and calendar event are unchanged. Review the opening first.";
+      } else if (linked && stage === "call-running") {
+        lead("The RichMeet call is still in progress.");
+        state = "I left the calendar event alone. You can end the call on the host page.";
+      } else if (linked && stage === "call-unconfirmed") {
+        lead("RichMeet didn’t confirm the change.");
+        state = "I left the calendar event alone. Check the call before trying again.";
+      } else if (linked && stage === "rename-only") {
+        lead("Renamed the RichMeet call to " + event.title + ". I couldn’t confirm the new time.");
+        state = "I left the calendar event alone. Check the call time before updating the calendar.";
+      } else if (linked && (stage === "calendar-failed" || stage === "calendar-unconfirmed")) {
+        lead(cancel ? "The RichMeet call is canceled. Its guest link no longer works." :
+          "The RichMeet call is updated.");
+        state = stage === "calendar-failed" ? "The calendar change failed. Ask me to update just the calendar event." :
+          "I couldn’t confirm the calendar change. Check " + app + " before trying again.";
+      } else if (linked && stage === "uncertain") {
+        lead("I couldn’t confirm what changed.");
+        state = "Check the RichMeet call and " + app + " before trying again.";
+      } else if (stage === "stale") {
         lead("Not " + what + ": " + title + " was edited in " + app + " after you approved.");
         part(host,"p","Nothing was changed. " + nobody + " This is the event now. Nothing changes until you approve again.");
       } else if (stage === "ready") {
@@ -1786,7 +1810,7 @@
           (outlook ? "Done in Outlook." : "Done on Google Calendar.") + (notify ? " " + who + " was asked to notify " + notify + "." : "");
       } else if (stage === "declined") {
         lead("Nothing changed.");
-        state = "Not " + what + ". " + nobody;
+        state = linked ? "The RichMeet call and calendar event are unchanged." : "Not " + what + ". " + nobody;
       } else if (stage === "otheracct") {
         lead("Not " + what + ": RichBrief now uses " + other + " and this was for " + account + ".");
         state = "Nothing changed. " + nobody + " Ask me again to change " + other + "’s calendar.";
@@ -1803,6 +1827,7 @@
           (create ? ", so it isn’t created twice." : "."));
         state = "Not confirmed." + (notify ? " If the change went through, " + who + " was asked to notify " + notify + "." : "");
       }
+      if (linked && stage === "ready") state = (cancel ? "The RichMeet call is canceled. " : "The RichMeet call is updated. ") + state;
       const card = part(host,"div","","rb-change rb-calx");
       card.setAttribute("role","group");
       card.setAttribute("aria-label","Calendar change");
@@ -1815,7 +1840,13 @@
         const content = part(box,"span","");
         lines.forEach((line,i) => {
           if (i) content.append(document.createElement("br"));
-          content.append(line);
+          // Keep the address copyable, with natural breaks between its parts.
+          const address = /^(https:\/\/meet\.richos\.ceo\/)([^/\s]+\/)([^/\s]+)$/.exec(line);
+          if (!address) content.append(line);
+          else address.slice(1).forEach((segment,index) => {
+            if (index) content.append(document.createElement("wbr"));
+            part(content,"span",segment,"rb-address-part");
+          });
         });
       }
       function lines(e) {
@@ -1826,16 +1857,19 @@
         if (create || cancel || moving) list.push(...calendarWhen(e));
         return list.length ? list : [e.title || title];
       }
-      column("Before",create ? ["Not on your calendar"] : lines(before));
-      part(card,"i","→").setAttribute("aria-hidden","true");
-      column("After",cancel ? ["Canceled","Off your calendar"] : lines(event));
-      if (!create && !cancel && !moving) part(card,"p",when + ", unchanged.");
+      if (!linked || ask || stage === "ready") {
+        column("Before",create ? ["Not on your calendar"] : lines(before));
+        part(card,"i","→").setAttribute("aria-hidden","true");
+        column("After",cancel ? ["Canceled","Off your calendar"] : lines(event));
+        if (!create && !cancel && !moving) part(card,"p",when + ", unchanged.");
+      }
       if (ask) {
         if (invite) {
           const note = part(card,"p","","rb-calx-note");
           part(note,"strong",invite + " can’t be invited from RichOS.");
           note.append(" Calendar on this Mac doesn’t let apps add guests. I create the event without guests and open it in Calendar, where you add " + invite + " and send the invitation. To have me send invitations, connect Google or Microsoft directly.");
-        } else part(card,"p",notify ? who + " will be asked to notify " + notify + "." : "There are no guests to notify.");
+        } else part(card,"p",notify ? who + " will be asked to notify " + notify + "." :
+          linked ? "There are no guests on this calendar event." : "There are no guests to notify.");
         const actions = part(card,"p","","rb-acts");
         const choose = action => e => {
           if (e.isTrusted && host.isConnected) review(action,revision);

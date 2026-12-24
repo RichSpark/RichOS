@@ -284,6 +284,76 @@ try {
   save({...retry,binding:{...retry.binding,thread_id:'other'},seat:'ceo-thread:other'});
   assert.equal((await prepareCalendarEvent(edit,opts)).stage,'inactive');
   save({...scope,seat:'ceo-thread:chat'});
+  // A matching RichMeet call must survive a dismissed review. Even the first
+  // write is forbidden until the signed app submits the exact approved card.
+  {
+    original.location = create.location;
+    const link = create.location;
+    const calls = [];
+    let fail = '', meetings = [{link,title:original.summary,...time}];
+    const both = {...opts, meeting:async (op, input)=>{
+      if (op === 'list') return {meetings};
+      calls.push(op);
+      if (op === 'cancel' && fail === 'running') throw Object.assign(Error(),{code:'RICHMEET_IN_PROGRESS'});
+      if (op === fail) throw Error('offline');
+      if (op === 'change') return {reference:'draft',browserDraft:false};
+      if (op === 'publish') return {link};
+      if (op === 'move') return {link,start:input.start,end:input.end};
+      return {canceled:true};
+    }, http:async (url, init)=>{
+      if (init.method) calls.push(init.method);
+      return opts.http(url,init);
+    }};
+    const request = {...cancel,richmeet:link};
+    async function card(r){
+      const result = await prepareCalendarEvent(r,both);
+      assert.equal(result.stage,'review');
+      const key = result.control.match(/[a-f0-9]{64}/)[0];
+      return JSON.parse(fs.readFileSync(path.join(env.RICHOS_APP_STATE,'calendar-reviews',key+'.json')));
+    }
+    const kept = await card(request);
+    assert.equal(kept.proposal.richmeet.link,link);
+    assert.deepEqual(calls,[]);
+    assert.notEqual((await prepareCalendarEvent({...request,richmeet:link+'z'},both)).stage,'review');
+    assert.notEqual((await prepareCalendarEvent({...create,richmeet:link},both)).stage,'review');
+    assert.notEqual((await prepareCalendarEvent({...edit,location:'Room 1',richmeet:link},both)).stage,'review');
+    assert.equal((await submitCalendarReview({...kept,zone:'changed'},both)).stage,'changed');
+    original.etag='"new"';
+    assert.equal((await submitCalendarReview(kept,both)).stage,'changed');
+    original.etag=cancel.etag;
+    meetings[0].title='Changed in the meantime';
+    assert.equal((await submitCalendarReview(kept,both)).stage,'changed');
+    meetings[0].title=original.summary;
+    assert.deepEqual(calls,[]);
+    fail='cancel';
+    assert.equal((await submitCalendarReview(kept,both)).stage,'call-unconfirmed');
+    assert.deepEqual(calls.splice(0),['cancel']);
+    fail='running';
+    assert.equal((await submitCalendarReview(kept,both)).stage,'call-running');
+    assert.deepEqual(calls.splice(0),['cancel']);
+    fail='';
+    assert.equal((await submitCalendarReview(kept,both)).stage,'ready');
+    assert.deepEqual(calls.splice(0),['cancel','DELETE']);
+    const moved = {...edit,richmeet:link,start:'2027-03-02T15:00:00Z',end:'2027-03-02T16:00:00Z'};
+    const update = await card(moved);
+    assert.deepEqual(calls,[]);
+    assert.equal((await submitCalendarReview(update,both)).stage,'ready');
+    assert.deepEqual(calls.splice(0),['change','publish','move','PATCH']);
+    fail='move';
+    assert.equal((await submitCalendarReview(update,both)).stage,'rename-only');
+    assert.deepEqual(calls.splice(0),['change','publish','move']);
+    fail='';
+    mode='lost';
+    assert.equal((await submitCalendarReview(kept,both)).stage,'calendar-unconfirmed');
+    assert.deepEqual(calls.splice(0),['cancel','DELETE']);
+    mode='stale';
+    assert.equal((await submitCalendarReview(update,both)).stage,'calendar-failed');
+    assert.deepEqual(calls.splice(0),['change','publish','move','PATCH']);
+    mode='';
+    delete original.location;
+    writes.splice(5);
+    console.log('PASS linked calendar review, Keep, changed call, cancellation, rename and move, partial receipts');
+  }
   const prepared = await prepareCalendarEvent(edit, opts);
   assert.equal(prepared.stage,'review');
   const id = prepared.control.match(/^`brief-calendar ([0-9a-f]{64})`$/)[1];

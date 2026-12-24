@@ -9577,6 +9577,84 @@ def _agent_id_from_response(resp):
     return m.group(1) if m else ""
 
 
+def _terminal_compact_window(model):
+    """Claude Code applies the environment before the model and general windows."""
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    settings = read_json(os.path.join(home, "settings.json")) or {}
+    key = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+    env = settings.get("env")
+    raw = os.environ.get(key) or (env.get(key) if isinstance(env, dict) else None)
+    if isinstance(raw, str):
+        size = re.fullmatch(r"([0-9]+)([km]?)", raw.strip().lower())
+        if size:
+            tokens = int(size[1]) * {"": 1, "k": 1000, "m": 1_000_000}[size[2]]
+            if tokens:
+                return max(100_000, tokens)
+    models = settings.get("modelSettings")
+    options = models.get(model) if isinstance(models, dict) and isinstance(model, str) else None
+    window = options.get("autoCompactWindow") if isinstance(options, dict) else None
+    if window == "auto":
+        return None  # The user chose the provider's adaptive window, no fixed number to compare.
+    for value in (window, settings.get("autoCompactWindow")):
+        if isinstance(value, int) and value >= 100_000:
+            return value
+    return 1_000_000
+
+
+def _early_compaction(payload):
+    """Inspect only the latest boundary. Never include transcript content in the notice."""
+    if (payload.get("source") != "compact" or this_conversation()
+            or os.environ.get("RICHOS_APP_SCOPE") or os.environ.get("RICHOS_APP_STATE")):
+        return ""
+    path = payload.get("transcript_path")
+    if not isinstance(path, str) or not os.path.isabs(path) or not os.path.isfile(path):
+        return ""
+    try:
+        # The summary and hook attachments can follow the boundary. Keep the
+        # read bounded even for a session that has been resumed many times.
+        with open(path, "rb") as transcript:
+            limit = 4 * 1024 * 1024
+            end = transcript.seek(0, os.SEEK_END)
+            transcript.seek(max(0, end - limit))
+            lines = transcript.read(limit).splitlines()
+        model = payload.get("model")
+        before = None
+        for line in reversed(lines):
+            if b"compact_boundary" not in line and (before is None or b'"assistant"' not in line):
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
+                if before is not None:
+                    break
+                if row.get("sessionId") and row["sessionId"] != payload.get("session_id"):
+                    return ""
+                meta = row.get("compactMetadata")
+                if not isinstance(meta, dict) or meta.get("trigger") != "auto":
+                    return ""
+                before = meta.get("preTokens")
+                if type(before) is not int or before <= 0:
+                    return ""
+                if model:
+                    break
+            elif before is not None and row.get("type") == "assistant":
+                message = row.get("message")
+                if isinstance(message, dict) and message.get("model"):
+                    model = message["model"]
+                    break
+        if before is not None:
+            window = _terminal_compact_window(model)
+            if window and window - before > 60_000:
+                return f"Early automatic compaction at {before:,} tokens in a {window:,}-token window."
+    except (OSError, ValueError, RecursionError):
+        pass  # A missing or unreadable transcript must never block SessionStart.
+    return ""
+
+
 def lifecycle(payload, entity):
     """Records the facts the page names. Returns (context_text, notices)."""
     ev = str(payload.get("hook_event_name") or "")
@@ -9628,6 +9706,9 @@ def lifecycle(payload, entity):
         stuck = _new_deletion_lines(sid, failing_deletion_lines())
         if stuck:
             ctx = "\n".join(stuck + ([ctx] if ctx else []))
+        early = _early_compaction(payload)
+        if early:
+            ctx = "\n".join(filter(None, (early, ctx)))
     elif ev == "SessionEnd":
         record_session_end(sid, str(payload.get("reason") or "SessionEnd"))
         release_session_holds(sid)
