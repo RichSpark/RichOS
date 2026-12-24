@@ -47,7 +47,8 @@ export async function changeCall(r, before, meeting = client) {
           Date.parse(result.end) !== Date.parse(r.end)) return renamed ? 'rename-only' : 'call-unconfirmed';
     }
     return 'done';
-  } catch {
+  } catch (error) {
+    if (r.action === 'cancel' && error?.code === 'RICHMEET_IN_PROGRESS') return 'call-running';
     // A lost reply is not proof that a write failed.
     return renamed ? 'rename-only' : 'call-unconfirmed';
   }

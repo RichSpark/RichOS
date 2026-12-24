@@ -7533,6 +7533,8 @@ module.exports = [
   {"s": "I left the calendar event alone. Check the call time before updating the calendar.", "c": "ACTIONABLE", "why": "Use the conversation to have Rich verify the call or opening and finish any pending calendar change.", "control": "#input", "fixture": null},
   {"s": "Renamed the RichMeet call to", "c": "FRAGMENT", "why": "Part of a receipt naming the call or calendar to check."},
   {"s": "RichMeet didn’t confirm the change.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},
+  {"s": "I left the calendar event alone. You can end the call on the host page.", "c": "ACTIONABLE", "why": "Ask Rich to open the host page for the current call.", "control": "#input", "fixture": null},
+  {"s": "The RichMeet call is still in progress.", "c": "INFORMATIONAL", "why": "Reports why RichMeet refused cancellation."},
   {"s": "The RichMeet call and calendar event are unchanged.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},
   {"s": "The RichMeet call is canceled.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},
   {"s": "The RichMeet call is canceled. Its guest link no longer works.", "c": "INFORMATIONAL", "why": "Explains the joint approval or reports which changes were confirmed for the call and calendar."},

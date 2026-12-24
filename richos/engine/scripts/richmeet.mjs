@@ -58,7 +58,8 @@ async function request(action, data) {
   })
   if (!response.ok) {
     if (action === 'cancel' && response.status === 409)
-      throw new Refusal('The meeting is in progress. End it from the host page.')
+      throw Object.assign(new Refusal('The meeting is in progress. End it from the host page.'),
+        {code:'RICHMEET_IN_PROGRESS'})
     const limits = new Map([
       ['claims','This network has reached today’s new host limit. Try again after midnight UTC.'],
       ['daily','The daily request limit has been reached. Try again after midnight UTC.'],

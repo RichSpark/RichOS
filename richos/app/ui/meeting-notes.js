@@ -1766,6 +1766,9 @@
       } else if (linked && stage === "call-conflict") {
         lead("Your RichMeet opening has unsaved changes.");
         state = "The call and calendar event are unchanged. Review the opening first.";
+      } else if (linked && stage === "call-running") {
+        lead("The RichMeet call is still in progress.");
+        state = "I left the calendar event alone. You can end the call on the host page.";
       } else if (linked && stage === "call-unconfirmed") {
         lead("RichMeet didn’t confirm the change.");
         state = "I left the calendar event alone. Check the call before trying again.";

@@ -294,6 +294,7 @@ try {
     const both = {...opts, meeting:async (op, input)=>{
       if (op === 'list') return {meetings};
       calls.push(op);
+      if (op === 'cancel' && fail === 'running') throw Object.assign(Error(),{code:'RICHMEET_IN_PROGRESS'});
       if (op === fail) throw Error('offline');
       if (op === 'change') return {reference:'draft',browserDraft:false};
       if (op === 'publish') return {link};
@@ -326,6 +327,9 @@ try {
     assert.deepEqual(calls,[]);
     fail='cancel';
     assert.equal((await submitCalendarReview(kept,both)).stage,'call-unconfirmed');
+    assert.deepEqual(calls.splice(0),['cancel']);
+    fail='running';
+    assert.equal((await submitCalendarReview(kept,both)).stage,'call-running');
     assert.deepEqual(calls.splice(0),['cancel']);
     fail='';
     assert.equal((await submitCalendarReview(kept,both)).stage,'ready');

@@ -1998,6 +1998,7 @@ async function main() {
     for (const [stage,detail,kind="cancel"] of [
       ["ready","The RichMeet call is canceled."],
       ["call-unconfirmed","I left the calendar event alone."],
+      ["call-running","The RichMeet call is still in progress."],
       ["calendar-failed","The calendar change failed."],
       ["calendar-unconfirmed","I couldn’t confirm the calendar change."],
       ["uncertain","Check the RichMeet call and Google Calendar"],
