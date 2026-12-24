@@ -302,11 +302,11 @@ export async function meeting(action, input, send = request, open = invoke, prev
       const requested = updateRequest(input)
       const {meetings} = await client('list',{})
       check(meetings.length,'No active meetings on this Mac.')
-      const matches = meetings.filter(requested.fits)
+      const matches = matchingCalls(meetings,requested.match)
       if (matches.length !== 1) {
         mark('candidates')
         const candidates = matches.length ? matches : meetings
-        return {stage:'candidates',meetings:candidates.map(({reference,title,guests,start,end})=>
+        return {stage:'candidates',matched:matches.length>0,meetings:candidates.map(({reference,title,guests,start,end})=>
           ({reference,title,guests,start,end}))}
       }
       const [call] = matches
@@ -343,30 +343,36 @@ export async function meeting(action, input, send = request, open = invoke, prev
   }
 }
 
-// Compare meaningful whole words, keeping each guest separate. A name can
-// be recorded only in the title, or supplied more fully than it was booked.
 const generic = new Set(['call','meeting','video','my','our','the','with','for'])
-function words(value) {
+function normalized(value) {
   const folded = value.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'')
     .replace(/['’]s(?![\p{L}\p{N}])/gu,'').replace(/['’‘ʼ]/gu,'')
-  return new Set((folded.match(/[\p{L}\p{N}]+/gu) ?? []).filter(word=>!generic.has(word)))
+  return (folded.match(/[\p{L}\p{N}]+/gu) ?? []).join(' ')
 }
-const includesWords = (full,part) => [...part].every(word=>full.has(word))
 
-function callMatcher(match) {
+function matchingCalls(meetings,match) {
   const link = match.link?.trim().replace(/^https:\/\//i,'')
-  const clues = [match.title,match.guest].filter(Boolean).map(words).filter(set=>set.size)
-  return row => {
-    if (link !== undefined && 'https://'+link !== row.link) return false
-    if (match.reference && match.reference !== row.reference) return false
-    if (!clues.length) return !!(link || match.reference) || !Object.keys(match).length
-    const names = (row.guests ?? []).map(words).filter(set=>set.size)
-    const title = words(row.title ?? '')
-    // A short title repeating a guest's first name must not override a
-    // conflicting surname. Prefer the fuller record for that comparison.
-    if (title.size && !names.some(name=>includesWords(name,title))) names.push(title)
-    return clues.every(clue=>names.some(name=>includesWords(name,clue) || includesWords(clue,name)))
-  }
+  const eligible = meetings.filter(row=>
+    (link === undefined || 'https://'+link === row.link) &&
+    (!match.reference || match.reference === row.reference))
+  const clues = [match.title,match.guest].filter(Boolean).map(normalized)
+  if (!clues.length) return eligible
+  if (clues.includes('')) return []
+
+  // Even "Video call" can be the exact title. Require every supplied
+  // clue to match a full field before giving these calls priority.
+  const rows = eligible.map(call=>({call,fields:[call.title ?? '',...(call.guests ?? [])].map(normalized)}))
+  const exact = rows.filter(({fields})=>clues.every(clue=>fields.includes(clue)))
+  if (exact.length) return exact.map(row=>row.call)
+
+  // The user can mix a title and names in one clue. All meaningful words
+  // must be present on the same call, including any supplied surname.
+  const required = clues.join(' ').split(' ').filter(word=>!generic.has(word))
+  if (!required.length) return []
+  return rows.filter(({fields})=>{
+    const words = new Set(fields.join(' ').split(' '))
+    return required.every(word=>words.has(word))
+  }).map(row=>row.call)
 }
 
 function updateRequest(input) {
@@ -399,7 +405,7 @@ function updateRequest(input) {
     }
     check(changes.title || changes.start,'Supply a new title, start and end or cancel.')
   }
-  return {fits:callMatcher(match),changes,onlyCall}
+  return {match,changes,onlyCall}
 }
 
 async function update(call,{changes,onlyCall},client,dir,options,mark) {

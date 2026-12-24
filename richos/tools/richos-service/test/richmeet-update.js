@@ -40,9 +40,10 @@ function fixture(vendor, {days=2, crowded=false, guests=[], organizer=true, writ
   const record = {id:'one',link,title:'Planning',host:'Taylor',guests:['Lee Park'],start:iso(start),final:end};
   write(path.join(dir,reference),record);
   const read = ()=>JSON.parse(fs.readFileSync(path.join(dir,reference)));
-  const writes = [], ranges = [], active = ['one'];
+  const attempts = [], writes = [], ranges = [], active = ['one'];
   const send = async (op,data)=>{
     if (op === 'list') return {active};
+    attempts.push([op,data.id]);
     assert.equal(data.id,'one');
     if (op === 'details') return {version:2,final:read().final,draft,
       cards:{host:{name:record.host,title:read().title},a:{name:'Lee Park'}}};
@@ -113,7 +114,7 @@ function fixture(vendor, {days=2, crowded=false, guests=[], organizer=true, writ
     return JSON.parse(fs.readFileSync(file));
   };
   const press = row=>submitCalendarReview(row,{backend,http,meeting:client});
-  return {update,review,press,writes,ranges,read,record,dir,active};
+  return {update,review,press,attempts,writes,ranges,read,record,dir,active};
 }
 
 for (const vendor of ['google','outlook','apple']) test(vendor+' prepares a linked card and waits for approval',async()=>{
@@ -171,7 +172,8 @@ test('intersect clues, exclude inactive calls and ask on ambiguity',async()=>{
   assert.equal(result.stage,'candidates');
   assert.deepEqual(result.meetings.map(m=>m.title).sort(),['Planning','Review']);
   const miss = await f.update({match:{guest:'Sam',title:'Planning'},cancel:true});
-  assert.deepEqual(miss,result);
+  assert.equal(result.matched,true);
+  assert.deepEqual(miss,{...result,matched:false});
   assert.deepEqual(f.writes,[]);
   f.active.pop();
   assert.equal((await f.update({match:{title:'planning',guest:'Lee'},title:'New'})).meeting.title,'New');
@@ -179,8 +181,6 @@ test('intersect clues, exclude inactive calls and ask on ambiguity',async()=>{
 });
 
 for (const [match,record] of [
-  [{guest:'Lee Park'},{guests:['Lee']}],
-  [{guest:'Lee Park'},{title:'Lee: planning',guests:['Lee']}],
   [{title:'the Acme call'},{title:'Acme: kickoff'}],
   [{title:'budget'},{title:'Budget, hiring'}],
   [{title:'Planning video meeting'},{}],
@@ -205,6 +205,7 @@ test('unmatched clues return even a sole active call without acting on it',async
     {link:link+'x'},{reference:'b'.repeat(32)},{title:'!!!'}]) {
     const result = await f.update({match,cancel:true});
     assert.equal(result.stage,'candidates',JSON.stringify(match));
+    assert.equal(result.matched,false);
     assert.deepEqual(result.meetings.map(m=>m.reference),[reference]);
   }
   f.active.length = 0;
@@ -223,8 +224,57 @@ test('word matching returns only the fitting candidates, including title-only gu
   }
   const r = await f.update({match:{guest:'lee'},cancel:true});
   assert.equal(r.stage,'candidates');
+  assert.equal(r.matched,true);
   assert.deepEqual(r.meetings.map(m=>m.title).sort(),['Lee: catch-up','Planning']);
   assert.deepEqual(f.writes,[]);
+});
+
+// For a unique match the first call has a linked event. Inspect the
+// unsubmitted review. A miss must be safe even without a calendar.
+const sam = 'Sam Jones', lee = 'Lee Park';
+const budget = ['Quarterly budget review',sam], review = ['Review',lee];
+const company = [['Catch-up',lee],['Acme',sam]];
+for (const [label,calls,match,expected,change={cancel:true}] of [
+  ['separate title and guest',[budget,review],{title:'budget review',guest:'Sam'},'review'],
+  ['guest in title clue',[budget,review],{title:'budget review with Sam'},'review'],
+  ['unmatched word and shared guest',[[budget[0],lee],review],{title:'budget review session',guest:'Lee'},'miss'],
+  ['guest and company on different calls',company,{guest:'Lee from Acme'},'miss'],
+  ['move with guest and company on different calls',company,{guest:'Lee from Acme'},'miss',move],
+  ['contradictory guest',[['Planning',lee]],{title:'my planning call with Sam'},'miss'],
+  ['missing part of title',[['Planning',lee]],{title:'Budget planning'},'miss'],
+  ['full title before shorter neighbor',[['Budget planning',sam],['Planning',lee]],{title:'Budget planning'},'review'],
+  ['generic title',[['Video call',lee],['Planning',sam]],{title:'Video call'},'review'],
+  ['surname missing',[['Planning','Lee']],{guest:lee},'miss'],
+  ['surname missing in both fields',[['Lee: planning','Lee']],{guest:lee},'miss'],
+  ['normalized title before longer title',[['Búdget: planning',sam],['Budget planning weekly',lee]],{title:'Budget PLANNING'},'review'],
+  ['exact guest before longer guest',[['Budget','Lee'],['Planning',lee]],{guest:'Lee'},'review'],
+  ['exact title with contradictory guest',[['Planning',lee],['Other',sam]],{title:'Planning',guest:'Sam'},'miss'],
+  ['exact ties exclude partial matches',[['Review',sam],review,['Budget review',lee]],{title:'review'},'tie'],
+]) test('selection: '+label,async()=>{
+  const f = fixture(expected==='review' ? 'google' : undefined);
+  const records = calls.map(([title,guest],i)=>{
+    const ref = 'abc'[i].repeat(32);
+    const id = ['one','two','three'][i];
+    const file = path.join(f.dir,ref);
+    const row = {...f.record,id,title,guests:[guest],link:i ? link.slice(0,-1)+'abc'[i] : link};
+    if (i) f.active.push(id);
+    write(file,row);
+    return {file,row,ref};
+  });
+  const result = await f.update({match,...change});
+  assert.deepEqual(f.attempts,[]);
+  assert.deepEqual(f.writes,[]);
+  for (const {file,row} of records) assert.deepEqual(JSON.parse(fs.readFileSync(file)),row);
+  if (expected==='review') {
+    assert.equal(result.reference,reference);
+    assert.equal(f.review(result).request.richmeet,link);
+  } else {
+    assert.equal(result.stage,'candidates');
+    assert.equal(result.matched,expected==='tie');
+    const candidates = expected==='tie' ? records.slice(0,2) : records;
+    assert.deepEqual(result.meetings.map(m=>m.reference).sort(),candidates.map(r=>r.ref));
+    assert.deepEqual(f.ranges,[]);
+  }
 });
 
 test('refuse running cancellation and preserve the call',async()=>{
