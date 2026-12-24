@@ -180,7 +180,7 @@ class AnswerAfterTheSend(unittest.TestCase):
 
     def ask(self, rows, thread, sent=1000):
         w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
-        w.a, w.vm, w.thread, w.new = SimpleNamespace(turn_within=0.05), 'offline', thread, not thread
+        w.a, w.vm, w.thread, w.new = SimpleNamespace(turn_within=0.05, model=None), 'offline', thread, not thread
         w.type_into, w.shot, w.processes, w.clock = Mock(), Mock(), Mock(), Mock(return_value=sent)
         w.ledger_rows = lambda: [r for r in rows if r['at'] < sent] if not w.type_into.called else rows
         with patch.object(update.engine_update.new_user, 'command'), patch.object(update.time, 'sleep'):
@@ -284,9 +284,12 @@ class Approval(unittest.TestCase):
 
     def test_now_checks_the_guest_clock_and_supports_a_retry(self):
         item = {'call_now': 'Priya Nair', 'link': 'now'}
-        for wrong in ({'end_at': 86400000}, {'end_at': 1000000}, {'end_at': None}, {'start_at': 1000001}):
+        for wrong in ({'end_at': 86400000}, {'end_at': 1000000}, {'end_at': None}, {'start_at': 1061000}):
             with self.subTest(wrong=wrong), self.assertRaises(walk.NotApproved):
                 self.walk('', [LINK], [1], details={**self.NOW, **wrong}).step(1, item)
+        # 11:33:45 written as 11:34 (nightly .174, 2026-12-23) is right now.
+        rounded = {**self.NOW, 'start_at': 1015000, 'end_at': 1015000 + 6 * 3600000}
+        self.assertTrue(self.walk('', [LINK], [1], details=rounded).step(1, item)['same_link'])
         w = self.walk('', [LINK], [(1, None), 1], details={**self.NOW, 'start_at': 1000000})
         self.assertTrue(w.step(1, item)['same_link'])
         self.assertEqual(w.welcome['host'], 'A Taylor')
@@ -828,7 +831,7 @@ class UsedRichMeet(unittest.TestCase):
 
     def walk(self, *calls):
         w = update.NightlyUpdateWalk.__new__(update.NightlyUpdateWalk)
-        w.a, w.shot, w.out, w.pull_projects = SimpleNamespace(turn_within=-1), Mock(), self.folder.parent, Mock()
+        w.a, w.shot, w.out, w.pull_projects = SimpleNamespace(turn_within=-1, model=None), Mock(), self.folder.parent, Mock()
         w.calls = [(where, self.ASK, sent * 1000, ['ledger:thr:' + turn]) for where, sent, turn in calls]
         return w
 
@@ -1053,6 +1056,23 @@ class InTheApp(unittest.TestCase):
             with patch.object(walk.time, 'monotonic', side_effect=[0, 21]), self.assertRaisesRegex(walk.StepFailed, 'not on screen'):
                 w.press_in_app({'press': 'Open RichBrief settings', 'shows': 'Calendar'})
 
+    def test_a_tab_comes_to_the_front_only_when_safari_has_it(self):
+        w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
+        w.vm, w.links = 'offline', {'now': 'https://meet.richos.ceo/dana/tg5b4-7kf9mw'}
+        page = [{'role': 'AXStaticText', 'value': 'Priya Nair'}]
+        w.safari, w.look = Mock(return_value=page), Mock(return_value=(page, ['AXStaticText: Priya Nair']))
+        with patch.object(walk.time, 'sleep'), patch.object(walk, 'guest', return_value='front') as asked:
+            self.assertEqual(w.tab({'tab': 'now', 'shows': 'Priya', 'shot': 'x'})['page'], ['AXStaticText: Priya Nair'])
+            self.assertIn(w.links['now'], asked.call_args[0][1])
+            w.tab({'tab': 'host', 'shows': 'Priya', 'shot': 'x'})
+            self.assertIn(walk.HOST_PAGE, asked.call_args[0][1])
+            with patch.object(walk.time, 'monotonic', side_effect=[0, 46]), self.assertRaisesRegex(walk.StepFailed, 'does not show "Lena"'):
+                w.tab({'tab': 'host', 'shows': 'Lena', 'shot': 'x'})
+            asked.return_value = 'none'
+            self.assertRaisesRegex(walk.StepFailed, 'no tab open on "host"', w.tab, {'tab': 'host', 'shows': 'Priya', 'shot': 'x'})
+        self.assertEqual(Plan.problems(self, [{'tab': 'host', 'shows': 'a', 'shot': 'b'}]), [])
+        self.assertIn('no earlier step publishes', Plan.problems(self, [{'tab': 'now', 'shows': 'a', 'shot': 'b'}])[0])
+
     def test_leave_must_take_the_guest_out(self):
         w = walk.RichMeetWalk.__new__(walk.RichMeetWalk)
         w.ax = Mock()
@@ -1067,6 +1087,37 @@ class InTheApp(unittest.TestCase):
         self.assertEqual(problems, [])
         for bad in ({'press': 'A'}, {'dark': 'yes'}, {'job': 'x', 'clear_within': 0}, {'job': 'x', 'clear_within': True}):
             self.assertTrue(Plan.problems(self, [bad]), bad)
+
+
+class Model(unittest.TestCase):
+    def test_a_process_or_a_reply_of_another_model_is_seen(self):
+        model = walk.app_model
+        ps = ['claude --agent rich-skills:rich --model opus', 'claude --agent rich-skills:stu --model fable', 'claude --model claude-haiku-5-5']
+        self.assertEqual(model.started_on_another(ps, 'opus'), [ps[1]])
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn('no reply', model.problem(tmp, 'opus')[1])
+            record = Path(tmp) / 'a.jsonl'
+            line = lambda name, n: json.dumps({'message': {'model': name, 'id': n}}) + '\n'
+            record.write_text(line('claude-opus-5-6', 'x') * 2 + line('<synthetic>', 'y'))
+            self.assertEqual(model.problem(tmp, 'opus'), ({'claude-opus-5-6': 1}, None))
+            record.write_text(record.read_text() + line('claude-fable-5-2', 'z'))
+            self.assertIn('Fable answered', model.problem(tmp, 'opus')[1])
+            self.assertIsNone(model.problem(tmp, 'fable')[1])
+
+    def test_the_app_is_reopened_after_the_choice_is_saved_and_a_session_kept_on_another_model_fails(self):
+        model, w, reopened = walk.app_model, SimpleNamespace(vm='offline', data='/d', ax=Mock(), shot=Mock(), ax_key_escape=Mock()), Mock()
+        ps = ['claude --agent rich-skills:rich --model opus']
+
+        def guest(vm, command, *rest):
+            return '\n'.join(ps) if command.startswith('ps') else json.dumps({'rich_model': 'opus', 'stu_model': 'opus'})
+        with patch.object(model, 'guest', side_effect=guest), patch.object(model.time, 'sleep'):
+            self.assertEqual(model.choose(w, 'opus', reopened)['processes'], 1)
+            reopened.assert_called_once_with()
+            ps.append('claude --agent rich-skills:rich --model fable')
+            with patch.object(model.time, 'monotonic', side_effect=[0, 61]), self.assertRaisesRegex(RuntimeError, '1 of 2'):
+                model.started('offline', 'opus')
+            ps.clear()  # the reopened app starts none before it needs one
+            self.assertEqual(model.started('offline', 'opus', 0), 0)
 
 
 class SafariQuit(unittest.TestCase):
