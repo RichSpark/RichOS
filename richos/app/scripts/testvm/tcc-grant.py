@@ -4,7 +4,8 @@
   tcc-grant.py APP --service ScreenCapture [--service Accessibility ...] [--dry-run]
 
 APP is an app bundle in the guest. Each --service is a TCC service without its kTCCService prefix
-(ScreenCapture, Accessibility, PostEvent, ListenEvent, Microphone). The app's bundle identifier and
+(ScreenCapture, Accessibility, PostEvent, ListenEvent, Microphone, Calendar). Calendar means full
+event access on macOS 14 and later and goes only to the guest user's database. The bundle identifier and
 its code signature's designated requirement are read from the bundle (codesign, csreq), and one row
 per service is written to the guest's system TCC database and, when it exists, the user's, the way
 System Settings records a switch turned on; tccd is then restarted so the grant is read. Prints one
@@ -21,7 +22,7 @@ It refuses to write anywhere but a virtual machine (kern.hv_vmm_present), becaus
 database is a person's. --dry-run reads the app and prints what would be written, writing nothing.
 Exit 2 with a sentence for a missing app, an unsigned app, an unknown service or a host; exit 1 when
 a write was refused (sudo or the database), when tccd could not be restarted after the write, or when
-the microphone is asked for and the user's database (where macOS reads it) does not exist.
+the microphone or calendar is asked for and the user's database does not exist.
 """
 import argparse
 import json
@@ -31,11 +32,11 @@ import subprocess
 import sys
 import tempfile
 
-SERVICES = ('ScreenCapture', 'Accessibility', 'PostEvent', 'ListenEvent', 'Microphone')
+SERVICES = ('ScreenCapture', 'Accessibility', 'PostEvent', 'ListenEvent', 'Microphone', 'Calendar')
 SYSTEM_DB = '/Library/Application Support/com.apple.TCC/TCC.db'
 USER_DB = os.path.expanduser('~/Library/Application Support/com.apple.TCC/TCC.db')
 # Services macOS reads from the user's own database (voice-walk.py writes the microphone there).
-USER_SERVICES = ('Microphone',)
+USER_SERVICES = ('Microphone', 'Calendar')
 
 
 def say(text):
@@ -86,15 +87,20 @@ def main(argv=None):
     if vm != '1':
         say('this is not a virtual machine (kern.hv_vmm_present is %r): a host privacy database is a person\'s, nothing was written' % vm)
         return 2
-    if any(s in USER_SERVICES for s in a.service) and not os.path.isfile(USER_DB):
-        say('%s is read from the user database and %s does not exist, so no grant was written' % (', '.join(USER_SERVICES), USER_DB))
+    required = [s for s in a.service if s in USER_SERVICES]
+    if required and not os.path.isfile(USER_DB):
+        say('%s requires the user database and %s does not exist, so no grant was written' % (', '.join(required), USER_DB))
         return 1
     databases = [SYSTEM_DB] + ([USER_DB] if os.path.isfile(USER_DB) else [])
     for service in a.service:
+        # macOS 14 introduced write-only and full access for the same
+        # Calendar service. Do not submit a pre-migration version 1 grant.
+        version = 2 if service == 'Calendar' else 1
         sql = ("INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,"
                "indirect_object_identifier_type,indirect_object_identifier,flags,last_modified) VALUES "
-               "('kTCCService%s','%s',0,2,3,1,X'%s',0,'UNUSED',0,strftime('%%s','now'));" % (service, ident, blob))
-        for db in databases:
+               "('kTCCService%s','%s',0,2,3,%d,X'%s',0,'UNUSED',0,strftime('%%s','now'));" %
+               (service, ident.replace("'", "''"), version, blob))
+        for db in ([USER_DB] if service == 'Calendar' else databases):
             r = subprocess.run(['sudo', '-n', '/usr/bin/sqlite3', '-cmd', '.timeout 5000', db, sql], capture_output=True, text=True)
             if r.returncode:
                 say('writing %s to %s was refused: %s' % (service, db, (r.stderr or r.stdout).strip()[:300]))
