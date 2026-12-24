@@ -2,6 +2,17 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.17-nightly.20261224.176
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261224.176)
+
+- Improved what Rich says after he renames a RichMeet call that isn't in your calendar: he tells you nobody has been notified and no longer brings up a calendar you didn't ask about
+- Improved the calendar card when you press Keep event instead of canceling a RichMeet call: it now says you kept the event and don't need to send a cancellation
+- Fixed RichOS asking for your microphone just to play the splash screen's sound or a notification sound, which could happen when your sound plays through a device that also has a microphone, such as some headsets
+- Fixed macOS calling RichOS "incoming" when it asked for a permission, such as the microphone, after RichOS restarted for an update; it now says RichOS, starting with the next update after this one
+- Fixed the first line of a paragraph under a list item in Rich's answers starting further to the right than the lines below it
+- [technical] Added recent RichMeet actions to RichDoctor's reports, such as creating, moving or opening a call, with how each one ended, the kind of failure and how long it took; they go back seven days at most and leave out names, links and titles
+
 ## 1.3.17-nightly.20261224.175
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261224.175)
