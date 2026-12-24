@@ -222,6 +222,14 @@ try {
     globalThis.fetch = async () => new Response(null,{status:429,headers:{'X-RichMeet-Limit':'claims'}})
     const fresh = await meeting('prepare',spec)
     await assert.rejects(meeting('publish',{reference:fresh.reference,approved:true}),/new host limit\. Try again after midnight UTC\./)
+    const approved = {reference:fresh.reference,approved:true}
+    await meeting('publish',approved,async step=>({
+      claim:{},create:{id:'live'},publish:{path:'/example/wwwww-qqqqqq'}
+    })[step])
+    globalThis.fetch = async () => new Response(null,{status:409})
+    await assert.rejects(meeting('cancel',approved),{
+      code:'RICHMEET_IN_PROGRESS',message:'The meeting is in progress. End it from the host page.'
+    })
   } finally {
     globalThis.fetch = original.fetch
     childProcess.execFileSync = original.exec
