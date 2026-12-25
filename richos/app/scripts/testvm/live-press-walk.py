@@ -18,6 +18,9 @@ STEPS
   new-plain      --clicks (10) clicks on "New chat" beside the company. Each must show one empty
                  new chat, and the next message must be the first of a chat of its own
   new-pinned     the same with a pinned chat above, which is the one that is working
+  new-working    the same as new-plain, each click as its chat's row turns to "Working". A click counts only
+                 when the pictures of the sidebar show the mark there before the button came up, and the
+                 row without it at most half a second before the button went down; they are kept
   new-technical  the same in Technical view, where a working chat's row grows a line
   others         one click each, three times, on: another chat in the list, a chat's actions, Output, a
                  file's actions in it, Settings, Add another Claude account and its Cancel and a call under
@@ -27,6 +30,7 @@ STEPS
                  conversation's scrollbar, from the strip under the conversation up into the text and on
                  the sidebar's divider. The answer must go on, on
                  screen, while the button is down
+  strip          only the third of these, three times, the button resting 5 seconds in the text
   companies      a RichBrief finding is open in a chat of the first company: a chat of the second
                  shows nothing of it, and it is still the first one's when he comes back
   marks          how long after the message was received, and after the answer ended, the row in the
@@ -64,7 +68,7 @@ from relaunch import guest, quit_app, relaunch  # noqa: E402
 
 RETURN_KEY = '36'
 ESCAPE_KEY = '53'
-STEPS = ['new-plain', 'new-pinned', 'new-technical', 'others', 'keep-alive', 'hold', 'companies', 'marks', 'escape', 'fresh']
+STEPS = ['new-plain', 'new-pinned', 'new-technical', 'others', 'keep-alive', 'hold', 'companies', 'marks', 'escape', 'fresh', 'new-working', 'strip']
 SECOND = ('harborview', 'Harborview Lamps')
 FINDING = 'The decision and your draft use different dates.'
 FINDING_WORDS = 'We agreed on March 14 for the shelf delivery.'
@@ -74,6 +78,7 @@ ON_TIME_MS = 50  # a press later than this after its moment is made and judged, 
 # screen several times within about a second (the row, the title, the files), its start at once.
 MOMENTS = [('completed', 0.0), ('prompt', 0.0), ('completed', 1.0), ('prompt', 0.1), ('completed', 0.3),
            ('prompt', 0.3), ('completed', 0.05), ('prompt', 0.6), ('completed', 0.7), ('prompt', 0.03)]
+WORKING_MOMENTS = [('prompt', d) for d in (0.05, 0.1, 0.0, 0.15)]
 
 
 def load(name, file):
@@ -135,6 +140,26 @@ def big_changes(folder, least=100):
     return times
 
 
+def mark_at_click(folder, box, down, up):
+    """Whether the "Working" mark stood in a chat's row as the button was pressed: the last picture without its
+    gold sign, the first with it and what that says about a click from DOWN to UP. FOLDER holds pictures
+    named by the instant they were begun, so one was taken by the time the next began. BOX is the
+    row's right half within them. The row's own paper grain holds some such pixels: the mark is 40 more
+    than the first picture has."""
+    before = seen = by = grain = None
+    names = sorted(Path(folder).glob('*.png'), key=lambda f: int(f.stem))
+    for n, path in enumerate(names):
+        picture = qaimg.load(str(path))
+        gold = sum(p[0] - p[2] > 55 for p in (picture.at(x, y) for y in range(box[1], box[3]) for x in range(box[0], box[2])))
+        grain = gold if grain is None else grain
+        if gold >= grain + 40:
+            seen, by = int(path.stem), int(names[n + 1].stem) if n + 1 < len(names) else None
+            break
+        before = int(path.stem)
+    there = None not in (before, seen, by) and by <= up and before >= down - 500
+    return {'without_ms': before, 'seen_ms': seen, 'seen_by_ms': by, 'there': there}
+
+
 def mark_times(changes, prompt, completed):
     """How long after its message the mark came and how long after the answer's end it went: two different
     changes, the first nearer to the message than to the end."""
@@ -148,20 +173,25 @@ SELECTED = ((172, 205, 240), (52, 86, 128))  # the selection's color, light and 
 
 def held_pictures(folder, down, up):
     """What the pictures of a held button say: how many pixels of the conversation wear the selection's color
-    just before it comes up, and the length of the scrollbar's handle early and late in the hold. The
-    handle gets shorter as the conversation grows, wherever the user has scrolled to."""
-    names = sorted((f for f in Path(folder).glob('*.jpg') if down + 500 <= int(f.stem) <= up - 250), key=lambda f: int(f.stem))
-    if len(names) < 4:
-        return {'selected_pixels': None, 'handle': None}
+    at most, how long after the press that color was last seen (the app can drop a selection while text
+    arrives) and the length of the scrollbar's handle early and late in the hold. The handle gets
+    shorter as the conversation grows, wherever the user has scrolled to."""
+    names = sorted((f for f in Path(folder).glob('*.jpg') if down <= int(f.stem) <= up - 250), key=lambda f: int(f.stem))
+    late = [f for f in names if int(f.stem) >= down + 500]
+    if len(late) < 4:
+        return {'selected_pixels': None, 'selected_until_ms': None, 'handle': None}
 
     def handle(picture):
         column = [sum(picture.at(1533, y)) // 3 for y in range(160, 762)]
         usual = sorted(column)[len(column) // 2]
         return sum(abs(v - usual) > 35 for v in column)
-    last = qaimg.load(str(names[-1]))
-    marked = sum(any(max(abs(a - b) for a, b in zip(last.at(x, y), color)) < 22 for color in SELECTED)
-                 for y in range(160, 730, 3) for x in range(630, 1390, 3))
-    return {'selected_pixels': marked * 9, 'handle': [handle(qaimg.load(str(names[0]))), handle(last)]}
+
+    def marked(picture):
+        return 36 * sum(any(max(abs(a - b) for a, b in zip(picture.at(x, y), color)) < 22 for color in SELECTED)
+                        for y in range(160, 730, 6) for x in range(630, 1390, 6))
+    seen = {f: marked(qaimg.load(str(f))) for f in names}
+    return {'selected_pixels': max(seen.values()), 'selected_until_ms': max((int(f.stem) - down for f in names if seen[f] > 10000), default=None),
+            'handle': [handle(qaimg.load(str(late[0]))), handle(qaimg.load(str(late[-1])))]}
 
 
 def same_panel(picture, control, box=(620, 240, 1290, 440)):
@@ -387,21 +417,34 @@ class LivePressWalk(conversation.ConversationWalk):
         self.asked = getattr(self, 'asked', 10) + 1
         return 'What is %d plus %d? Just the number.' % (self.asked, self.asked)
 
-    def new_chats(self, kind, pinned=None):
+    def new_chats(self, kind, pinned=None, moments=MOMENTS):
         self.aim = self.steady(pinned) if pinned else 0
         self.open_new()
         counted, tries = 0, 0
         while counted < self.a.clicks:
-            on, delay = MOMENTS[counted % len(MOMENTS)]
+            on, delay = moments[counted % len(moments)]
             tries += 1
-            if tries > self.a.clicks + 8:
+            if tries > self.a.clicks + (20 if kind == 'working' else 8):
                 raise StepFailed('%d of %d clicks on time in %d tries' % (counted, self.a.clicks, tries - 1))
             if pinned:
                 self.open_chat(pinned)
             sent, text = self.clock(), self.sum()
-            out = self.arm([self.plus()], on, delay, message=text, since=sent)
+            place, extra = None, ()
+            if kind == 'working':
+                place = self.nodes('--title', 'New chat', '--role', 'AXButton', '--first')[0]
+                corner = round(place['x']) - 20, round(place['y']) - 50
+                extra = '--region', '%d,%d,%d,%d' % (*corner, place['w'] + 30, 150)
+            out = self.arm([self.plus()], on, delay, *extra, message=text, since=sent)
             self.send(text)
-            row = self.judged(out, 'new-' + kind, (on, delay), self.new_open, self.new_wrong)
+            row = self.judged(out, 'new-' + kind, (on, delay), self.new_open, self.new_wrong, keep=kind == 'working')
+            if place:
+                left, top = round(place['x']) - corner[0], round(place['y']) - corner[1]
+                row['mark_box'] = left + round(place['w'] / 2), top + 3, left + round(place['w']), top + round(place['h']) - 3
+                row['mark'] = mark_at_click(self.out / row['frames_kept'], row['mark_box'], row['down_ms'], row['up_ms'])
+                row['on_time'] = row['mark']['there']  # the mark is the moment, however late after the message's row
+                (self.out / 'presses.json').write_text(json.dumps(self.presses, indent=2) + '\n')
+                print('  "Working" seen %s ms after the button went down%s' % (
+                    row['mark']['seen_ms'] and row['mark']['seen_ms'] - row['down_ms'], '' if row['on_time'] else ': NOT COUNTED'), flush=True)
             counted += row['on_time']
             if not row['acted']:
                 self.open_new()
@@ -422,6 +465,9 @@ class LivePressWalk(conversation.ConversationWalk):
 
     def new_plain(self):
         self.new_chats('plain')
+
+    def new_working(self):
+        self.new_chats('working', moments=WORKING_MOMENTS)
 
     def new_pinned(self):
         self.open_new()
@@ -613,13 +659,13 @@ class LivePressWalk(conversation.ConversationWalk):
                   and not (log['y'] + log['h'] <= n['y'] and len(str(n.get('value') or '')) < 40)]  # not the words under it
         return {'top': min(n['y'] for n in inside), 'bottom': max(n['y'] + n['h'] for n in inside), 'edge': log['y'] + log['h']}
 
-    def held(self, label, points, took_effect):
-        """The button held for 7 seconds over POINTS while an answer arrives: the conversation must grow
+    def held(self, label, points, took_effect, rest=7):
+        """The button held for REST seconds over POINTS while an answer arrives: the conversation must grow
         meanwhile, and TOOK_EFFECT(row) must say that the drag did what such a drag does."""
         sent, text = self.clock(), self.long('the history of street lamps') + ' Make it 900 words this time.'
         self.send(text)
         was = self.value('--title', 'Left navigation width')
-        out = self.arm(points(), 'text', 0.3, '--nth', 15, '--rest', 7, message=text, since=sent)
+        out = self.arm(points(), 'text', 0.3, '--nth', 15, '--rest', rest, message=text, since=sent)
         ahead, seen, end = self.clock() - time.time() * 1000, [], time.monotonic() + self.a.within
         while time.monotonic() < end and '"down_ms"' not in guest(self.vm, 'cat %s.json' % out):
             began = time.time() * 1000 + ahead
@@ -632,7 +678,8 @@ class LivePressWalk(conversation.ConversationWalk):
         row['pictures'] = held_pictures(self.out / row['frames_kept'], row['down_ms'], row['up_ms'])
         # Accessibility does not always tell of words that arrive while the user is scrolled up; the handle does.
         handle = row['pictures']['handle']
-        row['went_on'] = bool(len(heights) > 1 and heights[-1] > heights[0] or handle and handle[1] < handle[0] - 1)
+        row['text_arrived'] = row['rows_during'].count('AssistantDelta')
+        row['went_on'] = row['text_arrived'] > 0 and bool(len(heights) > 1 and heights[-1] > heights[0] or handle and handle[1] < handle[0] - 1)
         row['took_effect'] = bool(took_effect(row))
         self.shot('held-%s.png' % label)
         self.wait_idle(self.a.within)
@@ -643,13 +690,25 @@ class LivePressWalk(conversation.ConversationWalk):
         self.shot('held-%s-end.png' % label)
         self.presses.append(row)
         (self.out / 'presses.json').write_text(json.dumps(self.presses, indent=2) + '\n')
-        print('held-%s: %d ms; height of the conversation meanwhile: %s; the drag took effect: %s; whole answer shown at its end: %s' % (
-            label, row['up_ms'] - row['down_ms'], heights, row['took_effect'], row['whole_answer_shown']), flush=True)
+        print('held-%s: %d ms; height of the conversation meanwhile: %s; the drag took effect: %s; whole answer shown at its end: %s; selection last seen after %s ms' % (
+            label, row['up_ms'] - row['down_ms'], heights, row['took_effect'], row['whole_answer_shown'], row['pictures']['selected_until_ms']), flush=True)
         for ok, what in ((row['went_on'], 'the answer did not go on while the button was down'), (row['took_effect'], 'the drag did nothing'),
                          (row['whole_answer_shown'] and reply['state'] == 'completed', 'the end of the answer is not on screen')):
             if not ok:
                 self.problems.append('held-%s: %s' % (label, what))
         return row
+
+    def bottom(self):
+        log = self.nodes('--subrole', 'AXApplicationLog', '--first')[0]
+        return round(log['y'] + log['h'])
+
+    def strip(self):
+        self.open_new()
+        self.told(self.long('why shelves bend'))
+        self.told(self.long('why shelves bend'))
+        for n in range(1, 4):
+            self.held('strip-%d' % n, lambda: [(1420, self.bottom() + 14), (900, self.bottom() - 120)],
+                      lambda row: (row['pictures']['selected_pixels'] or 0) > 10000, rest=5)
 
     def hold(self):
         self.open_new()
@@ -658,9 +717,7 @@ class LivePressWalk(conversation.ConversationWalk):
         marked = lambda row: (row['pictures']['selected_pixels'] or 0) > 10000  # noqa: E731
         self.held('selection', lambda: [(650, 420), (1150, 470)], marked)
 
-        def bottom():
-            log = self.nodes('--subrole', 'AXApplicationLog', '--first')[0]
-            return round(log['y'] + log['h'])
+        bottom = self.bottom
         # At the end of a conversation the scrollbar's handle reaches the lower edge.
         self.held('scrollbar', lambda: [(1533, bottom() - 14), (1533, bottom() - 160)],
                   lambda row: row['while_held'] and row['while_held'][0]['bottom'] > row['while_held'][0]['edge'] + 100)
@@ -855,7 +912,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('vm')
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--steps', default=','.join(STEPS))
+    p.add_argument('--steps', default=','.join(STEPS[:10]))
     p.add_argument('--company', default='Acme')
     p.add_argument('--model', choices=('opus', 'fable'), help='chosen for Rich and the team in Settings before the first message')
     p.add_argument('--clicks', type=int, default=10)
