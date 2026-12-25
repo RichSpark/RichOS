@@ -442,6 +442,36 @@ mod tests {
         Registered { running: 1, awaiting_you: 0, readable: true, commands: Default::default() }
     }
 
+    fn lease_with_git_helper(other_work: bool) -> richos_core::lease_commands::CommandsReading {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let groups = if other_work { vec![71, 82] } else { vec![71] };
+        let snapshot = serde_json::json!({"outside_provider_groups": groups, "git_helper_groups": [71]});
+        std::fs::write(file.path(), snapshot.to_string()).unwrap();
+        let leases = richos_core::lease_commands::LiveLeases::new();
+        leases.register("conversation", file.path());
+        leases.reading()
+    }
+
+    #[test]
+    fn git_helper_alone_does_not_raise_the_quit_question() {
+        for work in [false, true] {
+            let registered = Registered { commands: lease_with_git_helper(work), ..Registered::nothing() };
+            assert_eq!(decide(&request(true, registered.clone())),
+                if work { ExitDecision::AskBeforeQuitting } else { ExitDecision::Allow });
+            assert_eq!(registered.commands.running, usize::from(work));
+        }
+    }
+
+    #[test]
+    fn git_helper_alone_allows_an_idle_update_to_restart() {
+        use richos_core::work_gate::{self, WorkSources};
+        for work in [false, true] {
+            let (background, background_gap) = work_gate::commands(&lease_with_git_helper(work));
+            let verdict = work_gate::decide(&WorkSources { background, background_gap, ..WorkSources::all_clear() });
+            assert_eq!(verdict.busy, work);
+        }
+    }
+
     /// **A command Rich started is work** (the product reap gap design C5). Quit now ends every
     /// lease's tool commands, so closing the window keeps the app alive for one, a quit asks
     /// first and names it, and a lease whose commands cannot be read counts rather than
