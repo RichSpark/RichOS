@@ -2,6 +2,20 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.17-nightly.20261225.181
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261225.181)
+
+- Added cards for the files you attach: instead of long folder paths, your message now shows your pictures and the name and size of other files, in older chats too; click a card to open the file or choose Show in Finder
+- Improved the + button in the message box: pictures you add show a small preview and a file you add twice is attached only once
+- Fixed dragging files, folders and pictures into a chat, which did nothing; it also works for pictures straight from Safari or Photos and for the small preview of a new screenshot
+- Fixed a message you sent right after opening RichOS sometimes ending up back in the message box unsent; it now goes out by itself and, if you have several companies, RichOS first asks which one it is for
+- Fixed a question card still saying your answer "has not been confirmed" and offering "Retry saved answer" when Rich already had it
+- Fixed a new chat sometimes switching to another chat by itself when you opened it right after the RichOS window came up
+- Fixed Copy under your own message and search results including the long folder paths of files you attached
+- Fixed a folder you attach on your Mac showing up in the RichConnect app as its full path; you now see just its name
+- [technical] Added to what Rich looks at when you press Bust a bug: whether dragging, attaching or opening a file worked and what happened to a message sent right after a start, without names or text
+
 ## 1.3.17-nightly.20261225.180
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261225.180)
