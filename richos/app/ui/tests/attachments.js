@@ -447,6 +447,35 @@ async function main() {
     return tray.note;
   });
 
+  await run.check("8d. a drop on Home or a rail page never reaches the hidden conversation", async () => {
+    const page = await openApp(browser, { preset: { richFiles: true } });
+    for (const place of ["richfiles", "pass", "home"]) {
+      await page.evaluate((name) => {
+        if (name === "home") window.RichHome.show("nav-rail");
+        else window.RichNavRail.showPage(name);
+        window.__RICHOS_MOCK__.dragOver(true);
+      }, place);
+      const target = await page.evaluate(() => ({
+        page: window.RichHome.isOpen() ? "home" : window.RichNavRail.page,
+        zone: !document.getElementById("attach-drop").hidden,
+      }));
+      assertEqual(target, { page: place, zone: false }, "drag over " + place);
+      await drop(page, [{ name: "private.png", bytes: PNG }]);
+      const result = await page.evaluate(() => ({
+        notice: document.getElementById("bug-toast")?.textContent,
+        calls: window.__RICHOS_MOCK__.attachCalls().length,
+      }));
+      assertEqual(result, { notice: "Open a conversation first.", calls: 0 }, "drop on " + place);
+      await page.evaluate(() => {
+        window.RichHome.hide("chats");
+        window.RichNavRail.showPage("chats");
+      });
+      assertEqual((await readTray(page)).chips, [], "nothing slipped into the chat");
+    }
+    await page.close();
+    return "three visible notices and no staging";
+  });
+
   await run.check("9. WCAG AA in both themes, computed from WebKit's resolved colors", async () => {
     const page = await openApp(browser);
     await paste(page, [{ name: "Screenshot.png", type: "image/png", bytes: PNG }]);

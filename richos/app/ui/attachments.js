@@ -417,6 +417,12 @@
     }
   }
 
+  // A rail page can cover a perfectly valid draft. Leave that draft intact
+  // and route each drag only to a composer the user can see.
+  function dropTarget() {
+    return (!window.RichNavRail || window.RichNavRail.page === "chats") && composerKey();
+  }
+
   function setDragging(on) {
     if (dragging === on) return;
     dragging = on;
@@ -436,10 +442,12 @@
       bridge = opts.bridge;
       composerKey = opts.composerKey;
       onChange = opts.onChange || (() => {});
-      bridge.listen("rich://file-drag", ({ payload }) => setDragging(!!payload && payload.phase === "enter"));
+      window.addEventListener("richos:rail-page", () => setDragging(false));
+      bridge.listen("rich://file-drag", ({ payload }) => setDragging(payload?.phase === "enter" && !!dropTarget()));
       bridge.listen("rich://file-drop", ({ payload }) => {
         setDragging(false);
-        if (composerKey()) addDropped(payload);
+        if (dropTarget()) addDropped(payload);
+        else window.RichSettings?.toast("Open a conversation first.");
       });
       dirty = true;
       render();

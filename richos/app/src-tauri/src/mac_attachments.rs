@@ -595,6 +595,56 @@ fn tell<S: Serialize + Clone>(app: &tauri::AppHandle, event: &str, payload: S) {
     }
 }
 
+#[cfg(target_os = "macos")]
+const DRAG_PICTURES: &[(&std::ffi::CStr, &str)] = &[
+    (c"public.png", "Picture.png"),
+    (c"public.jpeg", "Picture.jpg"),
+    (c"com.compuserve.gif", "Picture.gif"),
+    (c"org.webmproject.webp", "Picture.webp"),
+    (c"public.heic", "Picture.heic"),
+    (c"public.heif", "Picture.heif"),
+    (c"public.tiff", "Picture.png"),
+];
+
+/// Wry also calls draggingEntered for links and text. Inspect only the offered
+/// types on entry so a hover never asks the source to render image bytes.
+#[cfg(target_os = "macos")]
+fn attachment_offer(offers: impl Fn(&std::ffi::CStr) -> bool) -> bool {
+    offers(c"public.file-url") || DRAG_PICTURES.iter().any(|(ty, _)| offers(ty))
+}
+
+#[cfg(target_os = "macos")]
+fn drag_offers_attachment(paths: &[PathBuf]) -> bool {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    if !paths.is_empty() {
+        return true;
+    }
+    // SAFETY: the drag callback is on the AppKit thread. The pasteboard
+    // owns its types and none of its borrowed objects escape this call.
+    unsafe {
+        let pb: *mut AnyObject = msg_send![AnyClass::get(c"NSPasteboard").unwrap(), pasteboardWithName: NSPasteboardNameDrag];
+        if pb.is_null() {
+            return false;
+        }
+        let types: *mut AnyObject = msg_send![pb, types];
+        if types.is_null() {
+            return false;
+        }
+        let string = AnyClass::get(c"NSString").unwrap();
+        attachment_offer(|ty| {
+            let name: *mut AnyObject = msg_send![string, stringWithUTF8String: ty.as_ptr()];
+            let present: Bool = msg_send![types, containsObject: name];
+            present.as_bool()
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    static NSPasteboardNameDrag: *mut objc2::runtime::AnyObject;
+}
+
 /// Wry reports only NSFilenamesPboardType. Safari and Screenshot can instead
 /// offer pixels on the drag pasteboard. Read only image representations at
 /// drop time. Never fetch a URL or fall back to the user's general clipboard.
@@ -602,10 +652,6 @@ fn tell<S: Serialize + Clone>(app: &tauri::AppHandle, event: &str, payload: S) {
 fn drag_picture() -> Option<DropItem> {
     use objc2::msg_send;
     use objc2::runtime::{AnyClass, AnyObject};
-
-    extern "C" {
-        static NSPasteboardNameDrag: *mut AnyObject;
-    }
 
     objc2::rc::autoreleasepool(|_| {
         let board = AnyClass::get(c"NSPasteboard")?;
@@ -618,15 +664,7 @@ fn drag_picture() -> Option<DropItem> {
             if pb.is_null() {
                 return None;
             }
-            for (uti, name) in [
-                (c"public.png", "Picture.png"),
-                (c"public.jpeg", "Picture.jpg"),
-                (c"com.compuserve.gif", "Picture.gif"),
-                (c"org.webmproject.webp", "Picture.webp"),
-                (c"public.heic", "Picture.heic"),
-                (c"public.heif", "Picture.heif"),
-                (c"public.tiff", "Picture.png"),
-            ] {
+            for &(uti, name) in DRAG_PICTURES {
                 let ty: *mut AnyObject = msg_send![string, stringWithUTF8String: uti.as_ptr()];
                 let mut data: *mut AnyObject = msg_send![pb, dataForType: ty];
                 if data.is_null() {
@@ -664,11 +702,28 @@ fn drag_picture() -> Option<DropItem> {
 pub fn listen_for_drops(window: &tauri::WebviewWindow) {
     let app = window.app_handle().clone();
     #[cfg(target_os = "macos")]
-    window.on_webview_event(move |event| {
-        if let tauri::WebviewEvent::DragDrop(drag) = event {
-            handle_drag(&app, drag);
-        }
-    });
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // Keep the decision for this window until drop. The source can clear
+        // its pasteboard on mouse-up. A lost picture still needs a refusal.
+        let offered = AtomicBool::new(false);
+        window.on_webview_event(move |event| {
+            let tauri::WebviewEvent::DragDrop(drag) = event else { return };
+            let accepted = match drag {
+                tauri::DragDropEvent::Enter { paths, .. } => {
+                    let accept = drag_offers_attachment(paths);
+                    offered.store(accept, Ordering::Relaxed);
+                    accept
+                }
+                tauri::DragDropEvent::Leave => offered.swap(false, Ordering::Relaxed),
+                tauri::DragDropEvent::Drop { paths, .. } => offered.swap(false, Ordering::Relaxed) || !paths.is_empty(),
+                _ => false,
+            };
+            if accepted {
+                handle_drag(&app, drag);
+            }
+        });
+    }
     #[cfg(not(target_os = "macos"))]
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::DragDrop(drag) = event {
@@ -1019,6 +1074,18 @@ mod tests {
             richos_core::attachments::conversation_folder(data, "thr_1"),
             data.join("attachments").join(attachments::segment("thr_1"))
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn drag_entry_requires_a_file_or_picture_offer() {
+        let link = [c"public.url", c"public.url-name", c"public.utf8-plain-text", c"public.html"];
+        assert!(!attachment_offer(|ty| link.contains(&ty)));
+        assert!(!attachment_offer(|ty| ty == c"public.utf8-plain-text"));
+        assert!(attachment_offer(|ty| link.contains(&ty) || ty == c"public.png"));
+        assert!(attachment_offer(|ty| ty == c"public.tiff"));
+        assert!(attachment_offer(|ty| ty == c"public.file-url"));
+        assert!(drag_offers_attachment(&[PathBuf::from("Notes")]));
     }
 
     #[test]
