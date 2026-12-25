@@ -113,6 +113,7 @@
   // ---- THE CARD, in the conversation ---------------------------------------------------------
   // One card, asked once: what the user typed survives a redraw of the conversation.
   const draft = { name: null, email: "", why: null, failed: false, busy: false };
+  const cardItems = new WeakMap();
 
   function openSettingsOnRow() {
     if (window.RichSettings && window.RichSettings.openMenu) window.RichSettings.openMenu({ focus: "#set-git-open", call: true });
@@ -123,6 +124,7 @@
     const card = el("section", "question-card ask tg-ask");
     card.dataset.questionItemId = item.id;
     card.id = "git-name-card";
+    cardItems.set(card, item);
     card.setAttribute("role", "group");
     card.setAttribute("aria-labelledby", "git-name-q");
     const answered = g.state === "saved" || g.state === "richos";
@@ -204,17 +206,17 @@
           item.gitName = command === "git_name_save"
             ? Object.assign({}, g, { state: "saved", name: args.name.trim(), email: args.email.trim() })
             : Object.assign({}, g, { state: "richos" });
-          redraw(card, item);
+          redraw(item);
           paintRow();
         } catch (e) {
           draft.busy = false;
           if (WRONG[e] || e === "no_name") {
             draft.why = e === "no_name" ? null : e;
-            redraw(card, item);
+            redraw(item);
             return;
           }
           draft.failed = true;
-          redraw(card, item);
+          redraw(item);
         }
       };
       const send = () => {
@@ -239,15 +241,21 @@
   }
 
   /// Draw the card again in place, keeping the field the user is in.
-  function redraw(card, item) {
+  function redraw(item) {
+    // The bridge may return after a refresh mounted another copy of the
+    // question. Update its item too, unless the observer already answered it.
+    const card = document.getElementById("git-name-card");
+    const current = cardItems.get(card);
+    if (!current || current.id !== item.id || current.threadId !== item.threadId || card.dataset.state !== "open") return;
+    if (item.gitName.state !== "open") current.gitName = item.gitName;
     const row = card.closest(".tg-ask-row");
     if (!row) return;
     const focused = document.activeElement && card.contains(document.activeElement) ? document.activeElement.id : null;
-    const fresh = render(item);
+    const fresh = render(current);
     row.replaceWith(fresh);
     const back = focused && document.getElementById(focused);
     if (back) back.focus();
-    else if (item.gitName && item.gitName.state !== "open") fresh.querySelector("#git-name-change")?.focus();
+    else if (current.gitName.state !== "open" && (focused || document.activeElement === document.body)) fresh.querySelector("#git-name-change")?.focus();
     document.dispatchEvent(new Event("richos-questions-changed"));
   }
 
