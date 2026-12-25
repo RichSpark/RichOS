@@ -20,16 +20,20 @@ STEPS
   new-pinned     the same with a pinned chat above, which is the one that is working
   new-technical  the same in Technical view, where a working chat's row grows a line
   others         one click each, three times, on: another chat in the list, a chat's actions, Output, a
-                 file's actions in it, Settings, Add another Claude account and its Cancel, a call under
-                 "Your calls" in RichBrief and Keep chat alive with the context meter on
+                 file's actions in it, Settings, Add another Claude account and its Cancel and a call under
+                 "Your calls" in RichBrief
+  keep-alive     the same on Keep chat alive, with the context meter on
   hold           while an answer arrives the button is held: over text (a selection), on the
-                 conversation's scrollbar and on the sidebar's divider. The answer must go on, on
+                 conversation's scrollbar, from the strip under the conversation up into the text and on
+                 the sidebar's divider. The answer must go on, on
                  screen, while the button is down
   companies      a RichBrief finding is open in a chat of the first company: a chat of the second
                  shows nothing of it, and it is still the first one's when he comes back
   marks          how long after the message was received, and after the answer ended, the row in the
                  sidebar shows it (pictures of the sidebar, on the guest's clock): run it on the
                  build before as well
+  escape         ten times Command-K, a short wait, Escape, about 1 to 2.5 s apart, every second
+                 time while an answer is running: how many Escapes it takes until Search is gone
   fresh          --starts (5) fresh starts of the app: Command-K, Escape, one click on Settings
 
 `others` and `companies` need a second company with recorded calls: a small fictional one is written
@@ -60,11 +64,12 @@ from relaunch import guest, quit_app, relaunch  # noqa: E402
 
 RETURN_KEY = '36'
 ESCAPE_KEY = '53'
-STEPS = ['new-plain', 'new-pinned', 'new-technical', 'others', 'hold', 'companies', 'marks', 'fresh']
+STEPS = ['new-plain', 'new-pinned', 'new-technical', 'others', 'keep-alive', 'hold', 'companies', 'marks', 'escape', 'fresh']
 SECOND = ('harborview', 'Harborview Lamps')
 FINDING = 'The decision and your draft use different dates.'
 FINDING_WORDS = 'We agreed on March 14 for the shelf delivery.'
 CALL = 'Lamp shades review'
+ON_TIME_MS = 50  # a press later than this after its moment is made and judged, but not counted for that moment
 # When the button goes down: (the ledger's row, seconds after it). The end of an answer changes the
 # screen several times within about a second (the row, the title, the files), its start at once.
 MOMENTS = [('completed', 0.0), ('prompt', 0.0), ('completed', 1.0), ('prompt', 0.1), ('completed', 0.3),
@@ -130,6 +135,14 @@ def big_changes(folder, least=100):
     return times
 
 
+def mark_times(changes, prompt, completed):
+    """How long after its message the mark came and how long after the answer's end it went: two different
+    changes, the first nearer to the message than to the end."""
+    shown = next((t for t in changes if prompt - 1000 < t < (prompt + completed) / 2), None)
+    gone = next((t for t in changes if t > max(completed - 200, (prompt + completed) / 2) and t != shown), None)
+    return shown and shown - prompt, gone and gone - completed
+
+
 def small_year(folder, now):
     """A fictional second company with three recorded calls, in the shape richbrief-year.py loads."""
     base = Path(folder) / 'companies' / SECOND[0]
@@ -171,7 +184,7 @@ class LivePressWalk(conversation.ConversationWalk):
         self.presses, self.problems, self.records, self.number = [], [], [], 0
         self.tool = '/Users/admin/turn-press.py'
         self.ledger = self.data + '/conversation-ledger.jsonl'
-        self.began_ms = None
+        self.began_ms, self.aim = None, 0
 
     # --- reading the screen -----------------------------------------------------------------------
     def nodes(self, *args):
@@ -183,10 +196,10 @@ class LivePressWalk(conversation.ConversationWalk):
                 return []
             raise
 
-    def tree(self):
+    def tree(self, *args):
         for attempt in range(4):
             try:
-                return [n for n in self.ax('tree', timeout=60) if placed(n)]
+                return [n for n in self.ax('tree', *args, timeout=60) if placed(n)]
             except StepFailed:
                 if attempt == 3:
                     raise
@@ -214,7 +227,7 @@ class LivePressWalk(conversation.ConversationWalk):
     def heading(self):
         """The chat's name in the conversation's header ("New chat" for one without a message)."""
         said = sorted((n['x'], str(n['value'])) for n in self.nodes('--role', 'AXStaticText')
-                      if 104 < n['y'] < 156 and n['x'] > 540 and n.get('value') not in (None, '', '/'))
+                      if 104 < n['y'] < 156 and n['x'] > 540 and n.get('value') not in (None, '', '/', 'Keep chat alive'))
         return said[1][1] if len(said) > 1 else ''
 
     def key(self, code):
@@ -226,12 +239,19 @@ class LivePressWalk(conversation.ConversationWalk):
         self.key(RETURN_KEY)
         return text
 
-    def arm(self, points, on, delay=0.0, *extra):
-        """turn-press.py started in the guest; it prints when it waits. The answer is read by pressed()."""
+    def arm(self, points, on, delay=0.0, *extra, message=None, since=0):
+        """turn-press.py started in the guest; it prints when it waits. The answer is read by pressed().
+        MESSAGE is the one whose answer gives the moment, SINCE when it was sent at the earliest."""
+        window = self.nodes('--role', 'AXWindow', '--first')[0]
+        for x, y in points if '--no-press' not in extra else ():
+            if not (window['x'] < x < window['x'] + window['w'] and window['y'] + 28 < y < window['y'] + window['h']):
+                raise StepFailed('%d,%d is outside the window: what should be pressed is scrolled away' % (x, y))
         self.number += 1
         out = '/Users/admin/press-%03d' % self.number
         cmd = ['/usr/bin/python3', '-B', self.tool, self.ledger, *['%d,%d' % p for p in points], '--on', on, '--delay', str(delay),
                '--frames', out + '.frames', '--timeout', str(self.a.within), *map(str, extra)]
+        if message:
+            cmd += ['--message', message, '--since', str(round(since))]
         guest(self.vm, 'nohup %s > %s.json 2> %s.err < /dev/null &' % (shlex.join(cmd), out, out))
         for _ in range(20):
             if 'armed_ms' in guest(self.vm, 'cat %s.json %s.err 2>/dev/null || true' % (out, out)):
@@ -242,8 +262,8 @@ class LivePressWalk(conversation.ConversationWalk):
     def pressed(self, out):
         end = time.monotonic() + self.a.within + 20
         while time.monotonic() < end:
-            text = guest(self.vm, 'cat %s.json; cat %s.err >&2; pgrep -f %s.frames >/dev/null && echo running || true'
-                         % (out, out, out))
+            # The process is looked for first: one that ends in between has written its line by the time it is read.
+            text = guest(self.vm, 'pgrep -f %s.frames >/dev/null && echo running; cat %s.json' % (out, out))
             row = next((json.loads(s) for s in text.splitlines() if '"down_ms"' in s), None)
             if row:
                 return row
@@ -255,7 +275,9 @@ class LivePressWalk(conversation.ConversationWalk):
     def keep_frames(self, out, name):
         target = self.out / 'frames' / name
         target.parent.mkdir(exist_ok=True)
-        subprocess.run([str(HERE / 'guest.sh'), self.vm, '--pull', out + '.frames', str(target)], capture_output=True, timeout=300)
+        done = subprocess.run([str(HERE / 'guest.sh'), self.vm, '--pull', out + '.frames', str(target)], capture_output=True, text=True, timeout=300)
+        if done.returncode or not any(target.iterdir()):
+            raise StepFailed('the pictures of %s could not be copied, they stay in the guest: %s' % (name, (done.stderr or done.stdout)[-300:]))
         return 'frames/' + name
 
     def judged(self, out, label, moment, test, wrong=None, keep=False):
@@ -264,6 +286,7 @@ class LivePressWalk(conversation.ConversationWalk):
         row = {'label': label, 'moment': moment, **self.pressed(out)}
         row['acted'] = bool(self.until(test))
         row['wrong'] = wrong() if wrong else None
+        row['on_time'] = row['late_ms'] <= ON_TIME_MS
         name = '%03d-%s' % (self.number, label.replace(' ', '-').lower())
         try:
             self.shot(name + '.png')
@@ -277,14 +300,33 @@ class LivePressWalk(conversation.ConversationWalk):
         guest(self.vm, 'rm -rf %s.frames' % out)
         self.presses.append(row)
         (self.out / 'presses.json').write_text(json.dumps(self.presses, indent=2) + '\n')
-        print('press %03d %-28s %-16s %s  held %d ms, %d ledger rows under it' % (
+        print('press %03d %-28s %-16s %s  %s, held %d ms, %d ledger rows under it' % (
             self.number, label, '%s+%.2f' % tuple(moment), 'once' if row['acted'] and not row['wrong'] else
-            'LOST' if not row['acted'] else 'WRONG: ' + row['wrong'], row['up_ms'] - row['down_ms'], len(row['rows_during'])), flush=True)
+            'LOST' if not row['acted'] else 'WRONG: ' + row['wrong'],
+            'on time' if row['on_time'] else 'NOT COUNTED, %d ms late' % row['late_ms'], row['up_ms'] - row['down_ms'], len(row['rows_during'])), flush=True)
         return row
 
     # --- New chat -----------------------------------------------------------------------------------
     def plus(self):
-        return self.point('--title', 'New chat in ' + self.a.company)
+        """Where to press "New chat". The row of a working chat pinned above can be a line taller, so the
+        button stands lower while it works: with a pinned chat, the part of it that is the button either way."""
+        x, y = self.point('--title', 'New chat in ' + self.a.company)
+        return x, y + self.aim  # measured anew each time: a longer list gets a scrollbar and the button moves left
+
+    def steady(self, pinned):
+        """How far below the button's middle the middle of what it covers both while PINNED works and
+        while it does not is."""
+        box = lambda: self.nodes('--title', 'New chat in ' + self.a.company, '--first')[0]  # noqa: E731
+        self.open_chat(pinned)
+        rest = box()
+        self.send(self.long('why shelves sag'))
+        moved = self.until(lambda: (now := box())['y'] != rest['y'] and now, 5) or rest
+        self.wait_idle(self.a.within)
+        top, bottom = max(rest['y'], moved['y']), min(rest['y'] + rest['h'], moved['y'] + moved['h'])
+        print('New chat stands at y %d and, while the pinned chat works, at %d' % (rest['y'], moved['y']), flush=True)
+        if bottom - top < 6:
+            raise StepFailed('the button does not cover one place in both states')
+        return round((top + bottom) / 2) - center(rest)[1]
 
     def new_open(self):
         return self.heading() == 'New chat'
@@ -318,15 +360,21 @@ class LivePressWalk(conversation.ConversationWalk):
         return 'What is %d plus %d? Just the number.' % (self.asked, self.asked)
 
     def new_chats(self, kind, pinned=None):
+        self.aim = self.steady(pinned) if pinned else 0
         self.open_new()
-        for n in range(self.a.clicks):
-            on, delay = MOMENTS[n % len(MOMENTS)]
+        counted, tries = 0, 0
+        while counted < self.a.clicks:
+            on, delay = MOMENTS[counted % len(MOMENTS)]
+            tries += 1
+            if tries > self.a.clicks + 8:
+                raise StepFailed('%d of %d clicks on time in %d tries' % (counted, self.a.clicks, tries - 1))
             if pinned:
                 self.open_chat(pinned)
-            sent = self.clock()
-            out = self.arm([self.plus()], on, delay)
-            text = self.send(self.sum())
+            sent, text = self.clock(), self.sum()
+            out = self.arm([self.plus()], on, delay, message=text, since=sent)
+            self.send(text)
             row = self.judged(out, 'new-' + kind, (on, delay), self.new_open, self.new_wrong)
+            counted += row['on_time']
             if not row['acted']:
                 self.open_new()
             if not pinned:
@@ -336,6 +384,7 @@ class LivePressWalk(conversation.ConversationWalk):
                 sent, text = self.clock(), self.send(self.sum())
                 self.lands_alone(text, sent)
                 self.wait_idle(self.a.within)
+        self.aim = 0
         if not pinned:
             sent, text = self.clock(), self.send(self.sum())
             self.lands_alone(text, sent)
@@ -431,20 +480,31 @@ class LivePressWalk(conversation.ConversationWalk):
     def three(self, label, home, find, test, undo, before=None, wrong=None, moments=(('prompt', 0.05), ('text', 0.0), ('completed', 0.05))):
         """One click on FIND at each of three moments of an answer in the chat HOME."""
         for on, delay in moments:
-            self.open_chat(home)
-            early = before is None
-            if early and on == 'prompt':
-                out = self.arm([self.point(*find)], on, delay)
-                self.send(self.long('how lamps are made'))
+            for _ in range(4):
+                self.open_chat(home)
+                sent, text = self.clock(), self.long('how lamps are made')
+                if before is None and on == 'prompt':
+                    out = self.arm([self.point(*find)], on, delay, message=text, since=sent)
+                    self.send(text)
+                else:
+                    self.send(text)
+                    if before:
+                        before()
+                    out = self.arm([self.point(*find)], on, delay, message=text, since=sent)
+                try:
+                    row = self.judged(out, label, (on, delay), test, wrong)
+                except StepFailed as exc:
+                    if 'already ended' not in str(exc):
+                        raise
+                    print('%s: the answer was over before the press; asked again' % label, flush=True)
+                    row = {'on_time': False}
+                undo()
+                self.wait_idle(self.a.within)
+                time.sleep(1)
+                if row['on_time']:
+                    break
             else:
-                self.send(self.long('how lamps are made'))
-                if before:
-                    before()
-                out = self.arm([self.point(*find)], on, delay)
-            self.judged(out, label, (on, delay), test, wrong)
-            undo()
-            self.wait_idle(self.a.within)
-            time.sleep(1)
+                raise StepFailed('%s: no press on time at %s+%.2f' % (label, on, delay))
 
     def escape(self):
         self.key(ESCAPE_KEY)
@@ -494,68 +554,92 @@ class LivePressWalk(conversation.ConversationWalk):
         self.three('call-in-richbrief', first, ('--title', CALL, '--contains', '--role', 'AXButton'), lambda: self.shown('--title', 'Your calls', '--role', 'AXButton'),
                    lambda: (self.ax('click', '--title', 'Your calls', '--role', 'AXButton', '--first'), self.ax('click', '--id', 'nr-chats', '--first'), time.sleep(1)),
                    lambda: (self.ax('click', '--id', 'nr-brief', '--first'), time.sleep(2)), moments=late)
+
+    def keep_alive(self):
+        box = ('--title', 'Keep chat alive', '--role', 'AXCheckBox')
+        home = self.chat('Name one reason to use steel for a shelf, in one sentence.')
         self.sheet('set-ctxmeter')
         self.escape()
-        if not self.shown('--id', 'ctx-meter'):
+        if not self.shown('--title', 'Context window.', '--contains'):
             raise StepFailed('the context meter is not on')
         for on, delay in (('prompt', 0.05), ('text', 0.0), ('completed', 0.05)):
-            self.open_chat(first)
-            was = self.value('--id', 'kca-box')
-            out = self.arm([self.point('--id', 'kca-box')], on, delay)
-            self.send(self.long('how lamps are made'))
-            self.judged(out, 'keep-chat-alive', (on, delay), lambda: self.value('--id', 'kca-box') not in (was, None))
+            self.open_chat(home)
+            was = self.value(*box)
+            sent, text = self.clock(), self.long('how lamps are made')
+            out = self.arm([self.point(*box)], on, delay, message=text, since=sent)
+            self.send(text)
+            self.judged(out, 'keep-chat-alive', (on, delay), lambda: self.value(*box) not in (was, None))
             self.wait_idle(self.a.within)
 
     # --- held buttons ------------------------------------------------------------------------------------
-    def characters(self):
-        """How many characters the conversation holds on screen, scrolled away ones too."""
-        return sum(len(str(n.get('value') or '')) for n in self.tree() if n.get('role') == 'AXStaticText' and n['x'] > 540)
+    def extent(self):
+        """The upper and lower edge of the conversation's words, scrolled away ones too."""
+        log = self.nodes('--subrole', 'AXApplicationLog', '--first')[0]
+        inside = [n for n in self.tree('--max', '6000') if n.get('role') == 'AXStaticText' and n['x'] > log['x'] + 40
+                  and n['h'] > 0 and n['x'] + n['w'] < log['x'] + log['w']
+                  and not (log['y'] + log['h'] <= n['y'] and len(str(n.get('value') or '')) < 40)]  # not the words under it
+        return {'top': min(n['y'] for n in inside), 'bottom': max(n['y'] + n['h'] for n in inside), 'edge': log['y'] + log['h']}
 
-    def held(self, label, points, state=None):
-        """The button held for 8 seconds over POINTS while an answer arrives; the conversation's
-        characters are counted again and again while it is down. STATE is what the drag must change."""
-        self.send(self.long('the history of street lamps') + ' Make it 900 words this time.')
-        was = state() if state else None
-        out = self.arm(points(), 'text', 0.3, '--nth', 3, '--rest', 8)
-        ahead, counts, end = self.clock() - time.time() * 1000, [], time.monotonic() + self.a.within
+    def selected(self):
+        """What Command-C takes: the words that are selected."""
+        return guest(self.vm, 'printf nothing | pbcopy; /usr/bin/python3 -B /Users/admin/hid-key.py 8 --cmd --char 63 >/dev/null; sleep 0.5; pbpaste')
+
+    def held(self, label, points, took_effect):
+        """The button held for 7 seconds over POINTS while an answer arrives: the conversation must grow
+        meanwhile, and TOOK_EFFECT(row) must say that the drag did what such a drag does."""
+        sent, text = self.clock(), self.long('the history of street lamps') + ' Make it 900 words this time.'
+        self.send(text)
+        was = self.value('--title', 'Left navigation width')
+        out = self.arm(points(), 'text', 0.3, '--nth', 15, '--rest', 7, message=text, since=sent)
+        ahead, seen, end = self.clock() - time.time() * 1000, [], time.monotonic() + self.a.within
         while time.monotonic() < end and '"down_ms"' not in guest(self.vm, 'cat %s.json' % out):
             began = time.time() * 1000 + ahead
-            counts.append({'from_ms': round(began), 'characters': self.characters(), 'to_ms': round(time.time() * 1000 + ahead)})
+            seen.append({'from_ms': round(began), **self.extent(), 'to_ms': round(time.time() * 1000 + ahead)})
         row = {'label': 'held-' + label, **self.pressed(out)}
-        down = [c for c in counts if c['from_ms'] >= row['down_ms'] and c['to_ms'] <= row['up_ms']]
-        row.update(while_held=down, before=was, after=state() if state else None,
-                   frames_kept=self.keep_frames(out, 'held-' + label))
-        row['went_on'] = len(down) > 1 and down[-1]['characters'] > down[0]['characters']
+        down = [c for c in seen if c['from_ms'] >= row['down_ms'] + 500 and c['to_ms'] <= row['up_ms']]
+        row.update(while_held=down, sidebar_before=was, sidebar_after=self.value('--title', 'Left navigation width'), selected=self.selected())
+        heights = [c['bottom'] - c['top'] for c in down]
+        row['went_on'] = len(heights) > 1 and heights[-1] > heights[0]
+        row['took_effect'] = bool(took_effect(row))
+        row['frames_kept'] = self.keep_frames(out, 'held-' + label)
         self.shot('held-%s.png' % label)
         self.wait_idle(self.a.within)
         reply = conversation.turn_record(self.ledger_rows(), row['turn'])
         time.sleep(2)
-        tail = ' '.join(reply['reply'].split()[-6:])
-        row['whole_answer_shown'] = any(tail in ' '.join(w.split()) for n in self.tree() for w in words(n))
+        last = ' '.join(reply['reply'].strip().split('\n\n')[-1].split())[:50]
+        row['whole_answer_shown'] = any(last in ' '.join(w.split()) for n in self.tree('--max', '6000') for w in words(n))
         self.shot('held-%s-end.png' % label)
         self.presses.append(row)
         (self.out / 'presses.json').write_text(json.dumps(self.presses, indent=2) + '\n')
-        print('held-%s: %d ms; characters on screen meanwhile: %s; before/after: %s/%s; whole answer shown at its end: %s' % (
-            label, row['up_ms'] - row['down_ms'], [c['characters'] for c in down], was, row['after'], row['whole_answer_shown']), flush=True)
-        if not row['went_on']:
-            self.problems.append('held-%s: the answer was not seen to go on while the button was down' % label)
-        if not row['whole_answer_shown'] or reply['state'] != 'completed':
-            self.problems.append('held-%s: the end of the answer is not on screen (%s)' % (label, reply['state']))
+        print('held-%s: %d ms; height of the conversation meanwhile: %s; the drag took effect: %s; whole answer shown at its end: %s' % (
+            label, row['up_ms'] - row['down_ms'], heights, row['took_effect'], row['whole_answer_shown']), flush=True)
+        for ok, what in ((row['went_on'], 'the answer did not go on while the button was down'), (row['took_effect'], 'the drag did nothing'),
+                         (row['whole_answer_shown'] and reply['state'] == 'completed', 'the end of the answer is not on screen')):
+            if not ok:
+                self.problems.append('held-%s: %s' % (label, what))
         return row
 
     def hold(self):
+        adopt_walk.command([HERE / 'guest.sh', self.vm, '--push', HERE / 'hid-key.py', '/Users/admin/hid-key.py'], 60)
         self.open_new()
         self.told(self.long('why shelves bend'))
         self.told(self.long('why shelves bend'))
-        self.held('selection', lambda: [(650, 420), (1150, 470)])
-        self.held('scrollbar', lambda: [(1533, 780), (1533, 640)])
+        copied = lambda row: row['selected'].strip() not in ('', 'nothing')  # noqa: E731
+        self.held('selection', lambda: [(650, 420), (1150, 470)], copied)
+
+        def bottom():
+            log = self.nodes('--subrole', 'AXApplicationLog', '--first')[0]
+            return round(log['y'] + log['h'])
+        # At the end of a conversation the scrollbar's handle reaches the lower edge.
+        self.held('scrollbar', lambda: [(1533, bottom() - 14), (1533, bottom() - 160)],
+                  lambda row: row['while_held'] and row['while_held'][0]['bottom'] > row['while_held'][0]['edge'] + 100)
+        # The empty strip between the conversation and the message box, beside "Rich is working".
+        self.held('selection-from-below', lambda: [(1420, bottom() + 14), (900, bottom() - 120)], copied)
 
         def divider():
             x, y = self.point('--title', 'Left navigation width')
             return [(x, y), (x + 60, y)]
-        row = self.held('divider', divider, lambda: self.value('--title', 'Left navigation width'))
-        if row['before'] == row['after']:
-            self.problems.append('held-divider: the sidebar kept its width')
+        self.held('divider', divider, lambda row: row['sidebar_before'] != row['sidebar_after'])
 
     # --- two companies ------------------------------------------------------------------------------------
     def seed(self):
@@ -601,7 +685,7 @@ class LivePressWalk(conversation.ConversationWalk):
         for n in range(6):
             self.open_chat(self.finding_chat)
             if not self.until(lambda: self.shown('--title', 'Review finding', '--role', 'AXButton'), 8):  # read once already
-                self.ax('click', '--title', 'Earlier meeting checks', '--contains', '--first')
+                self.ax('click', '--at', '%d,%d' % self.point('--value', 'Earlier meeting checks', '--contains'))
                 time.sleep(1)
             self.ax('click', '--title', 'Review finding', '--role', 'AXButton', '--first')
             if not self.until(self.finding_on_screen, 10):
@@ -609,8 +693,9 @@ class LivePressWalk(conversation.ConversationWalk):
             self.shot('finding-open-%d.png' % n)
             if n < 3:  # as an answer runs in the first company
                 on, delay = MOMENTS[n]
-                out = self.arm([self.point(*self.row(theirs))], on, delay)
-                self.send(self.sum())
+                sent, text = self.clock(), self.sum()
+                out = self.arm([self.point(*self.row(theirs))], on, delay, message=text, since=sent)
+                self.send(text)
             else:
                 on, delay = 'now', 0.0
                 out = self.arm([self.point(*self.row(theirs))], on, delay)
@@ -630,21 +715,66 @@ class LivePressWalk(conversation.ConversationWalk):
         row = self.nodes(*self.row(title), '--first')[0]
         region = '%d,%d,%d,%d' % (row['x'], row['y'], row['w'], row['h'])
         for n in range(self.a.marks):
-            self.number += 1
-            out = self.arm([(5, 5)], 'completed', 0, '--no-press', '--region', region, '--after', 3)
-            self.send(self.long('how shelves are made'))
+            sent, text = self.clock(), self.long('how shelves are made')
+            out = self.arm([(5, 5)], 'completed', 0, '--no-press', '--region', region, '--after', 3, message=text, since=sent)
+            self.send(text)
             seen = self.pressed(out)
             prompt = next(r['at'] for r in self.ledger_rows() if r.get('event') == 'PromptReceived' and r.get('turn_id') == seen['turn'])
             folder = self.keep_frames(out, 'marks-%d' % n)
-            changes = big_changes(self.out / folder)
-            shown = next((t - prompt for t in changes if t > prompt - 1000), None)
-            gone = next((t - seen['event_ms'] for t in changes if t > seen['event_ms'] - 200), None)
+            shown, gone = mark_times(big_changes(self.out / folder), prompt, seen['event_ms'])
             self.records.append({'marks': folder, 'prompt_ms': prompt, 'completed_ms': seen['event_ms'], 'shown_after_ms': shown, 'gone_after_ms': gone})
             print('marks %d: "Working" shown %s ms after the message was received, gone %s ms after the answer ended (%d pictures)' % (
                 n + 1, shown, gone, seen['frames']), flush=True)
             if None in (shown, gone):
                 self.problems.append('marks %d: the mark was not seen to come and go' % (n + 1))
             time.sleep(2)
+
+    # --- Escape -----------------------------------------------------------------------------------------------
+    def searching(self):
+        return self.shown('--title', 'Search', '--role', 'AXComboBox')
+
+    def escape_search(self, label, wait):
+        """Command-K and, WAIT seconds later, Escape, from one guest process as a hand presses them.
+        Escape is pressed again only after Search was seen to stay; how many it took."""
+        key = '/usr/bin/python3 -B /Users/admin/hid-key.py '
+        now = '/usr/bin/python3 -c "import time; print(round(time.time() * 1000))"'
+        times = [int(t) for t in guest(self.vm, '%s; %s40 --cmd --char 6b >/dev/null; %s; sleep %s; %s53 --char 1b >/dev/null; %s'
+                                       % (now, key, now, wait, key, now)).split()]
+        presses = 1
+        while not self.until(lambda: not self.searching(), 4):
+            self.shot('%s-still-open-%d.png' % (label, presses))
+            self.problems.append('%s: Search is still open after Escape number %d' % (label, presses))
+            if presses == 3:
+                break
+            guest(self.vm, key + '53 --char 1b')
+            presses += 1
+        return {'label': label, 'wait': wait, 'apart_ms': times[2] - times[1], 'escapes': presses, 'from_ms': times[0], 'to_ms': times[-1]}
+
+    def escape_(self):
+        adopt_walk.command([HERE / 'guest.sh', self.vm, '--push', HERE / 'hid-key.py', '/Users/admin/hid-key.py'], 60)
+        self.open_new()
+        self.told(self.sum())
+        # That Command-K opens Search at all, seen once: afterwards it is only open for a moment.
+        guest(self.vm, '/usr/bin/python3 -B /Users/admin/hid-key.py 40 --cmd --char 6b')
+        if not self.until(self.searching, 10):
+            raise StepFailed('Command-K opened no search')
+        self.shot('escape-search-open.png')
+        self.escape()
+        for n, wait in enumerate((0.1, 0.1, 0.3, 0.3, 0.5, 0.5, 0.8, 0.8, 1.5, 1.5), 1):
+            busy = n % 2 == 0
+            if busy:
+                sent, text = self.clock(), self.long('how shelves are made')
+                self.send(text)
+                turn = self.until(lambda: conversation.find_turn(self.ledger_rows(), 'say', text, sent), 30)
+                self.until(lambda: any(r.get('turn_id') == turn and r.get('event') == 'AssistantDelta' for r in self.ledger_rows()), 30)
+            row = self.escape_search('escape-%02d' % n, wait)
+            if busy:
+                self.wait_idle(self.a.within)
+                ended = conversation.turn_record(self.ledger_rows(), turn)['closed_at_ms']
+                row['while_working'] = ended > row['to_ms']
+            self.records.append(row)
+            print('%s: Escape %.1f s after Command-K, %s: %d needed' % (row['label'], row['apart_ms'] / 1000, 'while an answer ran' if row.get('while_working') else
+                  'the answer had ended' if busy else 'idle', row['escapes']), flush=True)
 
     # --- fresh starts -----------------------------------------------------------------------------------------
     def fresh(self):
@@ -653,15 +783,27 @@ class LivePressWalk(conversation.ConversationWalk):
         for n in range(self.a.starts):
             started = self.clock()
             relaunch(self.vm)
+            watch = self.arm([(5, 5)], 'now', 0, '--no-press', '--after', 16)  # from before the home screen is left
             self.enter()
-            search = lambda: self.shown('--title', 'Search', '--role', 'AXComboBox')  # noqa: E731
+            entered = self.clock()
             guest(self.vm, '/usr/bin/python3 -B %s 40 --cmd --char 6b' % hid)
-            if not self.until(search, 15):
-                self.shot('fresh-%d-no-search.png' % n)
+            if not self.until(self.searching, 15):
+                self.shot('fresh-%d-no-search.png' % (n + 1))
                 raise StepFailed('Command-K opened no search')
-            guest(self.vm, '/usr/bin/python3 -B %s 53 --char 1b' % hid)
-            if self.until(lambda: not search(), 15) is not True:
-                raise StepFailed('Escape did not close the search')
+            for escapes in range(1, 4):
+                guest(self.vm, '/usr/bin/python3 -B %s 53 --char 1b' % hid)
+                pressed = self.clock()
+                if escapes == 1:
+                    first = pressed  # the same instant for every start: right after Search was seen
+                if self.until(lambda: not self.searching(), 4):
+                    break
+                self.shot('fresh-%d-search-%d.png' % (n + 1, escapes))
+                self.problems.append('fresh %d: Escape number %d, %.1f s after the conversation was there, did not close the search' % (
+                    n + 1, escapes, (pressed - entered) / 1000))
+            self.pressed(watch)
+            self.records.append({'fresh': n + 1, 'started_ms': started, 'entered_ms': entered, 'first_escape_ms': first, 'escapes': escapes,
+                                 'frames': self.keep_frames(watch, 'fresh-%d' % (n + 1))})
+            print('fresh %d: first Escape %.1f s after the conversation was there: %d needed' % (n + 1, (first - entered) / 1000, escapes), flush=True)
             out = self.arm([self.point('--id', 'set-btn')], 'now')
             row = self.judged(out, 'settings-fresh-%d' % (n + 1), ('now', 0.0), lambda: self.shown('--id', 'set-techy'))
             row['ms_after_start'] = round(row['down_ms'] - started)
@@ -705,7 +847,7 @@ def main():
         for step in steps:
             began, before = time.monotonic(), len(walk.problems)
             try:
-                getattr(walk, step.replace('-', '_'))()
+                getattr(walk, {'escape': 'escape_'}.get(step, step.replace('-', '_')))()
                 if a.model:
                     app_model.started(a.vm, a.model, 0)
                 outcome = 'PASS' if len(walk.problems) == before else 'FAIL'
@@ -716,7 +858,10 @@ def main():
                     walk.shot('stopped-%s.png' % step)
                 except (StepFailed, subprocess.TimeoutExpired):
                     pass
-                walk.key(ESCAPE_KEY)
+                try:
+                    walk.key(ESCAPE_KEY)
+                except ERRORS:
+                    pass  # another app is in front: the next step says so
             print('%s: %s (%d s)' % (step, outcome, time.monotonic() - began), flush=True)
     except ERRORS as exc:
         walk.problems.append('setup: ' + str(exc)[-900:])
@@ -729,8 +874,8 @@ def main():
             ok = not why
         answers = conversation.check_answers(walk, True, walk.began_ms or 0)
     clicks = [r for r in walk.presses if 'acted' in r]
-    print('clicks: %d, lost: %d, with ledger rows arriving under the button: %d' % (
-        len(clicks), sum(not r['acted'] for r in clicks), sum(bool(r['rows_during']) for r in clicks)), flush=True)
+    print('clicks: %d, on time: %d, lost: %d, with ledger rows arriving under the button: %d' % (
+        len(clicks), sum(r['on_time'] for r in clicks), sum(not r['acted'] for r in clicks), sum(bool(r['rows_during']) for r in clicks)), flush=True)
     for why in walk.problems:
         print('PROBLEM ' + why, flush=True)
     ok = ok and not walk.problems and answers != 'FAIL'

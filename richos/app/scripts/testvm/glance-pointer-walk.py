@@ -11,8 +11,8 @@ removes the clone (it passes the owned VM name as the first argument):
 macOS's own dialogs keep their arrow: when the pointer has come to rest inside one, the dialog can
 put the arrow back over RichGlance's crosshair a moment later. So every arrival here is a mouse
 that comes from outside, crosses one edge and stops (hid-move.py's reports), and the pointer macOS
-shows is then read every 40 ms for 1.5 s; the last reading decides and an arrow in between is
-written down.
+shows is then read every 40 ms for 1.5 s. One reading of anything else than the crosshair fails the
+arrival, however short, and how long it lasted is written down.
 
   region   over a password window and a keychain window: 4 points inside each edge and in the
            password field, each at 150, 600 and 3000 points a second. The pointer must rest as a
@@ -50,12 +50,16 @@ adopt_walk, StepFailed = conversation.adopt_walk, conversation.StepFailed
 HOME = '/Users/admin'
 SPEEDS = (150, 600, 3000)
 INSIDE, OUTSIDE = 4, 140
-# What macOS shows now, beside its own crosshair and arrow: size and hot spot tell them apart.
+# What macOS shows now: size and hot spot tell its crosshair and its arrow apart. The arrow's are read once
+# with the pointer at rest on the desktop (its argument), the crosshair's from macOS's own.
 CURSOR = '''ObjC.import('AppKit');
-function sign(c) { var h = c.hotSpot, s = c.image.size; return [s.width, s.height, h.x, h.y].join(','); }
-function run() {
+function sign(c) {
+  try { var h = c.hotSpot, s = c.image.size; return [s.width, s.height, h.x, h.y].join(','); } catch (e) { return 'none'; }
+}
+function run(argv) {
   var names = {}, seen = [], last = null, start = Date.now();
-  names[sign($.NSCursor.arrowCursor)] = 'arrow';
+  if (!argv.length) return sign($.NSCursor.currentSystemCursor);
+  names[argv[0]] = 'arrow';
   names[sign($.NSCursor.crosshairCursor)] = 'crosshair';
   while (Date.now() - start < 1500) {
     var now = sign($.NSCursor.currentSystemCursor);
@@ -113,7 +117,7 @@ class GlancePointerWalk(conversation.ConversationWalk):
     def __init__(self, a):
         adopt_walk.Walk.__init__(self, a)
         self.company = self.home + '/' + a.company
-        self.rows, self.problems = [], []
+        self.rows, self.problems, self.arrow = [], [], 'none'
 
     def g(self, command, timeout=60):
         return guest(self.vm, command, timeout)
@@ -142,12 +146,14 @@ class GlancePointerWalk(conversation.ConversationWalk):
             self.g('/usr/bin/python3 -B %s/tcc-grant.py %s --service ScreenCapture' % (HOME, shlex.quote(bundle)), 120)
         self.ax('click', '--id', 'nr-glance', '--first')
         time.sleep(4)
+        self.arrow = self.g('/usr/bin/python3 -B %s/hid-move.py 60,300 60,500 >/dev/null; sleep 1; osascript -l JavaScript %s/cursor.js' % (HOME, HOME))
+        print('the arrow on the desktop: ' + self.arrow, flush=True)
+        if self.arrow == 'none':
+            raise StepFailed('macOS does not say which pointer it shows')
         for name, script in DIALOGS.items():
             self.g(shlex.join(['osacompile', '-o', '%s/Ask-%s.app' % (HOME, name), *[w for line in script for w in ('-e', line)]]))
         self.g("printf 'A harmless note for the picture.\\n' > %s/note.txt; killall NotificationCenter || true; "
                'open -a TextEdit %s/note.txt; sleep 3' % (HOME, HOME))
-        if not self.g('pgrep -f RichGlance.app || true'):
-            raise StepFailed('RichGlance is not running')
 
     def capture_mode(self, first=False):
         """RichGlance's capture started by its shortcut, Control-Shift-C, in Region mode."""
@@ -155,6 +161,8 @@ class GlancePointerWalk(conversation.ConversationWalk):
         time.sleep(2)
         if first:
             self.g('for i in 1 2 3 4 5 6 7 8; do %s/CaptureProbe approve-capture-reminder; sleep 0.4; done' % HOME)
+        if not self.g('pgrep -f RichGlance.app || true'):
+            raise StepFailed('Control-Shift-C started no RichGlance')
 
     def leave_capture(self):
         for _ in range(3):
@@ -180,15 +188,17 @@ class GlancePointerWalk(conversation.ConversationWalk):
 
     def arrive(self, dialog, mode, place, start, stop, speed, box):
         moved = [json.loads(line) for line in self.g(
-            '/usr/bin/python3 -B %s/hid-move.py %d,%d %d,%d --speed %d && osascript -l JavaScript %s/cursor.js'
-            % (HOME, *start, *stop, speed, HOME)).splitlines()]
+            '/usr/bin/python3 -B %s/hid-move.py %d,%d %d,%d --speed %d && osascript -l JavaScript %s/cursor.js %s'
+            % (HOME, *start, *stop, speed, HOME, self.arrow)).splitlines()]
         name = '%s-%s-%s-%d' % (dialog, mode, place, speed)
         shot = self.picture(name)
         seen = moved[1]
         want = 'crosshair' if mode == 'region' else 'arrow'
         row = {'dialog': dialog, 'mode': mode, 'place': place, 'speed': speed, 'measured_hz': moved[0].get('measured_hz'),
                'from': start, 'to': stop, 'pointer': seen, 'rests_as': seen[-1][1], 'shot': shot.name}
-        row['ok'] = seen[-1][1] == want
+        ends = [at for at, _ in seen[1:]] + [1500]
+        row['other_ms'] = sum(end - at for (at, kind), end in zip(seen, ends) if kind != want)
+        row['ok'] = all(kind == want for _, kind in seen)
         if mode == 'region':
             picture = qaimg.load(str(shot))
             row['lines'] = {'x': line_at(picture, stop[0], 'x', [box]), 'y': line_at(picture, stop[1], 'y', [box])}
@@ -199,7 +209,7 @@ class GlancePointerWalk(conversation.ConversationWalk):
         (self.out / 'pointer.json').write_text(json.dumps(self.rows, indent=2) + '\n')
         print('%-42s %s%s' % (name, 'ok' if row['ok'] else 'NOT OK', '' if len(seen) == 1 and row['ok'] else ' ' + json.dumps([seen, row.get('lines')])), flush=True)
         if not row['ok']:
-            self.note('%s: rests as %s, lines %s' % (name, seen[-1][1], row.get('lines')))
+            self.note('%s: pointer %s, not the %s for %d ms; lines %s' % (name, seen, want, row['other_ms'], row.get('lines')))
 
     def captured(self, name, width, height):
         """Return pressed twice (choose, take): the picture on the clipboard is WIDTH x HEIGHT points."""

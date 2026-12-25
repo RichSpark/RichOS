@@ -40,27 +40,60 @@ def tool(*args):
 
 with tempfile.TemporaryDirectory() as tmp:
     ledger = Path(tmp) / 'ledger.jsonl'
-    old = {'event': 'TurnCompleted', 'at': 1, 'turn_id': 'old'}
-    ledger.write_text(json.dumps(old) + '\n')
+    ASK = 'What is 2 plus 2?'
+
+    def write(*rows, new=False):
+        with ledger.open('w' if new else 'a') as f:
+            f.write(''.join(json.dumps(r) + '\n' for r in rows))
+
+    def row(event, turn, **more):
+        return {'event': event, 'at': round(time.time() * 1000), 'turn_id': turn, **more}
+    write(row('PromptReceived', 'old', text=ASK), row('TurnCompleted', 'old'), new=True)
+    since = round(time.time() * 1000) + 100
 
     def grow():
         time.sleep(0.6)
+        write(row('PromptReceived', 'background', text='{"from":"stu"}'), row('PromptReceived', 'new', text=ASK, thread_id='t'),
+              row('AssistantDelta', 'background'), row('AssistantDelta', 'new', text='4'), row('TurnCompleted', 'background'))
         with ledger.open('a') as f:
-            f.write(json.dumps({'event': 'AssistantDelta', 'at': 2}) + '\n{"event": "TurnComp')
+            half = json.dumps(row('TurnCompleted', 'new'))
+            f.write(half[:12])
             f.flush()
             time.sleep(0.2)
-            f.write('leted", "at": %d, "turn_id": "new", "thread_id": "t"}\n' % (time.time() * 1000))
-    writer = threading.Thread(target=grow)
+            f.write(half[12:] + '\n')
+
+    def during(*args):
+        writer = threading.Thread(target=grow)
+        writer.start()
+        got = tool(ledger, '10,10', '--no-press', '--timeout', '15', '--message', ASK, '--since', since, *args)
+        writer.join()
+        return got
+    code, said, err = during('--on', 'completed', '--delay', '0.3')
+    check('the end of the answer to this message is waited for: not an earlier answer to the same words, not another one that ends '
+          'meanwhile, and a row written in two halves is read once', code == 0 and said[-1]['turn'] == 'new' and said[-1]['pressed'] is False, (code, said, err))
+    check('the press is due --delay after the row was written, and says how late it was', code == 0
+          and 299 <= said[-1]['down_ms'] - said[-1]['event_ms'] and said[-1]['late_ms'] == said[-1]['down_ms'] - said[-1]['event_ms'] - 300, said)
+    code, said, err = tool(ledger, '10,10', '--on', 'completed', '--no-press', '--message', ASK, '--since', since)
+    check('an answer that had ended before the wait began is a moment missed: exit 1, nothing pressed', code == 1 and 'already ended' in err
+          and 'nothing was pressed' in err and len(said) == 1, (code, said, err))
+    write(row('PromptReceived', 'one', text='busy'), new=True)
+    since = 0
+
+    def interleaved():
+        time.sleep(0.5)
+        write(row('AssistantDelta', 'other'), row('AssistantDelta', 'one'), row('AssistantDelta', 'other'))
+        time.sleep(0.3)
+        write(row('AssistantDelta', 'one', last=True))
+    writer = threading.Thread(target=interleaved)
     writer.start()
-    code, said, err = tool(ledger, '10,10', '--on', 'completed', '--delay', '0.3', '--no-press', '--timeout', '15')
+    code, said, err = tool(ledger, '10,10', '--on', 'text', '--nth', '2', '--no-press', '--timeout', '15', '--message', 'busy')
     writer.join()
-    check('the next end of an answer is waited for, not the one already there, and a row written in two halves is read once',
-          code == 0 and said[-1]['turn'] == 'new' and said[-1]['pressed'] is False, (code, said, err))
-    check('the press is due --delay after the row was written', code == 0 and said[-1]['down_ms'] - said[-1]['event_ms'] >= 299, said)
-    code, said, err = tool(ledger, '10,10', '--on', 'prompt', '--no-press', '--timeout', '0.3')
+    check('the second piece of text is the second of this answer, whatever else is written in between', code == 0 and said[-1]['turn'] == 'one'
+          and said[-1]['late_ms'] < 200, (code, said, err))
+    code, said, err = tool(ledger, '10,10', '--on', 'prompt', '--no-press', '--timeout', '0.3', '--message', 'never sent')
     check('a moment that does not come: exit 1, and nothing says a press was made', code == 1 and 'nothing was pressed' in err
           and len(said) == 1, (code, said, err))
-    for bad in (('10', '--on', 'now'), ('10,10', '--on', 'later'), ('10,10', '--on', 'now', '--hold', '99')):
+    for bad in (('10', '--on', 'now'), ('10,10', '--on', 'later'), ('10,10', '--on', 'now', '--hold', '99'), ('10,10', '--on', 'completed')):
         code, said, err = tool(ledger, *bad)
         check('refused: ' + ' '.join(bad), code == 2 and not said, (code, said))
     vm = subprocess.run(['sysctl', '-n', 'kern.hv_vmm_present'], capture_output=True, text=True).stdout.strip()
@@ -86,10 +119,44 @@ with tempfile.TemporaryDirectory() as tmp:
     facts = live.year.summary(year)
     check('the fictional second company loads: three calls with notes', facts['companies'][0]['recordings'] == 3
           and facts['states']['delivered'] == 3, facts)
+    check('the mark comes and goes by two different changes', live.mark_times([1020], 1000, 1100) == (20, None)
+          and live.mark_times([990, 6120, 6500], 1000, 6000) == (-10, 120), (live.mark_times([1020], 1000, 1100)))
     draft = 'Our shelves arrive on March 3.\n'
     row, = live.finding_book('acme', 'thread', '/x/announcement.md', draft)['rows'].values()
     at = row['finding']['offsets'][0]
     check('the finding points at the old date in the draft', draft[at:at + len(row['finding']['old'])] == 'March 3' and row['thread'] == 'thread')
+
+
+
+class Stub(glance.GlancePointerWalk):
+    def __init__(self, readings):
+        self.readings, self.rows, self.problems, self.out, self.arrow = readings, [], [], Path(tempfile.gettempdir()), '1'
+
+    def g(self, command, timeout=60):
+        return '{"measured_hz": 125}\n' + json.dumps(self.readings)
+
+    def picture(self, name):
+        return Path('none.png')
+
+
+class Copy(live.LivePressWalk):
+    def __init__(self, out):
+        self.out, self.vm = out, 'no-such-vm'
+
+
+for readings, passes in (([[0, 'arrow']], True), ([[0, 'arrow'], [40, 'crosshair'], [400, 'arrow']], False)):
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = Stub(readings)
+        stub.out = Path(tmp)
+        stub.arrive('password', 'window', 'left', (1, 1), (2, 2), 600, (0, 0, 9, 9))
+        check('a pointer that is another one for a moment fails the arrival, although it is right again at the end: %s' % readings,
+              stub.rows[0]['ok'] is passes and stub.rows[0]['other_ms'] == (0 if passes else 360), stub.rows)
+with tempfile.TemporaryDirectory() as tmp:
+    try:
+        said = Copy(Path(tmp)).keep_frames('/nowhere', 'x')
+    except live.StepFailed as exc:
+        said = str(exc)
+    check('pictures that could not be copied are said to be missing, never named as evidence', 'could not be copied' in said, said)
 
 W, H, BOX = 700, 500, (200, 150, 300, 160)
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """turn-press.py - run IN THE GUEST: one real mouse press at an exact moment of Rich's answer.
 
-  turn-press.py LEDGER --on prompt|text|completed|now X,Y [X,Y ...] [--delay S] [--hold S]
-                [--rest S] [--from X,Y] [--timeout S] [--nth N]
+  turn-press.py LEDGER --on prompt|text|completed --message TEXT [--since MS] X,Y [X,Y ...]
+  turn-press.py LEDGER --on now X,Y [X,Y ...]
+                [--delay S] [--hold S] [--rest S] [--from X,Y] [--timeout S] [--nth N]
                 [--frames DIR [--region X,Y,W,H] [--after S]] [--no-press]
 
 A click is only in danger while the screen updates under it, which takes some milliseconds. A
@@ -14,6 +15,11 @@ rows it holds now, and the press starts --delay seconds after the next
   text        the --nth piece of an answer arrives (default 1): the answer is running
   completed   an answer ends: the row turns back
   now         nothing is waited for
+
+--message is the text that was or will be sent: only the turn that carries it is followed (and the one
+that takes it over after an overload), never another answer that happens to run. --since (guest
+milliseconds) leaves out the same words sent earlier. An answer that has already ended when this
+starts is a moment missed: exit 1, nothing pressed.
 
 One point is a click, held --hold seconds (default 0.12). Several points are a drag, with --rest
 seconds at each (default 0.3) and the button down all the way: a text selection, a scrollbar, a
@@ -27,7 +33,8 @@ waits and takes the pictures the same way but leaves the pointer alone.
 
 The press is made ONCE and never repeated. One JSON line says when the row was written (`event_ms`,
 the ledger's clock, which is the guest's), when the button went down and up and how many rows
-arrived in between (`rows_during`). Exit 0 once pressed, 1 when the moment did not come within
+arrived in between (`rows_during`). `late_ms` is how long after the asked moment the button went
+down: a caller that wants that moment does not count a press that is late. Exit 0 once pressed, 1 when the moment did not come within
 --timeout seconds (default 120; nothing was pressed), 2 for a bad argument or outside a virtual
 machine. Added with the nightly 178 walk.
 """
@@ -63,9 +70,9 @@ def numbers(count):
 class Follow:
     """The rows appended to the ledger since this was made, each once. A half-written last line is
     kept until its end arrives."""
-    def __init__(self, path):
+    def __init__(self, path, at=None):
         self.path = path
-        self.at = os.path.getsize(path)
+        self.at = os.path.getsize(path) if at is None else at
         self.rest = b''
 
     def rows(self):
@@ -83,14 +90,35 @@ class Follow:
         return found
 
 
-def wait_for(follow, event, nth, timeout):
-    """The NTH row of EVENT that arrives from now on, or None."""
-    end, seen = time.monotonic() + timeout, 0
+class Missed(Exception):
+    """The moment was over before the wait began."""
+
+
+def wait_for(ledger, event, nth, timeout, message, since=0):
+    """The row of EVENT that belongs to the turn carrying MESSAGE, or None. Only pieces of text (NTH
+    of them) that arrive from now on count; its end must still be ahead."""
+    follow, turn, seen, first = Follow(ledger, 0), None, 0, True
+    end = time.monotonic() + timeout
     while time.monotonic() < end:
         for row in follow.rows():
-            seen += row.get('event') == event
-            if seen == nth:
-                return row
+            kind = row.get('event')
+            if kind == 'PromptReceived' and turn is None and row.get('at', 0) >= since \
+                    and str(row.get('text') or '').strip() == message.strip():
+                turn = row.get('turn_id')
+                if event == kind:
+                    if first:
+                        raise Missed('the message had already been received')
+                    return row
+            elif turn and row.get('turn_id') == turn:
+                if kind == 'TurnReplayed':
+                    turn = row.get('by_turn_id') or turn
+                elif kind == 'TurnCompleted' and (first or event != kind):
+                    raise Missed('the answer had already ended')
+                elif kind == event:
+                    seen += event != 'AssistantDelta' or not first
+                    if seen == nth:
+                        return row
+        first = False
         time.sleep(0.004)
     return None
 
@@ -160,6 +188,8 @@ def main(argv=None):
     p.add_argument('ledger')
     p.add_argument('points', nargs='+', type=numbers(2))
     p.add_argument('--on', required=True, choices=[*EVENTS, 'now'])
+    p.add_argument('--message', help='the message whose turn is followed; required unless --on now')
+    p.add_argument('--since', type=float, default=0)
     p.add_argument('--delay', type=float, default=0.0)
     p.add_argument('--hold', type=float, default=0.12)
     p.add_argument('--rest', type=float, default=0.3)
@@ -175,6 +205,8 @@ def main(argv=None):
         p.error('--delay 0..60, --hold 0.02..10, --rest 0..10 and --after 0..60 seconds; --nth 1 or more')
     if not os.path.isfile(a.ledger):
         p.error('no ledger at ' + a.ledger)
+    if (a.on != 'now') != bool(a.message and a.message.strip()):
+        p.error('--message goes with --on prompt, text and completed, and only with them')
     mouse = None
     if a.frames or not a.no_press:
         vm = subprocess.run(['sysctl', '-n', 'kern.hv_vmm_present'], capture_output=True, text=True).stdout.strip()
@@ -195,25 +227,27 @@ def main(argv=None):
         if a.region:  # small ones: the whole wait is wanted, as from the message to the end of its answer
             frames.keep()
         frames.start()
-    follow = Follow(a.ledger)
     print(json.dumps({'armed_ms': round(time.time() * 1000), 'on': a.on}), flush=True)
-    row = {} if a.on == 'now' else wait_for(follow, EVENTS[a.on], a.nth, a.timeout)
+    why = 'no %s row of that turn within %g s' % (EVENTS.get(a.on), a.timeout)
+    try:
+        row = {} if a.on == 'now' else wait_for(a.ledger, EVENTS[a.on], a.nth, a.timeout, a.message, a.since)
+    except Missed as missed:
+        row, why = None, str(missed)
     if row is None:
         if frames:
             frames.done.set()
             frames.join(5)
-        print('turn-press: no %s row within %g s; nothing was pressed' % (EVENTS[a.on], a.timeout), file=sys.stderr)
+        print('turn-press: %s; nothing was pressed' % why, file=sys.stderr)
         return 1
     if frames:
         frames.keep()
-    due = time.time() + a.delay
-    if row.get('at'):
-        due = max(time.time(), row['at'] / 1000 + a.delay)
+    asked = (row['at'] / 1000 if row.get('at') else time.time()) + a.delay
+    due = max(time.time(), asked)
     time.sleep(max(0, due - time.time() - APPROACH_S))
     if mouse:
         mouse.move(MOVED, start, first, min(APPROACH_S, max(0.01, due - time.time())))
     time.sleep(max(0, due - time.time()))
-    follow.rows()
+    follow = Follow(a.ledger)
     down = time.time()
     if mouse:
         mouse.send(DOWN, first)
@@ -233,7 +267,7 @@ def main(argv=None):
         frames.done.set()
         frames.join(5)
     print(json.dumps({'pressed': bool(mouse), 'on': a.on, 'event_ms': row.get('at'), 'thread': row.get('thread_id'),
-                      'turn': row.get('turn_id'), 'down_ms': round(down * 1000), 'up_ms': round(up * 1000),
+                      'turn': row.get('turn_id'), 'down_ms': round(down * 1000), 'up_ms': round(up * 1000), 'late_ms': round((down - asked) * 1000),
                       'points': a.points, 'rows_during': during, 'frames': len(frames.names) if frames else 0}), flush=True)
     return 0
 
