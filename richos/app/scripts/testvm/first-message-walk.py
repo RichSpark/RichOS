@@ -15,12 +15,20 @@ as early as a quick person could.
   new    a sum, into a new chat, opened with one real click on "New chat"
   work   real work for the team into a new chat, and a sum right behind it: the sum must be answered before the
          work's result is there
+  quit   Rich is asked to run one short command; when he has answered, RichOS is quit from its menu: it may not ask about
+         a command that has ended
   file   a sum with a file dragged from the Desktop into the message box first
 With two companies (a second one, Beta, is added before the first of these) nothing says where a first message belongs,
-so RichOS must ask "Which company is this work in?" and typing on must neither answer it nor lose a word:
-  ask-click  a real click on Beta answers it
-  ask-keys   Tab, the arrow down and Return answer it with Beta
-  ask-close  Escape closes it: nothing is sent, the words are back in the box and RichOS says so
+so RichOS must ask "Which company is this work in?" and typing must neither answer it nor lose a word:
+  ask-now    a message typed and sent at once, 0.6 s after the home screen is left: nothing may be received before he chose
+  ask-look   the question is waited for and then a few words are typed: it must stay, and the words must be in the box
+  ask-plain  the question is answered with the arrow down and Return before anything is typed; the message then typed must
+             go to Beta. Started again, a real click on Beta must do the same, and Escape must close the question
+  ask-click  a message sent before the start is over: the home screen is left with Return, blindly, a little earlier or
+             later at each try (at most 12) until the question comes with the message waiting. More is typed, then a real
+             click on Beta answers it
+  ask-keys   the same, answered with Tab, the arrow down and Return
+  ask-close  the same, closed with Escape: nothing is sent, the words are back in the box and RichOS says so
 A message must be received exactly once, and in the company that was chosen.
 --slow SECONDS adds one more start: a sum begun in a new chat, left lying half written, finished and sent SECONDS
 after it was begun.
@@ -58,8 +66,8 @@ one = load('one_answer_walk', 'one-answer-walk.py')
 drop = load('chat_drop_walk', 'chat-drop-walk.py')
 first_send = load('first_send_walk', 'first-send-walk.py')
 live, conversation, adopt_walk, StepFailed, ERRORS = one.live, one.conversation, one.adopt_walk, one.StepFailed, (*one.ERRORS, drop.rail.StepFailed)
-ASKS = ['ask-click', 'ask-keys', 'ask-close']
-KINDS = ['open', 'new', 'work', 'file', *ASKS]
+ASKS = ['ask-now', 'ask-look', 'ask-plain', 'ask-click', 'ask-keys', 'ask-close']
+KINDS = ['open', 'new', 'work', 'file', 'quit', *ASKS]
 QUESTION = 'Which company is this work in?'
 HID = '/usr/bin/python3 -B /Users/admin/hid-key.py '
 NOW = '/usr/bin/python3 -c "import time; print(round(time.time() * 1000))"'
@@ -157,11 +165,13 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
 
     def start(self, n, kind):
         name = '%d-%s' % (n, kind)
+        if kind == 'quit':
+            return self.quit_after_a_command(name)
+        if kind in ASKS:
+            return {'ask-now': self.asked_now, 'ask-look': self.asked_look, 'ask-plain': self.asked_plain}[kind](name) if kind in ('ask-now', 'ask-look', 'ask-plain') else self.asked_where(name, kind)
         opened = self.at_home()
         messages = [WORK, self.sum()] if kind == 'work' else [self.sum()]
         self.leave_home()
-        if kind in ASKS:
-            return self.asked_where(name, kind, opened, messages[0])
         if kind == 'file':
             self.dragged(name)
         elif kind != 'open':
@@ -206,14 +216,111 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
         time.sleep(3)
         self.shot('two-companies.png')
 
-    def asked_where(self, name, kind, opened, text):
-        asked = lambda: any(n['x'] > 0 for n in self.nodes('--value', QUESTION, '--contains') + self.nodes('--title', QUESTION, '--contains'))  # noqa: E731
+    def question_up(self):
+        # Its heading: the closed question is still in the tree, as an empty strip that carries the same name.
+        return bool(self.nodes('--value', QUESTION, '--contains'))
+
+    def since(self, at):
+        """Every message received since AT, with the company it went to."""
+        rows = self.ledger_rows()
+        homes = {r.get('thread_id'): r.get('entity_id') for r in rows if r.get('event') == 'ThreadCreated'}
+        return [(r.get('text'), homes.get(r.get('thread_id'))) for r in rows if r.get('event') == 'PromptReceived' and r['at'] >= at]
+
+    def quit_after_a_command(self, name):
+        text, sent = 'Run the command "date" in your shell and tell me the year it says. One short sentence.', self.clock()
+        self.open_new()
+        self.send(text)
+        turn = self.received(text, sent)
+        self.wait_idle(self.a.within)
+        time.sleep(20)
+        left = guest(self.vm, 'ps -axww -o etime=,command= | grep "fsmonitor--daemon run" | grep -v grep | sed -E "s/ -c .*(fsmonitor--daemon run)/ ... \\1/" || true').splitlines()
+        self.ax('click', '--title', 'Quit RichOS', '--role', 'AXMenuItem', '--in', 'menubar', '--first')
+        time.sleep(4)
+        said = [str(n['value']) for n in self.nodes('--value', 'You have ', '--contains')]
+        self.shot(name + '.png')
+        row = {'start': name, 'reply': conversation.turn_record(self.ledger_rows(), turn)['reply'], 'asked_on_quit': said, 'still_running': left}
+        self.records.append(row)
+        print('%s: %s' % (name, json.dumps(row)), flush=True)
+        if said:
+            self.problems.append('%s: RichOS asked on quitting: %s' % (name, said))
+
+    def asked_now(self, name):
+        opened, text = self.at_home(), self.sum()
+        self.leave_home()
+        self.keys(text)
+        time.sleep(3)
+        self.shot(name + '.png')
+        row = {'start': name, 'sent': text, 'question_open': self.question_up(), 'received': self.since(opened), 'box': self.box()}
+        self.records.append(row)
+        print('%s: %s' % (name, json.dumps(row)), flush=True)
+        if row['received']:
+            self.problems.append('%s: sent without a choice: %s' % (name, row))
+        self.wait_idle(self.a.within)
+
+    def asked_look(self, name):
+        self.at_home()
+        guest(self.vm, HID + '36 --char 0d >/dev/null')
+        if not self.until(self.question_up, 30):
+            raise StepFailed('RichOS did not ask which company the work is in')
+        self.shot(name + '-asked.png')
+        words = 'Order more hinges for the gate'
+        self.keys(words, enter=False)
+        time.sleep(1.5)
+        self.shot(name + '-typed.png')
+        row = {'start': name, 'typed': words, 'question_open': self.question_up(), 'box': self.box(), 'header': self.heading()}
+        self.records.append(row)
+        print('%s: %s' % (name, json.dumps(row)), flush=True)
+        if not row['question_open'] or row['box'] != words:
+            self.problems.append('%s: typing answered the question or lost words: %s' % (name, row))
+
+    def asked_plain(self, name):
+        for how in ('keys', 'click', 'escape'):
+            opened = self.at_home()
+            guest(self.vm, HID + '36 --char 0d >/dev/null')
+            if not self.until(self.question_up, 30):
+                raise StepFailed('RichOS did not ask which company the work is in')
+            if how == 'click':
+                self.pressed(self.arm([self.option_beta()], 'now'))
+            else:
+                for key in ('125', '36 --char 0d') if how == 'keys' else ('53 --char 1b',):
+                    guest(self.vm, HID + key + ' >/dev/null')
+                    time.sleep(0.4)
+            time.sleep(1.5)
+            self.shot('%s-%s.png' % (name, how))
+            text = self.sum()
+            self.keys(text)
+            time.sleep(8 if how == 'escape' else 2)
+            self.shot('%s-%s-sent.png' % (name, how))
+            row = {'start': name, 'how': how, 'sent': text, 'question_open': self.question_up(), 'received': self.since(opened), 'box': self.box()}
+            self.records.append(row)
+            print('%s: %s' % (name, json.dumps(row)), flush=True)
+            if how != 'escape' and row['received'] != [(text, self.beta)] or how == 'escape' and not row['received'] and row['box'] != text and not row['question_open']:
+                self.problems.append('%s, %s: %s' % (name, how, row))
+            self.wait_idle(self.a.within)
+
+    def asked_where(self, name, kind):
+        for n in range(12):
+            text, delay = self.sum(), 0.7 + 0.08 * n
+            quit_app(self.vm)
+            opened = self.clock()
+            relaunch(self.vm)
+            said = guest(self.vm, 'sleep %.2f; %s36 --char 0d >/dev/null; sleep 0.15; osascript -e %s; %s; %s36 --char 0d >/dev/null' % (
+                delay, HID, shlex.quote(first_send.keystrokes(text)), NOW, HID), 120)
+            sent = int(said.split()[-1])
+            self.shot('%s-try-%d.png' % (name, n + 1))
+            time.sleep(2)
+            asked, came = self.question_up(), self.since(opened)
+            waits = bool([m for m in self.nodes('--value', text) if m.get('role') != 'AXTextArea' and m['x'] > 540])
+            print('%s: try %d, home left %.2f s after the app was up: question %s, the message waits %s, received %s, box %r' % (name, n + 1, delay, asked, waits, came, self.box()), flush=True)
+            self.records.append({'start': name, 'try': n + 1, 'delay_s': delay, 'question': asked, 'waits': waits, 'received': came})
+            if came:
+                self.problems.append('%s: try %d: sent without a question, as %s' % (name, n + 1, came))
+            elif asked and waits:
+                break
+        else:
+            raise StepFailed('NOT TESTED: in 12 tries the question never came with the message waiting')
+        asked = self.question_up
         got = lambda: [r for r in self.ledger_rows() if r.get('event') == 'PromptReceived' and r.get('text') == text and r['at'] >= opened]  # noqa: E731
-        sent = self.keys(text)
-        self.shot(name + '-sent.png')
-        if not self.until(asked, 30):
-            self.shot(name + '-no-question.png')
-            raise StepFailed('RichOS did not ask which company the work is in; received: %s' % [r.get('thread_id') for r in got()])
         more = 'And one more thing'
         self.keys(more, enter=False)
         time.sleep(1)

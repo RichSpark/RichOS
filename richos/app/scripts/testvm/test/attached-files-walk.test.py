@@ -25,17 +25,21 @@ def check(name, cond, detail=''):
 from PIL import Image  # noqa: E402
 import tempfile  # noqa: E402
 
-files, places = load('attached-files-walk'), load('place-and-text-walk')
+files, places, drags = load('attached-files-walk'), load('place-and-text-walk'), load('chat-drop-walk')
 check('a path and the block of files are found, a name and a size are not', files.leaks(['Brief.txt, 1 KB', 'see /Users/admin/Desktop/a.txt', '- x (text/plain, 12 bytes)']) ==
       ['- x (text/plain, 12 bytes)', 'see /Users/admin/Desktop/a.txt'])
-check('a picture that went is named, one that grew into view or stayed is not', files.gone_in_between([('a', 0), ('b', 900), ('c', 100), ('d', 880)]) == [('c', 100, 900)]
-      and not files.gone_in_between([('a', 0), ('b', 400), ('c', 900), ('d', 860)]))
+stayed = [('a', 0), ('b', 900), ('c', 890)]
+check('a picture that stayed is right, one that went or never came is named', files.picture_problem(stayed, True) is None
+      and 'the first is c' in files.picture_problem([('a', 0), ('b', 900), ('c', 100), ('d', 880)], True) and 'never' in files.picture_problem([('a', 0), ('b', 12)], True))
+check('a picture that scrolled out of view decides nothing', 'NOT TESTED' in files.picture_problem([('a', 900), ('b', 90)], False))
+check('a drag counts only when it carries what it should', drags.carries('text', ['public.utf8-plain-text']) and drags.carries('home', ['public.file-url'])
+      and not drags.carries('text', []) and not drags.carries('link', ['public.utf8-plain-text']) and not drags.carries('home', ['public.url']))
 with tempfile.TemporaryDirectory() as tmp:
     im = Image.new('RGB', (1000, 600), (240, 240, 240))
     im.save(tmp + '/no.png')
     im.paste((20, 140, 60), (600, 200, 900, 400))
     im.save(tmp + '/yes.png')
-    check('only a picture in the conversation counts', files.picture_seen(tmp + '/yes.png', (20, 140, 60)) == 75 * 50 and files.picture_seen(tmp + '/no.png', (20, 140, 60)) == 0)
+    check('only a picture in the conversation counts', files.picture_seen(tmp + '/yes.png', (20, 140, 60)) == 50 * 33 and files.picture_seen(tmp + '/no.png', (20, 140, 60)) == 0)
 before = [['first words', 200], ['second words', 260]]
 check('the same place is told from one further on and from another part', places.moved(before, [['first words', 205]], 12) is None
       and places.moved(before, [['second words', 300]], 12) == '40 pixels away' and 'none' in places.moved(before, [['other', 200]], 12))

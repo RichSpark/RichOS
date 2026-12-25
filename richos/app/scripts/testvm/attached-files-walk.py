@@ -42,7 +42,7 @@ from PIL import Image, ImageDraw, ImageFont
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_model  # noqa: E402
-from relaunch import guest, quit_app  # noqa: E402
+from relaunch import guest, quit_app, relaunch  # noqa: E402
 
 
 def load(name, file):
@@ -69,6 +69,11 @@ SENDS = [  # name, files, words, what the answer must hold
     ('pictures', ['Sky.png', 'Trees.png'], 'Which numbers are in these two pictures? Just the numbers.', ['52', '17']),
     ('long', [LONG], 'When and where does the spring market open? One short sentence.', ['April 9', 'quay']),
     ('alone', ['Alone.txt'], '', [])]
+SELECTED = '''var w = Application("System Events").processes.byName("Finder").windows[0], all = w.entireContents(), files = [];
+for (var i = 0; i < all.length; ++i) { try {
+  if (all[i].attributes.byName("AXSelected").value() === true) { var f = all[i].attributes.byName("AXFilename").value(); if (f) files.push(f); }
+} catch (e) {} }
+JSON.stringify({window: w.name(), files: files})'''
 PRIVATE = re.compile(r'/Users/|/Volumes/|/private/|attachments/|saved by RichOS|read them where they are|, \d+ bytes\)')
 
 
@@ -78,19 +83,23 @@ def leaks(texts):
 
 
 def picture_seen(path, color):
-    """How many of the sampled pixels of the conversation in PATH wear COLOR, the picture's own."""
+    """How many of the sampled pixels of the conversation in PATH wear COLOR, the picture's own. The sidebar, the message
+    box and the Desktop beside the window are left out."""
     im = Image.open(path).convert('RGB')
-    return sum(max(abs(a - b) for a, b in zip(im.getpixel((x, y)), color)) < 40 for y in range(150, im.height, 4) for x in range(560, im.width, 4))
+    return sum(max(abs(a - b) for a, b in zip(im.getpixel((x, y)), color)) < 40 for y in range(160, min(790, im.height), 6) for x in range(560, min(1530, im.width), 6))
 
 
-def gone_in_between(counts, least=0.35):
-    """The frames in which a picture seen before was missing: far fewer of its pixels than at most until then."""
-    most, bad = 0, []
-    for name, n in counts:
-        if most > 200 and n < most * least:
-            bad.append((name, n, most))
-        most = max(most, n)
-    return bad
+def picture_problem(counts, in_view, least=0.9):
+    """What is wrong with a picture in COUNTS, [frame, pixels of it] in order, or None. It must come, and from then on be whole in
+    every frame. IN_VIEW: whether its card was wholly in view at the end; a chat that scrolled says nothing about blanking."""
+    if not in_view:
+        return 'NOT TESTED: the picture was not wholly in view at the end, so the frames cannot tell blank from scrolled away'
+    first = next((i for i, (_, n) in enumerate(counts) if n > 200), None)
+    if first is None:
+        return 'the picture was never on screen'
+    whole = max(n for _, n in counts[first:])
+    gone = [name for name, n in counts[first:] if n < whole * least]
+    return 'the picture was not whole in %d frames after it had come, the first is %s' % (len(gone), gone[0]) if gone else None
 
 
 class AttachedFilesWalk(one.OneAnswerWalk, drop.Walk):
@@ -178,6 +187,24 @@ class AttachedFilesWalk(one.OneAnswerWalk, drop.Walk):
             if wrong or not reply.strip() or cards != files:
                 self.problems.append('send %s: cards %s, missing in the answer %s' % (name, cards, wrong))
 
+    def reopen(self):
+        """As conversation-walk.py's, with what RichOS asks before it quits written down and answered."""
+        self.wait_idle(self.a.within)
+        pid = guest(self.vm, 'pgrep -xo richos-tauri')
+        self.ax('click', '--title', 'Quit RichOS', '--role', 'AXMenuItem', '--in', 'menubar', '--first')
+        gone = lambda: guest(self.vm, 'kill -0 %s 2>/dev/null && echo alive || true' % pid) != 'alive'  # noqa: E731
+        if not self.until(gone, 4) and self.present('Quit and stop the work'):
+            self.shot('quit-asked-%d.png' % len(self.records))
+            said = [w for n in self.nodes('--value', 'You have ', '--contains') for w in live.words(n)]
+            running = guest(self.vm, 'ps -axo ppid,etime,command | grep -E "fsmonitor|shell-snapshots" | grep -v grep | sed -E "s/^(.{40}).*(.{40})$/\\1 ... \\2/" || true')
+            self.records.append({'quit': said, 'processes': running.splitlines()})
+            print('quit: RichOS asked first: %s' % said, flush=True)
+            self.press('Quit and stop the work')
+        if not self.until(gone, 45):
+            raise StepFailed('RichOS was still running 45 s after Quit')
+        relaunch(self.vm)
+        self.enter()
+
     # --- pressing them ------------------------------------------------------------------------------
     def document(self, app):
         try:
@@ -195,10 +222,10 @@ class AttachedFilesWalk(one.OneAnswerWalk, drop.Walk):
         time.sleep(1)
 
     def selected(self):
-        try:
-            return guest(self.vm, "osascript -e 'tell application \"Finder\" to get POSIX path of (selection as alias)'", 40).strip()
-        except RuntimeError as exc:
-            return 'not read: ' + str(exc)[-160:]
+        """What the Finder's front window has selected, as FOLDER/NAME, read off its window: asking the Finder itself
+        makes macOS ask for a permission in front of everything."""
+        said = json.loads(guest(self.vm, 'osascript -l JavaScript -e ' + shlex.quote(SELECTED), 60))
+        return '%s/%s' % (said['window'], ', '.join(said['files']))
 
     def pressed_card(self, label, name, app, text):
         """One click on the card of NAME: whether APP then shows TEXT, and the path of its document."""
@@ -236,7 +263,7 @@ class AttachedFilesWalk(one.OneAnswerWalk, drop.Walk):
         row = self.pressed_card('open-changed', 'Brief.txt', 'TextEdit', 'CHANGED after sending')
         if not row['shows'] or '/Desktop/Brief.txt' not in row['document']:
             self.problems.append('open: the click did not open the original: %s' % row)
-        if not self.in_finder('open-reveal', 'Brief.txt').endswith('/Desktop/Brief.txt'):
+        if not self.in_finder('open-reveal', 'Brief.txt').endswith('Desktop/Brief.txt'):
             self.problems.append('open: Show in Finder did not select the original')
         self.open_chat(self.titles['mixed'])
         self.click(self.card('Notes'))
@@ -245,7 +272,7 @@ class AttachedFilesWalk(one.OneAnswerWalk, drop.Walk):
         got = self.selected()
         print('open: the folder card: the Finder has selected ' + got, flush=True)
         self.records.append({'press': 'open-folder', 'selected': got})
-        if not got.rstrip('/').endswith('/Desktop/Notes'):
+        if got != 'Desktop/Notes':
             self.problems.append('open: the folder card did not show the folder: ' + got)
         self.front()
         self.open_chat(self.titles['picture'])
@@ -317,7 +344,7 @@ class AttachedFilesWalk(one.OneAnswerWalk, drop.Walk):
         got, ran = self.selected(), guest(self.vm, 'ls /tmp/script-ran 2>/dev/null || true')
         print('volume: the script: the Finder has selected %s; it ran: %s' % (got, bool(ran)), flush=True)
         self.records.append({'press': 'volume-script', 'selected': got, 'ran': bool(ran)})
-        if ran or not got.endswith('/Setup.txt'):
+        if ran or got != 'Stick/Setup.txt':
             self.problems.append('volume: the script was not only shown in the Finder: %s, ran %s' % (got, ran))
         self.front()
         self.look('volume')
@@ -325,7 +352,7 @@ class AttachedFilesWalk(one.OneAnswerWalk, drop.Walk):
     def blank(self):
         color = PICTURES['Trees.png'][1]
         self.open_new()
-        since, words = self.clock(), 'What color is this picture? Then tell me in about 150 words what such a color is good for in a shop. Plain text here, no file.'
+        since, words = self.clock(), 'What color is this picture? One word.'
         self.give(['Trees.png'])
         film = self.arm([(5, 5)], 'now', 0, '--no-press', '--after', 40)
         turn = self.go(words, since)
@@ -335,12 +362,14 @@ class AttachedFilesWalk(one.OneAnswerWalk, drop.Walk):
         title = self.heading()
         folder = self.out / self.keep_frames(film, 'blank')
         counts = [(f.name, picture_seen(f, color)) for f in sorted(folder.glob('*.jpg'), key=lambda f: int(f.stem))]
-        away = gone_in_between(counts)
-        self.records.append({'blank': counts, 'gone': away, 'answer_ended_ms': conversation.turn_record(self.ledger_rows(), turn)['closed_at_ms']})
-        print('blank: the picture was on screen in %d of %d frames, up to %d pixels; frames in which it had gone: %s' % (
-            sum(n > 200 for _, n in counts), len(counts), max(n for _, n in counts), away[:5]), flush=True)
-        if away:
-            self.problems.append('blank: the picture was gone in %d frames, the first %s: look at them, the chat scrolls while the answer grows' % (len(away), away[0]))
+        card, log = self.card('Trees.png'), self.nodes('--subrole', 'AXApplicationLog', '--first')[0]
+        in_view = bool(card) and card['y'] >= log['y'] and card['y'] + card['h'] <= log['y'] + log['h']
+        why = picture_problem(counts, in_view)
+        self.records.append({'blank': counts, 'in_view': in_view, 'wrong': why, 'answer_ended_ms': conversation.turn_record(self.ledger_rows(), turn)['closed_at_ms']})
+        print('blank: the picture was on screen in %d of %d frames, up to %d pixels: %s' % (
+            sum(n > 200 for _, n in counts), len(counts), max(n for _, n in counts), why or 'whole from its first frame on'), flush=True)
+        if why:
+            self.problems.append('blank: ' + why)
         for name, there in (('after-another-chat', lambda: (self.open_new(), time.sleep(1), self.open_chat(title), time.sleep(2))),
                             ('after-a-restart', lambda: (self.reopen(), self.open_chat(title), time.sleep(3)))):
             there()

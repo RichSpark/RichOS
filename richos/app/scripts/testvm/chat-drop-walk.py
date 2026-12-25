@@ -43,6 +43,16 @@ CASES = {
 }
 
 
+CARRIES = {"text": "plain-text", "link": "public.url", "home": "file-url", "richfiles": "file-url"}
+DRAGGED = '''ObjC.import("AppKit"); var p = $.NSPasteboard.pasteboardWithName($.NSPasteboardNameDrag);
+JSON.stringify([p.changeCount, ObjC.deepUnwrap(p.types) || []])'''
+
+
+def carries(what, types):
+    """Whether a drag that offers TYPES carries what the case WHAT is about. One that carries nothing proves nothing."""
+    return any(CARRIES[what] in t for t in types)
+
+
 def seed(w):
     # An idle close quits. An open question keeps this process resident
     # without sending a prompt, so reopening must build a new window.
@@ -193,6 +203,7 @@ JSON.stringify(points)"""))
             self.remote("cd " + shlex.quote(self.payload) + """ && cp ~/Desktop/Sky.png Picture.png &&
 echo '<body style="margin:0"><img width="460" height="460" src="Picture.png">' > page.html &&
 open -a Safari page.html""")
+            self.facts["safari-original"] = self.pixels("echo " + shlex.quote(self.payload + "/Picture.png"))
             self.script('''tell application "System Events" to tell process "Safari"
 repeat 60 times
 if (count of windows) > 0 then exit repeat
@@ -234,8 +245,7 @@ end tell''')
         self.remote("touch /tmp/before-drop")
         self.held_drop(start, target, source)
         self.shot(source + "-after.png")
-        self.facts[source + "-arrived"] = self.pixels("find " + shlex.quote(self.data) + " -type f -newer /tmp/before-drop "
-                                                      "\\( -iname '*.png' -o -iname '*.jp*g' -o -iname '*.heic' \\)")
+        self.facts[source + "-arrived"] = self.pixels("find " + shlex.quote(self.data + "/phone/attachment-staging") + " -name '*.bin' -newer /tmp/before-drop")
         print(source, "arrived:", self.facts[source + "-arrived"], "original:", self.facts.get(source + "-original"), flush=True)
         self.check_title(source)
         self.facts[source] = self.tray()
@@ -285,13 +295,21 @@ end tell''')
             time.sleep(2)
             start, target = self.points["Brief.txt"], (900, 500)
         near = start[0] + 4, start[1] + 4
+        dragged = lambda: json.loads(self.remote("osascript -l JavaScript -e " + shlex.quote(DRAGGED)))
+        before, offers = dragged()[0], []
         with ThreadPoolExecutor(max_workers=1) as pool:
-            drag = pool.submit(self.mouse, start, near, target, flags=["--as-is", "--rest", "3"])
-            time.sleep(7)
-            self.shot("other-" + what + "-over.png")
+            drag = pool.submit(self.mouse, start, near, target, flags=["--as-is", "--rest", "4"])
+            # Read while the button is down: the sender may clear it as the button comes up.
+            while not drag.done() and not carries(what, offers):
+                count, types = dragged()
+                offers = types if count != before else []
+            held = not drag.done()
+            if held:
+                time.sleep(3)  # the pointer is over RichOS by now
+                self.shot("other-" + what + "-over.png")
             drag.result()
-        offers = json.loads(self.remote("osascript -l JavaScript -e " + shlex.quote(
-            'ObjC.import("AppKit"); JSON.stringify(ObjC.deepUnwrap($.NSPasteboard.pasteboardWithName($.NSPasteboardNameDrag).types))')))
+        if not held or not carries(what, offers):
+            raise rail.StepFailed("%s: NOT TESTED, the drag carried %s" % (what, offers))
         time.sleep(1)
         self.shot("other-" + what + "-after.png")
         said = self.text_on_screen("Open a conversation first.")
