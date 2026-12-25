@@ -623,37 +623,99 @@ const DRAG_PICTURES: &[(&std::ffi::CStr, &str)] = &[
     (c"public.tiff", "Picture.png"),
 ];
 
-/// Wry also calls draggingEntered for links and text. Inspect only the offered
-/// types on entry so a hover never asks the source to render image bytes.
+/// Modern file promises need registration on the view even when the sender
+/// supplies no URL or image alongside them. Keep WebKit's existing types.
 #[cfg(target_os = "macos")]
-fn attachment_offer(offers: impl Fn(&std::ffi::CStr) -> bool) -> bool {
-    offers(c"public.file-url") || DRAG_PICTURES.iter().any(|(ty, _)| offers(ty))
+const PROMISE_TYPES: &[&str] = &[
+    "com.apple.pasteboard.promised-file-url",
+    "com.apple.pasteboard.promised-file-content-type",
+    "com.apple.pasteboard.promised-file-name",
+    "com.apple.pasteboard.promised-suggested-file-name",
+    "com.apple.pasteboard.NSFilePromiseID",
+    "com.apple.NSFilePromiseItemMetaData",
+    "Apple files promise pasteboard type",
+    "NSPromiseContentsPboardType",
+];
+
+#[cfg(target_os = "macos")]
+fn register_attachment_types(window: &tauri::WebviewWindow) {
+    use core_foundation::{base::TCFType, string::CFString};
+    use objc2::{msg_send, runtime::{AnyClass, AnyObject}};
+
+    if window.with_webview(|webview| {
+        // SAFETY: with_webview gives us the live WKWebView on the AppKit thread.
+        // The arrays are borrowed here, and AppKit copies the registered types.
+        unsafe {
+            let view = webview.inner().cast::<AnyObject>();
+            let previous: *mut AnyObject = msg_send![view, registeredDraggedTypes];
+            let receiver = AnyClass::get(c"NSFilePromiseReceiver").unwrap();
+            let readable: *mut AnyObject = msg_send![receiver, readableDraggedTypes];
+            let array = AnyClass::get(c"NSMutableArray").unwrap();
+            let types: *mut AnyObject = msg_send![array, arrayWithArray: readable];
+            if !previous.is_null() {
+                let _: () = msg_send![types, addObjectsFromArray: previous];
+            }
+            for ty in PROMISE_TYPES.iter().copied().chain(["public.image"]) {
+                let name = CFString::new(ty);
+                let object = name.as_CFTypeRef().cast_mut().cast::<AnyObject>();
+                let _: () = msg_send![types, addObject: object];
+            }
+            let _: () = msg_send![view, registerForDraggedTypes: types];
+        }
+    }).is_err() {
+        crate::chat_list::record("composer drag registration", "unavailable", None);
+    }
+}
+
+/// Suppress text and link drags, including their browser metadata. A file or
+/// image takes precedence over any accompanying URL. Recognition is separate
+/// from decoding: an unsupported offer must still reach the refusal line.
+#[cfg(target_os = "macos")]
+fn attachment_offer(types: &core_foundation::array::CFArray<core_foundation::string::CFString>) -> bool {
+    use core_foundation::{base::TCFType, string::{CFString, CFStringRef}};
+    #[link(name = "CoreServices", kind = "framework")]
+    extern "C" {
+        fn UTTypeConformsTo(uti: CFStringRef, parent: CFStringRef) -> u8;
+    }
+    let image = CFString::new("public.image");
+    let text = CFString::new("public.text");
+    let url = CFString::new("public.url");
+    let mut text_or_link = false;
+    for ty in types.iter() {
+        // SAFETY: both strings are live throughout this synchronous query.
+        let conforms = |parent: &CFString| unsafe {
+            UTTypeConformsTo(ty.as_concrete_TypeRef(), parent.as_concrete_TypeRef()) != 0
+        };
+        let name = ty.to_string();
+        if matches!(name.as_str(), "public.file-url" | "NSFilenamesPboardType")
+            || PROMISE_TYPES.contains(&name.as_str())
+            || conforms(&image)
+            || DRAG_PICTURES.iter().any(|(known, _)| known.to_bytes() == name.as_bytes())
+        {
+            return true;
+        }
+        text_or_link |= conforms(&text) || conforms(&url)
+            || matches!(name.as_str(), "NSStringPboardType" | "Apple URL pasteboard type" | "public.url-name");
+    }
+    !types.is_empty() && !text_or_link
 }
 
 #[cfg(target_os = "macos")]
 fn drag_offers_attachment(paths: &[PathBuf]) -> bool {
-    use objc2::msg_send;
-    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use core_foundation::{array::CFArray, base::TCFType};
+    use objc2::{msg_send, runtime::{AnyClass, AnyObject}};
     if !paths.is_empty() {
         return true;
     }
-    // SAFETY: the drag callback is on the AppKit thread. The pasteboard
-    // owns its types and none of its borrowed objects escape this call.
+    // SAFETY: the drag callback runs on the AppKit thread. NSPasteboard.types
+    // is an NSArray of NSString, toll-free bridged to CFArray of CFString.
     unsafe {
         let pb: *mut AnyObject = msg_send![AnyClass::get(c"NSPasteboard").unwrap(), pasteboardWithName: NSPasteboardNameDrag];
         if pb.is_null() {
             return false;
         }
         let types: *mut AnyObject = msg_send![pb, types];
-        if types.is_null() {
-            return false;
-        }
-        let string = AnyClass::get(c"NSString").unwrap();
-        attachment_offer(|ty| {
-            let name: *mut AnyObject = msg_send![string, stringWithUTF8String: ty.as_ptr()];
-            let present: Bool = msg_send![types, containsObject: name];
-            present.as_bool()
-        })
+        !types.is_null() && attachment_offer(&CFArray::wrap_under_get_rule(types.cast()))
     }
 }
 
@@ -723,6 +785,7 @@ pub fn listen_for_drops(window: &tauri::WebviewWindow) {
         use std::sync::atomic::{AtomicBool, Ordering};
         // Keep the decision for this window until drop. The source can clear
         // its pasteboard on mouse-up. A lost picture still needs a refusal.
+        register_attachment_types(window);
         let offered = AtomicBool::new(false);
         window.on_webview_event(move |event| {
             let tauri::WebviewEvent::DragDrop(drag) = event else { return };
@@ -1113,12 +1176,23 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn drag_entry_requires_a_file_or_picture_offer() {
-        let link = [c"public.url", c"public.url-name", c"public.utf8-plain-text", c"public.html"];
-        assert!(!attachment_offer(|ty| link.contains(&ty)));
-        assert!(!attachment_offer(|ty| ty == c"public.utf8-plain-text"));
-        assert!(attachment_offer(|ty| link.contains(&ty) || ty == c"public.png"));
-        assert!(attachment_offer(|ty| ty == c"public.tiff"));
-        assert!(attachment_offer(|ty| ty == c"public.file-url"));
+        use core_foundation::{array::CFArray, string::CFString};
+        let offered = |names: &[&str]| {
+            let types: Vec<_> = names.iter().map(|name| CFString::new(name)).collect();
+            attachment_offer(&CFArray::from_CFTypes(&types))
+        };
+        assert!(!offered(&[]));
+        assert!(!offered(&["public.url", "public.url-name", "public.utf8-plain-text", "WebURLsWithTitlesPboardType"]));
+        assert!(!offered(&["public.html", "public.rtf", "public.utf8-plain-text", "com.apple.webarchive"]));
+        for image in ["public.png", "public.tiff", "public.avif", "public.svg-image", "com.microsoft.bmp"] {
+            assert!(offered(&["public.url", image]), "{image}");
+        }
+        assert!(offered(&["public.file-url"]));
+        assert!(offered(&["public.url", "com.apple.pasteboard.promised-file-url"]));
+        assert!(offered(&["com.apple.pasteboard.promised-file-content-type", "public.utf8-plain-text"]));
+        assert!(offered(&["Apple files promise pasteboard type"]));
+        assert!(offered(&["com.apple.NSFilePromiseItemMetaData", "com.apple.pasteboard.NSFilePromiseID"]));
+        assert!(offered(&["com.adobe.pdf"]));
         assert!(drag_offers_attachment(&[PathBuf::from("Notes")]));
     }
 

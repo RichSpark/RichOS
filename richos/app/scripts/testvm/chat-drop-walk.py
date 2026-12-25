@@ -2,7 +2,7 @@
 """Finder to the Mac composer, through the guest's real mouse and the packaged app.
 
 run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --wait 600 --report RUN.json -- \
-  chat-drop-walk.py --out DIR --expect-sha SHA --pictures safari,preview
+  chat-drop-walk.py --out DIR --expect-sha SHA --pictures safari,preview,photos
 
 Use an empty test home. The default run takes Finder files from the Desktop
 to both the input and conversation in the first chat, then reopens the app
@@ -165,6 +165,20 @@ JSON.stringify(points)"""))
         if self.text_on_screen("Drop files or folders here"):
             raise rail.StepFailed("target stayed after leaving")
 
+    def held_drop(self, start, target, source):
+        # Record while the mouse is down. A sender can clear the drag
+        # pasteboard immediately after the button comes up.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            drag = pool.submit(self.mouse, start, target, flags=["--as-is", "--rest", "5"])
+            end = time.monotonic() + 12
+            while not self.text_on_screen("Drop files or folders here"):
+                if drag.done() or time.monotonic() > end:
+                    raise rail.StepFailed(source + " did not show the drop target")
+            self.facts[source + "-offers"] = json.loads(self.remote("osascript -l JavaScript -e " + shlex.quote(
+                'ObjC.import("AppKit"); JSON.stringify(ObjC.deepUnwrap($.NSPasteboard.pasteboardWithName($.NSPasteboardNameDrag).types))')))
+            self.shot(source + "-over.png")
+            drag.result()
+
     def picture(self, source):
         target = (1320, 470)
         if source == "safari":
@@ -180,6 +194,22 @@ set position of window 1 to {0, 30}
 set size of window 1 to {630, 680}
 end tell''')
             start = (300, 340)
+        elif source == "photos":
+            # Import into the clean guest library. On first launch Photos
+            # puts its Get Started button over the selected thumbnail.
+            self.remote('open -a Photos "$HOME/Desktop/Sky.png"')
+            self.script('''tell application "System Events" to tell process "Photos"
+repeat 60 times
+if (count of windows) > 0 then exit repeat
+delay 0.2
+end repeat
+set position of window 1 to {0, 28}
+set size of window 1 to {900, 740}
+end tell''')
+            self.wait_for("Get Started", app="Photos")
+            self.press("Get Started", app="Photos")
+            # The first item in Recently Saved on the standard clean guest.
+            start = (232, 220)
         else:
             self.script('tell application "RichOS" to activate')
             self.remote("screencapture -x -u -R40,80,360,240 " +
@@ -187,17 +217,15 @@ end tell''')
             start = (1560, 911)
         time.sleep(1)  # Allow the guest to place the floating preview or load the local page.
         self.shot(source + "-source.png")
-        self.mouse(start, target, flags=["--as-is"])
+        self.held_drop(start, target, source)
         self.shot(source + "-after.png")
-        self.facts[source + "-offers"] = self.remote("osascript -l JavaScript -e " + shlex.quote(
-            'ObjC.import("AppKit"); JSON.stringify(ObjC.deepUnwrap($.NSPasteboard.pasteboardWithName($.NSPasteboardNameDrag).types))'))
-
         self.check_title(source)
         self.facts[source] = self.tray()
         print(source, self.facts[source], flush=True)
         self.save()
-        if len(self.facts[source]) != 1 or not self.text_on_screen("PNG image"):
-            raise rail.StepFailed(source + " did not produce a PNG chip")
+        labels = ("PNG image", "JPEG photo", "HEIC photo") if source == "photos" else ("PNG image",)
+        if len(self.facts[source]) != 1 or not any(self.text_on_screen(label) for label in labels):
+            raise rail.StepFailed(source + " did not produce a picture chip")
         self.press("Remove " + self.facts[source][0], contains=False)
 
     def tray(self):
@@ -255,10 +283,10 @@ def main():
     parser.add_argument("--cases", default=",".join([*CASES, "leave"]))
     parser.add_argument("--targets", default="composer,conversation")
     parser.add_argument("--without-pack", action="store_true")
-    parser.add_argument("--pictures", default="", help="safari,preview")
+    parser.add_argument("--pictures", default="", help="safari,preview,photos")
     a = parser.parse_args()
     for items, allowed in [(a.cases, [*CASES, "leave"]), (a.targets, ["conversation", "composer"]),
-                           (a.windows, ["fresh", "rebuilt"]), (a.pictures, ["safari", "preview"])]:
+                           (a.windows, ["fresh", "rebuilt"]), (a.pictures, ["safari", "preview", "photos"])]:
         if items and set(items.split(",")) - set(allowed):
             parser.error("unknown selection: " + items)
     if not a.windows or not a.targets or not (a.cases or a.pictures):
