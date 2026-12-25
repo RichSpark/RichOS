@@ -451,7 +451,9 @@
         names: tray.items.map((i) => i.name),
         tray: { started: Date.now(), files: tray.items.map(i => ({
           name: i.name, kind: i.folder ? "folder" : i.picture ? "picture" : "file",
-          items: i.items, bytes: i.size, thumb: i.thumb, ext: extensionOf(i.name),
+          items: i.items, bytes: i.size, ext: extensionOf(i.name),
+          // sent() releases the object URL. Carry the decoded image itself.
+          img: i.thumb && el("attach-list").querySelector(`[data-seq="${i.seq}"] .attach-tile img`),
         })) },
         attachments: tray.items.filter((i) => i.state === "ready").map((i) => ({ id: i.id, sha256: i.sha256 })),
       };

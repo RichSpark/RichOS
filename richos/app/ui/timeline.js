@@ -898,6 +898,7 @@
       // Rebuild membership from the snapshot regardless: removals and changed values
       // remain authoritative, with no partial merge of the previous item.
       const previous = sameView && previousItems.get(raw.id);
+      if (previous && raw.kind === "user_message") window.YourFiles?.carry(previous, raw);
       putItem(model, previous && JSON.stringify(previous) === JSON.stringify(raw) ? previous : raw);
     }
     // A turn that contributed only a duration row still needs its place in the order.

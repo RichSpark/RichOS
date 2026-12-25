@@ -203,6 +203,72 @@ async function main() {
     await page.close();
   });
 
+  for (const fresh of [true, false]) {
+    await run.check("a sent photo keeps its pixels through acceptance and reload in a " + (fresh ? "new" : "current") + " chat", async () => {
+      const page = await openApp(browser);
+      if (fresh) {
+        await page.click("#rail-new-thread");
+        await page.click("#new-chat-menu .m-item[data-company]");
+        await page.waitForSelector("#entity-view:not([hidden])");
+      }
+      const bytes = await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 128;
+        canvas.height = 280;
+        canvas.getContext("2d").fillRect(0, 0, 128, 280);
+        return [...atob(canvas.toDataURL().split(",")[1])].map(c => c.charCodeAt(0));
+      });
+      await paste(page, [{ name: "tall.png", type: "image/png", bytes }]);
+      await readyChips(page, 1);
+      await page.waitForFunction(() => document.querySelector(".attach-tile img")?.naturalWidth === 128);
+      await page.evaluate(() => {
+        const invoke = RichBridge.invoke.bind(RichBridge);
+        RichBridge.invoke = async (cmd, ...args) => {
+          if (cmd === "create_thread_in") await new Promise(resolve => { window.releaseCreation = resolve; });
+          if (cmd === "send_message") await new Promise(resolve => { window.releaseSend = resolve; });
+          if (cmd === "user_files") await new Promise(resolve => { window.releaseStatus = resolve; });
+          return invoke(cmd, ...args);
+        };
+      });
+      await page.keyboard.press("Enter");
+      const picture = page.locator('.yf-main[title="tall.png"]');
+      const loaded = () => picture.evaluate(b => [...b.querySelectorAll("img")].map(img => img.naturalWidth));
+      if (fresh) {
+        await page.waitForFunction(() => !!window.releaseCreation);
+        await page.waitForFunction(() => document.querySelector(".yf-pic img")?.naturalWidth === 128);
+        await page.evaluate(() => releaseCreation());
+      }
+      await page.waitForFunction(() => !!window.releaseSend);
+      await picture.waitFor();
+      assertEqual(await loaded(), [128], "pending photo after the tray releases its URL");
+      await page.evaluate(() => releaseSend());
+      await page.waitForFunction(() => !!window.releaseStatus);
+      await page.waitForSelector('.tl-user:not(.is-pending) .yf-main[title="tall.png"]');
+      assertEqual(await loaded(), [128], "accepted photo before status or preview");
+      await page.evaluate(() => {
+        window.trayImage = document.querySelector(".yf-pic img");
+        releaseStatus();
+      });
+      await page.waitForFunction(() => {
+        const image = document.querySelector(".yf-pic img");
+        return image !== window.trayImage && image?.naturalWidth === 128;
+      });
+      assertEqual(await loaded(), [128], "one image after the saved preview arrives");
+      const kept = await page.evaluate(async () => {
+        const before = document.querySelector(".yf-pic img");
+        const model = window.__RICHOS_TIMELINE__();
+        const sent = [...model.items.values()].find(i => i.kind === "user_message" && i.text.includes("tall.png"));
+        await loadTimeline();
+        flushRender();
+        const after = document.querySelector(".yf-pic img");
+        return [!model.items.get(sent.id).tray, after === before, after?.naturalWidth];
+      });
+      assertEqual(kept, [true, true, 128], "reloaded ledger item retains its decoded preview");
+      assertEqual(page.__errors, [], "the page logged errors");
+      await page.close();
+    });
+  }
+
   await run.check("a picture opens from the saved turn and search sees the name only", async () => {
     const page = await openApp(browser);
     const bytes = await page.evaluate(() => {

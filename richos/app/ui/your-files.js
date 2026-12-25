@@ -159,7 +159,17 @@
       refresh(f.sent);
     } catch (error) {
       if (String(error) === GONE) set(f, "missing");
-      else { f.noPreview = true; refresh(f.sent); }
+      else if (!f.img?.naturalWidth) { f.noPreview = true; refresh(f.sent); }
+    }
+  }
+
+  // A completed reply replaces the live item with a ledger projection.
+  // Keep its decoded pixels and in-flight preview only for the same message.
+  function carry(previous, current) {
+    const sent = messages.get(previous);
+    if (sent?.files.length && !previous.pending && previous.threadId === current.threadId &&
+        previous.turnId === current.turnId && previous.text === current.text) {
+      messages.set(current, sent);
     }
   }
 
@@ -174,11 +184,10 @@
     sent.files.forEach((f,index) => {
       f.sent = sent;
       f.position = item.tray?.order?.[index] ?? index;
-      if (item.pending && f.thumb) {
-        f.img = node("img");
-        f.img.alt = "";
-        f.img.src = f.thumb;
-      }
+      // The tray may interleave folders and pictures. The saved block
+      // groups by type, so match its entry back to the original tray slot.
+      const staged = item.tray?.files[f.position];
+      if (f.kind === "picture" && staged?.img) f.img = staged.img;
       if (!item.pending) f.address = { ...address, index };
     });
     const byIndex = sent.files.slice();
@@ -287,7 +296,11 @@
         const s = stateOf(f);
         el.dataset.s = s;
         name(main, f, s);
-        if (f.img && f.img.parentNode !== main) main.prepend(f.img);
+        if (f.img && f.img.parentNode !== main) {
+          const old = main.querySelector("img");
+          if (old) old.replaceWith(f.img);
+          else main.prepend(f.img);
+        }
         if (f.noPreview && !main.querySelector(".yf-alt")) main.append(node("span", "yf-alt", f.name));
         say();
       };
@@ -332,5 +345,5 @@
     return el;
   }
 
-  window.YourFiles = { read, forMessage, render, copyText, lastAction: () => lastAction };
+  window.YourFiles = { read, forMessage, carry, render, copyText, lastAction: () => lastAction };
 })();
