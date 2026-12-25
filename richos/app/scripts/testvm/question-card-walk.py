@@ -22,8 +22,8 @@ and no longer that it waits for a confirmation
            typed and sent
   rest     the same, the pointer resting on the second option: both options must stay where they are, and one click
            there must give that answer
-  change   he puts up two questions together, so the first answer waits for the second: "Blue" is clicked, then "Change answer" and "Other answer", and a new answer typed while
-           he writes on: the words and the focus must stay until it is sent. The second question is answered then, and
+  change   he puts up two questions together, so one answer waits for the other: "Round" is clicked on the lower one, then "Change answer" and "Other answer", and a new answer typed while
+           he writes on: the words and the focus must stay until it is sent. The other question is answered then, and
            the changed answer is the one that counts
 
 "Arriving" is read from the app's ledger: at least --pieces (8) pieces of his text between the first and the last
@@ -213,9 +213,10 @@ class QuestionCardWalk(one.OneAnswerWalk):
         return {'words': box[0].get('value') if box else None, 'focus': 'the box' if focus.startswith('AXTextArea') and 'Other answer' in focus else focus}
 
     def open_box(self):
-        if not self.until(lambda: self.card('--title', 'Other answer', '--role', 'AXButton'), 10):
+        lowest = lambda: max((n for n in self.nodes('--title', 'Other answer', '--role', 'AXButton') if n['x'] > 540), key=lambda n: n['y'], default=None)  # noqa: E731
+        if not self.until(lowest, 10):
             raise StepFailed('the card offers no "Other answer"')
-        self.click(self.card('--title', 'Other answer', '--role', 'AXButton'))
+        self.click(lowest())
         if not self.until(lambda: self.nodes(*OTHER), 10):
             raise StepFailed('"Other answer" opened no box')
 
@@ -262,7 +263,7 @@ class QuestionCardWalk(one.OneAnswerWalk):
         def once():
             thing, turn, thread = self.ask(True, both=True)
             at = self.clock()
-            self.click(self.option('Blue'))
+            self.click(self.option('Round'))
             again = self.until(lambda: self.card('--title', 'Change answer', '--role', 'AXButton'), 10)
             if not again:
                 self.shot('change-not-offered.png')
@@ -270,9 +271,9 @@ class QuestionCardWalk(one.OneAnswerWalk):
             self.shot('change-offered.png')
             self.click(again)
             self.open_box()
-            self.type_keys('Green with a thin ')
+            self.type_keys('Oval with a thin ')
             looks = self.watch(turn, self.draft, 15)
-            held = self.judge('change', looks, {'words': 'Green with a thin ', 'focus': 'the box'})
+            held = self.judge('change', looks, {'words': 'Oval with a thin ', 'focus': 'the box'})
             self.shot('change-held.png')
             self.type_keys('gold border')
             send = self.card('--title', 'Send answer', '--role', 'AXButton')
@@ -281,9 +282,9 @@ class QuestionCardWalk(one.OneAnswerWalk):
             self.click(send)
             time.sleep(2)
             self.shot('change-sent.png')
-            self.click(self.option('Round'))
+            self.ax('click', '--title', 'Blue', '--contains', '--role', 'AXButton', '--nth', str(len([n for n in self.nodes('--title', 'Blue', '--contains', '--role', 'AXButton') if n['x'] < 540])))
             if held is not None:
-                self.finish('change', turn, thread, 'Green with a thin gold border', at)
+                self.finish('change', turn, thread, 'Oval with a thin gold border', at)
             return held
         self.tries('change', once)
 
