@@ -209,7 +209,7 @@ impl Origin {
 /// Do these bytes look like the declared kind? Signature checks for binary formats; UTF-8 with
 /// no NUL for text. The Office formats are checked only as ZIP containers — deeper inspection is
 /// parsing, which v1 does not do.
-fn content_matches(kind: &Kind, bytes: &[u8]) -> bool {
+pub(crate) fn content_matches(kind: &Kind, bytes: &[u8]) -> bool {
     match kind.sniff {
         Sniff::Jpeg => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
         Sniff::Png => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
@@ -535,6 +535,29 @@ impl AttachmentDesk {
         write_atomic(&meta_path, &serde_json::to_vec(&staged).map_err(|e| PhoneError::Malformed(e.to_string()))?)?;
         sync_dir(&dir)?;
         Ok(Upload::Stored(staged))
+    }
+
+    /// Only the verified picture still on this draft can supply its tray thumbnail.
+    /// The Mac supplies its bounded, no-follow reader. The shared desk also builds on its own.
+    pub(crate) fn tray_picture(
+        &self,
+        device: &str,
+        draft: &str,
+        id: &str,
+        digest: &str,
+        read: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        if !valid_id(draft) || !valid_id(id) {
+            return None;
+        }
+        let dir = self.message_dir(device, draft);
+        let meta = Self::read_meta(&dir.join(format!("{id}.json")))?;
+        let kind = kind_of(&meta.media_type)?;
+        if !kind.media_type.starts_with("image/") || meta.sha256 != digest || meta.size > MAX_FILE_BYTES as u64 {
+            return None;
+        }
+        let bytes = read(&dir.join(format!("{id}.bin"))).ok()?;
+        (bytes.len() as u64 == meta.size && hex(&sha256(&bytes)) == digest && content_matches(kind, &bytes)).then_some(bytes)
     }
 
     /// **The files a message names, if every one is here with the bytes it names.** No side

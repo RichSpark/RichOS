@@ -22,8 +22,8 @@
 //! # How bytes reach it
 //!
 //! * **A drop never hands the window a path it can choose.** Tauri's drag-and-drop handler is
-//!   on for the window (the default), so the webview never receives the files; the WINDOW does,
-//!   as paths. [`listen_for_drops`] records each drop's paths on a shelf here and tells the page
+//!   on (the default). Native code receives the files instead of WebKit opening them.
+//!   [`listen_for_drops`] records each drop's paths on a shelf here and tells the page
 //!   only a drop number and each file's display name (`rich://file-drop`). The page asks for
 //!   `(drop, index)`, and this file reads the path it recorded. A page that asks for a path
 //!   the OS never dropped gets nothing: there is no command that takes a path.
@@ -77,11 +77,25 @@ const DROP_TTL: Duration = Duration::from_secs(10 * 60);
 /// At most this many drops are remembered; the oldest is forgotten first.
 const DROPS_KEPT: usize = 16;
 
+enum DropItem {
+    Path(PathBuf),
+    Picture { name: &'static str, bytes: Vec<u8> },
+}
+
+impl DropItem {
+    fn name(&self) -> String {
+        match self {
+            Self::Path(path) => display_name(path),
+            Self::Picture { name, .. } => (*name).into(),
+        }
+    }
+}
+
 struct Dropped {
     id: u64,
     at: Instant,
     /// `None` once the page has taken that file: a drop is read once.
-    paths: Vec<Option<PathBuf>>,
+    items: Vec<Option<DropItem>>,
 }
 
 #[derive(Default)]
@@ -92,6 +106,7 @@ struct DropShelf {
 
 pub struct MacAttachments {
     desk: AttachmentDesk,
+    origins: crate::your_files::Origins,
     shelf: Mutex<DropShelf>,
     /// Paths on composers' trays, by (draft, attachment id). In memory like the tray itself.
     references: Mutex<HashMap<(String, String), LocalRef>>,
@@ -191,7 +206,7 @@ fn display_name(path: &Path) -> String {
 /// A recorded file's bytes, never through a link at the last component, whatever happened
 /// since the §5.2 checks (Output side panel PRD §5.2 step 5). At most one byte over the desk's
 /// ceiling is read, which is enough to refuse a file that grew.
-fn read_nofollow(path: &Path) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_nofollow(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
@@ -222,28 +237,48 @@ fn percent_decode(value: &str) -> Option<String> {
 impl MacAttachments {
     /// No I/O, like the desk it wraps.
     pub fn open(data_dir: &Path) -> Self {
-        MacAttachments { desk: AttachmentDesk::open(data_dir), shelf: Mutex::new(DropShelf::default()), references: Mutex::new(HashMap::new()) }
+        MacAttachments { origins: crate::your_files::Origins::new(data_dir), desk: AttachmentDesk::open(data_dir), shelf: Mutex::new(DropShelf::default()), references: Mutex::new(HashMap::new()) }
     }
 
     /// Remember a drop's paths and say what the page may know about them.
     pub fn record_drop(&self, paths: Vec<PathBuf>) -> DropView {
+        self.shelve(paths.into_iter().map(DropItem::Path).collect())
+    }
+
+    fn shelve(&self, items: Vec<DropItem>) -> DropView {
         let mut shelf = self.shelf.lock().unwrap();
-        shelf.drops.retain(|d| d.at.elapsed() < DROP_TTL);
+        // A drop outside chat may never be claimed. Retain at most one
+        // unclaimed picture in memory, alongside the inexpensive path lists.
+        let picture = matches!(items.first(), Some(DropItem::Picture { .. }));
+        shelf.drops.retain(|d| {
+            let unclaimed = matches!(d.items.first(), Some(Some(DropItem::Picture { .. })));
+            d.at.elapsed() < DROP_TTL && !(picture && unclaimed)
+        });
         while shelf.drops.len() >= DROPS_KEPT {
             shelf.drops.pop_front();
         }
         shelf.next += 1;
         let id = shelf.next;
-        let files = paths.iter().enumerate().map(|(index, p)| DroppedFile { index, name: display_name(p) }).collect();
-        shelf.drops.push_back(Dropped { id, at: Instant::now(), paths: paths.into_iter().map(Some).collect() });
+        let files = items.iter().enumerate().map(|(index, item)| DroppedFile { index, name: item.name() }).collect();
+        shelf.drops.push_back(Dropped { id, at: Instant::now(), items: items.into_iter().map(Some).collect() });
         DropView { drop: id, files }
     }
 
-    /// The path the OS dropped at `(drop, index)`, once.
-    fn take_dropped(&self, drop: u64, index: usize) -> Option<PathBuf> {
+    /// The file or picture the OS dropped at `(drop, index)`, once.
+    fn take_dropped(&self, drop: u64, index: usize) -> Option<DropItem> {
         let mut shelf = self.shelf.lock().unwrap();
         let found = shelf.drops.iter_mut().find(|d| d.id == drop && d.at.elapsed() < DROP_TTL)?;
-        found.paths.get_mut(index)?.take()
+        found.items.get_mut(index)?.take()
+    }
+
+    pub(crate) fn attach_drop(&self, draft: &str, id: &str, drop: u64, index: usize) -> Result<AttachedView, String> {
+        let result = match self.take_dropped(drop, index) {
+            Some(DropItem::Path(path)) => self.attach_path(draft, id, &path),
+            Some(DropItem::Picture { name, bytes }) => self.attach_bytes(draft, id, name, "", &bytes),
+            None => Err(DROP_GONE.into()),
+        };
+        crate::chat_list::record("composer attachment", if result.is_ok() { "staged" } else { "refused" }, None);
+        result
     }
 
     fn answer(&self, upload: Upload) -> Result<AttachedView, String> {
@@ -283,7 +318,9 @@ impl MacAttachments {
         if Self::recording(path) {
             return self.attach_recording(draft, id, path);
         }
-        self.stage_file(draft, id, &display_name(path), meta.len(), || std::fs::read(path))
+        let file = self.stage_file(draft, id, &display_name(path), meta.len(), || std::fs::read(path))?;
+        self.origins.stage(draft, &file, path);
+        Ok(file)
     }
 
     /// **A folder goes on the tray as itself** ([`LocalRef`]): its real path (links resolved, so
@@ -381,7 +418,9 @@ impl MacAttachments {
         // path differs from it only by the folders above it.
         let name = display_name(&located.path);
         let path = checked.path.clone();
-        self.stage_file(draft, id, &name, checked.bytes, move || read_nofollow(&path))
+        let file = self.stage_file(draft, id, &name, checked.bytes, || read_nofollow(&path))?;
+        self.origins.stage(draft, &file, &path);
+        Ok(file)
     }
 
     /// **Attach bytes the page already holds** (a paste). The declared type is used when it is
@@ -407,6 +446,7 @@ impl MacAttachments {
         if !attachments::valid_id(draft) {
             return Ok(false);
         }
+        self.origins.discard(draft, id);
         if self.references.lock().unwrap().remove(&(draft.to_string(), id.to_string())).is_some() {
             return Ok(true);
         }
@@ -506,6 +546,8 @@ impl MacAttachments {
             held.remove(&(draft.to_string(), f.view.id.clone()));
             files.push(f.view);
         }
+        drop(held);
+        self.origins.save(thread, draft, text.trim(), &described, &files, wanted);
         let authorship = authorship.trimmed(text).unwrap_or_else(|| richos_core::swearmeter::Authorship::prefix(Some(described.len().saturating_add(1))));
         Ok(Committed { text: Some(described), files, missing: Vec::new(), authorship })
     }
@@ -516,6 +558,15 @@ const RECORDING_TAIL: &str = ", read where it is):";
 
 /// The phone gets the attachment count. Rich's input on the Mac keeps the original paths.
 pub(crate) fn phone_recording_summary(text: &str) -> Option<String> {
+    let summary = recording_summary(text);
+    if summary.is_none() && text.contains("Folders on this Mac (") {
+        let words = crate::your_files::search_text(text);
+        return (words != text).then_some(words);
+    }
+    summary
+}
+
+fn recording_summary(text: &str) -> Option<String> {
     let (message, block) = text.rsplit_once("\n\n").unwrap_or(("", text));
     let (heading, entries) = block.split_once('\n')?;
     let (count, word) = heading.strip_prefix(RECORDING_HEADING)?.strip_suffix(RECORDING_TAIL)?.split_once(' ')?;
@@ -537,7 +588,7 @@ pub(crate) fn phone_recording_summary(text: &str) -> Option<String> {
         }
     }
     let summary = format!("{count} {word} attached on your Mac.");
-    Some(if message.is_empty() { summary } else { format!("{message}\n\n{summary}") })
+    Some(if message.is_empty() { summary } else { format!("{}\n\n{summary}", crate::your_files::search_text(message)) })
 }
 
 /// The words Rich reads for the folders of one message, under the files' block when there is one:
@@ -561,34 +612,251 @@ fn tell<S: Serialize + Clone>(app: &tauri::AppHandle, event: &str, payload: S) {
     }
 }
 
-/// **The drop listener, one per window.** Installed beside `remember_window_geometry` at both
-/// places a main window is built, so a window re-opened from the Dock takes drops too.
+#[cfg(target_os = "macos")]
+const DRAG_PICTURES: &[(&std::ffi::CStr, &str)] = &[
+    (c"public.png", "Picture.png"),
+    (c"public.jpeg", "Picture.jpg"),
+    (c"com.compuserve.gif", "Picture.gif"),
+    (c"org.webmproject.webp", "Picture.webp"),
+    (c"public.heic", "Picture.heic"),
+    (c"public.heif", "Picture.heif"),
+    (c"public.tiff", "Picture.png"),
+];
+
+/// Modern file promises need registration on the view even when the sender
+/// supplies no URL or image alongside them. Keep WebKit's existing types.
+#[cfg(target_os = "macos")]
+const PROMISE_TYPES: &[&str] = &[
+    "com.apple.pasteboard.promised-file-url",
+    "com.apple.pasteboard.promised-file-content-type",
+    "com.apple.pasteboard.promised-file-name",
+    "com.apple.pasteboard.promised-suggested-file-name",
+    "com.apple.pasteboard.NSFilePromiseID",
+    "com.apple.NSFilePromiseItemMetaData",
+    "Apple files promise pasteboard type",
+    "NSPromiseContentsPboardType",
+];
+
+#[cfg(target_os = "macos")]
+fn register_attachment_types(window: &tauri::WebviewWindow) {
+    use core_foundation::{base::TCFType, string::CFString};
+    use objc2::{msg_send, runtime::{AnyClass, AnyObject}};
+
+    if window.with_webview(|webview| {
+        // SAFETY: with_webview gives us the live WKWebView on the AppKit thread.
+        // The arrays are borrowed here, and AppKit copies the registered types.
+        unsafe {
+            let view = webview.inner().cast::<AnyObject>();
+            let previous: *mut AnyObject = msg_send![view, registeredDraggedTypes];
+            let receiver = AnyClass::get(c"NSFilePromiseReceiver").unwrap();
+            let readable: *mut AnyObject = msg_send![receiver, readableDraggedTypes];
+            let array = AnyClass::get(c"NSMutableArray").unwrap();
+            let types: *mut AnyObject = msg_send![array, arrayWithArray: readable];
+            if !previous.is_null() {
+                let _: () = msg_send![types, addObjectsFromArray: previous];
+            }
+            for ty in PROMISE_TYPES.iter().copied().chain(["public.image"]) {
+                let name = CFString::new(ty);
+                let object = name.as_CFTypeRef().cast_mut().cast::<AnyObject>();
+                let _: () = msg_send![types, addObject: object];
+            }
+            let _: () = msg_send![view, registerForDraggedTypes: types];
+        }
+    }).is_err() {
+        crate::chat_list::record("composer drag registration", "unavailable", None);
+    }
+}
+
+/// Suppress text and link drags, including their browser metadata. A file or
+/// image takes precedence over any accompanying URL. Recognition is separate
+/// from decoding: an unsupported offer must still reach the refusal line.
+#[cfg(target_os = "macos")]
+fn attachment_offer(types: &core_foundation::array::CFArray<core_foundation::string::CFString>) -> bool {
+    use core_foundation::{base::TCFType, string::{CFString, CFStringRef}};
+    #[link(name = "CoreServices", kind = "framework")]
+    extern "C" {
+        fn UTTypeConformsTo(uti: CFStringRef, parent: CFStringRef) -> u8;
+    }
+    let image = CFString::new("public.image");
+    let text = CFString::new("public.text");
+    let url = CFString::new("public.url");
+    let mut text_or_link = false;
+    for ty in types.iter() {
+        // SAFETY: both strings are live throughout this synchronous query.
+        let conforms = |parent: &CFString| unsafe {
+            UTTypeConformsTo(ty.as_concrete_TypeRef(), parent.as_concrete_TypeRef()) != 0
+        };
+        let name = ty.to_string();
+        if matches!(name.as_str(), "public.file-url" | "NSFilenamesPboardType")
+            || PROMISE_TYPES.contains(&name.as_str())
+            || conforms(&image)
+            || DRAG_PICTURES.iter().any(|(known, _)| known.to_bytes() == name.as_bytes())
+        {
+            return true;
+        }
+        text_or_link |= conforms(&text) || conforms(&url)
+            || matches!(name.as_str(), "NSStringPboardType" | "Apple URL pasteboard type" | "public.url-name");
+    }
+    !types.is_empty() && !text_or_link
+}
+
+#[cfg(target_os = "macos")]
+fn drag_offers_attachment(paths: &[PathBuf]) -> bool {
+    use core_foundation::{array::CFArray, base::TCFType};
+    use objc2::{msg_send, runtime::{AnyClass, AnyObject}};
+    if !paths.is_empty() {
+        return true;
+    }
+    // SAFETY: the drag callback runs on the AppKit thread. NSPasteboard.types
+    // is an NSArray of NSString, toll-free bridged to CFArray of CFString.
+    unsafe {
+        let pb: *mut AnyObject = msg_send![AnyClass::get(c"NSPasteboard").unwrap(), pasteboardWithName: NSPasteboardNameDrag];
+        if pb.is_null() {
+            return false;
+        }
+        let types: *mut AnyObject = msg_send![pb, types];
+        !types.is_null() && attachment_offer(&CFArray::wrap_under_get_rule(types.cast()))
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    static NSPasteboardNameDrag: *mut objc2::runtime::AnyObject;
+}
+
+/// Wry reports only NSFilenamesPboardType. Safari and Screenshot can instead
+/// offer pixels on the drag pasteboard. Read only image representations at
+/// drop time. Never fetch a URL or fall back to the user's general clipboard.
+#[cfg(target_os = "macos")]
+fn drag_picture() -> Option<DropItem> {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+
+    objc2::rc::autoreleasepool(|_| {
+        let board = AnyClass::get(c"NSPasteboard")?;
+        let string = AnyClass::get(c"NSString")?;
+        // SAFETY: these AppKit/Foundation calls run in the main event callback.
+        // Their borrowed objects stay in this pool. Copy the bounded NSData
+        // before it drains and let the usual attachment desk verify the bytes.
+        unsafe {
+            let pb: *mut AnyObject = msg_send![board, pasteboardWithName: NSPasteboardNameDrag];
+            if pb.is_null() {
+                return None;
+            }
+            for &(uti, name) in DRAG_PICTURES {
+                let ty: *mut AnyObject = msg_send![string, stringWithUTF8String: uti.as_ptr()];
+                let mut data: *mut AnyObject = msg_send![pb, dataForType: ty];
+                if data.is_null() {
+                    continue;
+                }
+                if uti == c"public.tiff" {
+                    // The attachment desk accepts PNG, not TIFF.
+                    let bitmap = AnyClass::get(c"NSBitmapImageRep")?;
+                    let rep: *mut AnyObject = msg_send![bitmap, imageRepWithData: data];
+                    if rep.is_null() {
+                        continue;
+                    }
+                    let dict = AnyClass::get(c"NSDictionary")?;
+                    let properties: *mut AnyObject = msg_send![dict, dictionary];
+                    const PNG: usize = 4;
+                    data = msg_send![rep, representationUsingType: PNG, properties: properties];
+                    if data.is_null() {
+                        continue;
+                    }
+                }
+                let len: usize = msg_send![data, length];
+                let bytes: *const u8 = msg_send![data, bytes];
+                if !bytes.is_null() && (1..=attachments::MAX_FILE_BYTES).contains(&len) {
+                    return Some(DropItem::Picture { name, bytes: std::slice::from_raw_parts(bytes, len).to_vec() });
+                }
+            }
+            None
+        }
+    })
+}
+
+/// All three conversation window builders call this once. With Tauri's macOS
+/// `unstable` feature, even WebviewWindowBuilder builds a WindowChild.
+/// tauri-runtime-wry dispatches each drag to exactly one of these two streams.
 pub fn listen_for_drops(window: &tauri::WebviewWindow) {
     let app = window.app_handle().clone();
-    window.on_window_event(move |event| {
-        let tauri::WindowEvent::DragDrop(drag) = event else { return };
-        match drag {
-            tauri::DragDropEvent::Enter { paths, .. } => {
-                tell(&app, EVENT_FILE_DRAG, DragView { phase: "enter", count: paths.len() });
-            }
-            tauri::DragDropEvent::Leave => {
-                tell(&app, EVENT_FILE_DRAG, DragView { phase: "leave", count: 0 });
-            }
-            tauri::DragDropEvent::Drop { paths, .. } => {
-                tell(&app, EVENT_FILE_DRAG, DragView { phase: "leave", count: 0 });
-                if paths.is_empty() {
-                    return;
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // Keep the decision for this window until drop. The source can clear
+        // its pasteboard on mouse-up. A lost picture still needs a refusal.
+        register_attachment_types(window);
+        let offered = AtomicBool::new(false);
+        window.on_webview_event(move |event| {
+            let tauri::WebviewEvent::DragDrop(drag) = event else { return };
+            let accepted = match drag {
+                tauri::DragDropEvent::Enter { paths, .. } => {
+                    let accept = drag_offers_attachment(paths);
+                    offered.store(accept, Ordering::Relaxed);
+                    accept
                 }
-                let Some(state) = app.try_state::<MacAttachments>() else { return };
-                let view = state.record_drop(paths.clone());
-                tell(&app, EVENT_FILE_DROP, view);
+                tauri::DragDropEvent::Leave => offered.swap(false, Ordering::Relaxed),
+                tauri::DragDropEvent::Drop { paths, .. } => offered.swap(false, Ordering::Relaxed) || !paths.is_empty(),
+                _ => false,
+            };
+            if accepted {
+                handle_drag(&app, drag);
             }
-            _ => {}
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::DragDrop(drag) = event {
+            handle_drag(&app, drag);
         }
     });
 }
 
+fn handle_drag(app: &tauri::AppHandle, drag: &tauri::DragDropEvent) {
+    match drag {
+        tauri::DragDropEvent::Enter { paths, .. } => {
+            crate::chat_list::record("composer drag", "entered", None);
+            tell(app, EVENT_FILE_DRAG, DragView { phase: "enter", count: paths.len() });
+        }
+        tauri::DragDropEvent::Leave => {
+            crate::chat_list::record("composer drag", "left", None);
+            tell(app, EVENT_FILE_DRAG, DragView { phase: "leave", count: 0 });
+        }
+        tauri::DragDropEvent::Drop { paths, .. } => {
+            tell(app, EVENT_FILE_DRAG, DragView { phase: "leave", count: 0 });
+            let view = app.try_state::<MacAttachments>()
+                .map(|state| {
+                    #[cfg(target_os = "macos")]
+                    if paths.is_empty() {
+                        return state.shelve(drag_picture().into_iter().collect());
+                    }
+                    state.record_drop(paths.clone())
+                })
+                .unwrap_or(DropView { drop: 0, files: Vec::new() });
+            let outcome = match (view.files.is_empty(), paths.is_empty()) {
+                (true, _) => "unavailable",
+                (false, true) => "picture",
+                (false, false) => "files",
+            };
+            crate::chat_list::record("composer drop", outcome, None);
+            tell(app, EVENT_FILE_DROP, view);
+        }
+        _ => {}
+    }
+}
+
 // ---- the commands ----------------------------------------------------------------------
+
+#[richos_command::command]
+pub fn attachment_thumbnail(
+    state: State<'_, MacAttachments>,
+    draft_id: String,
+    attachment_id: String,
+    digest: String,
+) -> Result<tauri::ipc::Response, String> {
+    state.desk.tray_picture(MAC_DEVICE, &draft_id, &attachment_id, &digest, read_nofollow)
+        .map(tauri::ipc::Response::new).ok_or_else(|| UNREADABLE.to_owned())
+}
 
 #[richos_command::command]
 pub fn attach_dropped_file(
@@ -598,8 +866,7 @@ pub fn attach_dropped_file(
     drop: u64,
     index: usize,
 ) -> Result<AttachedView, String> {
-    let Some(path) = state.take_dropped(drop, index) else { return Err(DROP_GONE.into()) };
-    state.attach_path(&draft_id, &attachment_id, &path)
+    state.attach_drop(&draft_id, &attachment_id, drop, index)
 }
 
 /// **The composer's plus (round 50/51): macOS's own picker, files AND folders, directly.** His
@@ -777,7 +1044,13 @@ pub fn attach_pasted_file(state: State<'_, MacAttachments>, request: tauri::ipc:
     if name.len() > attachments::MAX_RAW_NAME_BYTES {
         return Err(NOT_SAVED.into());
     }
-    state.attach_bytes(&header("x-richos-draft"), &header("x-richos-attachment"), &name, &header("x-richos-type"), bytes)
+    let draft = header("x-richos-draft");
+    let file = state.attach_bytes(&draft, &header("x-richos-attachment"), &name, &header("x-richos-type"), bytes)?;
+    #[cfg(target_os = "macos")]
+    if let Some(path) = crate::your_files::pasted(crate::cleaner_service::pasted_files(), &name, bytes) {
+        state.origins.stage(&draft, &file, &path);
+    }
+    Ok(file)
 }
 
 /// *Add to chat* from the Output panel (Output side panel PRD §5.4, slice S7). The page names
@@ -851,7 +1124,7 @@ mod tests {
 
         let drop = mac.record_drop(vec![shot.clone(), brief.clone()]);
         assert_eq!(drop.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Screenshot 2026-09-24 at 10.02.11.png", "brief.pdf"]);
-        let a = mac.attach_path("draft-1", "a1", &mac.take_dropped(drop.drop, 0).unwrap()).unwrap();
+        let a = mac.attach_drop("draft-1", "a1", drop.drop, 0).unwrap();
         let b = mac.attach_bytes("draft-1", "b1", "brief.pdf", "application/pdf", PDF).unwrap();
         assert_eq!((a.media_type.as_str(), a.label.as_str(), a.size), ("image/png", "PNG image", PNG.len() as u64));
         assert_eq!((b.media_type.as_str(), b.label.as_str()), ("application/pdf", "PDF"));
@@ -898,6 +1171,64 @@ mod tests {
             richos_core::attachments::conversation_folder(data, "thr_1"),
             data.join("attachments").join(attachments::segment("thr_1"))
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn drag_entry_requires_a_file_or_picture_offer() {
+        use core_foundation::{array::CFArray, string::CFString};
+        let offered = |names: &[&str]| {
+            let types: Vec<_> = names.iter().map(|name| CFString::new(name)).collect();
+            attachment_offer(&CFArray::from_CFTypes(&types))
+        };
+        assert!(!offered(&[]));
+        assert!(!offered(&["public.url", "public.url-name", "public.utf8-plain-text", "WebURLsWithTitlesPboardType"]));
+        assert!(!offered(&["public.html", "public.rtf", "public.utf8-plain-text", "com.apple.webarchive"]));
+        for image in ["public.png", "public.tiff", "public.avif", "public.svg-image", "com.microsoft.bmp"] {
+            assert!(offered(&["public.url", image]), "{image}");
+        }
+        assert!(offered(&["public.file-url"]));
+        assert!(offered(&["public.url", "com.apple.pasteboard.promised-file-url"]));
+        assert!(offered(&["com.apple.pasteboard.promised-file-content-type", "public.utf8-plain-text"]));
+        assert!(offered(&["Apple files promise pasteboard type"]));
+        assert!(offered(&["com.apple.NSFilePromiseItemMetaData", "com.apple.pasteboard.NSFilePromiseID"]));
+        assert!(offered(&["com.adobe.pdf"]));
+        assert!(drag_offers_attachment(&[PathBuf::from("Notes")]));
+    }
+
+    #[test]
+    fn a_pathless_picture_is_consumed_once_and_uses_the_same_desk() {
+        let data = Scratch::new("picture");
+        let mac = MacAttachments::open(&data.0);
+        let picture = |bytes: &[u8]| mac.shelve(vec![DropItem::Picture { name: "Picture.png", bytes: bytes.to_vec() }]);
+        let stale = picture(PNG);
+        let drop = picture(PNG);
+        assert!(mac.take_dropped(stale.drop, 0).is_none());
+        assert_eq!(drop.files, [DroppedFile { index: 0, name: "Picture.png".into() }]);
+        let chip = mac.attach_drop("draft", "first", drop.drop, 0).unwrap();
+        assert_eq!(chip.media_type, "image/png");
+        assert_eq!(chip.size, PNG.len() as u64);
+        assert_eq!(mac.attach_drop("draft", "again", drop.drop, 0).unwrap_err(), DROP_GONE);
+        assert!(mac.attach_drop("draft", "wrong", picture(PDF).drop, 0).is_err());
+        let report = crate::chat_list::recent_diagnostics().unwrap();
+        assert!(report.contains("composer attachment · refused"));
+        assert!(!report.contains("Picture.png"));
+    }
+
+    #[test]
+    fn only_the_current_staged_picture_can_supply_a_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let mac = MacAttachments::open(dir.path());
+        let photo = mac.attach_bytes("tray", "p", "photo.png", "image/png", PNG).unwrap();
+        let pdf = mac.attach_bytes("tray", "q", "quote.pdf", "application/pdf", PDF).unwrap();
+        let view = |draft, id, sha| mac.desk.tray_picture(MAC_DEVICE, draft, id, sha, read_nofollow);
+        assert_eq!(view("tray", "p", &photo.sha256).as_deref(), Some(PNG));
+        assert!(view("other", "p", &photo.sha256).is_none());
+        assert!(view("tray", "../p", &photo.sha256).is_none());
+        assert!(view("tray", "p", &pdf.sha256).is_none());
+        assert!(view("tray", "q", &pdf.sha256).is_none());
+        mac.discard("tray", "p").unwrap();
+        assert!(view("tray", "p", &photo.sha256).is_none());
     }
 
     #[test]
@@ -1006,8 +1337,8 @@ mod tests {
         let audio = write(&desktop.0, "Interview audio.m4a", b"audio");
         let mac = MacAttachments::open(&data.0);
         let drop = mac.record_drop(vec![video.clone(), audio.clone()]);
-        let video_chip = mac.attach_path("draft-r", "v", &mac.take_dropped(drop.drop, 0).unwrap()).unwrap();
-        let audio_chip = mac.attach_path("draft-r", "a", &mac.take_dropped(drop.drop, 1).unwrap()).unwrap();
+        let video_chip = mac.attach_drop("draft-r", "v", drop.drop, 0).unwrap();
+        let audio_chip = mac.attach_drop("draft-r", "a", drop.drop, 1).unwrap();
         assert_eq!((video_chip.media_type.as_str(), video_chip.size), ("video/mp4", size));
         assert_eq!(audio_chip.media_type, "audio/mp4");
         let wanted = [video_chip, audio_chip].map(|chip| Wanted { id: chip.id, sha256: chip.sha256 });
@@ -1053,12 +1384,12 @@ mod tests {
         // Picked or dropped, it is one shelf and one road.
         let drop = mac.record_drop(vec![comps.clone(), write(&desktop.0, "brief.pdf", PDF)]);
         assert_eq!(drop.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Comps 2026", "brief.pdf"]);
-        let folder = mac.attach_path("draft-f", "f1", &mac.take_dropped(drop.drop, 0).unwrap()).unwrap();
+        let folder = mac.attach_drop("draft-f", "f1", drop.drop, 0).unwrap();
         assert_eq!(
             (folder.name.as_str(), folder.media_type.as_str(), folder.label.as_str(), folder.size, folder.items),
             ("Comps 2026", FOLDER_MEDIA_TYPE, "Folder", 0, Some(3))
         );
-        let file = mac.attach_path("draft-f", "p1", &mac.take_dropped(drop.drop, 1).unwrap()).unwrap();
+        let file = mac.attach_drop("draft-f", "p1", drop.drop, 1).unwrap();
         // Nothing of the folder was copied to the desk; only the file is staged.
         assert!(!data.0.join("phone").join("attachment-staging").join("mac").join("draft-f").join("f1.bin").exists());
 

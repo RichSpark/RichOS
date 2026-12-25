@@ -23,10 +23,8 @@
 // with the round's folder glyph and "Folder · N items". It is not copied: Send names it to Rich by
 // its path (`FolderRef` in `mac_attachments.rs`).
 //
-// WHAT THIS DOES NOT DO, said rather than discovered: no thumbnail for a
-// DROPPED or PICKED image (the page never receives its bytes, by design — see
-// the Rust module), and the tray does not survive a relaunch (the staged files do, and are swept
-// after seven days by the desk).
+// A dropped or picked picture gets its thumbnail from the checked staging copy.
+// The tray lasts until quit. The desk sweeps staged files after seven days.
 "use strict";
 
 (function () {
@@ -119,6 +117,7 @@
   function releaseThumb(item) {
     if (item.thumb) URL.revokeObjectURL(item.thumb);
     item.thumb = null;
+    item.image = null;
   }
 
   // ---- the tray -------------------------------------------------------------------------
@@ -213,7 +212,7 @@
     const next = document.querySelector(".attach-chip .attach-remove:not([disabled])");
     (next || el("input")).focus();
     if (item.id) {
-      bridge.invoke("discard_attachment", { draftId: tray.draftId, attachmentId: item.id }).catch(() => {
+      bridge.invoke("discard_attachment", { draftId: item.draftId, attachmentId: item.id }).catch(() => {
         // Not his problem: the file was never sent, and the desk's seven-day sweep takes it.
       });
     }
@@ -224,6 +223,7 @@
       note(item.name + ": " + TOO_MANY);
       return false;
     }
+    item.draftId = tray.draftId;
     tray.items.push(item);
     changed();
     return true;
@@ -235,6 +235,7 @@
     item.label = answer.label;
     item.size = answer.size;
     item.sha256 = answer.sha256;
+    item.picture = /^image\//.test(answer.mediaType);
     item.folder = answer.mediaType === FOLDER_TYPE;
     item.items = typeof answer.items === "number" ? answer.items : 0;
     item.state = "ready";
@@ -317,6 +318,10 @@
     const tray = trayFor(composerKey(), true);
     if (!tray || !payload || !Array.isArray(payload.files)) return;
     clearNote();
+    if (!payload.files.length) {
+      note("RichOS couldn't read this file. Nothing was attached.");
+      return;
+    }
     for (const file of payload.files) {
       const item = { seq: ++nextSeq, id: null, name: file.name, label: "", size: 0, sha256: null, state: "adding", thumb: null };
       if (!place(tray, item)) continue;
@@ -327,6 +332,29 @@
           drop: payload.drop,
           index: file.index,
         });
+        // A repeated drop gets its own staging id. Keep the original chip and
+        // release only the new copy. Different names or changed bytes still land.
+        if (tray.items.some((other) => other.id && other.name === answer.name && other.sha256 === answer.sha256)) {
+          await bridge.invoke("discard_attachment", { draftId: tray.draftId, attachmentId: answer.id }).catch(() => {});
+          tray.items.splice(tray.items.indexOf(item), 1);
+          note(answer.name + ATTACHED);
+          changed();
+          continue;
+        }
+        if (answer.mediaType.startsWith("image/")) {
+          // The picker and drop share the same staged bytes. A failed decode
+          // leaves the ordinary file chip available to send.
+          try {
+            const bytes = await bridge.invoke("attachment_thumbnail", {
+              draftId: tray.draftId, attachmentId: answer.id, digest: answer.sha256,
+            });
+            const image = new Image();
+            image.alt = "";
+            image.src = item.thumb = URL.createObjectURL(new Blob([bytes], { type: answer.mediaType }));
+            await image.decode();
+            item.image = image;
+          } catch { releaseThumb(item); }
+        }
         settle(tray, item, answer);
       } catch (e) {
         fail(tray, item, e);
@@ -404,6 +432,12 @@
     }
   }
 
+  // A rail page can cover a perfectly valid draft. Leave that draft intact
+  // and route each drag only to a composer the user can see.
+  function dropTarget() {
+    return (!window.RichNavRail || window.RichNavRail.page === "chats") && composerKey();
+  }
+
   function setDragging(on) {
     if (dragging === on) return;
     dragging = on;
@@ -423,10 +457,12 @@
       bridge = opts.bridge;
       composerKey = opts.composerKey;
       onChange = opts.onChange || (() => {});
-      bridge.listen("rich://file-drag", ({ payload }) => setDragging(!!payload && payload.phase === "enter"));
+      window.addEventListener("richos:rail-page", () => setDragging(false));
+      bridge.listen("rich://file-drag", ({ payload }) => setDragging(payload?.phase === "enter" && !!dropTarget()));
       bridge.listen("rich://file-drop", ({ payload }) => {
         setDragging(false);
-        if (composerKey()) addDropped(payload);
+        if (dropTarget()) addDropped(payload);
+        else window.RichSettings?.toast("Open a conversation first.");
       });
       dirty = true;
       render();
@@ -439,24 +475,50 @@
       const tray = trayFor(composerKey(), false);
       return !!tray && tray.items.length > 0;
     },
+    // A Send made before launch resolves takes the whole staging folder with it. The
+    // next drop must get a fresh folder (committing a draft removes that folder).
+    // On cancellation, put those items back alongside any newer files, in drop order.
+    move(from, to) {
+      const tray = trays.get(from);
+      if (!tray || from === to) return;
+      trays.delete(from);
+      const target = trays.get(to);
+      if (target) {
+        target.items = target.items.concat(tray.items).sort((a, b) => a.seq - b.seq);
+        // Commit appends one block per draft. New drops must continue the
+        // last returned draft or they jump ahead of the second held send.
+        if (target.items.length) target.draftId = target.items[target.items.length - 1].draftId;
+      } else {
+        tray.key = to;
+        trays.set(to, tray);
+      }
+      changed();
+    },
     /// What Send needs: the tray for the composer on screen, or null when it holds nothing.
     forSend() {
       const tray = trayFor(composerKey(), false);
       if (!tray || !tray.items.length) return null;
       return {
         key: tray.key,
-        draftId: tray.draftId,
+        drafts: [...new Set(tray.items.map(i => i.draftId))],
         busy: tray.items.some((i) => i.state !== "ready"),
         names: tray.items.map((i) => i.name),
-        attachments: tray.items.filter((i) => i.state === "ready").map((i) => ({ id: i.id, sha256: i.sha256 })),
+        tray: { started: Date.now(), files: tray.items.map(i => ({
+          name: i.name, kind: i.folder ? "folder" : i.picture ? "picture" : "file",
+          items: i.items, bytes: i.size, ext: extensionOf(i.name),
+          // sent() releases the object URL. Carry the decoded image itself.
+          img: i.image || i.thumb && el("attach-list").querySelector(`[data-seq="${i.seq}"] .attach-tile img`),
+        })) },
+        attachments: tray.items.filter((i) => i.state === "ready").map((i) => ({ id: i.id, sha256: i.sha256, draftId: i.draftId })),
       };
     },
     /// Send committed these files: the tray empties and the next message gets a new folder.
-    sent(key) {
+    sent(key, draftId) {
       const tray = trays.get(key);
       if (!tray) return;
-      tray.items.forEach(releaseThumb);
-      trays.delete(key);
+      tray.items.filter(i => i.draftId === draftId).forEach(releaseThumb);
+      tray.items = tray.items.filter(i => i.draftId !== draftId);
+      if (!tray.items.length) trays.delete(key);
       clearNote();
       changed();
     },

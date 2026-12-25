@@ -139,6 +139,17 @@ async function video(p) {
   await p.click("#video-anywhere");
 }
 const extra = [
+  ["user-file-cards", async p => {
+    await p.evaluate(() => window.RichBriefOpenThread("acme"));
+    await p.evaluate(() => window.__RICHOS_MOCK__.dropFiles([{name:"notes.txt",bytes:[65]}]));
+    await p.waitForSelector(".attach-chip:not(.is-adding)");
+    await p.focus("#input");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => {
+      const turn = document.querySelector(".yf-main")?.closest("[data-turn-id]");
+      return turn && timelineModel.turns.get(turn.dataset.turnId)?.status === "completed";
+    });
+  }, ".tl-user:not(.is-pending) .yf-main"],
   ["file-cards", p => p.evaluate(() => window.RichBriefOpenThread("acme")), ".tl-rfile-open", {richFiles:"round-36"}],
   ["meters", p => enable(p, "ctxmeter richosmon swearmeter"), "#ctx-meter"],
   ["monitor-card", async p => { await enable(p,"richosmon"); await p.hover("#rom-square"); }, "#rom-card.is-open"],
@@ -202,6 +213,7 @@ const extra = [
 function collect() {
   const controls = 'button, input, textarea, select, a[href], summary, label, [role=button], [role=option], [role=menuitem], [role=tab], [role=switch], [role=listitem][tabindex], [contenteditable=true]';
   const path = el => el.matches(".tl-rfile[data-file-id]") ? '.tl-rfile[data-file-id="' + CSS.escape(el.dataset.fileId) + '"]' :
+    el.matches(".tl-user[data-message-id]") ? '.tl-user[data-message-id="' + CSS.escape(el.dataset.messageId) + '"]' :
     el.id ? "#" + CSS.escape(el.id) : el.parentElement ?
     path(el.parentElement) + " > :nth-child(" + (Array.prototype.indexOf.call(el.parentElement.children,el)+1) + ")" : "html";
   // These handle scrolling, selection and resizing. Only exclude the
@@ -252,7 +264,7 @@ function collect() {
 async function sweep(page) {
   const count = await page.evaluate(collect);
   const problems = [];
-  let checked = 0, covered = 0, listeners = 0, pills = 0;
+  let checked = 0, covered = 0, listeners = 0, pills = 0, uploads = 0;
   for (let i=0; i<count; i++) {
     const point = await page.evaluate(async i => {
       const {el, selector} = targets[i];
@@ -278,7 +290,7 @@ async function sweep(page) {
           let owner = hit;
           while (owner !== target && !ownsPress(owner)) owner = owner.parentElement;
           if (owner !== target) continue;
-          window.probe = {target, clicks:0, pill:spot === pill};
+          window.probe = {target, selector, clicks:0, pill:spot === pill};
           return {x,y,max:target.matches('.ef-step[data-l="max"]')};
         }
       }
@@ -286,6 +298,12 @@ async function sweep(page) {
     if (!point) { covered++; continue; }
     await page.mouse.move(point.x,point.y);
     const ready = await page.evaluate(({x,y}) => {
+      // A previous release can flush a queued paint during the mouse
+      // move. Resolve the same message control again BEFORE pressing.
+      if (!probe.target.isConnected && probe.target.closest(".yf-item")) {
+        const fresh = document.querySelector(probe.selector);
+        if (fresh?.className === probe.target.className) probe.target = fresh;
+      }
       const b = probe.target;
       // Hover transitions (notably the Openings posters) are part of
       // entering the control. Finish them before measuring the press.
@@ -319,10 +337,10 @@ async function sweep(page) {
         probe.measure();
       });
     } finally { await page.mouse.up(); }
-    const {failure,listener,pill} = await page.evaluate(() => {
+    const {failure,listener,pill,upload} = await page.evaluate(() => {
       const {target,clicks,error,pill,sameReply} = probe;
       window.probe = null;
-      return {listener:pressListeners.has(target), pill:pill && sameReply,
+      return {upload:target.matches(".yf-main,.yf-finder"), listener:pressListeners.has(target), pill:pill && sameReply,
         failure:(error || clicks !== 1) && [(target.id || target.className || target.tagName), error, clicks]};
     });
     if (point.max && await page.isVisible(".efw.is-open")) {
@@ -331,10 +349,11 @@ async function sweep(page) {
     }
     if (listener) listeners++;
     if (pill) pills++;
+    if (upload) uploads++;
     checked++;
     if (failure) problems.push(failure);
   }
-  return {checked,covered,listeners,pills,problems};
+  return {checked,covered,listeners,pills,uploads,problems};
 }
 
 async function main() {
@@ -363,6 +382,7 @@ async function main() {
         for (const id of await panelsOnScreen(p,[...panels])) panels.delete(id);
         const result = await sweep(p);
         console.log("PRESS",state.name,JSON.stringify(result));
+        if (state.name === "user-file-cards") assert(result.uploads === 2, "press the attachment and Show in Finder");
         if (state.name === "file-cards") assert(result.pills === 2, "press both file pills during a step and band finish");
         assert(result.checked || state.holdSplash,"no reachable controls");
         assert(!result.problems.length,JSON.stringify(result.problems));

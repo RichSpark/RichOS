@@ -66,7 +66,7 @@
 "use strict";
 
 module.exports = [
-  { s: "button, label, input, select, textarea, a, summary, [role=button], [role=option], [role=listitem][tabindex], [role=menuitem], [role=tab], [role=switch], [contenteditable=true], .tl-rfile, .ef-steps, #bp-calendar-row, #cx-name, #home-door-cap, #home-overlay", c: "NOT-RENDERED", why: "Selector for the control that owns a press during a redraw." },
+  { s: "button, label, input, select, textarea, a, summary, [role=button], [role=option], [role=listitem][tabindex], [role=menuitem], [role=tab], [role=switch], [contenteditable=true], .tl-rfile, .yf-item, .ef-steps, #bp-calendar-row, #cx-name, #home-door-cap, #home-overlay", c: "NOT-RENDERED", why: "Selector for the control that owns a press during a redraw." },
   { s: ", click observed", c: "NOT-RENDERED", why: "Local support detail when a native click reached the pressed control." },
   { s: ", no matching click observed", c: "NOT-RENDERED", why: "Local support detail for a press that ended without a matching click, including cancellation." },
   // Chat list and reminder actions.
@@ -283,6 +283,10 @@ module.exports = [
   {"s":"Enable automatic cleanup first.","c":"NOT-RENDERED","why":"The settings command rejects enabling learning while automatic cleanup is off. The settings handler shows its own save failure message."},
   {"s":"The saved spellings changed. Reopen settings.","c":"NOT-RENDERED","why":"The settings command rejects a stale Forget request. The settings handler catches the error and shows its own save failure message."},
   {"s":"You are a text normalizer for speech-to-text transcripts. The input begins with a control line specifying the styling, structure and context settings; clean the transcript to match those settings and output only the cleaned text.","c":"NOT-RENDERED","why":"Instruction sent to the local speech text formatter. It is never displayed."},
+  // Private launch diagnostics collected by Bust a bug.
+  { s: "waiting for startup", c: "NOT-RENDERED", why: "The launch snapshot records that Send preceded the startup decision." },
+  { s: "waiting for company", c: "NOT-RENDERED", why: "The snapshot records a pending company choice. The picker itself holds the controls." },
+  { s: "returned to composer", c: "NOT-RENDERED", why: "The snapshot records withdrawal. The composer displays the cancellation line separately." },
   // The document search test module builds a temporary index and checks its results.
   {"s":"Apple's sentence embedding for 'en' is not available on this Mac.","c":"NOT-RENDERED","why":"Error returned by the stand-in embedding loader in document search tests."},
   {"s":"Malachite replacement note.","c":"NOT-RENDERED","why":"Replacement document in a temporary search test folder."},
@@ -371,7 +375,18 @@ module.exports = [
   {"s": "The screen is back, so this is carrying on", "c": "INFORMATIONAL", "why": "CEO §56: the same line once the screen is back, until Stu reports on the job. States what is happening; asks nothing."},
   {"s": "The screen is back, so this is carrying on.", "c": "INFORMATIONAL", "why": "The record's carrying-on detail (screen::says::carrying_on) that timeline.js reads to show the line above. Not drawn itself; the same fact, asking nothing."},
   {"s": "1 file attached", "c": "INFORMATIONAL", "why": "The accessible name of the tray's list (`#attach-list`), counting what is on the composer. It asks nothing."},
-  {"s": "Attaching 1 file:", "c": "FRAGMENT", "why": "The head of the placeholder bubble a new thread's first message shows for the moment before the thread exists; the file names follow it, and the real bubble replaces it with the words Rich receives."},
+  {"s": ", not copied; read them where they are):", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": ", saved by RichOS):", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": ", saved on this Mac):", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": "Attached from the phone (", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": "Folders on this Mac (", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": "recordings, read where they are):", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": "1 file you attached", "c": "FRAGMENT", "why": "Accessible label of the attachment list on a user message."},
+  {"s": "files you attached", "c": "FRAGMENT", "why": "Accessible label of the attachment list on a user message."},
+  {"s": "This file can’t be opened safely.", "c": "INFORMATIONAL", "why": "The attachment card reports that the file could not be opened or is no longer available."},
+  {"s": "Couldn’t open this file.", "c": "INFORMATIONAL", "why": "The attachment card reports that the file could not be opened or is no longer available."},
+  {"s": "No longer on this Mac", "c": "INFORMATIONAL", "why": "The attachment card reports that the file could not be opened or is no longer available."},
+  {"s": "Show in Finder:", "c": "FRAGMENT", "why": "The folder name completes the spoken label of its Finder button."},
   {"s": "The file picker did not open. Nothing was attached; try the plus again or drop the files on the window.", "c": "ACTIONABLE", "control": "#attach-add", "fixture": null, "why": "Round 50/51's plus: `attach_pick_files` in `mac_attachments.rs` when the macOS file picker could not be shown or did not answer. `attachments.js` `addPicked` shows it on the tray's line (#attach-note); the plus that asked is in the same row, and a drop works too."},
   {"s": "Drop files or folders here to hand them to Rich", "c": "ACTIONABLE", "control": "#input", "fixture": null, "why": "Round 51's drop-zone words (`r51.js` `dragOn`), shown only while a drag carrying files or folders is over the window (`rich://file-drag`). The action is the drop he is already making; the composer it lands on is on screen. tests/attachments.js check 8 shows and hides it."},
   {"s": "A file is still being added. Press Send again in a moment.", "c": "ACTIONABLE", "control": "#send", "fixture": null, "why": "Send pressed while a pasted or dropped file is still crossing to the desk. Send stays enabled beside it."},
@@ -4054,17 +4069,12 @@ module.exports = [
   {
     s: "Open a conversation first.",
     c: "ACTIONABLE",
-    control: "#rail-new-thread",
+    control: "#rail-new-thread, #nr-chats, #home-enter",
     fixture: null,
     why:
-      "`send_prompt`'s refusal at main.rs:518, three lines above its neighbour and reached " +
-      "the other way: `spine.active_thread()` is None, so there is no conversation to file " +
-      "the message under. ACTIONABLE and the control is `#rail-new-thread`, the rail's own " +
-      "new-conversation button — one press makes the thread the message needed. NO FIXTURE, " +
-      "and the reason is a real one rather than an omission: every path a browser can drive " +
-      "reaches the composer through a thread that already exists, so the mock bridge has no " +
-      "way to present a live composer with no active thread. The control claim is held " +
-      "statically here and `#rail-new-thread` is asserted present on every shell walk.",
+      "Send needs a conversation. The rail can start one. When a page covers the chat, " +
+      "attachments.js check 8d exercises the same line on drop. Chats or the Home entry " +
+      "button returns to the composer without staging a file behind that page.",
   },
   { s: "Waiting for its saved messages", c: "INFORMATIONAL", why: "The selected conversation has not finished loading." },
   { s: "No messages in this conversation yet.", c: "INFORMATIONAL", why: "An empty cached destination while its ordered activation is pending." },

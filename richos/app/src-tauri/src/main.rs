@@ -161,6 +161,7 @@ mod phone;
 /// SCREENSHOTS AND FILES DROPPED OR PASTED ONTO THE MAC COMPOSER (CEO §86). The phone's
 /// attachment desk, reached from the window: same storage, same limits, same words for Rich.
 mod mac_attachments;
+mod your_files;
 mod glance_chat;
 
 /// THE FILES A THREAD PRODUCED, REACHED SAFELY (Output side panel PRD §5): the commands take
@@ -4805,11 +4806,14 @@ fn main() {
             // --- screenshots and files into the composer, CEO §86 (2026-09-24) —
             //     appended, never reordered ---
             mac_attachments::attach_dropped_file,
+            mac_attachments::attachment_thumbnail,
             mac_attachments::attach_pick_files,
             mac_attachments::attach_pasted_file,
             glance_chat::glance_stage_attachment, glance_chat::glance_cancel_attachment,
             mac_attachments::discard_attachment,
             mac_attachments::commit_attachments,
+            your_files::user_files,
+            your_files::user_file,
             // Add to chat from the Output panel (output side-panel PRD §12.7): the same desk.
             mac_attachments::output_attach,
             output_files::list_output,
@@ -8162,8 +8166,10 @@ fn run_search(spine: &dyn SpineView, nav_state: &nav::NavState, query: &str, lim
             if per_thread >= SEARCH_HITS_PER_THREAD || hits.len() >= limit {
                 break;
             }
-            let chars: Vec<char> = m.text.chars().collect();
-            let folded = fold_chars(&m.text);
+            let visible = (m.role == "user").then(|| your_files::search_text(&m.text));
+            let text = visible.as_deref().unwrap_or(&m.text);
+            let chars: Vec<char> = text.chars().collect();
+            let folded = fold_chars(text);
             if let Some(at) = find_folded(&folded, &needle) {
                 let excerpt = excerpt_at(&chars, at, needle.len());
                 // A message whose whole text IS the thread title (the common case for the

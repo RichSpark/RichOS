@@ -108,9 +108,9 @@ async function readyChips(page, n) {
 }
 
 async function lastUserText(page) {
-  return page.evaluate(() => {
-    const all = document.querySelectorAll("#messages .tl-user-text");
-    return all.length ? all[all.length - 1].textContent : null;
+  return page.evaluate(async () => {
+    const rows = await RichBridge.invoke("get_messages", {threadId: window.__RICHOS_TIMELINE__().threadId});
+    return rows.filter(m => m.role === "user").at(-1)?.text;
   });
 }
 
@@ -118,10 +118,13 @@ async function sendAndWaitForBubble(page, marker) {
   await page.focus("#input");
   await page.keyboard.press("Enter");
   await page.waitForFunction(
-    (m) => [...document.querySelectorAll("#messages .tl-user-text")].some((n) => n.textContent.includes(m)),
+    m => [...document.querySelectorAll("#messages .tl-user:not(.is-pending) .yf-main")].some(n => n.title === m),
     marker,
     { timeout: 8000 }
   );
+  const bubble = page.locator(".tl-user-bubble").last();
+  assert(!/\/mock\/|Attached on this Mac| bytes\)/.test(await bubble.innerText()), "raw block in bubble");
+  assert(!(await bubble.locator(".yf-main").first().getAttribute("aria-label")).includes("/"), "path in spoken name");
 }
 
 // ---- Add to chat from the Output panel (Output side panel PRD §12.7, slice S7) ----------------
@@ -185,6 +188,124 @@ async function main() {
   const run = createRun("screenshots and files on the Mac composer (CEO §86)");
   const browser = await loadPlaywright().webkit.launch();
 
+  await run.check("saved attachments keep prose and file names separate from paths", async () => {
+    const page = await openApp(browser);
+    const result = await page.evaluate(() => {
+      const block = "Attached from the phone (1 file, saved on this Mac):\n- /data/attachments/t/d/a.pdf (application/pdf, 4 bytes)";
+      const examples = [block.replace("1 file", "2 files"), block.replace("a.pdf", "a.app"),
+        block.replace("/data/", "data/"), block + "\nafter", block.replace("/data/attachments/", "/examples/")];
+      const {read,copyText} = YourFiles;
+      const recording = 'Attached on this Mac (1 recording, read where it is):\n- "/Movies/Hello (1).mov" (video/quicktime, 4242 bytes)';
+      return [copyText(read("Words\n\n" + block)), copyText(read(block)), copyText(read(recording)),
+        examples.every(text => read(text).words === text && !read(text).files.length)];
+    });
+    assertEqual(result, ["Words","a.pdf","Hello (1).mov",true], "only complete blocks, with the writer's count and kind");
+    await page.close();
+  });
+
+  for (const [via, fresh] of [["paste", true], ["paste", false], ["drop", true], ["picker", false]]) {
+    await run.check("a sent photo keeps its pixels through acceptance and reload via " + via + " in a " + (fresh ? "new" : "current") + " chat", async () => {
+      const page = await openApp(browser);
+      if (fresh) {
+        await page.click("#rail-new-thread");
+        await page.click("#new-chat-menu .m-item[data-company]");
+        await page.waitForSelector("#entity-view:not([hidden])");
+      }
+      const bytes = await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 128;
+        canvas.height = 280;
+        canvas.getContext("2d").fillRect(0, 0, 128, 280);
+        return [...atob(canvas.toDataURL().split(",")[1])].map(c => c.charCodeAt(0));
+      });
+      const photos = [{ name: "tall.png", type: "image/png", bytes }];
+      if (via === "picker") {
+        await page.evaluate(files => window.__RICHOS_MOCK__.pickFiles(files), photos);
+        await page.click("#attach-add");
+      } else if (via === "drop") await drop(page, photos);
+      else await paste(page, photos);
+      await readyChips(page, 1);
+      assert((await readTray(page)).chips[0].thumb, "the ready tray has a picture");
+      await page.waitForFunction(() => document.querySelector(".attach-tile img")?.naturalWidth === 128);
+      await page.evaluate(() => {
+        const invoke = RichBridge.invoke.bind(RichBridge);
+        RichBridge.invoke = async (cmd, ...args) => {
+          if (cmd === "create_thread_in") await new Promise(resolve => { window.releaseCreation = resolve; });
+          if (cmd === "send_message") await new Promise(resolve => { window.releaseSend = resolve; });
+          if (cmd === "user_files") await new Promise(resolve => { window.releaseStatus = resolve; });
+          return invoke(cmd, ...args);
+        };
+      });
+      await page.keyboard.press("Enter");
+      const picture = page.locator('.yf-main[title="tall.png"]');
+      const loaded = () => picture.evaluate(b => [...b.querySelectorAll("img")].map(img => img.naturalWidth));
+      if (fresh) {
+        await page.waitForFunction(() => !!window.releaseCreation);
+        await page.waitForFunction(() => document.querySelector(".yf-pic img")?.naturalWidth === 128);
+        await page.evaluate(() => releaseCreation());
+      }
+      await page.waitForFunction(() => !!window.releaseSend);
+      await picture.waitFor();
+      assertEqual(await loaded(), [128], "pending photo after the tray releases its URL");
+      await page.evaluate(() => releaseSend());
+      await page.waitForFunction(() => !!window.releaseStatus);
+      await page.waitForSelector('.tl-user:not(.is-pending) .yf-main[title="tall.png"]');
+      assertEqual(await loaded(), [128], "accepted photo before status or preview");
+      await page.evaluate(() => {
+        window.trayImage = document.querySelector(".yf-pic img");
+        releaseStatus();
+      });
+      await page.waitForFunction(() => {
+        const image = document.querySelector(".yf-pic img");
+        return image !== window.trayImage && image?.naturalWidth === 128;
+      });
+      assertEqual(await loaded(), [128], "one image after the saved preview arrives");
+      const kept = await page.evaluate(async () => {
+        const before = document.querySelector(".yf-pic img");
+        const model = window.__RICHOS_TIMELINE__();
+        const sent = [...model.items.values()].find(i => i.kind === "user_message" && i.text.includes("tall.png"));
+        await loadTimeline();
+        flushRender();
+        const after = document.querySelector(".yf-pic img");
+        return [!model.items.get(sent.id).tray, after === before, after?.naturalWidth];
+      });
+      assertEqual(kept, [true, true, 128], "reloaded ledger item retains its decoded preview");
+      const fit = await picture.evaluate(button => {
+        const img = button.querySelector("img");
+        return [getComputedStyle(img).objectFit, img.clientWidth === button.clientWidth, img.clientHeight];
+      });
+      assertEqual(fit, ["cover", true, 300], "a tall photo fills the card up to 300 pixels high");
+      assertEqual(page.__errors, [], "the page logged errors");
+      await page.close();
+    });
+  }
+
+  await run.check("a picture opens from the saved turn and search sees the name only", async () => {
+    const page = await openApp(browser);
+    const bytes = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 72;
+      canvas.height = 48;
+      return [...atob(canvas.toDataURL().split(",")[1])].map(c => c.charCodeAt(0));
+    });
+    await paste(page, [{name: "beech.png", type:"image/png", bytes}]);
+    await readyChips(page, 1);
+    await sendAndWaitForBubble(page, "beech.png");
+    await page.waitForFunction(() => document.querySelector(".yf-pic img")?.naturalWidth === 72);
+    const hits = await page.evaluate(async () => {
+      const search = query => RichBridge.invoke("search_nav", {query});
+      return [(await search("beech.png")).filter(h => h.kind === "message").map(h => h.excerpt),
+        (await search("/mock/Library/")).length];
+    });
+    assertEqual(hits, [["beech.png"],0], "no folder in search hits or terms");
+    await page.locator(".yf-main").focus();
+    await page.keyboard.press("Space");
+    const actions = await page.evaluate(() => window.__RICHOS_MOCK__.attachCalls().filter(c => c.cmd === "user_file"));
+    assertEqual(actions.map(a => a.action), ["preview","open"], "one preview and one keyboard open");
+    assertEqual(page.__errors, [], "the page logged errors");
+    await page.close();
+  });
+
   await run.check("1. a pasted screenshot shows on the composer, and Send hands Rich the phone's block with his words", async () => {
     const page = await openApp(browser);
     const bubblesBefore = await page.locator("#messages .tl-user-text").count();
@@ -198,7 +319,7 @@ async function main() {
     assert(tray.chips[0].thumb, "a pasted image carries no preview");
 
     await page.fill("#input", "What is wrong on this screen?");
-    await sendAndWaitForBubble(page, "Attached on this Mac");
+    await sendAndWaitForBubble(page, "Screenshot 2026-09-24 at 10.02.11.png");
     const text = await lastUserText(page);
     const calls = await page.evaluate(() => window.__RICHOS_MOCK__.attachCalls());
     const commit = calls.find((c) => c.cmd === "commit_attachments");
@@ -227,7 +348,7 @@ async function main() {
     await readyChips(page, 2);
     let tray = await readTray(page);
     assertEqual(tray.chips.map((c) => [c.name, c.meta]), [["diagram.png", "PNG image · 16 bytes"], ["brief.pdf", "PDF · " + PDF.length + " bytes"]], "the two chips");
-    assertEqual(tray.chips.map((c) => c.thumb), [false, false], "a dropped file claims a preview the page never had the bytes for");
+    assertEqual(tray.chips.map((c) => c.thumb), [false, false], "a truncated PNG or a PDF cannot show a thumbnail");
     // Send is offered for files alone: the box is empty and there is still something to send.
     const send = await page.evaluate(() => ({ hidden: document.getElementById("send").hidden, disabled: document.getElementById("send").disabled }));
     assertEqual(send, { hidden: false, disabled: false }, "Send with files and no words");
@@ -346,12 +467,19 @@ async function main() {
     await drop(page, [{ name: "kickoff.pdf", bytes: PDF }]);
     await readyChips(page, 1);
     await page.fill("#input", "Start from this.");
+    await page.evaluate(() => {
+      const invoke = RichBridge.invoke.bind(RichBridge);
+      RichBridge.invoke = async (command, ...args) => {
+        if (command === "create_thread_in") await new Promise(resolve => { window.releaseThread = resolve; });
+        return invoke(command, ...args);
+      };
+    });
     await page.keyboard.press("Enter");
-    await page.waitForFunction(
-      () => [...document.querySelectorAll("#messages .tl-user-text")].some((n) => n.textContent.includes("kickoff.pdf (application/pdf")),
-      undefined,
-      { timeout: 8000 }
-    );
+    await page.waitForSelector(".tl-user.is-pending");
+    assertEqual(await page.locator(".tl-user.is-pending .yf-main").count(), 1, "card before the thread exists");
+    assertEqual(await page.locator(".tl-user.is-pending .tl-user-text").innerText(), "Start from this.", "no attaching placeholder");
+    await page.evaluate(() => releaseThread());
+    await page.waitForSelector('.tl-user:not(.is-pending) .yf-main[title="kickoff.pdf"]');
     const calls = await page.evaluate(() => window.__RICHOS_MOCK__.attachCalls());
     const commit = calls.find((c) => c.cmd === "commit_attachments");
     const bound = await page.evaluate(() => window.__RICHOS_TIMELINE__().threadId);
@@ -380,7 +508,7 @@ async function main() {
       [rustSentenceAfter(desk, "A message can carry at most"), "A message can carry at most {} files."],
       [rustSentenceAfter(mac, "That drop is no longer available."), "That drop is no longer available. Drop the file again."],
       [macArm("Attached on this Mac ("), "Attached on this Mac ({count}, saved by RichOS):"],
-      [rustSentenceAfter(mac, "Folders on this Mac ("), "Folders on this Mac ({count}, not copied; read them where they are):"],
+      [rustSentenceAfter(mac.slice(mac.indexOf("fn describe_folders(")), "Folders on this Mac ("), "Folders on this Mac ({count}, not copied; read them where they are):"],
     ];
     for (const [rust, expected] of pairs) assertEqual(rust, expected, "the Rust sentence moved; update the preview with it");
     for (const s of pairs.slice(0, 3).map((p) => p[1])) assert(mock.includes(JSON.stringify(s)), "mock.js does not carry: " + s);
@@ -412,6 +540,68 @@ async function main() {
     assertEqual(hint, { tray: true, hint: true }, "after the drag left");
     await page.close();
     return "shown on enter, gone on leave";
+  });
+
+  await run.check("8a. the Mac listener takes WebviewEvent drags before the page bridge", async () => {
+    // A mocked rich://file-drop starts after the exact boundary the native splash broke.
+    const mac = fs.readFileSync(path.join(SRC, "mac_attachments.rs"), "utf8");
+    const listener = mac.slice(mac.indexOf("pub fn listen_for_drops"), mac.indexOf("pub fn attach_dropped_file"));
+    assert(listener.includes(".on_webview_event(") && listener.includes("WebviewEvent::DragDrop"), "Mac drags never reach the bridge");
+    return "the Mac webview forwards its drops";
+  });
+
+  await run.check("8b. an unusable drop closes the target and explains why the tray stayed empty", async () => {
+    const page = await openApp(browser);
+    await drop(page, []);
+    const tray = await readTray(page);
+    assert(tray.trayHidden && tray.note && !tray.note.includes("\n"), "a drop without files was silently lost");
+    await page.close();
+    return tray.note;
+  });
+
+  await run.check("8c. dropping the same file again keeps one chip and the other files still land", async () => {
+    const page = await openApp(browser);
+    const first = { name: "one.png", bytes: PNG };
+    await drop(page, [first]);
+    await readyChips(page, 1);
+    await drop(page, [first, { name: "two.png", bytes: PNG }, { name: "Notes", folder: true, items: 2 }]);
+    await page.waitForFunction(() => document.querySelector('[aria-label="Remove Notes"]:enabled'));
+    const tray = await readTray(page);
+    assertEqual(tray.chips.map((c) => c.name), ["one.png", "two.png", "Notes"], "the mixed drop");
+    assert(tray.note && tray.note.includes("one.png"), "the repeated file was not explained");
+    const calls = await page.evaluate(() => window.__RICHOS_MOCK__.attachCalls());
+    assertEqual(calls.filter((c) => c.cmd === "discard_attachment").length, 1, "the extra staged copy");
+    await page.close();
+    return tray.note;
+  });
+
+  await run.check("8d. a drop on Home or a rail page never reaches the hidden conversation", async () => {
+    const page = await openApp(browser, { preset: { richFiles: true } });
+    for (const place of ["richfiles", "pass", "home"]) {
+      await page.evaluate((name) => {
+        if (name === "home") window.RichHome.show("nav-rail");
+        else window.RichNavRail.showPage(name);
+        window.__RICHOS_MOCK__.dragOver(true);
+      }, place);
+      const target = await page.evaluate(() => ({
+        page: window.RichHome.isOpen() ? "home" : window.RichNavRail.page,
+        zone: !document.getElementById("attach-drop").hidden,
+      }));
+      assertEqual(target, { page: place, zone: false }, "drag over " + place);
+      await drop(page, [{ name: "private.png", bytes: PNG }]);
+      const result = await page.evaluate(() => ({
+        notice: document.getElementById("bug-toast")?.textContent,
+        calls: window.__RICHOS_MOCK__.attachCalls().length,
+      }));
+      assertEqual(result, { notice: "Open a conversation first.", calls: 0 }, "drop on " + place);
+      await page.evaluate(() => {
+        window.RichHome.hide("chats");
+        window.RichNavRail.showPage("chats");
+      });
+      assertEqual((await readTray(page)).chips, [], "nothing slipped into the chat");
+    }
+    await page.close();
+    return "three visible notices and no staging";
   });
 
   await run.check("9. WCAG AA in both themes, computed from WebKit's resolved colors", async () => {
@@ -564,7 +754,7 @@ async function main() {
 
     // THE NEXT MESSAGE CARRIES IT, under Attached on this Mac.
     await page.fill("#input", "Send this brief to Priya with the draft.");
-    await sendAndWaitForBubble(page, "Attached on this Mac");
+    await sendAndWaitForBubble(page, "brief.md");
     const text = await lastUserText(page);
     assert(
       text.startsWith("Send this brief to Priya with the draft.\n\nAttached on this Mac (1 file, saved by RichOS):\n- /mock/"),

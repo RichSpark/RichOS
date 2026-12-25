@@ -236,7 +236,7 @@ pub fn open_attached_with(
     runner(&["/usr/bin/open", "-t", &checked.to_string_lossy()])
 }
 
-fn run(argv: &[&str]) -> Result<(), String> {
+pub(crate) fn run(argv: &[&str]) -> Result<(), String> {
     let status = Command::new(argv[0])
         .args(&argv[1..])
         .status()
