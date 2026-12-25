@@ -20,11 +20,12 @@ with open(os.environ['FAKE_LOG'], 'a') as log:
 for line in sys.stdin:
     with open(os.environ['FAKE_LOG'], 'a') as log:
         log.write(json.dumps({'sent': json.loads(line)['message']['content']}) + '\n')
-    label = os.environ['FAKE_LABEL']
+    warmup = json.loads(json.loads(line)['message']['content']).get('warmup')
+    label = os.environ.get('FAKE_WARMUP', 'uncertain') if warmup else os.environ['FAKE_LABEL']
     print(json.dumps({'type': 'system', 'subtype': 'init', 'tools': []}), flush=True)
     print(json.dumps({'type': 'assistant', 'message': {'model': 'claude-haiku-5-5',
                       'content': [{'type': 'text', 'text': label}]}}), flush=True)
-    print(json.dumps({'type': 'result', 'is_error': bool(os.environ.get('FAKE_ERROR')), 'result': label}),
+    print(json.dumps({'type': 'result', 'is_error': os.environ.get('FAKE_ERROR') == ('warmup' if warmup else '1'), 'result': label}),
           flush=True)
 '''
 
@@ -47,8 +48,8 @@ class Probe(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
-    def probe(self, case, label, engine=None, claude=None, error=''):
-        env = dict(os.environ, FAKE_LOG=str(self.log), FAKE_LABEL=label, FAKE_ERROR=error)
+    def probe(self, case, label, engine=None, claude=None, error='', warmup='uncertain'):
+        env = dict(os.environ, FAKE_LOG=str(self.log), FAKE_LABEL=label, FAKE_ERROR=error, FAKE_WARMUP=warmup)
         return subprocess.run([sys.executable, str(TOOL), '--engine', str(engine or self.engine), '--case', case,
                                '--runs', '2', '--claude', str(claude or self.claude)],
                               capture_output=True, text=True, env=env, timeout=60)
@@ -80,6 +81,17 @@ class Probe(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn('the classifier failed, so Rich keeps it', r.stdout)
 
+    def test_invalid_warmup_refuses_to_send_or_score_the_case(self):
+        for options in ({'warmup': '28'}, {'error': 'warmup'}):
+            with self.subTest(options=options):
+                r = self.probe('write-it-yourself', 'rich_handles_message', **options)
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertIn('warmup', r.stderr)
+                self.assertNotIn('PASS', r.stdout)
+                sent = [row['sent'] for row in self.rows() if 'sent' in row]
+                self.assertTrue(sent)
+                self.assertEqual(set(sent), {'{"warmup":true}'})
+
     def test_the_classifier_starts_and_is_fed_as_the_app_does(self):
         self.probe('write-it-yourself', 'rich_handles_message')
         rows = self.rows()
@@ -87,7 +99,7 @@ class Probe(unittest.TestCase):
         for flag, value in [('--model', 'claude-haiku-5-5'), ('--effort', 'low'), ('--tools', ''),
                             ('--setting-sources', ''), ('--system-prompt', 'You classify.\n')]:
             self.assertEqual(argv[argv.index(flag) + 1], value)
-        self.assertTrue(argv[argv.index('--append-system-prompt') + 1].startswith('Meetings are here.\n\nMeeting folder: '))
+        self.assertNotIn('--append-system-prompt', argv)
         self.assertIn('--no-session-persistence', argv)
         sent = [row['sent'] for row in rows if 'sent' in row]
         # One run: the warm-up, the two earlier requests of run P, then the judged one.
