@@ -167,7 +167,7 @@ def load_cases(path):
     return cases
 
 
-def one_run(args, engine, case, cwd):
+def one_run(args, engine, case, cwd, n=1):
     """The label of the judged request and the seconds it took."""
     argv = [args.claude, '-p', '--model', 'claude-haiku-5-5', '--effort', 'low',
             '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
@@ -176,7 +176,10 @@ def one_run(args, engine, case, cwd):
             '--no-session-persistence', '--settings', SETTINGS, '--permission-mode', 'bypassPermissions']
     meetings = engine / 'app' / 'meeting-history.md'
     if meetings.is_file():      # `meeting_notes::folder_description`
-        argv += ['--append-system-prompt', f'{meetings.read_text().rstrip()}\n\nMeeting folder: {Path(cwd, "companies/northwind/evidence/meetings")}']
+        # The folder's path is part of the prompt and alone can turn the label, so every run is
+        # another user's; the same run numbers give the same paths before and after a change.
+        folder = args.meetings or Path.home().with_name(f'ceo{n}') / 'RichOS/corpus/companies/northwind/evidence/meetings'
+        argv += ['--append-system-prompt', f'{meetings.read_text().rstrip()}\n\nMeeting folder: {folder}']
     env = {k: v for k, v in os.environ.items() if k != 'CLAUDECODE'}
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, text=True)
@@ -225,6 +228,7 @@ def main():
     parser.add_argument('--runs', type=int, default=10)
     parser.add_argument('--jobs', type=int, default=1, help='runs at once')
     parser.add_argument('--json', help='append one line per run: the case, the label and the seconds')
+    parser.add_argument('--meetings', help='the company\'s meeting folder as the instructions name it (default: another user\'s in every run); it is never opened')
     parser.add_argument('--claude', default=shutil.which('claude'))
     args = parser.parse_args()
     engine = Path(args.engine)
@@ -248,7 +252,7 @@ def main():
     failed, groups = collections.Counter(), collections.defaultdict(lambda: [0, 0])
     with tempfile.TemporaryDirectory(prefix='routing-probe-') as cwd, \
             concurrent.futures.ThreadPoolExecutor(max(1, args.jobs)) as pool:
-        runs = [(name, n, pool.submit(one_run, args, engine, cases[name], cwd))
+        runs = [(name, n, pool.submit(one_run, args, engine, cases[name], cwd, n))
                 for name in names for n in range(1, args.runs + 1)]
         for name, n, run in runs:
             try:
