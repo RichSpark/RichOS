@@ -474,6 +474,7 @@
   // runner, which is 7.6x the whole margin. The answer arrives before the page can ask, or it
   // is a coin toss decided by machine load.
   const preset = (typeof window !== "undefined" && window.__RICHOS_MOCK_PRESET__) || {};
+  let navigationSequence = 0;
   let activeThreadId = "chosenEntity" in preset && !preset.chosenEntity ? null : "general";
 
   // Verbatim from `LedgerError::UnboundThread` (ledger.rs). Copied rather than paraphrased
@@ -3666,6 +3667,7 @@
               .sort((a, b) => b.last_activity - a.last_activity),
           }));
           return {
+            sequence: ++navigationSequence,
             groups,
             unbound: threads.filter((t) => !t.entity_id).map(threadRowOf),
             active: activeContextOf(),

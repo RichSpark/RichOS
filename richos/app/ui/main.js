@@ -1474,10 +1474,15 @@ function showEntityView(entityId, mode) {
   const entity = entityOf(entityId);
   if (!entity) return;
   companyQuestionWaits = false;
+  // Only an explicit New chat (including a picker answer) can deliver here.
+  // Opening a company from the rail or search is just a visit.
+  const returningDraft = mode === "overview" && !launchCreating && launchSendsHeld.length > 0;
+  if (mode === "new" && entityPickerCancel === cancelLaunchSends) entityPickerCancel = null;
   closeAnsweredThreadQuestion();
   leaveRailPage();
   if (launchCreating) parkLaunchDraft();
-  if (launchSendsHeld.length) {
+  if (returningDraft) cancelLaunchSends();
+  if (mode === "new" && launchSendsHeld.length) {
     startLaunchChat(entityId);
     return;
   }
@@ -1489,7 +1494,7 @@ function showEntityView(entityId, mode) {
   // created on first send, inside `send()`.
   draftEntityId = entityId;
   sendBlockedReason = null;
-  composerBlockedEl.hidden = true;
+  composerBlockedEl.hidden = !returningDraft;
   inputEl.disabled = false;
   sendBtn.disabled = false;
   sendBtn.hidden = false;
@@ -1973,7 +1978,10 @@ async function openThread(threadId, opts) {
 function startNewThreadFlow() {
   if (!activeThreadId && !draftEntityId) launchNeedsCompany = true;
   if (launchSendsHeld.length) launchSendStatus = "waiting for company";
-  openEntityPicker((entityId) => showEntityView(entityId, "new"), { onCancel: cancelLaunchSends });
+  openEntityPicker((entityId) => showEntityView(entityId, "new"), {
+    onCancel: cancelLaunchSends,
+    keepComposer: launchNeedsCompany && (launchSendsHeld.length > 0 || document.activeElement === inputEl),
+  });
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2273,16 +2281,17 @@ function provisionalTitle(text) {
   return firstLine.length > 48 ? firstLine.slice(0, 47).trimEnd() + "…" : firstLine || "New thread";
 }
 
-let navRead = 0;
 async function refreshNavigation() {
-  const request = ++navRead;
   let latest;
   try {
     latest = await Bridge.invoke("navigation_tree");
   } catch (_) {
     return;
   }
-  if (request === navRead) applyNavigationSnapshot(latest);
+  // The desk sequences reads and observer events together. A later request
+  // still in flight cannot supersede the row we just created. Only a newer
+  // snapshot already applied can do that.
+  applyNavigationSnapshot(latest);
 }
 
 function applyNavigationSnapshot(latest) {
@@ -3046,7 +3055,7 @@ function visiblePendingSend() {
 }
 
 // Only the company the picker returned (including its sole-company shortcut) or
-// an explicit company navigation can start this chat. Keep the launch composer
+// an explicit New chat action can start this chat. Keep the launch composer
 // alive throughout creation so another Return joins the same ordered queue.
 async function startLaunchChat(entityId) {
   const first = launchSendsHeld[0];
@@ -4444,6 +4453,14 @@ composerEl.addEventListener("submit", (e) => {
   send();
 });
 inputEl.addEventListener("keydown", (e) => {
+  if (e.key === "Tab" && !entityPickerEl.hidden && entityPickerAsksThread) {
+    const row = entityPickerListEl.querySelector(e.shiftKey ? ".picker-item:last-child" : ".picker-item");
+    if (row) {
+      e.preventDefault();
+      row.focus();
+      return;
+    }
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     send();
@@ -7644,6 +7661,12 @@ function openEntityPicker(onPick, opts) {
     entityPickerListEl.appendChild(b);
   }
   entityPickerEl.hidden = false;
+  // This question can arrive between two keystrokes, even just after Return
+  // emptied the box. Typing must never activate the first company.
+  if (opts?.keepComposer) {
+    inputEl.focus({ preventScroll: true });
+    return;
+  }
   // FOCUS GOES WHERE THE ANSWER IS. With companies listed that is the first row; with none
   // listed the first row does not exist, and focusing nothing would leave a person looking
   // at a dialog with no obvious way in — which is the same class of defect as the composer
@@ -7727,7 +7750,11 @@ entityPickerLaterEl.addEventListener("click", () => {
   closeEntityPicker();
   inputEl.blur();
 });
-entityPickerListEl.addEventListener("keydown", (e) => moveListFocus(e, ".picker-item"));
+entityPickerListEl.addEventListener("keydown", (e) => {
+  // A held key can follow Tab into the question. Require a fresh activation.
+  if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+  moveListFocus(e, ".picker-item");
+});
 
 // ---------------------------------------------------------------------------------------
 // WHICH COMPANY THIS COPY OF RICH WORKS FOR (slice 4 — `entity_choice` / `choose_entity`)
