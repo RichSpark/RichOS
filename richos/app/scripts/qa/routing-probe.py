@@ -7,15 +7,13 @@
 Before Rich answers a visible request, the app asks a tool-free Haiku process whether it is a new
 handoff to Stu (`request_classifier.rs`, `routing.rs`). When it says `new_stu_handoff`, the app
 saves the handoff to Stu before Rich's turn starts. That process reads only instruction files:
-its standing prompt is `app/routing.md`, followed by the meeting instructions
-(`app/meeting-history.md`) that `EngineProfile::configure` gives every Claude process of a company
-whose meetings folder is set, and every request carries Rich's and Stu's own
+its only standing prompt is `app/routing.md`, and every request carries Rich's and Stu's own
 definitions (`app/agents/rich.md`, `app/agents/stu.md`) as their roles (CEO §124). So a wrong
 route is fixed in that text and proved against the real model, not in app code.
 
 This starts the installed `claude` exactly as `Provider::start` does (Haiku, low effort, the
-standing prompts, no tools, no MCP servers, no setting sources, no session persistence), sends the
-same warm-up the app sends, plays the case's earlier requests in the same process as the app does
+standing prompt, no tools, no MCP servers, no setting sources, no session persistence), sends the
+same warmup the app sends, refuses to judge without a valid warmup label, plays the case's earlier requests in the same process as the app does
 for one conversation, then sends the judged request and reads the label.
 
 DIR is the engine folder (`richos/engine` of a checkout). Nothing in it is changed.
@@ -167,19 +165,13 @@ def load_cases(path):
     return cases
 
 
-def one_run(args, engine, case, cwd, n=1):
+def one_run(args, engine, case, cwd):
     """The label of the judged request and the seconds it took."""
     argv = [args.claude, '-p', '--model', 'claude-haiku-5-5', '--effort', 'low',
             '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
             '--system-prompt', (engine / 'app' / 'routing.md').read_text(), '--tools', '',
             '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--setting-sources', '',
             '--no-session-persistence', '--settings', SETTINGS, '--permission-mode', 'bypassPermissions']
-    meetings = engine / 'app' / 'meeting-history.md'
-    if meetings.is_file():      # `meeting_notes::folder_description`
-        # The folder's path is part of the prompt and alone can turn the label, so every run is
-        # another user's; the same run numbers give the same paths before and after a change.
-        folder = args.meetings or Path.home().with_name(f'ceo{n}') / 'RichOS/corpus/companies/northwind/evidence/meetings'
-        argv += ['--append-system-prompt', f'{meetings.read_text().rstrip()}\n\nMeeting folder: {folder}']
     env = {k: v for k, v in os.environ.items() if k != 'CLAUDECODE'}
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, text=True)
@@ -187,7 +179,7 @@ def one_run(args, engine, case, cwd, n=1):
         sends = [message('{"warmup":true}')] + [request(engine, text, context) for text, context in case['earlier']]
         sends.append(request(engine, case['request'], case['context']))
         label = None
-        for body in sends:
+        for index, body in enumerate(sends):
             started = time.time()
             child.stdin.write(body)
             child.stdin.flush()
@@ -206,10 +198,13 @@ def one_run(args, engine, case, cwd, n=1):
                     model_seen = True
                 if frame.get('type') == 'result':
                     failed = invalid or not model_seen or frame.get('is_error') is not False
-                    label = '' if failed else (frame.get('result') or '').strip()
+                    value = frame.get('result')
+                    label = '' if failed or not isinstance(value, str) else value.strip()
                     break
             else:
                 raise RuntimeError('the classifier ended without a result')
+            if index == 0 and label not in LABELS:
+                raise RuntimeError('invalid classifier warmup')
         return label, round(time.time() - started, 2)
     finally:
         child.stdin.close()
@@ -228,7 +223,6 @@ def main():
     parser.add_argument('--runs', type=int, default=10)
     parser.add_argument('--jobs', type=int, default=1, help='runs at once')
     parser.add_argument('--json', help='append one line per run: the case, the label and the seconds')
-    parser.add_argument('--meetings', help='the company\'s meeting folder as the instructions name it (default: another user\'s in every run); it is never opened')
     parser.add_argument('--claude', default=shutil.which('claude'))
     args = parser.parse_args()
     engine = Path(args.engine)
@@ -252,7 +246,7 @@ def main():
     failed, groups = collections.Counter(), collections.defaultdict(lambda: [0, 0])
     with tempfile.TemporaryDirectory(prefix='routing-probe-') as cwd, \
             concurrent.futures.ThreadPoolExecutor(max(1, args.jobs)) as pool:
-        runs = [(name, n, pool.submit(one_run, args, engine, cases[name], cwd, n))
+        runs = [(name, n, pool.submit(one_run, args, engine, cases[name], cwd))
                 for name in names for n in range(1, args.runs + 1)]
         for name, n, run in runs:
             try:

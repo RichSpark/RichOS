@@ -610,6 +610,13 @@ def awaits_owner(store, item):
         conn.close()
 
 
+def completed_answer(item):
+    # Only answer-complete has this evidence. Worker deliverables, withdrawn jobs
+    # and waiting notices still require a visible reply.
+    return (item["status"] == "completed" and _OPERATOR_ANSWER.fullmatch(item["evidence_ref"] or "")
+            and item["source_ref"].startswith(f"ledger:{item['thread_id']}:"))
+
+
 def answer_delivered(store, request):
     entity, thread, turn = (required(request, field) for field in ("entity_id", "thread_id", "turn_id"))
     digest = required(request, "reply_sha256")
@@ -620,13 +627,19 @@ def answer_delivered(store, request):
     if context is None or not is_ceo_row(context) or context["entity_id"] != entity:
         raise ScopeError("cannot record delivery outside its conversation")
     ref = f"ledger:{thread}:{turn}"
+    prior = request.get("already_given")
     pending = pending_replies(store, entity, thread, ref)
     delivered = 0
     for link in pending:
         item = inspect_records(store, person_id=seat, item_id=link["item_id"])["item"]
         if item["reply_owed"] and item["reply_turn"] == ref and not awaits_owner(store, item):
+            evidence = ref
+            if prior is not None:
+                if not completed_answer(item) or prior != {"item_id": item["item_id"], "source_ref": item["source_ref"]}:
+                    continue
+                evidence = item["source_ref"]
             key = f"delivered:{ref}:{link['item_id']}"
-            fields = {"reply_owed": 0, "reply_evidence": f"{ref}#{digest}"}
+            fields = {"reply_owed": 0, "reply_evidence": f"{evidence}#{digest}"}
             if item["status"] in OPERATOR_OPEN and not has_verified_skip(item):
                 update_obligation(store, context, item, key, closing=True, status="completed",
                              evidence_ref=fields["reply_evidence"], **fields)
@@ -816,9 +829,15 @@ def execute(state_root, request, *, store=None):
         if awaits_owner(store, item):
             raise ValidationError("the owner has not verified completion of this work")
         turn = f"ledger:{context['thread_id']}:{context['turn_id']}"
+        already = request.get("already_given", False)
+        if type(already) is not bool or (already and (
+                not is_ceo_row(context) or not completed_answer(item) or item["source_ref"] == turn)):
+            raise ValidationError("already_given requires a completed text answer to an earlier request")
         if item["reply_turn"] != turn:
             update_obligation(store, context, item, f"link:{turn}:{item_id}", reply_turn=turn)
         result = {"linked": True, "obligation_id": item_id, "reply_turn": turn}
+        if already:
+            result.update(already_given=True, source_ref=item["source_ref"])
     elif command == "receipt":
         from ecs_checkpoint import checkpoint_receipt
 

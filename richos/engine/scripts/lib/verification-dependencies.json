@@ -10077,7 +10077,7 @@
     },
     "ecs/adapters/app.py#load": {
       "source": "ecs/adapters/app.py",
-      "sha256": "0f546a03b5dbc44c45a2124b7892f64e5e0db2f2a91d8bd78087e85d4f2c8b6f",
+      "sha256": "3ec8e2a1ce19094ccda3830342752a707a56818650843c05024af0b53461b9a3",
       "evidence": "Module-load imports and initializers reviewed: stdlib/core/checkpoint/inspect, constants and definitions. No adapter entrypoint runs. Renewed 2026-10-14: prepare-turn invokes the existing current, bind, receipt-sync and brief handlers in the same process. New fixed private tests cover idempotent binding, concurrent seats, receipt failure and the final stale-binding fence; no additional dynamic import target.",
       "keys": [],
       "edges": [
@@ -13402,7 +13402,7 @@
     },
     "ecs/adapters/app.py#answer-operator-fixture": {
       "source": "ecs/adapters/app.py",
-      "sha256": "0f546a03b5dbc44c45a2124b7892f64e5e0db2f2a91d8bd78087e85d4f2c8b6f",
+      "sha256": "3ec8e2a1ce19094ccda3830342752a707a56818650843c05024af0b53461b9a3",
       "evidence": "Only bind/checkpoint/observe(started)/hello/answer-complete/operator-complete from named completion fixtures. Git ancestry uses fixed git commands. Does not enter complete-obligation or verified-work, the only dynamic Mega Lander imports. No config lookup. Renewed 2026-10-14: prepare-turn invokes the existing current, bind, receipt-sync and brief handlers in the same process. New fixed private tests cover idempotent binding, concurrent seats, receipt failure and the final stale-binding fence; no additional dynamic import target.",
       "keys": [],
       "edges": [
@@ -13433,7 +13433,7 @@
     },
     "ecs/adapters/mcp.py#reject-host-verbs": {
       "source": "ecs/adapters/mcp.py",
-      "sha256": "f5beae8fb0a20dbfe6f21961373da7f8274622c8a3cd7178c9efe8a4f44ee3a3",
+      "sha256": "d9c3408860e68badf04614a4720706445c2c71d188646302b2fea084fd8ae2f4",
       "evidence": "Initialization imports app adapter; fixture calls answer/operator-complete which are refused as unknown tools before execute. Scope JSON is read as data. Renewed 2026-10-09 (second review slice 4): only the scope's size bound changed, 16 KiB to 256 KiB.",
       "keys": [],
       "edges": [
@@ -13444,7 +13444,7 @@
     },
     "ecs/tests/test_app.py#answer-operator": {
       "source": "ecs/tests/test_app.py",
-      "sha256": "16dafaf30c6763fcbdef9f266f2aa895e81398b8948795bf27acfe3477d67469",
+      "sha256": "4d8774d8368b1c697d868465dbc29a96494d8d4f4f3c1592ee367bb9685478cc",
       "evidence": "Only AnswerCompleteTests/OperatorCompleteTests and inherited WorkSeatTests call/bind/rows/observe helpers run. Private SQLite and Git fixtures, fixed CLI requests, host-only MCP refusal controls. No complete-obligation/verified-work command or other test class runs. Renewed 2026-10-09 (second review slice 4): one AppProtocolTests case writes a private scope carrying about 96 KB of literal user words and calls checkpoint, then an oversized one. Renewed 2026-10-14: prepare-turn invokes the existing current, bind, receipt-sync and brief handlers in the same process. New fixed private tests cover idempotent binding, concurrent seats, receipt failure and the final stale-binding fence; no additional dynamic import target.",
       "keys": [],
       "edges": [
@@ -14500,7 +14500,7 @@
     },
     "ecs/adapters/app.py#desktop-work-fixtures": {
       "source": "ecs/adapters/app.py",
-      "sha256": "0f546a03b5dbc44c45a2124b7892f64e5e0db2f2a91d8bd78087e85d4f2c8b6f",
+      "sha256": "3ec8e2a1ce19094ccda3830342752a707a56818650843c05024af0b53461b9a3",
       "evidence": "Finite desktop fixture requests: bind/checkpoint/brief/inspect/observe/verified-work/observation-receipt/seats/release-seat/complete-obligation. Reached dynamic imports return to the bound Mega Lander app for receipt verification. Import-preview/import-apply/sync-loro-receipts are not invoked. Core uses private SQLite/JSON and fixed SQL; no config value is sourced. Renewed 2026-10-14: prepare-turn invokes the existing current, bind, receipt-sync and brief handlers in the same process. New fixed private tests cover idempotent binding, concurrent seats, receipt failure and the final stale-binding fence; no additional dynamic import target.",
       "keys": [],
       "edges": [
@@ -15860,7 +15860,7 @@
     },
     "ecs/adapters/app.py#discovery-fixtures": {
       "source": "ecs/adapters/app.py",
-      "sha256": "0f546a03b5dbc44c45a2124b7892f64e5e0db2f2a91d8bd78087e85d4f2c8b6f",
+      "sha256": "3ec8e2a1ce19094ccda3830342752a707a56818650843c05024af0b53461b9a3",
       "keys": [],
       "edges": [
         {
@@ -15934,7 +15934,7 @@
     },
     "ecs/adapters/mcp.py#discovery-fixtures": {
       "source": "ecs/adapters/mcp.py",
-      "sha256": "f5beae8fb0a20dbfe6f21961373da7f8274622c8a3cd7178c9efe8a4f44ee3a3",
+      "sha256": "d9c3408860e68badf04614a4720706445c2c71d188646302b2fea084fd8ae2f4",
       "keys": [],
       "edges": [
         {
@@ -15945,7 +15945,7 @@
     },
     "ecs/tests/test_app.py": {
       "source": "ecs/tests/test_app.py",
-      "sha256": "16dafaf30c6763fcbdef9f266f2aa895e81398b8948795bf27acfe3477d67469",
+      "sha256": "4d8774d8368b1c697d868465dbc29a96494d8d4f4f3c1592ee367bb9685478cc",
       "keys": [],
       "edges": [
         {
@@ -16999,7 +16999,7 @@
     },
     "ecs/adapters/mcp.py#work-transport-serve": {
       "source": "ecs/adapters/mcp.py",
-      "sha256": "f5beae8fb0a20dbfe6f21961373da7f8274622c8a3cd7178c9efe8a4f44ee3a3",
+      "sha256": "d9c3408860e68badf04614a4720706445c2c71d188646302b2fea084fd8ae2f4",
       "evidence": "app.test.py test_any_brief_the_limit_accepts_gets_through_the_transport loads the module and runs serve in process over in-memory byte lines, with the work tools and mega-lander app.call as handler; no server process is launched. Its request line bound is what the brief limit must fit inside.",
       "keys": [],
       "edges": [

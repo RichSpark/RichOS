@@ -81,7 +81,10 @@ impl RequestClassifier {
         let (send, requests)=mpsc::sync_channel::<Request>(0);
         let stopped=Arc::new(AtomicBool::new(false));
         let stop=stopped.clone();
-        let provider=Provider::new(bin,profile,"app/routing.md","classification");
+        let mut provider=Provider::new(bin,profile,"app/routing.md","classification");
+        // Only this tool-free classifier omits Rich's meeting instructions and folder.
+        // Provider owns a clone, so the conversation and other launches keep their profile.
+        provider.profile.meetings_corpus=None;
         let worker=std::thread::spawn(move || {
             while !stop.load(Ordering::Acquire) {
                 let run=||->Result<(),String> {
@@ -393,18 +396,20 @@ print(json.dumps({"type":"result","api_error_status":429,"is_error":True}), flus
 
     #[test]
     fn classifier_warms_before_use_and_reuses_one_tool_free_process() {
-        let (root,bin,profile,skills)=fixture(r#"
+        let (root,bin,mut profile,skills)=fixture(r#"
 assert '--model' in sys.argv and 'claude-haiku-5-5' in sys.argv
 assert sys.argv[sys.argv.index('--tools')+1] == ''
 print(json.dumps({'type':'system','subtype':'init','tools':[]}),flush=True)
 for line in sys.stdin:
     request=json.loads(line)
     data=json.loads(request['message']['content'])
-    with open('seen.jsonl','a') as f: f.write(json.dumps({'pid':os.getpid(),'data':data})+'\n')
+    with open('seen.jsonl','a') as f: f.write(json.dumps({'pid':os.getpid(),'data':data,'argv':sys.argv})+'\n')
     result='new_stu_handoff' if data.get('user_request')=='Substantial work' else 'rich_handles_message'
     print(json.dumps({'type':'assistant','message':{'model':'claude-haiku-5-5','content':[{'type':'text','text':result}]}}),flush=True)
     print(json.dumps({'type':'result','is_error':False,'result':result}),flush=True)
 "#);
+        profile.work_scope=Some(("northwind".into(),"thread".into()));
+        profile.meetings_corpus=Some(root.join("corpus"));
         let mut classifier=RequestClassifier::new(&bin,&profile,&skills);
         let seen=profile.state.join("classification/seen.jsonl");
         until(||std::fs::read_to_string(&seen).ok().filter(|text|text.contains("warmup")));
@@ -417,6 +422,10 @@ for line in sys.stdin:
         assert_eq!(route("Substantial work"),"stu");
         let rows:Vec<Value>=std::fs::read_to_string(seen).unwrap().lines().map(|line|serde_json::from_str(line).unwrap()).collect();
         assert_eq!(rows.len(),3);
+        let argv=rows[0]["argv"].as_array().unwrap();
+        assert!(!argv.iter().any(|arg|arg=="--append-system-prompt"));
+        let standing=argv.iter().position(|arg|arg=="--system-prompt").unwrap()+1;
+        assert_eq!(argv[standing],std::fs::read_to_string(profile.engine.join("app/routing.md")).unwrap());
         assert_eq!(rows[0]["data"]["warmup"],true);
         assert!(rows.iter().all(|row|row["pid"]==rows[0]["pid"]));
         assert_eq!(rows[1]["data"]["recent_conversation"],"recent conversation");
