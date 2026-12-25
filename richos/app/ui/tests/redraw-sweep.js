@@ -206,14 +206,16 @@ function collect() {
     path(el.parentElement) + " > :nth-child(" + (Array.prototype.indexOf.call(el.parentElement.children,el)+1) + ")" : "html";
   // These handle scrolling, selection and resizing. Only exclude the
   // elements themselves. A button inside a scroller is still a target.
-  const drag = "#conversation, #messages, #rail-nav, #rail-resizer, #op-resizer, #inspector-resizer, .srch-resize";
+  // The bare composer strip hides a tooltip on down. redraw-click.js
+  // drags from there into a reply and presses the band button separately.
+  const drag = "#conversation, #messages, #composer-zone, #rail-nav, #rail-resizer, #op-resizer, #inspector-resizer, .srch-resize";
   const candidates = [...document.querySelectorAll("*")].filter(el =>
     (el.matches(controls) || pressListeners.has(el) || el.onclick || el.onmousedown || el.onpointerdown) &&
     !el.matches(drag) && el.getClientRects().length && !el.closest("[hidden],[inert],:disabled") &&
     !(el.localName === "label" && !el.control && !pressListeners.has(el)) && getComputedStyle(el).visibility === "visible");
   // Press these too, but their own background only delegates to child
-  // buttons or hides a tooltip. The buttons get separate, mandatory holds.
-  const delegates = "#nav-rail, #composer-zone, .cc-calls, .cc-sheet, #cc-pointer, #richpass-page, #res-menu, #rom-sheet";
+  // buttons. The buttons get separate, mandatory holds.
+  const delegates = "#nav-rail, .cc-calls, .cc-sheet, #cc-pointer, #richpass-page, #res-menu, #rom-sheet";
   const action = el => el.matches(controls) || (!el.matches(delegates) &&
     (el.onclick || el.onmousedown || el.onpointerdown ||
       ["click","mousedown","pointerdown","pointerup"].some(type => pressListeners.get(el)?.has(type))));
