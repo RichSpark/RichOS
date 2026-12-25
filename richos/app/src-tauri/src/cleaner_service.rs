@@ -42,6 +42,15 @@ unsafe fn rust_string(value: *mut AnyObject) -> Option<String> {
     }
 }
 
+/// Read only file URLs during a composer file paste.
+pub(crate) fn pasted_files() -> Vec<PathBuf> {
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let Some(class) = AnyClass::get(c"NSPasteboard") else { return Vec::new() };
+        let board: *mut AnyObject = msg_send![class, generalPasteboard];
+        selected_paths(board).unwrap_or_default()
+    })
+}
+
 fn selected_paths(pasteboard: *mut AnyObject) -> Result<Vec<PathBuf>, String> {
     if pasteboard.is_null() {
         return Err("Select files on your Desktop".into());

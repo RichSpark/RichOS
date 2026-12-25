@@ -1,0 +1,588 @@
+//! Files on user messages. The renderer supplies conversation and turn IDs and a
+//! position in the saved block. It never supplies a path or receives the source path.
+use crate::{
+    mac_attachments::{AttachedView, Wanted},
+    opener::{FILE_GONE, FILE_REFUSED, NOT_ATTACHED},
+    phone::{attachments, hex, sha256},
+    AppState,
+};
+use richos_core::{ledger::Source, read_view::SpineView};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+#[derive(PartialEq, Clone, Copy)]
+enum Kind {
+    Copy,
+    Folder,
+    Recording,
+}
+
+struct Entry {
+    path: PathBuf,
+    kind: Kind,
+    image: bool,
+}
+
+fn entry(line: &str, kind: Kind) -> Option<Entry> {
+    let (raw, details) = line
+        .strip_prefix("- ")?
+        .strip_suffix(')')?
+        .rsplit_once(" (")?;
+    let path = if kind == Kind::Recording {
+        PathBuf::from(serde_json::from_str::<String>(raw).ok()?)
+    } else {
+        PathBuf::from(raw)
+    };
+    if !path.is_absolute()
+        || path.file_name().is_none()
+        || path.to_str()?.ends_with('/')
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    let image = match kind {
+        Kind::Folder => {
+            let items = details.strip_prefix("folder, ")?;
+            let count = items.split_once(' ')?.0.parse::<u64>().ok()?;
+            if items != format!("{count} item{}", if count == 1 { "" } else { "s" }) {
+                return None;
+            }
+            false
+        }
+        Kind::Copy | Kind::Recording => {
+            let (mime, size) = details.strip_suffix(" bytes")?.split_once(", ")?;
+            let bytes = size.parse::<u64>().ok()?;
+            if bytes == 0 || bytes.to_string() != size {
+                return None;
+            }
+            if kind == Kind::Recording {
+                if !(mime.starts_with("audio/") || mime.starts_with("video/"))
+                    || crate::output_files::mime_of(&path) != mime
+                {
+                    return None;
+                }
+            } else {
+                let allowed = attachments::kind_of(mime)?;
+                if allowed.media_type != mime
+                    || !allowed
+                        .extensions
+                        .contains(&path.extension()?.to_str()?.to_ascii_lowercase().as_str())
+                    || path.ancestors().nth(3)?.file_name()? != "attachments"
+                {
+                    return None;
+                }
+            }
+            mime.starts_with("image/")
+        }
+    };
+    Some(Entry { path, kind, image })
+}
+
+// Match the writers, including agreement and counts. A partial match stays prose.
+fn block(text: &str) -> Option<Vec<Entry>> {
+    let (head, lines) = text.split_once('\n')?;
+    let n = lines.split('\n').count();
+    if n > attachments::MAX_FILES_PER_MESSAGE {
+        return None;
+    }
+    let s = if n == 1 { "" } else { "s" };
+    let kind = if head == format!("Attached on this Mac ({n} file{s}, saved by RichOS):")
+        || head == format!("Attached from the phone ({n} file{s}, saved on this Mac):")
+    {
+        Kind::Copy
+    } else if head
+        == format!("Folders on this Mac ({n} folder{s}, not copied; read them where they are):")
+    {
+        Kind::Folder
+    } else if head == format!("Attached on this Mac ({n} recording{s}, read where it is):")
+        || (n > 1 && head == format!("Attached on this Mac ({n} recordings, read where they are):"))
+    {
+        Kind::Recording
+    } else {
+        return None;
+    };
+    lines.split('\n').map(|line| entry(line, kind)).collect()
+}
+
+fn read(mut text: &str) -> (&str, Vec<Entry>) {
+    let mut entries = Vec::new();
+    while !text.is_empty() {
+        let (words, tail) = text.rsplit_once("\n\n").unwrap_or(("", text));
+        if !tail.starts_with("Attached ") && !tail.starts_with("Folders ") {
+            break;
+        }
+        let Some(mut files) = block(tail) else { break };
+        if files.len() + entries.len() > attachments::MAX_FILES_PER_MESSAGE {
+            break;
+        }
+        files.append(&mut entries);
+        entries = files;
+        text = words;
+    }
+    (text, entries)
+}
+
+pub fn search_text(text: &str) -> String {
+    let (words, files) = read(text);
+    let mut visible = words.to_owned();
+    for file in files {
+        if !visible.is_empty() {
+            visible.push('\n');
+        }
+        visible.push_str(&file.path.file_name().unwrap().to_string_lossy());
+    }
+    visible
+}
+
+// A separate private record outside the phone desk, conversation read roots,
+// serialized chips and report inputs. Draft paths live only as long as the tray.
+#[derive(Serialize, Deserialize)]
+struct Local {
+    source: Option<PathBuf>,
+    position: usize,
+}
+
+pub struct Origins {
+    root: PathBuf,
+    staged: Mutex<HashMap<(String, String), (String, PathBuf)>>,
+}
+
+fn record(root: &Path, thread: &str, text: &str) -> PathBuf {
+    root.join("attachment-origins")
+        .join(attachments::segment(thread))
+        .join(hex(&sha256(text.as_bytes())))
+}
+
+impl Origins {
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            staged: Mutex::default(),
+        }
+    }
+
+    pub fn stage(&self, draft: &str, file: &AttachedView, path: &Path) {
+        if let Ok(real) = path.canonicalize() {
+            self.staged
+                .lock()
+                .unwrap()
+                .insert((draft.into(), file.id.clone()), (file.sha256.clone(), real));
+        }
+    }
+
+    pub fn discard(&self, draft: &str, id: &str) {
+        self.staged
+            .lock()
+            .unwrap()
+            .remove(&(draft.into(), id.into()));
+    }
+
+    pub fn save(
+        &self,
+        thread: &str,
+        draft: &str,
+        text: &str,
+        files: &[AttachedView],
+        wanted: &[Wanted],
+    ) {
+        let mut paths = self.staged.lock().unwrap();
+        let local: Vec<_> = files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| {
+                let source = paths
+                    .remove(&(draft.into(), file.id.clone()))
+                    .filter(|(digest, _)| digest == &file.sha256)
+                    .map(|(_, path)| path);
+                let position = wanted.iter().position(|w| w.id == file.id).unwrap_or(i);
+                Local { source, position }
+            })
+            .collect();
+        drop(paths);
+        if local
+            .iter()
+            .enumerate()
+            .all(|(i, l)| l.source.is_none() && l.position == i)
+        {
+            return;
+        }
+        let save = || -> io::Result<()> {
+            let path = record(&self.root, thread, text);
+            let parent = path.parent().unwrap();
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.recursive(true).create(parent)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+            tmp.write_all(&serde_json::to_vec(&local)?)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(path)?;
+            Ok(())
+        };
+        if save().is_err() {
+            eprintln!("[richos] attachment origins unavailable, using saved copies");
+        }
+    }
+}
+
+fn local(root: &Path, thread: &str, text: &str) -> Vec<Local> {
+    fs::File::open(record(root, thread, text))
+        .ok()
+        .and_then(|file| serde_json::from_reader(file.take(128 * 1024)).ok())
+        .unwrap_or_default()
+}
+
+fn checked(path: &Path, kind: Kind) -> Result<PathBuf, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            FILE_GONE
+        } else {
+            FILE_REFUSED
+        }
+    })?;
+    if path.canonicalize().ok().as_deref() != Some(path)
+        || (kind == Kind::Folder && !meta.is_dir())
+        || (kind != Kind::Folder && !meta.is_file())
+    {
+        return Err(FILE_REFUSED.into());
+    }
+    if kind != Kind::Folder {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 != 0 {
+                return Err(FILE_REFUSED.into());
+            }
+        }
+        if kind == Kind::Copy
+            && attachments::kind_for_name(path.to_str().ok_or(FILE_REFUSED)?).is_none()
+        {
+            return Err(FILE_REFUSED.into());
+        }
+    }
+    Ok(path.to_owned())
+}
+
+fn target(
+    root: &Path,
+    thread: &str,
+    file: &Entry,
+    info: Option<&Local>,
+) -> Result<PathBuf, String> {
+    if file.kind == Kind::Copy {
+        let dir = richos_core::attachments::conversation_folder(root, thread);
+        if file.path.ancestors().nth(2) != Some(dir.as_path()) {
+            return Err(NOT_ATTACHED.into());
+        }
+        if let Some(source) = info.and_then(|l| l.source.as_deref()) {
+            match checked(source, file.kind) {
+                Err(e) if e == FILE_GONE => (),
+                result => return result,
+            }
+        }
+    }
+    checked(&file.path, file.kind)
+}
+
+fn resolve(root: &Path, thread: &str, text: &str, index: usize) -> Result<PathBuf, String> {
+    let (_, files) = read(text);
+    target(
+        root,
+        thread,
+        files.get(index).ok_or(NOT_ATTACHED)?,
+        local(root, thread, text).get(index),
+    )
+}
+
+fn message<'a>(
+    ledger: &'a richos_core::ledger::Ledger,
+    thread: &str,
+    turn: &str,
+) -> Option<&'a str> {
+    let binding = ledger.thread_binding(thread).ok()?;
+    let row = ledger.thread_turn_scoped(&binding, turn).ok()??;
+    if row.pressed
+        || row.superseded_by.is_some()
+        || !matches!(row.source, Source::Text | Source::Jam)
+        || turn.starts_with("question-answer:")
+    {
+        return None;
+    }
+    Some(&row.user_text)
+}
+
+fn authorized(state: &AppState, thread: &str, turn: &str) -> Result<String, String> {
+    let view = state.reader.snapshot();
+    if view.active_thread() != Some(thread) {
+        return Err(NOT_ATTACHED.into());
+    }
+    message(view.ledger(), thread, turn)
+        .map(str::to_owned)
+        .ok_or_else(|| NOT_ATTACHED.into())
+}
+
+#[derive(Serialize)]
+pub struct Status {
+    position: usize,
+    missing: bool,
+    refused: bool,
+}
+
+#[richos_command::command]
+pub fn user_files(
+    state: tauri::State<'_, AppState>,
+    thread_id: String,
+    turn_id: String,
+) -> Result<Vec<Status>, String> {
+    let text = authorized(&state, &thread_id, &turn_id)?;
+    let root = state.data_dir.clone();
+    let info = local(&root, &thread_id, &text);
+    Ok(read(&text)
+        .1
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let result = target(&root, &thread_id, f, info.get(i));
+            let missing = result.as_deref().err().is_some_and(|e| e == FILE_GONE);
+            Status {
+                position: info.get(i).map_or(i, |l| l.position),
+                missing,
+                refused: result.is_err() && !missing,
+            }
+        })
+        .collect())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Open,
+    Reveal,
+    Preview,
+}
+
+fn act(
+    root: &Path,
+    thread: &str,
+    text: &str,
+    index: usize,
+    action: Action,
+    run: &dyn Fn(&[&str]) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    let path = resolve(root, thread, text, index)?;
+    let name = path.to_str().ok_or(FILE_REFUSED)?;
+    let files = read(text).1;
+    let file = &files[index];
+    match action {
+        Action::Preview => {
+            if !file.image {
+                return Err(FILE_REFUSED.into());
+            }
+            let kind = attachments::kind_for_name(name)
+                .filter(|k| k.media_type.starts_with("image/"))
+                .ok_or(FILE_REFUSED)?;
+            let bytes = crate::mac_attachments::read_nofollow(&path).map_err(|_| FILE_REFUSED)?;
+            if bytes.len() > attachments::MAX_FILE_BYTES
+                || !attachments::content_matches(kind, &bytes)
+            {
+                return Err(FILE_REFUSED.into());
+            }
+            return Ok(bytes);
+        }
+        Action::Reveal => run(&["/usr/bin/open", "-R", name])?,
+        Action::Open if file.kind == Kind::Folder => run(&["/usr/bin/open", "-R", name])?,
+        Action::Open => {
+            let result = run(&["/usr/bin/open", name]);
+            if result.is_err() && richos_core::output::kind_of(name) == "md" {
+                let current = resolve(root, thread, text, index)?;
+                run(&["/usr/bin/open", "-t", current.to_str().ok_or(FILE_REFUSED)?])?;
+            } else {
+                result?;
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+#[richos_command::command]
+pub fn user_file(
+    state: tauri::State<'_, AppState>,
+    thread_id: String,
+    turn_id: String,
+    index: usize,
+    action: Action,
+) -> Result<tauri::ipc::Response, String> {
+    let text = authorized(&state, &thread_id, &turn_id)?;
+    let root = state.data_dir.clone();
+    act(&root, &thread_id, &text, index, action, &crate::opener::run).map(tauri::ipc::Response::new)
+}
+
+// Some pastes are just image bytes. Only associate an actual Finder file
+// if the pasteboard still has the same name and the same bytes.
+pub fn pasted(paths: Vec<PathBuf>, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    paths.into_iter().find(|path| {
+        path.file_name().and_then(|n| n.to_str()) == Some(name)
+            && path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+            && crate::mac_attachments::read_nofollow(path).is_ok_and(|b| b == bytes)
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mac_attachments::{MacAttachments, Wanted};
+    use crate::opener::{FILE_GONE, FILE_REFUSED};
+    use std::fs;
+
+    #[test]
+    fn original_is_private_and_survives_restart_then_copy_then_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mac = MacAttachments::open(&root);
+        let original = root.join("private").join("notes.txt");
+        fs::create_dir(original.parent().unwrap()).unwrap();
+        fs::write(&original, "hello").unwrap();
+        let file = mac.attach_path("draft", "a", &original).unwrap();
+        let done = mac
+            .commit(
+                "chat",
+                "draft",
+                "read",
+                &[Wanted {
+                    id: file.id,
+                    sha256: file.sha256,
+                }],
+            )
+            .unwrap();
+        let text = done.text.as_ref().unwrap();
+        assert!(!serde_json::to_string(&done).unwrap().contains("private/"));
+        drop(mac);
+        let copy = root.join("attachments/chat/draft/notes.txt");
+        assert_eq!(resolve(&root, "chat", text, 0), Ok(original.clone()));
+        assert_eq!(resolve(&root, "other", text, 0), Err(NOT_ATTACHED.into()));
+        assert_eq!(resolve(&root, "chat", text, 1), Err(NOT_ATTACHED.into()));
+        fs::remove_file(&original).unwrap();
+        assert_eq!(resolve(&root, "chat", text, 0), Ok(copy.clone()));
+        fs::remove_file(&copy).unwrap();
+        assert_eq!(resolve(&root, "chat", text, 0), Err(FILE_GONE.into()));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root, &copy).unwrap();
+            assert_eq!(resolve(&root, "chat", text, 0), Err(FILE_REFUSED.into()));
+        }
+    }
+
+    #[test]
+    fn search_only_projects_complete_written_blocks() {
+        let block = "Attached from the phone (1 file, saved on this Mac):\n- /data/attachments/t/d/a.pdf (application/pdf, 4 bytes)";
+        assert_eq!(search_text(&format!("Hello\n\n{block}")), "Hello\na.pdf");
+        for words in [
+            block.replace("1 file", "2 files"),
+            block.replace("a.pdf", "a.app"),
+            block.replace("/data/", "data/"),
+            format!("{block}\nafter"),
+        ] {
+            assert_eq!(search_text(&words), words);
+        }
+    }
+
+    #[test]
+    fn only_the_scoped_user_turn_can_authorize_a_card() {
+        use richos_core::{entity::EntityId, ledger::Ledger};
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::open(dir.path().join("ledger")).unwrap();
+        let entity = EntityId::parse("fixture").unwrap();
+        let chat = ledger.create_thread("Notes", &entity).unwrap();
+        let other = ledger.create_thread("Other", &entity).unwrap();
+        let binding = ledger.thread_binding(&chat).unwrap();
+        let turn = ledger
+            .record_prompt_received(&binding, "no files", Source::Text)
+            .unwrap();
+        let block = "Folders on this Mac (1 folder, not copied; read them where they are):\n- /Documents (folder, 2 items)";
+        ledger.append_assistant_delta(&turn, block, 1).unwrap();
+        ledger.complete_turn(&turn, "done").unwrap();
+        assert!(read(message(&ledger, &chat, &turn).unwrap()).1.is_empty());
+        let user = ledger
+            .record_prompt_received(&binding, block, Source::Text)
+            .unwrap();
+        assert_eq!(message(&ledger, &chat, &user), Some(block));
+        assert!(message(&ledger, &other, &user).is_none());
+        assert!(message(&ledger, &chat, "invented").is_none());
+    }
+
+    #[test]
+    fn mixed_order_paste_preview_and_finder_never_accept_a_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let folder = root.join("album.app");
+        fs::create_dir(&folder).unwrap();
+        let photo = root.join("oak.png");
+        let png = b"\x89PNG\r\n\x1a\nphoto";
+        fs::write(&photo, png).unwrap();
+        assert!(pasted(vec![photo.clone()], "oak.png", b"other").is_none());
+        let source = pasted(vec![photo.clone()], "oak.png", png).unwrap();
+        let mac = MacAttachments::open(&root);
+        let items = [
+            mac.attach_path("draft", "b", &folder).unwrap(),
+            mac.attach_path("draft", "a", &source).unwrap(),
+        ];
+        let wanted = items.map(|f| Wanted {
+            id: f.id,
+            sha256: f.sha256,
+        });
+        let text = mac.commit("t", "draft", "", &wanted).unwrap().text.unwrap();
+        assert_eq!(
+            local(&root, "t", &text)
+                .iter()
+                .map(|l| l.position)
+                .collect::<Vec<_>>(),
+            [1, 0]
+        );
+        assert_eq!(
+            crate::mac_attachments::phone_recording_summary(&text).as_deref(),
+            Some("oak.png\nalbum.app")
+        );
+        let never = |_: &[&str]| -> Result<(), String> { panic!("must not launch") };
+        assert_eq!(
+            act(&root, "t", &text, 0, Action::Preview, &never).unwrap(),
+            png
+        );
+        assert!(act(&root, "t", &text, 1, Action::Preview, &never).is_err());
+        assert!(act(&root, "t", &text, 4, Action::Open, &never).is_err());
+        act(&root, "t", &text, 1, Action::Open, &|args| {
+            assert_eq!(args, ["/usr/bin/open", "-R", folder.to_str().unwrap()]);
+            Ok(())
+        })
+        .unwrap();
+        act(&root, "t", &text, 0, Action::Reveal, &|args| {
+            assert_eq!(args, ["/usr/bin/open", "-R", photo.to_str().unwrap()]);
+            Ok(())
+        })
+        .unwrap();
+        act(&root, "t", &text, 0, Action::Open, &|args| {
+            assert_eq!(args, ["/usr/bin/open", photo.to_str().unwrap()]);
+            Ok(())
+        })
+        .unwrap();
+        fs::write(&photo, b"not a picture").unwrap();
+        assert!(act(&root, "t", &text, 0, Action::Preview, &never).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&photo, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(act(&root, "t", &text, 0, Action::Open, &never).is_err());
+        }
+    }
+}

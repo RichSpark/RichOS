@@ -695,3 +695,5 @@
 # Only while committing an upload on a volume that cannot mark the staged copy.
 [richos] upload marker unavailable for Output: {}
 [richos] ECS reply already given: prior delivery recorded
+# Only after Send when the private original-location record cannot be saved.
+[richos] attachment origins unavailable, using saved copies

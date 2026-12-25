@@ -209,7 +209,7 @@ impl Origin {
 /// Do these bytes look like the declared kind? Signature checks for binary formats; UTF-8 with
 /// no NUL for text. The Office formats are checked only as ZIP containers — deeper inspection is
 /// parsing, which v1 does not do.
-fn content_matches(kind: &Kind, bytes: &[u8]) -> bool {
+pub(crate) fn content_matches(kind: &Kind, bytes: &[u8]) -> bool {
     match kind.sniff {
         Sniff::Jpeg => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
         Sniff::Png => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
