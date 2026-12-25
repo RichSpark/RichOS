@@ -108,6 +108,7 @@ with tempfile.TemporaryDirectory() as tmp:
             code, said, err = tool(ledger, '10,10', '--on', 'now', *extra)
             check('outside a virtual machine nothing is pressed or pictured %s' % (extra,), code == 2 and not said
                   and 'outside a virtual machine' in err and not Path(tmp, 'frames').exists(), (code, said, err))
+    check('a double click counts only while the answer goes on for a second after it', live.wrote_on(None, 100) and live.wrote_on(1200, 100) and not live.wrote_on(1100, 100))
     path = press.path_between((0, 0), (30, 40))
     check('a drag moves in small steps and ends on its last point', path[-1] == (30, 40) and len(path) > 5, path)
 
