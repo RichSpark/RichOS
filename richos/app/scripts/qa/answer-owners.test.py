@@ -69,6 +69,15 @@ retried = turn('a', 'one', 0, ASK, '')[:2] + [{'event': 'TurnReplayed', 'turn_id
                                               {'event': 'TurnCompleted', 'turn_id': 'z', 'at': BASE + 5000}]
 code, said, err = run(retried, {'a': 'rich'}, '--sums')
 check('an answer carried on by a retry is its message\'s answer', code == 0, (code, said, err))
+added = turn('a', 'one', 0, 'Compare the carriers.', '', session='s-one') + [
+    {'event': 'PromptReceived', 'turn_id': 'q', 'thread_id': 'one', 'text': ASK, 'source': 'text', 'at': BASE + 500},
+    {'event': 'TurnStarted', 'turn_id': 'q', 'session_id': '', 'at': BASE + 510}, {'event': 'AssistantDelta', 'turn_id': 'q', 'text': '52', 'at': BASE + 1000},
+    {'event': 'AssistantDelta', 'turn_id': 'q', 'text': 'I would use the second carrier: 52 pallets fit.' + ' It is cheaper.' * 9, 'at': BASE + 9000},
+    {'event': 'TurnCompleted', 'turn_id': 'q', 'at': BASE + 9100}]
+code, said, err = run(added, {'a': 'rich', 'q': 'rich'}, '--sums')
+check('a sum answered in the middle of a longer answer counts once', code == 0, (code, said, err))
+code, said, err = run(added, {}, '--json')
+check('a message added while he works is answered in that session', json.loads(said)[0]['items'][-1]['session'] == 's-one', said)
 hits = tool.sums([{'items': [{'message': ASK, 'at_ms': 1, 'routing': None}, {'answer': '152', 'at_ms': 2}, {'answer': '52.5', 'at_ms': 3}, {'answer': 'That is 52.', 'at_ms': 4}]}])
 check('152 and 52.5 are not 52', hits[0][2] == 1, hits)
 with tempfile.TemporaryDirectory() as tmp:

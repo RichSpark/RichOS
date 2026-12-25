@@ -17,7 +17,8 @@ and keeps each on screen for --watch seconds (40) after its answer: long enough 
   work   true: the team's result is waited for, up to --within seconds (900): a report has come back, no turn is
          open and no line about running work is on screen, for --watch seconds on end. Without any
          report the walk goes on once that was so for 90 seconds, and says so. false: as with a sum
-`one-answer-walk.py --check FILE` checks a plan without a guest. --file puts a file into the company's folder first.
+`one-answer-walk.py --check FILE` checks a plan without a guest. --file is a file the company's
+folder holds before the company is added (one put there later makes the team ask how to save beside it).
 
 Nothing is judged by this walk but the sums and that every message was answered. The rest is read by
 a person: OUT/answers.txt and OUT/answers.json (qa/answer-owners.py: each message with its routing
@@ -161,11 +162,14 @@ def main():
     a.memory, a.press_grace = False, 20
     walk, ok = OneAnswerWalk(a), True
     try:
+        if a.file:  # there before the company is added, and recorded, as the app records a folder's files then
+            guest(a.vm, 'mkdir -p ' + shlex.quote(walk.company))
+            for f in a.file:
+                adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', f, walk.company + '/' + f.name], 120)
+            guest(a.vm, 'cd %s && git init -q && git add -A && git -c user.name=QA -c user.email=qa@example.invalid commit -q -m init' % shlex.quote(walk.company))
         walk.setup()
         if walk.present('Not now'):
             walk.press('Not now')
-        for f in a.file:
-            adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', f, walk.company + '/' + f.name], 120)
         if a.dark:
             walk.dark()
         if a.model:

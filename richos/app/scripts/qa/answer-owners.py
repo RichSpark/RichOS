@@ -28,6 +28,7 @@ import sys
 
 ROUTING = re.compile(r'\{[^{}]*"execution_routing"[^{}]*\}')
 SUM = re.compile(r'\bWhat is (\d+) plus (\d+)\?', re.I)
+PAUSE_MS = 1500
 CLOSED = {'TurnCompleted', 'TurnInterrupted', 'TurnStopped', 'TurnFailed'}
 
 
@@ -85,7 +86,7 @@ def conversations(rows, routing, sessions):
             titles[r['thread_id']] = r.get('title')
         elif event == 'PromptReceived':
             order.append(tid)
-            turns[tid] = {'prompt': r, 'text': [], 'first': None, 'end': None, 'state': 'open', 'session': None}
+            turns[tid] = {'prompt': r, 'text': [], 'first': None, 'last': None, 'end': None, 'state': 'open', 'session': None}
         elif event == 'TurnReplayed':
             replaced[r.get('by_turn_id')] = tid
         tid = tid if tid in turns else replaced.get(tid)
@@ -97,11 +98,13 @@ def conversations(rows, routing, sessions):
         if event == 'TurnStarted':
             t['session'] = r.get('session_id')
         elif event == 'AssistantDelta':
+            if t['last'] and r['at'] - t['last'] > PAUSE_MS:
+                t['text'].append('\n\n')  # he went on after a pause, as after a command: a paragraph of its own on screen
             t['text'].append(str(r.get('text') or ''))
-            t['first'] = t['first'] or r['at']
+            t['first'], t['last'] = t['first'] or r['at'], r['at']
         elif event in CLOSED:
             t['state'], t['end'] = event[4:].lower(), r.get('at')
-    out, by_thread, asked = [], {}, {}
+    out, by_thread, asked, last_session = [], {}, {}, {}
     for tid in order:
         t = turns[tid]
         p, thread = t['prompt'], t['prompt'].get('thread_id')
@@ -114,6 +117,9 @@ def conversations(rows, routing, sessions):
             route = routing.get(tid)
             items.append({'message': p.get('text'), 'at_ms': p['at'], 'turn': tid,
                           'routing': {k: route.get(k) for k in ('owner', 'classifier', 'handoff_saved')} if route else None})
+        # A message added while he works on the one before is answered in that one's session.
+        t['session'] = t['session'] or last_session.get(thread)
+        last_session[thread] = t['session']
         window = [m for m in sessions.get(t['session'], ()) if p['at'] <= m[0] <= (t['end'] or p['at'])]
         text = ''.join(t['text']).strip()
         if not text and t['state'] == 'completed':
@@ -126,8 +132,8 @@ def conversations(rows, routing, sessions):
 
 
 def sums(found):
-    """[(question, right number, how often the user read it, owner)] for each sum asked. Only the
-    number standing alone, or first or last in a short sentence, is an answer; not one in a report."""
+    """[(question, right number, how often the user read it, owner)] for each sum asked. Each
+    short paragraph with the number is an answer; one in a report the user never saw is not."""
     out = []
     for c in found:
         answers = [i for i in c['items'] if 'answer' in i]
@@ -135,8 +141,8 @@ def sums(found):
             hit = SUM.search(item.get('message') or '')
             if hit:
                 right = str(int(hit[1]) + int(hit[2]))
-                times = sum(len(a['answer']) < 120 and re.search(r'(?<![\d.,])%s(?![\d]|[.,]\d)' % right, a['answer']) is not None
-                            for a in answers if a['at_ms'] and a['at_ms'] >= item['at_ms'])
+                times = sum(len(part) < 120 and re.search(r'(?<![\d.,])%s(?![\d]|[.,]\d)' % right, part) is not None
+                            for a in answers if a['at_ms'] and a['at_ms'] >= item['at_ms'] for part in a['answer'].split('\n\n'))
                 out.append((item['message'], right, times, (item['routing'] or {}).get('owner') or 'none on record'))
     return out
 
