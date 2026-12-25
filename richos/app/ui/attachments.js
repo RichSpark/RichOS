@@ -317,6 +317,10 @@
     const tray = trayFor(composerKey(), true);
     if (!tray || !payload || !Array.isArray(payload.files)) return;
     clearNote();
+    if (!payload.files.length) {
+      note("RichOS couldn't read this file. Nothing was attached.");
+      return;
+    }
     for (const file of payload.files) {
       const item = { seq: ++nextSeq, id: null, name: file.name, label: "", size: 0, sha256: null, state: "adding", thumb: null };
       if (!place(tray, item)) continue;
@@ -327,6 +331,15 @@
           drop: payload.drop,
           index: file.index,
         });
+        // A repeated drop gets its own staging id. Keep the original chip and
+        // release only the new copy. Different names or changed bytes still land.
+        if (tray.items.some((other) => other.id && other.name === answer.name && other.sha256 === answer.sha256)) {
+          await bridge.invoke("discard_attachment", { draftId: tray.draftId, attachmentId: answer.id }).catch(() => {});
+          tray.items.splice(tray.items.indexOf(item), 1);
+          note(answer.name + ATTACHED);
+          changed();
+          continue;
+        }
         settle(tray, item, answer);
       } catch (e) {
         fail(tray, item, e);

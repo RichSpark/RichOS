@@ -22,8 +22,8 @@
 //! # How bytes reach it
 //!
 //! * **A drop never hands the window a path it can choose.** Tauri's drag-and-drop handler is
-//!   on for the window (the default), so the webview never receives the files; the WINDOW does,
-//!   as paths. [`listen_for_drops`] records each drop's paths on a shelf here and tells the page
+//!   on (the default). Native code receives the files instead of WebKit opening them.
+//!   [`listen_for_drops`] records each drop's paths on a shelf here and tells the page
 //!   only a drop number and each file's display name (`rich://file-drop`). The page asks for
 //!   `(drop, index)`, and this file reads the path it recorded. A page that asks for a path
 //!   the OS never dropped gets nothing: there is no command that takes a path.
@@ -561,31 +561,45 @@ fn tell<S: Serialize + Clone>(app: &tauri::AppHandle, event: &str, payload: S) {
     }
 }
 
-/// **The drop listener, one per window.** Installed beside `remember_window_geometry` at both
-/// places a main window is built, so a window re-opened from the Dock takes drops too.
+/// All three conversation window builders call this once. With Tauri's macOS
+/// `unstable` feature, even WebviewWindowBuilder builds a WindowChild.
+/// tauri-runtime-wry dispatches each drag to exactly one of these two streams.
 pub fn listen_for_drops(window: &tauri::WebviewWindow) {
     let app = window.app_handle().clone();
-    window.on_window_event(move |event| {
-        let tauri::WindowEvent::DragDrop(drag) = event else { return };
-        match drag {
-            tauri::DragDropEvent::Enter { paths, .. } => {
-                tell(&app, EVENT_FILE_DRAG, DragView { phase: "enter", count: paths.len() });
-            }
-            tauri::DragDropEvent::Leave => {
-                tell(&app, EVENT_FILE_DRAG, DragView { phase: "leave", count: 0 });
-            }
-            tauri::DragDropEvent::Drop { paths, .. } => {
-                tell(&app, EVENT_FILE_DRAG, DragView { phase: "leave", count: 0 });
-                if paths.is_empty() {
-                    return;
-                }
-                let Some(state) = app.try_state::<MacAttachments>() else { return };
-                let view = state.record_drop(paths.clone());
-                tell(&app, EVENT_FILE_DROP, view);
-            }
-            _ => {}
+    #[cfg(target_os = "macos")]
+    window.on_webview_event(move |event| {
+        if let tauri::WebviewEvent::DragDrop(drag) = event {
+            handle_drag(&app, drag);
         }
     });
+    #[cfg(not(target_os = "macos"))]
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::DragDrop(drag) = event {
+            handle_drag(&app, drag);
+        }
+    });
+}
+
+fn handle_drag(app: &tauri::AppHandle, drag: &tauri::DragDropEvent) {
+    match drag {
+        tauri::DragDropEvent::Enter { paths, .. } => {
+            crate::chat_list::record("composer drag", "entered", None);
+            tell(app, EVENT_FILE_DRAG, DragView { phase: "enter", count: paths.len() });
+        }
+        tauri::DragDropEvent::Leave => {
+            crate::chat_list::record("composer drag", "left", None);
+            tell(app, EVENT_FILE_DRAG, DragView { phase: "leave", count: 0 });
+        }
+        tauri::DragDropEvent::Drop { paths, .. } => {
+            tell(app, EVENT_FILE_DRAG, DragView { phase: "leave", count: 0 });
+            let view = app.try_state::<MacAttachments>()
+                .map(|state| state.record_drop(paths.clone()))
+                .unwrap_or(DropView { drop: 0, files: Vec::new() });
+            crate::chat_list::record("composer drop", if view.files.is_empty() { "unavailable" } else { "files" }, None);
+            tell(app, EVENT_FILE_DROP, view);
+        }
+        _ => {}
+    }
 }
 
 // ---- the commands ----------------------------------------------------------------------

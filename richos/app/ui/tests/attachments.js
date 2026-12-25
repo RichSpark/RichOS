@@ -414,6 +414,39 @@ async function main() {
     return "shown on enter, gone on leave";
   });
 
+  await run.check("8a. the Mac listener takes WebviewEvent drags before the page bridge", async () => {
+    // A mocked rich://file-drop starts after the exact boundary the native splash broke.
+    const mac = fs.readFileSync(path.join(SRC, "mac_attachments.rs"), "utf8");
+    const listener = mac.slice(mac.indexOf("pub fn listen_for_drops"), mac.indexOf("pub fn attach_dropped_file"));
+    assert(listener.includes(".on_webview_event(") && listener.includes("WebviewEvent::DragDrop"), "Mac drags never reach the bridge");
+    return "the Mac webview forwards its drops";
+  });
+
+  await run.check("8b. an unusable drop closes the target and explains why the tray stayed empty", async () => {
+    const page = await openApp(browser);
+    await drop(page, []);
+    const tray = await readTray(page);
+    assert(tray.trayHidden && tray.note && !tray.note.includes("\n"), "a drop without files was silently lost");
+    await page.close();
+    return tray.note;
+  });
+
+  await run.check("8c. dropping the same file again keeps one chip and the other files still land", async () => {
+    const page = await openApp(browser);
+    const first = { name: "one.png", bytes: PNG };
+    await drop(page, [first]);
+    await readyChips(page, 1);
+    await drop(page, [first, { name: "two.png", bytes: PNG }, { name: "Notes", folder: true, items: 2 }]);
+    await page.waitForFunction(() => document.querySelector('[aria-label="Remove Notes"]:enabled'));
+    const tray = await readTray(page);
+    assertEqual(tray.chips.map((c) => c.name), ["one.png", "two.png", "Notes"], "the mixed drop");
+    assert(tray.note && tray.note.includes("one.png"), "the repeated file was not explained");
+    const calls = await page.evaluate(() => window.__RICHOS_MOCK__.attachCalls());
+    assertEqual(calls.filter((c) => c.cmd === "discard_attachment").length, 1, "the extra staged copy");
+    await page.close();
+    return tray.note;
+  });
+
   await run.check("9. WCAG AA in both themes, computed from WebKit's resolved colors", async () => {
     const page = await openApp(browser);
     await paste(page, [{ name: "Screenshot.png", type: "image/png", bytes: PNG }]);
