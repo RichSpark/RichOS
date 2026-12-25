@@ -620,9 +620,11 @@ async function main() {
       await onPage();
       await page.evaluate(() => document.activeElement && document.activeElement.blur());
       await page.keyboard.press("Meta+n");
-      // With several companies Command+N opens the menu with its first company focused, and
-      // Enter on that is the chat; with one company it is the chat at once.
-      if (await page.evaluate(() => !document.getElementById("new-chat-menu").hidden)) await page.keyboard.press("Enter");
+      // With several companies, deliberately choose the first one.
+      if (await page.evaluate(() => !document.getElementById("new-chat-menu").hidden)) {
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Enter");
+      }
       await page.waitForSelector("#richpass-page", { state: "hidden" });
       await flushFrames(page);
       assertEqual((await railFacts(page)).selected, ["chats"], "Command+N leaves the page");

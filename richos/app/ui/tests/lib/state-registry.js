@@ -1286,6 +1286,8 @@ module.exports = [
     c: "INFORMATIONAL",
     why: "His explainer under the Oxford comma switch, word for word (CEO 2026-10-19): it says what the switch above it is, and the switch is the control.",
   },
+  { s: "New chat in · ↑ ↓ then Return", c: "CONTROL", why: "Keyboard instructions on the New chat menu above its company buttons." },
+  { s: "Use ↑ or ↓ to choose a company, then press Return.", c: "CONTROL", why: "Keyboard instructions for the company list directly below." },
   { s: "Which company is this work in?", c: "CONTROL", why: "Entity picker title over its list. \"company\", never \"entity\" — Ray candidate-.11 §3.5." },
   { s: "Talk to Rich", c: "CONTROL", why: "#talk-toggle title." },
   {

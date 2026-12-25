@@ -1976,11 +1976,12 @@ async function openThread(threadId, opts) {
 /// view: §21 says "Never default to the last entity", and one keystroke is a cheap price
 /// for never filing the CEO's first sentence somewhere he did not choose.
 function startNewThreadFlow() {
+  if (mainView === "unbound" && !theOnlyCompany()) startUnaddressedDraft();
   if (!activeThreadId && !draftEntityId) launchNeedsCompany = true;
   if (launchSendsHeld.length) launchSendStatus = "waiting for company";
   openEntityPicker((entityId) => showEntityView(entityId, "new"), {
     onCancel: cancelLaunchSends,
-    keepComposer: launchNeedsCompany && (launchSendsHeld.length > 0 || inputEl.value.length > 0),
+    keepComposer: launchNeedsCompany,
   });
 }
 
@@ -2007,7 +2008,7 @@ const NEW_CHAT_KEY = IS_MAC ? "⌘N" : "Ctrl+N";
 /// A new chat in one company: its "New chat" row at the top of its section (opened if it was
 /// collapsed) and its new-chat screen, composer focused.
 function startNewChatIn(entityId) {
-  closeNewChatMenu();
+  closeNewChatMenu(false, true);
   if (isCollapsed(entityId)) toggleEntityCollapsed(entityId);
   arrivedDraft = { id: entityId, at: Date.now() };
   showEntityView(entityId, "new");
@@ -2070,9 +2071,131 @@ function menuItem(iconName, name, attrs, kbd) {
   return b;
 }
 
+// Keep native text entry (including paste, dead keys and composition) in the
+// textarea. The highlighted row is a suggestion until a navigation key moves
+// the choice. A text edit always disarms Return, even after an arrow key.
+let companyKeys = null;
+let composingMessage = false;
+
+function highlightCompany(row, moved) {
+  const keys = companyKeys;
+  if (keys.row) {
+    delete keys.row.dataset.highlighted;
+    if (keys.row.getAttribute("role") === "option") keys.row.setAttribute("aria-selected", "false");
+  }
+  keys.row = row;
+  keys.moved = moved;
+  if (!row) {
+    inputEl.removeAttribute("aria-activedescendant");
+    return;
+  }
+  row.dataset.highlighted = "";
+  if (row.getAttribute("role") === "option") row.setAttribute("aria-selected", "true");
+  inputEl.setAttribute("aria-activedescendant", row.id);
+  if (moved) row.scrollIntoView({ block: "nearest" });
+}
+
+function beginCompanyKeys(list, suggestFirst) {
+  const rows = list.querySelectorAll("button");
+  if (!rows.length || inputEl.disabled) return;
+  rows.forEach((row, i) => { row.id = list.id + "-choice-" + i; });
+  companyKeys = { list };
+  if (list === newChatMenuEl && (activeThreadId || draftEntityId)) {
+    // WebKit can drop the first insertion if the textarea is cleared inside
+    // beforeinput. Give it an empty editor before a keystroke reaches it.
+    companyKeys.previous = { text: inputEl.value, start: inputEl.selectionStart, end: inputEl.selectionEnd };
+    stashThreadViewState();
+    window.RichAttachments?.sync();
+  } else if (list === newChatMenuEl) {
+    // Opening New chat during startup rules out a late restore into another chat.
+    ++handNavigations;
+    launchNeedsCompany = true;
+  }
+  inputEl.setAttribute("aria-controls", list.id);
+  inputEl.focus({ preventScroll: true });
+  highlightCompany(suggestFirst && !inputEl.value ? rows[0] : null, false);
+}
+
+function endCompanyKeys(list) {
+  if (companyKeys?.list !== list) return;
+  highlightCompany(null, false);
+  inputEl.removeAttribute("aria-controls");
+  const previous = companyKeys.previous;
+  companyKeys = null;
+  if (previous) {
+    inputEl.value = previous.text;
+    inputEl.setSelectionRange(previous.start, previous.end);
+    window.RichAttachments?.sync();
+    autoGrow();
+  }
+}
+
+function moveCompanyChoice(event) {
+  const { list, row, moved } = companyKeys;
+  const rows = [...list.querySelectorAll("button")];
+  const at = rows.indexOf(row);
+  const key = event.key;
+  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  if (key === "Enter" && !event.shiftKey) {
+    if (event.repeat) return true;
+    if (moved && at >= 0) {
+      row.click();
+      return true;
+    }
+    // A menu over an existing conversation must never submit its draft.
+    return list === newChatMenuEl && !!(activeThreadId || draftEntityId);
+  }
+  let index;
+  if (key === "Tab" && !moved) index = event.shiftKey ? rows.length - 1 : 0;
+  else if (key === "ArrowDown" || (key === "Tab" && !event.shiftKey)) index = (at + 1) % rows.length;
+  else if (key === "ArrowUp" || key === "Tab") index = at <= 0 ? rows.length - 1 : at - 1;
+  else if (list === newChatMenuEl && moved && key === "Home") index = 0;
+  else if (list === newChatMenuEl && moved && key === "End") index = rows.length - 1;
+  else return false;
+  highlightCompany(rows[index], true);
+  return true;
+}
+
+// Typing in New chat starts a draft with no destination. Park the old
+// conversation before the browser inserts the first character. Until then
+// opening and dismissing the menu leaves that conversation untouched.
+function startUnaddressedDraft() {
+  if (!activeThreadId && !draftEntityId && mainView === "conversation") return;
+  if (mainView === "conversation") rememberThreadView();
+  if (companyKeys?.previous) companyKeys.previous = null;
+  else stashThreadViewState();
+  ++navTicket;
+  ++handNavigations;
+  openingThread = null;
+  activeThreadId = null;
+  activeContext = null;
+  launchNeedsCompany = true;
+  timelineModel = window.RichTimeline.createModel();
+  showConversationView();
+  resetWaitBandForThread();
+  renderRail();
+  scheduleRender();
+}
+
+function editingCompanyMessage() {
+  if (!companyKeys) return;
+  highlightCompany(null, false);
+  if (companyKeys.list === newChatMenuEl) startUnaddressedDraft();
+}
+
+inputEl.addEventListener("paste", editingCompanyMessage);
+inputEl.addEventListener("compositionstart", () => {
+  composingMessage = true;
+  editingCompanyMessage();
+});
+inputEl.addEventListener("compositionend", () => { composingMessage = false; });
+inputEl.addEventListener("beforeinput", editingCompanyMessage);
+inputEl.addEventListener("input", editingCompanyMessage);
+
 /// The menu's list: "New chat in", each company, a rule, "New company". With exactly one
 /// company that company's row carries the key, because ⌘N is exactly that row.
 function openNewChatMenu(focusFirst) {
+  if (companyKeys) return;
   // The menu lives in `#app`, which the home screen holds inert under its own z-index; Home
   // gives way before the menu opens, as the old company picker's overlay made it do
   // (handover review rv-20261019T154229Z-07a5b039-1c33).
@@ -2088,7 +2211,7 @@ function openNewChatMenu(focusFirst) {
   if (groups.length) {
     const label = document.createElement("p");
     label.className = "m-label";
-    label.textContent = "New chat in";
+    label.textContent = groups.length > 1 ? "New chat in · ↑ ↓ then Return" : "New chat in";
     label.setAttribute("aria-hidden", "true");
     newChatMenuEl.appendChild(label);
     for (const g of groups) {
@@ -2107,12 +2230,16 @@ function openNewChatMenu(focusFirst) {
   newChatMenuEl.hidden = false;
   placeNewChatMenu();
   railNewThreadBtn.setAttribute("aria-expanded", "true");
-  if (focusFirst) newChatMenuEl.querySelector(".m-item").focus();
+  if (groups.length) leaveRailPage();
+  if (mainView === "unbound" && groups.length) startUnaddressedDraft();
+  if (groups.length && !inputEl.disabled) beginCompanyKeys(newChatMenuEl, focusFirst);
+  else if (focusFirst) newChatMenuEl.querySelector(".m-item").focus();
 }
 
 /// "New company": the same menu becomes the company form, with a back arrow to the list.
 function openNewCompanyForm() {
   if (newChatMenuEl.hidden) openNewChatMenu(false);
+  endCompanyKeys(newChatMenuEl);
   newChatMenuEl.className = "menu new-chat-menu is-form";
   newChatMenuEl.setAttribute("role", "dialog");
   newChatMenuEl.setAttribute("aria-label", "New company");
@@ -2143,19 +2270,22 @@ function openNewCompanyForm() {
 
 window.addEventListener("richos:add-company", openNewCompanyForm);
 
-function closeNewChatMenu(refocus) {
+function closeNewChatMenu(refocus, choosing = false) {
   if (newChatMenuEl.hidden) return;
+  endCompanyKeys(newChatMenuEl);
+  const returning = !choosing && launchNeedsCompany && !launchCreating && launchSendsHeld.length;
+  if (returning) cancelLaunchSends();
   const hadFocus = newChatMenuEl.contains(document.activeElement);
   newChatMenuEl.hidden = true;
   returnCompanyForm();
   newChatMenuEl.replaceChildren();
   railNewThreadBtn.setAttribute("aria-expanded", "false");
-  if (refocus || hadFocus) newChatMenuAnchor().focus({ preventScroll: true });
+  if (!returning && (refocus || hadFocus)) newChatMenuAnchor().focus({ preventScroll: true });
 }
 
 railNewThreadBtn.addEventListener("click", (e) => {
   if (!newChatMenuEl.hidden) return closeNewChatMenu();
-  // A click from the keyboard (Enter or Space: `detail` 0) puts focus in the menu.
+  // A keyboard activation starts with the first suggestion highlighted.
   openNewChatMenu(e.detail === 0);
 });
 entityAddCancelEl.addEventListener("click", () => closeNewChatMenu(true));
@@ -2177,7 +2307,7 @@ newChatMenuEl.addEventListener("keydown", (e) => {
 // (mid-job review rv-20261019T142223Z-c855f9a6-d96d).
 document.addEventListener("keydown", (e) => {
   if (newChatMenuEl.hidden || newChatMenuEl.classList.contains("is-form")) return;
-  if (newChatMenuEl.contains(document.activeElement)) return;
+  if (companyKeys || e.defaultPrevented || newChatMenuEl.contains(document.activeElement)) return;
   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
   const items = newChatMenuEl.querySelectorAll(".m-item");
   if (!items.length) return;
@@ -3240,7 +3370,7 @@ async function send(explicitText, opts) {
     autoGrow();
     followBottom = true;
     scheduleRender();
-    if (launchLanded && !launchCreating && entityPickerEl.hidden) startNewThreadFlow();
+    if (launchLanded && !launchCreating && entityPickerEl.hidden && newChatMenuEl.hidden) startNewThreadFlow();
     return;
   }
   // THE FILES GO INTO THE CONVERSATION'S FOLDER BEFORE THE WORDS LEAVE THE BOX, so a refusal
@@ -4453,13 +4583,10 @@ composerEl.addEventListener("submit", (e) => {
   send();
 });
 inputEl.addEventListener("keydown", (e) => {
-  if (e.key === "Tab" && !entityPickerEl.hidden && entityPickerAsksThread) {
-    const row = entityPickerListEl.querySelector(e.shiftKey ? ".picker-item:last-child" : ".picker-item");
-    if (row) {
-      e.preventDefault();
-      row.focus();
-      return;
-    }
+  if (e.isComposing || composingMessage || e.keyCode === 229) return;
+  if (companyKeys && moveCompanyChoice(e)) {
+    e.preventDefault();
+    return;
   }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
@@ -4614,6 +4741,7 @@ if (window.RichAttachments) {
     bridge: Bridge,
     composerKey: () => {
       if (window.RichHome && window.RichHome.isOpen && window.RichHome.isOpen()) return null;
+      if (companyKeys?.previous) return LAUNCH_TRAY;
       if (mainView === "opening" && openingThread) return openingThread.threadId;
       if (mainView === "entity" && viewEntityId) return ENTITY_DRAFT_PREFIX + viewEntityId;
       if (mainView === "conversation") return activeThreadId || LAUNCH_TRAY;
@@ -7613,8 +7741,8 @@ function openEntityPicker(onPick, opts) {
   entityPickerCancel = opts?.onCancel || null;
   entityPickerAsksThread = !forCompany;
   entityPickerTitleEl.textContent = forCompany ? PICKER_TITLE_COMPANY : PICKER_TITLE_THREAD;
-  entityPickerNoteEl.textContent = forCompany ? PICKER_NOTE_COMPANY : "";
-  entityPickerNoteEl.hidden = !forCompany;
+  entityPickerNoteEl.textContent = forCompany ? PICKER_NOTE_COMPANY : "Use ↑ or ↓ to choose a company, then press Return.";
+  entityPickerNoteEl.hidden = !forCompany && !opts?.keepComposer;
   // THE DEFERRAL, on the first-run question only — see the markup's own note. `forCompany`
   // is the same flag that decides the title, the note and the add-a-company form, so the
   // four cannot come apart.
@@ -7663,8 +7791,8 @@ function openEntityPicker(onPick, opts) {
   entityPickerEl.hidden = false;
   // This question can arrive between two keystrokes, even just after Return
   // emptied the box. Typing must never activate the first company.
-  if (opts?.keepComposer) {
-    inputEl.focus({ preventScroll: true });
+  if (opts?.keepComposer && entityPickerListEl.childElementCount) {
+    beginCompanyKeys(entityPickerListEl, true);
     return;
   }
   // FOCUS GOES WHERE THE ANSWER IS. With companies listed that is the first row; with none
@@ -7699,6 +7827,7 @@ function paintEntityPickerCounts() {
 /// stays over the work he chose (seen on the 2026-12-14 guests, over 20 answers). The first-run
 /// question about this copy of Rich is not answered by a navigation and stays.
 function closeAnsweredThreadQuestion() {
+  if (companyKeys?.list === newChatMenuEl) closeNewChatMenu();
   if (!entityPickerEl.hidden && entityPickerAsksThread) closeEntityPicker();
 }
 /// **THE LAUNCH'S QUESTION WAITS WHILE HE IS ON ANOTHER PAGE.** A rail page he goes to (RichBrief
@@ -7723,6 +7852,7 @@ window.addEventListener("richos:rail-page", (e) => {
 });
 
 function closeEntityPicker() {
+  endCompanyKeys(entityPickerListEl);
   const cancel = entityPickerCancel;
   entityPickerCancel = null;
   cancel?.();
@@ -13209,7 +13339,7 @@ async function init() {
   // FOCUS GOES TO THE COMPOSER UNLESS SOMETHING IS ASKING HIM A QUESTION.
   //
   // This line was unconditional, and it is half of why the entity picker did not save the
-  // double-clicked launch: `startNewThreadFlow()` opens the dialog and focuses its first
+  // double-clicked launch: the first-run company dialog focused its first
   // row, and then this ran and took focus straight back. Measured on a real Finder launch
   // of the f44f89a bundle — the picker was open on screen, `AXFocusedUIElement` was the
   // composer behind it, and the sentence typed into it was refused.

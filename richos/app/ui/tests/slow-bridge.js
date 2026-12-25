@@ -1060,16 +1060,18 @@ async function main() {
 
   // Pause the launch before it chooses a destination, independently of machine speed.
   // A company with existing chats has no active thread on a fresh process launch.
+  const entryCases = ["two companies", "three companies", "mid-word", "after movement", "plain Return",
+    "insert text", "input method", "menu click", "menu shortcut", "menu cancel"];
   const companyCases = ["typing space", "typing return", "held space", "held return", "overview", "search company", "overlap"];
   for (const scenario of [
-    "empty composer", "sole", "pick", "cancel", "restore", "creating", "wrong company", "hand choice", "after", ...companyCases,
+    ...entryCases, "empty composer", "sole", "pick", "cancel", "restore", "creating", "wrong company", "hand choice", "after", ...companyCases,
   ]) {
     await run.check("first Send on relaunch: " + scenario, async () => {
       const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
       try {
-        await page.addInitScript((mode) => {
+        await page.addInitScript(([mode, count]) => {
           window.__RICHOS_MOCK_PRESET__ = { memory: "ready", chosenEntity: "harbor" };
           window.__RICHOS_LAUNCH__ = Object.freeze({ kind: "fresh", ordinal: 2 });
           const log = window.launchLog = { creates: [], sends: [], files: [] };
@@ -1088,7 +1090,7 @@ async function main() {
                   log.creates.push(args.entityId);
                   return "general"; // Harbor, although the user chose Northwind
                 }
-                if (cmd === "active_thread" && mode !== "restore" && !log.creates.length) return null;
+                if (cmd === "active_thread" && mode !== "restore" && !mode.startsWith("menu") && !log.creates.length) return null;
                 if (cmd === "create_thread_in") {
                   log.creates.push(args.entityId);
                   if (mode === "creating") await creating;
@@ -1103,7 +1105,11 @@ async function main() {
                     if (!window.releaseCreated) await new Promise(r => { window.releaseCreated = r; });
                     else if (!window.releaseFocus) await new Promise(r => { window.releaseFocus = r; });
                   }
-                  if (mode !== "restore" && !log.creates.length) out.active = null;
+                  if (mode !== "restore" && !mode.startsWith("menu") && !log.creates.length) out.active = null;
+                  if (count) {
+                    const companies = count === 2 ? ["northwind", "harbor"] : ["northwind", "lumen", "harbor"];
+                    out.groups = out.groups.filter(g => companies.includes(g.entity.id));
+                  }
                   if (["sole", "creating", "after"].includes(mode)) out.groups = out.groups.filter(g => g.entity.id === "harbor");
                 }
                 if (cmd === "create_thread_in") log.created = out;
@@ -1111,10 +1117,91 @@ async function main() {
               };
             },
           });
-        }, scenario);
+        }, [scenario, entryCases.includes(scenario) ? (scenario === "two companies" ? 2 : 3) : 0]);
         await page.goto(APP);
         await leaveSplash(page);
         await page.waitForSelector("#home-enter");
+        if (entryCases.includes(scenario)) {
+          const menu = scenario.startsWith("menu");
+          const crossing = scenario === "mid-word";
+          const picker = menu ? "#new-chat-menu" : "#entity-picker";
+          const rows = page.locator(picker + " [data-company]");
+          if (!crossing) {
+            await page.evaluate(() => window.finishBoot());
+            await page.waitForFunction(() => launchLanded);
+          }
+          await page.keyboard.press("Enter");
+          await page.waitForSelector("#input");
+          if (menu) {
+            await page.keyboard.type("Draft in the existing chat");
+            if (scenario === "menu click") await page.click("#rail-new-thread");
+            else await page.keyboard.press("Meta+n");
+          }
+          if (crossing) {
+            await page.keyboard.type("Wh");
+            await page.evaluate(() => window.finishBoot());
+          }
+          await page.waitForSelector(picker);
+          const n = scenario === "two companies" ? 2 : 3;
+          assertEqual(await rows.count(), n, "multiple choices");
+          if (scenario === "menu cancel") {
+            await page.keyboard.press("Escape");
+            assertEqual(await page.inputValue("#input"), "Draft in the existing chat", "cancel restores the draft");
+            await page.keyboard.press("Meta+n");
+            await page.keyboard.type("Keep this separate");
+            await page.keyboard.press("Enter");
+            await page.keyboard.press("Escape");
+            assertEqual(await page.inputValue("#input"), "Keep this separate", "held text returned to its own box");
+            assertEqual(await page.evaluate(() => launchLog.sends), [], "nothing sent to the old chat");
+            assertEqual(errors, [], "no page errors");
+            return "cancelled before and after typing";
+          }
+          if (scenario === "plain Return" || scenario === "menu shortcut") {
+            await page.keyboard.press("Enter");
+            assert(await page.isVisible(picker), "Return alone cannot choose a company");
+            assertEqual(await page.evaluate(() => launchLog.sends), [], "Return did not send to the previous chat");
+          }
+          if (scenario === "after movement") await page.keyboard.press("ArrowDown");
+          const text = scenario === "input method" ? "日本語 11?" : scenario === "after movement" ? "1 + 2 = 3!" : "What is 11 plus 11?";
+          if (scenario === "input method") {
+            // WebKit's Playwright interface commits text but cannot start a native IME.
+            await page.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+            await page.keyboard.insertText("日本語");
+            await page.evaluate(() => document.activeElement.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true })));
+            await page.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+            await page.keyboard.type(" 11?");
+          } else if (scenario === "insert text") {
+            await page.keyboard.insertText(text);
+          } else {
+            await page.keyboard.type(crossing ? text.slice(2) : text);
+          }
+          assertEqual(await page.inputValue("#input"), text, "the entire sentence is in the composer");
+          assert(await page.isVisible(picker), "typing did not choose");
+          assertEqual(await page.evaluate(() => document.activeElement.id), "input", "native text input keeps focus");
+          await page.keyboard.press("Enter");
+          assertEqual(await page.evaluate(() => launchLog), { creates: [], sends: [], files: [] }, "no destination before an answer");
+          assertEqual(await page.inputValue("#input"), "", "the message is held");
+          await page.waitForSelector(".wait-head");
+          const company = await rows.nth(1).getAttribute("data-company");
+          if (scenario === "two companies" || scenario === "menu click") await rows.nth(1).click();
+          else {
+            await page.keyboard.press("Tab");
+            await page.keyboard.press("ArrowDown");
+            await page.keyboard.press("Enter");
+          }
+          await page.waitForFunction(() => launchLog.sends.length);
+          const result = await page.evaluate(() => launchLog);
+          assertEqual(result.creates, [company], "only the chosen company");
+          assertEqual(result.sends, [[result.created, text]], "delivered in full, once");
+          if (menu) {
+            await page.click('.nav-thread[data-thread-id="general"]');
+            await page.waitForFunction(() => activeThreadId === "general" && mainView === "conversation");
+            assertEqual(await page.inputValue("#input"), "Draft in the existing chat", "old draft stayed in its chat");
+          }
+          assertEqual(errors, [], "no page errors");
+          return "typed before choosing, sent once to the second company";
+        }
         if (scenario === "empty composer") {
           // Let startup finish on Home, then enter without typing or sending.
           await page.evaluate(() => window.finishBoot());
@@ -1122,7 +1209,8 @@ async function main() {
           await page.keyboard.press("Enter");
           await page.waitForSelector("#entity-picker");
           const rows = page.locator("#entity-picker .picker-item");
-          assert(await rows.first().evaluate(b => b === document.activeElement), "the first company has focus");
+          assert(await rows.first().evaluate(b => b.hasAttribute("data-highlighted")), "the first company is highlighted");
+          assert(await page.isVisible("#entity-picker-note"), "keyboard hint is visible");
           const company = await rows.nth(1).getAttribute("data-company");
           await page.keyboard.press("ArrowDown");
           await page.keyboard.press("Enter");
@@ -1218,11 +1306,11 @@ async function main() {
               await page.click('#entity-picker [data-company="northwind"]');
             } else {
               await page.keyboard.press("Tab");
-              assert(await page.locator("#entity-picker .picker-item:first-child").evaluate(b => b === document.activeElement),
+              assert(await page.locator("#entity-picker .picker-item:first-child").evaluate(b => b.hasAttribute("data-highlighted")),
                 "Tab deliberately enters the company list");
               await page.keyboard.press("ArrowDown");
               const second = page.locator("#entity-picker .picker-item").nth(1);
-              assert(await second.evaluate(b => b === document.activeElement), "ArrowDown selected the second company");
+              assert(await second.evaluate(b => b.hasAttribute("data-highlighted")), "ArrowDown selected the second company");
               company = await second.getAttribute("data-company");
               if (scenario.startsWith("held")) {
                 const key = scenario === "held space" ? "Space" : "Enter";
@@ -1230,7 +1318,13 @@ async function main() {
                 await page.keyboard.up(key);
                 assertEqual((await log()).creates, [], "a key held on entry cannot choose a company");
               }
-              await page.keyboard.press(scenario === "held space" ? "Space" : "Enter");
+              if (scenario === "held space") {
+                await page.keyboard.press("Space");
+                assertEqual((await log()).creates, [], "Space edits text even after moving the choice");
+                await page.keyboard.press("Tab");
+                await page.keyboard.press("ArrowDown");
+              }
+              await page.keyboard.press("Enter");
             }
           }
           const expected = scenario === "typing return" ? ["first message", "and please"] : ["first message"];
