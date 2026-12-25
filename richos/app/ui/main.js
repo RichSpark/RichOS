@@ -318,6 +318,7 @@ const authoredDrafts = new Map();
 const utf8Length = (text) => window.RichAuthored.length(text);
 let draftBeforeInput = null;
 function draftAuthorshipKey() {
+  if (launchNewChat) return NEW_CHAT_DRAFT;
   return draftEntityId ? ENTITY_DRAFT_PREFIX + draftEntityId : activeThreadId;
 }
 function authoredDraftCapture(key, text) {
@@ -441,7 +442,8 @@ function parkViewStateNow() {
     budget -= text.length;
     out[key] = text;
   };
-  if ((mainView === "conversation" || mainView === "opening") && activeThreadId) put(activeThreadId, inputEl.value);
+  if (launchNewChat) put(NEW_CHAT_DRAFT, inputEl.value);
+  else if ((mainView === "conversation" || mainView === "opening") && activeThreadId) put(activeThreadId, inputEl.value);
   else if (mainView === "entity" && viewEntityId) put(ENTITY_DRAFT_PREFIX + viewEntityId, inputEl.value);
   for (const [key, text] of drafts) if (!(key in out)) put(key, text);
   const authoredRanges = {};
@@ -481,6 +483,10 @@ let activeThreadId = null;
 let launchSendsHeld = [];
 let launchCreating = null;
 let launchNeedsCompany = false;
+// Once the user is composing under New chat, visiting a thread cannot
+// claim the words or files. Only a company choice can bind this draft.
+const NEW_CHAT_DRAFT = "new:unaddressed";
+let launchNewChat = false;
 // One finite status for the private Bust a bug screen snapshot. No message,
 // file, company or conversation identifiers.
 let launchSendStatus = null;
@@ -1487,7 +1493,7 @@ function showEntityView(entityId, mode) {
     return;
   }
   launchNeedsCompany = false;
-  stashThreadViewState(ENTITY_DRAFT_PREFIX + entityId);
+  stashThreadViewState(ENTITY_DRAFT_PREFIX + entityId, mode === "new");
   viewEntityId = entityId;
   viewEntityMode = mode;
   // A draft thread bound to this entity, with NO record persisted (§3.3). The record is
@@ -1656,7 +1662,20 @@ window.RichCompanyOnScreen = companyOnScreen;
 /// so 44 s after a relaunch), and no thread is active yet, so nothing above parked them: the
 /// restore emptied the box and his first sentence was gone before he pressed Send. They were
 /// addressed to no company, so they go to the first thing he lands on, after any draft it kept.
-function stashThreadViewState(destination) {
+function stashThreadViewState(destination, choseNewChat = false) {
+  if (launchNewChat) {
+    // On a visit, park it under its own key and leave its tray there too.
+    // Never use the startup fallback below for a New chat draft.
+    const key = choseNewChat ? destination : NEW_CHAT_DRAFT;
+    if (inputEl.value) drafts.set(key, inputEl.value);
+    else if (!choseNewChat) drafts.delete(key);
+    if (choseNewChat) window.RichAttachments?.move(NEW_CHAT_DRAFT, destination);
+    launchNewChat = false;
+    inputEl.value = "";
+    autoGrow();
+    parkViewStateNow();
+    return;
+  }
   if (destination && !activeThreadId && mainView === "conversation" && window.RichAttachments) {
     window.RichAttachments.move(LAUNCH_TRAY, destination);
   }
@@ -1713,6 +1732,58 @@ function restoreThreadViewState(threadId) {
 
 // ---- opening a thread ------------------------------------------------------------------
 
+// The old thread's controls and counts must also go away when the next
+// conversation is a new draft without a company or a thread id.
+function resetThreadPresentation(row, cached) {
+  savedWork = {items: [], omitted: 0};
+  ++workStatusRead;
+  // **AND THE OTHER TWO THINGS THE CHIP IS BUILT FROM, which were NOT being cleared.**
+  // `renderDrillChip` reads exactly four pieces of state: `workerCounts`, `drillItems`,
+  // `savedWork` and `assignments.rows`. Two of them were reset here and two were not, so
+  // until the three-second poll below came back with this thread's answer the chip went on
+  // printing the PREVIOUS conversation's counts — "2 working", "1 waiting for you",
+  // "3 assignments running" — over the conversation he had just switched to. That is one
+  // entity's work beside another entity's conversation, which is what the
+  // `closeWorkerInspector()` call fourteen lines down calls "the exact shape of leak every
+  // guard in this build exists to stop", and it was arriving through a different door.
+  //
+  // **WHAT THIS FIXES, AND WHERE THE OTHER HALF NOW LIVES.** This makes a WRONG chip
+  // impossible at any width: from this line the chip carries nothing rather than another
+  // conversation's counts. On its own it did NOT make the right counts arrive any sooner —
+  // the interval below fires first at t+3000ms, never at t+0 — so for a day the chip was
+  // EMPTY for up to three seconds after a switch or a launch instead of false for up to
+  // three seconds. EMPTY IS STRICTLY BETTER THAN FALSE, which is why that half landed on
+  // its own: a chip that says nothing tells him nothing, and a chip that says "2 working ·
+  // 1 waiting for you" about the conversation he just left tells him something untrue.
+  //
+  // THE SECOND HALF IS NOW HERE TOO — the awaited `pollWorkerStatus()` further down this
+  // function, where its own block states the cost that held it back and what re-deriving it
+  // came to (esc-20260920T075635Z-0f2cba02). The pair is what this function promises: the
+  // chip is never another conversation's, and it is this conversation's in the first
+  // rendered second.
+  workerCounts = { active: 0, livenessUnknown: 0 };
+  quotaActivity = { held: [], released: [] };
+  assignments = {rows: []};
+  // The previous company's offer must not remain clickable while activation is pending.
+  el("first-run").hidden = true;
+  firstRunState = null;
+  ++firstRunRead;
+  drillItems = [];
+  timelineModel = cached ? cached.model : window.RichTimeline.createModel();
+  if (row && !cached) window.RichTimeline.bind(timelineModel, row.entity_id, row.id, row.binding_revision);
+  techy = cached ? cached.techy : null;
+  renderTechyChip();
+  renderTechyState(null);
+  renderBetweenTurns(null);
+  renderDrillChip();
+  closeSlideOver();
+  closeThreadMenu();
+  // The pane is about a worker in the thread being LEFT. Carrying it across would put one
+  // entity's worker beside another entity's conversation — the exact shape of leak every
+  // guard in this build exists to stop.
+  closeWorkerInspector();
+}
+
 /// `opts.restore` marks the ONE caller that is not the CEO asking: `init()`'s "put him back
 /// where he was". See the block over `navTicket` — it yields to a press, and every other caller
 /// counts as a press.
@@ -1757,57 +1828,11 @@ async function openThread(threadId, opts) {
   if (mainView === "conversation") rememberThreadView();
   const cached = threadViews.get(threadViewKey(row.entity_id, threadId));
   const previousModel = openingThread ? openingThread.previousModel : timelineModel;
-  stashThreadViewState(threadId);
+  stashThreadViewState(threadId, opts.choseNewChat);
   if (liveStatus.get(threadId) === "unseen") liveStatus.delete(threadId);
   window.RichChatList.open(row, !pendingSearchAnchor);
   activeThreadId = threadId;
-  savedWork = {items: [], omitted: 0};
-  ++workStatusRead;
-  // **AND THE OTHER TWO THINGS THE CHIP IS BUILT FROM, which were NOT being cleared.**
-  // `renderDrillChip` reads exactly four pieces of state: `workerCounts`, `drillItems`,
-  // `savedWork` and `assignments.rows`. Two of them were reset here and two were not, so
-  // until the three-second poll below came back with this thread's answer the chip went on
-  // printing the PREVIOUS conversation's counts — "2 working", "1 waiting for you",
-  // "3 assignments running" — over the conversation he had just switched to. That is one
-  // entity's work beside another entity's conversation, which is what the
-  // `closeWorkerInspector()` call fourteen lines down calls "the exact shape of leak every
-  // guard in this build exists to stop", and it was arriving through a different door.
-  //
-  // **WHAT THIS FIXES, AND WHERE THE OTHER HALF NOW LIVES.** This makes a WRONG chip
-  // impossible at any width: from this line the chip carries nothing rather than another
-  // conversation's counts. On its own it did NOT make the right counts arrive any sooner —
-  // the interval below fires first at t+3000ms, never at t+0 — so for a day the chip was
-  // EMPTY for up to three seconds after a switch or a launch instead of false for up to
-  // three seconds. EMPTY IS STRICTLY BETTER THAN FALSE, which is why that half landed on
-  // its own: a chip that says nothing tells him nothing, and a chip that says "2 working ·
-  // 1 waiting for you" about the conversation he just left tells him something untrue.
-  //
-  // THE SECOND HALF IS NOW HERE TOO — the awaited `pollWorkerStatus()` further down this
-  // function, where its own block states the cost that held it back and what re-deriving it
-  // came to (esc-20260920T075635Z-0f2cba02). The pair is what this function promises: the
-  // chip is never another conversation's, and it is this conversation's in the first
-  // rendered second.
-  workerCounts = { active: 0, livenessUnknown: 0 };
-  quotaActivity = { held: [], released: [] };
-  assignments = {rows: []};
-  // The previous company's offer must not remain clickable while activation is pending.
-  el("first-run").hidden = true;
-  firstRunState = null;
-  ++firstRunRead;
-  drillItems = [];
-  timelineModel = cached ? cached.model : window.RichTimeline.createModel();
-  if (!cached) window.RichTimeline.bind(timelineModel, row.entity_id, threadId, row.binding_revision);
-  techy = cached ? cached.techy : null;
-  renderTechyChip();
-  renderTechyState(null);
-  renderBetweenTurns(null);
-  renderDrillChip();
-  closeSlideOver();
-  closeThreadMenu();
-  // The pane is about a worker in the thread being LEFT. Carrying it across would put one
-  // entity's worker beside another entity's conversation — the exact shape of leak every
-  // guard in this build exists to stop.
-  closeWorkerInspector();
+  resetThreadPresentation(row, cached);
   if (isNarrow()) setRailOpen(false);
 
   if (!row.entity_id) {
@@ -1995,7 +2020,7 @@ function startNewThreadFlow() {
 // app's own company form (`#entity-add`, moved in from the company dialog and back out when the
 // menu closes, so there is one form, one set of refusals and one folder chooser). ⌘N is the
 // same door: with one company it starts the chat at once, as it always has (`theOnlyCompany`);
-// with more it opens this menu on the first company. Arrow keys move, Enter picks, Escape closes
+// with more it opens this menu with no selection. Arrow keys move, Enter picks, Escape closes
 // (`POPUP_CLOSERS`).
 //
 // The boot-time question and the §21 unbound screen's button keep `startNewThreadFlow`: they
@@ -2072,19 +2097,17 @@ function menuItem(iconName, name, attrs, kbd) {
 }
 
 // Keep native text entry (including paste, dead keys and composition) in the
-// textarea. The highlighted row is a suggestion until a navigation key moves
-// the choice. A text edit always disarms Return, even after an arrow key.
+// textarea. Only a navigation key highlights a row. Editing clears it.
 let companyKeys = null;
 let composingMessage = false;
 
-function highlightCompany(row, moved) {
+function highlightCompany(row) {
   const keys = companyKeys;
   if (keys.row) {
     delete keys.row.dataset.highlighted;
     if (keys.row.getAttribute("role") === "option") keys.row.setAttribute("aria-selected", "false");
   }
   keys.row = row;
-  keys.moved = moved;
   if (!row) {
     inputEl.removeAttribute("aria-activedescendant");
     return;
@@ -2092,10 +2115,10 @@ function highlightCompany(row, moved) {
   row.dataset.highlighted = "";
   if (row.getAttribute("role") === "option") row.setAttribute("aria-selected", "true");
   inputEl.setAttribute("aria-activedescendant", row.id);
-  if (moved) row.scrollIntoView({ block: "nearest" });
+  row.scrollIntoView({ block: "nearest" });
 }
 
-function beginCompanyKeys(list, suggestFirst) {
+function beginCompanyKeys(list) {
   const rows = list.querySelectorAll("button");
   if (!rows.length || inputEl.disabled) return;
   rows.forEach((row, i) => { row.id = list.id + "-choice-" + i; });
@@ -2106,19 +2129,20 @@ function beginCompanyKeys(list, suggestFirst) {
     companyKeys.previous = { text: inputEl.value, start: inputEl.selectionStart, end: inputEl.selectionEnd };
     stashThreadViewState();
     window.RichAttachments?.sync();
+    if (drafts.get(NEW_CHAT_DRAFT) || window.RichAttachments?.hasItems()) startUnaddressedDraft();
   } else if (list === newChatMenuEl) {
     // Opening New chat during startup rules out a late restore into another chat.
     ++handNavigations;
     launchNeedsCompany = true;
+    startUnaddressedDraft();
   }
   inputEl.setAttribute("aria-controls", list.id);
   inputEl.focus({ preventScroll: true });
-  highlightCompany(suggestFirst && !inputEl.value ? rows[0] : null, false);
 }
 
 function endCompanyKeys(list) {
   if (companyKeys?.list !== list) return;
-  highlightCompany(null, false);
+  highlightCompany(null);
   inputEl.removeAttribute("aria-controls");
   const previous = companyKeys.previous;
   companyKeys = null;
@@ -2131,14 +2155,14 @@ function endCompanyKeys(list) {
 }
 
 function moveCompanyChoice(event) {
-  const { list, row, moved } = companyKeys;
+  const { list, row } = companyKeys;
   const rows = [...list.querySelectorAll("button")];
   const at = rows.indexOf(row);
   const key = event.key;
   if (event.metaKey || event.ctrlKey || event.altKey) return false;
   if (key === "Enter" && !event.shiftKey) {
     if (event.repeat) return true;
-    if (moved && at >= 0) {
+    if (at >= 0) {
       row.click();
       return true;
     }
@@ -2146,13 +2170,12 @@ function moveCompanyChoice(event) {
     return list === newChatMenuEl && !!(activeThreadId || draftEntityId);
   }
   let index;
-  if (key === "Tab" && !moved) index = event.shiftKey ? rows.length - 1 : 0;
-  else if (key === "ArrowDown" || (key === "Tab" && !event.shiftKey)) index = (at + 1) % rows.length;
+  if (key === "ArrowDown" || (key === "Tab" && !event.shiftKey)) index = (at + 1) % rows.length;
   else if (key === "ArrowUp" || key === "Tab") index = at <= 0 ? rows.length - 1 : at - 1;
-  else if (list === newChatMenuEl && moved && key === "Home") index = 0;
-  else if (list === newChatMenuEl && moved && key === "End") index = rows.length - 1;
+  else if (list === newChatMenuEl && row && key === "Home") index = 0;
+  else if (list === newChatMenuEl && row && key === "End") index = rows.length - 1;
   else return false;
-  highlightCompany(rows[index], true);
+  highlightCompany(rows[index]);
   return true;
 }
 
@@ -2160,7 +2183,12 @@ function moveCompanyChoice(event) {
 // conversation before the browser inserts the first character. Until then
 // opening and dismissing the menu leaves that conversation untouched.
 function startUnaddressedDraft() {
-  if (!activeThreadId && !draftEntityId && mainView === "conversation") return;
+  if (launchNewChat) return;
+  if (!activeThreadId && !draftEntityId && mainView === "conversation") {
+    launchNewChat = true;
+    window.RichAttachments?.move(LAUNCH_TRAY, NEW_CHAT_DRAFT);
+    return;
+  }
   if (mainView === "conversation") rememberThreadView();
   if (companyKeys?.previous) companyKeys.previous = null;
   else stashThreadViewState();
@@ -2170,7 +2198,14 @@ function startUnaddressedDraft() {
   activeThreadId = null;
   activeContext = null;
   launchNeedsCompany = true;
-  timelineModel = window.RichTimeline.createModel();
+  launchNewChat = true;
+  resetThreadPresentation();
+  const parked = drafts.get(NEW_CHAT_DRAFT);
+  drafts.delete(NEW_CHAT_DRAFT);
+  if (parked) {
+    inputEl.value = parked;
+    autoGrow();
+  }
   showConversationView();
   resetWaitBandForThread();
   renderRail();
@@ -2179,8 +2214,10 @@ function startUnaddressedDraft() {
 
 function editingCompanyMessage() {
   if (!companyKeys) return;
-  highlightCompany(null, false);
-  if (companyKeys.list === newChatMenuEl) startUnaddressedDraft();
+  highlightCompany(null);
+  // A fresh edit after the startup question has appeared is also for a
+  // new chat. Only the pre-question startup buffer follows a restore.
+  startUnaddressedDraft();
 }
 
 inputEl.addEventListener("paste", editingCompanyMessage);
@@ -2232,7 +2269,7 @@ function openNewChatMenu(focusFirst) {
   railNewThreadBtn.setAttribute("aria-expanded", "true");
   if (groups.length) leaveRailPage();
   if (mainView === "unbound" && groups.length) startUnaddressedDraft();
-  if (groups.length && !inputEl.disabled) beginCompanyKeys(newChatMenuEl, focusFirst);
+  if (groups.length && !inputEl.disabled) beginCompanyKeys(newChatMenuEl);
   else if (focusFirst) newChatMenuEl.querySelector(".m-item").focus();
 }
 
@@ -2285,7 +2322,6 @@ function closeNewChatMenu(refocus, choosing = false) {
 
 railNewThreadBtn.addEventListener("click", (e) => {
   if (!newChatMenuEl.hidden) return closeNewChatMenu();
-  // A keyboard activation starts with the first suggestion highlighted.
   openNewChatMenu(e.detail === 0);
 });
 entityAddCancelEl.addEventListener("click", () => closeNewChatMenu(true));
@@ -3205,7 +3241,7 @@ async function startLaunchChat(entityId) {
   if (launchCreating?.first !== first) return;
   launchCreating = null;
   if (id && threadRow(id)?.entity_id === entityId) {
-    await openThread(id);
+    await openThread(id, { choseNewChat: true });
     return;
   }
   cancelLaunchSends();
@@ -3219,7 +3255,7 @@ async function startLaunchChat(entityId) {
 function parkLaunchDraft() {
   const key = ENTITY_DRAFT_PREFIX + launchCreating.entityId;
   cancelLaunchSends();
-  stashThreadViewState(key);
+  stashThreadViewState(key, true);
 }
 
 function cancelLaunchSends() {
@@ -3230,7 +3266,7 @@ function cancelLaunchSends() {
   launchSendStatus = "returned to composer";
   for (const h of held) {
     window.RichTimeline.dropPendingUserMessage(timelineModel, h.id);
-    if (h.files) window.RichAttachments.move(h.files.key, LAUNCH_TRAY);
+    if (h.files) window.RichAttachments.move(h.files.key, launchNewChat ? NEW_CHAT_DRAFT : LAUNCH_TRAY);
   }
   inputEl.value = [...held.map(h => h.text), inputEl.value].filter(Boolean).join("\n\n");
   autoGrow();
@@ -4741,13 +4777,17 @@ if (window.RichAttachments) {
     bridge: Bridge,
     composerKey: () => {
       if (window.RichHome && window.RichHome.isOpen && window.RichHome.isOpen()) return null;
-      if (companyKeys?.previous) return LAUNCH_TRAY;
+      if (companyKeys?.previous || launchNewChat) return NEW_CHAT_DRAFT;
       if (mainView === "opening" && openingThread) return openingThread.threadId;
       if (mainView === "entity" && viewEntityId) return ENTITY_DRAFT_PREFIX + viewEntityId;
       if (mainView === "conversation") return activeThreadId || LAUNCH_TRAY;
       return null;
     },
-    onChange: () => { syncDraftSpare(); syncComposerMode(); },
+    onChange: () => {
+      if (companyKeys?.previous && window.RichAttachments.hasItems()) startUnaddressedDraft();
+      syncDraftSpare();
+      syncComposerMode();
+    },
   });
   Bridge.listen("rich://glance-draft", async ({ payload }) => {
     if (!payload || typeof payload.requestId !== "string") return;
@@ -7792,7 +7832,7 @@ function openEntityPicker(onPick, opts) {
   // This question can arrive between two keystrokes, even just after Return
   // emptied the box. Typing must never activate the first company.
   if (opts?.keepComposer && entityPickerListEl.childElementCount) {
-    beginCompanyKeys(entityPickerListEl, true);
+    beginCompanyKeys(entityPickerListEl);
     return;
   }
   // FOCUS GOES WHERE THE ANSWER IS. With companies listed that is the first row; with none

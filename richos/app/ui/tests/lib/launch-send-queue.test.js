@@ -96,7 +96,7 @@ function makeShell() {
   `,
     c
   );
-  for (const name of ["nothingChosen", "draftAuthorshipKey", "authoredDraftCapture", "stashThreadViewState", "restoreThreadViewState", "loadTimeline", "send", "openThread"]) {
+  for (const name of ["nothingChosen", "resetThreadPresentation", "draftAuthorshipKey", "authoredDraftCapture", "stashThreadViewState", "restoreThreadViewState", "loadTimeline", "send", "openThread"]) {
     vm.runInContext(source(name), c);
   }
   return { run: (code) => vm.runInContext(code, c) };

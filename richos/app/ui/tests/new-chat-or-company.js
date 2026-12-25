@@ -243,12 +243,12 @@ async function main() {
     return "⌘N -> " + s.scope;
   });
 
-  await run.check("⌘N with two companies opens the menu on the first; arrows move, Enter picks, Escape closes", async () => {
+  await run.check("⌘N with two companies opens without a choice; arrows move, Enter picks, Escape closes", async () => {
     const page = await openApp(browser);
     await page.keyboard.press("Meta+n");
     let m = await menuState(page);
     assert(m.open, "⌘N did not open the menu with two companies");
-    assertEqual(m.highlighted, "Northwind Traders", "highlight on open");
+    assertEqual(m.highlighted, null, "highlight on open");
     const walk = [];
     for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "End", "Home"]) {
       await page.keyboard.press(key);
@@ -256,7 +256,7 @@ async function main() {
     }
     assertEqual(
       walk,
-      ["ArrowDown->Lumen Labs", "ArrowDown->New company", "ArrowDown->Northwind Traders", "ArrowUp->New company",
+      ["ArrowDown->Northwind Traders", "ArrowDown->Lumen Labs", "ArrowDown->New company", "ArrowUp->Lumen Labs",
         "End->New company", "Home->Northwind Traders"],
       "arrow keys"
     );
@@ -267,6 +267,7 @@ async function main() {
     assertEqual(back, "rail-new-thread", "focus after Escape");
     await page.keyboard.press("Meta+n");
     await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     const s = await newChatScreen(page);
     assert(s.onScreen && s.name === "Lumen Labs", "Enter did not pick Lumen Labs: " + JSON.stringify(s));
@@ -276,7 +277,7 @@ async function main() {
 
   // Handover review rv-20261019T154229Z-07a5b039-1c33: with Home showing, the menu opened inside
   // the inert #app, under Home (z 70 against 150), and could not take focus.
-  await run.check("⌘N with the home screen showing and two companies: Home gives way and the menu highlights the first company", async () => {
+  await run.check("⌘N with the home screen showing and two companies: Home gives way and the menu waits for a choice", async () => {
     const page = await openApp(browser);
     await page.evaluate(() => window.RichHome.show());
     assert(await page.evaluate(() => window.RichHome.isOpen()), "the home screen did not come back up");
@@ -286,7 +287,7 @@ async function main() {
     assert(!(await page.evaluate(() => window.RichHome.isOpen())), "Home stayed up over the menu");
     assert(m.open, "⌘N did not open the menu over Home");
     assertEqual(inert, false, "#app stayed inert under the menu");
-    assertEqual(m.highlighted, "Northwind Traders", "highlight in the menu");
+    assertEqual(m.highlighted, null, "highlight in the menu");
     await page.close();
     return "Home hidden, #app live, focus " + m.highlighted;
   });
@@ -313,10 +314,11 @@ async function main() {
     assert(m.open, "⌘N did not open the menu with the sidebar hidden");
     assert(m.left >= 0 && m.right <= m.vw && m.top >= 0 && m.bottom <= m.vh, "the menu is not wholly on screen: " + JSON.stringify(m));
     assert(m.underToggle >= 0 && m.underToggle <= 10, "the menu is not under the sidebar toggle: " + JSON.stringify(m));
-    assertEqual(m.highlighted, "Northwind Traders", "highlight on open");
+    assertEqual(m.highlighted, null, "highlight on open");
     await page.keyboard.press("Escape");
     assertEqual(await page.evaluate(() => document.activeElement && document.activeElement.id), "rail-toggle", "focus after Escape");
     await page.keyboard.press("Meta+n");
+    await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     const s = await newChatScreen(page);
@@ -395,7 +397,7 @@ async function main() {
     await page.click("#new-chat-menu .m-back");
     const m = await menuState(page);
     assert(m.open && !m.form, "the back arrow did not return to the menu");
-    assertEqual(m.highlighted, "Northwind Traders", "highlight after going back");
+    assertEqual(m.highlighted, null, "highlight after going back");
     await page.click("#new-chat-menu .m-item[data-new-company]");
     await page.click("#entity-add-cancel");
     assertEqual((await menuState(page)).open, false, "Cancel did not close it");
