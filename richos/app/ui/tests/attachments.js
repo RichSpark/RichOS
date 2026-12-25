@@ -108,9 +108,9 @@ async function readyChips(page, n) {
 }
 
 async function lastUserText(page) {
-  return page.evaluate(() => {
-    const all = document.querySelectorAll("#messages .tl-user-text");
-    return all.length ? all[all.length - 1].textContent : null;
+  return page.evaluate(async () => {
+    const rows = await RichBridge.invoke("get_messages", {threadId: window.__RICHOS_TIMELINE__().threadId});
+    return rows.filter(m => m.role === "user").at(-1)?.text;
   });
 }
 
@@ -118,10 +118,13 @@ async function sendAndWaitForBubble(page, marker) {
   await page.focus("#input");
   await page.keyboard.press("Enter");
   await page.waitForFunction(
-    (m) => [...document.querySelectorAll("#messages .tl-user-text")].some((n) => n.textContent.includes(m)),
+    m => [...document.querySelectorAll("#messages .tl-user:not(.is-pending) .yf-main")].some(n => n.title === m),
     marker,
     { timeout: 8000 }
   );
+  const bubble = page.locator(".tl-user-bubble").last();
+  assert(!/\/mock\/|Attached on this Mac| bytes\)/.test(await bubble.innerText()), "raw block in bubble");
+  assert(!(await bubble.locator(".yf-main").first().getAttribute("aria-label")).includes("/"), "path in spoken name");
 }
 
 // ---- Add to chat from the Output panel (Output side panel PRD §12.7, slice S7) ----------------
@@ -185,6 +188,47 @@ async function main() {
   const run = createRun("screenshots and files on the Mac composer (CEO §86)");
   const browser = await loadPlaywright().webkit.launch();
 
+  await run.check("saved attachments keep prose and file names separate from paths", async () => {
+    const page = await openApp(browser);
+    const result = await page.evaluate(() => {
+      const block = "Attached from the phone (1 file, saved on this Mac):\n- /data/attachments/t/d/a.pdf (application/pdf, 4 bytes)";
+      const examples = [block.replace("1 file", "2 files"), block.replace("a.pdf", "a.app"),
+        block.replace("/data/", "data/"), block + "\nafter", block.replace("/data/attachments/", "/examples/")];
+      const {read,copyText} = YourFiles;
+      const recording = 'Attached on this Mac (1 recording, read where it is):\n- "/Movies/Hello (1).mov" (video/quicktime, 4242 bytes)';
+      return [copyText(read("Words\n\n" + block)), copyText(read(block)), copyText(read(recording)),
+        examples.every(text => read(text).words === text && !read(text).files.length)];
+    });
+    assertEqual(result, ["Words","a.pdf","Hello (1).mov",true], "only complete blocks, with the writer's count and kind");
+    await page.close();
+  });
+
+  await run.check("a picture opens from the saved turn and search sees the name only", async () => {
+    const page = await openApp(browser);
+    const bytes = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 72;
+      canvas.height = 48;
+      return [...atob(canvas.toDataURL().split(",")[1])].map(c => c.charCodeAt(0));
+    });
+    await paste(page, [{name: "beech.png", type:"image/png", bytes}]);
+    await readyChips(page, 1);
+    await sendAndWaitForBubble(page, "beech.png");
+    await page.waitForFunction(() => document.querySelector(".yf-pic img")?.naturalWidth === 72);
+    const hits = await page.evaluate(async () => {
+      const search = query => RichBridge.invoke("search_nav", {query});
+      return [(await search("beech.png")).filter(h => h.kind === "message").map(h => h.excerpt),
+        (await search("/mock/Library/")).length];
+    });
+    assertEqual(hits, [["beech.png"],0], "no folder in search hits or terms");
+    await page.locator(".yf-main").focus();
+    await page.keyboard.press("Space");
+    const actions = await page.evaluate(() => window.__RICHOS_MOCK__.attachCalls().filter(c => c.cmd === "user_file"));
+    assertEqual(actions.map(a => a.action), ["preview","open"], "one preview and one keyboard open");
+    assertEqual(page.__errors, [], "the page logged errors");
+    await page.close();
+  });
+
   await run.check("1. a pasted screenshot shows on the composer, and Send hands Rich the phone's block with his words", async () => {
     const page = await openApp(browser);
     const bubblesBefore = await page.locator("#messages .tl-user-text").count();
@@ -198,7 +242,7 @@ async function main() {
     assert(tray.chips[0].thumb, "a pasted image carries no preview");
 
     await page.fill("#input", "What is wrong on this screen?");
-    await sendAndWaitForBubble(page, "Attached on this Mac");
+    await sendAndWaitForBubble(page, "Screenshot 2026-09-24 at 10.02.11.png");
     const text = await lastUserText(page);
     const calls = await page.evaluate(() => window.__RICHOS_MOCK__.attachCalls());
     const commit = calls.find((c) => c.cmd === "commit_attachments");
@@ -346,12 +390,19 @@ async function main() {
     await drop(page, [{ name: "kickoff.pdf", bytes: PDF }]);
     await readyChips(page, 1);
     await page.fill("#input", "Start from this.");
+    await page.evaluate(() => {
+      const invoke = RichBridge.invoke.bind(RichBridge);
+      RichBridge.invoke = async (command, ...args) => {
+        if (command === "create_thread_in") await new Promise(resolve => { window.releaseThread = resolve; });
+        return invoke(command, ...args);
+      };
+    });
     await page.keyboard.press("Enter");
-    await page.waitForFunction(
-      () => [...document.querySelectorAll("#messages .tl-user-text")].some((n) => n.textContent.includes("kickoff.pdf (application/pdf")),
-      undefined,
-      { timeout: 8000 }
-    );
+    await page.waitForSelector(".tl-user.is-pending");
+    assertEqual(await page.locator(".tl-user.is-pending .yf-main").count(), 1, "card before the thread exists");
+    assertEqual(await page.locator(".tl-user.is-pending .tl-user-text").innerText(), "Start from this.", "no attaching placeholder");
+    await page.evaluate(() => releaseThread());
+    await page.waitForSelector('.tl-user:not(.is-pending) .yf-main[title="kickoff.pdf"]');
     const calls = await page.evaluate(() => window.__RICHOS_MOCK__.attachCalls());
     const commit = calls.find((c) => c.cmd === "commit_attachments");
     const bound = await page.evaluate(() => window.__RICHOS_TIMELINE__().threadId);
@@ -564,7 +615,7 @@ async function main() {
 
     // THE NEXT MESSAGE CARRIES IT, under Attached on this Mac.
     await page.fill("#input", "Send this brief to Priya with the draft.");
-    await sendAndWaitForBubble(page, "Attached on this Mac");
+    await sendAndWaitForBubble(page, "brief.md");
     const text = await lastUserText(page);
     assert(
       text.startsWith("Send this brief to Priya with the draft.\n\nAttached on this Mac (1 file, saved by RichOS):\n- /mock/"),

@@ -56,6 +56,45 @@ async function run() {
     });
   }
 
+  for (const [selector, action] of [[".yf-main", "open"], [".yf-finder", "reveal"]]) {
+    await check("a user file survives the same turn redrawing during " + action, async page => {
+      await page.evaluate(() => window.RichBriefOpenThread("acme"));
+      await page.evaluate(() => window.__RICHOS_MOCK__.dropFiles([{name:"notes.txt",bytes:[65]}]));
+      await page.waitForSelector(".attach-chip:not(.is-adding)");
+      await page.focus("#input");
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".tl-user:not(.is-pending) .yf-main");
+      await page.evaluate(() => {
+        window.cardClickStates = [];
+        window.addEventListener("click", event => {
+          if (event.target.closest(".yf-item")) cardClickStates.push(document.querySelector(".yf-fact").textContent);
+        });
+      });
+      await pressAcross(page, selector, async () => {
+        await page.evaluate(() => {
+          const turnId = document.querySelector(".yf-main").closest("[data-turn-id]").dataset.turnId;
+          window.__RICHOS_MOCK__.emit("rich://activity-upserted", {
+            turnId, threadId:activeThreadId, entityId:timelineModel.entityId,
+            at:Date.now(), id:"upload-step", kind:"activity", summary:"Reading"
+          });
+        });
+        await page.waitForFunction(() => timelineModel.items.has("upload-step"));
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+      });
+      if (action === "open") assertEqual(await page.evaluate(() => cardClickStates), ["Opening…"], "feedback at click");
+      const calls = await page.evaluate(() => window.__RICHOS_MOCK__.attachCalls().filter(c => c.cmd === "user_file"));
+      assertEqual(calls.map(c => [c.action,c.index,c.threadId]), [[action,0,"acme"]], "one action on the attached file");
+      assert(!JSON.stringify(calls).includes("notes.txt"), "only IDs and index cross the bridge");
+      await page.click("#set-btn");
+      await page.click("#bug-btn");
+      await page.fill("#bugdock-input", "Check the card");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => window.__RICHOS_MOCK_BUG__.calls.some(c => c.cmd === "bug_report_write"));
+      const screen = await page.evaluate(() => window.__RICHOS_MOCK_BUG__.calls.find(c => c.cmd === "bug_report_write").screen.content);
+      assert(screen.includes("[Last attachment: " + action + " succeeded]") && !screen.includes("/mock/") && screen.length <= 12000,
+        "bounded outcome in the report without attachment paths");
+    });
+  }
   await check("a step joins the reply while Open in Preview is pressed", async page => {
     await page.evaluate(() => window.RichBriefOpenThread("acme"));
     const id = "rf_0a1b2c3d4e5f6071";

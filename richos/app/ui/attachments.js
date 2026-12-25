@@ -235,6 +235,7 @@
     item.label = answer.label;
     item.size = answer.size;
     item.sha256 = answer.sha256;
+    item.picture = /^image\//.test(answer.mediaType);
     item.folder = answer.mediaType === FOLDER_TYPE;
     item.items = typeof answer.items === "number" ? answer.items : 0;
     item.state = "ready";
@@ -448,6 +449,10 @@
         draftId: tray.draftId,
         busy: tray.items.some((i) => i.state !== "ready"),
         names: tray.items.map((i) => i.name),
+        tray: { started: Date.now(), files: tray.items.map(i => ({
+          name: i.name, kind: i.folder ? "folder" : i.picture ? "picture" : "file",
+          items: i.items, bytes: i.size, thumb: i.thumb, ext: extensionOf(i.name),
+        })) },
         attachments: tray.items.filter((i) => i.state === "ready").map((i) => ({ id: i.id, sha256: i.sha256 })),
       };
     },

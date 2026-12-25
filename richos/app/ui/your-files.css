@@ -1,0 +1,79 @@
+/* A file the user attached, on his own message (your-files.js). Every color is one of the
+   app's own tokens; type is 16px except the letters on the page, 14px and declared, as on Rich's card. */
+.yf { margin-top: 10px; max-width: 100%; }
+.yf:first-child { margin-top: 0; }
+.tl-user-bubble:has(.yf-files:first-child), .tl-user-bubble:has(.yf-pictures:first-child) { padding: 11px; }
+
+/* files and folders */
+.yf-list { display: grid; gap: 8px; }
+.yf-files { width: 572px; }
+.yf-files .yf-list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
+.yf-files[data-n="1"] { width: 300px; }
+.yf-item { position: relative; min-width: 0; }
+.yf-card { display: flex; align-items: center; gap: 10px; min-height: 66px; padding: 5px 8px 5px 6px; cursor: pointer; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); transition: border-color .15s, background-color .15s; }
+.yf-main { margin: 0; padding: 0; border: 0; border-radius: inherit; background: none; color: inherit; font: inherit; cursor: pointer; outline: none; }
+.yf-card .yf-main { position: absolute; inset: 0; }
+.yf-glyph { position: relative; flex: none; pointer-events: none; width: 46px; height: 52px; }
+.yf-glyph svg { position: absolute; inset: 0; width: 46px; height: 52px; }
+.yf-glyph .pg { fill: var(--surface-sunk); stroke: var(--line-control); stroke-width: 1; }
+.yf-glyph .fold { fill: var(--gold); }
+.yf-glyph.is-picture img { width: 100%; height: 100%; object-fit: cover; border-radius: 6px; display: block; }
+.yf-ext { position: absolute; left: 0; right: 0; bottom: 7px; text-align: center; font-size: .875rem; font-weight: 600; letter-spacing: 0; color: var(--ink); }
+.yf-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.yf-name { font-size: 1rem; line-height: 1.3; font-weight: 500; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.yf-under { display: flex; align-items: baseline; gap: 4px; }
+.yf-fact { flex: 1; min-width: 0; font-size: 1rem; line-height: 1.4; color: var(--ink-soft); }
+
+/* over it, on it with the keyboard, pressed */
+.yf-card:hover, .yf-card:focus-within { border-color: var(--accent-text); }
+.yf-card:active { background: var(--surface-sunk); }
+.yf-item:has(.yf-main:focus-visible) { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.yf-finder { position: relative; flex: none; margin: -3px 0; padding: 3px 4px; border: 0; border-radius: 6px; background: none; color: var(--accent-text); font: 500 1rem/1.4 var(--font); cursor: pointer; opacity: 0; transition: opacity .12s; }
+.yf-item:hover .yf-finder, .yf-item:focus-within .yf-finder { opacity: 1; }
+.yf-finder:hover { text-decoration: underline; text-underline-offset: 3px; }
+.yf-finder:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 0; }
+
+/* gone: the card stays where it was, stops being pressable and says why */
+.yf-card[data-s="missing"] { border-style: dashed; border-color: var(--ink-soft); background: transparent; }
+.yf-card[data-s="missing"], .yf-item[data-s="missing"] .yf-main { cursor: default; }
+.yf-item[data-s="missing"] .yf-finder { display: none; }
+.yf-card[data-s="missing"] .pg { fill: transparent; stroke: var(--ink-soft); }
+.yf-card[data-s="missing"] .fold { fill: var(--line); }
+.yf-card[data-s="missing"] .yf-fact { line-height: 1.3; }
+
+/* pictures and nothing else */
+.yf-pictures .yf-list { grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
+.yf-pictures { width: calc(var(--n) * 188px + (var(--n) - 1) * 8px); }
+.yf-pictures[data-n="1"] { width: 392px; }
+.yf-pictures[data-n="2"], .yf-pictures[data-n="4"] { width: 480px; }
+.yf-pic { border-radius: 8px; }
+.yf-pic .yf-main { display: block; width: 100%; aspect-ratio: 3 / 2; overflow: hidden; background: var(--surface-sunk); }
+.yf-pic img { width: 100%; height: 100%; object-fit: cover; display: block; transition: filter .15s; }
+.yf-pictures[data-n="1"] .yf-main { aspect-ratio: auto; height: auto; }
+.yf-pictures[data-n="1"] img { height: auto; max-height: 300px; }
+.yf-pic::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line); pointer-events: none; }
+.yf-pic:hover::after, .yf-pic:focus-within::after { box-shadow: inset 0 0 0 2px var(--accent-text); }
+.yf-pic:active img { filter: brightness(.86); }
+.yf-pic .yf-finder { position: absolute; right: 8px; bottom: 8px; margin: 0; padding: 4px 10px; border: 1px solid var(--line-control); background: var(--surface); color: var(--ink); }
+.yf-line { display: flex; gap: 8px; margin: 6px 2px 0; font-size: 1rem; line-height: 1.4; }
+.yf-line-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.yf-line-fact { flex: none; color: var(--ink-soft); }
+.yf-pic-gone { display: none; }
+.yf-pic[data-s="missing"] .yf-main { display: grid; place-items: center; background: transparent; }
+.yf-pic[data-s="missing"] img { display: none; }
+.yf-pic[data-s="missing"] .yf-pic-gone { display: block; padding: 0 12px; text-align: center; font-size: 1rem; line-height: 1.3; color: var(--ink); }
+.yf-pic[data-s="missing"]::after { box-shadow: none; border: 1px dashed var(--ink-soft); }
+
+/* just sent */
+.yf-item.is-rising { animation: yf-rise .32s cubic-bezier(.2, .8, .25, 1) var(--rise-delay, 0ms) backwards; }
+@keyframes yf-rise { from { opacity: 0; transform: translateY(22px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .yf-item.is-rising { animation: none; }
+  .yf-card, .yf-finder, .yf-pic img { transition: none; }
+}
+.yf-item[data-s="refused"] .yf-finder { display: none; }
+.yf-item .yf-finder:disabled { visibility: hidden; }
+.yf-main:disabled { cursor: default; }
+.yf-pic .yf-main:has(.yf-alt), .yf-pictures[data-n="1"] .yf-main:not(:has(img)) { min-height: 66px; }
+.yf-alt { overflow-wrap: anywhere; }
+.yf-pictures[data-n="1"] img { object-fit: contain; }

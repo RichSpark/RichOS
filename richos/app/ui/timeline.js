@@ -1040,7 +1040,7 @@
 
   /// The CEO pressed Enter. The bubble goes up immediately (§25: *"renders immediately"*)
   /// with a synthetic id, and is re-keyed onto the real turn as soon as one is named.
-  function addPendingUserMessage(model, text, at) {
+  function addPendingUserMessage(model, text, at, tray) {
     const id = "pending:" + model.pendingUser.length + ":" + at;
     const item = {
       kind: "user_message",
@@ -1055,6 +1055,7 @@
       text,
       source: "text",
       pending: true,
+      tray,
     };
     model.items.set(id, item);
     model.pendingUser.push(id);
@@ -1745,17 +1746,17 @@
   /// original in the evidence log. Nothing in this build can branch a turn, and a button
   /// that silently rewrote evidence would be the exact failure §5.1 forbids. Copy ships;
   /// Edit is absent and reported as absent.
-  function renderUserMessage(item, opts) {
+  function renderUserMessage(item, opts, owner) {
     const art = elem("article", "tl-user");
     art.dataset.messageId = item.id;
     art.appendChild(srOnly("You said"));
 
     const bubble = elem("div", "tl-user-bubble");
-    const body = elem("div", "tl-user-text", item.text);
-    bubble.appendChild(body);
+    const sent = window.YourFiles?.forMessage(item, owner) || {words: item.text, files: []};
+    if (sent.words) bubble.appendChild(elem("div", "tl-user-text", sent.words));
 
-    const lines = item.text.split("\n").length;
-    const longEnough = lines > CEO_BUBBLE_LINE_CLAMP || item.text.length > 1400;
+    const lines = sent.words.split("\n").length;
+    const longEnough = lines > CEO_BUBBLE_LINE_CLAMP || sent.words.length > 1400;
     if (longEnough) {
       const expanded = opts.expandedMessages.has(item.id);
       if (!expanded) bubble.classList.add("is-clamped");
@@ -1770,6 +1771,7 @@
       });
       bubble.appendChild(more);
     }
+    if (sent.files.length) bubble.appendChild(window.YourFiles.render(sent));
     art.appendChild(bubble);
 
     // §5.1: "Place timestamp and message actions just beneath the bubble's lower-right
@@ -1782,7 +1784,7 @@
     copy.type = "button";
     copy.id = "copy:" + item.id;
     copy.setAttribute("aria-label", "Copy your message");
-    copy.addEventListener("click", () => opts.copy(item.text, copy));
+    copy.addEventListener("click", () => opts.copy(sent.words || window.YourFiles.copyText(sent), copy));
     actions.appendChild(copy);
     art.appendChild(actions);
 
@@ -3217,7 +3219,7 @@
     const section = elem("section", "tl-turn");
     section.dataset.turnId = turn.turnId;
 
-    if (turn.user) section.appendChild(renderUserMessage(turn.user, opts));
+    if (turn.user) section.appendChild(renderUserMessage(turn.user, opts, model.items.get(turn.user.id)));
 
     // A turn with NO record is one of exactly two things, both real and both short-lived:
     // an optimistic CEO bubble in the instant before `turn-status` names a turn id, and a
