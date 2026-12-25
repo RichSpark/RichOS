@@ -89,21 +89,26 @@ async function run() {
     await page.waitForSelector("#turn-wait");
     await page.waitForFunction(() => document.getElementById("messages").innerText.includes("Four."));
   }
-  async function mountQuestion(page, git) {
+  async function mountQuestion(page, git, placement = "side") {
     await page.evaluate(() => window.RichBriefOpenThread("acme"));
     await startReply(page);
-    if (!git) await page.evaluate(() => {
+    if (!git) await page.evaluate(placement => {
       const question = {id:"when", text:"When?", state:"open", revision:0, free_answer:true,
-        options:[{id:"today",label:"Today"}], delivered:false};
+        options:[{id:"today",label:"Today"},{id:"friday",label:"Friday"}], delivered:false};
+      window.answers = [];
       const invoke = RichBridge.invoke.bind(RichBridge);
       RichBridge.invoke = async (cmd,args) => {
-        if (cmd === "answer_question") return {outcome:"accepted",question:{...question,
-          state:"answered", revision:1, answer:{...args.answer,method:args.method,surface:"mac"}}};
+        if (cmd === "answer_question") {
+          answers.push(args.answer);
+          return {outcome:"accepted",question:{...question, state:"answered", waiting_for_turn:true,
+            revision:answers.length, answer:{...args.answer,method:args.method,surface:"mac"}}};
+        }
         return invoke(cmd,args);
       };
       window.__RICHOS_MOCK__.emit("rich://question-upserted", {...window.reply,
-        id:"ask-when", turnId:"decision", kind:"question", question, createdAt:Date.now()});
-    });
+        id:"ask-when", turnId:placement === "inline" ? window.reply.turnId : "decision",
+        kind:"question", question, createdAt:Date.now()});
+    }, placement);
     await page.waitForSelector('#messages .question-card[data-state="open"]');
   }
 
@@ -125,6 +130,75 @@ async function run() {
       return [streamed, timelineModel.items.get("reply").text === done.text, messages.innerText.includes(done.text)];
     });
     assertEqual(painted, [true,true,true], "stream visible, final received and final visible without another click");
+  }
+
+  for (const placement of ["inline", "side"]) {
+    for (const mode of ["typing", "arrows", "Escape", "handoff"]) {
+      await check(placement + " card keeps an answer edit through a step: " + mode, async page => {
+        await mountQuestion(page, false, placement);
+        const card = page.locator('[data-question-id="when"]');
+        await card.getByRole("button", {name:/Today/}).press("Enter");
+        await card.getByRole("button", {name:"Change answer"}).press("Enter");
+        if (mode !== "arrows") {
+          await card.getByRole("button", {name:"Other answer"}).press("Enter");
+          await page.keyboard.type("Next Mon");
+        }
+        await page.evaluate(async () => {
+          const api = window.__RICHOS_MOCK__;
+          api.emit("rich://activity-upserted", {...window.reply,id:"step",kind:"activity",summary:"Reading"});
+          // The bridge can echo the accepted answer after editing has begun.
+          const item = timelineModel.items.get("ask-when");
+          api.emit("rich://question-upserted", structuredClone(item));
+          api.emit("rich://message-delta", {...window.reply,textDelta:" After the step."});
+          await new Promise(requestAnimationFrame);
+          await new Promise(requestAnimationFrame);
+        });
+        if (mode === "arrows") {
+          await page.keyboard.press("ArrowDown");
+          await page.keyboard.press("Enter");
+          assertEqual(await page.evaluate(() => answers.map(a => a.option_ids)), [["today"],["friday"]], "changed the option");
+        } else if (mode === "handoff") {
+          await page.evaluate(() => {
+            const item = timelineModel.items.get("ask-when");
+            window.__RICHOS_MOCK__.emit("rich://question-upserted", {...item,
+              question:{...item.question,handoff_started:true}});
+          });
+          await card.locator(".ask-answer").waitFor();
+          assertEqual(await card.locator(".ask-link").count(), 0, "handoff closed the editor");
+        } else {
+          await page.keyboard.type("day");
+          assertEqual(await card.locator("textarea").inputValue(), "Next Monday", "uninterrupted typing");
+          if (mode === "Escape") {
+            await page.keyboard.press("Escape");
+            assert(await page.locator("#input").evaluate(el => document.activeElement === el), "left the editor");
+          } else {
+            await card.getByRole("button", {name:"Send answer"}).press("Enter");
+            assertEqual(await page.evaluate(() => [answers[1]?.text, answers[1]?.expected_revision]),
+              ["Next Monday", 1], "sent the revision");
+          }
+        }
+        await page.waitForFunction(() => document.getElementById("messages").innerText.includes("After the step."));
+        await checkResult(page);
+      });
+    }
+    await check(placement + " card under the pointer lets another question appear", async page => {
+      await mountQuestion(page, false, placement);
+      await page.focus("#input");
+      await page.keyboard.type("Still ");
+      await page.locator('[data-question-id="when"] .question-option').first().hover();
+      const visible = await page.evaluate(async () => {
+        const item = timelineModel.items.get("ask-when");
+        window.__RICHOS_MOCK__.emit("rich://question-upserted", {...item,id:"ask-who",
+          question:{...item.question,id:"who",text:"Who?"}});
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        return [...document.querySelectorAll('#messages .question-card[data-state="open"]')].map(c => c.dataset.questionId);
+      });
+      assertEqual(visible.sort(), ["when","who"], "new question painted before another input");
+      assertEqual(await page.textContent(".questions-open"), "2 questions open");
+      await page.keyboard.type("typing");
+      assertEqual(await page.inputValue("#input"), "Still typing");
+    });
   }
 
   for (const git of [true,false]) {

@@ -38,6 +38,10 @@ async function stableQuestionDuringArrivals(browser, mode) {
   await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
   const prose=await page.evaluate(()=>timelineModel.items.get('fixture-prose').text);if(prose.length<1000)throw new Error('Fixture did not actually receive the response');
   const after=await page.locator('[data-question-id="fixture-question"] .question-option').first().boundingBox();
+  if(mode==='pointer') {
+    const visible=await page.locator('[data-message-id="fixture-prose"]').innerText();
+    assert(visible.length>1000, "Hover must keep the target in place while showing new prose");
+  }
   if(mode==='composer') {
    await page.locator('#input').fill('A quick new request');
   } else if(mode==='withdrawn') {

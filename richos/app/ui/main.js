@@ -2414,22 +2414,52 @@ function announce(text) {
 
 // ---- the render loop ---------------------------------------------------------------------
 
-// Keep controls under the pointer or keyboard focus stable while the user answers.
-// A local answer can close the card before the bridge update arrives.
-// An answer elsewhere can close the model while the old DOM still has
-// focus. Only the same question, open in both places, can hold a paint.
-let pointerQuestion = null;
+// A short conversation has blank space below it. When text grows above
+// the question being aimed at, keep that space as the view starts to scroll.
+// New content still paints, including another question below this one.
+let pointedQuestion = null;
+messagesEl.addEventListener("pointerover", event => {
+  pointedQuestion = event.target.closest('.question-card[data-state="open"]');
+});
+messagesEl.addEventListener("pointerout", event => {
+  if (!pointedQuestion || pointedQuestion.contains(event.relatedTarget)) return;
+  pointedQuestion = null;
+  if (messagesEl.style.marginBottom) scheduleRender();
+});
+function questionAnchor() {
+  const anchor = followBottom && pointedQuestion?.isConnected && pointedQuestion.dataset.state === "open"
+    ? { id: pointedQuestion.dataset.questionItemId, top: pointedQuestion.getBoundingClientRect().top }
+    : null;
+  if (messagesEl.style.marginBottom) messagesEl.style.marginTop = messagesEl.style.marginBottom = "";
+  return anchor;
+}
+function pinAfterPaint(anchor) {
+  pinConversationEnd();
+  if (!anchor) return;
+  const card = messagesEl.querySelector(`.question-card[data-state="open"][data-question-item-id="${CSS.escape(anchor.id)}"]`);
+  pointedQuestion = card;
+  if (!card) return;
+  const shift = card.getBoundingClientRect().top - anchor.top;
+  if (shift <= 0) return;
+  // scrollTop uses whole pixels. Keep the fractional part in layout.
+  const slack = Math.max(0, conversationEl.clientHeight - messagesEl.offsetHeight);
+  messagesEl.style.marginTop = (Math.ceil(shift) - shift) + "px";
+  messagesEl.style.marginBottom = (shift + slack) + "px";
+  pinConversationEnd();
+}
+
+// A press has its own guard. Hover alone must let new questions through.
+// Check both the focused card and the model: a local answer can beat its
+// echo, and a remote answer or handoff can retire a still-focused editor.
 let questionInteractionThread = null;
 let questionPaintDeferred = false;
-function holdsQuestionPaint(card) {
-  if (!card || card.dataset.state !== "open" || !messagesEl.contains(card)) return false;
-  const item = timelineModel.items.get(card.dataset.questionItemId);
-  return (item?.question || item?.gitName)?.state === "open";
-}
 function answeringQuestion() {
   if (questionInteractionThread !== activeThreadId) return false;
-  return holdsQuestionPaint(document.activeElement?.closest(".question-card")) ||
-    (holdsQuestionPaint(pointerQuestion) && pointerQuestion.matches(":hover"));
+  const card = document.activeElement?.closest(".question-card");
+  if (!card || !messagesEl.contains(card)) return false;
+  const item = timelineModel.items.get(card.dataset.questionItemId);
+  if (card.dataset.state === "open") return (item?.question || item?.gitName)?.state === "open";
+  return card.dataset.state === "answered" && window.RichQuestions.isEditing(card, item?.question);
 }
 function resumeQuestionPaint() {
   if (questionPaintDeferred && !answeringQuestion()) {
@@ -2437,24 +2467,14 @@ function resumeQuestionPaint() {
     scheduleRender();
   }
 }
-messagesEl.addEventListener("pointerover", event => {
-  const card = event.target.closest(".question-card");
-  if (card && card !== pointerQuestion) { pointerQuestion = card; questionInteractionThread = activeThreadId; }
-});
-messagesEl.addEventListener("pointerout", event => {
-  if (pointerQuestion && !pointerQuestion.contains(event.relatedTarget)) { pointerQuestion = null; resumeQuestionPaint(); }
-});
 messagesEl.addEventListener("focusin", event => {
   if (event.target.closest(".question-card")) questionInteractionThread = activeThreadId;
 });
 messagesEl.addEventListener("focusout", () => queueMicrotask(resumeQuestionPaint));
 document.addEventListener("richos-questions-changed", resumeQuestionPaint);
-function releaseQuestionPointer() { pointerQuestion = null; resumeQuestionPaint(); }
-inputEl.addEventListener("focus", releaseQuestionPointer);
 inputEl.addEventListener("beforeinput", () => {
   draftBeforeInput = { key: draftAuthorshipKey(), text: inputEl.value, start: inputEl.selectionStart, end: inputEl.selectionEnd };
 });
-inputEl.addEventListener("input", releaseQuestionPointer);
 
 
 /// A STRUCTURAL change: a new item, a snapshot, a collapse toggle. Coalesced to one frame.
@@ -2474,6 +2494,7 @@ function scheduleProse(messageId) {
     proseFlushPending = false;
     if (deferWhilePressed(messagesEl, scheduleRender)) return;
     if (answeringQuestion()) { questionPaintDeferred = true; return; }
+    const aim = questionAnchor();
     for (const id of proseDirty) {
       const item = timelineModel.items.get(id);
       if (!item) continue;
@@ -2486,7 +2507,7 @@ function scheduleProse(messageId) {
     }
     proseDirty.clear();
     if (callQuestions.has(activeThreadId)) paintCallCoverage();
-    if (followBottom) pinConversationEnd();
+    if (followBottom) pinAfterPaint(aim);
   });
 }
 
@@ -2502,6 +2523,7 @@ function flushRender() {
   // remains stable during streaming and collapse transitions".
   const focusId = document.activeElement?.id;
   const assignment = messagesEl.contains(document.activeElement) && document.activeElement.dataset.assignment;
+  const aim = questionAnchor();
   const anchorTop = conversationEl.scrollTop;
   const anchorHeight = conversationEl.scrollHeight;
 
@@ -2592,7 +2614,7 @@ function flushRender() {
     conversationEl.scrollTop = want === null ? conversationEl.scrollHeight : want;
     followBottom = atBottom();
   } else if (followBottom) {
-    pinConversationEnd();
+    pinAfterPaint(aim);
   } else {
     // Keep the same content under the CEO's eye when something above changed height.
     conversationEl.scrollTop = anchorTop + (conversationEl.scrollHeight - anchorHeight);
@@ -4858,7 +4880,6 @@ Bridge.listen("rich://ceo-message", ({ payload }) => {
   updateCachedThread("onCeoMessage", payload);
   const r = window.RichTimeline.onCeoMessage(timelineModel, payload);
   if (r.rejected) return;
-  releaseQuestionPointer();
   // §18: a message that appeared on this screen without him typing it is a change a screen
   // reader has no other way to learn about. His own optimistic bubble is not announced twice —
   // that path returns `structural: false` and never reaches here.
