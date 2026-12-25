@@ -22,8 +22,9 @@ and no longer that it waits for a confirmation
            typed and sent
   rest     the same, the pointer resting on the second option: both options must stay where they are, and one click
            there must give that answer
-  change   the same: "Blue" is clicked, then "Change answer" and "Other answer", and a new answer typed while
-           he writes on: the words and the focus must stay until it is sent, and it is the one that counts
+  change   he puts up two questions together, so the first answer waits for the second: "Blue" is clicked, then "Change answer" and "Other answer", and a new answer typed while
+           he writes on: the words and the focus must stay until it is sent. The second question is answered then, and
+           the changed answer is the one that counts
 
 "Arriving" is read from the app's ledger: at least --pieces (8) pieces of his text between the first and the last
 look at the card. Fewer, and the step is asked again, three times at most; then it fails as
@@ -111,12 +112,16 @@ class QuestionCardWalk(one.OneAnswerWalk):
     def pieces(self, turn):
         return sum(r.get('event') == 'AssistantDelta' and r.get('turn_id') == turn for r in self.ledger_rows())
 
-    def ask(self, writes):
+    def ask(self, writes, both=False):
         self.asked_things = getattr(self, 'asked_things', 0) + 1
         thing = THINGS[(self.asked_things - 1) % len(THINGS)]
         text = 'Ask me on a question card whether the %s should be blue or green, with the options Blue and Green, and let me type another answer if I want. ' % thing
         text += ('Do not wait for my answer: right after asking, write about 1500 words yourself on the history of street lamps, part %d, plain paragraphs, '
                  'right here in the chat, no file.' % self.asked_things) if writes else 'Once I have answered, tell me in two sentences how to order the paint.'
+        if both:
+            text = ('Write me about 1500 words on the history of street lamps, part %d, yourself, here in the chat. Before you start, put two questions to me together on '
+                    'question cards: should the %s be blue or green, and should it be round or square? Let me type another answer if I want. Do not wait for my '
+                    'answers, start writing right after asking.') % (self.asked_things, thing)
         self.open_new()
         sent = self.clock()
         self.send(text)
@@ -204,7 +209,7 @@ class QuestionCardWalk(one.OneAnswerWalk):
 
     def draft(self):
         box = self.nodes(*OTHER, '--first')
-        focus = self.focus()
+        focus = re.sub(r'\{[^{}]*\}', '', self.focus()).strip()  # without the reader's own timings
         return {'words': box[0].get('value') if box else None, 'focus': 'the box' if focus.startswith('AXTextArea') and 'Other answer' in focus else focus}
 
     def open_box(self):
@@ -255,27 +260,28 @@ class QuestionCardWalk(one.OneAnswerWalk):
 
     def change(self):
         def once():
-            thing, turn, thread = self.ask(True)
+            thing, turn, thread = self.ask(True, both=True)
+            at = self.clock()
             self.click(self.option('Blue'))
             again = self.until(lambda: self.card('--title', 'Change answer', '--role', 'AXButton'), 10)
             if not again:
                 self.shot('change-not-offered.png')
-                return None  # his text had ended, so the answer is with him already
+                raise StepFailed('the first of two answers offers no "Change answer"')
+            self.shot('change-offered.png')
             self.click(again)
             self.open_box()
             self.type_keys('Green with a thin ')
             looks = self.watch(turn, self.draft, 15)
             held = self.judge('change', looks, {'words': 'Green with a thin ', 'focus': 'the box'})
             self.shot('change-held.png')
-            at = self.clock()
             self.type_keys('gold border')
             send = self.card('--title', 'Send answer', '--role', 'AXButton')
             if not send:
-                if held is not None:
-                    self.problems.append('change: the box was gone before the new answer could be sent')
-                return held
+                raise StepFailed('the box was gone before the new answer could be sent')
             self.click(send)
+            time.sleep(2)
             self.shot('change-sent.png')
+            self.click(self.option('Round'))
             if held is not None:
                 self.finish('change', turn, thread, 'Green with a thin gold border', at)
             return held
