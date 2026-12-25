@@ -5,6 +5,18 @@
   // use time; capturing it here works only with the earlier mock bridge.
   const shown = new Set();
   const drafts = new Map();
+  // A turn can be replaced while answer_question is pending. Each mounted
+  // card owns its own model reference, but the submission belongs to the question.
+  const views = new WeakMap();
+  function confirmed(q, saved) {
+    if (saved.deleted || q.state !== "answered" || !q.answer) return false;
+    // Filing a held call has a second step after recording the choice.
+    if (saved.threadId?.startsWith("call:") && !q.delivered) return false;
+    const request = saved.answer;
+    const ids = q.answer.option_ids;
+    return q.revision > (request.expected_revision ?? 0) && q.answer.text === request.text &&
+      ids.length === request.option_ids.length && ids.every(id => request.option_ids.includes(id));
+  }
   // What Claude wrote on the card (the question and its options) is drawn through the Oxford comma
   // setting (CEO, 2026-10-19), the same filter as Rich's replies (`oxford-comma.js`).
   const said=(text)=>window.RichOxford?window.RichOxford.display(text):text;
@@ -18,7 +30,7 @@
   }
   function render(item, opts) {
     const q=item.question;
-    const card=node("section",null,"question-card ask");card.dataset.questionId=q.id;card.dataset.state=q.state;
+    const card=node("section",null,"question-card ask");card.dataset.questionId=q.id;
     card.dataset.questionItemId = item.id;
     card.setAttribute("role","group");card.setAttribute("aria-labelledby",`question-${q.id}`);
 
@@ -28,7 +40,7 @@
     if(draft.revision!==q.revision){draft.editing=false;draft.selected.clear();draft.revision=q.revision;}
     if (!canChange(q)) draft.editing = false;
     drafts.set(q.id,draft);
-    let busy=false; const selected=draft.selected;
+    const selected=draft.selected;
     const pendingKey=`richos-question-answer:${q.id}`;
     function pendingAnswer(){try{return JSON.parse(localStorage.getItem(pendingKey)||"null");}catch{return null;}}
     const controls=node("div",null,"question-controls");
@@ -38,9 +50,21 @@
     function draw() {
       controls.replaceChildren();status.replaceChildren();
       card.classList.toggle("is-answered",q.state==="answered");card.classList.toggle("is-withdrawn",q.state==="withdrawn");card.classList.toggle("is-delivered",!!q.delivered);
+      card.dataset.state=q.state;
       const saved=pendingAnswer();
-      if(saved) {
-        status.textContent=saved.deleted?"This conversation was deleted. Your answer was not sent. You can copy it below.":"Your answer is saved here and has not been confirmed.";
+      // A matching observer update is itself confirmation, even if the
+      // return path was interrupted. An old answer during an edit is not.
+      if (saved && confirmed(q, saved)) {
+        localStorage.removeItem(pendingKey);
+      } else if (saved) {
+        if (draft.busy) {
+          status.textContent="Saving your answer…";
+          controls.append(node("pre",saved.display));
+          return;
+        }
+        status.textContent = saved.deleted ? "This conversation was deleted. Your answer was not sent. You can copy it below."
+          : draft.failed ? "Your saved answer could not be confirmed. Retry it when the connection is available."
+          : "Your answer is saved here and has not been confirmed.";
         controls.append(node("pre",saved.display));
         if(!saved.deleted){const retry=node("button","Retry saved answer");retry.onclick=()=>sendSaved(saved);controls.append(retry);}
         return;
@@ -53,7 +77,7 @@
         const answerLine=node("p",null,"ask-answer");answerLine.append(node("span","✓","ask-check"),node("span",`You answered: ${labels(q.answer)}`));status.append(answerLine);
         status.append(node("p",`By ${method}, on ${q.answer.surface==="phone"?"your phone":"this Mac"}`,"ask-how"));
         const stateLine=node("div",null,"ask-state");stateLine.append(node("span",q.delivered?"Rich has your answer":q.ended_before_taken?"This job stopped before Rich got your answer.":q.remaining>0?"Waiting for the remaining answers":q.waiting_for_turn?"It reaches Rich when his current reply ends":"On its way to Rich"));
-        if(canChange(q)) {const change=node("button","Change answer","ask-link");change.type="button";change.onclick=()=>{draft.editing=true;selected.clear();for(const id of q.answer.option_ids)selected.add(id);draft.text=q.answer.text;draw();controls.querySelector("button")?.focus();};stateLine.append(change);}
+        if(canChange(q) && !draft.busy) {const change=node("button","Change answer","ask-link");change.type="button";change.onclick=()=>{draft.editing=true;selected.clear();for(const id of q.answer.option_ids)selected.add(id);draft.text=q.answer.text;draw();controls.querySelector("button")?.focus();};stateLine.append(change);}
         status.append(stateLine);
         return;
       }
@@ -68,7 +92,7 @@
         if(q.recommended===option.id) button.append(node("span",q.asker==="Your team"?"Your team recommends":"Rich recommends","question-recommended ask-rec"));
         if(q.multiple) {button.setAttribute("role","checkbox");button.setAttribute("aria-checked",String(selected.has(option.id)));}
         button.addEventListener("click",event=> {
-          if(busy)return;
+          if(draft.busy)return;
           if(q.multiple) {selected.has(option.id)?selected.delete(option.id):selected.add(option.id);button.setAttribute("aria-checked",String(selected.has(option.id)));send.disabled=!selected.size;}
           else submit([option.id],"",event.detail===0?"keyboard":"click");
         });
@@ -94,7 +118,7 @@
       controls.append(node("p",`↑ ↓ move · 1-${q.options.length} choose · ${q.multiple?"Space toggles · Send answer confirms":"Enter answers"} · Esc back to the composer`,"ask-hint"));
     }
     async function submit(optionIds,text,method) {
-      if(busy || pendingAnswer())return;
+      if(draft.busy || pendingAnswer())return;
       const answer={question_id:q.id,client_id:crypto.randomUUID(),option_ids:optionIds,text};
       if(draft.editing)answer.expected_revision=q.revision;
       const saved={answer,method,threadId:item.threadId,display:labels(answer)};
@@ -103,21 +127,49 @@
       if(optionIds.length && method!=="typed") window.RichBridge.invoke("play_chat_answer_sound").catch(()=>{});
       await sendSaved(saved);
     }
+    function applyReceipt(answered) {
+      // A later observer revision, or delivery of this revision, wins over
+      // the command result. In particular never reopen Change answer.
+      if (answered && (answered.revision > q.revision || (answered.revision === q.revision && q.state === "open"))) {
+        Object.assign(q, answered);
+      }
+      if (!card.isConnected) return;
+      draft.revision=q.revision;
+      draw();
+    }
+    views.set(card, applyReceipt);
     async function sendSaved(saved) {
-      if(busy)return;busy=true;status.textContent="Saving your answer…";
+      if (draft.busy) return;
+      draft.busy=true;
+      draft.failed=false;
+      status.textContent="Saving your answer…";
+      let result;
       try {
-        const result=await window.RichBridge.invoke("answer_question",{threadId:saved.threadId,answer:saved.answer,method:saved.method});
-        if(result.outcome==="conversation_deleted") {
-          saved.deleted=true;localStorage.setItem(pendingKey,JSON.stringify(saved));draw();
-          document.dispatchEvent(new Event("richos-questions-changed"));return;
+        result=await window.RichBridge.invoke("answer_question",{threadId:saved.threadId,answer:saved.answer,method:saved.method});
+        if (result.outcome==="conversation_deleted") {
+          saved.deleted=true;
+          localStorage.setItem(pendingKey,JSON.stringify(saved));
+        } else {
+          localStorage.removeItem(pendingKey);
         }
-        localStorage.removeItem(pendingKey);
-        if(result.question)Object.assign(q,result.question);
-        draft.revision=q.revision;draft.editing=false;draft.selected.clear();draft.text="";draft.other=false;draw();
-        card.dataset.state=q.state;
-        document.dispatchEvent(new Event("richos-questions-changed"));
-      }catch(error){draw();status.textContent="Your saved answer could not be confirmed. Retry it when the connection is available.";}
-      finally{busy=false;}
+      } catch {
+        // Keep the original request and client_id for Retry unless the
+        // observer already confirmed it.
+        draft.failed=!!pendingAnswer();
+      } finally {
+        draft.busy=false;
+      }
+      if (!pendingAnswer()) {
+        draft.editing=false;
+        draft.selected.clear();
+        draft.text="";
+        draft.other=false;
+      }
+      applyReceipt(result?.question);
+      for (const current of document.querySelectorAll(`[data-question-id="${CSS.escape(q.id)}"]`)) {
+        if (current !== card) views.get(current)?.(result?.question);
+      }
+      document.dispatchEvent(new Event("richos-questions-changed"));
     }
     card.addEventListener("keydown",event=>{
       if(event.key==="Escape"){event.preventDefault();event.stopPropagation();document.getElementById("input")?.focus();}

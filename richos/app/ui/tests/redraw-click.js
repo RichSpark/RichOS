@@ -132,6 +132,140 @@ async function run() {
     assertEqual(painted, [true,true,true], "stream visible, final received and final visible without another click");
   }
 
+  for (const placement of ["inline","side"]) {
+    for (const mode of ["click","Return","change","delivered","lost receipt"]) {
+      await check("late save after answer echo: " + placement + " " + mode, async page => {
+        await mountQuestion(page, false, placement);
+        const card = page.locator('[data-question-id="when"]');
+        if (mode === "change") {
+          await card.getByRole("button",{name:/Today/}).press("Enter");
+          await card.getByRole("button",{name:"Change answer"}).press("Enter");
+        }
+        await page.evaluate(() => {
+          window.senderCard = document.querySelector('[data-question-id="when"]');
+          const invoke = RichBridge.invoke.bind(RichBridge);
+          RichBridge.invoke = async (cmd,args) => {
+            const result = await invoke(cmd,args);
+            if (cmd !== "answer_question") return result;
+            window.receipt = result;
+            return new Promise((resolve,reject) => {
+              window.confirmSave = lost => lost ? reject(new Error("Lost receipt")) : resolve(result);
+            });
+          };
+        });
+        const label = mode === "change" ? "Friday" : "Today";
+        const button = card.getByRole("button",{name:new RegExp(label)});
+        if (mode === "Return") await button.press("Enter");
+        else await button.click();
+        await page.waitForFunction(() => !!window.confirmSave);
+        const observed = await page.evaluate(async ({label,mode}) => {
+          const api = window.__RICHOS_MOCK__;
+          const frames = async () => { await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); };
+          const item = timelineModel.items.get("ask-when");
+          const question = structuredClone(receipt.question);
+          if (mode === "delivered") question.delivered = true;
+          api.emit("rich://question-upserted", {...item,question});
+          await frames();
+          const current = () => document.querySelector('[data-question-id="when"]');
+          const replaced = !senderCard.isConnected;
+          const echoed = !!current().querySelector(".ask-answer");
+          confirmSave(mode === "lost receipt");
+          await frames();
+          const key = "richos-question-answer:when";
+          return {replaced, echoed, cleared:!localStorage.getItem(key), answer:current().querySelector(".ask-answer")?.textContent.includes(label) || false,
+            retry:current().innerText.includes("Retry saved answer"), state:current().dataset.state, sends:answers.length};
+        }, {label,mode});
+        assertEqual(observed, {replaced:true,echoed:true,cleared:true,answer:true,retry:false,state:"answered",sends:mode==="change"?2:1},
+          "receipt reaches the current card");
+        if (mode === "delivered") assert((await card.innerText()).includes("Rich has your answer"), "late receipt cannot undo delivery");
+        await checkResult(page);
+      });
+    }
+  }
+
+  for (const failure of [false,true]) {
+    await check("late save after a reply step" + (failure ? " retries the identical answer" : ""), async page => {
+      await mountQuestion(page, false, "inline");
+      await page.evaluate(() => {
+        window.attempts = [];
+        const invoke = RichBridge.invoke.bind(RichBridge);
+        RichBridge.invoke = (cmd,args) => {
+          if (cmd !== "answer_question") return invoke(cmd,args);
+          attempts.push(structuredClone(args));
+          if (attempts.length > 1) return invoke(cmd,args);
+          return new Promise((resolve,reject) => {
+            window.releaseAnswer = fail => fail ? reject(new Error("offline")) : resolve(invoke(cmd,args));
+          });
+        };
+      });
+      const card = page.locator('[data-question-id="when"]');
+      const sender = await card.elementHandle();
+      await card.getByRole("button",{name:/Today/}).click();
+      await page.waitForFunction(() => !!window.releaseAnswer);
+      await page.focus("#input");
+      await page.evaluate(() => window.__RICHOS_MOCK__.emit("rich://activity-upserted",
+        {...window.reply,id:"step",kind:"activity",summary:"Reading a file"}));
+      await page.waitForFunction(node => !node.isConnected, sender);
+      const retry = card.getByRole("button",{name:"Retry saved answer"});
+      const earlyRetry = await retry.count();
+      await page.evaluate(async fail => {
+        releaseAnswer(fail);
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+      },failure);
+      if (failure) {
+        assert((await card.innerText()).includes("could not be confirmed"), "failure is visible on the replacement");
+        await retry.click();
+        assert(await page.evaluate(() => attempts.length===2 && JSON.stringify(attempts[0])===JSON.stringify(attempts[1])),
+          "Retry uses the same submission ID and payload");
+      }
+      assertEqual([earlyRetry,await retry.count(),await card.locator(".ask-answer").count(),
+        await page.evaluate(() => answers.length)], [0,0,1,1], "no premature Retry and exactly one confirmed answer");
+      await checkResult(page);
+    });
+  }
+
+  for (const mode of ["click","Return","failure"]) {
+    await check("late save after a Git name card refresh: " + mode, async page => {
+      await mountQuestion(page, true);
+      await page.evaluate(() => {
+        const invoke = RichBridge.invoke.bind(RichBridge);
+        RichBridge.invoke = (cmd,args) => {
+          if (cmd !== "git_name_save" && cmd !== "git_name_use_richos") return invoke(cmd,args);
+          return new Promise((resolve,reject) => {
+            window.releaseGit = fail => fail ? reject("offline") : resolve({});
+          });
+        };
+      });
+      const card = page.locator("#git-name-card");
+      const sender = await card.elementHandle();
+      if (mode === "click") await page.click("#git-name-skip");
+      else {
+        await page.fill("#git-name-email","dana@example.com");
+        await page.keyboard.press("Enter");
+      }
+      await page.waitForFunction(() => !!window.releaseGit);
+      await page.focus("#input");
+      await page.evaluate(() => {
+        const item = timelineModel.items.get("git-name");
+        window.__RICHOS_MOCK__.emit("rich://git-name", structuredClone(item));
+      });
+      await page.waitForFunction(node => !node.isConnected, sender);
+      const visible = await page.evaluate(async mode => {
+        releaseGit(mode === "failure");
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        const card = document.getElementById("git-name-card");
+        return mode === "failure" ? card.querySelector("#git-name-save")?.textContent === "Try again" &&
+          !card.querySelector("#git-name-save").disabled && !!card.querySelector(".tg-problem")
+          : card.dataset.state === "answered" && card.innerText.includes(mode === "click" ? "RichOS" : "dana@example.com");
+      },mode);
+      assert(visible, "the current Git name card reflects the save result");
+      assertEqual(await page.evaluate(() => document.activeElement.id), "input", "the late Git save leaves the composer focused");
+      if (mode !== "failure") await checkResult(page);
+    }, {gitName:"ask"});
+  }
+
   for (const placement of ["inline", "side"]) {
     for (const mode of ["typing", "arrows", "Escape", "handoff"]) {
       await check(placement + " card keeps an answer edit through a step: " + mode, async page => {
