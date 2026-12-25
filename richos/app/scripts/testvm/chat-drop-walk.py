@@ -135,6 +135,18 @@ JSON.stringify(points)"""))
                 self.mouse(point, point, flags=["--as-is"] + (["--cmd"] if i else []))
         return self.mouse(self.points[files[0]], target, flags=["--as-is"])
 
+    def check_title(self, label):
+        # A late launch restore can change the destination during the walk.
+        # Match the header in the main pane of the standard guest, never a
+        # sidebar row, the "New chat in Acme" button or the composer hint.
+        matches = self.nodes("--value", self.expected_title)
+        header = [n for n in matches if n["x"] > 490 and 100 <= n["y"] < 170]
+        if not header:
+            self.facts[label + "-title-matches"] = matches
+            raise rail.StepFailed(f"{label}: no {self.expected_title!r} in the chat header")
+        self.facts[label + "-title"] = self.expected_title
+        self.facts[label + "-header"] = [header[0]["x"], header[0]["y"]]
+
     def leave(self, label):
         x, y = self.center("input")
         point = self.points["Brief.txt"]
@@ -180,6 +192,7 @@ end tell''')
         self.facts[source + "-offers"] = self.remote("osascript -l JavaScript -e " + shlex.quote(
             'ObjC.import("AppKit"); JSON.stringify(ObjC.deepUnwrap($.NSPasteboard.pasteboardWithName($.NSPasteboardNameDrag).types))'))
 
+        self.check_title(source)
         self.facts[source] = self.tray()
         print(source, self.facts[source], flush=True)
         self.save()
@@ -199,6 +212,7 @@ end tell''')
             if actual == sorted(files) or time.monotonic() > end:
                 break
         self.shot(label + ".png")
+        self.check_title(label)
         if actual != sorted(files):
             self.facts[label + "-buttons"] = self.nodes("--role", "AXButton", "--title", "Remove", "--contains")
         self.facts[label] = actual
@@ -266,6 +280,8 @@ def main():
                 walk.ready()
                 if not walk.nodes("--value", "New chat in Acme", "--contains"):
                     raise rail.StepFailed("new chat did not open")
+            walk.expected_title = "New chat" if window == "rebuilt" else walk.facts["thread_title"]
+            walk.check_title(window + "-start")
             walk.facts["launches"] = walk.launches()
             if a.cases:
                 walk.run_cases(window)
