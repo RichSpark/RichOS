@@ -431,7 +431,7 @@ async function main() {
       [rustSentenceAfter(desk, "A message can carry at most"), "A message can carry at most {} files."],
       [rustSentenceAfter(mac, "That drop is no longer available."), "That drop is no longer available. Drop the file again."],
       [macArm("Attached on this Mac ("), "Attached on this Mac ({count}, saved by RichOS):"],
-      [rustSentenceAfter(mac, "Folders on this Mac ("), "Folders on this Mac ({count}, not copied; read them where they are):"],
+      [rustSentenceAfter(mac.slice(mac.indexOf("fn describe_folders(")), "Folders on this Mac ("), "Folders on this Mac ({count}, not copied; read them where they are):"],
     ];
     for (const [rust, expected] of pairs) assertEqual(rust, expected, "the Rust sentence moved; update the preview with it");
     for (const s of pairs.slice(0, 3).map((p) => p[1])) assert(mock.includes(JSON.stringify(s)), "mock.js does not carry: " + s);
