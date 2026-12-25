@@ -87,10 +87,12 @@ def plan_problems(path):
     return bad
 
 
-def running(line):
-    """Whether the line about the team's work ("1 done, 2 team jobs, 1 assignment running") names any that
-    still runs. "done" and "team jobs" only count what has been: they stay after the result."""
-    return any(part.strip() and not re.fullmatch(r'\d+ (done|team jobs?)', part.strip()) for part in line.split(CHIP)[0].split(','))
+def running(line, reported):
+    """Whether the line about the team's work ("1 done, 2 team jobs, 1 assignment running") names any that is not over.
+    "done" and "team jobs" stay after the result; before it "1 team job" is all the line says while
+    the finished work is being reviewed, so without a report (REPORTED) every line means work."""
+    parts = [part.strip() for part in line.split(CHIP)[0].split(',') if part.strip()]
+    return bool(parts) and (not reported or any(not re.fullmatch(r'\d+ (done|team jobs?)', part) for part in parts))
 
 
 def last_words(reply):
@@ -112,11 +114,17 @@ class OneAnswerWalk(live.LivePressWalk):
         return sum(r.get('event') == 'PromptReceived' and r.get('thread_id') == thread and r.get('source') == 'agent'
                    and bool(conversation.turn_record(rows, r['turn_id'])['reply'].strip()) for r in rows)
 
-    def busy(self):
+    def busy(self, reported):
         rows = self.ledger_rows()
         notices = conversation.notice_turns(rows)
         return any(t['open'] and tid not in notices for tid, t in conversation.turn_states(rows).items()) or \
-            any(running(str(n.get('title') or n.get('desc') or '')) for n in self.nodes('--title', CHIP, '--contains'))
+            any(running(str(n.get('title') or n.get('desc') or ''), reported) for n in self.nodes('--title', CHIP, '--contains'))
+
+    def routed(self, turns):
+        """What the sorting step decided about TURNS, from Claude's own records in the guest."""
+        text = guest(self.vm, "grep -rhoE '[{][^{}]*execution_routing[^{}]*[}]' %s || true" % shlex.quote(self.home + '/.claude/projects'), 60)
+        found = [json.loads(s) for s in {line.replace('\\"', '"') for line in text.splitlines()}]
+        return [r for r in found if str(r.get('instruction_ledger_ref')).rsplit(':', 1)[-1] in turns]
 
     def name_question(self):
         """RichOS's one question before the team's first save, which name goes on it, answered as a user may."""
@@ -195,7 +203,7 @@ class OneAnswerWalk(live.LivePressWalk):
             if work:
                 self.name_question()
                 self.team_question()
-            if self.busy():
+            if self.busy(self.reports(thread) or not work):
                 quiet = now
             if settled(now - quiet, work and self.reports(thread), work, self.a.watch):
                 break
@@ -212,6 +220,8 @@ class OneAnswerWalk(live.LivePressWalk):
         reports = self.reports(thread)
         if work and not reports:
             print('%s: no report from the team came back' % name, flush=True)
+            if any(r.get('owner') == 'stu' for r in self.routed(turns)):
+                self.problems.append('%s: it was handed to Stu and no result came back' % name)
         self.records.append({'name': name, 'thread': thread, 'turns': turns, 'reports': reports, 'watched_s': round(time.monotonic() - began, 1)})
         print('%s: %d messages, %d reports, %d s' % (name, len(messages), reports, time.monotonic() - began), flush=True)
 
