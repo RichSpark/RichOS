@@ -1980,7 +1980,7 @@ function startNewThreadFlow() {
   if (launchSendsHeld.length) launchSendStatus = "waiting for company";
   openEntityPicker((entityId) => showEntityView(entityId, "new"), {
     onCancel: cancelLaunchSends,
-    keepComposer: launchNeedsCompany && (launchSendsHeld.length > 0 || document.activeElement === inputEl),
+    keepComposer: launchNeedsCompany && (launchSendsHeld.length > 0 || inputEl.value.length > 0),
   });
 }
 

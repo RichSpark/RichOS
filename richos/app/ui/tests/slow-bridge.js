@@ -1062,7 +1062,7 @@ async function main() {
   // A company with existing chats has no active thread on a fresh process launch.
   const companyCases = ["typing space", "typing return", "held space", "held return", "overview", "search company", "overlap"];
   for (const scenario of [
-    "sole", "pick", "cancel", "restore", "creating", "wrong company", "hand choice", "after", ...companyCases,
+    "empty composer", "sole", "pick", "cancel", "restore", "creating", "wrong company", "hand choice", "after", ...companyCases,
   ]) {
     await run.check("first Send on relaunch: " + scenario, async () => {
       const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
@@ -1115,6 +1115,23 @@ async function main() {
         await page.goto(APP);
         await leaveSplash(page);
         await page.waitForSelector("#home-enter");
+        if (scenario === "empty composer") {
+          // Let startup finish on Home, then enter without typing or sending.
+          await page.evaluate(() => window.finishBoot());
+          await page.waitForFunction(() => launchLanded);
+          await page.keyboard.press("Enter");
+          await page.waitForSelector("#entity-picker");
+          const rows = page.locator("#entity-picker .picker-item");
+          assert(await rows.first().evaluate(b => b === document.activeElement), "the first company has focus");
+          const company = await rows.nth(1).getAttribute("data-company");
+          await page.keyboard.press("ArrowDown");
+          await page.keyboard.press("Enter");
+          await page.waitForSelector("#entity-view:not([hidden])");
+          assertEqual(await page.evaluate(() => draftEntityId), company, "Return chose the second company");
+          assertEqual(await page.evaluate(() => launchLog.sends), [], "choosing a company did not send a message");
+          assertEqual(errors, [], "no page errors");
+          return "ArrowDown and Return chose the second company";
+        }
         await page.keyboard.press("Enter");
         await page.waitForSelector("#input");
         const submit = async (text, file) => {
@@ -1260,6 +1277,8 @@ async function main() {
             await page.keyboard.press("Escape");
             assertEqual(await page.inputValue("#input"), "first\n\nsecond\n\nstill typing", "cancel returns all words");
             await page.waitForSelector("text=Canceled. Nothing was sent.");
+            // Cancellation updates the notice synchronously and schedules the timeline paint.
+            await page.waitForSelector(".tl-user.is-pending", { state: "detached" });
             assertEqual(await page.locator(".tl-user-text").count(), 0, "no false sent bubbles");
             assertEqual(await page.evaluate(() => window.RichAttachments.forSend().names), ["first.pdf", "second.pdf"], "files returned");
             assertEqual(await log(), { creates: [], sends: [], files: [] }, "cancel sent nothing");
