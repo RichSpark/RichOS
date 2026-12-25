@@ -186,6 +186,15 @@ with tempfile.TemporaryDirectory() as tmp:
           said['handle'] == [90, 60] and said['selected_pixels'] > 10000, said)
     check('too few pictures say nothing', live.held_pictures(tmp, 6000, 8000) == {'selected_pixels': None, 'handle': None})
 
+with tempfile.TemporaryDirectory() as tmp:
+    for name, marked in ((900, False), (1000, False), (1080, True), (1160, True)):
+        px = bytearray(bytes((226, 217, 196)) * (300 * 60))
+        for y in range(25, 35) if marked else ():
+            px[(y * 300 + 170) * 3:(y * 300 + 180) * 3] = bytes((122, 90, 20)) * 10
+        live.qaimg.save(glance.qaimg.Img(300, 60, px), tmp + '/%d.png' % name)
+    click = lambda down, up: live.mark_at_click(tmp, (150, 20, 290, 45), down, up)['there']  # noqa: E731
+    check('a click counts when "Working" was there before the button came up, not when it came later or long before', click(1050, 1170)
+          and not click(1010, 1130) and not click(1600, 1720))
 W, H, BOX = 700, 500, (200, 150, 300, 160)
 
 

@@ -40,10 +40,13 @@ for name, bad, word in (('no JSON', '{', 'cannot be read'), ('empty', [], 'non-e
 check('a quick answer is watched for the whole time', not walk.settled(39, 0, False, 40) and walk.settled(40, 0, False, 40))
 check('work without a report is given longer than work with one', walk.settled(40, 1, True, 40) and not walk.settled(60, 0, True, 40)
       and walk.settled(90, 0, True, 40))
+check('the words looked for on screen are plain ones from the end', walk.last_words('It is **done**.\n\n| a | b |\n\nPlease confirm the price before you book, OK?')
+      == 'Please confirm the price before you book' and walk.last_words('52') is None and walk.last_words('See `a-long-file-name.md`.') is None)
+end = walk.CHIP
+check('what the team has finished does not keep the walk waiting, what still runs does', not walk.running('1 done, 3 team jobs' + end)
+      and walk.running('1 team job, 1 assignment starting' + end) and walk.running('1 working' + end) and walk.running('1 waiting for you' + end))
 r = subprocess.run([sys.executable, '-B', str(ROOT / 'one-answer-walk.py'), 'vm', '--out', '/nowhere'], capture_output=True, text=True)
 check('nothing to ask is refused before a guest is touched', r.returncode == 2 and '--sums or --plan' in r.stderr, r)
-check('the clicks at "Working" all fall within 0.1 s of the message', {on for on, _ in walk.live.WORKING_MOMENTS} == {'prompt'}
-      and max(d for _, d in walk.live.WORKING_MOMENTS) <= 0.1)
 r = subprocess.run([sys.executable, '-B', str(ROOT / 'live-press-walk.py'), 'vm', '--out', '/nowhere', '--steps', 'nothing'], capture_output=True, text=True)
 check('live-press-walk names its new steps', 'new-working' in r.stderr and 'strip' in r.stderr, r.stderr)
 print('one-answer-walk.test.py: %d failed' % len(failures))

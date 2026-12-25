@@ -18,8 +18,9 @@ STEPS
   new-plain      --clicks (10) clicks on "New chat" beside the company. Each must show one empty
                  new chat, and the next message must be the first of a chat of its own
   new-pinned     the same with a pinned chat above, which is the one that is working
-  new-working    the same as new-plain, each click as the message is received and its chat's row turns to
-                 "Working" (0 to 0.1 s after it)
+  new-working    the same as new-plain, each click as its chat's row turns to "Working". A click counts only
+                 when the pictures of the sidebar show the mark there before the button came up, and the
+                 row without it at most half a second before the button went down; they are kept
   new-technical  the same in Technical view, where a working chat's row grows a line
   others         one click each, three times, on: another chat in the list, a chat's actions, Output, a
                  file's actions in it, Settings, Add another Claude account and its Cancel and a call under
@@ -77,7 +78,7 @@ ON_TIME_MS = 50  # a press later than this after its moment is made and judged, 
 # screen several times within about a second (the row, the title, the files), its start at once.
 MOMENTS = [('completed', 0.0), ('prompt', 0.0), ('completed', 1.0), ('prompt', 0.1), ('completed', 0.3),
            ('prompt', 0.3), ('completed', 0.05), ('prompt', 0.6), ('completed', 0.7), ('prompt', 0.03)]
-WORKING_MOMENTS = [('prompt', d) for d in (0.0, 0.03, 0.05, 0.1)]
+WORKING_MOMENTS = [('prompt', d) for d in (0.05, 0.1, 0.0, 0.15)]
 
 
 def load(name, file):
@@ -137,6 +138,24 @@ def big_changes(folder, least=100):
                 times.append(int(path.stem))
         before = now
     return times
+
+
+def mark_at_click(folder, box, down, up):
+    """Whether the "Working" mark stood in a chat's row as the button was pressed: the last picture without its
+    gold sign, the first with it and what that says about a click from DOWN to UP. FOLDER holds pictures
+    named by the instant they were begun, so one was taken by the time the next began. BOX is the
+    row's right half within them."""
+    before = seen = by = None
+    names = sorted(Path(folder).glob('*.png'), key=lambda f: int(f.stem))
+    for n, path in enumerate(names):
+        picture = qaimg.load(str(path))
+        gold = sum(p[0] - p[2] > 55 for p in (picture.at(x, y) for y in range(box[1], box[3]) for x in range(box[0], box[2])))
+        if gold >= 15:
+            seen, by = int(path.stem), int(names[n + 1].stem) if n + 1 < len(names) else None
+            break
+        before = int(path.stem)
+    there = None not in (before, seen, by) and by <= up and before >= down - 500
+    return {'without_ms': before, 'seen_ms': seen, 'seen_by_ms': by, 'there': there}
 
 
 def mark_times(changes, prompt, completed):
@@ -398,14 +417,27 @@ class LivePressWalk(conversation.ConversationWalk):
         while counted < self.a.clicks:
             on, delay = moments[counted % len(moments)]
             tries += 1
-            if tries > self.a.clicks + 8:
+            if tries > self.a.clicks + (20 if kind == 'working' else 8):
                 raise StepFailed('%d of %d clicks on time in %d tries' % (counted, self.a.clicks, tries - 1))
             if pinned:
                 self.open_chat(pinned)
             sent, text = self.clock(), self.sum()
-            out = self.arm([self.plus()], on, delay, message=text, since=sent)
+            place, extra = None, ()
+            if kind == 'working':
+                place = self.nodes('--title', 'New chat', '--role', 'AXButton', '--first')[0]
+                corner = round(place['x']) - 20, round(place['y']) - 50
+                extra = '--region', '%d,%d,%d,%d' % (*corner, place['w'] + 30, 150)
+            out = self.arm([self.plus()], on, delay, *extra, message=text, since=sent)
             self.send(text)
-            row = self.judged(out, 'new-' + kind, (on, delay), self.new_open, self.new_wrong)
+            row = self.judged(out, 'new-' + kind, (on, delay), self.new_open, self.new_wrong, keep=kind == 'working')
+            if place:
+                left, top = round(place['x']) - corner[0], round(place['y']) - corner[1]
+                row['mark'] = mark_at_click(self.out / row['frames_kept'], (left + round(place['w'] / 2), top + 3, left + round(place['w']), top + round(place['h']) - 3),
+                                            row['down_ms'], row['up_ms'])
+                row['on_time'] = row['on_time'] and row['mark']['there']
+                (self.out / 'presses.json').write_text(json.dumps(self.presses, indent=2) + '\n')
+                print('  "Working" seen %s ms after the button went down%s' % (
+                    row['mark']['seen_ms'] and row['mark']['seen_ms'] - row['down_ms'], '' if row['on_time'] else ': NOT COUNTED'), flush=True)
             counted += row['on_time']
             if not row['acted']:
                 self.open_new()

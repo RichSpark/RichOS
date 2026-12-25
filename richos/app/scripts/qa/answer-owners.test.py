@@ -78,8 +78,18 @@ code, said, err = run(added, {'a': 'rich', 'q': 'rich'}, '--sums')
 check('a sum answered in the middle of a longer answer counts once', code == 0, (code, said, err))
 code, said, err = run(added, {}, '--json')
 check('a message added while he works is answered in that session', json.loads(said)[0]['items'][-1]['session'] == 's-one', said)
-hits = tool.sums([{'items': [{'message': ASK, 'at_ms': 1, 'routing': None}, {'answer': '152', 'at_ms': 2}, {'answer': '52.5', 'at_ms': 3}, {'answer': 'That is 52.', 'at_ms': 4}]}])
-check('152 and 52.5 are not 52', hits[0][2] == 1, hits)
+own = lambda text: {'answer': text, 'from': 'own turn'}  # noqa: E731
+report = lambda text, answer: {'answer': answer, 'from': 'stu', 'report': text}  # noqa: E731
+ask = {'message': ASK, 'routing': None}
+times = lambda *items: [q[2] for q in tool.sums([{'items': list(items)}])]  # noqa: E731
+check('152 and 52.5 are not 52', times(ask, own('152')) == [0] and times(ask, own('52.5')) == [0] and times(ask, own('That is 52.')) == [1])
+check('a price of 52 dollars in another job\'s result is no second answer', times(ask, own('52'), report('Freight is ready.', 'Take Northgate at $52.')) == [1])
+check('the same sum asked twice is answered once each', times(ask, own('52'), ask, own('52')) == [1, 1])
+check('a result that names the sum, or is only the number, is its second answer', times(ask, own('52'), report('26 + 26 is 52', 'It is 52.')) == [2]
+      and times(ask, own('52'), report('done', '**52**')) == [2])
+check('of two equal sums the later one gets the late answer', times(ask, own('52'), ask, own('52'), report('26 plus 26', '52')) == [1, 2])
+found = [{'items': [ask, {**own('52'), 'models': ['claude-opus-5-6']}, {**own('Hello'), 'models': ['claude-sonnet-5-5']}, {**own('Bye'), 'models': []}]}]
+check('each answer is held to the model asked for, and one without a record is named', len(tool.other_models(found, 'opus')) == 2, tool.other_models(found, 'opus'))
 with tempfile.TemporaryDirectory() as tmp:
     r = subprocess.run([sys.executable, '-B', str(TOOL), tmp], capture_output=True, text=True)
     check('missing records are refused', r.returncode == 2 and 'holds no ledger' in r.stderr, r)

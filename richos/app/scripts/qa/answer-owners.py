@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """answer-owners.py - who took each message, who answered it and how often, from a walk's own records.
 
-  answer-owners.py OUT_DIR [--json] [--sums]
+  answer-owners.py OUT_DIR [--json] [--sums] [--model opus]
 
 OUT_DIR is a walk's --out: it holds ledger.jsonl (the app's conversation-ledger.jsonl) and
 native-projects/ (Claude Code's own records). For every conversation, in order:
@@ -131,20 +131,43 @@ def conversations(rows, routing, sessions):
     return out
 
 
+def numbers(text, right):
+    """How many short paragraphs of TEXT carry the number RIGHT."""
+    return sum(len(part) < 120 and re.search(r'(?<![\d.,])%s(?![\d]|[.,]\d)' % right, part) is not None for part in text.split('\n\n'))
+
+
 def sums(found):
-    """[(question, right number, how often the user read it, owner)] for each sum asked. Each
-    short paragraph with the number is an answer; one in a report the user never saw is not."""
+    """[(question, right number, how often the user read its answer, owner)] for each sum asked. An
+    answer belongs to the question whose turn it came in; one that was added while Rich worked and has
+    no words of its own takes the next own turn's. An answer to a report belongs to the sum when the report
+    names it ("26 plus 26", "26 + 26") or the answer is nothing but the number; of two equal
+    questions the later one before the report. So a freight price of 52 dollars is no answer to a sum."""
     out = []
     for c in found:
-        answers = [i for i in c['items'] if 'answer' in i]
-        for item in c['items']:
-            hit = SUM.search(item.get('message') or '')
-            if hit:
+        asked, items = [], c['items']
+        for n, item in enumerate(items):
+            if 'message' in item:
+                hit = SUM.search(item['message'] or '')
+                if not hit:
+                    continue
+                own = next((i for i in items[n + 1:] if 'answer' in i and i['from'] == 'own turn' and i['answer']), None)
                 right = str(int(hit[1]) + int(hit[2]))
-                times = sum(len(part) < 120 and re.search(r'(?<![\d.,])%s(?![\d]|[.,]\d)' % right, part) is not None
-                            for a in answers if a['at_ms'] and a['at_ms'] >= item['at_ms'] for part in a['answer'].split('\n\n'))
-                out.append((item['message'], right, times, (item['routing'] or {}).get('owner') or 'none on record'))
+                asked.append({'message': item['message'], 'pair': hit.groups(), 'right': right, 'times': numbers(own['answer'], right) if own else 0,
+                              'owner': (item['routing'] or {}).get('owner') or 'none on record'})
+            elif item['from'] != 'own turn':
+                for q in reversed(asked):
+                    named = re.search(r'(?<!\d)%s\s*(?:plus|\+)\s*%s(?!\d)' % q['pair'], item['report'] or '')
+                    if numbers(item['answer'], q['right']) and (named or item['answer'].strip(' .*') == q['right']):
+                        q['times'] += numbers(item['answer'], q['right'])
+                        break
+        out += [(q['message'], q['right'], q['times'], q['owner']) for q in asked]
     return out
+
+
+def other_models(found, model):
+    """The answers the user read that MODEL did not write, or that no record names a model for."""
+    return ['"%s" (%s)' % (i['answer'][:60], ', '.join(i['models']) or 'no model on record') for c in found for i in c['items']
+            if i.get('answer') and (not i['models'] or any(model not in m.split('-') for m in i['models']))]
 
 
 def main(argv=None):
@@ -152,6 +175,7 @@ def main(argv=None):
     p.add_argument('out', type=Path)
     p.add_argument('--json', action='store_true')
     p.add_argument('--sums', action='store_true')
+    p.add_argument('--model', help='exit 1 unless this model (opus, fable) wrote every answer the user read')
     a = p.parse_args(argv)
     ledger, folder = a.out / 'ledger.jsonl', a.out / 'native-projects'
     if not ledger.is_file() or not folder.is_dir():
@@ -161,6 +185,12 @@ def main(argv=None):
     if not any('message' in i for c in found for i in c['items']):
         print('answer-owners: no message is on record', file=sys.stderr)
         return 2
+    if a.model:
+        wrong = other_models(found, a.model)
+        print('answers by another model than %s: %d' % (a.model, len(wrong)))
+        for w in wrong:
+            print('NOT %s: %s' % (a.model.upper(), w))
+        return 1 if wrong else 0
     counted = sums(found)
     if a.json:
         print(json.dumps(found, indent=1))

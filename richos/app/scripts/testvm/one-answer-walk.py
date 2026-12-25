@@ -32,6 +32,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -54,6 +55,7 @@ live = load('live_press_walk', HERE / 'live-press-walk.py')
 owners = load('answer_owners', HERE.parent / 'qa' / 'answer-owners.py')
 conversation, adopt_walk, StepFailed, ERRORS = live.conversation, live.adopt_walk, live.StepFailed, live.ERRORS
 CHIP = '. Open the work summary.'  # how the line about running work ends (ui/main.js renderDrillChip)
+NAME_ANSWER = 'RichOS” instead'
 NO_REPORT_S = 90
 
 
@@ -83,6 +85,19 @@ def plan_problems(path):
     return bad
 
 
+def running(line):
+    """Whether the line about the team's work ("1 done, 2 team jobs, 1 assignment running") names any that
+    still runs. "done" and "team jobs" only count what has been: they stay after the result."""
+    return any(part.strip() and not re.fullmatch(r'\d+ (done|team jobs?)', part.strip()) for part in line.split(CHIP)[0].split(','))
+
+
+def last_words(reply):
+    """A stretch of at most 40 plain characters near the end of REPLY, as the screen shows it: nothing that Markdown,
+    a comma the app takes out or a quotation mark could change; None when there is none."""
+    runs = re.findall(r"[A-Za-z0-9 ]{12,}", ' '.join(re.sub(r'`[^`]*`|\|[^\n]*\|', '|', reply).split()))
+    return runs[-1].strip()[:40].strip() if runs else None
+
+
 def settled(quiet_s, reported, work, watch):
     """Whether a conversation that has been quiet for QUIET_S seconds is over."""
     return quiet_s >= (watch if reported or not work else max(watch, NO_REPORT_S))
@@ -99,7 +114,50 @@ class OneAnswerWalk(live.LivePressWalk):
         rows = self.ledger_rows()
         notices = conversation.notice_turns(rows)
         return any(t['open'] and tid not in notices for tid, t in conversation.turn_states(rows).items()) or \
-            self.shown('--title', CHIP, '--contains')
+            any(running(str(n.get('title') or n.get('desc') or '')) for n in self.nodes('--title', CHIP, '--contains'))
+
+    def name_question(self):
+        """RichOS's one question before the team's first save, which name goes on it, answered as a user may."""
+        if self.shown('--title', NAME_ANSWER, '--contains'):
+            self.shot('name-question.png')
+            if self.a.name_answer == 'return':
+                for field, text in (('Name', 'Dana Whitfield'), ('Email', 'dana@example.invalid')):
+                    self.type_into(text, '--role', 'AXTextField', '--title', field)
+                self.shot('name-typed.png')
+                self.key(live.RETURN_KEY)
+            else:
+                self.pressed(self.arm([self.point('--title', NAME_ANSWER, '--contains')], 'now'))
+            print('answered RichOS\'s question about the name on saved work by %s at %d' % (
+                'typing it and Return' if self.a.name_answer == 'return' else 'a real click on "Use RichOS instead"', self.clock()), flush=True)
+            time.sleep(2)
+            self.shot('name-answered.png')
+            print('  focus now: ' + self.focus(), flush=True)
+
+    def focus(self):
+        """What the keyboard focus is on, in the app's own words."""
+        said = subprocess.run([str(HERE / 'ax.sh'), self.vm, 'tell application "System Events" to tell process "richos-tauri"\n'
+                               'set f to value of attribute "AXFocusedUIElement"\nset said to value of attribute "AXRole" of f\n'
+                               'repeat with k in {"AXTitle", "AXDescription", "AXDOMIdentifier"}\ntry\n'
+                               'set said to said & " | " & (value of attribute k of f)\nend try\nend repeat\nreturn said\nend tell'],
+                              capture_output=True, text=True, timeout=60)
+        return ' '.join((said.stdout or said.stderr).split())[:300]
+
+    def on_screen_now(self, name, rows, thread):
+        """The last answer's end must be on screen by itself. When it is not, one real click into the message box,
+        and whether that brought it."""
+        turns = [r['turn_id'] for r in rows if r.get('event') == 'PromptReceived' and r.get('thread_id') == thread]
+        words = next((w for t in reversed(turns) if (w := last_words(conversation.turn_record(rows, t)['reply']))), None)
+        shown = lambda: self.shown('--value', words, '--contains')  # noqa: E731  (a tree cuts long values, a find does not)
+        if not words:
+            print('%s: the last answer holds no plain sentence to look for on screen' % name, flush=True)
+        elif not self.until(shown, 6):
+            print('%s: NOT on screen; focus: %s' % (name, self.focus()), flush=True)
+            self.pressed(self.arm([self.point('--role', 'AXTextArea', '--title', 'Message to Rich')], 'now'))
+            came = self.until(shown, 10)
+            self.shot(name + '-after-a-click.png')
+            self.problems.append('%s: the last answer was not on screen; after a click into the message box it %s' % (name, 'was' if came else 'still was not'))
+        else:
+            print('%s: the last answer is on screen' % name, flush=True)
 
     def talk(self, name, messages, work):
         self.open_new()
@@ -116,6 +174,8 @@ class OneAnswerWalk(live.LivePressWalk):
         while True:
             time.sleep(2)
             now = time.monotonic()
+            if work:
+                self.name_question()
             if self.busy():
                 quiet = now
             if settled(now - quiet, work and self.reports(thread), work, self.a.watch):
@@ -125,6 +185,7 @@ class OneAnswerWalk(live.LivePressWalk):
                 break
         self.shot(name + '.png')
         rows = self.ledger_rows()
+        self.on_screen_now(name, rows, thread)
         for text, turn in zip(messages, turns):
             record = conversation.turn_record(rows, turn)
             if record['state'] != 'completed' or not record['reply'].strip():
@@ -147,6 +208,8 @@ def main():
     p.add_argument('--model', choices=('opus', 'fable'))
     p.add_argument('--watch', type=float, default=40)
     p.add_argument('--within', type=float, default=900)
+    p.add_argument('--name-answer', choices=('click', 'return'), default='click', help="how RichOS's question about the name on saved work is answered: "
+                   'a real click on "Use RichOS instead", or a name and an email typed and Return')
     p.add_argument('--dark', action='store_true')
     p.add_argument('--check', type=Path, metavar='FILE')
     a = p.parse_args()
@@ -161,6 +224,7 @@ def main():
         p.error('; '.join(bad))
     a.memory, a.press_grace = False, 20
     walk, ok = OneAnswerWalk(a), True
+    planned = json.loads(a.plan.read_text()) if a.plan else []
     try:
         if a.file:  # there before the company is added, and recorded, as the app records a folder's files then
             guest(a.vm, 'mkdir -p ' + shlex.quote(walk.company))
@@ -172,10 +236,11 @@ def main():
             walk.press('Not now')
         if a.dark:
             walk.dark()
+        adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', HERE / 'turn-press.py', walk.tool], 60)
         if a.model:
             print('model: %s' % json.dumps(app_model.choose(walk, a.model, walk.reopen)), flush=True)
         talks = [('sum-%02d' % n, [walk.sum()], False) for n in range(1, a.sums + 1)]
-        talks += [(i['name'], i['say'], i['work']) for i in (json.loads(a.plan.read_text()) if a.plan else [])]
+        talks += [(i['name'], i['say'], i['work']) for i in planned]
         for name, messages, work in talks:
             try:
                 walk.talk(name, messages, work)
@@ -198,10 +263,11 @@ def main():
         reader = [sys.executable, '-B', str(HERE.parent / 'qa' / 'answer-owners.py'), str(a.out)]
         for extra, name in ((['--json'], 'answers.json'), ([], 'answers.txt')):
             (a.out / name).write_text(subprocess.run(reader + extra, capture_output=True, text=True).stdout)
-        if a.sums:
-            said = subprocess.run(reader + ['--sums'], capture_output=True, text=True)
-            print((said.stdout + said.stderr).strip(), flush=True)
-            ok = ok and not said.returncode
+        for wanted, extra in ((a.sums or any(owners.SUM.search(text) for i in planned for text in i['say']), ['--sums']), (a.model, ['--model', a.model])):
+            if wanted:
+                said = subprocess.run(reader + extra, capture_output=True, text=True)
+                print((said.stdout + said.stderr).strip(), flush=True)
+                ok = ok and not said.returncode
         try:
             quit_app(a.vm)
             print('RichOS quit', flush=True)
