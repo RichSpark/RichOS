@@ -499,6 +499,10 @@ pub async fn bug_report_write(app: AppHandle, answer: String, screen: bug::Scree
             }
         }
         if post == bug::Post::Bug {
+            if let Some(routing) = richos_core::recent_routing_timings() {
+                prompt.push_str("\n\nRecent message routing timings:\n");
+                prompt.push_str(&routing);
+            }
             if let Some(chat) = crate::chat_list::recent_diagnostics() {
                 prompt.push_str("\n\nRecent chat list and notification outcomes:\n");
                 prompt.push_str(&chat);

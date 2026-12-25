@@ -336,6 +336,7 @@ mod dictation_ready_tests {
 
 pub mod routing;
 mod request_classifier;
+pub use request_classifier::recent_routing_timings;
 mod thread_title;
 pub mod writing;
 

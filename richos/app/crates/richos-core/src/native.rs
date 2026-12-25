@@ -1454,6 +1454,7 @@ impl StallWatch {
 
 /// A live session to a native `claude` child.
 pub struct NativeClient {
+    classifier: Option<Arc<Mutex<crate::request_classifier::RequestClassifier>>>,
     stall_watch: Option<StallWatch>,
     search_endpoint: Option<crate::search_tools::LeaseEndpoint>,
     child: crate::owned_process::OwnedChild,
@@ -2698,7 +2699,16 @@ impl NativeClient {
         if let Some(state) = &reap_state {
             crate::lease_commands::LiveLeases::process().register(&session_id, state);
         }
+        // After preflight and process creation, overlap Haiku's warmup with
+        // Rich's initialize handshake. The client owns both from here, so a
+        // failed or canceled handshake also tears down the classifier.
+        let classifier = match (role, profile, skills) {
+            (LeaseRole::Conversation, Some(profile), Some(skills)) =>
+                Some(Arc::new(Mutex::new(crate::request_classifier::RequestClassifier::new(bin, profile, skills)))),
+            _ => None,
+        };
         let mut client = NativeClient {
+            classifier,
             stall_watch: None,
             search_endpoint,
             child: if reap_state.is_some() {
@@ -4812,7 +4822,6 @@ pub struct NativeCognition {
     /// lease's first turn, and cached for its life — see [`NativeCognition::ceo_thread_seat`].
     /// `None` means not yet asked, which is a different state from "asked, and no".
     ceo_thread_seats: Option<bool>,
-    classifier: Option<Arc<Mutex<crate::request_classifier::RequestClassifier>>>,
     prepared_scope: Option<ScopePreparation>,
     company_context: Option<String>,
     prepare_turn_supported: bool,
@@ -4840,7 +4849,7 @@ impl NativeCognition {
     pub fn start(claude_bin: &Path, engine_cwd: &Path, doctrine: &Path, skills: &Path) -> Result<Self, NativeError> {
         let client = NativeClient::spawn(claude_bin, engine_cwd, doctrine, skills)?;
         let session_id = client.session_id().to_string();
-        Ok(NativeCognition { client, session_id, onboarding_scope: None, assignments_scope: None, status_scope: None, continuity: None, continuity_tools_scope: None, work_binding: None, engine_profile: None, role: LeaseRole::Conversation, ceo_thread_seats: None, classifier: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None })
+        Ok(NativeCognition { client, session_id, onboarding_scope: None, assignments_scope: None, status_scope: None, continuity: None, continuity_tools_scope: None, work_binding: None, engine_profile: None, role: LeaseRole::Conversation, ceo_thread_seats: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None })
     }
     /// A chat lease with app-owned, company-scoped persistence tools. The scope is
     /// supplied by the spine before priming, never selected by the model. The host
@@ -4856,7 +4865,7 @@ impl NativeCognition {
         let status = scopes.join(format!("{identity}-status.json"));
         let client = NativeClient::spawn_with_tools(bin, cwd, Some((&doctrine, skills)), Some((executable, &scope, &assignments, &status)), None, None, None, control, LeaseRole::Conversation)?;
         let session_id = client.session_id().to_string();
-        Ok(Self { client, session_id, onboarding_scope: Some(scope), assignments_scope: Some(assignments), status_scope: Some(status), continuity: None, continuity_tools_scope: None, work_binding: None, engine_profile: None, role: LeaseRole::Conversation, ceo_thread_seats: None, classifier: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None })
+        Ok(Self { client, session_id, onboarding_scope: Some(scope), assignments_scope: Some(assignments), status_scope: Some(status), continuity: None, continuity_tools_scope: None, work_binding: None, engine_profile: None, role: LeaseRole::Conversation, ceo_thread_seats: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None })
     }
     pub fn start_with_continuity(bin: &Path, cwd: &Path, config_dir: &Path, skills: &Path,
         executable: &Path, bridge: crate::ecs::EcsBridge,
@@ -4875,7 +4884,7 @@ impl NativeCognition {
         let client = NativeClient::spawn_with_tools(bin, cwd, Some((&doctrine, skills)),
             Some((executable, &scope, &assignments, &status)), Some((&bridge, &continuity_scope)), Some(continuity_tools.as_path()), None, control, LeaseRole::Conversation)?;
         let session_id = client.session_id().to_string();
-        Ok(Self { client, session_id, onboarding_scope: Some(scope), assignments_scope: Some(assignments), status_scope: Some(status), continuity: Some((bridge, continuity_scope)), continuity_tools_scope: Some(continuity_tools), work_binding: None, engine_profile: None, role: LeaseRole::Conversation, ceo_thread_seats: None, classifier: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None })
+        Ok(Self { client, session_id, onboarding_scope: Some(scope), assignments_scope: Some(assignments), status_scope: Some(status), continuity: Some((bridge, continuity_scope)), continuity_tools_scope: Some(continuity_tools), work_binding: None, engine_profile: None, role: LeaseRole::Conversation, ceo_thread_seats: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None })
     }
 
     /// Settings-isolated desktop lease from verified engine delivery.
@@ -4917,10 +4926,8 @@ impl NativeCognition {
             }
         };
         let session_id = client.session_id().to_string();
-        // Prepare Haiku alongside Rich, before this conversation can be used.
-        let classifier=Some(Arc::new(Mutex::new(crate::request_classifier::RequestClassifier::new(bin,&profile,skills))));
         Ok(Self { client, session_id, onboarding_scope: Some(scope), assignments_scope: Some(assignments), status_scope: Some(status),
-            continuity: Some((bridge, continuity_scope)), continuity_tools_scope: Some(continuity_tools), work_binding: None, engine_profile: Some(profile), role: LeaseRole::Conversation, ceo_thread_seats: None, classifier, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer })
+            continuity: Some((bridge, continuity_scope)), continuity_tools_scope: Some(continuity_tools), work_binding: None, engine_profile: Some(profile), role: LeaseRole::Conversation, ceo_thread_seats: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer })
     }
 
     /// **The WORK lease** — the background-work spec §2.1's second compute lease, in the
@@ -4962,7 +4969,7 @@ impl NativeCognition {
             // A work lease has no `richos_continuity` server, so there is no second scope for
             // one — the file it does read is `richos_work`'s, and its grant is §5.4's standing
             // one, opened per assignment rather than per reply.
-            continuity: Some((bridge, continuity_scope)), continuity_tools_scope: None, work_binding: None, engine_profile: Some(profile), role: LeaseRole::Work, ceo_thread_seats: None, classifier: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None })
+            continuity: Some((bridge, continuity_scope)), continuity_tools_scope: None, work_binding: None, engine_profile: Some(profile), role: LeaseRole::Work, ceo_thread_seats: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None })
     }
 
 
@@ -5461,7 +5468,7 @@ impl Cognition for NativeCognition {
         let operation = self.client.operation_cancel.clone();
         let closed = self.client.reader_closed.clone();
         let reader_state = self.client.reader_state.clone();
-        let routing = (self.classifier.clone(), self.status_scope.clone(), self.continuity.clone(), self.session_id.clone(), self.routing_context.clone());
+        let routing = (self.client.classifier.clone(), self.status_scope.clone(), self.continuity.clone(), self.session_id.clone(), self.routing_context.clone());
         let prepare: NativePreparation = Box::new(move || {
             started()?;
             if let Some((scope, path)) = onboarding {
@@ -6590,7 +6597,7 @@ for line in sys.stdin:
             Err(error) => panic!("{error}"),
         });
         assert_eq!(owner, "rich");
-        cognition.classifier = Some(Arc::new(Mutex::new(classifier)));
+        cognition.client.classifier = Some(Arc::new(Mutex::new(classifier)));
         cognition.engine_profile = Some(profile);
         cognition.set_conversation_context("Rich: The approved plan is available.");
         for (prompt, source, live_meeting_at) in [
@@ -7496,7 +7503,7 @@ read -r scope_response"#);
             work_binding: None,
             engine_profile: None,
             role,
-            ceo_thread_seats: None, classifier: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None,
+            ceo_thread_seats: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None,
         };
         (lease, root)
     }
@@ -7760,7 +7767,7 @@ read -r scope_response"#);
             work_binding: None,
             engine_profile: Some(fixture_profile(&root)),
             role: LeaseRole::Work,
-            ceo_thread_seats: None, classifier: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None,
+            ceo_thread_seats: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer: None,
         };
         (lease, root)
     }
