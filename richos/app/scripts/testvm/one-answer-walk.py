@@ -56,6 +56,7 @@ owners = load('answer_owners', HERE.parent / 'qa' / 'answer-owners.py')
 conversation, adopt_walk, StepFailed, ERRORS = live.conversation, live.adopt_walk, live.StepFailed, live.ERRORS
 CHIP = '. Open the work summary.'  # how the line about running work ends (ui/main.js renderDrillChip)
 NAME_ANSWER = 'RichOS” instead'
+RECOMMENDED = 'Your team recommends'
 NO_REPORT_S = 90
 
 
@@ -133,6 +134,16 @@ class OneAnswerWalk(live.LivePressWalk):
             self.shot('name-answered.png')
             print('  focus now: ' + self.focus(), flush=True)
 
+    def team_question(self):
+        """A question of the team's own on a card, answered by a real click on what the team recommends."""
+        if self.shown('--title', RECOMMENDED, '--contains', '--role', 'AXButton'):
+            self.shot('team-question.png')
+            self.pressed(self.arm([self.point('--title', RECOMMENDED, '--contains', '--role', 'AXButton')], 'now'))
+            print('answered the team\'s question by a real click on its recommendation at %d' % self.clock(), flush=True)
+            time.sleep(2)
+            self.shot('team-answered.png')
+            print('  focus now: ' + self.focus(), flush=True)
+
     def focus(self):
         """What the keyboard focus is on, in the app's own words."""
         said = subprocess.run([str(HERE / 'ax.sh'), self.vm, 'tell application "System Events" to tell process "richos-tauri"\n'
@@ -176,6 +187,7 @@ class OneAnswerWalk(live.LivePressWalk):
             now = time.monotonic()
             if work:
                 self.name_question()
+                self.team_question()
             if self.busy():
                 quiet = now
             if settled(now - quiet, work and self.reports(thread), work, self.a.watch):
@@ -204,10 +216,14 @@ def main():
     p.add_argument('--sums', type=int, default=0)
     p.add_argument('--plan', type=Path)
     p.add_argument('--file', type=Path, action='append', default=[])
+    p.add_argument('--late-file', type=Path, action='append', default=[], help='a file put into the company folder after the company was added: '
+                   'the team then asks how to save beside it, and its recommendation is clicked')
     p.add_argument('--company', default='Acme')
     p.add_argument('--model', choices=('opus', 'fable'))
     p.add_argument('--watch', type=float, default=40)
     p.add_argument('--within', type=float, default=900)
+    p.add_argument('--when-ready', action='store_true', help='send nothing before the app says that the step that sorts messages is ready; without it '
+                   'the first message after a start can go to Rich unsorted')
     p.add_argument('--name-answer', choices=('click', 'return'), default='click', help="how RichOS's question about the name on saved work is answered: "
                    'a real click on "Use RichOS instead", or a name and an email typed and Return')
     p.add_argument('--dark', action='store_true')
@@ -217,7 +233,7 @@ def main():
     if a.check:
         print('\n'.join(bad) or 'ok')
         return 1 if bad else 0
-    bad += ['--file %s: no such file' % f for f in a.file if not f.is_file()]
+    bad += ['--file %s: no such file' % f for f in a.file + a.late_file if not f.is_file()]
     if not (a.vm and a.out and (a.sums > 0 or a.plan)):
         bad.append('the VM name (run-walk.py gives it), --out and --sums or --plan are required')
     if bad:
@@ -236,9 +252,15 @@ def main():
             walk.press('Not now')
         if a.dark:
             walk.dark()
+        for f in a.late_file:
+            adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', f, walk.company + '/' + f.name], 120)
         adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', HERE / 'turn-press.py', walk.tool], 60)
         if a.model:
             print('model: %s' % json.dumps(app_model.choose(walk, a.model, walk.reopen)), flush=True)
+        if a.when_ready:
+            said = lambda: int(guest(a.vm, 'grep -c "classifier warm and ready" %s || true' % shlex.quote(walk.payload + '/app.log')) or 0)  # noqa: E731
+            if not walk.until(lambda: said() >= 2, 120):
+                raise StepFailed('the step that sorts messages was not ready within 120 s')
         talks = [('sum-%02d' % n, [walk.sum()], False) for n in range(1, a.sums + 1)]
         talks += [(i['name'], i['say'], i['work']) for i in planned]
         for name, messages, work in talks:

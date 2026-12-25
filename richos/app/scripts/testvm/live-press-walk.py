@@ -144,13 +144,15 @@ def mark_at_click(folder, box, down, up):
     """Whether the "Working" mark stood in a chat's row as the button was pressed: the last picture without its
     gold sign, the first with it and what that says about a click from DOWN to UP. FOLDER holds pictures
     named by the instant they were begun, so one was taken by the time the next began. BOX is the
-    row's right half within them."""
-    before = seen = by = None
+    row's right half within them. The row's own paper grain holds some such pixels: the mark is 40 more
+    than the first picture has."""
+    before = seen = by = grain = None
     names = sorted(Path(folder).glob('*.png'), key=lambda f: int(f.stem))
     for n, path in enumerate(names):
         picture = qaimg.load(str(path))
         gold = sum(p[0] - p[2] > 55 for p in (picture.at(x, y) for y in range(box[1], box[3]) for x in range(box[0], box[2])))
-        if gold >= 15:
+        grain = gold if grain is None else grain
+        if gold >= grain + 40:
             seen, by = int(path.stem), int(names[n + 1].stem) if n + 1 < len(names) else None
             break
         before = int(path.stem)
@@ -171,20 +173,25 @@ SELECTED = ((172, 205, 240), (52, 86, 128))  # the selection's color, light and 
 
 def held_pictures(folder, down, up):
     """What the pictures of a held button say: how many pixels of the conversation wear the selection's color
-    just before it comes up, and the length of the scrollbar's handle early and late in the hold. The
-    handle gets shorter as the conversation grows, wherever the user has scrolled to."""
-    names = sorted((f for f in Path(folder).glob('*.jpg') if down + 500 <= int(f.stem) <= up - 250), key=lambda f: int(f.stem))
-    if len(names) < 4:
-        return {'selected_pixels': None, 'handle': None}
+    at most, how long after the press that color was last seen (the app can drop a selection while text
+    arrives) and the length of the scrollbar's handle early and late in the hold. The handle gets
+    shorter as the conversation grows, wherever the user has scrolled to."""
+    names = sorted((f for f in Path(folder).glob('*.jpg') if down <= int(f.stem) <= up - 250), key=lambda f: int(f.stem))
+    late = [f for f in names if int(f.stem) >= down + 500]
+    if len(late) < 4:
+        return {'selected_pixels': None, 'selected_until_ms': None, 'handle': None}
 
     def handle(picture):
         column = [sum(picture.at(1533, y)) // 3 for y in range(160, 762)]
         usual = sorted(column)[len(column) // 2]
         return sum(abs(v - usual) > 35 for v in column)
-    last = qaimg.load(str(names[-1]))
-    marked = sum(any(max(abs(a - b) for a, b in zip(last.at(x, y), color)) < 22 for color in SELECTED)
-                 for y in range(160, 730, 3) for x in range(630, 1390, 3))
-    return {'selected_pixels': marked * 9, 'handle': [handle(qaimg.load(str(names[0]))), handle(last)]}
+
+    def marked(picture):
+        return 36 * sum(any(max(abs(a - b) for a, b in zip(picture.at(x, y), color)) < 22 for color in SELECTED)
+                        for y in range(160, 730, 6) for x in range(630, 1390, 6))
+    seen = {f: marked(qaimg.load(str(f))) for f in names}
+    return {'selected_pixels': max(seen.values()), 'selected_until_ms': max((int(f.stem) - down for f in names if seen[f] > 10000), default=None),
+            'handle': [handle(qaimg.load(str(late[0]))), handle(qaimg.load(str(late[-1])))]}
 
 
 def same_panel(picture, control, box=(620, 240, 1290, 440)):
@@ -432,9 +439,9 @@ class LivePressWalk(conversation.ConversationWalk):
             row = self.judged(out, 'new-' + kind, (on, delay), self.new_open, self.new_wrong, keep=kind == 'working')
             if place:
                 left, top = round(place['x']) - corner[0], round(place['y']) - corner[1]
-                row['mark'] = mark_at_click(self.out / row['frames_kept'], (left + round(place['w'] / 2), top + 3, left + round(place['w']), top + round(place['h']) - 3),
-                                            row['down_ms'], row['up_ms'])
-                row['on_time'] = row['on_time'] and row['mark']['there']
+                row['mark_box'] = left + round(place['w'] / 2), top + 3, left + round(place['w']), top + round(place['h']) - 3
+                row['mark'] = mark_at_click(self.out / row['frames_kept'], row['mark_box'], row['down_ms'], row['up_ms'])
+                row['on_time'] = row['mark']['there']  # the mark is the moment, however late after the message's row
                 (self.out / 'presses.json').write_text(json.dumps(self.presses, indent=2) + '\n')
                 print('  "Working" seen %s ms after the button went down%s' % (
                     row['mark']['seen_ms'] and row['mark']['seen_ms'] - row['down_ms'], '' if row['on_time'] else ': NOT COUNTED'), flush=True)
@@ -682,8 +689,8 @@ class LivePressWalk(conversation.ConversationWalk):
         self.shot('held-%s-end.png' % label)
         self.presses.append(row)
         (self.out / 'presses.json').write_text(json.dumps(self.presses, indent=2) + '\n')
-        print('held-%s: %d ms; height of the conversation meanwhile: %s; the drag took effect: %s; whole answer shown at its end: %s' % (
-            label, row['up_ms'] - row['down_ms'], heights, row['took_effect'], row['whole_answer_shown']), flush=True)
+        print('held-%s: %d ms; height of the conversation meanwhile: %s; the drag took effect: %s; whole answer shown at its end: %s; selection last seen after %s ms' % (
+            label, row['up_ms'] - row['down_ms'], heights, row['took_effect'], row['whole_answer_shown'], row['pictures']['selected_until_ms']), flush=True)
         for ok, what in ((row['went_on'], 'the answer did not go on while the button was down'), (row['took_effect'], 'the drag did nothing'),
                          (row['whole_answer_shown'] and reply['state'] == 'completed', 'the end of the answer is not on screen')):
             if not ok:
