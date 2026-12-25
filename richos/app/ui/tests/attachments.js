@@ -264,6 +264,11 @@ async function main() {
         return [!model.items.get(sent.id).tray, after === before, after?.naturalWidth];
       });
       assertEqual(kept, [true, true, 128], "reloaded ledger item retains its decoded preview");
+      const fit = await picture.evaluate(button => {
+        const img = button.querySelector("img");
+        return [getComputedStyle(img).objectFit, img.clientWidth === button.clientWidth, img.clientHeight];
+      });
+      assertEqual(fit, ["cover", true, 300], "a tall photo fills the card up to 300 pixels high");
       assertEqual(page.__errors, [], "the page logged errors");
       await page.close();
     });

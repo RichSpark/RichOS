@@ -76,4 +76,3 @@
 .yf-main:disabled { cursor: default; }
 .yf-pic .yf-main:has(.yf-alt), .yf-pictures[data-n="1"] .yf-main:not(:has(img)) { min-height: 66px; }
 .yf-alt { overflow-wrap: anywhere; }
-.yf-pictures[data-n="1"] img { object-fit: contain; }
