@@ -75,12 +75,7 @@ async function run() {
     assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.richFileActions().map(a => [a.cmd,a.id])),
       [["rich_file_open",id]], "opened the right file exactly once");
   }, {richFiles:"round-36"});
-  await check("a reply ends with the waiting band above the composer", async page => {
-    await page.setViewportSize({width:1440, height:800});
-    await page.evaluate(() => window.RichBriefOpenThread("acme"));
-    const id = "rf_0a1b2c3d4e5f6071";
-    const card = '.tl-rfile[data-file-id="' + id + '"]';
-    await page.waitForSelector(card);
+  async function startReply(page) {
     await page.evaluate(() => {
       const api = window.__RICHOS_MOCK__;
       const turn = {threadId:activeThreadId, entityId:timelineModel.entityId, turnId:"live",
@@ -93,6 +88,14 @@ async function run() {
     });
     await page.waitForSelector("#turn-wait");
     await page.waitForFunction(() => document.getElementById("messages").innerText.includes("Four."));
+  }
+  await check("a reply ends with the waiting band above the composer", async page => {
+    await page.setViewportSize({width:1440, height:800});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    const id = "rf_0a1b2c3d4e5f6071";
+    const card = '.tl-rfile[data-file-id="' + id + '"]';
+    await page.waitForSelector(card);
+    await startReply(page);
     await pressAcross(page, card + " .tl-rfile-main", async () => {
       await page.evaluate(() => {
         const api = window.__RICHOS_MOCK__;
@@ -188,6 +191,48 @@ async function run() {
         "old company finding removed during activation");
     } finally { await page.evaluate(() => window.finishSwitch()); }
     await page.waitForFunction(() => mainView === "conversation" && activeThreadId === "ecs");
+  }, {meetingNotes:{}});
+  await check("dragging from beside Rich is working into the reply keeps it streaming", async page => {
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await startReply(page);
+    await page.waitForSelector('.wait-head:text-is("Rich is working")');
+    const strip = await page.evaluate(() => {
+      const zone = document.getElementById("composer-zone").getBoundingClientRect();
+      const band = document.getElementById("turn-wait").getBoundingClientRect();
+      const x = (zone.left + band.left) / 2, y = band.top + band.height / 2;
+      return {x, y, hit:document.elementFromPoint(x,y).id};
+    });
+    assertEqual(strip.hit, "composer-zone", "press directly on the empty strip");
+    const text = await page.locator("#messages .tl-prose").filter({hasText:"Four."}).last().boundingBox();
+    let streamed;
+    await page.mouse.move(strip.x, strip.y);
+    await page.mouse.down();
+    try {
+      await page.mouse.move(text.x + 10, text.y + 10, {steps:8});
+      streamed = await page.evaluate(async () => {
+        window.__RICHOS_MOCK__.emit("rich://message-delta", {...window.reply, textDelta:" Five."});
+        // Let the scheduled prose paint and any fallback full paint run.
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        return [timelineModel.items.get("reply").text.includes("Five."),
+          document.getElementById("messages").innerText.includes("Five.")];
+      });
+    } finally { await page.mouse.up(); }
+    await page.waitForFunction(() => document.getElementById("messages").innerText.includes("Five."));
+    assertEqual(streamed, [true,true], "delta received and painted before release");
+  });
+  await check("the waiting band's call list button still owns its press", async page => {
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await startReply(page);
+    await page.evaluate(() => {
+      callQuestions.set(activeThreadId, {thread:activeThreadId, company:threadRow(activeThreadId).entity_id,
+        pending:true, started:Date.now()-21000, query:"Weekly"});
+      renderWaitBand();
+    });
+    await pressAcross(page, "#turn-wait .cc-open-related", () => page.evaluate(() => {
+      currentCallQuestion().started = Date.now();
+      renderWaitBand();
+    }));
   }, {meetingNotes:{}});
   await check("selection, scrolling and divider drags allow stream and header paints", async page => {
     await page.evaluate(() => window.RichBriefOpenThread("acme"));
