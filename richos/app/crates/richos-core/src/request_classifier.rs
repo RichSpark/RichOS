@@ -68,6 +68,7 @@ pub struct RequestClassifier {
     skills: PathBuf,
     requests: Option<SyncSender<Request>>,
     stopped: Arc<AtomicBool>,
+    backing_off: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -103,6 +104,8 @@ impl RequestClassifier {
         let (send, requests)=mpsc::sync_channel::<Request>(0);
         let stopped=Arc::new(AtomicBool::new(false));
         let stop=stopped.clone();
+        let backing_off = Arc::new(AtomicBool::new(false));
+        let unavailable = backing_off.clone();
         let mut provider=Provider::new(bin,profile,"app/routing.md","classification");
         // Only this tool-free classifier omits Rich's meeting instructions and folder.
         // Provider owns a clone, so the conversation and other launches keep their profile.
@@ -154,10 +157,12 @@ impl RequestClassifier {
                 timing(id, if warmed { "repeated exit" } else { "start failed" }, start.elapsed());
                 // Back off on a broken launch. A failed warmup must not
                 // receive a real message, even to wake the worker.
+                unavailable.store(true, Ordering::Release);
                 std::thread::park_timeout(Duration::from_secs(5));
+                unavailable.store(false, Ordering::Release);
             }
         });
-        Self {id,skills:skills.to_path_buf(),requests:Some(send),stopped,worker:Some(worker)}
+        Self {id,skills:skills.to_path_buf(),requests:Some(send),stopped,backing_off,worker:Some(worker)}
     }
 
     pub fn classify(&mut self, original:&str, context:&str, current_recording:bool, canceled:impl Fn()->bool)->Result<String,String> {
@@ -185,6 +190,10 @@ impl RequestClassifier {
                 if canceled() {
                     timing(self.id, "wait canceled", start.elapsed());
                     return Err("Classification canceled".into());
+                }
+                if self.backing_off.load(Ordering::Acquire) {
+                    timing(self.id, "backing off", start.elapsed());
+                    return Err("Classifier backing off".into());
                 }
                 let remaining = readiness.saturating_sub(start.elapsed());
                 if remaining.is_zero() {
@@ -515,11 +524,19 @@ for line in sys.stdin:
 "#);
         let mut classifier=RequestClassifier::new(&bin,&profile,&skills);
         let seen=profile.state.join("classification/received");
-        until(||seen.exists().then_some(()));
-        assert!(classifier.classify("Early","",false,||false).is_err());
+        until(||classifier.backing_off.load(Ordering::Acquire).then_some(()));
+        assert_eq!(classifier.classify("Early","",false,||false).unwrap_err(),"Classifier backing off");
+        for _ in 0..3 {
+            let probes = std::cell::Cell::new(0);
+            let result = classifier.classify("During backoff","",false,||{
+                probes.set(probes.get() + 1);
+                probes.get() > 2
+            });
+            assert_eq!(result.unwrap_err(), "Classifier backing off", "no readiness polling during backoff");
+        }
         drop(classifier);
         let rows=std::fs::read_to_string(seen).unwrap();
-        assert!(rows.contains("warmup") && !rows.contains("Early"));
+        assert!(rows.contains("warmup") && !rows.contains("Early") && !rows.contains("During backoff"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
