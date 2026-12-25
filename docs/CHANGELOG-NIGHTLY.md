@@ -2,6 +2,19 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.17-nightly.20261225.178
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261225.178)
+
+- Fixed a click sometimes doing nothing because the screen updated at that very moment; with "+ New chat", for example, your next message could end up in the chat you already had open
+- Fixed the cursor jumping out of the field when you label one company button after another in Settings, Home screen, Company buttons
+- Fixed RichBrief's call search emptying its results for a moment whenever the list of calls refreshed
+- Fixed Earlier meeting checks in a chat closing by itself when a check was updated
+- Fixed a file's menu in the Output panel and the view menu of Mac resources sometimes closing by themselves
+- Fixed the keyboard focus getting lost when the sidebar updated or jumping to a different account's button when Claude accounts updated
+- Fixed RichGlance's Region capture sometimes showing an arrow instead of the crosshair or putting it in the wrong place as you move onto a password prompt
+- [technical] Added to what Rich looks at when you press Bust a bug: the last click that came while the screen was updating, with the part of the app and whether the click got through
+
 ## 1.3.17-nightly.20261224.177
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261224.177)
