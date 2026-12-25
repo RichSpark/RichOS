@@ -2,10 +2,12 @@
 use crate::{engine_profile::EngineProfile, owned_process::OwnedChild};
 use serde_json::{json, Value};
 use std::{io::{BufRead, BufReader, Read, Write}, path::{Path, PathBuf}, process::{Command, Stdio},
-    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, Sender, SyncSender}}, thread::JoinHandle, time::{Duration, Instant}};
+    sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, Receiver, Sender, SyncSender}}, thread::JoinHandle, time::{Duration, Instant}};
 
-// A prepared classifier gets a short inference budget. Cold startup and process
-// cleanup never run on the visible request path. Failure leaves judgment to Rich.
+// The guest took 1.4–1.9 s to warm after the conversation connected. Give
+// preparation at most two seconds INSIDE the existing five-second total.
+// A wrong handoff held the question behind it for 11–21 s on nightly .179.
+const READY_WAIT: Duration = Duration::from_secs(2);
 const WAIT: Duration = Duration::from_secs(5);
 const WARMUP: Duration = Duration::from_secs(30);
 const MAX_BYTES: usize = 64 * 1024;
@@ -43,10 +45,30 @@ struct Request {
     reply: Sender<Result<String,String>>,
 }
 
+static NEXT: AtomicU64 = AtomicU64::new(1);
+static RECENT: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn timing(id: u64, stage: &'static str, elapsed: Duration) {
+    let line = format!("classifier {id} {stage} {} ms", elapsed.as_millis());
+    if let Ok(mut recent) = RECENT.lock() {
+        if recent.len() == 32 { recent.pop_front(); }
+        recent.push_back(line);
+    }
+}
+
+/// Content-free, process-local stages for the user's bug report.
+pub fn recent_routing_timings() -> Option<String> {
+    let rows = RECENT.lock().ok()?;
+    (!rows.is_empty()).then(|| rows.iter().cloned().collect::<Vec<_>>().join("\n"))
+}
+
 pub struct RequestClassifier {
+    id: u64,
     skills: PathBuf,
     requests: Option<SyncSender<Request>>,
     stopped: Arc<AtomicBool>,
+    backing_off: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -54,7 +76,7 @@ impl Drop for RequestClassifier {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
         drop(self.requests.take());
-        if let Some(worker)=self.worker.take() {drop(worker.join());}
+        if let Some(worker)=self.worker.take() {worker.thread().unpark();drop(worker.join());}
     }
 }
 
@@ -76,27 +98,44 @@ pub(crate) struct Provider {
 
 impl RequestClassifier {
     pub fn new(bin:&Path, profile:&EngineProfile, skills:&Path)->Self {
-        // No waiting queue: a request can enter only while the warm owner is
-        // receiving. Startup, failure cleanup and recovery leave Rich unblocked.
+        // Keep the rendezvous unbuffered. Only a validated worker can take
+        // ownership, so a caller that times out leaves no queued input.
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (send, requests)=mpsc::sync_channel::<Request>(0);
         let stopped=Arc::new(AtomicBool::new(false));
         let stop=stopped.clone();
+        let backing_off = Arc::new(AtomicBool::new(false));
+        let unavailable = backing_off.clone();
         let mut provider=Provider::new(bin,profile,"app/routing.md","classification");
         // Only this tool-free classifier omits Rich's meeting instructions and folder.
         // Provider owns a clone, so the conversation and other launches keep their profile.
         provider.profile.meetings_corpus=None;
         let worker=std::thread::spawn(move || {
+            let mut recovered = false;
             while !stop.load(Ordering::Acquire) {
-                let run=||->Result<(),String> {
+                let start = Instant::now();
+                let mut warmed = false;
+                let mut run=||->Result<(),String> {
                     let mut live=provider.start()?;
                     live.exchange(json!({"type":"user","message":{"role":"user","content":"{\"warmup\":true}"}}).to_string(),
                         Instant::now()+WARMUP,||stop.load(Ordering::Acquire),choice)?;
+                    warmed = true;
+                    timing(id, "start to ready", start.elapsed());
                     eprintln!("[richos] classifier warm and ready");
                     while !stop.load(Ordering::Acquire) {
-                        let request=match requests.recv() {
+                        // Detect an idle provider exit without sacrificing the
+                        // first request to discover it. Drop still wakes recv.
+                        let request=match requests.recv_timeout(Duration::from_millis(500)) {
                             Ok(request)=>request,
-                            Err(_)=>return Ok(()),
+                            Err(mpsc::RecvTimeoutError::Disconnected)=>return Ok(()),
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                if live.readers.iter().any(JoinHandle::is_finished) {
+                                    return Err("Classifier disconnected".into());
+                                }
+                                continue;
+                            }
                         };
+                        recovered = false;
                         let answer=live.exchange(request.body,request.deadline,
                             ||stop.load(Ordering::Acquire) || request.canceled.load(Ordering::Acquire),choice);
                         let failed=answer.is_err();
@@ -109,41 +148,85 @@ impl RequestClassifier {
                     eprintln!("[richos] classifier unavailable: {error}");
                 } else {break}
                 if stop.load(Ordering::Acquire) {break}
-                // Idle recovery, not a cold start charged to the next message.
-                match requests.recv_timeout(Duration::from_secs(5)) {
-                    Ok(request)=>{drop(request.reply.send(Err("Classifier preparing".into())));}
-                    Err(mpsc::RecvTimeoutError::Disconnected)=>break,
-                    Err(mpsc::RecvTimeoutError::Timeout)=>{}
+                if warmed && !recovered {
+                    // One immediate replacement, not a tight series of paid
+                    // warmups if an idle provider repeatedly exits.
+                    recovered = true;
+                    continue;
                 }
+                timing(id, if warmed { "repeated exit" } else { "start failed" }, start.elapsed());
+                // Back off on a broken launch. A failed warmup must not
+                // receive a real message, even to wake the worker.
+                unavailable.store(true, Ordering::Release);
+                std::thread::park_timeout(Duration::from_secs(5));
+                unavailable.store(false, Ordering::Release);
             }
         });
-        Self {skills:skills.to_path_buf(),requests:Some(send),stopped,worker:Some(worker)}
+        Self {id,skills:skills.to_path_buf(),requests:Some(send),stopped,backing_off,worker:Some(worker)}
     }
 
     pub fn classify(&mut self, original:&str, context:&str, current_recording:bool, canceled:impl Fn()->bool)->Result<String,String> {
+        self.classify_with_limits(original, context, current_recording, canceled, READY_WAIT, WAIT)
+    }
+
+    fn classify_with_limits(&mut self, original: &str, context: &str, current_recording: bool,
+        canceled: impl Fn() -> bool, readiness: Duration, total: Duration) -> Result<String, String> {
         if canceled() {return Err("Classification canceled".into())}
         let roles=|name|std::fs::read_to_string(self.skills.join(format!("agents/{name}.md"))).map_err(|e|e.to_string());
         let body=json!({"type":"user","message":{"role":"user","content":json!({"user_request":original,
             "recent_conversation":context,"current_recording":current_recording,
             "roles":{"rich":roles("rich")?,"stu":roles("stu")?}}).to_string()}}).to_string();
         if body.len()>MAX_BYTES {return Err("Request exceeds classifier context budget".into())}
-        let (reply,result)=mpsc::channel();
-        let cancel=Arc::new(AtomicBool::new(false));
-        let deadline=Instant::now()+WAIT;
-        self.requests.as_ref().ok_or("Classifier closed")?.try_send(Request {
-            body,deadline,canceled:cancel.clone(),reply,
-        }).map_err(|_|"Classifier not ready".to_string())?;
-        loop {
-            if canceled() || Instant::now()>=deadline {
-                cancel.store(true,Ordering::Release);
-                return Err("Classification canceled or slow".into())
+        let start = Instant::now();
+        let deadline = start + total;
+        let sender = self.requests.as_ref().ok_or("Classifier closed")?;
+        // An idle process can exit between the readiness check and exchange.
+        // Retry the tool-free classification once, never the actual handoff.
+        for attempt in 0..=1 {
+            let (reply, result) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut request = Request { body: body.clone(), deadline, canceled: cancel.clone(), reply };
+            loop {
+                if canceled() {
+                    timing(self.id, "wait canceled", start.elapsed());
+                    return Err("Classification canceled".into());
+                }
+                if self.backing_off.load(Ordering::Acquire) {
+                    timing(self.id, "backing off", start.elapsed());
+                    return Err("Classifier backing off".into());
+                }
+                let remaining = readiness.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    timing(self.id, "wait expired", start.elapsed());
+                    return Err("Classifier not ready".into());
+                }
+                match sender.try_send(request) {
+                    Ok(()) => break,
+                    Err(mpsc::TrySendError::Disconnected(_)) => return Err("Classifier closed".into()),
+                    Err(mpsc::TrySendError::Full(pending)) => request = pending,
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(20)));
             }
-            match result.recv_timeout(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(50))) {
-                Ok(answer)=>return answer,
-                Err(mpsc::RecvTimeoutError::Timeout)=>continue,
-                Err(_)=>return Err("Classifier disconnected".into()),
+            timing(self.id, "wait to accepted", start.elapsed());
+            loop {
+                if canceled() || Instant::now() >= deadline {
+                    cancel.store(true, Ordering::Release);
+                    timing(self.id, "canceled or slow", start.elapsed());
+                    return Err("Classification canceled or slow".into());
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                match result.recv_timeout(remaining.min(Duration::from_millis(50))) {
+                    Ok(Err(error)) if attempt == 0 && error == "Classifier disconnected" => break,
+                    Ok(answer) => {
+                        timing(self.id, if answer.is_ok() { "decision" } else { "failed" }, start.elapsed());
+                        return answer;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => return Err("Classifier disconnected".into()),
+                }
             }
         }
+        Err("Classifier disconnected".into())
     }
 }
 
@@ -367,16 +450,11 @@ print(json.dumps({"type":"result","api_error_status":429,"is_error":True}), flus
     }
 
     #[test]
-    fn cold_classifier_falls_back_without_polling_or_sending_the_visible_request() {
+    fn stalled_classifier_falls_back_without_sending_the_visible_request() {
         let (root,bin,profile,skills)=fixture("for line in sys.stdin:\n    with open('received.jsonl','a') as f: f.write(line)\n    time.sleep(60) # Stalled provider; owned teardown, not timing, decides cleanup.");
         let mut classifier=RequestClassifier::new(&bin,&profile,&skills);
-        let calls=std::sync::atomic::AtomicUsize::new(0);
-        let answer=classifier.classify("Visible request", "context",false,|| {
-            calls.fetch_add(1,std::sync::atomic::Ordering::Relaxed);false
-        });
+        let answer=classifier.classify("Visible request", "context",false,||false);
         assert_eq!(answer.unwrap_err(),"Classifier not ready");
-        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed),1,
-            "Cold preparation polled on the user's request path");
         drop(classifier);
         let received=std::fs::read_to_string(profile.state.join("classification/received.jsonl")).unwrap_or_default();
         assert!(!received.contains("Visible request"), "Cold user input was sent to the provider");
@@ -392,6 +470,86 @@ print(json.dumps({"type":"result","api_error_status":429,"is_error":True}), flus
             assert!(Instant::now()<guard,"Classifier fixture never reached its expected fact");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn first_message_waits_for_valid_warmup_and_survives_a_provider_restart() {
+        let (root,bin,profile,skills)=fixture(r#"
+for line in sys.stdin:
+    data=json.loads(json.loads(line)['message']['content'])
+    if data.get('warmup'):
+        with open('requests','a') as log: print('warmup', file=log)
+        while not os.path.exists('ready'):
+            time.sleep(0.005) # Gate startup on the caller reaching its wait.
+    else:
+        with open('requests','a') as log: print(data['user_request'], file=log)
+    result='new_stu_handoff'
+    print(json.dumps({'type':'assistant','message':{'model':'claude-haiku-5-5'}}),flush=True)
+    print(json.dumps({'type':'result','is_error':False,'result':result}),flush=True)
+    if not data.get('warmup'): break
+"#);
+        let mut classifier=RequestClassifier::new(&bin,&profile,&skills);
+        let folder=profile.state.join("classification");
+        let polls=std::cell::Cell::new(0);
+        // A hang guard only. Child teardown and a fresh interpreter can take
+        // longer than the product budget under load. Assert the two warmups
+        // and exact request sequence, independently of process startup speed.
+        let guard = Duration::from_secs(60);
+        let first=classifier.classify_with_limits("First","",false,||{
+            polls.set(polls.get()+1);
+            if polls.get()==2 {
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("ready"),"").unwrap();
+            }
+            false
+        }, guard, guard);
+        assert_eq!(first.as_deref(),Ok("stu"));
+        let timings = recent_routing_timings().unwrap();
+        assert!(timings.contains(&format!("classifier {} start to ready ",classifier.id)));
+        assert!(timings.contains(&format!("classifier {} decision ",classifier.id)));
+        assert!(!timings.contains("First"));
+        assert_eq!(classifier.classify_with_limits("Second","",false,||false,guard,guard).as_deref(),Ok("stu"));
+        drop(classifier);
+        assert_eq!(std::fs::read_to_string(folder.join("requests")).unwrap(),"warmup\nFirst\nwarmup\nSecond\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalid_warmup_cannot_take_an_early_message() {
+        let (root,bin,profile,skills)=fixture(r#"
+for line in sys.stdin:
+    with open('received','a') as f: f.write(line)
+    print(json.dumps({'type':'assistant','message':{'model':'claude-haiku-5-5'}}),flush=True)
+    print(json.dumps({'type':'result','is_error':False,'result':'invalid'}),flush=True)
+"#);
+        let mut classifier=RequestClassifier::new(&bin,&profile,&skills);
+        let seen=profile.state.join("classification/received");
+        until(||classifier.backing_off.load(Ordering::Acquire).then_some(()));
+        assert_eq!(classifier.classify("Early","",false,||false).unwrap_err(),"Classifier backing off");
+        for _ in 0..3 {
+            let probes = std::cell::Cell::new(0);
+            let result = classifier.classify("During backoff","",false,||{
+                probes.set(probes.get() + 1);
+                probes.get() > 2
+            });
+            assert_eq!(result.unwrap_err(), "Classifier backing off", "no readiness polling during backoff");
+        }
+        drop(classifier);
+        let rows=std::fs::read_to_string(seen).unwrap();
+        assert!(rows.contains("warmup") && !rows.contains("Early") && !rows.contains("During backoff"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stop_while_waiting_for_warmup_never_forwards_the_message() {
+        let (root,bin,profile,skills)=fixture("for line in sys.stdin:\n    with open('received','a') as f: f.write(line)");
+        let mut classifier=RequestClassifier::new(&bin,&profile,&skills);
+        let stop=std::cell::Cell::new(false);
+        let result=classifier.classify("Stopped","",false,||stop.replace(true));
+        assert!(result.unwrap_err().contains("canceled"));
+        drop(classifier);
+        assert!(!std::fs::read_to_string(profile.state.join("classification/received")).unwrap_or_default().contains("Stopped"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -57,8 +57,17 @@ async function openApp(browser, opts) {
       set(v) {
         real = v;
         const invoke = v.invoke.bind(v);
+        window.preparedDrafts = [];
+        const listen = v.listen.bind(v);
+        v.listen = (event, handler) => {
+          if (event === "rich://dictation") {
+            (window.dictationListeners ||= []).push(handler);
+          }
+          return listen(event, handler);
+        };
         const atBoot = new Set();
         v.invoke = async (cmd, args) => {
+          if (cmd === "prepare_new_chat") window.preparedDrafts.push([args.entityId, args.draft]);
           const out = await invoke(cmd, args);
           if (cmd === "navigation_tree" && out && out.groups) {
             if (!atBoot.size) for (const g of out.groups) atBoot.add(g.entity.id);
@@ -160,6 +169,7 @@ async function main() {
     const page = await openApp(browser);
     await page.click("#rail-new-thread");
     const m = await menuState(page);
+    assertEqual(await page.evaluate(() => window.preparedDrafts), [], "opening a menu must not start a conversation");
     assert(m.exists && m.open, "no menu opened under the button");
     assertEqual(m.label.trim(), "New chat in", "the menu's heading");
     assertEqual(m.items.map((i) => i.name), ["Northwind Traders", "Lumen Labs", "New company"], "the menu's rows");
@@ -189,6 +199,7 @@ async function main() {
     assertEqual(s.draftCompany, "Lumen Labs", "the section the row is in");
     assertEqual(s.otherActive, 0, "another chat is still marked as the one on screen");
     assert(s.canType, "the composer is off");
+    assertEqual(await page.evaluate(() => window.preparedDrafts), [["lumen", "empty"]], "prepare the selected company while typing");
     const ink = await page.evaluate(() => {
       const dot = document.querySelector(".nav-thread-row.is-draft .draft-dot");
       const probe = document.createElement("span");
@@ -199,6 +210,21 @@ async function main() {
       return { dot: getComputedStyle(dot).backgroundColor, gold };
     });
     assertEqual(ink.dot, ink.gold, "the dot is not the app's gold");
+    await page.fill("#input", "A");
+    await page.fill("#input", "A second character");
+    await page.fill("#input", "");
+    await page.evaluate(() => {
+      document.getElementById("input").focus();
+      for (const listening of [true, false]) {
+        for (const handler of window.dictationListeners) handler({ payload: { changed: true, listening } });
+      }
+    });
+    await page.fill("#input", "Dictated words");
+    await openThread(page, "acme");
+    assertEqual(await page.evaluate(() => window.preparedDrafts), [
+      ["lumen", "empty"], ["lumen", "writing"], ["lumen", "empty"],
+      ["lumen", "writing"], ["lumen", "empty"], ["lumen", "writing"], ["lumen", "left"],
+    ], "the first character holds the draft, clearing it or leaving starts the idle clock");
     assertEqual(page.__errors, [], "page errors");
     await page.close();
     return JSON.stringify(s);

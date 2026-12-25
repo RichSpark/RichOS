@@ -4451,6 +4451,7 @@
           if (!t.entity_id) return Promise.reject(UNBOUND_ERR(id));
           return { thread_id: id, entity_id: t.entity_id, binding_revision: 1 };
         }
+        case "prepare_new_chat": return null;
         case "create_thread_in": {
           const entityId = args.entityId ?? args.entity_id;
           if (!entities.some((e) => e.id === entityId)) return Promise.reject("unknown entity: " + entityId);

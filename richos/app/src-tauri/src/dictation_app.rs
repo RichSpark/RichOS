@@ -1013,6 +1013,8 @@ pub const EVENT: &str = "rich://dictation";
 pub fn event_payload(message: Option<&ToolMessage>) -> serde_json::Value {
     match message {
         Some(ToolMessage::Key { key }) => serde_json::json!({ "key": key }),
+        Some(ToolMessage::State { listening, .. }) => serde_json::json!({ "changed": true, "listening": listening }),
+        None => serde_json::json!({ "changed": true, "listening": false }),
         _ => serde_json::json!({ "changed": true }),
     }
 }
@@ -1571,7 +1573,8 @@ mod tests {
     fn the_windows_event() {
         assert_eq!(event_payload(Some(&ToolMessage::Key { key: 9 })), serde_json::json!({"key": 9}));
         assert_eq!(event_payload(Some(&ToolMessage::WillListen { seq: 0 })), serde_json::json!({"changed": true}));
-        assert_eq!(event_payload(None), serde_json::json!({"changed": true}));
+        assert_eq!(event_payload(Some(&state(true))), serde_json::json!({"changed": true, "listening": true}));
+        assert_eq!(event_payload(None), serde_json::json!({"changed": true, "listening": false}));
         let heard = Arc::new(Mutex::new(Vec::new()));
         let into = heard.clone();
         let link = Link::default();

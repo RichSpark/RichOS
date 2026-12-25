@@ -81,7 +81,7 @@ struct SpareFrontDesk {
 /// **What [`Spine::begin_a_spare`] decided, carried across the two steps that run with the
 /// spine's mutex DOWN.** It owns everything those steps need and borrows nothing from the
 /// `Spine`, which is the property that makes the unlocked road possible at all.
-struct SparePlan {
+pub struct SparePlan {
     entity: EntityId,
     binding: ThreadBinding,
     reserved: String,
@@ -93,10 +93,27 @@ struct SparePlan {
 
 pub fn ready_a_spare_front_desk_without_the_spine(spine:&std::sync::Mutex<Spine>,entity:&EntityId)->SpareReady {
     let plan=match spine.lock().unwrap().begin_a_spare(entity) {Ok(plan)=>plan,Err(verdict)=>return verdict};
-    match plan.factory.spawn_scoped(&plan.binding,&plan.control) {
-        Ok(lease)=>spine.lock().unwrap().install_the_spare(plan,lease),
-        Err(error)=>spine.lock().unwrap().abandon_a_spare(plan,error.to_string()),
+    plan.finish(spine)
+}
+
+impl SparePlan {
+    /// Connect without holding the spine. Edits while connecting update the same reservation.
+    pub fn finish(self, spine: &std::sync::Mutex<Spine>) -> SpareReady {
+        match self.factory.spawn_scoped(&self.binding, &self.control) {
+            Ok(lease) => spine.lock().unwrap().install_the_spare(self, lease),
+            Err(error) => spine.lock().unwrap().abandon_a_spare(self, error.to_string()),
+        }
     }
+}
+
+/// The window reports only the state of the draft, never its contents.
+#[derive(Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DraftState { Empty, Writing, Left }
+
+struct DraftSpare {
+    entity: EntityId,
+    idle_since: Option<u64>,
 }
 
 /// **What happened when the app asked for a spare front desk** —
@@ -730,6 +747,8 @@ pub struct Spine {
     /// step 1 and released by step 5, so a second ask arriving in the gap is answered
     /// `AlreadyReady` instead of spawning a second child for one slot.
     spare_in_flight: bool,
+    /// Only a reservation made by New Chat has an idle clock.
+    draft_spare: Option<DraftSpare>,
     /// THE ACTIVE CONTEXT (ECS §3.3): person + entity + thread + binding revision. Not a
     /// bare thread id — holding the full binding is what lets every downstream call be
     /// scoped without re-deriving (or re-guessing) the entity.
@@ -979,6 +998,7 @@ impl Spine {
             resident: std::collections::HashMap::new(),
             spare: None,
             spare_in_flight: false,
+            draft_spare: None,
             active: None,
             registry: EntityRegistry::empty(),
             turn_in_progress: false,
@@ -1441,6 +1461,21 @@ impl Spine {
         })
     }
 
+    /// Renew an existing draft even if quota has since changed. Only a new
+    /// connection needs admission. A spare from opening a chat stays ordinary.
+    pub fn new_chat_spare(&mut self, entity: &EntityId, draft: DraftState, can_start: bool,
+        now: u64) -> Option<SparePlan> {
+        let idle_since = (draft != DraftState::Writing).then_some(now);
+        if let Some(existing) = self.draft_spare.as_mut().filter(|s| &s.entity == entity) {
+            existing.idle_since = idle_since;
+            return None;
+        }
+        if draft == DraftState::Left || !can_start { return None; }
+        let plan = self.begin_a_spare(entity).ok()?;
+        self.draft_spare = Some(DraftSpare { entity: entity.clone(), idle_since });
+        Some(plan)
+    }
+
     /// Synchronous headless spelling of the same factory operation.
     fn spawn_a_spare_here(&self, plan: &SparePlan) -> Result<Box<dyn Cognition>, crate::cognition::CognitionError> {
         let factory = self.lease_factory.as_ref().ok_or(crate::cognition::CognitionError::Protocol(
@@ -1462,6 +1497,7 @@ impl Spine {
 
     fn abandon_a_spare(&mut self,_plan:SparePlan,why:String)->SpareReady {
         self.spare_in_flight=false;
+        self.draft_spare = None;
         SpareReady::NotReady(why)
     }
 
@@ -1477,6 +1513,7 @@ impl Spine {
     /// company's material and could not have been adopted anyway.
     fn discard_spare(&mut self) {
         if let Some(spare)=self.spare.take() {
+            self.draft_spare = None;
             let control=self.control.for_thread(&spare.reserved_thread);
             control.set_cancel(None);
             control.set_lease_session(None);
@@ -1557,10 +1594,14 @@ impl Spine {
     /// - `held` says so — the shell's facts the spine does not own (an unanswered question,
     ///   the app's own worker observations). An unbound thread is kept, never guessed at.
     ///
-    /// Returns the threads retired, in no particular order. `idle_after` of zero retires
-    /// nothing: zero is the off switch, not "retire at once".
+    /// Returns the threads retired, in no particular order. Zero disables conversation
+    /// retirement. A New Chat spare expires separately after ten empty or away minutes.
     pub fn retire_idle_front_desks(&mut self, now_ms: u64, idle_after: std::time::Duration,
         held: &dyn Fn(&ThreadBinding) -> bool) -> Vec<String> {
+        if self.draft_spare.as_ref().and_then(|s| s.idle_since)
+            .is_some_and(|since| now_ms.saturating_sub(since) >= 600_000) {
+            self.discard_spare();
+        }
         if idle_after.is_zero() || self.turn_in_progress { return Vec::new(); }
         let idle_ms = u64::try_from(idle_after.as_millis()).unwrap_or(u64::MAX);
         let chair = self.active_thread().map(str::to_string);
@@ -1972,6 +2013,7 @@ impl Spine {
             Some(reserved) => {
                 let id = self.ledger.create_thread_with_reserved_id(&reserved, title, entity_id)?;
                 let spare = self.spare.take().expect("checked directly above");
+                self.draft_spare = None;
                 self.restore_front_desk(&id, Resident {
                     lease: std::sync::Arc::new(std::sync::Mutex::new(Some(spare.lease))),
                     upstream_budget:crate::upstream::RetryBudget::new(),
