@@ -257,20 +257,6 @@ fn checked(path: &Path, kind: Kind) -> Result<PathBuf, String> {
     {
         return Err(FILE_REFUSED.into());
     }
-    if kind != Kind::Folder {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o111 != 0 {
-                return Err(FILE_REFUSED.into());
-            }
-        }
-        if kind == Kind::Copy
-            && attachments::kind_for_name(path.to_str().ok_or(FILE_REFUSED)?).is_none()
-        {
-            return Err(FILE_REFUSED.into());
-        }
-    }
     Ok(path.to_owned())
 }
 
@@ -372,6 +358,38 @@ pub enum Action {
     Preview,
 }
 
+// FAT and shared volumes can mark every document executable. Inspect the
+// current file on Open, including originals replaced since Send. Never
+// launch a script, a native executable or a target outside the document list.
+fn finder_only(path: &Path, kind: Kind) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    if kind == Kind::Folder
+        || (kind == Kind::Copy && path.to_str().and_then(attachments::kind_for_name).is_none())
+    {
+        return true;
+    }
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    else {
+        return true;
+    };
+    let mut header = Vec::with_capacity(4);
+    if file.take(4).read_to_end(&mut header).is_err() {
+        return true;
+    }
+    matches!(
+        header.as_slice(),
+        [b'#', b'!', ..] | [0x7f, b'E', b'L', b'F']
+            // Mach-O and universal binaries, both byte orders.
+            | [0xfe, 0xed, 0xfa, 0xce | 0xcf]
+            | [0xce | 0xcf, 0xfa, 0xed, 0xfe]
+            | [0xca, 0xfe, 0xba, 0xbe | 0xbf]
+            | [0xbe | 0xbf, 0xba, 0xfe, 0xca]
+    )
+}
+
 fn act(
     root: &Path,
     thread: &str,
@@ -401,7 +419,7 @@ fn act(
             return Ok(bytes);
         }
         Action::Reveal => run(&["/usr/bin/open", "-R", name])?,
-        Action::Open if file.kind == Kind::Folder => run(&["/usr/bin/open", "-R", name])?,
+        Action::Open if finder_only(&path, file.kind) => run(&["/usr/bin/open", "-R", name])?,
         Action::Open => {
             let result = run(&["/usr/bin/open", name]);
             if result.is_err() && richos_core::output::kind_of(name) == "md" {
@@ -576,13 +594,63 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        fs::write(&photo, b"not a picture").unwrap();
-        assert!(act(&root, "t", &text, 0, Action::Preview, &never).is_err());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&photo, fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(act(&root, "t", &text, 0, Action::Open, &never).is_err());
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o700, 0o755, 0o777] {
+            fs::set_permissions(&photo, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                act(&root, "t", &text, 0, Action::Preview, &never).unwrap(),
+                png
+            );
+            act(&root, "t", &text, 0, Action::Open, &|args| {
+                assert_eq!(args, ["/usr/bin/open", photo.to_str().unwrap()]);
+                Ok(())
+            })
+            .unwrap();
+        }
+        // Even a previously checked original can be replaced after Send.
+        for program in [b"#!/bin/sh\n".as_slice(), b"\xcf\xfa\xed\xfe", b"\x7fELF"] {
+            fs::write(&photo, program).unwrap();
+            assert!(act(&root, "t", &text, 0, Action::Preview, &never).is_err());
+            act(&root, "t", &text, 0, Action::Open, &|args| {
+                assert_eq!(args, ["/usr/bin/open", "-R", photo.to_str().unwrap()]);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn documents_and_recordings_from_volumes_with_execute_bits_open_the_original() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mac = MacAttachments::open(&root);
+        for (draft, name, data) in [
+            ("pdf", "contract.pdf", b"%PDF-1.7".as_slice()),
+            ("mov", "call.mov", b"movie"),
+        ] {
+            let source = root.join(name);
+            fs::write(&source, data).unwrap();
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+            let file = mac.attach_path(draft, "a", &source).unwrap();
+            let text = mac
+                .commit(
+                    "chat",
+                    draft,
+                    "",
+                    &[Wanted {
+                        id: file.id,
+                        sha256: file.sha256,
+                    }],
+                )
+                .unwrap()
+                .text
+                .unwrap();
+            act(&root, "chat", &text, 0, Action::Open, &|args| {
+                assert_eq!(args, ["/usr/bin/open", source.to_str().unwrap()]);
+                Ok(())
+            })
+            .unwrap();
         }
     }
 }
