@@ -121,6 +121,7 @@
   function render(item) {
     const g = item.gitName || {};
     const card = el("section", "question-card ask tg-ask");
+    card.dataset.questionItemId = item.id;
     card.id = "git-name-card";
     card.setAttribute("role", "group");
     card.setAttribute("aria-labelledby", "git-name-q");

@@ -12,6 +12,7 @@
   function render(item, opts) {
     const q=item.question;
     const card=node("section",null,"question-card ask");card.dataset.questionId=q.id;card.dataset.state=q.state;
+    card.dataset.questionItemId = item.id;
     card.setAttribute("role","group");card.setAttribute("aria-labelledby",`question-${q.id}`);
 
     if(q.set_count>1)card.append(node("div",`Question ${q.set_index} of ${q.set_count}`,"ask-set"));
