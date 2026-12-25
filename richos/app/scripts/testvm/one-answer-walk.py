@@ -17,7 +17,8 @@ and keeps each on screen for --watch seconds (40) after its answer: long enough 
   work   true: the team's result is waited for, up to --within seconds (900): a report has come back, no turn is
          open and no line about running work is on screen, for --watch seconds on end. Without any
          report the walk goes on once that was so for 90 seconds, and says so. false: as with a sum
-`one-answer-walk.py --check FILE` checks a plan without a guest. --file is a file the company's
+`one-answer-walk.py --check FILE` checks a plan without a guest. The first message after a start can reach Rich before the
+step that sorts messages is ready, and he then does the work himself: begin a plan with a small one. --file is a file the company's
 folder holds before the company is added (one put there later makes the team ask how to save beside it).
 
 Nothing is judged by this walk but the sums and that every message was answered. The rest is read by
@@ -158,7 +159,9 @@ class OneAnswerWalk(live.LivePressWalk):
         and whether that brought it."""
         turns = [r['turn_id'] for r in rows if r.get('event') == 'PromptReceived' and r.get('thread_id') == thread]
         words = next((w for t in reversed(turns) if (w := last_words(conversation.turn_record(rows, t)['reply']))), None)
-        shown = lambda: self.shown('--value', words, '--contains')  # noqa: E731  (a tree cuts long values, a find does not)
+        log = self.nodes('--subrole', 'AXApplicationLog', '--first')[0]
+        # A tree cuts long values, a find does not. What is scrolled away has a place too, so it must overlap the visible part.
+        shown = lambda: any(n['y'] < log['y'] + log['h'] and n['y'] + n['h'] > log['y'] for n in self.nodes('--value', words, '--contains'))  # noqa: E731
         if not words:
             print('%s: the last answer holds no plain sentence to look for on screen' % name, flush=True)
         elif not self.until(shown, 6):
@@ -181,10 +184,14 @@ class OneAnswerWalk(live.LivePressWalk):
                 raise StepFailed('"%s" was never received' % text)
             turns.append(turn)
         thread = conversation.thread_of(self.ledger_rows(), turns[0])
-        began = quiet = time.monotonic()
+        began, ended = time.monotonic(), None
+        quiet = began
         while True:
             time.sleep(2)
             now = time.monotonic()
+            ends = [r['at'] for r in self.ledger_rows() if r.get('event') in conversation.CLOSED]
+            if ends and ends[-1] != ended:  # an answer that ended between two looks starts the watch anew
+                ended, quiet = ends[-1], now
             if work:
                 self.name_question()
                 self.team_question()
@@ -222,8 +229,6 @@ def main():
     p.add_argument('--model', choices=('opus', 'fable'))
     p.add_argument('--watch', type=float, default=40)
     p.add_argument('--within', type=float, default=900)
-    p.add_argument('--when-ready', action='store_true', help='send nothing before the app says that the step that sorts messages is ready; without it '
-                   'the first message after a start can go to Rich unsorted')
     p.add_argument('--name-answer', choices=('click', 'return'), default='click', help="how RichOS's question about the name on saved work is answered: "
                    'a real click on "Use RichOS instead", or a name and an email typed and Return')
     p.add_argument('--dark', action='store_true')
@@ -257,10 +262,6 @@ def main():
         adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', HERE / 'turn-press.py', walk.tool], 60)
         if a.model:
             print('model: %s' % json.dumps(app_model.choose(walk, a.model, walk.reopen)), flush=True)
-        if a.when_ready:
-            said = lambda: int(guest(a.vm, 'grep -c "classifier warm and ready" %s || true' % shlex.quote(walk.payload + '/app.log')) or 0)  # noqa: E731
-            if not walk.until(lambda: said() >= 2, 120):
-                raise StepFailed('the step that sorts messages was not ready within 120 s')
         talks = [('sum-%02d' % n, [walk.sum()], False) for n in range(1, a.sums + 1)]
         talks += [(i['name'], i['say'], i['work']) for i in planned]
         for name, messages, work in talks:

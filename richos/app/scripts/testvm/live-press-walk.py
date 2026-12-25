@@ -678,7 +678,8 @@ class LivePressWalk(conversation.ConversationWalk):
         row['pictures'] = held_pictures(self.out / row['frames_kept'], row['down_ms'], row['up_ms'])
         # Accessibility does not always tell of words that arrive while the user is scrolled up; the handle does.
         handle = row['pictures']['handle']
-        row['went_on'] = bool(len(heights) > 1 and heights[-1] > heights[0] or handle and handle[1] < handle[0] - 1)
+        row['text_arrived'] = row['rows_during'].count('AssistantDelta')
+        row['went_on'] = row['text_arrived'] > 0 and bool(len(heights) > 1 and heights[-1] > heights[0] or handle and handle[1] < handle[0] - 1)
         row['took_effect'] = bool(took_effect(row))
         self.shot('held-%s.png' % label)
         self.wait_idle(self.a.within)
