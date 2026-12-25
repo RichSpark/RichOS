@@ -313,8 +313,8 @@ class QuestionCardWalk(one.OneAnswerWalk):
         self.records.append({'step': 'retry', 'prompts_after': [r.get('text') for r in later], 'replies_after': replies, 'card': self.card_says('Blue') or 'right'})
         times = sum(given([r.get('text')], 'Blue') for r in later)
         print('retry: Rich was given "Blue" %d times and replied %d times; the card at the end: %s' % (times, sum(bool(r.strip()) for r in replies), self.card_says('Blue') or 'right'), flush=True)
-        if times != 1 or len(later) != 1:
-            self.problems.append('retry: Rich was given the answer %d times, %d turns followed' % (times, len(later)))
+        if times != 1 or len(later) != 1 or not replies[0].strip() or self.card_says('Blue'):
+            self.problems.append('retry: Rich was given the answer %d times, %d turns followed; the card: %s' % (times, len(later), self.card_says('Blue') or 'right'))
 
     def clicks(self):
         wrong = 0

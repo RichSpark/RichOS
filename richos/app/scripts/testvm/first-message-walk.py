@@ -173,6 +173,8 @@ class FirstMessageWalk(one.OneAnswerWalk):
                 name, row['return_after_opening_s'], row['first_word_s'], 'sorted: ' + str(row['owner']) if route else 'NOT SORTED', text[:60]), flush=True)
             if route and text == WORK and route.get('owner') != 'stu':
                 self.problems.append('%s: the work stayed with %s' % (name, route.get('owner')))
+            if route and text != WORK and route.get('owner') != 'rich':
+                self.problems.append('%s: the sum was given to %s' % (name, route.get('owner')))
             if not route:
                 self.problems.append('%s: "%s" was not sorted' % (name, text[:60]))
             if row['first_word_s'] is None:

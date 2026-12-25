@@ -908,8 +908,15 @@ class LivePressWalk(conversation.ConversationWalk):
             if not found:
                 self.shot('search-%02d-no-result.png' % n)
                 raise StepFailed('the search lists no such message')
-            out = self.arm([center(found[0])], 'text', 0, '--double', '--after', 4, message=text, since=sent)
-            row = self.judged(out, 'search-result', ('text', 0.0), lambda: self.heading() == far and self.in_view('marzipan order goes out'), keep=True)
+            try:
+                out = self.arm([center(found[0])], 'text', 0, '--double', '--after', 4, message=text, since=sent)
+                row = self.judged(out, 'search-result', ('text', 0.0), lambda: self.heading() == far and self.in_view('marzipan order goes out'), keep=True)
+            except StepFailed as exc:
+                if 'already ended' not in str(exc):
+                    raise
+                print('search: his answer was over before the double click; asked again', flush=True)
+                self.escape()
+                continue
             closed = conversation.turn_record(self.ledger_rows(), turn)['closed_at_ms']
             row['on_time'] = closed is None or closed > row['up_ms'] + 1000
             print('  Rich wrote on in the other chat for a second or more after it: %s' % (row['on_time'] or 'NO, NOT COUNTED'), flush=True)
