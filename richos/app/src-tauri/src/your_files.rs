@@ -119,14 +119,12 @@ fn read(mut text: &str) -> (&str, Vec<Entry>) {
         if !tail.starts_with("Attached ") && !tail.starts_with("Folders ") {
             break;
         }
-        let Some(mut files) = block(tail) else { break };
-        if files.len() + entries.len() > attachments::MAX_FILES_PER_MESSAGE {
-            break;
-        }
-        files.append(&mut entries);
-        entries = files;
+        let Some(files) = block(tail) else { break };
+        // The desk limits each draft. A returned queue may contain more than one.
+        entries.extend(files.into_iter().rev());
         text = words;
     }
+    entries.reverse();
     (text, entries)
 }
 
@@ -189,23 +187,36 @@ impl Origins {
         &self,
         thread: &str,
         draft: &str,
+        prior: &str,
         text: &str,
         files: &[AttachedView],
         wanted: &[Wanted],
     ) {
+        // Canceling two queued sends returns two staging folders to one
+        // composer. Each commit appends a block to the previous result.
+        let offset = read(prior).1.len();
+        let mut local = if offset == 0 {
+            Vec::new()
+        } else {
+            local(&self.root, thread, prior)
+        };
+        if local.len() != offset {
+            local = (0..offset)
+                .map(|position| Local {
+                    source: None,
+                    position,
+                })
+                .collect();
+        }
         let mut paths = self.staged.lock().unwrap();
-        let local: Vec<_> = files
-            .iter()
-            .enumerate()
-            .map(|(i, file)| {
-                let source = paths
-                    .remove(&(draft.into(), file.id.clone()))
-                    .filter(|(digest, _)| digest == &file.sha256)
-                    .map(|(_, path)| path);
-                let position = wanted.iter().position(|w| w.id == file.id).unwrap_or(i);
-                Local { source, position }
-            })
-            .collect();
+        local.extend(files.iter().enumerate().map(|(i, file)| {
+            let source = paths
+                .remove(&(draft.into(), file.id.clone()))
+                .filter(|(digest, _)| digest == &file.sha256)
+                .map(|(_, path)| path);
+            let position = offset + wanted.iter().position(|w| w.id == file.id).unwrap_or(i);
+            Local { source, position }
+        }));
         drop(paths);
         if local
             .iter()
@@ -463,6 +474,48 @@ mod tests {
     use crate::mac_attachments::{MacAttachments, Wanted};
     use crate::opener::{FILE_GONE, FILE_REFUSED};
     use std::fs;
+
+    #[test]
+    fn held_drops_keep_the_original_and_order_when_another_draft_joins() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mac = MacAttachments::open(&root);
+        let folder = root.join("plans");
+        fs::create_dir(&folder).unwrap();
+        let mut text = "first".to_owned();
+        for (draft, name) in [("alpha", "first.pdf"), ("beta", "second.pdf")] {
+            let original = root.join(name);
+            fs::write(&original, b"%PDF-1.7").unwrap();
+            let drop = mac.record_drop(vec![folder.clone(), original]);
+            let files = [
+                mac.attach_drop(draft, "folder", drop.drop, 0).unwrap(),
+                mac.attach_drop(draft, "doc", drop.drop, 1).unwrap(),
+            ];
+            let wanted = files.map(|f| Wanted {
+                id: f.id,
+                sha256: f.sha256,
+            });
+            text = mac
+                .commit("chat", draft, &text, &wanted)
+                .unwrap()
+                .text
+                .unwrap();
+        }
+        assert_eq!(
+            local(&root, "chat", &text)
+                .iter()
+                .map(|l| l.position)
+                .collect::<Vec<_>>(),
+            [1, 0, 3, 2]
+        );
+        for (index, name) in [(0, "first.pdf"), (2, "second.pdf")] {
+            act(&root, "chat", &text, index, Action::Open, &|args| {
+                assert_eq!(args, ["/usr/bin/open", root.join(name).to_str().unwrap()]);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
 
     #[test]
     fn original_is_private_and_survives_restart_then_copy_then_gone() {

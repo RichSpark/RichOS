@@ -79,11 +79,11 @@
       const tail = words.slice(at < 0 ? 0 : at + 2);
       if (!/^(Attached |Folders )/.test(tail)) break;
       const found = block(tail.split("\n"));
-      if (!found || found.length + files.length > 10) break;
-      files.unshift(...found);
+      if (!found) break;
+      files.push(...found.reverse());
       words = at < 0 ? "" : words.slice(0, at);
     }
-    return { words, files };
+    return { words, files: files.reverse() };
   }
 
   // Copy gives his words; a message with no words gives the names.

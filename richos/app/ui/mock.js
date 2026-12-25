@@ -3634,9 +3634,10 @@
             const lines = folders.map((f) => `- /mock/Desktop/${f.name} (folder, ${f.items} ${f.items === 1 ? "item" : "items"})`);
             blocks.push(`Folders on this Mac (${count}, not copied; read them where they are):\n` + lines.join("\n"));
           }
-          mockAttach.orders.set(blocks.join("\n\n"), found.concat(folders).map(f => ({
-            position: args.attachments.findIndex(a => a.id === f.id), image: mockAttach.images.get(f),
-          })));
+          const prior = mockAttach.orders.get(words) || [];
+          mockAttach.orders.set(blocks.join("\n\n"), prior.concat(found.concat(folders).map(f => ({
+            position: prior.length + args.attachments.findIndex(a => a.id === f.id), image: mockAttach.images.get(f),
+          }))));
           return {
             text: blocks.join("\n\n"),
             ...capture,

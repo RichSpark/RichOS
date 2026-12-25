@@ -271,7 +271,7 @@ impl MacAttachments {
         found.items.get_mut(index)?.take()
     }
 
-    fn attach_drop(&self, draft: &str, id: &str, drop: u64, index: usize) -> Result<AttachedView, String> {
+    pub(crate) fn attach_drop(&self, draft: &str, id: &str, drop: u64, index: usize) -> Result<AttachedView, String> {
         let result = match self.take_dropped(drop, index) {
             Some(DropItem::Path(path)) => self.attach_path(draft, id, &path),
             Some(DropItem::Picture { name, bytes }) => self.attach_bytes(draft, id, name, "", &bytes),
@@ -547,7 +547,7 @@ impl MacAttachments {
             files.push(f.view);
         }
         drop(held);
-        self.origins.save(thread, draft, &described, &files, wanted);
+        self.origins.save(thread, draft, text.trim(), &described, &files, wanted);
         let authorship = authorship.trimmed(text).unwrap_or_else(|| richos_core::swearmeter::Authorship::prefix(Some(described.len().saturating_add(1))));
         Ok(Committed { text: Some(described), files, missing: Vec::new(), authorship })
     }

@@ -1130,6 +1130,10 @@ async function main() {
         }
         const files = ["restore", "creating", "cancel"].includes(scenario);
         await submit("first", files && "first.pdf");
+        if (files) {
+          await page.waitForSelector('.tl-user.is-pending .yf-main[title="first.pdf"]');
+          assertEqual(await page.locator(".tl-user.is-pending .tl-user-text").innerText(), "first", "words beside the first dropped file");
+        }
         if (scenario !== "after") {
           if (scenario === "creating") {
             await release();
@@ -1159,6 +1163,10 @@ async function main() {
             assertEqual(await page.locator(".tl-user-text").count(), 0, "no false sent bubbles");
             assertEqual(await page.evaluate(() => window.RichAttachments.forSend().names), ["first.pdf", "second.pdf"], "files returned");
             assertEqual(await log(), { creates: [], sends: [], files: [] }, "cancel sent nothing");
+            await page.evaluate(() => window.__RICHOS_MOCK__.dropFiles([
+              { name: "third.pdf", bytes: [37, 80, 68, 70, 45, 49, 46, 55] },
+            ]));
+            await page.waitForFunction(() => window.RichAttachments.forSend()?.attachments.length === 3);
             await page.keyboard.press("Enter");
             await page.waitForSelector("#entity-picker");
             assertEqual((await log()).sends, [], "retry still needs a company");
@@ -1171,6 +1179,10 @@ async function main() {
             const [id, body] = retry.sends[0];
             assert(id === retry.created && body.startsWith("first\n\nsecond\n\nstill typing") &&
               body.includes("first.pdf") && body.includes("second.pdf"), "retry carried all words and files");
+            assert(body.indexOf("second.pdf") < body.indexOf("third.pdf"), "a later drop follows both restored drafts");
+            await page.waitForSelector('.tl-user:not(.is-pending) .yf-main[title="third.pdf"]');
+            assertEqual(await page.locator(".tl-user .yf-main").evaluateAll(buttons => buttons.map(b => b.title)),
+              ["first.pdf", "second.pdf", "third.pdf"], "the joined drafts retain tray order");
             return "Escape restored both messages and their files before an explicit retry";
           }
           await page.click('#entity-picker [data-company="northwind"]');
@@ -1195,6 +1207,13 @@ async function main() {
           for (const [i, name] of ["first.pdf", "second.pdf"].entries()) {
             assert(result.sends[i][1].includes(name) && !result.sends[1-i][1].includes(name), "each Send owns its files");
           }
+        }
+        if (scenario === "restore") {
+          const card = page.locator('.tl-user:not(.is-pending) .yf-main[title="first.pdf"]');
+          await card.click();
+          const actions = await page.evaluate(() => window.__RICHOS_MOCK__.attachCalls().filter(c => c.cmd === "user_file"));
+          assertEqual(actions.map(a => [a.threadId, a.index, a.action]), [[thread, 0, "open"]], "one open in the restored thread");
+          assertEqual(actions[0].turnId, await card.evaluate(b => b.closest(".tl-turn").dataset.turnId), "the first held turn owns the click");
         }
         assertEqual(await page.inputValue("#input"), count === 2 ? "still typing" : "", "later typing survived");
         if (scenario === "sole") {

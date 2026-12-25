@@ -472,6 +472,9 @@
       const target = trays.get(to);
       if (target) {
         target.items = target.items.concat(tray.items).sort((a, b) => a.seq - b.seq);
+        // Commit appends one block per draft. New drops must continue the
+        // last returned draft or they jump ahead of the second held send.
+        if (target.items.length) target.draftId = target.items[target.items.length - 1].draftId;
       } else {
         tray.key = to;
         trays.set(to, tray);
