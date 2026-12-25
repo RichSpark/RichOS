@@ -3853,13 +3853,11 @@ body:has(#talk-toggle[aria-pressed="true"]) .talk-icon-inline .talk-icon-bar {
 }
 
 .new-chat-menu .m-item:hover,
-.new-chat-menu .m-item[data-highlighted],
 .new-chat-menu .m-item:focus-visible {
   background: var(--bg-hover);
   outline: none;
 }
 
-.new-chat-menu .m-item[data-highlighted],
 .new-chat-menu .m-item:focus-visible {
   box-shadow: inset 0 0 0 2px var(--accent);
 }

@@ -109,7 +109,9 @@ const menuState = (page) =>
         company: i.dataset.company || null,
         folder: !!i.querySelector("svg"),
       })),
-      highlighted: m.querySelector("[data-highlighted] .m-name")?.textContent.trim() || null,
+      focused: document.activeElement && document.activeElement.closest("#new-chat-menu")
+        ? ((document.activeElement.querySelector(".m-name") || document.activeElement).textContent || "").trim()
+        : null,
       gapBelowButton: Math.round(r.top - b.bottom),
       leftAligned: Math.round(r.left - b.left),
       expanded: btn.getAttribute("aria-expanded"),
@@ -169,7 +171,7 @@ async function main() {
     const m = await menuState(page);
     assertEqual(await page.evaluate(() => window.preparedDrafts), [], "opening a menu must not start a conversation");
     assert(m.exists && m.open, "no menu opened under the button");
-    assertEqual(m.label.trim(), "New chat in · ↑ ↓ then Return", "the menu explains the arrow keys");
+    assertEqual(m.label.trim(), "New chat in", "the menu's heading");
     assertEqual(m.items.map((i) => i.name), ["Northwind Traders", "Lumen Labs", "New company"], "the menu's rows");
     assert(m.items.every((i) => i.folder), "a row has no folder symbol");
     assert(m.items.every((i) => !i.kbd), "with two companies no row carries ⌘N");
@@ -243,20 +245,20 @@ async function main() {
     return "⌘N -> " + s.scope;
   });
 
-  await run.check("⌘N with two companies opens without a choice; arrows move, Enter picks, Escape closes", async () => {
+  await run.check("⌘N with two companies opens the menu on the first; arrows move, Enter picks, Escape closes", async () => {
     const page = await openApp(browser);
     await page.keyboard.press("Meta+n");
     let m = await menuState(page);
     assert(m.open, "⌘N did not open the menu with two companies");
-    assertEqual(m.highlighted, null, "highlight on open");
+    assertEqual(m.focused, "Northwind Traders", "focus on open");
     const walk = [];
     for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "End", "Home"]) {
       await page.keyboard.press(key);
-      walk.push(key + "->" + (await menuState(page)).highlighted);
+      walk.push(key + "->" + (await menuState(page)).focused);
     }
     assertEqual(
       walk,
-      ["ArrowDown->Northwind Traders", "ArrowDown->Lumen Labs", "ArrowDown->New company", "ArrowUp->Lumen Labs",
+      ["ArrowDown->Lumen Labs", "ArrowDown->New company", "ArrowDown->Northwind Traders", "ArrowUp->New company",
         "End->New company", "Home->Northwind Traders"],
       "arrow keys"
     );
@@ -267,7 +269,6 @@ async function main() {
     assertEqual(back, "rail-new-thread", "focus after Escape");
     await page.keyboard.press("Meta+n");
     await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     const s = await newChatScreen(page);
     assert(s.onScreen && s.name === "Lumen Labs", "Enter did not pick Lumen Labs: " + JSON.stringify(s));
@@ -277,7 +278,7 @@ async function main() {
 
   // Handover review rv-20261019T154229Z-07a5b039-1c33: with Home showing, the menu opened inside
   // the inert #app, under Home (z 70 against 150), and could not take focus.
-  await run.check("⌘N with the home screen showing and two companies: Home gives way and the menu waits for a choice", async () => {
+  await run.check("⌘N with the home screen showing and two companies: Home gives way and the menu takes focus", async () => {
     const page = await openApp(browser);
     await page.evaluate(() => window.RichHome.show());
     assert(await page.evaluate(() => window.RichHome.isOpen()), "the home screen did not come back up");
@@ -287,9 +288,9 @@ async function main() {
     assert(!(await page.evaluate(() => window.RichHome.isOpen())), "Home stayed up over the menu");
     assert(m.open, "⌘N did not open the menu over Home");
     assertEqual(inert, false, "#app stayed inert under the menu");
-    assertEqual(m.highlighted, null, "highlight in the menu");
+    assertEqual(m.focused, "Northwind Traders", "focus in the menu");
     await page.close();
-    return "Home hidden, #app live, focus " + m.highlighted;
+    return "Home hidden, #app live, focus " + m.focused;
   });
 
   // Mid-job review rv-20261019T132219Z-c8964a8e-f9d9: with the sidebar hidden the menu hung
@@ -303,22 +304,22 @@ async function main() {
       const menu = document.getElementById("new-chat-menu");
       const r = menu.getBoundingClientRect();
       const t = document.getElementById("rail-toggle").getBoundingClientRect();
+      const a = document.activeElement;
       return {
         open: !menu.hidden,
         left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom),
         vw: window.innerWidth, vh: window.innerHeight,
         underToggle: Math.round(r.top - t.bottom),
-        highlighted: menu.querySelector("[data-highlighted] .m-name")?.textContent.trim() || null,
+        focused: a && a.closest("#new-chat-menu") ? a.textContent.trim() : null,
       };
     });
     assert(m.open, "⌘N did not open the menu with the sidebar hidden");
     assert(m.left >= 0 && m.right <= m.vw && m.top >= 0 && m.bottom <= m.vh, "the menu is not wholly on screen: " + JSON.stringify(m));
     assert(m.underToggle >= 0 && m.underToggle <= 10, "the menu is not under the sidebar toggle: " + JSON.stringify(m));
-    assertEqual(m.highlighted, null, "highlight on open");
+    assertEqual(m.focused, "Northwind Traders", "focus on open");
     await page.keyboard.press("Escape");
     assertEqual(await page.evaluate(() => document.activeElement && document.activeElement.id), "rail-toggle", "focus after Escape");
     await page.keyboard.press("Meta+n");
-    await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     const s = await newChatScreen(page);
@@ -338,10 +339,10 @@ async function main() {
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     const s = await newChatScreen(page);
-    assertEqual(first.highlighted, "Northwind Traders", "the first arrow after a click");
+    assertEqual(first.focused, "Northwind Traders", "the first arrow after a click");
     assert(s.onScreen && s.name === "Lumen Labs", "ArrowDown, ArrowDown, Enter did not start a chat in Lumen Labs: " + JSON.stringify(s));
     await page.close();
-    return "click, ArrowDown -> " + first.highlighted + ", ArrowDown, Enter -> " + s.scope;
+    return "click, ArrowDown -> " + first.focused + ", ArrowDown, Enter -> " + s.scope;
   });
 
   // The same review, finding 2: at 150% text in the app's smallest window (1024 x 700) the
@@ -397,7 +398,7 @@ async function main() {
     await page.click("#new-chat-menu .m-back");
     const m = await menuState(page);
     assert(m.open && !m.form, "the back arrow did not return to the menu");
-    assertEqual(m.highlighted, null, "highlight after going back");
+    assertEqual(m.focused, "Northwind Traders", "focus after going back");
     await page.click("#new-chat-menu .m-item[data-new-company]");
     await page.click("#entity-add-cancel");
     assertEqual((await menuState(page)).open, false, "Cancel did not close it");
