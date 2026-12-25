@@ -188,21 +188,77 @@ fn a_build_that_cannot_spawn_a_lease_says_so_and_costs_him_nothing() {
     let _ = std::fs::remove_file(path);
 }
 
-#[test]
-fn an_unused_spare_expires_even_when_conversation_retirement_is_off() {
-    let (path, ledger) = tmp_ledger("unused-spare");
-    let controls = richos_core::steering::TurnControl::detached();
+
+use richos_core::spine::DraftState;
+use std::{sync::Mutex, time::Duration};
+
+fn draft_spine(tag: &str) -> (std::path::PathBuf, Mutex<richos_core::spine::Spine>) {
+    let (path, ledger) = tmp_ledger(tag);
     let mut spine = support::spine(ledger);
-    spine.set_turn_control(controls.clone());
     spine.set_lease_factory(Box::new(MockLeaseFactory::new(vec!["On it!"])));
-    spine.ready_a_spare_front_desk(&femcboost());
+    (path, Mutex::new(spine))
+}
+
+#[test]
+fn reading_for_ninety_seconds_then_writing_for_a_minute_keeps_the_ordinary_spare() {
+    let (path, lock) = draft_spine("older");
+    let mut spine = lock.lock().unwrap();
+    let company = femcboost();
+    spine.ready_a_spare_front_desk(&company);
+    let start = richos_core::util::now_millis();
+    let reserved = spine.spare_front_desk_reserved_thread().unwrap().to_owned();
+    assert!(spine.new_chat_spare(&company, DraftState::Empty, true, start + 90_000).is_none());
+    spine.retire_idle_front_desks(start + 150_000, Duration::ZERO, &|_| false);
+    assert!(spine.new_chat_spare(&company, DraftState::Left, true, start + 150_000).is_none());
+    spine.retire_idle_front_desks(start + 900_000, Duration::ZERO, &|_| false);
+    assert_eq!(spine.create_thread("First message", &company).unwrap(), reserved);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_long_first_draft_keeps_its_spare_until_ten_minutes_after_leaving() {
+    let (path, lock) = draft_spine("writing");
+    let company = femcboost();
+    let controls = richos_core::steering::TurnControl::detached();
+    lock.lock().unwrap().set_turn_control(controls.clone());
+    let plan = lock.lock().unwrap().new_chat_spare(&company, DraftState::Empty, true, 0).unwrap();
+    // The first keystroke can arrive during preparation.
+    assert!(lock.lock().unwrap().new_chat_spare(&company, DraftState::Writing, true, 100).is_none());
+    plan.finish(&lock);
+    let mut spine = lock.lock().unwrap();
     let control = controls.for_thread(spine.spare_front_desk_reserved_thread().unwrap());
-    assert!(control.lease_session().is_some());
-    let later = richos_core::util::now_millis() + 120_000;
-    let retired = spine.retire_idle_front_desks(later, std::time::Duration::ZERO, &|_| true);
-    assert!(retired.is_empty(), "no actual chat retired");
-    assert!(spine.spare_front_desk_reserved_thread().is_none());
+    for now in [150_000, 3_600_000] {
+        spine.retire_idle_front_desks(now, Duration::ZERO, &|_| false);
+        assert!(spine.spare_front_desk_is_ready_for(&company));
+        assert!(control.lease_session().is_some());
+    }
+    spine.new_chat_spare(&company, DraftState::Left, false, 3_600_000);
+    spine.retire_idle_front_desks(4_199_999, Duration::ZERO, &|_| false);
+    assert!(spine.spare_front_desk_is_ready_for(&company));
+    spine.retire_idle_front_desks(4_200_000, Duration::ZERO, &|_| false);
     assert!(control.lease_session().is_none());
     assert!(spine.threads().is_empty());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn reselecting_an_empty_draft_renews_it_and_typing_after_expiry_prepares_again() {
+    let (path, lock) = draft_spine("reselect");
+    let company = femcboost();
+    let plan = lock.lock().unwrap().new_chat_spare(&company, DraftState::Empty, true, 0).unwrap();
+    plan.finish(&lock);
+    let mut spine = lock.lock().unwrap();
+    spine.new_chat_spare(&company, DraftState::Empty, true, 500_000);
+    spine.retire_idle_front_desks(600_000, Duration::ZERO, &|_| false);
+    assert!(spine.spare_front_desk_is_ready_for(&company));
+    spine.retire_idle_front_desks(1_100_000, Duration::ZERO, &|_| false);
+    assert!(!spine.spare_front_desk_is_ready_for(&company));
+    assert!(spine.new_chat_spare(&company, DraftState::Writing, false, 1_100_001).is_none());
+    let plan = spine.new_chat_spare(&company, DraftState::Writing, true, 1_100_002).unwrap();
+    drop(spine);
+    plan.finish(&lock);
+    let mut spine = lock.lock().unwrap();
+    let thread = spine.create_thread("First message", &company).unwrap();
+    assert!(spine.front_desk_is_resident(&thread));
     std::fs::remove_file(path).unwrap();
 }

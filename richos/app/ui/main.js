@@ -1351,8 +1351,41 @@ function renderRail() {
 
 // ---- view switching --------------------------------------------------------------------
 
+// Send transitions only. No draft text, attachment names or timer crosses the bridge.
+let preparedCompany = null;
+let preparedState = null;
+let draftDictation = false;
+let draftChange = Promise.resolve();
+function reportDraft(entityId, draft) {
+  // An empty or left event must never overtake a pending first keystroke.
+  draftChange = draftChange.then(() => Bridge.invoke("prepare_new_chat", { entityId, draft })).catch(() => {});
+}
+function syncDraftSpare(reselected = false) {
+  const company = mainView === "entity" && viewEntityMode === "new" &&
+    !document.body.classList.contains("home-open") && (!window.RichNavRail || window.RichNavRail.page === "chats")
+    ? draftEntityId : null;
+  if (preparedCompany && preparedCompany !== company) {
+    reportDraft(preparedCompany, "left");
+    preparedState = null;
+    draftDictation = false;
+  }
+  preparedCompany = company;
+  if (!company) return;
+  const draft = inputEl.value || draftDictation || window.RichAttachments?.hasItems() ? "writing" : "empty";
+  if (!reselected && draft === preparedState) return;
+  preparedState = draft;
+  reportDraft(company, draft);
+}
+new MutationObserver(() => syncDraftSpare()).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+Bridge.listen("rich://dictation", ({ payload }) => {
+  if (typeof payload?.listening !== "boolean" || !preparedCompany) return;
+  draftDictation = payload.listening && document.activeElement === inputEl;
+  syncDraftSpare();
+});
+
 function setMainView(view) {
   mainView = view;
+  syncDraftSpare(view === "entity");
   paintMeetingScope();
   if (view !== "opening") openingThread = null;
   conversationEl.hidden = view !== "conversation" && view !== "opening";
@@ -1440,9 +1473,6 @@ function showEntityView(entityId, mode) {
   stashThreadViewState(ENTITY_DRAFT_PREFIX + entityId);
   viewEntityId = entityId;
   viewEntityMode = mode;
-  // Start the scoped spare while he types. Sending still creates the thread
-  // and works if preparation fails or he sends immediately.
-  if (mode === "new") Bridge.invoke("prepare_new_chat", { entityId }).catch(() => {});
   // A draft thread bound to this entity, with NO record persisted (§3.3). The record is
   // created on first send, inside `send()`.
   draftEntityId = entityId;
@@ -4417,6 +4447,7 @@ function syncComposerShell(glide) {
 }
 
 inputEl.addEventListener("input", () => {
+  syncDraftSpare();
   editDraftAuthorship();
   placeTalk(true);
   autoGrow();
@@ -4440,7 +4471,7 @@ if (window.RichAttachments) {
       if (mainView === "conversation" && activeThreadId) return activeThreadId;
       return null;
     },
-    onChange: () => syncComposerMode(),
+    onChange: () => { syncDraftSpare(); syncComposerMode(); },
   });
   Bridge.listen("rich://glance-draft", async ({ payload }) => {
     if (!payload || typeof payload.requestId !== "string") return;
@@ -7525,6 +7556,7 @@ function nothingChosen() {
   return handNavigations === 0 && mainView !== "entity";
 }
 window.addEventListener("richos:rail-page", (e) => {
+  syncDraftSpare();
   if (e.detail !== "chats") {
     if (!entityPickerEl.hidden && entityPickerAsksThread) {
       closeEntityPicker();

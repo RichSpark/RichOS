@@ -6836,10 +6836,19 @@ fn thread_scope(state: State<AppState>, thread_id: String) -> Result<ActiveConte
 /// A draft is only a company choice. The spare uses a reserved ID and cannot
 /// create a thread or access another company's conversation.
 #[richos_command::command]
-fn prepare_new_chat(app: AppHandle, state: State<AppState>, entity_id: String) -> Result<(), String> {
+fn prepare_new_chat(app: AppHandle, state: State<AppState>, entity_id: String,
+    draft: richos_core::spine::DraftState) -> Result<(), String> {
     let entity = EntityId::parse(entity_id.trim()).map_err(|e| e.to_string())?;
-    if state.quota.can_prepare_draft() {
-        ready_a_spare_front_desk(&app, entity);
+    let can_start = draft != richos_core::spine::DraftState::Left && state.quota.can_prepare_draft();
+    let plan = take_the_spine(&state.spine).new_chat_spare(
+        &entity, draft, can_start, richos_core::util::now_millis(),
+    );
+    if let Some(plan) = plan {
+        std::thread::spawn(move || {
+            if let Some(state) = app.try_state::<AppState>() {
+                plan.finish(&state.spine);
+            }
+        });
     }
     Ok(())
 }
