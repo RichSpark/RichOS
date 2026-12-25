@@ -89,6 +89,243 @@ async function run() {
     await page.waitForSelector("#turn-wait");
     await page.waitForFunction(() => document.getElementById("messages").innerText.includes("Four."));
   }
+  async function mountQuestion(page, git, placement = "side") {
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await startReply(page);
+    if (!git) await page.evaluate(placement => {
+      const question = {id:"when", text:"When?", state:"open", revision:0, free_answer:true,
+        options:[{id:"today",label:"Today"},{id:"friday",label:"Friday"}], delivered:false};
+      window.answers = [];
+      const invoke = RichBridge.invoke.bind(RichBridge);
+      RichBridge.invoke = async (cmd,args) => {
+        if (cmd === "answer_question") {
+          answers.push(args.answer);
+          return {outcome:"accepted",question:{...question, state:"answered", waiting_for_turn:true,
+            revision:answers.length, answer:{...args.answer,method:args.method,surface:"mac"}}};
+        }
+        return invoke(cmd,args);
+      };
+      window.__RICHOS_MOCK__.emit("rich://question-upserted", {...window.reply,
+        id:"ask-when", turnId:placement === "inline" ? window.reply.turnId : "decision",
+        kind:"question", question, createdAt:Date.now()});
+    }, placement);
+    await page.waitForSelector('#messages .question-card[data-state="open"]');
+  }
+
+  async function checkResult(page) {
+    // No mouse movement or blur to rescue a blocked paint. Check both
+    // the in-place prose path and a structural update on completion.
+    const painted = await page.evaluate(async () => {
+      const api = window.__RICHOS_MOCK__;
+      const frames = async () => { await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); };
+      await frames();
+      api.emit("rich://message-delta", {...window.reply,textDelta:" The team is saving."});
+      await frames();
+      const messages = document.getElementById("messages");
+      const streamed = messages.innerText.includes("The team is saving.");
+      const done = {...window.reply,status:"completed",text:"The team finished the update."};
+      api.emit("rich://message-completed", done);
+      api.emit("rich://turn-status", done);
+      await frames();
+      return [streamed, timelineModel.items.get("reply").text === done.text, messages.innerText.includes(done.text)];
+    });
+    assertEqual(painted, [true,true,true], "stream visible, final received and final visible without another click");
+  }
+
+  for (const placement of ["inline", "side"]) {
+    for (const mode of ["typing", "arrows", "Escape", "handoff"]) {
+      await check(placement + " card keeps an answer edit through a step: " + mode, async page => {
+        await mountQuestion(page, false, placement);
+        const card = page.locator('[data-question-id="when"]');
+        await card.getByRole("button", {name:/Today/}).press("Enter");
+        await card.getByRole("button", {name:"Change answer"}).press("Enter");
+        if (mode !== "arrows") {
+          await card.getByRole("button", {name:"Other answer"}).press("Enter");
+          await page.keyboard.type("Next Mon");
+        }
+        await page.evaluate(async () => {
+          const api = window.__RICHOS_MOCK__;
+          api.emit("rich://activity-upserted", {...window.reply,id:"step",kind:"activity",summary:"Reading"});
+          // The bridge can echo the accepted answer after editing has begun.
+          const item = timelineModel.items.get("ask-when");
+          api.emit("rich://question-upserted", structuredClone(item));
+          api.emit("rich://message-delta", {...window.reply,textDelta:" After the step."});
+          await new Promise(requestAnimationFrame);
+          await new Promise(requestAnimationFrame);
+        });
+        if (mode === "arrows") {
+          await page.keyboard.press("ArrowDown");
+          await page.keyboard.press("Enter");
+          assertEqual(await page.evaluate(() => answers.map(a => a.option_ids)), [["today"],["friday"]], "changed the option");
+        } else if (mode === "handoff") {
+          await page.evaluate(() => {
+            const item = timelineModel.items.get("ask-when");
+            window.__RICHOS_MOCK__.emit("rich://question-upserted", {...item,
+              question:{...item.question,handoff_started:true}});
+          });
+          await card.locator(".ask-answer").waitFor();
+          assertEqual(await card.locator(".ask-link").count(), 0, "handoff closed the editor");
+        } else {
+          await page.keyboard.type("day");
+          assertEqual(await card.locator("textarea").inputValue(), "Next Monday", "uninterrupted typing");
+          if (mode === "Escape") {
+            await page.keyboard.press("Escape");
+            assert(await page.locator("#input").evaluate(el => document.activeElement === el), "left the editor");
+          } else {
+            await card.getByRole("button", {name:"Send answer"}).press("Enter");
+            assertEqual(await page.evaluate(() => [answers[1]?.text, answers[1]?.expected_revision]),
+              ["Next Monday", 1], "sent the revision");
+          }
+        }
+        await page.waitForFunction(() => document.getElementById("messages").innerText.includes("After the step."));
+        await checkResult(page);
+      });
+    }
+  }
+
+  // The pointer is already aimed when the reply grows, before mouse down.
+  // A locator click would find the option again even if it moved off target.
+  for (const [turn, arrival] of [
+    ["earlier", "one step"], ["earlier", "one line"], ["earlier", "text"],
+    ["earlier", "second question"], ["same", "second question"]
+  ]) {
+    await check("aimed answer stays put: " + turn + " turn, " + arrival, async page => {
+      await page.evaluate(() => window.RichBriefOpenThread("acme"));
+      await page.evaluate(turn => {
+        const api = window.__RICHOS_MOCK__;
+        const base = {threadId:activeThreadId, entityId:timelineModel.entityId, visibility:"ceo"};
+        const start = Date.now() - 60000;
+        function begin(turnId, at) {
+          const status = {...base, turnId, at, startedAt:at, status:"working"};
+          api.emit("rich://turn-started", status);
+          api.emit("rich://turn-status", status);
+        }
+        function prose(turnId, messageId, at, seq, lines) {
+          const message = {...base, turnId, messageId, seq, slot:"stream", createdAt:at, at, phase:"unknown"};
+          api.emit("rich://message-started", message);
+          api.emit("rich://message-delta", {...message, textDelta:lines});
+          return message;
+        }
+        const question = {state:"open", revision:0, free_answer:true, delivered:false,
+          options:["Today","Friday","Monday","Never"].map(label => ({id:label,label}))};
+        window.ask = (id, turnId, text) => {
+          // The bridge orders questions by creation time, even within a live turn.
+          const at = Date.now();
+          api.emit("rich://question-upserted", {...base, id, turnId, kind:"question",
+            question:{...question,id,text}, sequence:at, createdAt:at});
+        };
+        window.answers = [];
+        const invoke = RichBridge.invoke.bind(RichBridge);
+        RichBridge.invoke = async (cmd, args) => {
+          if (cmd !== "answer_question") return invoke(cmd,args);
+          const id = args.answer.question_id;
+          answers.push([id, ...args.answer.option_ids]);
+          return {outcome:"accepted",question:{...question,id,state:"answered",revision:1,
+            answer:{...args.answer,method:args.method,surface:"mac"}}};
+        };
+        begin("t1", start);
+        prose("t1", "m1", start, 0, "Line 0.\n\nLine 1.\n\nLine 2.\n\nLine 3.");
+        const lines = "Line 0.\n\nLine 1.\n\nLine 2.";
+        if (turn === "earlier") {
+          ask("when", "t1", "When?");
+          const at = Date.now();
+          api.emit("rich://turn-status", {...base,turnId:"t1",at,startedAt:start,endedAt:at,
+            activeMs:at-start,status:"completed"});
+          begin("t2", at);
+          window.live = prose("t2", "m2", at, 0, lines);
+        } else {
+          window.live = prose("t1", "m2", start, 1, lines);
+          ask("when", "t1", "When?");
+        }
+      }, turn);
+      const today = page.locator('[data-question-id="when"] .question-option').first();
+      await today.waitFor();
+      await page.waitForFunction(() => followBottom && atBottom() && !renderPending && !proseFlushPending);
+      const box = await today.boundingBox();
+      await page.mouse.move(box.x + 80, box.y + box.height / 2);
+      await page.waitForFunction(() => document.querySelector('[data-question-id="when"] .question-option').matches(":hover"));
+      const before = await today.boundingBox();
+      const received = await page.evaluate(async arrival => {
+        const api = window.__RICHOS_MOCK__;
+        if (arrival === "one step") {
+          api.emit("rich://activity-upserted", {...live,at:Date.now(),id:"step",kind:"activity",
+            summary:"Reading a file",sequence:5});
+        } else if (arrival === "second question") {
+          ask("who", live.turnId, "Who?");
+        } else {
+          const textDelta = arrival === "one line" ? "\n\nMore words." : "\n\nMore words.\n\nAnd more.";
+          api.emit("rich://message-delta", {...live,textDelta});
+        }
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        if (arrival === "one step") return timelineModel.items.has("step");
+        if (arrival === "second question") return timelineModel.items.has("who");
+        return timelineModel.items.get("m2").text.endsWith(arrival === "one line" ? "More words." : "And more.");
+      }, arrival);
+      assert(received, "the update reached the timeline");
+      const after = await today.boundingBox();
+      await page.mouse.down();
+      await page.mouse.up();
+      assertEqual([after.x - before.x, after.y - before.y, await page.evaluate(() => answers)],
+        [0, 0, [["when", "Today"]]], "option moved 0 px and the click answered the intended question once");
+      if (arrival === "second question") await page.waitForSelector('[data-question-id="who"]');
+    });
+  }
+
+  for (const git of [true,false]) {
+    for (const mode of ["click","Return","non-pointer activation"]) {
+      await check((git ? "Git name" : "inline question") + " releases the result after " + mode, async page => {
+        await mountQuestion(page, git);
+        const action = page.locator("#messages .question-card").getByRole("button",
+          {name:git ? /Use .*RichOS.* instead/ : /Today/});
+        if (mode === "click") await action.click();
+        else if (mode === "Return") {
+          if (git) {
+            await page.fill("#git-name-email","dana@example.com");
+            await page.keyboard.press("Enter");
+          } else await action.press("Enter");
+        } else {
+          // DOM activation without a mouse sequence, as for an accessibility press.
+          await action.evaluate(button => { button.focus(); button.click(); });
+        }
+        await page.waitForSelector('#messages .question-card[data-state="answered"]');
+        if (git) assertEqual(await page.evaluate(() => document.activeElement.id), "git-name-change");
+        else await page.focus("#messages .ask-state button");
+        await checkResult(page);
+      }, git ? {gitName:"ask"} : {});
+    }
+    await check((git ? "Git name" : "inline question") + " keeps a draft until answered elsewhere", async page => {
+      await mountQuestion(page, git);
+      if (!git) await page.click("#messages .ask-foot .ask-link");
+      const field = page.locator(git ? "#git-name-email" : "#messages .ask-other textarea");
+      await field.fill("Unfinished");
+      const before = await field.elementHandle();
+      await page.evaluate(async git => {
+        const api = window.__RICHOS_MOCK__;
+        api.emit("rich://message-delta", {...window.reply,textDelta:" While typing."});
+        if (!git) {
+          // Another question in the same turn must not evict the draft.
+          const item = timelineModel.items.get("ask-when");
+          api.emit("rich://question-upserted", {...item,id:"second",question:{...item.question,
+            id:"second",text:"Who?",state:"withdrawn"}});
+        }
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+      },git);
+      assert(await before.evaluate(el => el === document.activeElement && el.value === "Unfinished"), "draft and focus kept");
+      await page.evaluate(git => {
+        const api = window.__RICHOS_MOCK__;
+        if (git) return RichBridge.invoke("git_name_use_richos",{});
+        const item = timelineModel.items.get("ask-when");
+        api.emit("rich://question-upserted",{...item,question:{...item.question,state:"answered",revision:1,
+          answer:{method:"phone_tap",surface:"phone",option_ids:["today"],text:""}}});
+      },git);
+      // No fresh event should be needed to drain the blocked paint.
+      await page.waitForSelector('#messages .question-card[data-state="answered"]');
+      await page.waitForFunction(() => document.getElementById("messages").innerText.includes("While typing."));
+      await checkResult(page);
+    }, git ? {gitName:"ask"} : {});
+  }
   await check("a reply ends with the waiting band above the composer", async page => {
     await page.setViewportSize({width:1440, height:800});
     await page.evaluate(() => window.RichBriefOpenThread("acme"));

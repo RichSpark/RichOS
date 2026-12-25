@@ -2448,15 +2448,23 @@ function announce(text) {
 // ---- the render loop ---------------------------------------------------------------------
 
 // Keep controls under the pointer or keyboard focus stable while the user answers.
-// Model events keep arriving; paint catches up when interaction leaves the card.
+// A local answer can close the card before the bridge update arrives.
+// An answer elsewhere can close the model while the old DOM still has
+// focus. Hover holds only an open question. A focused editor can also
+// be changing an answer that has not yet been handed off.
 let pointerQuestion = null;
 let questionInteractionThread = null;
 let questionPaintDeferred = false;
-let questionUpdatePending = false;
+function holdsQuestionPaint(card, focused = false) {
+  if (!card || !messagesEl.contains(card)) return false;
+  const item = timelineModel.items.get(card.dataset.questionItemId);
+  if (card.dataset.state === "open") return (item?.question || item?.gitName)?.state === "open";
+  return focused && card.dataset.state === "answered" && window.RichQuestions.isEditing(card, item?.question);
+}
 function answeringQuestion() {
   if (questionInteractionThread !== activeThreadId) return false;
-  return !!((pointerQuestion?.isConnected && pointerQuestion.matches(":hover") && pointerQuestion.dataset.state === "open") ||
-    document.activeElement?.closest(".question-card"));
+  return holdsQuestionPaint(document.activeElement?.closest(".question-card"), true) ||
+    (holdsQuestionPaint(pointerQuestion) && pointerQuestion.matches(":hover"));
 }
 function resumeQuestionPaint() {
   if (questionPaintDeferred && !answeringQuestion()) {
@@ -2520,8 +2528,8 @@ function scheduleProse(messageId) {
 function flushRender() {
   renderPending = false;
   if (deferWhilePressed(messagesEl, scheduleRender)) return;
-  if (!questionUpdatePending && answeringQuestion()) { questionPaintDeferred = true; return; }
-  questionUpdatePending = false;
+  if (answeringQuestion()) { questionPaintDeferred = true; return; }
+  questionPaintDeferred = false;
   proseDirty.clear();
   if (mainView !== "conversation" && mainView !== "opening") return;
 
@@ -4935,7 +4943,6 @@ Bridge.listen("rich://question-upserted", ({payload}) => {
   updateCachedThread("onActivityUpserted",payload);
   const result=window.RichTimeline.onActivityUpserted(timelineModel,payload);
   if(!result.rejected) {
-    questionUpdatePending = true;
     scheduleRender();
     if(voiceMode && !window.RichMeetingNotes?.recording?.() && !silentMeetingReplies.has(payload.turnId) && payload.question?.state==="open" && !spokenQuestionIds.has(payload.id)) {
       spokenQuestionIds.add(payload.id);

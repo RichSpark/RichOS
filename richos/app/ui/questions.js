@@ -9,15 +9,24 @@
   // setting (CEO, 2026-10-19), the same filter as Rich's replies (`oxford-comma.js`).
   const said=(text)=>window.RichOxford?window.RichOxford.display(text):text;
   function node(tag, text, cls) { const el=document.createElement(tag); if(text) el.textContent=text; if(cls) el.className=cls; return el; }
+  function canChange(q) {
+    return q?.state === "answered" && !q.delivered && !q.handoff_started;
+  }
+  function isEditing(card, q) {
+    const draft = drafts.get(q?.id);
+    return canChange(q) && card.dataset.questionId === q.id && draft?.editing && draft.revision === q.revision;
+  }
   function render(item, opts) {
     const q=item.question;
     const card=node("section",null,"question-card ask");card.dataset.questionId=q.id;card.dataset.state=q.state;
+    card.dataset.questionItemId = item.id;
     card.setAttribute("role","group");card.setAttribute("aria-labelledby",`question-${q.id}`);
 
     if(q.set_count>1)card.append(node("div",`Question ${q.set_index} of ${q.set_count}`,"ask-set"));
     const title=node("p",said(q.text),"question-title ask-q");title.id=`question-${q.id}`;card.append(title);
     const draft=drafts.get(q.id) || {editing:false,selected:new Set(),text:"",other:false,revision:q.revision};
     if(draft.revision!==q.revision){draft.editing=false;draft.selected.clear();draft.revision=q.revision;}
+    if (!canChange(q)) draft.editing = false;
     drafts.set(q.id,draft);
     let busy=false; const selected=draft.selected;
     const pendingKey=`richos-question-answer:${q.id}`;
@@ -44,7 +53,7 @@
         const answerLine=node("p",null,"ask-answer");answerLine.append(node("span","✓","ask-check"),node("span",`You answered: ${labels(q.answer)}`));status.append(answerLine);
         status.append(node("p",`By ${method}, on ${q.answer.surface==="phone"?"your phone":"this Mac"}`,"ask-how"));
         const stateLine=node("div",null,"ask-state");stateLine.append(node("span",q.delivered?"Rich has your answer":q.ended_before_taken?"This job stopped before Rich got your answer.":q.remaining>0?"Waiting for the remaining answers":q.waiting_for_turn?"It reaches Rich when his current reply ends":"On its way to Rich"));
-        if(!q.delivered && !q.handoff_started) {const change=node("button","Change answer","ask-link");change.type="button";change.onclick=()=>{draft.editing=true;selected.clear();for(const id of q.answer.option_ids)selected.add(id);draft.text=q.answer.text;draw();controls.querySelector("button")?.focus();};stateLine.append(change);}
+        if(canChange(q)) {const change=node("button","Change answer","ask-link");change.type="button";change.onclick=()=>{draft.editing=true;selected.clear();for(const id of q.answer.option_ids)selected.add(id);draft.text=q.answer.text;draw();controls.querySelector("button")?.focus();};stateLine.append(change);}
         status.append(stateLine);
         return;
       }
@@ -104,7 +113,7 @@
         }
         localStorage.removeItem(pendingKey);
         if(result.question)Object.assign(q,result.question);
-        draft.editing=false;draft.selected.clear();draft.text="";draft.other=false;draw();
+        draft.revision=q.revision;draft.editing=false;draft.selected.clear();draft.text="";draft.other=false;draw();
         card.dataset.state=q.state;
         document.dispatchEvent(new Event("richos-questions-changed"));
       }catch(error){draw();status.textContent="Your saved answer could not be confirmed. Retry it when the connection is available.";}
@@ -167,6 +176,6 @@
     observer.observe(document.getElementById("messages")||document.getElementById("transcript")||zone.parentElement,{childList:true,subtree:true});
     refresh();
   }
-  window.RichQuestions={render};
+  window.RichQuestions={render,isEditing};
   if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",installControl);else installControl();
 })();
