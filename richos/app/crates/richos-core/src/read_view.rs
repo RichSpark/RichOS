@@ -259,7 +259,7 @@ mod tests {
         assert!(matches!(changes.events.try_recv(), Err(mpsc::TryRecvError::Empty)), "streamed text did not wake the indexer");
 
         for _ in 0..129 {
-            reader.apply(Event::TurnCompleted { turn_id: turn.clone(), stop_reason: "done".into(), at: 1 });
+            reader.apply(Event::TurnCompleted { turn_id: turn.clone(), stop_reason: "done".into(), at: 1, already_given: None });
         }
         assert_eq!(changes.events.try_iter().count(), 128);
         assert!(changes.take_rescan());

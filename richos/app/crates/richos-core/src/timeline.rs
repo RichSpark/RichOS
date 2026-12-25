@@ -1300,7 +1300,7 @@ impl Timeline {
             // The binding's thread id, not the record's — clause 1 above proved they are
             // equal, and passing the VERIFIED one means the projected item is stamped from
             // the scope that was checked rather than from the record that was checked.
-            let internal_turn = turn.source == Source::Internal || turn.superseded_by.is_some();
+            let internal_turn = turn.source == Source::Internal || turn.superseded_by.is_some() || turn.withheld_report();
             // A `Task` call joined BY IDENTITY to the lifecycle stream becomes a worker
             // row. No id, or an id with no in-session rows, falls through to the ordinary
             // activity row — the pre-signal behavior, unchanged.
@@ -1493,7 +1493,7 @@ fn turn_items(turn: &Turn, entity: &EntityId, revision: u64) -> Vec<TimelineItem
     //
     // A Tier-3 (Silent) proactive message is demoted for the third documented reason
     // (§5.1: it never appears in the conversation) — handled at the message below.
-    let internal_turn = turn.source == Source::Internal || turn.superseded_by.is_some();
+    let internal_turn = turn.source == Source::Internal || turn.superseded_by.is_some() || turn.withheld_report();
     let vis = |v: Visibility| if internal_turn { Visibility::Internal } else { v };
 
     let base = |id: String, seq: Option<u64>, slot: TimelineSlot, at: u64, v: Visibility| TimelineBase {
@@ -2613,7 +2613,7 @@ mod tests {
             started_at: Some(8),
             ended_at: Some(19_360 + 8),
             tier: None,
-            superseded_by: None,
+            superseded_by: None, already_given: None, report_released: false,
             stop_requested_at: None,
             intake_id: None,
             upstream_failure: None,

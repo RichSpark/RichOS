@@ -398,16 +398,22 @@ impl EcsBridge {
     pub fn delivered_reply(&self, turn: &crate::ledger::Turn) -> Result<(), EcsError> {
         use sha2::Digest;
         if turn.state != crate::ledger::TurnState::Completed || turn.quarantined
-            || turn.assistant_text.trim().is_empty() || turn.source == crate::ledger::Source::Internal
+            || turn.source == crate::ledger::Source::Internal
             || turn.stop_reason.as_deref() != Some("end_turn")
         {
             return Ok(());
         }
         let Some(entity) = turn.entity_id.as_ref() else { return Ok(()) };
-        self.request("answer-delivered", json!({
-            "entity_id": entity.as_str(), "thread_id": turn.thread_id, "turn_id": turn.id,
-            "reply_sha256": format!("{:x}", sha2::Sha256::digest(turn.assistant_text.as_bytes())),
-        })).map(|_| ())
+        let mut fields = json!({"entity_id": entity.as_str(), "thread_id": turn.thread_id, "turn_id": turn.id});
+        if let Some(prior) = &turn.already_given {
+            if !turn.stu_report() || !turn.assistant_text.is_empty() { return Ok(()); }
+            fields["already_given"] = json!({"item_id":prior.item_id, "source_ref":prior.source_ref});
+            fields["reply_sha256"] = json!(prior.reply_sha256);
+        } else {
+            if turn.assistant_text.trim().is_empty() { return Ok(()); }
+            fields["reply_sha256"] = json!(format!("{:x}", sha2::Sha256::digest(turn.assistant_text.as_bytes())));
+        }
+        self.request("answer-delivered", fields).map(|_| ())
     }
 
     /// Each invocation has a deadline and bounded output. Failure is distinct from

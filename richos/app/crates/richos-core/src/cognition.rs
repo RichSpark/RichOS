@@ -246,7 +246,27 @@ impl PendingReply {
 }
 
 // Synchronous adapters, including deterministic fixtures, retain their existing prompt API.
-enum RetainedItem { Text(u64, String), Machinery(Box<MachineryRecord>), AnswerComplete }
+pub(crate) enum RetainedItem { Text(u64, String), Machinery(Box<MachineryRecord>), AnswerComplete }
+
+impl From<TurnItem<'_>> for RetainedItem {
+    fn from(item: TurnItem<'_>) -> Self {
+        match item {
+            TurnItem::Text { seq, text } => RetainedItem::Text(seq, text.to_string()),
+            TurnItem::Machinery(record) => RetainedItem::Machinery(Box::new(record)),
+            TurnItem::AnswerComplete => RetainedItem::AnswerComplete,
+        }
+    }
+}
+
+impl RetainedItem {
+    pub(crate) fn emit(self, on_item: &mut dyn FnMut(TurnItem)) {
+        on_item(match self {
+            RetainedItem::Text(seq, ref text) => TurnItem::Text { seq, text },
+            RetainedItem::Machinery(record) => TurnItem::Machinery(*record),
+            RetainedItem::AnswerComplete => TurnItem::AnswerComplete,
+        });
+    }
+}
 
 // Resuming native history cannot restore a killed OS command. Both role owners
 // use this same boundary before ending their current provider.
@@ -392,18 +412,10 @@ pub trait Cognition: Send {
     fn enqueue_prompt(&mut self, text: &str, started: Box<dyn FnOnce() -> Result<(), String> + Send>) -> Result<PendingReply, CognitionError> {
         started().map_err(CognitionError::Protocol)?;
         let mut items = Vec::new();
-        let result = self.prompt(text, &mut |item| items.push(match item {
-            TurnItem::Text { seq, text } => RetainedItem::Text(seq, text.to_string()),
-            TurnItem::Machinery(record) => RetainedItem::Machinery(Box::new(record)),
-            TurnItem::AnswerComplete => RetainedItem::AnswerComplete,
-        }));
+        let result = self.prompt(text, &mut |item| items.push(RetainedItem::from(item)));
         Ok(PendingReply::new(move |on_item| {
             for item in items {
-                on_item(match item {
-                    RetainedItem::Text(seq, ref text) => TurnItem::Text { seq, text },
-                    RetainedItem::Machinery(record) => TurnItem::Machinery(*record),
-                    RetainedItem::AnswerComplete => TurnItem::AnswerComplete,
-                });
+                item.emit(on_item);
             }
             result
         }))
