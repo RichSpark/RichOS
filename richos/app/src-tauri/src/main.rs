@@ -4806,6 +4806,7 @@ fn main() {
             // --- screenshots and files into the composer, CEO §86 (2026-09-24) —
             //     appended, never reordered ---
             mac_attachments::attach_dropped_file,
+            mac_attachments::attachment_thumbnail,
             mac_attachments::attach_pick_files,
             mac_attachments::attach_pasted_file,
             glance_chat::glance_stage_attachment, glance_chat::glance_cancel_attachment,

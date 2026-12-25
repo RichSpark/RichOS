@@ -3546,6 +3546,12 @@
           mockAttach.drops.set(id, files.map(mockDropped));
           return { drop: id, files: files.map((f, index) => ({ index, name: f.name })) };
         }
+        case "attachment_thumbnail": {
+          const file = mockAttach.staged.get(args.draftId + "/" + args.attachmentId);
+          const bytes = mockAttach.images.get(file);
+          if (!bytes || file.sha256 !== args.digest) throw "Picture unavailable";
+          return bytes;
+        }
         case "attach_dropped_file": {
           const drop = mockAttach.drops.get(args.drop);
           const file = drop && drop[args.index];

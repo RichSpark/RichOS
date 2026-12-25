@@ -203,8 +203,8 @@ async function main() {
     await page.close();
   });
 
-  for (const fresh of [true, false]) {
-    await run.check("a sent photo keeps its pixels through acceptance and reload in a " + (fresh ? "new" : "current") + " chat", async () => {
+  for (const [via, fresh] of [["paste", true], ["paste", false], ["drop", true], ["picker", false]]) {
+    await run.check("a sent photo keeps its pixels through acceptance and reload via " + via + " in a " + (fresh ? "new" : "current") + " chat", async () => {
       const page = await openApp(browser);
       if (fresh) {
         await page.click("#rail-new-thread");
@@ -218,8 +218,14 @@ async function main() {
         canvas.getContext("2d").fillRect(0, 0, 128, 280);
         return [...atob(canvas.toDataURL().split(",")[1])].map(c => c.charCodeAt(0));
       });
-      await paste(page, [{ name: "tall.png", type: "image/png", bytes }]);
+      const photos = [{ name: "tall.png", type: "image/png", bytes }];
+      if (via === "picker") {
+        await page.evaluate(files => window.__RICHOS_MOCK__.pickFiles(files), photos);
+        await page.click("#attach-add");
+      } else if (via === "drop") await drop(page, photos);
+      else await paste(page, photos);
       await readyChips(page, 1);
+      assert((await readTray(page)).chips[0].thumb, "the ready tray has a picture");
       await page.waitForFunction(() => document.querySelector(".attach-tile img")?.naturalWidth === 128);
       await page.evaluate(() => {
         const invoke = RichBridge.invoke.bind(RichBridge);
@@ -342,7 +348,7 @@ async function main() {
     await readyChips(page, 2);
     let tray = await readTray(page);
     assertEqual(tray.chips.map((c) => [c.name, c.meta]), [["diagram.png", "PNG image · 16 bytes"], ["brief.pdf", "PDF · " + PDF.length + " bytes"]], "the two chips");
-    assertEqual(tray.chips.map((c) => c.thumb), [false, false], "a dropped file claims a preview the page never had the bytes for");
+    assertEqual(tray.chips.map((c) => c.thumb), [false, false], "a truncated PNG or a PDF cannot show a thumbnail");
     // Send is offered for files alone: the box is empty and there is still something to send.
     const send = await page.evaluate(() => ({ hidden: document.getElementById("send").hidden, disabled: document.getElementById("send").disabled }));
     assertEqual(send, { hidden: false, disabled: false }, "Send with files and no words");

@@ -23,10 +23,8 @@
 // with the round's folder glyph and "Folder · N items". It is not copied: Send names it to Rich by
 // its path (`FolderRef` in `mac_attachments.rs`).
 //
-// WHAT THIS DOES NOT DO, said rather than discovered: no thumbnail for a
-// DROPPED or PICKED image (the page never receives its bytes, by design — see
-// the Rust module), and the tray does not survive a relaunch (the staged files do, and are swept
-// after seven days by the desk).
+// A dropped or picked picture gets its thumbnail from the checked staging copy.
+// The tray lasts until quit. The desk sweeps staged files after seven days.
 "use strict";
 
 (function () {
@@ -119,6 +117,7 @@
   function releaseThumb(item) {
     if (item.thumb) URL.revokeObjectURL(item.thumb);
     item.thumb = null;
+    item.image = null;
   }
 
   // ---- the tray -------------------------------------------------------------------------
@@ -342,6 +341,20 @@
           changed();
           continue;
         }
+        if (answer.mediaType.startsWith("image/")) {
+          // The picker and drop share the same staged bytes. A failed decode
+          // leaves the ordinary file chip available to send.
+          try {
+            const bytes = await bridge.invoke("attachment_thumbnail", {
+              draftId: tray.draftId, attachmentId: answer.id, digest: answer.sha256,
+            });
+            const image = new Image();
+            image.alt = "";
+            image.src = item.thumb = URL.createObjectURL(new Blob([bytes], { type: answer.mediaType }));
+            await image.decode();
+            item.image = image;
+          } catch { releaseThumb(item); }
+        }
         settle(tray, item, answer);
       } catch (e) {
         fail(tray, item, e);
@@ -494,7 +507,7 @@
           name: i.name, kind: i.folder ? "folder" : i.picture ? "picture" : "file",
           items: i.items, bytes: i.size, ext: extensionOf(i.name),
           // sent() releases the object URL. Carry the decoded image itself.
-          img: i.thumb && el("attach-list").querySelector(`[data-seq="${i.seq}"] .attach-tile img`),
+          img: i.image || i.thumb && el("attach-list").querySelector(`[data-seq="${i.seq}"] .attach-tile img`),
         })) },
         attachments: tray.items.filter((i) => i.state === "ready").map((i) => ({ id: i.id, sha256: i.sha256, draftId: i.draftId })),
       };

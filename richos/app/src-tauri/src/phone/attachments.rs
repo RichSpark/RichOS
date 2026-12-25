@@ -537,6 +537,21 @@ impl AttachmentDesk {
         Ok(Upload::Stored(staged))
     }
 
+    /// Only the verified picture still on this draft can supply its tray thumbnail.
+    pub(crate) fn tray_picture(&self, device: &str, draft: &str, id: &str, digest: &str) -> Option<Vec<u8>> {
+        if !valid_id(draft) || !valid_id(id) {
+            return None;
+        }
+        let dir = self.message_dir(device, draft);
+        let meta = Self::read_meta(&dir.join(format!("{id}.json")))?;
+        let kind = kind_of(&meta.media_type)?;
+        if !kind.media_type.starts_with("image/") || meta.sha256 != digest || meta.size > MAX_FILE_BYTES as u64 {
+            return None;
+        }
+        let bytes = crate::mac_attachments::read_nofollow(&dir.join(format!("{id}.bin"))).ok()?;
+        (bytes.len() as u64 == meta.size && hex(&sha256(&bytes)) == digest && content_matches(kind, &bytes)).then_some(bytes)
+    }
+
     /// **The files a message names, if every one is here with the bytes it names.** No side
     /// effects: this is the preparation step, so a refusal leaves nothing reserved.
     pub fn staged(&self, device: &str, client: &str, wanted: &[(String, String)]) -> Result<Vec<Staged>, Missing> {

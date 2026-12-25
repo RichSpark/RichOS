@@ -785,6 +785,17 @@ fn handle_drag(app: &tauri::AppHandle, drag: &tauri::DragDropEvent) {
 // ---- the commands ----------------------------------------------------------------------
 
 #[richos_command::command]
+pub fn attachment_thumbnail(
+    state: State<'_, MacAttachments>,
+    draft_id: String,
+    attachment_id: String,
+    digest: String,
+) -> Result<tauri::ipc::Response, String> {
+    state.desk.tray_picture(MAC_DEVICE, &draft_id, &attachment_id, &digest)
+        .map(tauri::ipc::Response::new).ok_or_else(|| UNREADABLE.to_owned())
+}
+
+#[richos_command::command]
 pub fn attach_dropped_file(
     state: State<'_, MacAttachments>,
     draft_id: String,
@@ -1128,6 +1139,22 @@ mod tests {
         let report = crate::chat_list::recent_diagnostics().unwrap();
         assert!(report.contains("composer attachment · refused"));
         assert!(!report.contains("Picture.png"));
+    }
+
+    #[test]
+    fn only_the_current_staged_picture_can_supply_a_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let mac = MacAttachments::open(dir.path());
+        let photo = mac.attach_bytes("tray", "p", "photo.png", "image/png", PNG).unwrap();
+        let pdf = mac.attach_bytes("tray", "q", "quote.pdf", "application/pdf", PDF).unwrap();
+        let view = |draft, id, sha| mac.desk.tray_picture(MAC_DEVICE, draft, id, sha);
+        assert_eq!(view("tray", "p", &photo.sha256).as_deref(), Some(PNG));
+        assert!(view("other", "p", &photo.sha256).is_none());
+        assert!(view("tray", "../p", &photo.sha256).is_none());
+        assert!(view("tray", "p", &pdf.sha256).is_none());
+        assert!(view("tray", "q", &pdf.sha256).is_none());
+        mac.discard("tray", "p").unwrap();
+        assert!(view("tray", "p", &photo.sha256).is_none());
     }
 
     #[test]
