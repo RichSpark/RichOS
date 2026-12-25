@@ -29,6 +29,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shlex
 import sys
 import time
@@ -67,6 +68,28 @@ def told(rows, turn, sent_ms):
             break
     got = next((r['at'] for r in rows if r.get('event') == 'PromptReceived' and r.get('turn_id') == turn), None)
     return {'received_s': None if got is None else round((got - sent_ms) / 1000, 2), 'first_word_s': None if first is None else round((first - sent_ms) / 1000, 2)}
+
+
+def answered_at(rows, turn, right):
+    """When TURN's answer carried the number RIGHT, in whichever turn carried it on; None when it never did."""
+    turns, said = {turn}, ''
+    for r in rows:
+        if r.get('event') == 'TurnReplayed' and r.get('turn_id') in turns:
+            turns.add(r.get('by_turn_id'))
+        elif r.get('event') == 'AssistantDelta' and r.get('turn_id') in turns:
+            said += str(r.get('text') or '')
+            if re.search(r'(?<!\d)%s(?!\d)' % right, said):
+                return r['at']
+    return None
+
+
+def work_problem(result, answered):
+    """What is wrong when the team's result reached Rich at RESULT and the sum behind the work was right at ANSWERED."""
+    if result is None:
+        return "no result of the team's came"
+    if answered is None:
+        return 'the sum was not answered rightly'
+    return None if answered < result else 'the sum was answered only after the team was done'
 
 
 class FirstMessageWalk(one.OneAnswerWalk):
@@ -134,6 +157,13 @@ class FirstMessageWalk(one.OneAnswerWalk):
         turns = [self.received(text, opened) for text in messages]
         self.settle(name, turns[0], kind == 'work')
         rows, routes = self.ledger_rows(), self.routed(turns)
+        if kind == 'work':
+            thread = conversation.thread_of(rows, turns[0])
+            result = next((r['at'] for r in rows if r.get('event') == 'PromptReceived' and r.get('source') == 'agent' and r.get('thread_id') == thread), None)
+            why = work_problem(result, answered_at(rows, turns[1], str(2 * self.asked)))
+            print('%s: the team\'s result reached Rich at %s' % (name, result), flush=True)
+            if why:
+                self.problems.append('%s: %s' % (name, why))
         for text, turn, at in zip(messages, turns, sent):
             route = next((r for r in routes if str(r.get('instruction_ledger_ref')).endswith(turn)), None)
             row = {'start': name, 'message': text, 'return_after_opening_s': round((at - opened) / 1000, 1), **told(rows, turn, at),
@@ -141,6 +171,8 @@ class FirstMessageWalk(one.OneAnswerWalk):
             self.records.append(row)
             print('%s: Return %.1f s after opening; first word %s s after Return; %s; "%s"' % (
                 name, row['return_after_opening_s'], row['first_word_s'], 'sorted: ' + str(row['owner']) if route else 'NOT SORTED', text[:60]), flush=True)
+            if route and text == WORK and route.get('owner') != 'stu':
+                self.problems.append('%s: the work stayed with %s' % (name, route.get('owner')))
             if not route:
                 self.problems.append('%s: "%s" was not sorted' % (name, text[:60]))
             if row['first_word_s'] is None:

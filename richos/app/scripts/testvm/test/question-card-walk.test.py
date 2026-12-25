@@ -28,7 +28,16 @@ cards, first = load('question-card-walk'), load('first-message-walk')
 looks = [{'words': 'Blue', 'pieces': 3}, {'words': 'Blue', 'pieces': 9}, {'words': 'Blue', 'pieces': 14}]
 check('words that stayed while text arrived held', cards.held_problems(looks, 'words', 8) is None)
 check('the same words say nothing when too little arrived', cards.held_problems(looks[:2], 'words', 8) == 'too few' and cards.held_problems([], 'words', 8) == 'too few')
-check('words that went away are named', 'became None after 11' in (cards.held_problems(looks[:2] + [{'words': None, 'pieces': 14}], 'words', 8) or ''))
+check('words that went away are named', 'was None after 11' in (cards.held_problems(looks[:2] + [{'words': None, 'pieces': 14}], 'words', 8) or ''))
+check('an empty box with the focus elsewhere does not pass as held, however steady', 'should be Blue' in (cards.held_problems([{**k, 'words': ''} for k in looks], 'words', 8, 'Blue') or '')
+      and cards.held_problems([{**k, 'words': None} for k in looks], 'words', 8) is not None)
+check('only the very answer that was meant counts as given', cards.given(['Q? \nYou answered: Blue with a rim (typed on mac)'], 'Blue with a rim') and not cards.given(['You answered: Blue with a rim (typed)'], 'Blue')
+      and not cards.given([], 'Blue'))
+check('a card that waits for a confirmation is wrong, one that says the answer is right', cards.card_problem(['Blue', 'Your answer is saved here and has not been confirmed.'], 'Blue')
+      and cards.card_problem(['You answered: Blue', 'Rich has your answer'], 'Blue') is None and cards.card_problem(['Blue'], 'Blue'))
+late = [{'event': 'AssistantDelta', 'turn_id': 'a', 'at': 5, 'text': '3'}, {'event': 'AssistantDelta', 'turn_id': 'a', 'at': 7, 'text': '2'}]
+check('a sum counts from its whole number, before the result only', first.answered_at(late, 'a', '32') == 7 and first.answered_at(late, 'a', '3') == 5 and first.work_problem(9, 7) is None
+      and 'after the team' in first.work_problem(6, 7) and 'no result' in first.work_problem(None, 7) and 'rightly' in first.work_problem(9, None))
 rows = [{'event': 'PromptReceived', 'turn_id': 'a', 'at': 1200}, {'event': 'AssistantDelta', 'turn_id': 'x', 'at': 1300, 'text': 'no'},
         {'event': 'TurnReplayed', 'turn_id': 'a', 'by_turn_id': 'b'}, {'event': 'AssistantDelta', 'turn_id': 'b', 'at': 2900, 'text': ' '},
         {'event': 'AssistantDelta', 'turn_id': 'b', 'at': 3000, 'text': '28'}]

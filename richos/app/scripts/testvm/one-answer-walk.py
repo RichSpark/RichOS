@@ -219,6 +219,8 @@ class OneAnswerWalk(live.LivePressWalk):
         if film and self.reports(thread):
             seen = self.pressed(film)
             print('%s: %d pictures of the first result, handed to Rich at %d: %s' % (name, seen['frames'], seen['event_ms'], self.keep_frames(film, name + '-report')), flush=True)
+        elif work and self.a.film_report:
+            self.problems.append('%s: no result of the team\'s came, so none was pictured' % name)
         self.on_screen_now(name, rows, thread)
         for text, turn in zip(messages, turns):
             record = conversation.turn_record(rows, turn)

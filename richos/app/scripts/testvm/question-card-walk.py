@@ -5,11 +5,14 @@ Run by run-walk.py, which holds one guest slot for this run only, boots the gues
 removes the clone (it passes the owned VM name as the first argument):
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE_TAR --report REPORT.json -- \\
-      question-card-walk.py --out DIR --model opus [--steps answer,typed,rest,change] [--dark]
+      question-card-walk.py --out DIR --model opus [--steps answer,typed,rest,change,clicks] [--dark]
 
 Every click is ONE click of the real mouse (turn-press.py), every word typed comes from real key events.
 
-STEPS, each in a new chat, on a card Rich puts up ("Blue" or "Green")
+STEPS, each in a new chat, on a card Rich puts up ("Blue" or "Green"). After each, Rich must have been given
+exactly the answer that was meant (the ledger's own message to him) and the card must say so ("You answered: ...")
+and no longer that it waits for a confirmation
+  clicks   --clicks (10) cards he waits on, one click on "Blue" each: what the card says 6 seconds later
   answer   he waits for the answer. "Blue" is clicked, then nothing is touched for --watch (90) seconds
            after his reply has ended: the reply must be on screen by itself
   typed    he writes a long text under the open card. "Other answer" is clicked and half an answer typed:
@@ -31,6 +34,7 @@ ledger and Claude's own records. Exit 0 only when every step passed. Added with 
 import argparse
 import importlib.util
 import json
+import re
 from pathlib import Path
 import sys
 import time
@@ -51,20 +55,39 @@ def load(name, file):
 one = load('one_answer_walk', 'one-answer-walk.py')
 first_send = load('first_send_walk', 'first-send-walk.py')
 live, conversation, adopt_walk, StepFailed, ERRORS = one.live, one.conversation, one.adopt_walk, one.StepFailed, one.ERRORS
-STEPS = ['answer', 'typed', 'rest', 'change']
+STEPS = ['answer', 'typed', 'rest', 'change', 'clicks']
 OTHER = ('--title', 'Other answer', '--role', 'AXTextArea')
 THINGS = ['door sign', 'shop window', 'delivery van', 'garden bench', 'front gate', 'market stall', 'paper bags', 'name badges', 'price tags', 'gift boxes']
 
 
-def held_problems(looks, key, pieces):
-    """What the LOOKS at a card say: None when KEY was the same in every one of them while at least
-    PIECES pieces of Rich's text arrived, 'too few' when they did not, else what changed."""
+def held_problems(looks, key, pieces, wanted=None):
+    """What the LOOKS at a card say: None when KEY was WANTED (or, without one, what it was at the first look) in
+    every one of them while at least PIECES pieces of Rich's text arrived, 'too few' when they did not, else
+    what it was instead."""
     if len(looks) < 2 or looks[-1]['pieces'] - looks[0]['pieces'] < pieces:
         return 'too few'
-    for look in looks[1:]:
-        if look[key] != looks[0][key]:
-            return '%s was %s and became %s after %d more pieces of text' % (key, looks[0][key], look[key], look['pieces'] - looks[0]['pieces'])
+    wanted = looks[0][key] if wanted is None else wanted
+    for look in looks:
+        if look[key] != wanted or look[key] in (None, [None, None]):
+            return '%s should be %s and was %s after %d more pieces of text' % (key, wanted, look[key], look['pieces'] - looks[0]['pieces'])
     return None
+
+
+def given(prompts, answer):
+    """Whether one of the PROMPTS Rich got after the click tells him ANSWER, exactly that one, as the app words it."""
+    return any(re.search(r'You answered: %s(?= \(|\n|$)' % re.escape(answer), p or '') for p in prompts)
+
+
+def card_problem(texts, answer):
+    """What is wrong with an answered card that reads TEXTS, or None."""
+    said = ' '.join(' '.join(texts).split())
+    if 'has not been confirmed' in said or 'Retry saved answer' in said:
+        return 'the card says the answer has not been confirmed'
+    return None if 'You answered: ' + answer in said else 'the card does not say "You answered: %s"' % answer
+
+
+class TooEarly(StepFailed):
+    """Nothing was arriving, so the step says nothing and is asked again."""
 
 
 class QuestionCardWalk(one.OneAnswerWalk):
@@ -89,7 +112,7 @@ class QuestionCardWalk(one.OneAnswerWalk):
     def ask(self, writes):
         self.asked_things = getattr(self, 'asked_things', 0) + 1
         thing = THINGS[(self.asked_things - 1) % len(THINGS)]
-        text = 'Ask me on a question card whether the %s should be blue or green, with just the two options Blue and Green. ' % thing
+        text = 'Ask me on a question card whether the %s should be blue or green, with the options Blue and Green, and let me type another answer if I want. ' % thing
         text += ('Do not wait for my answer: right after asking, write about 1500 words yourself on the history of street lamps, part %d, plain paragraphs, '
                  'right here in the chat, no file.' % self.asked_things) if writes else 'Once I have answered, tell me in two sentences how to order the paint.'
         self.open_new()
@@ -100,8 +123,9 @@ class QuestionCardWalk(one.OneAnswerWalk):
             raise StepFailed('"%s" was never received' % text)
         if not self.until(lambda: self.option('Green'), 90):
             raise StepFailed('no card with "Green" came')
-        if writes and not self.until(lambda: self.pieces(turn) > 2, 60):
-            raise StepFailed('Rich wrote nothing under the card')
+        if writes and not self.until(lambda: self.pieces(turn) > 2 or conversation.turn_record(self.ledger_rows(), turn)['state'] != 'open', 90) \
+                or writes and self.pieces(turn) <= 2:
+            raise TooEarly('Rich wrote nothing under the card: %r' % conversation.turn_record(self.ledger_rows(), turn)['reply'][:80])
         return thing, turn, conversation.thread_of(self.ledger_rows(), turn)
 
     def watch(self, turn, keys, seconds):
@@ -113,10 +137,14 @@ class QuestionCardWalk(one.OneAnswerWalk):
                 break
         return looks
 
+    def card_says(self, answer):
+        words = [w for n in self.nodes('--value', '', '--contains', '--role', 'AXStaticText') if n['x'] > 540 for w in live.words(n)]
+        return card_problem(words, answer)
+
     def judge(self, name, looks, keys):
-        """True when every one of KEYS held, None when too little arrived to say."""
+        """True when every one of KEYS ({what: what it must be, None for as at first}) held, None when too little arrived to say."""
         self.records.append({'step': name, 'looks': looks})
-        said = {k: held_problems(looks, k, self.a.pieces) for k in keys}
+        said = {k: held_problems(looks, k, self.a.pieces, wanted) for k, wanted in keys.items()}
         if 'too few' in said.values():
             print('%s: only %d pieces of text arrived over %d looks: asked again' % (name, looks[-1]['pieces'] - looks[0]['pieces'] if looks else 0, len(looks)), flush=True)
             return None
@@ -143,13 +171,20 @@ class QuestionCardWalk(one.OneAnswerWalk):
         later = [r for r in rows if r.get('event') == 'PromptReceived' and r.get('thread_id') == thread and r.get('at', 0) > after_ms]
         self.records.append({'step': name, 'answered_with': answer, 'prompts_after': [r.get('text') for r in later],
                              'replies_after': [conversation.turn_record(rows, r['turn_id'])['reply'] for r in later]})
-        whole = json.dumps([r.get('text') for r in later]) + conversation.turn_record(rows, turn)['reply']
-        print('%s: answered "%s"; what Rich got afterwards names it: %s' % (name, answer, answer in whole), flush=True)
+        got, card = given([r.get('text') for r in later], answer), self.card_says(answer)
+        if not got:
+            self.problems.append('%s: Rich was never given the answer "%s"' % (name, answer))
+        if card:
+            self.problems.append('%s: %s' % (name, card))
+        print('%s: answered "%s"; Rich was given it: %s; the card afterwards: %s' % (name, answer, got, card or 'right'), flush=True)
 
     def tries(self, name, once):
         for _ in range(3):
-            if once() is not None:
-                return
+            try:
+                if once() is not None:
+                    return
+            except TooEarly as exc:
+                print('%s: %s: asked again' % (name, exc), flush=True)
             self.wait_idle(self.a.within)
         self.problems.append('%s: NOT TESTED, his text had ended too early three times' % name)
 
@@ -183,7 +218,7 @@ class QuestionCardWalk(one.OneAnswerWalk):
             self.open_box()
             self.type_keys('Blue with a thin ')
             looks = self.watch(turn, self.draft, 20)
-            held = self.judge('typed', looks, ('words', 'focus'))
+            held = self.judge('typed', looks, {'words': 'Blue with a thin ', 'focus': 'the box'})
             self.shot('typed-held.png')
             at = self.clock()
             self.type_keys('white border')
@@ -205,7 +240,7 @@ class QuestionCardWalk(one.OneAnswerWalk):
             x, y = live.center(self.option('Green'))
             adopt_walk.guest(self.vm, '/usr/bin/python3 -B /Users/admin/hid-move.py %d,%d %d,%d' % (x + 300, y + 200, x, y), 60)
             looks = self.watch(turn, places, 15)
-            held = self.judge('rest', looks, ('options',))
+            held = self.judge('rest', looks, {'options': None})
             self.shot('rest-held.png')
             at = self.clock()
             self.pressed(self.arm([(x, y)], 'now'))  # where the pointer already is, wherever the option may be by now
@@ -228,7 +263,7 @@ class QuestionCardWalk(one.OneAnswerWalk):
             self.open_box()
             self.type_keys('Green with a thin ')
             looks = self.watch(turn, self.draft, 15)
-            held = self.judge('change', looks, ('words', 'focus'))
+            held = self.judge('change', looks, {'words': 'Green with a thin ', 'focus': 'the box'})
             self.shot('change-held.png')
             at = self.clock()
             self.type_keys('gold border')
@@ -245,11 +280,31 @@ class QuestionCardWalk(one.OneAnswerWalk):
         self.tries('change', once)
 
 
+    def clicks(self):
+        wrong = 0
+        for n in range(1, self.a.clicks + 1):
+            _, turn, thread = self.ask(False)
+            self.wait_idle(self.a.within)
+            at = self.clock()
+            row = self.click(self.option('Blue'))
+            time.sleep(6)
+            card = self.card_says('Blue')
+            self.shot('clicks-%02d.png' % n)
+            self.wait_idle(self.a.within)
+            told = [r.get('text') for r in self.ledger_rows() if r.get('event') == 'PromptReceived' and r.get('thread_id') == thread and r.get('at', 0) > at]
+            self.records.append({'step': 'clicks', 'n': n, 'down_ms': row['down_ms'], 'card': card or 'right', 'given': given(told, 'Blue')})
+            wrong += bool(card)
+            print('click %d: Rich was given "Blue": %s; the card 6 s later: %s' % (n, given(told, 'Blue'), card or 'right'), flush=True)
+        if wrong:
+            self.problems.append('clicks: %d of %d answered cards say something wrong' % (wrong, self.a.clicks))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('vm')
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--steps', default=','.join(STEPS))
+    p.add_argument('--steps', default=','.join(STEPS[:4]))
+    p.add_argument('--clicks', type=int, default=10)
     p.add_argument('--company', default='Acme')
     p.add_argument('--model', choices=('opus', 'fable'))
     p.add_argument('--watch', type=float, default=90)

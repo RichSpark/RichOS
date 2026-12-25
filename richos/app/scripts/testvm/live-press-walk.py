@@ -883,8 +883,12 @@ class LivePressWalk(conversation.ConversationWalk):
             self.told(self.long('how a bakery plans its week'))
         near = self.chat('Name one reason to use elm for a shelf, in one sentence.')
         self.records.append({'message': target, 'its_chat': far, 'other_chat': near})
-        lost = 0
-        for n in range(1, self.a.clicks + 1):
+        lost = counted = tries = 0
+        while counted < self.a.clicks:
+            tries += 1
+            if tries > self.a.clicks + 8:
+                raise StepFailed('%d of %d double clicks while Rich was writing in %d tries' % (counted, self.a.clicks, tries - 1))
+            n = tries
             self.open_chat(far)
             if self.shown('--title', 'Jump to latest'):
                 self.ax('click', '--title', 'Jump to latest', '--first')
@@ -906,13 +910,15 @@ class LivePressWalk(conversation.ConversationWalk):
                 raise StepFailed('the search lists no such message')
             out = self.arm([center(found[0])], 'text', 0, '--double', '--after', 4, message=text, since=sent)
             row = self.judged(out, 'search-result', ('text', 0.0), lambda: self.heading() == far and self.in_view('marzipan order goes out'), keep=True)
-            row['writing_after'] = conversation.turn_record(self.ledger_rows(), turn)['state'] == 'open'
-            print('  Rich was still writing in the other chat afterwards: %s' % row['writing_after'], flush=True)
-            lost += not row['acted']
+            closed = conversation.turn_record(self.ledger_rows(), turn)['closed_at_ms']
+            row['on_time'] = closed is None or closed > row['up_ms'] + 1000
+            print('  Rich wrote on in the other chat for a second or more after it: %s' % (row['on_time'] or 'NO, NOT COUNTED'), flush=True)
+            counted += row['on_time']
+            lost += row['on_time'] and not row['acted']
             if not row['acted']:
                 self.escape()
             self.wait_idle(self.a.within)
-        print('search: %d of %d double clicks jumped to the message' % (self.a.clicks - lost, self.a.clicks), flush=True)
+        print('search: %d of %d double clicks jumped to the message' % (counted - lost, counted), flush=True)
 
     # --- fresh starts -----------------------------------------------------------------------------------------
     def fresh(self):
