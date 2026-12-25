@@ -161,6 +161,11 @@ impl RequestClassifier {
     }
 
     pub fn classify(&mut self, original:&str, context:&str, current_recording:bool, canceled:impl Fn()->bool)->Result<String,String> {
+        self.classify_with_limits(original, context, current_recording, canceled, READY_WAIT, WAIT)
+    }
+
+    fn classify_with_limits(&mut self, original: &str, context: &str, current_recording: bool,
+        canceled: impl Fn() -> bool, readiness: Duration, total: Duration) -> Result<String, String> {
         if canceled() {return Err("Classification canceled".into())}
         let roles=|name|std::fs::read_to_string(self.skills.join(format!("agents/{name}.md"))).map_err(|e|e.to_string());
         let body=json!({"type":"user","message":{"role":"user","content":json!({"user_request":original,
@@ -168,7 +173,7 @@ impl RequestClassifier {
             "roles":{"rich":roles("rich")?,"stu":roles("stu")?}}).to_string()}}).to_string();
         if body.len()>MAX_BYTES {return Err("Request exceeds classifier context budget".into())}
         let start = Instant::now();
-        let deadline = start + WAIT;
+        let deadline = start + total;
         let sender = self.requests.as_ref().ok_or("Classifier closed")?;
         // An idle process can exit between the readiness check and exchange.
         // Retry the tool-free classification once, never the actual handoff.
@@ -181,7 +186,7 @@ impl RequestClassifier {
                     timing(self.id, "wait canceled", start.elapsed());
                     return Err("Classification canceled".into());
                 }
-                let remaining = READY_WAIT.saturating_sub(start.elapsed());
+                let remaining = readiness.saturating_sub(start.elapsed());
                 if remaining.is_zero() {
                     timing(self.id, "wait expired", start.elapsed());
                     return Err("Classifier not ready".into());
@@ -464,6 +469,7 @@ print(json.dumps({"type":"result","api_error_status":429,"is_error":True}), flus
 for line in sys.stdin:
     data=json.loads(json.loads(line)['message']['content'])
     if data.get('warmup'):
+        with open('requests','a') as log: print('warmup', file=log)
         while not os.path.exists('ready'):
             time.sleep(0.005) # Gate startup on the caller reaching its wait.
     else:
@@ -476,22 +482,26 @@ for line in sys.stdin:
         let mut classifier=RequestClassifier::new(&bin,&profile,&skills);
         let folder=profile.state.join("classification");
         let polls=std::cell::Cell::new(0);
-        let first=classifier.classify("First","",false,||{
+        // A hang guard only. Child teardown and a fresh interpreter can take
+        // longer than the product budget under load. Assert the two warmups
+        // and exact request sequence, independently of process startup speed.
+        let guard = Duration::from_secs(60);
+        let first=classifier.classify_with_limits("First","",false,||{
             polls.set(polls.get()+1);
             if polls.get()==2 {
                 std::fs::create_dir_all(&folder).unwrap();
                 std::fs::write(folder.join("ready"),"").unwrap();
             }
             false
-        });
+        }, guard, guard);
         assert_eq!(first.as_deref(),Ok("stu"));
         let timings = recent_routing_timings().unwrap();
         assert!(timings.contains(&format!("classifier {} start to ready ",classifier.id)));
         assert!(timings.contains(&format!("classifier {} decision ",classifier.id)));
         assert!(!timings.contains("First"));
-        assert_eq!(classifier.classify("Second","",false,||false).as_deref(),Ok("stu"));
+        assert_eq!(classifier.classify_with_limits("Second","",false,||false,guard,guard).as_deref(),Ok("stu"));
         drop(classifier);
-        assert_eq!(std::fs::read_to_string(folder.join("requests")).unwrap(),"First\nSecond\n");
+        assert_eq!(std::fs::read_to_string(folder.join("requests")).unwrap(),"warmup\nFirst\nwarmup\nSecond\n");
         std::fs::remove_dir_all(root).unwrap();
     }
 
