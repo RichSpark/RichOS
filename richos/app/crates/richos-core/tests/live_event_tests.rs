@@ -1493,3 +1493,54 @@ fn reconcile_previous_answer(turn: &richos_core::ledger::Turn, original: &str, r
     assert_eq!(job["reply_owed"],0);
     assert_eq!(job["reply_evidence"],format!("{source}#{:x}",sha2::Sha256::digest(b"28")));
 }
+
+#[test]
+fn stu_report_tool_activity_survives_reopen_before_the_first_word() {
+    let (path, ledger) = tmp_ledger("stu-tool");
+    let mut spine = support::spine(ledger);
+    let thread = spine.create_thread("General", &femcboost()).unwrap();
+    let machinery = RecordingMachinery::default();
+    spine.set_machinery_observer(Box::new(machinery.clone()));
+    let live = RecordingLive::default();
+    spine.set_live_observer(Box::new(live.clone()));
+    let snapshot = path.clone();
+    let mut read = tool_lifecycle("read-report", "Read", "", "contents");
+    read[1]["message"]["content"][0]["input"] = json!({"file_path":"/x/report.md"});
+    spine.attach_lease(Box::new(ScriptedLease::new("s", vec![
+        Beat::Frames(read),
+        Beat::Effect(Box::new(move || {
+            assert!(!live.of("rich://activity-upserted").is_empty());
+            let ledger = Ledger::open(&snapshot).unwrap();
+            let turn = ledger.turns().last().unwrap();
+            assert!(turn.assistant_text.is_empty());
+            assert!(ledger.grouped_thread_history().turns_for(&thread).iter().any(|t| t.id == turn.id));
+            let records = machinery.records.lock().unwrap();
+            let timeline = Timeline::project(&ledger, &ledger.thread_binding(&thread).unwrap(), &records).unwrap();
+            assert!(timeline.view(ViewMode::Technical).items().iter().any(|i| i.turn_id() == turn.id));
+        })),
+        Beat::Text("The report is ready."),
+    ])));
+    spine.submit_prompt(r#"{"from":"stu","text":"Three carriers answered.","instruction":null}"#, Source::Agent).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn stu_report_text_streams_from_the_first_unlinked_word() {
+    let (path, ledger) = tmp_ledger("stu-text");
+    let mut spine = support::spine(ledger);
+    spine.create_thread("General", &femcboost()).unwrap();
+    let live = RecordingLive::default();
+    spine.set_live_observer(Box::new(live.clone()));
+    let first = live.clone();
+    let mut script = vec![
+        Beat::Text("word "),
+        Beat::Effect(Box::new(move || assert_eq!(first.of("rich://message-delta").len(), 1))),
+    ];
+    script.extend((1..400).map(|_| Beat::Text("word ")));
+    let last = live.clone();
+    script.push(Beat::Effect(Box::new(move || assert_eq!(last.of("rich://message-delta").len(), 400))));
+    spine.attach_lease(Box::new(ScriptedLease::new("s", script)));
+    spine.submit_prompt(r#"{"from":"stu","text":"Three carriers answered.","instruction":null}"#, Source::Agent).unwrap();
+    assert_eq!(live.of("rich://message-delta").len(), 400);
+    std::fs::remove_file(path).unwrap();
+}

@@ -439,6 +439,9 @@ pub enum Event {
         authored_ranges: Option<crate::swearmeter::Ranges>,
     },
     TurnStarted { turn_id: String, session_id: String, at: u64 },
+    /// Live activity for this report is now public to the conversation, even
+    /// before the first text delta. Ledger readers do not see the tool journal.
+    ReportReleased { turn_id: String, at: u64 },
     /// A streamed partial reply chunk — persisted incrementally so a half-written
     /// reply survives a mid-turn crash (§5.1).
     ///
@@ -711,6 +714,8 @@ pub struct Turn {
     pub superseded_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub already_given: Option<PreviousAnswer>,
+    #[serde(skip)]
+    pub(crate) report_released: bool,
     /// When the CEO's stop request became durable, for a turn in [`TurnState::Stopped`].
     /// `None` for every other state. Kept beside `ended_at` rather than folded into it so
     /// the LAG between "he asked" and "it let go" stays measurable after a restart.
@@ -778,7 +783,7 @@ impl Turn {
 
     pub(crate) fn withheld_report(&self) -> bool {
         self.already_given.is_some() || (matches!(self.state, TurnState::Received | TurnState::InFlight)
-            && self.assistant_text.is_empty() && self.stu_report())
+            && !self.report_released && self.assistant_text.is_empty() && self.stu_report())
     }
 
     pub(crate) fn message_roles(&self) -> (bool, bool) {
@@ -875,6 +880,7 @@ pub const KNOWN_EVENT_TAGS: &[&str] = &[
     "ThreadEntityBound",
     "PromptReceived",
     "TurnStarted",
+    "ReportReleased",
     "AssistantDelta",
     "VoiceReplyObserved",
     "TurnCompleted",
@@ -1268,7 +1274,7 @@ impl Ledger {
                     started_at: None,
                     ended_at: None,
                     tier: None,
-                    superseded_by: None, already_given: None,
+                    superseded_by: None, already_given: None, report_released: false,
                     stop_requested_at: None,
                     intake_id,
                     upstream_failure: None,
@@ -1295,6 +1301,11 @@ impl Ledger {
                     // so a second start on THIS id would be a duplicated record, not a
                     // legitimate restart of the same span.
                     t.started_at.get_or_insert(at);
+                }
+            }
+            Event::ReportReleased { turn_id, .. } => {
+                if let Some(t) = self.turn_mut(&turn_id) {
+                    t.report_released = true;
                 }
             }
             Event::AssistantDelta { turn_id, text, at, seq } => {
@@ -1401,7 +1412,7 @@ impl Ledger {
                     started_at: None,
                     ended_at: None,
                     tier: Some(tier),
-                    superseded_by: None, already_given: None,
+                    superseded_by: None, already_given: None, report_released: false,
                     stop_requested_at: None,
                     intake_id: None,
                     upstream_failure: None,
@@ -2147,6 +2158,10 @@ impl Ledger {
             Event::TurnStarted { turn_id: turn_id.to_string(), session_id: session_id.to_string(), at: now_millis() },
             false,
         )
+    }
+
+    pub(crate) fn release_report(&mut self, turn_id: &str) -> Result<(), LedgerError> {
+        self.append(Event::ReportReleased { turn_id: turn_id.to_string(), at: now_millis() }, false)
     }
 
     /// Persist one streamed delta AT its position in the shared per-turn sequence.
@@ -2929,7 +2944,7 @@ mod tests {
             started_at: Some(1_000),
             ended_at: None,
             tier: None,
-            superseded_by: None, already_given: None,
+            superseded_by: None, already_given: None, report_released: false,
             stop_requested_at: None,
             intake_id: None,
             upstream_failure: None,

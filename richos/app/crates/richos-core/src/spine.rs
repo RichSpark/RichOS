@@ -197,6 +197,9 @@ impl StuReport {
     fn hold(&mut self, item: &TurnItem, thread: &str, turn: &str) -> bool {
         if self.items.len() >= 512 { return false; }
         match item {
+            // Rich must mark a repeat before writing. Otherwise stream from
+            // the first word, even if a link follows later in this turn.
+            TurnItem::Text { .. } if self.link.is_none() => return false,
             TurnItem::Text { text, .. } => self.bytes += text.len(),
             TurnItem::AnswerComplete => return false,
             TurnItem::Machinery(row) => {
@@ -2673,11 +2676,18 @@ impl Spine {
         let lease=self.resident.entry(thread_id.into()).or_default().lease.clone();
         let session_id=control.lease_session();
         self.ledger.mark_turn_started(turn_id,session_id.as_deref().unwrap_or(""))?;
+        let active = control.active_turn();
+        let held = self.ledger.turn(turn_id).is_some_and(|turn| turn.withheld_report());
+        // A provider can fold this input into another answer and route all the
+        // prose to the latest input. Never hide a potentially shared reply.
+        let report = held && active.as_ref().is_none_or(|other| other.turn_id == turn_id);
+        if held && !report {
+            self.ledger.release_report(turn_id)?;
+        }
         self.turn_in_progress = true;
         // Publish the running turn to the shared control. A MIRROR of `turn_in_progress`,
         // written at the same instant and from the same durable fact — never inferred from
         // activity or from silence (continuity §5.2).
-        let active = control.active_turn();
         if active.is_none() {control.begin_turn(ActiveTurn {
             turn_id: turn_id.to_string(),
             thread_id: thread_id.to_string(),
@@ -2685,10 +2695,6 @@ impl Spine {
             started_at: self.ledger.turn(turn_id).and_then(|t| t.started_at),
         });}
 
-        // A provider can fold this input into another answer and route all the
-        // prose to the latest input. Never hide a potentially shared reply.
-        let report = active.is_none_or(|other| other.turn_id == turn_id)
-            && self.ledger.turn(turn_id).is_some_and(|turn| turn.stu_report());
         if !report { self.announce_turn(binding, turn_id); }
 
         // A turn the CEO never sees (re-prime injection, the rotation handoff summary)
@@ -2844,6 +2850,9 @@ impl Spine {
 
     fn release_report(&mut self, delivery: &mut Delivery) {
         let Some(report) = delivery.report.take() else { return };
+        if let Err(error) = self.ledger.release_report(&delivery.turn_id) {
+            delivery.persist_err = Some(error);
+        }
         self.announce_turn(&delivery.binding, &delivery.turn_id);
         for item in report.items {
             item.emit(&mut |item| self.capture_delivery_item(delivery, item));

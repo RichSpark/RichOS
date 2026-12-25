@@ -2613,7 +2613,7 @@ mod tests {
             started_at: Some(8),
             ended_at: Some(19_360 + 8),
             tier: None,
-            superseded_by: None, already_given: None,
+            superseded_by: None, already_given: None, report_released: false,
             stop_requested_at: None,
             intake_id: None,
             upstream_failure: None,
