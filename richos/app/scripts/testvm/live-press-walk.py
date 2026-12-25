@@ -164,6 +164,13 @@ def held_pictures(folder, down, up):
     return {'selected_pixels': marked * 9, 'handle': [handle(qaimg.load(str(names[0]))), handle(last)]}
 
 
+def same_panel(picture, control, box=(620, 240, 1290, 440)):
+    """Whether PICTURE shows Search's panel as CONTROL does: the lower part of it, without the field's caret."""
+    a, b = qaimg.load(str(picture)), qaimg.load(str(control))
+    points = [(x, y) for y in range(box[1], box[3], 4) for x in range(box[0], box[2], 4)]
+    return sum(max(abs(i - j) for i, j in zip(a.at(x, y), b.at(x, y))) < 24 for x, y in points) > 0.95 * len(points)
+
+
 def small_year(folder, now):
     """A fictional second company with three recorded calls, in the shape richbrief-year.py loads."""
     base = Path(folder) / 'companies' / SECOND[0]
@@ -401,6 +408,8 @@ class LivePressWalk(conversation.ConversationWalk):
             if not pinned:
                 self.lands_alone(text, sent)
             self.wait_idle(self.a.within)
+            if not conversation.turn_record(self.ledger_rows(), row['turn'])['reply'].strip():
+                self.problems.append('%s: "%s" got no answer, so no answer was around this click' % (row['label'], text))
             if pinned:  # its own message, in the chat the click opened
                 sent, text = self.clock(), self.send(self.sum())
                 self.lands_alone(text, sent)
@@ -519,7 +528,10 @@ class LivePressWalk(conversation.ConversationWalk):
                         raise
                     print('%s: the answer was over before the press; asked again' % label, flush=True)
                     row = {'on_time': False}
-                undo()
+                if row.get('acted', True):
+                    undo()
+                else:
+                    self.escape()  # nothing was opened, so there is nothing to put back
                 self.wait_idle(self.a.within)
                 time.sleep(1)
                 if row['on_time']:
@@ -757,8 +769,11 @@ class LivePressWalk(conversation.ConversationWalk):
         Escape is pressed again only after Search was seen to stay; how many it took."""
         key = '/usr/bin/python3 -B /Users/admin/hid-key.py '
         now = '/usr/bin/python3 -c "import time; print(round(time.time() * 1000))"'
-        times = [int(t) for t in guest(self.vm, '%s; %s40 --cmd --char 6b >/dev/null; %s; sleep %s; %s53 --char 1b >/dev/null; %s'
-                                       % (now, key, now, wait, key, now)).split()]
+        times = [int(t) for t in guest(self.vm, '%s; %s40 --cmd --char 6b >/dev/null; %s; sleep %s; screencapture -x /Users/admin/between.png; '
+                                       '%s53 --char 1b >/dev/null; %s' % (now, key, now, wait, key, now)).split()]
+        adopt_walk.command([HERE / 'guest.sh', self.vm, '--pull', '/Users/admin/between.png', self.out / (label + '-between.png')], 60)
+        if not same_panel(self.out / (label + '-between.png'), self.out / 'escape-search-open.png'):
+            self.problems.append('%s: Search was not open when Escape was pressed, so this trial says nothing' % label)
         presses = 1
         while not self.until(lambda: not self.searching(), 4):
             self.shot('%s-still-open-%d.png' % (label, presses))
@@ -819,15 +834,16 @@ class LivePressWalk(conversation.ConversationWalk):
                 self.shot('fresh-%d-search-%d.png' % (n + 1, escapes))
                 self.problems.append('fresh %d: Escape number %d, %.1f s after the conversation was there, did not close the search' % (
                     n + 1, escapes, (pressed - entered) / 1000))
+            out = self.arm([self.point('--id', 'set-btn')], 'now')
+            row = self.judged(out, 'settings-fresh-%d' % (n + 1), ('now', 0.0), lambda: self.shown('--id', 'set-techy'))
+            row['ms_after_start'] = round(row['down_ms'] - started)
+            print('  clicked %.1f s after the start, %.1f s after the first Escape' % (
+                row['ms_after_start'] / 1000, (row['down_ms'] - first) / 1000), flush=True)
+            self.escape()
             self.pressed(watch)
             self.records.append({'fresh': n + 1, 'started_ms': started, 'entered_ms': entered, 'first_escape_ms': first, 'escapes': escapes,
                                  'frames': self.keep_frames(watch, 'fresh-%d' % (n + 1))})
             print('fresh %d: first Escape %.1f s after the conversation was there: %d needed' % (n + 1, (first - entered) / 1000, escapes), flush=True)
-            out = self.arm([self.point('--id', 'set-btn')], 'now')
-            row = self.judged(out, 'settings-fresh-%d' % (n + 1), ('now', 0.0), lambda: self.shown('--id', 'set-techy'))
-            row['ms_after_start'] = round(row['down_ms'] - started)
-            print('  clicked %.1f s after the start' % (row['ms_after_start'] / 1000), flush=True)
-            self.escape()
 
     # --- the end -------------------------------------------------------------------------------------
     def dark(self):
@@ -887,7 +903,7 @@ def main():
     finally:
         (a.out / 'records.json').write_text(json.dumps(walk.records, indent=2) + '\n')
         walk.pull()
-        if a.model:
+        if a.model and set(steps) != {'fresh'}:  # `fresh` sends no message
             found, why = app_model.problem(a.out / 'native-projects', a.model)
             print('replies by model: ' + json.dumps(found) + (' - NOT RIGHT: ' + why if why else ''), flush=True)
             ok = not why

@@ -133,7 +133,8 @@ class Stub(glance.GlancePointerWalk):
         self.readings, self.rows, self.problems, self.out, self.arrow = readings, [], [], Path(tempfile.gettempdir()), '1'
 
     def g(self, command, timeout=60):
-        return '{"measured_hz": 125}\n' + json.dumps(self.readings)
+        return '{"measured_hz": 125, "start": 10.0, "end": 11.0}\n' + json.dumps(
+            [[9000, 'blank']] + [[11000 + at if n else 10900, kind] for n, (at, kind) in enumerate(self.readings)] + [[12600, 'end']])
 
     def picture(self, name):
         return Path('none.png')
@@ -151,6 +152,18 @@ for readings, passes in (([[0, 'arrow']], True), ([[0, 'arrow'], [40, 'crosshair
         stub.arrive('password', 'window', 'left', (1, 1), (2, 2), 600, (0, 0, 9, 9))
         check('a pointer that is another one for a moment fails the arrival, although it is right again at the end: %s' % readings,
               stub.rows[0]['ok'] is passes and stub.rows[0]['other_ms'] == (0 if passes else 360), stub.rows)
+said = glance.readings([[9000, 'blank'], [10700, 'arrow'], [10900, 'crosshair'], [12600, 'end']], 10000, 11000, 0.5)
+check('an arrow between the edge and the stop is told from one after it', said == ([[0, 'crosshair']], [[0, 'blank'], [200, 'arrow'], [400, 'crosshair']]), said)
+try:
+    said = glance.readings([[10500, 'crosshair'], [12600, 'end']], 10000, 11000, 0.5)
+except glance.StepFailed as exc:
+    said = str(exc)
+check('a reading that began after the move is refused', 'whole move' in str(said), said)
+with tempfile.TemporaryDirectory() as tmp:
+    for name, tint in (('control', 40), ('same', 46), ('other', 200)):
+        live.qaimg.save(glance.qaimg.Img(1680, 1050, bytearray(bytes((tint,) * 3) * (1680 * 1050))), tmp + '/%s.png' % name)
+    check('Search open between the two keys is told from another screen', live.same_panel(tmp + '/same.png', tmp + '/control.png')
+          and not live.same_panel(tmp + '/other.png', tmp + '/control.png'))
 with tempfile.TemporaryDirectory() as tmp:
     try:
         said = Copy(Path(tmp)).keep_frames('/nowhere', 'x')

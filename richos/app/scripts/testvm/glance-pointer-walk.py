@@ -11,8 +11,9 @@ removes the clone (it passes the owned VM name as the first argument):
 macOS's own dialogs keep their arrow: when the pointer has come to rest inside one, the dialog can
 put the arrow back over RichGlance's crosshair a moment later. So every arrival here is a mouse
 that comes from outside, crosses one edge and stops (hid-move.py's reports), and the pointer macOS
-shows is then read every 40 ms for 1.5 s. One reading of anything else than the crosshair fails the
-arrival, however short, and how long it lasted is written down.
+shows is read every 20 ms from before the move until 1.5 s after it. From the moment the mouse has
+stopped, one reading of anything else than the crosshair fails the arrival, however short. What was
+shown between the edge and the stop is written down too (`crossing`).
 
   region   over a password window and a keychain window: 4 points inside each edge and in the
            password field, each at 150, 600 and 3000 points a second. The pointer must rest as a
@@ -61,11 +62,12 @@ function run(argv) {
   if (!argv.length) return sign($.NSCursor.currentSystemCursor);
   names[argv[0]] = 'arrow';
   names[sign($.NSCursor.crosshairCursor)] = 'crosshair';
-  while (Date.now() - start < 1500) {
+  while (Date.now() - start < Number(argv[1])) {
     var now = sign($.NSCursor.currentSystemCursor);
-    if (now !== last) { seen.push([Date.now() - start, names[now] || now]); last = now; }
-    delay(0.04);
+    if (now !== last) { seen.push([Date.now(), names[now] || now]); last = now; }
+    delay(0.02);
   }
+  seen.push([Date.now(), 'end']);
   return JSON.stringify(seen);
 }'''
 DIALOGS = {
@@ -84,6 +86,20 @@ def arrivals(box, field):
             ('top', (third_x, max(30, y - OUTSIDE)), (third_x, y + INSIDE)),
             ('bottom', (third_x, y + h + OUTSIDE), (third_x, y + h - INSIDE)),
             ('field', (field[0] + field[2] // 2, y + h + OUTSIDE), (field[0] + field[2] // 2, field[1] + field[3] // 2))]
+
+
+def readings(samples, began, ended, outside):
+    """SAMPLES ([guest ms, pointer] at each change, then 'end') as [ms after the mouse stopped, pointer] and as
+    [ms after it crossed the edge, pointer] until the stop. OUTSIDE is the share of the way before the edge."""
+    if samples[0][0] > began or samples[-1][0] < ended + 1000:
+        raise StepFailed('the pointer was not read over the whole move')
+    crossed = began + (ended - began) * outside
+
+    def part(since, until):
+        inside = [[max(0, round(at - since)), kind] for at, kind in samples[:-1] if since < at <= until]
+        before = [kind for at, kind in samples[:-1] if at <= since]
+        return ([[0, before[-1]]] if before else []) + inside
+    return part(ended, samples[-1][0]), part(crossed, ended)
 
 
 def gold(rgb):
@@ -187,15 +203,18 @@ class GlancePointerWalk(conversation.ConversationWalk):
             time.sleep(1)
 
     def arrive(self, dialog, mode, place, start, stop, speed, box):
+        path = ((stop[0] - start[0]) ** 2 + (stop[1] - start[1]) ** 2) ** 0.5
+        took = 0.25 + path / speed
         moved = [json.loads(line) for line in self.g(
-            '/usr/bin/python3 -B %s/hid-move.py %d,%d %d,%d --speed %d && osascript -l JavaScript %s/cursor.js %s'
-            % (HOME, *start, *stop, speed, HOME, self.arrow)).splitlines()]
+            'cd %s; osascript -l JavaScript cursor.js %s %d > cursor.out & cd %s; sleep 0.6; '
+            '/usr/bin/python3 -B hid-move.py %d,%d %d,%d --speed %d; wait; cat cursor.out'
+            % (HOME, self.arrow, round((0.6 + took + 1.9) * 1000), HOME, *start, *stop, speed)).splitlines()]
+        seen, crossing = readings(moved[1], moved[0]['start'] * 1000, moved[0]['end'] * 1000, OUTSIDE / path)
         name = '%s-%s-%s-%d' % (dialog, mode, place, speed)
         shot = self.picture(name)
-        seen = moved[1]
         want = 'crosshair' if mode == 'region' else 'arrow'
         row = {'dialog': dialog, 'mode': mode, 'place': place, 'speed': speed, 'measured_hz': moved[0].get('measured_hz'),
-               'from': start, 'to': stop, 'pointer': seen, 'rests_as': seen[-1][1], 'shot': shot.name}
+               'from': start, 'to': stop, 'pointer': seen, 'crossing': crossing, 'rests_as': seen[-1][1], 'shot': shot.name}
         ends = [at for at, _ in seen[1:]] + [1500]
         row['other_ms'] = sum(end - at for (at, kind), end in zip(seen, ends) if kind != want)
         row['ok'] = all(kind == want for _, kind in seen)
