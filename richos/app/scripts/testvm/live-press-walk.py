@@ -143,6 +143,27 @@ def mark_times(changes, prompt, completed):
     return shown and shown - prompt, gone and gone - completed
 
 
+SELECTED = ((172, 205, 240), (52, 86, 128))  # the selection's color, light and dark, as the pictures hold it
+
+
+def held_pictures(folder, down, up):
+    """What the pictures of a held button say: how many pixels of the conversation wear the selection's color
+    just before it comes up, and the length of the scrollbar's handle early and late in the hold. The
+    handle gets shorter as the conversation grows, wherever the user has scrolled to."""
+    names = sorted((f for f in Path(folder).glob('*.jpg') if down + 500 <= int(f.stem) <= up - 250), key=lambda f: int(f.stem))
+    if len(names) < 4:
+        return {'selected_pixels': None, 'handle': None}
+
+    def handle(picture):
+        column = [sum(picture.at(1533, y)) // 3 for y in range(160, 762)]
+        usual = sorted(column)[len(column) // 2]
+        return sum(abs(v - usual) > 35 for v in column)
+    last = qaimg.load(str(names[-1]))
+    marked = sum(any(max(abs(a - b) for a, b in zip(last.at(x, y), color)) < 22 for color in SELECTED)
+                 for y in range(160, 730, 3) for x in range(630, 1390, 3))
+    return {'selected_pixels': marked * 9, 'handle': [handle(qaimg.load(str(names[0]))), handle(last)]}
+
+
 def small_year(folder, now):
     """A fictional second company with three recorded calls, in the shape richbrief-year.py loads."""
     base = Path(folder) / 'companies' / SECOND[0]
@@ -580,10 +601,6 @@ class LivePressWalk(conversation.ConversationWalk):
                   and not (log['y'] + log['h'] <= n['y'] and len(str(n.get('value') or '')) < 40)]  # not the words under it
         return {'top': min(n['y'] for n in inside), 'bottom': max(n['y'] + n['h'] for n in inside), 'edge': log['y'] + log['h']}
 
-    def selected(self):
-        """What Command-C takes: the words that are selected."""
-        return guest(self.vm, 'printf nothing | pbcopy; /usr/bin/python3 -B /Users/admin/hid-key.py 8 --cmd --char 63 >/dev/null; sleep 0.5; pbpaste')
-
     def held(self, label, points, took_effect):
         """The button held for 7 seconds over POINTS while an answer arrives: the conversation must grow
         meanwhile, and TOOK_EFFECT(row) must say that the drag did what such a drag does."""
@@ -597,11 +614,14 @@ class LivePressWalk(conversation.ConversationWalk):
             seen.append({'from_ms': round(began), **self.extent(), 'to_ms': round(time.time() * 1000 + ahead)})
         row = {'label': 'held-' + label, **self.pressed(out)}
         down = [c for c in seen if c['from_ms'] >= row['down_ms'] + 500 and c['to_ms'] <= row['up_ms']]
-        row.update(while_held=down, sidebar_before=was, sidebar_after=self.value('--title', 'Left navigation width'), selected=self.selected())
+        row.update(while_held=down, sidebar_before=was, sidebar_after=self.value('--title', 'Left navigation width'))
         heights = [c['bottom'] - c['top'] for c in down]
-        row['went_on'] = len(heights) > 1 and heights[-1] > heights[0]
-        row['took_effect'] = bool(took_effect(row))
         row['frames_kept'] = self.keep_frames(out, 'held-' + label)
+        row['pictures'] = held_pictures(self.out / row['frames_kept'], row['down_ms'], row['up_ms'])
+        # Accessibility does not always tell of words that arrive while the user is scrolled up; the handle does.
+        handle = row['pictures']['handle']
+        row['went_on'] = bool(len(heights) > 1 and heights[-1] > heights[0] or handle and handle[1] < handle[0] - 1)
+        row['took_effect'] = bool(took_effect(row))
         self.shot('held-%s.png' % label)
         self.wait_idle(self.a.within)
         reply = conversation.turn_record(self.ledger_rows(), row['turn'])
@@ -620,12 +640,11 @@ class LivePressWalk(conversation.ConversationWalk):
         return row
 
     def hold(self):
-        adopt_walk.command([HERE / 'guest.sh', self.vm, '--push', HERE / 'hid-key.py', '/Users/admin/hid-key.py'], 60)
         self.open_new()
         self.told(self.long('why shelves bend'))
         self.told(self.long('why shelves bend'))
-        copied = lambda row: row['selected'].strip() not in ('', 'nothing')  # noqa: E731
-        self.held('selection', lambda: [(650, 420), (1150, 470)], copied)
+        marked = lambda row: (row['pictures']['selected_pixels'] or 0) > 10000  # noqa: E731
+        self.held('selection', lambda: [(650, 420), (1150, 470)], marked)
 
         def bottom():
             log = self.nodes('--subrole', 'AXApplicationLog', '--first')[0]
@@ -634,7 +653,7 @@ class LivePressWalk(conversation.ConversationWalk):
         self.held('scrollbar', lambda: [(1533, bottom() - 14), (1533, bottom() - 160)],
                   lambda row: row['while_held'] and row['while_held'][0]['bottom'] > row['while_held'][0]['edge'] + 100)
         # The empty strip between the conversation and the message box, beside "Rich is working".
-        self.held('selection-from-below', lambda: [(1420, bottom() + 14), (900, bottom() - 120)], copied)
+        self.held('selection-from-below', lambda: [(1420, bottom() + 14), (900, bottom() - 120)], marked)
 
         def divider():
             x, y = self.point('--title', 'Left navigation width')

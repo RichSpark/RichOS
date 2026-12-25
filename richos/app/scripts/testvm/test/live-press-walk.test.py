@@ -158,6 +158,21 @@ with tempfile.TemporaryDirectory() as tmp:
         said = str(exc)
     check('pictures that could not be copied are said to be missing, never named as evidence', 'could not be copied' in said, said)
 
+with tempfile.TemporaryDirectory() as tmp:
+    def screen(name, handle, selected):
+        px = bytearray(b'\x18\x1c\x28' * (1680 * 800))
+        for y in range(700 - handle, 700):
+            px[(y * 1680 + 1533) * 3:(y * 1680 + 1533) * 3 + 3] = b'\x90\x90\x90'
+        for y in range(400, 400 + selected):
+            px[(y * 1680 + 640) * 3:(y * 1680 + 1380) * 3] = bytes((52, 86, 128)) * 740
+        live.qaimg.save(glance.qaimg.Img(1680, 800, px), tmp + '/%d.jpg' % name)
+    for name, handle in ((1600, 90), (3000, 80), (5000, 70), (7000, 60), (7950, 20)):
+        screen(name, handle, 60)
+    said = live.held_pictures(tmp, 1000, 8000)
+    check('a held button: the handle shrinks as the answer goes on, the selection is seen and a picture from after the release is left out',
+          said['handle'] == [90, 60] and said['selected_pixels'] > 10000, said)
+    check('too few pictures say nothing', live.held_pictures(tmp, 6000, 8000) == {'selected_pixels': None, 'handle': None})
+
 W, H, BOX = 700, 500, (200, 150, 300, 160)
 
 
