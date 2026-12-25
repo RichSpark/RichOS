@@ -181,23 +181,94 @@ async function run() {
         await checkResult(page);
       });
     }
-    await check(placement + " card under the pointer lets another question appear", async page => {
-      await mountQuestion(page, false, placement);
-      await page.focus("#input");
-      await page.keyboard.type("Still ");
-      await page.locator('[data-question-id="when"] .question-option').first().hover();
-      const visible = await page.evaluate(async () => {
-        const item = timelineModel.items.get("ask-when");
-        window.__RICHOS_MOCK__.emit("rich://question-upserted", {...item,id:"ask-who",
-          question:{...item.question,id:"who",text:"Who?"}});
+  }
+
+  // The pointer is already aimed when the reply grows, before mouse down.
+  // A locator click would find the option again even if it moved off target.
+  for (const [turn, arrival] of [
+    ["earlier", "one step"], ["earlier", "one line"], ["earlier", "text"],
+    ["earlier", "second question"], ["same", "second question"]
+  ]) {
+    await check("aimed answer stays put: " + turn + " turn, " + arrival, async page => {
+      await page.evaluate(() => window.RichBriefOpenThread("acme"));
+      await page.evaluate(turn => {
+        const api = window.__RICHOS_MOCK__;
+        const base = {threadId:activeThreadId, entityId:timelineModel.entityId, visibility:"ceo"};
+        const start = Date.now() - 60000;
+        function begin(turnId, at) {
+          const status = {...base, turnId, at, startedAt:at, status:"working"};
+          api.emit("rich://turn-started", status);
+          api.emit("rich://turn-status", status);
+        }
+        function prose(turnId, messageId, at, seq, lines) {
+          const message = {...base, turnId, messageId, seq, slot:"stream", createdAt:at, at, phase:"unknown"};
+          api.emit("rich://message-started", message);
+          api.emit("rich://message-delta", {...message, textDelta:lines});
+          return message;
+        }
+        const question = {state:"open", revision:0, free_answer:true, delivered:false,
+          options:["Today","Friday","Monday","Never"].map(label => ({id:label,label}))};
+        window.ask = (id, turnId, text) => {
+          // The bridge orders questions by creation time, even within a live turn.
+          const at = Date.now();
+          api.emit("rich://question-upserted", {...base, id, turnId, kind:"question",
+            question:{...question,id,text}, sequence:at, createdAt:at});
+        };
+        window.answers = [];
+        const invoke = RichBridge.invoke.bind(RichBridge);
+        RichBridge.invoke = async (cmd, args) => {
+          if (cmd !== "answer_question") return invoke(cmd,args);
+          const id = args.answer.question_id;
+          answers.push([id, ...args.answer.option_ids]);
+          return {outcome:"accepted",question:{...question,id,state:"answered",revision:1,
+            answer:{...args.answer,method:args.method,surface:"mac"}}};
+        };
+        begin("t1", start);
+        prose("t1", "m1", start, 0, "Line 0.\n\nLine 1.\n\nLine 2.\n\nLine 3.");
+        const lines = "Line 0.\n\nLine 1.\n\nLine 2.";
+        if (turn === "earlier") {
+          ask("when", "t1", "When?");
+          const at = Date.now();
+          api.emit("rich://turn-status", {...base,turnId:"t1",at,startedAt:start,endedAt:at,
+            activeMs:at-start,status:"completed"});
+          begin("t2", at);
+          window.live = prose("t2", "m2", at, 0, lines);
+        } else {
+          window.live = prose("t1", "m2", start, 1, lines);
+          ask("when", "t1", "When?");
+        }
+      }, turn);
+      const today = page.locator('[data-question-id="when"] .question-option').first();
+      await today.waitFor();
+      await page.waitForFunction(() => followBottom && atBottom() && !renderPending && !proseFlushPending);
+      const box = await today.boundingBox();
+      await page.mouse.move(box.x + 80, box.y + box.height / 2);
+      await page.waitForFunction(() => document.querySelector('[data-question-id="when"] .question-option').matches(":hover"));
+      const before = await today.boundingBox();
+      const received = await page.evaluate(async arrival => {
+        const api = window.__RICHOS_MOCK__;
+        if (arrival === "one step") {
+          api.emit("rich://activity-upserted", {...live,at:Date.now(),id:"step",kind:"activity",
+            summary:"Reading a file",sequence:5});
+        } else if (arrival === "second question") {
+          ask("who", live.turnId, "Who?");
+        } else {
+          const textDelta = arrival === "one line" ? "\n\nMore words." : "\n\nMore words.\n\nAnd more.";
+          api.emit("rich://message-delta", {...live,textDelta});
+        }
         await new Promise(requestAnimationFrame);
         await new Promise(requestAnimationFrame);
-        return [...document.querySelectorAll('#messages .question-card[data-state="open"]')].map(c => c.dataset.questionId);
-      });
-      assertEqual(visible.sort(), ["when","who"], "new question painted before another input");
-      assertEqual(await page.textContent(".questions-open"), "2 questions open");
-      await page.keyboard.type("typing");
-      assertEqual(await page.inputValue("#input"), "Still typing");
+        if (arrival === "one step") return timelineModel.items.has("step");
+        if (arrival === "second question") return timelineModel.items.has("who");
+        return timelineModel.items.get("m2").text.endsWith(arrival === "one line" ? "More words." : "And more.");
+      }, arrival);
+      assert(received, "the update reached the timeline");
+      const after = await today.boundingBox();
+      await page.mouse.down();
+      await page.mouse.up();
+      assertEqual([after.x - before.x, after.y - before.y, await page.evaluate(() => answers)],
+        [0, 0, [["when", "Today"]]], "option moved 0 px and the click answered the intended question once");
+      if (arrival === "second question") await page.waitForSelector('[data-question-id="who"]');
     });
   }
 
