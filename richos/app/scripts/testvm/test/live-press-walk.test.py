@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""turn-press.py, live-press-walk.py and glance-pointer-walk.py without a guest: the moment waited for in
+a growing ledger, each refusal and nothing posted outside a virtual machine; what tells one new chat from
+none or two and a message in a chat of its own from one in an old chat; the fictional company in the shape
+the app reads; and the guide lines found in a drawn picture, on the pointer and beside it."""
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+failures = []
+
+
+def check(name, cond, detail=''):
+    print(('  ok    ' if cond else '  FAIL  ') + name + ('' if cond else '\n        ' + str(detail)))
+    if not cond:
+        failures.append(name)
+
+
+def load(file):
+    spec = importlib.util.spec_from_file_location(file.replace('-', '_'), ROOT / (file + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+live, glance, press = load('live-press-walk'), load('glance-pointer-walk'), load('turn-press')
+
+
+def tool(*args):
+    r = subprocess.run([sys.executable, '-B', str(ROOT / 'turn-press.py'), *map(str, args)], capture_output=True, text=True)
+    return r.returncode, [json.loads(s) for s in r.stdout.splitlines()], r.stderr
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    ledger = Path(tmp) / 'ledger.jsonl'
+    old = {'event': 'TurnCompleted', 'at': 1, 'turn_id': 'old'}
+    ledger.write_text(json.dumps(old) + '\n')
+
+    def grow():
+        time.sleep(0.6)
+        with ledger.open('a') as f:
+            f.write(json.dumps({'event': 'AssistantDelta', 'at': 2}) + '\n{"event": "TurnComp')
+            f.flush()
+            time.sleep(0.2)
+            f.write('leted", "at": %d, "turn_id": "new", "thread_id": "t"}\n' % (time.time() * 1000))
+    writer = threading.Thread(target=grow)
+    writer.start()
+    code, said, err = tool(ledger, '10,10', '--on', 'completed', '--delay', '0.3', '--no-press', '--timeout', '15')
+    writer.join()
+    check('the next end of an answer is waited for, not the one already there, and a row written in two halves is read once',
+          code == 0 and said[-1]['turn'] == 'new' and said[-1]['pressed'] is False, (code, said, err))
+    check('the press is due --delay after the row was written', code == 0 and said[-1]['down_ms'] - said[-1]['event_ms'] >= 299, said)
+    code, said, err = tool(ledger, '10,10', '--on', 'prompt', '--no-press', '--timeout', '0.3')
+    check('a moment that does not come: exit 1, and nothing says a press was made', code == 1 and 'nothing was pressed' in err
+          and len(said) == 1, (code, said, err))
+    for bad in (('10', '--on', 'now'), ('10,10', '--on', 'later'), ('10,10', '--on', 'now', '--hold', '99')):
+        code, said, err = tool(ledger, *bad)
+        check('refused: ' + ' '.join(bad), code == 2 and not said, (code, said))
+    vm = subprocess.run(['sysctl', '-n', 'kern.hv_vmm_present'], capture_output=True, text=True).stdout.strip()
+    if vm != '1':
+        for extra in ((), ('--no-press', '--frames', tmp + '/frames')):
+            code, said, err = tool(ledger, '10,10', '--on', 'now', *extra)
+            check('outside a virtual machine nothing is pressed or pictured %s' % (extra,), code == 2 and not said
+                  and 'outside a virtual machine' in err and not Path(tmp, 'frames').exists(), (code, said, err))
+    path = press.path_between((0, 0), (30, 40))
+    check('a drag moves in small steps and ends on its last point', path[-1] == (30, 40) and len(path) > 5, path)
+
+    button = lambda title: {'role': 'AXButton', 'title': title, 'desc': ''}  # noqa: E731
+    check('one new chat in the sidebar is one, and neither "New chat in Acme" nor a static text counts',
+          live.drafts([button('New chat'), button('New chat in Acme'), {'role': 'AXStaticText', 'value': 'New chat'}]) == 1)
+    rows = [{'event': 'PromptReceived', 'turn_id': 'a', 'thread_id': 'one', 'text': 'x', 'at': 1},
+            {'event': 'PromptReceived', 'turn_id': 'b', 'thread_id': 'one', 'text': 'y', 'at': 2},
+            {'event': 'PromptReceived', 'turn_id': 'c', 'thread_id': 'two', 'text': 'z', 'at': 3}]
+    check('a message that went into the chat before it is told from one in a chat of its own',
+          live.first_of_its_thread(rows, 'c') == (True, 'two') and live.first_of_its_thread(rows, 'b') == (False, 'one')
+          and live.first_of_its_thread(rows, 'gone') == (False, None))
+    year = Path(tmp) / 'year'
+    live.small_year(year, int(time.time()))
+    facts = live.year.summary(year)
+    check('the fictional second company loads: three calls with notes', facts['companies'][0]['recordings'] == 3
+          and facts['states']['delivered'] == 3, facts)
+    draft = 'Our shelves arrive on March 3.\n'
+    row, = live.finding_book('acme', 'thread', '/x/announcement.md', draft)['rows'].values()
+    at = row['finding']['offsets'][0]
+    check('the finding points at the old date in the draft', draft[at:at + len(row['finding']['old'])] == 'March 3' and row['thread'] == 'thread')
+
+W, H, BOX = 700, 500, (200, 150, 300, 160)
+
+
+def drawn(x, y):
+    px = bytearray(b'\xe8\xe4\xd8' * (W * H))
+    for k in range(W):
+        if k % 10 < 7 and not BOX[0] <= k < BOX[0] + BOX[2]:
+            px[(y * W + k) * 3:(y * W + k) * 3 + 3] = bytes((214, 162, 40))
+    for k in range(H):
+        if k % 10 < 7 and not BOX[1] <= k < BOX[1] + BOX[3]:
+            px[(k * W + x) * 3:(k * W + x) * 3 + 3] = bytes((214, 162, 40))
+    return glance.qaimg.Img(W, H, px)
+
+
+picture = drawn(260, 200)
+line = glance.line_at(picture, 260, 'x', [BOX])
+check('a guide line through the pointer is found on it', line and line['at'] == 260 and line['next'] == 0, line)
+check('one five pixels beside the pointer is found where it is', glance.line_at(picture, 195, 'y', [BOX])['at'] == 200)
+check('no line is no line', glance.line_at(picture, 600, 'x', [BOX]) is None)
+places = {name: (start, stop) for name, start, stop in glance.arrivals((100, 200, 300, 200), (180, 300, 150, 20))}
+inside = lambda p: 100 < p[0] < 400 and 200 < p[1] < 400  # noqa: E731
+check('every arrival starts outside the dialog and stops just inside it, one in the field', len(places) == 5
+      and all(not inside(a) and inside(b) for a, b in places.values()) and places['field'][1] == (255, 310), places)
+
+print('live-press-walk.test.py: %d failed' % len(failures))
+sys.exit(1 if failures else 0)
