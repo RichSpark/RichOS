@@ -1046,7 +1046,10 @@ async function main() {
 
   // Pause the launch before it chooses a destination, independently of machine speed.
   // A company with existing chats has no active thread on a fresh process launch.
-  for (const scenario of ["sole", "pick", "cancel", "restore", "creating", "wrong company", "hand choice", "after"]) {
+  const companyCases = ["typing space", "typing return", "held space", "held return", "overview", "search company", "overlap"];
+  for (const scenario of [
+    "sole", "pick", "cancel", "restore", "creating", "wrong company", "hand choice", "after", ...companyCases,
+  ]) {
     await run.check("first Send on relaunch: " + scenario, async () => {
       const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
       const errors = [];
@@ -1080,6 +1083,12 @@ async function main() {
                 if (cmd === "send_message") log.sends.push([args.threadId, args.text]);
                 const out = await invoke(cmd, args);
                 if (cmd === "navigation_tree") {
+                  if (mode === "overlap" && log.created) {
+                    // Capture the projection before delaying delivery. A focus read starts
+                    // after the create read, but neither has returned when we release it.
+                    if (!window.releaseCreated) await new Promise(r => { window.releaseCreated = r; });
+                    else if (!window.releaseFocus) await new Promise(r => { window.releaseFocus = r; });
+                  }
                   if (mode !== "restore" && !log.creates.length) out.active = null;
                   if (["sole", "creating", "after"].includes(mode)) out.groups = out.groups.filter(g => g.entity.id === "harbor");
                 }
@@ -1110,6 +1119,97 @@ async function main() {
         };
         const log = () => page.evaluate(() => window.launchLog);
         const release = () => page.evaluate(() => window.finishBoot());
+        if (companyCases.includes(scenario)) {
+          await page.click("#input");
+          await page.keyboard.type("first message");
+          if (scenario === "held return") await page.keyboard.down("Enter");
+          else await page.keyboard.press("Enter");
+          if (scenario === "overview" || scenario === "search company") {
+            if (scenario === "overview") await page.click("#nav-label-northwind");
+            else {
+              await page.keyboard.press("Meta+k");
+              await page.keyboard.type("Northwind");
+              await page.click('.srch-nav[data-key^="entity:northwind:"]');
+            }
+            await release();
+            await page.waitForFunction(() => launchLanded);
+            assertEqual((await log()).creates, [], "viewing a company gave no send authority");
+            assertEqual((await log()).sends, [], "no delivery from an overview");
+            assertEqual(await page.inputValue("#input"), "first message", "unsent draft retained");
+            assert(await page.isVisible("#entity-view"), "overview opened");
+            assert(await page.isVisible("#composer-blocked"), "the returned draft is explained");
+            return "overview only";
+          }
+          if (scenario.startsWith("typing")) await page.keyboard.type("and pl");
+          if (scenario === "held space") await page.keyboard.down("Space");
+          await release();
+          await page.waitForSelector("#entity-picker");
+          let company = "northwind";
+          if (scenario === "overlap") {
+            // A still older response cannot roll back the row once the create read lands.
+            await page.evaluate(() => {
+              const invoke = RichBridge.invoke.bind(RichBridge);
+              let delay = true;
+              RichBridge.invoke = async (cmd, args) => {
+                if (cmd !== "navigation_tree" || !delay) return invoke(cmd, args);
+                delay = false;
+                const tree = await invoke(cmd, args);
+                await new Promise(r => { window.releaseOld = r; });
+                return tree;
+              };
+              window.oldRead = refreshNavigation();
+            });
+            await page.waitForFunction(() => !!window.releaseOld);
+            await page.click('#entity-picker [data-company="northwind"]');
+            await page.waitForFunction(() => !!window.releaseCreated);
+            await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+            await page.waitForFunction(() => !!window.releaseFocus);
+            await page.evaluate(() => window.releaseCreated());
+            await page.waitForFunction(() => launchLog.sends.length || !document.getElementById("composer-blocked").hidden);
+            assertEqual((await log()).sends.length, 1, "the verified chat is usable while a newer read is pending");
+            const binding = await page.evaluate(async () => {
+              window.releaseOld();
+              await window.oldRead;
+              window.releaseFocus();
+              return threadRow(launchLog.created)?.entity_id;
+            });
+            assertEqual(binding, "northwind", "a late pre-create snapshot did not roll back the sidebar");
+          } else {
+            if (scenario === "typing space") await page.keyboard.type("ease check them");
+            if (scenario === "typing return") {
+              await page.keyboard.type("ease");
+              await page.keyboard.press("Enter");
+            }
+            assertEqual((await log()).creates, [], "typing must not answer the company question");
+            assertEqual(await page.evaluate(() => document.activeElement.id), "input", "the caret stays in the composer");
+            if (scenario === "typing space") {
+              assertEqual(await page.inputValue("#input"), "and please check them", "no lost letters");
+              await page.click('#entity-picker [data-company="northwind"]');
+            } else {
+              await page.keyboard.press("Tab");
+              assert(await page.locator("#entity-picker .picker-item:first-child").evaluate(b => b === document.activeElement),
+                "Tab deliberately enters the company list");
+              await page.keyboard.press("ArrowDown");
+              const second = page.locator("#entity-picker .picker-item").nth(1);
+              assert(await second.evaluate(b => b === document.activeElement), "ArrowDown selected the second company");
+              company = await second.getAttribute("data-company");
+              if (scenario.startsWith("held")) {
+                const key = scenario === "held space" ? "Space" : "Enter";
+                await page.keyboard.down(key); // repeat of the key pressed in the composer
+                await page.keyboard.up(key);
+                assertEqual((await log()).creates, [], "a key held on entry cannot choose a company");
+              }
+              await page.keyboard.press(scenario === "held space" ? "Space" : "Enter");
+            }
+          }
+          const expected = scenario === "typing return" ? ["first message", "and please"] : ["first message"];
+          await page.waitForFunction(n => launchLog.sends.length >= n, expected.length);
+          const result = await log();
+          assertEqual(result.creates, [company], "one chat in the company deliberately chosen");
+          assertEqual(result.sends, expected.map(text => [result.created, text]), "ordered delivery exactly once");
+          assertEqual(errors, [], "no page errors");
+          return "verified selection and single delivery";
+        }
         if (scenario === "after") {
           await release();
           await page.waitForSelector("#entity-view");
