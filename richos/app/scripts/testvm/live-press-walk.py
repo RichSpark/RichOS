@@ -38,6 +38,8 @@ STEPS
                  build before as well
   escape         ten times Command-K, a short wait, Escape, about 1 to 2.5 s apart, every second
                  time while an answer is running: how many Escapes it takes until Search is gone
+  search         ten real double clicks on a search result, each while Rich writes in another chat: the chat of the
+                 message must open with that message on screen
   fresh          --starts (5) fresh starts of the app: Command-K, Escape, one click on Settings
 
 `others` and `companies` need a second company with recorded calls: a small fictional one is written
@@ -68,7 +70,7 @@ from relaunch import guest, quit_app, relaunch  # noqa: E402
 
 RETURN_KEY = '36'
 ESCAPE_KEY = '53'
-STEPS = ['new-plain', 'new-pinned', 'new-technical', 'others', 'keep-alive', 'hold', 'companies', 'marks', 'escape', 'fresh', 'new-working', 'strip']
+STEPS = ['new-plain', 'new-pinned', 'new-technical', 'others', 'keep-alive', 'hold', 'companies', 'marks', 'escape', 'fresh', 'new-working', 'strip', 'search']
 SECOND = ('harborview', 'Harborview Lamps')
 FINDING = 'The decision and your draft use different dates.'
 FINDING_WORDS = 'We agreed on March 14 for the shelf delivery.'
@@ -866,6 +868,51 @@ class LivePressWalk(conversation.ConversationWalk):
             self.records.append(row)
             print('%s: Escape %.1f s after Command-K, %s: %d needed' % (row['label'], row['apart_ms'] / 1000, 'while an answer ran' if row.get('while_working') else
                   'the answer had ended' if busy else 'idle', row['escapes']), flush=True)
+
+    # --- a search result ----------------------------------------------------------------------------------------
+    def in_view(self, words):
+        log = self.nodes('--subrole', 'AXApplicationLog', '--first')
+        return bool(log) and any(n['y'] < log[0]['y'] + log[0]['h'] and n['y'] + n['h'] > log[0]['y'] and n['x'] > log[0]['x']
+                                 for n in self.nodes('--value', words, '--contains'))
+
+    def search(self):
+        adopt_walk.command([HERE / 'guest.sh', self.vm, '--push', HERE / 'hid-key.py', '/Users/admin/hid-key.py'], 60)
+        target = 'Please note that the marzipan order goes out on Tuesday. Answer in one short sentence.'
+        far = self.chat(target)
+        for _ in range(3):  # so that the message is scrolled away when its chat is opened
+            self.told(self.long('how a bakery plans its week'))
+        near = self.chat('Name one reason to use elm for a shelf, in one sentence.')
+        self.records.append({'message': target, 'its_chat': far, 'other_chat': near})
+        lost = 0
+        for n in range(1, self.a.clicks + 1):
+            self.open_chat(far)
+            if self.shown('--title', 'Jump to latest'):
+                self.ax('click', '--title', 'Jump to latest', '--first')
+                time.sleep(1.5)
+            if self.in_view('marzipan order goes out'):
+                raise StepFailed('the message is on screen before the search, so a jump to it cannot be seen')
+            self.open_chat(near)
+            sent, text = self.clock(), self.long('how lamps are made') + ' Make it 900 words this time.'
+            self.send(text)
+            turn = self.until(lambda: conversation.find_turn(self.ledger_rows(), 'say', text, sent), 30)
+            self.until(lambda: any(r.get('turn_id') == turn and r.get('event') == 'AssistantDelta' for r in self.ledger_rows()), 60)
+            guest(self.vm, '/usr/bin/python3 -B /Users/admin/hid-key.py 40 --cmd --char 6b')
+            self.until(self.searching, 10)
+            adopt_walk.command([HERE / 'guest.sh', self.vm, 'osascript', '-e', 'tell application "System Events" to keystroke "marzipan order"'], 60)
+            hit = lambda: [m for m in self.nodes('--title', 'marzipan order goes out', '--contains') if m['x'] > 300 and m['w'] > 300]  # noqa: E731
+            found = self.until(hit, 20)
+            if not found:
+                self.shot('search-%02d-no-result.png' % n)
+                raise StepFailed('the search lists no such message')
+            out = self.arm([center(found[0])], 'text', 0, '--double', '--after', 4, message=text, since=sent)
+            row = self.judged(out, 'search-result', ('text', 0.0), lambda: self.heading() == far and self.in_view('marzipan order goes out'), keep=True)
+            row['writing_after'] = conversation.turn_record(self.ledger_rows(), turn)['state'] == 'open'
+            print('  Rich was still writing in the other chat afterwards: %s' % row['writing_after'], flush=True)
+            lost += not row['acted']
+            if not row['acted']:
+                self.escape()
+            self.wait_idle(self.a.within)
+        print('search: %d of %d double clicks jumped to the message' % (self.a.clicks - lost, self.a.clicks), flush=True)
 
     # --- fresh starts -----------------------------------------------------------------------------------------
     def fresh(self):

@@ -93,7 +93,13 @@ with tempfile.TemporaryDirectory() as tmp:
     code, said, err = tool(ledger, '10,10', '--on', 'prompt', '--no-press', '--timeout', '0.3', '--message', 'never sent')
     check('a moment that does not come: exit 1, and nothing says a press was made', code == 1 and 'nothing was pressed' in err
           and len(said) == 1, (code, said, err))
-    for bad in (('10', '--on', 'now'), ('10,10', '--on', 'later'), ('10,10', '--on', 'now', '--hold', '99'), ('10,10', '--on', 'completed')):
+    report = threading.Thread(target=lambda: (time.sleep(0.5), write(row('PromptReceived', 'mine', source='text', thread_id='t', text='hello'),
+                              row('PromptReceived', 'elsewhere', source='agent', thread_id='u'), row('PromptReceived', 'result', source='agent', thread_id='t'))))
+    report.start()
+    code, said, err = tool(ledger, '10,10', '--on', 'report', '--thread', 't', '--no-press', '--timeout', '15')
+    report.join()
+    check("the team's next result for one conversation is waited for, not the user's message and not another chat's", code == 0 and said[-1]['turn'] == 'result', (code, said, err))
+    for bad in (('10,10', '--on', 'now', '--thread', 't'), ('10,10', '20,20', '--on', 'now', '--double'), ('10,10', '--on', 'report', '--message', 'x'), ('10', '--on', 'now'), ('10,10', '--on', 'later'), ('10,10', '--on', 'now', '--hold', '99'), ('10,10', '--on', 'completed')):
         code, said, err = tool(ledger, *bad)
         check('refused: ' + ' '.join(bad), code == 2 and not said, (code, said))
     vm = subprocess.run(['sysctl', '-n', 'kern.hv_vmm_present'], capture_output=True, text=True).stdout.strip()

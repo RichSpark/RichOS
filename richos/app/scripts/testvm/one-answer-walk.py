@@ -17,6 +17,9 @@ and keeps each on screen for --watch seconds (40) after its answer: long enough 
   work   true: the team's result is waited for, up to --within seconds (900): a report has come back, no turn is
          open and no line about running work is on screen, for --watch seconds on end. Without any
          report the walk goes on once that was so for 90 seconds, and says so. false: as with a sum
+--film-report keeps pictures of the screen (OUT/frames/<name>-report) from about a second before the team's first
+result is handed to Rich until --film (25) seconds after: whether the chat's row says that he works, and
+whether his words come in one by one, is read off them beside the ledger's own times.
 `one-answer-walk.py --check FILE` checks a plan without a guest. The first message after a start can reach Rich before the
 step that sorts messages is ready, and he then does the work himself: begin a plan with a small one. --file is a file the company's
 folder holds before the company is added (one put there later makes the team ask how to save beside it).
@@ -192,6 +195,7 @@ class OneAnswerWalk(live.LivePressWalk):
                 raise StepFailed('"%s" was never received' % text)
             turns.append(turn)
         thread = conversation.thread_of(self.ledger_rows(), turns[0])
+        film = self.arm([(5, 5)], 'report', 0, '--no-press', '--thread', thread, '--after', self.a.film) if work and self.a.film_report else None
         began, ended = time.monotonic(), None
         quiet = began
         while True:
@@ -212,6 +216,9 @@ class OneAnswerWalk(live.LivePressWalk):
                 break
         self.shot(name + '.png')
         rows = self.ledger_rows()
+        if film and self.reports(thread):
+            seen = self.pressed(film)
+            print('%s: %d pictures of the first result, handed to Rich at %d: %s' % (name, seen['frames'], seen['event_ms'], self.keep_frames(film, name + '-report')), flush=True)
         self.on_screen_now(name, rows, thread)
         for text, turn in zip(messages, turns):
             record = conversation.turn_record(rows, turn)
@@ -224,6 +231,25 @@ class OneAnswerWalk(live.LivePressWalk):
                 self.problems.append('%s: it was handed to Stu and no result came back' % name)
         self.records.append({'name': name, 'thread': thread, 'turns': turns, 'reports': reports, 'watched_s': round(time.monotonic() - began, 1)})
         print('%s: %d messages, %d reports, %d s' % (name, len(messages), reports, time.monotonic() - began), flush=True)
+
+
+def read_answers(out, model, sums):
+    """answers.txt and answers.json written from the pulled records; whether only MODEL answered and, with SUMS,
+    whether each sum was answered exactly once."""
+    ok = True
+    if model:
+        found, why = app_model.problem(out / 'native-projects', model)
+        print('replies by model: ' + json.dumps(found) + (' - NOT RIGHT: ' + why if why else ''), flush=True)
+        ok = not why
+    reader = [sys.executable, '-B', str(HERE.parent / 'qa' / 'answer-owners.py'), str(out)]
+    for extra, name in ((['--json'], 'answers.json'), ([], 'answers.txt')):
+        (out / name).write_text(subprocess.run(reader + extra, capture_output=True, text=True).stdout)
+    for wanted, extra in ((sums, ['--sums']), (model, ['--model', model])):
+        if wanted:
+            said = subprocess.run(reader + extra, capture_output=True, text=True)
+            print((said.stdout + said.stderr).strip(), flush=True)
+            ok = ok and not said.returncode
+    return ok
 
 
 def main():
@@ -241,6 +267,8 @@ def main():
     p.add_argument('--within', type=float, default=900)
     p.add_argument('--name-answer', choices=('click', 'return'), default='click', help="how RichOS's question about the name on saved work is answered: "
                    'a real click on "Use RichOS instead", or a name and an email typed and Return')
+    p.add_argument('--film-report', action='store_true')
+    p.add_argument('--film', type=float, default=25)
     p.add_argument('--dark', action='store_true')
     p.add_argument('--check', type=Path, metavar='FILE')
     a = p.parse_args()
@@ -289,18 +317,7 @@ def main():
         if done.returncode:
             walk.problems.append('the company folder could not be copied: ' + (done.stderr or done.stdout)[-300:])
         print("company folder: " + guest(a.vm, 'cd %s && find . -type f -not -path "./.git/*" | sort' % shlex.quote(walk.company)).replace('\n', ' '), flush=True)
-        if a.model:
-            found, why = app_model.problem(a.out / 'native-projects', a.model)
-            print('replies by model: ' + json.dumps(found) + (' - NOT RIGHT: ' + why if why else ''), flush=True)
-            ok = not why
-        reader = [sys.executable, '-B', str(HERE.parent / 'qa' / 'answer-owners.py'), str(a.out)]
-        for extra, name in ((['--json'], 'answers.json'), ([], 'answers.txt')):
-            (a.out / name).write_text(subprocess.run(reader + extra, capture_output=True, text=True).stdout)
-        for wanted, extra in ((a.sums or any(owners.SUM.search(text) for i in planned for text in i['say']), ['--sums']), (a.model, ['--model', a.model])):
-            if wanted:
-                said = subprocess.run(reader + extra, capture_output=True, text=True)
-                print((said.stdout + said.stderr).strip(), flush=True)
-                ok = ok and not said.returncode
+        ok = read_answers(a.out, a.model, a.sums or any(owners.SUM.search(text) for i in planned for text in i['say']))
         try:
             quit_app(a.vm)
             print('RichOS quit', flush=True)
