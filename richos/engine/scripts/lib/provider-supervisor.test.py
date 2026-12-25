@@ -410,6 +410,56 @@ class ReapDescendants(unittest.TestCase):
                 self.assertFalse(kwargs.get("start_new_session", False))
 
 
+    def test_R16_lease_state_exempts_only_verified_git_helper_groups(self):
+        import importlib.util
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location("provider_supervisor", str(SUPERVISOR))
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory(prefix="group evidence ") as folder:
+            state = Path(folder) / "lease.json"
+            mod.SETTINGS.state = str(state)
+            rec = mod.Record(provider=100, own_group=100)
+            table = {100: (1, 100, 10), 201: (100, 200, 20), 202: (100, 200, 21),
+                     301: (100, 300, 30), 401: (100, 400, 40)}
+            rec.snapshot(table)
+            with patch.object(mod, "_git_housekeeping", create=True,
+                              side_effect=lambda pid, tag: pid in (201, 301) and tag == rec.tag):
+                mod._write_state(rec, table, 90)
+            data = json.loads(state.read_text())
+            self.assertEqual(data.get("git_helper_groups"), [300])
+            self.assertEqual(data["outside_provider_groups"], [200, 300, 400])
+            self.assertEqual(rec.live_groups(table), {200, 300, 400}, "the reap still owns its whole tree")
+
+    def test_R17_git_identity_origin_and_exact_service_mode_are_all_required(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("provider_supervisor", str(SUPERVISOR))
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        tag = b"RICHOS_SESSION_PID=100"
+        with tempfile.TemporaryDirectory(prefix="git services ") as folder:
+            git = Path(folder) / "git"
+            git.touch()
+            (git.parent / "git-credential-cache--daemon").symlink_to(git)
+            env = [tag, b"GIT_EXEC_PATH=" + os.fsencode(folder)]
+            daemon = b"git fsmonitor--daemon run --detach --ipc-threads=8"
+            def helper(line, image=git, origin=env):
+                return mod._git_service(os.fsencode(image), line.split(), origin, tag)
+            self.assertTrue(helper(daemon))
+            self.assertTrue(helper(b"git credential-cache--daemon /cache/socket"))
+            self.assertTrue(helper(b"git-credential-cache--daemon /cache/socket"))
+            self.assertTrue(helper(b"git maintenance run --auto --quiet"))
+            self.assertTrue(helper(b"git gc --auto"))
+            self.assertFalse(helper(daemon, origin=[b"RICHOS_SESSION_PID=1000", env[1]]))
+            self.assertFalse(helper(daemon, origin=[tag]))
+            other = Path(folder) / "bin/git"
+            other.parent.mkdir(); other.touch()
+            self.assertFalse(helper(daemon, image=other))
+            for line in (b"git fsmonitor--daemon run", b"git maintenance run", b"git gc",
+                         b"git daemon --export-all", b"git log --grep=fsmonitor--daemon",
+                         b"git credential-cache get", b"sh -c git maintenance run --auto",
+                         b"git maintenance run --auto-flag", b"git fsmonitor--daemon run --detach-fake"):
+                self.assertFalse(helper(line), line)
+
+
 class _Named(unittest.TextTestResult):
     """Prints `  PASS  <id>` / `  FAIL  <id>` per test, where <id> is the method's
     second word (R1, R2, ...; S1 for the product case), so a mutation harness can
