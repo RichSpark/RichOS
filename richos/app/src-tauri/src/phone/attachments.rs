@@ -538,7 +538,15 @@ impl AttachmentDesk {
     }
 
     /// Only the verified picture still on this draft can supply its tray thumbnail.
-    pub(crate) fn tray_picture(&self, device: &str, draft: &str, id: &str, digest: &str) -> Option<Vec<u8>> {
+    /// The Mac supplies its bounded, no-follow reader. The shared desk also builds on its own.
+    pub(crate) fn tray_picture(
+        &self,
+        device: &str,
+        draft: &str,
+        id: &str,
+        digest: &str,
+        read: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
         if !valid_id(draft) || !valid_id(id) {
             return None;
         }
@@ -548,7 +556,7 @@ impl AttachmentDesk {
         if !kind.media_type.starts_with("image/") || meta.sha256 != digest || meta.size > MAX_FILE_BYTES as u64 {
             return None;
         }
-        let bytes = crate::mac_attachments::read_nofollow(&dir.join(format!("{id}.bin"))).ok()?;
+        let bytes = read(&dir.join(format!("{id}.bin"))).ok()?;
         (bytes.len() as u64 == meta.size && hex(&sha256(&bytes)) == digest && content_matches(kind, &bytes)).then_some(bytes)
     }
 

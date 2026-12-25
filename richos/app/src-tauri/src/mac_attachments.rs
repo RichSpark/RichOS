@@ -854,7 +854,7 @@ pub fn attachment_thumbnail(
     attachment_id: String,
     digest: String,
 ) -> Result<tauri::ipc::Response, String> {
-    state.desk.tray_picture(MAC_DEVICE, &draft_id, &attachment_id, &digest)
+    state.desk.tray_picture(MAC_DEVICE, &draft_id, &attachment_id, &digest, read_nofollow)
         .map(tauri::ipc::Response::new).ok_or_else(|| UNREADABLE.to_owned())
 }
 
@@ -1221,7 +1221,7 @@ mod tests {
         let mac = MacAttachments::open(dir.path());
         let photo = mac.attach_bytes("tray", "p", "photo.png", "image/png", PNG).unwrap();
         let pdf = mac.attach_bytes("tray", "q", "quote.pdf", "application/pdf", PDF).unwrap();
-        let view = |draft, id, sha| mac.desk.tray_picture(MAC_DEVICE, draft, id, sha);
+        let view = |draft, id, sha| mac.desk.tray_picture(MAC_DEVICE, draft, id, sha, read_nofollow);
         assert_eq!(view("tray", "p", &photo.sha256).as_deref(), Some(PNG));
         assert!(view("other", "p", &photo.sha256).is_none());
         assert!(view("tray", "../p", &photo.sha256).is_none());
