@@ -1047,6 +1047,13 @@ const SURFACES = [
       });
       await pageSettled(p);
       await assertStillHiring(p, "technical-view");
+      // The reload can replace the row under a stationary pointer.
+      // Measure its overflow button in both themes, as the floor expects.
+      await p.hover('.nav-thread[data-thread-id="hiring"]');
+      await p.waitForFunction(() => {
+        const more = document.querySelector('.nav-thread[data-thread-id="hiring"] + .nav-thread-more');
+        return more && getComputedStyle(more).opacity === "1";
+      });
     },
   },
   {
