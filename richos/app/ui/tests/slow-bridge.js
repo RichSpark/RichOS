@@ -255,6 +255,20 @@ async function main() {
   const { webkit } = loadPlaywright();
   const browser = await launchGuardedWebKit(webkit, run);
 
+  await run.check("a new chat opened during startup survives the late restore", async () => {
+    const page = await open(browser, 0, ["memory_status"]);
+    await page.waitForFunction(() => window.__bridgeIssued.includes("memory_status"));
+    await page.click("#rail-new-thread");
+    await page.click('#new-chat-menu [data-company="northwind"]');
+    assertEqual((await onScreen(page)).crumb, "New chat", "the new chat did not open");
+    await page.evaluate(() => window.__releaseBridgeReply("memory_status"));
+    await bootDone(page);
+    assertEqual((await onScreen(page)).crumb, "New chat", "the restore replaced his choice");
+    assertEqual(page.__errors, [], "the shell logged errors");
+    await page.close();
+    return "New chat in Northwind Traders stayed open";
+  });
+
   // ---- 1. a thread pressed during boot is the thread that opens -------------------------
   for (const lag of LATENCIES) {
     await run.check(`a thread pressed during boot is the thread that opens (${lag}ms bridge)`, async () => {

@@ -1713,7 +1713,7 @@ async function openThread(threadId, opts) {
   // THE RESTORE NEVER OVERWRITES A CHOICE, and it is checked here as well as at the call site
   // so that a future second caller of the restore path inherits the rule rather than having to
   // remember it.
-  if (opts.restore && handNavigations > 0) return;
+  if (opts.restore && !nothingChosen()) return;
   // Counted BEFORE the "already there" return below: pressing the row you are on is still a
   // statement of where you want to be, and the restore has nothing to add to it.
   if (!opts.restore) handNavigations++;
@@ -13006,9 +13006,10 @@ async function init() {
   // has to be asked whatever is on screen — skipping it would hand him an armed composer over
   // a company he never chose, which is the §21 leak that gate exists for. So it still runs, and
   // it is the same question he would have been asked had he pressed the row a second later.
-  const chose = handNavigations > 0;
-  const active = chose ? null : activeContext ? activeContext.thread_id : await invokeQuiet("active_thread");
-  if (active && threadRow(active)) {
+  // The fallback read can itself straddle a conversation or company choice.
+  const active = nothingChosen() ? (activeContext ? activeContext.thread_id : await invokeQuiet("active_thread")) : null;
+  const chose = !nothingChosen();
+  if (!chose && active && threadRow(active)) {
     // `restore: true` — see `openThread`. It carries the same rule a second time, on purpose.
     await openThread(active, { restore: true });
   } else if (entityChoice && !entityChoice.chosen) {
