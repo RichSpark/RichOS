@@ -2167,6 +2167,10 @@ t "one-answer-walk: each refusal of a plan, when a conversation is over, and the
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/one-answer-walk.test.py" >"$TMP/one-answer-walk.log" 2>&1; ok $? "$(cat "$TMP/one-answer-walk.log")"
 t_done
 
+t "question-card-walk and first-message-walk: a card that held, one that changed and one nothing was written under are told apart, and an answer is timed from Return"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/question-card-walk.test.py" >"$TMP/question-card-walk.log" 2>&1; ok $? "$(cat "$TMP/question-card-walk.log")"
+t_done
+
 t "second-display: it compiles, each refusal with a sentence, and no display added outside a virtual machine"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/second-display.test.py" >"$TMP/second-display.log" 2>&1; ok $? "$(cat "$TMP/second-display.log")"
 t_done

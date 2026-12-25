@@ -2,8 +2,8 @@
 """turn-press.py - run IN THE GUEST: one real mouse press at an exact moment of Rich's answer.
 
   turn-press.py LEDGER --on prompt|text|completed --message TEXT [--since MS] X,Y [X,Y ...]
-  turn-press.py LEDGER --on now X,Y [X,Y ...]
-                [--delay S] [--hold S] [--rest S] [--from X,Y] [--timeout S] [--nth N]
+  turn-press.py LEDGER --on now|report X,Y [X,Y ...]
+                [--double] [--delay S] [--hold S] [--rest S] [--from X,Y] [--timeout S] [--nth N]
                 [--frames DIR [--region X,Y,W,H] [--after S]] [--no-press]
 
 A click is only in danger while the screen updates under it, which takes some milliseconds. A
@@ -14,6 +14,7 @@ rows it holds now, and the press starts --delay seconds after the next
   prompt      a message is received: its chat's row turns to "Working"
   text        the --nth piece of an answer arrives (default 1): the answer is running
   completed   an answer ends: the row turns back
+  report      the team's next result is handed to Rich (of --thread, when that is given): no message of the user's
   now         nothing is waited for
 
 --message is the text that was or will be sent: only the turn that carries it is followed (and the one
@@ -21,7 +22,8 @@ that takes it over after an overload), never another answer that happens to run.
 milliseconds) leaves out the same words sent earlier. An answer that has already ended when this
 starts is a moment missed: exit 1, nothing pressed.
 
-One point is a click, held --hold seconds (default 0.12). Several points are a drag, with --rest
+One point is a click, held --hold seconds (default 0.12); --double makes it a double click, the second
+0.12 s after the first and marked as the second, as macOS marks a hand's. Several points are a drag, with --rest
 seconds at each (default 0.3) and the button down all the way: a text selection, a scrollbar, a
 divider. The pointer comes from --from (default 70 points to the right of the first point) and
 reaches the first point just as the press begins, as a hand does; it goes away again afterwards,
@@ -94,6 +96,17 @@ class Missed(Exception):
     """The moment was over before the wait began."""
 
 
+def wait_for_report(ledger, timeout, thread=None):
+    """The next message the team sends Rich, in THREAD when one is given, or None."""
+    follow, end = Follow(ledger), time.monotonic() + timeout
+    while time.monotonic() < end:
+        for row in follow.rows():
+            if row.get('event') == 'PromptReceived' and row.get('source') == 'agent' and thread in (None, row.get('thread_id')):
+                return row
+        time.sleep(0.004)
+    return None
+
+
 def wait_for(ledger, event, nth, timeout, message, since=0):
     """The row of EVENT that belongs to the turn carrying MESSAGE, or None. Only pieces of text (NTH
     of them) that arrive from now on count; its end must still be ahead."""
@@ -145,11 +158,11 @@ class Mouse:
         self.cg.CGPreflightPostEventAccess.restype = ctypes.c_bool
         self.cf.CFRelease.argtypes = [vp]
 
-    def send(self, kind, point):
+    def send(self, kind, point, click=1):
         event = self.cg.CGEventCreateMouseEvent(None, kind, self.Point(*point), 0)
         self.cg.CGEventSetFlags(event, 0)
         if kind != MOVED:
-            self.cg.CGEventSetIntegerValueField(event, 1, 1)
+            self.cg.CGEventSetIntegerValueField(event, 1, click)
         self.cg.CGEventPost(0, event)
         self.cf.CFRelease(event)
 
@@ -187,8 +200,10 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('ledger')
     p.add_argument('points', nargs='+', type=numbers(2))
-    p.add_argument('--on', required=True, choices=[*EVENTS, 'now'])
-    p.add_argument('--message', help='the message whose turn is followed; required unless --on now')
+    p.add_argument('--on', required=True, choices=[*EVENTS, 'now', 'report'])
+    p.add_argument('--message', help='the message whose turn is followed; required unless --on now or report')
+    p.add_argument('--thread', help='with --on report: only a result for this conversation')
+    p.add_argument('--double', action='store_true')
     p.add_argument('--since', type=float, default=0)
     p.add_argument('--delay', type=float, default=0.0)
     p.add_argument('--hold', type=float, default=0.12)
@@ -205,8 +220,10 @@ def main(argv=None):
         p.error('--delay 0..60, --hold 0.02..10, --rest 0..10 and --after 0..60 seconds; --nth 1 or more')
     if not os.path.isfile(a.ledger):
         p.error('no ledger at ' + a.ledger)
-    if (a.on != 'now') != bool(a.message and a.message.strip()):
+    if (a.on in EVENTS) != bool(a.message and a.message.strip()):
         p.error('--message goes with --on prompt, text and completed, and only with them')
+    if a.thread and a.on != 'report' or a.double and (len(a.points) > 1 or a.no_press):
+        p.error('--thread goes with --on report, --double with one point that is pressed')
     mouse = None
     if a.frames or not a.no_press:
         vm = subprocess.run(['sysctl', '-n', 'kern.hv_vmm_present'], capture_output=True, text=True).stdout.strip()
@@ -228,9 +245,9 @@ def main(argv=None):
             frames.keep()
         frames.start()
     print(json.dumps({'armed_ms': round(time.time() * 1000), 'on': a.on}), flush=True)
-    why = 'no %s row of that turn within %g s' % (EVENTS.get(a.on), a.timeout)
+    why = 'no %s row of that turn within %g s' % (EVENTS.get(a.on, 'report'), a.timeout)
     try:
-        row = {} if a.on == 'now' else wait_for(a.ledger, EVENTS[a.on], a.nth, a.timeout, a.message, a.since)
+        row = {} if a.on == 'now' else wait_for_report(a.ledger, a.timeout, a.thread) if a.on == 'report' else wait_for(a.ledger, EVENTS[a.on], a.nth, a.timeout, a.message, a.since)
     except Missed as missed:
         row, why = None, str(missed)
     if row is None:
@@ -257,6 +274,11 @@ def main(argv=None):
             mouse.move(DRAGGED, one, two, 0.4)
             time.sleep(a.rest)
         mouse.send(UP, last)
+        if a.double:
+            time.sleep(0.12)
+            mouse.send(DOWN, last, 2)
+            time.sleep(0.08)
+            mouse.send(UP, last, 2)
     up = time.time()
     during = [r.get('event') for r in follow.rows()]
     if mouse:
