@@ -617,7 +617,7 @@ const deferWhilePressed = (() => {
     // A card can own a click on its padding or a non-button child.
     // Backdrops only act on direct hits. Never include a whole dialog
     // (or its scrollable contents) when the user selects text inside.
-    const target = event.target.closest?.("button, label, input, select, textarea, a, summary, [role=button], [role=option], [role=listitem][tabindex], [role=menuitem], [role=tab], [role=switch], [contenteditable=true], .tl-rfile, .ef-steps, #bp-calendar-row, #cx-name, #home-door-cap, #home-overlay")
+    const target = event.target.closest?.("button, label, input, select, textarea, a, summary, [role=button], [role=option], [role=listitem][tabindex], [role=menuitem], [role=tab], [role=switch], [contenteditable=true], .tl-rfile, .yf-item, .ef-steps, #bp-calendar-row, #cx-name, #home-door-cap, #home-overlay")
       || (event.target.matches?.(".overlay, #rom-card, #res-card, [id$='-scrim'], .home-prefs-scrim, .efw-scrim, .rf-folders-scrim, #slideover-backdrop") ? event.target : null);
     press = { id: event.pointerId, target };
   }
@@ -1828,7 +1828,7 @@ async function openThread(threadId, opts) {
   // this first paint, not only after the awaited snapshot read below. The initial
   // snapshot replaces this temporary item; the post-read carry gives send() its ID.
   if (opts.pendingUser) {
-    window.RichTimeline.addPendingUserMessage(timelineModel, opts.pendingUser.text, opts.pendingUser.at);
+    window.RichTimeline.addPendingUserMessage(timelineModel, opts.pendingUser.text, opts.pendingUser.at, opts.pendingUser.tray);
   }
   // Paint the destination in this animation frame, before any activation/read completes.
   flushRender();
@@ -1906,7 +1906,7 @@ async function openThread(threadId, opts) {
   // bubble, never two: `send()` adopts this id rather than adding its own.
   if (opts.pendingUser) {
     carriedPendingUserId = window.RichTimeline.addPendingUserMessage(
-      timelineModel, opts.pendingUser.text, opts.pendingUser.at);
+      timelineModel, opts.pendingUser.text, opts.pendingUser.at, opts.pendingUser.tray);
   }
   drafts.set(threadId, inputEl.value); // typing while opening belongs to this destination
   showConversationView();
@@ -3137,6 +3137,7 @@ async function foldAttachments(text, threadId, files, capture, queued = false) {
   try {
     // Normally one draft. Canceling several queued sends can return files
     // from independent staging folders to the same composer.
+    const order = [];
     for (const draftId of files.drafts) {
       const answer = await Bridge.invoke("commit_attachments", {
         threadId, draftId, text,
@@ -3147,6 +3148,9 @@ async function foldAttachments(text, threadId, files, capture, queued = false) {
         window.RichAttachments.forget(files.key, answer.missing);
         return null;
       }
+      for (const file of answer.files) {
+        order.push(files.attachments.findIndex(a => a.draftId === draftId && a.id === file.id));
+      }
       window.RichAttachments.sent(files.key, draftId);
       text = answer.text;
       capture = window.RichAuthored.capture(text, window.RichAuthored.ranges(text, answer));
@@ -3155,6 +3159,7 @@ async function foldAttachments(text, threadId, files, capture, queued = false) {
       // the draft must retain the references already committed.
       if (files.drafts.length > 1) files.committed = { text, capture };
     }
+    files.tray.order = order;
     return { text, capture };
   } catch (e) {
     window.RichAttachments.note(
@@ -3166,12 +3171,6 @@ async function foldAttachments(text, threadId, files, capture, queued = false) {
   } finally {
     if (!queued) foldingAttachments = false;
   }
-}
-
-/// What the new-thread bubble says for the second before the thread exists.
-function attachingLine(files) {
-  const n = files.names.length;
-  return (n === 1 ? "Attaching 1 file: " : "Attaching " + n + " files: ") + files.names.join(", ");
 }
 
 ///
@@ -3218,13 +3217,12 @@ async function send(explicitText, opts) {
     // until I approve.") is as much his instruction as the first (handover review
     // rv-20261020T191206Z-fa2ee4a4-778c), and it goes up on screen at once like the first.
     const at = Date.now();
-    const bubble = files ? [text, attachingLine(files)].filter(Boolean).join("\n\n") : text;
-    const id = window.RichTimeline.addPendingUserMessage(timelineModel, bubble, at);
+    const id = window.RichTimeline.addPendingUserMessage(timelineModel, text, at, files?.tray);
     if (files) {
       window.RichAttachments.move(files.key, id);
       files.key = id;
     }
-    launchSendsHeld.push({ text, bubble, files, capture, startedAt: at, id });
+    launchSendsHeld.push({ text, files, capture, startedAt: at, id });
     if (!launchCreating) launchSendStatus = "waiting for startup";
     composerBlockedEl.hidden = true;
     startOrStopWaitTimer();
@@ -3320,8 +3318,7 @@ async function send(explicitText, opts) {
       ? "pressed:" + Date.now()
       : window.RichTimeline.addPendingUserMessage(
           timelineModel,
-          files ? [text, attachingLine(files)].filter(Boolean).join("\n\n") : text,
-          Date.now()
+          text, Date.now(), files?.tray
         );
     pendingSends.set(optimisticId, { model: timelineModel, threadId: null, turnId: null, startedAt: Date.now(), pressed: !!pressed });
     startOrStopWaitTimer();
@@ -3401,7 +3398,7 @@ async function send(explicitText, opts) {
     // AND HIS SENTENCE TRAVELS WITH THE OPEN. See `openThread`'s own note at the line that
     // reads `opts.pendingUser` — the model this bubble lives in is about to be thrown away,
     // and without this the screen holds the first-run greeting until this call returns.
-    await openThread(newId, pressed ? {} : { pendingUser: { text, at: Date.now() } });
+    await openThread(newId, pressed ? {} : { pendingUser: { text, at: Date.now(), tray: files?.tray } });
     pendingSends.delete(optimisticId);
   }
 
@@ -3422,7 +3419,7 @@ async function send(explicitText, opts) {
     ? carriedPendingUserId
     : pressed
       ? "pressed:" + Date.now()
-      : window.RichTimeline.addPendingUserMessage(sentModel, held ? held.bubble : text, Date.now());
+      : window.RichTimeline.addPendingUserMessage(sentModel, text, Date.now(), (held?.files || files)?.tray);
   if (adopt) carriedPendingUserId = null;
   const request = { model: sentModel, threadId: sentThreadId, turnId: null, startedAt: Date.now(), pressed: !!pressed };
   pendingSends.set(pendingId, request);

@@ -526,6 +526,12 @@ struct CurrentMessage<'a> {
     entity_label: &'a str,
 }
 
+fn visible_body(message: richos_core::timeline::CommittedSearchMessage) -> String {
+    if message.role == richos_core::timeline::SearchMessageRole::User {
+        crate::your_files::search_text(&message.text)
+    } else { message.text }
+}
+
 impl MessageAnchor {
     fn current<'a>(&self, view: &'a ReadView) -> Option<CurrentMessage<'a>> {
         let ledger = view.ledger();
@@ -537,7 +543,7 @@ impl MessageAnchor {
         let entity_label = view.entity_registry().get(binding.entity_id())
             .map(|entity| entity.display_name.as_str()).unwrap_or_default();
         Some(CurrentMessage {
-            revision: richos_search::corpus::record_revision("", &message.text),
+            revision: richos_search::corpus::record_revision("", &visible_body(message)),
             created_title: &thread.title,
             entity_label,
         })
@@ -564,8 +570,8 @@ pub fn exact_message_token(
     let binding = ledger.thread_binding(thread_id).ok()?;
     if binding.person_id() != &PersonId::default_ceo() { return None; }
     let item = Timeline::committed_search_match(ledger, &binding, message, matched).ok()??;
-    let anchor = MessageAnchor { thread_id: thread_id.into(), turn_id: item.turn_id, message_id: item.message_id };
-    Some(anchor.token(&richos_search::corpus::record_revision("", &item.text)))
+    let anchor = MessageAnchor { thread_id: thread_id.into(), turn_id: item.turn_id.clone(), message_id: item.message_id.clone() };
+    Some(anchor.token(&richos_search::corpus::record_revision("", &visible_body(item))))
 }
 
 fn conversation_projection(reader: SpineReader) -> richos_search::service::ProjectionSource {
@@ -580,12 +586,13 @@ fn conversation_projection(reader: SpineReader) -> richos_search::service::Proje
                 if stopped() { return false; }
                 let anchor = MessageAnchor {
                     thread_id: binding.thread_id().into(),
-                    turn_id: message.turn_id,
-                    message_id: message.message_id,
+                    turn_id: message.turn_id.clone(),
+                    message_id: message.message_id.clone(),
                 };
                 let key = serde_json::to_string(&anchor).expect("serializing a search anchor");
                 // A thread title is a navigation hit. Rank each message by its own text.
-                documents.push(Arc::new(Document::from_record(&key, "", message.text, message.at)));
+                let at = message.at;
+                documents.push(Arc::new(Document::from_record(&key, "", visible_body(message), at)));
                 true
             });
             Ok(documents)

@@ -3023,7 +3023,7 @@
   /// Where the mock "keeps" a committed file. A path of the real shape, under a folder that
   /// cannot exist on anybody's Mac.
   const MOCK_ATTACH_HOME = "/mock/Library/Application Support/com.richos.app/attachments";
-  const mockAttach = { staged: new Map(), folders: new Map(), drops: new Map(), nextDrop: 0, calls: [], missingNext: null, pickNext: null };
+  const mockAttach = { images: new WeakMap(), orders: new Map(), staged: new Map(), folders: new Map(), drops: new Map(), nextDrop: 0, calls: [], missingNext: null, pickNext: null };
   /// One dropped or picked entry as the shelf keeps it: a file's bytes, or a folder and how many
   /// things are directly inside it.
   function mockDropped(f) {
@@ -3060,6 +3060,7 @@
       // browser preview can check. The Rust desk hashes the bytes.
       sha256: ("m" + bytes.length + "-" + name).replace(/[^A-Za-z0-9]/g, "").padEnd(64, "0").slice(0, 64),
     };
+    if (kind.mediaType.startsWith("image/")) mockAttach.images.set(staged, new Uint8Array(bytes).buffer);
     mockAttach.staged.set(draftId + "/" + id, staged);
     const { draftId: _d, ...view } = staged;
     return Promise.resolve(view);
@@ -3593,6 +3594,18 @@
           if (mockAttach.folders.delete(args.draftId + "/" + args.attachmentId)) return true;
           return mockAttach.staged.delete(args.draftId + "/" + args.attachmentId);
         }
+        case "user_files":
+        case "user_file": {
+          const turn = turnsById.get(args.turnId);
+          if (!turn || turn.threadId !== args.threadId) throw "I don't have that file in this conversation.";
+          const {files} = window.YourFiles.read(turn.userText);
+          const saved = mockAttach.orders.get(turn.userText);
+          if (cmd === "user_files") return files.map((f,i) => ({position: saved?.[i]?.position ?? i}));
+          if (!files[args.index]) throw "I don't have that file in this conversation.";
+          mockAttach.calls.push({cmd, ...args});
+          if (args.action === "preview") return saved?.[args.index]?.image || new ArrayBuffer(0);
+          return new ArrayBuffer(0);
+        }
         case "commit_attachments": {
           mockAttach.calls.push({ cmd, threadId: args.threadId, draftId: args.draftId, text: args.text, attachments: args.attachments });
           const missing = (mockAttach.missingNext || []).filter((id) => args.attachments.some((a) => a.id === id));
@@ -3621,6 +3634,9 @@
             const lines = folders.map((f) => `- /mock/Desktop/${f.name} (folder, ${f.items} ${f.items === 1 ? "item" : "items"})`);
             blocks.push(`Folders on this Mac (${count}, not copied; read them where they are):\n` + lines.join("\n"));
           }
+          mockAttach.orders.set(blocks.join("\n\n"), found.concat(folders).map(f => ({
+            position: args.attachments.findIndex(a => a.id === f.id), image: mockAttach.images.get(f),
+          })));
           return {
             text: blocks.join("\n\n"),
             ...capture,
@@ -4559,11 +4575,13 @@
             let perThread = 0;
             for (const m of (messagesByThread[t.id] || []).slice().reverse()) {
               if (perThread >= 3) break;
-              const at = m.text.toLowerCase().indexOf(q);
+              const sent = m.role === "user" && window.YourFiles.read(m.text);
+              const visible = sent ? [sent.words, ...sent.files.map(f => f.name)].filter(Boolean).join("\n") : m.text;
+              const at = visible.toLowerCase().indexOf(q);
               if (at < 0) continue;
               const start = Math.max(0, at - 60);
-              const end = Math.min(m.text.length, at + q.length + 60);
-              const excerpt = (start > 0 ? "…" : "") + m.text.slice(start, end) + (end < m.text.length ? "…" : "");
+              const end = Math.min(visible.length, at + q.length + 60);
+              const excerpt = (start > 0 ? "…" : "") + visible.slice(start, end) + (end < visible.length ? "…" : "");
               // Same one-match-one-row rule the real `search_nav` applies.
               if (excerpt === displayTitleOf(t)) continue;
               hits.push({

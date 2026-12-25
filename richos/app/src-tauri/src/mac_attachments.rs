@@ -92,6 +92,7 @@ struct DropShelf {
 
 pub struct MacAttachments {
     desk: AttachmentDesk,
+    origins: crate::your_files::Origins,
     shelf: Mutex<DropShelf>,
     /// Paths on composers' trays, by (draft, attachment id). In memory like the tray itself.
     references: Mutex<HashMap<(String, String), LocalRef>>,
@@ -191,7 +192,7 @@ fn display_name(path: &Path) -> String {
 /// A recorded file's bytes, never through a link at the last component, whatever happened
 /// since the §5.2 checks (Output side panel PRD §5.2 step 5). At most one byte over the desk's
 /// ceiling is read, which is enough to refuse a file that grew.
-fn read_nofollow(path: &Path) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_nofollow(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
@@ -222,7 +223,7 @@ fn percent_decode(value: &str) -> Option<String> {
 impl MacAttachments {
     /// No I/O, like the desk it wraps.
     pub fn open(data_dir: &Path) -> Self {
-        MacAttachments { desk: AttachmentDesk::open(data_dir), shelf: Mutex::new(DropShelf::default()), references: Mutex::new(HashMap::new()) }
+        MacAttachments { origins: crate::your_files::Origins::new(data_dir), desk: AttachmentDesk::open(data_dir), shelf: Mutex::new(DropShelf::default()), references: Mutex::new(HashMap::new()) }
     }
 
     /// Remember a drop's paths and say what the page may know about them.
@@ -283,7 +284,9 @@ impl MacAttachments {
         if Self::recording(path) {
             return self.attach_recording(draft, id, path);
         }
-        self.stage_file(draft, id, &display_name(path), meta.len(), || std::fs::read(path))
+        let file = self.stage_file(draft, id, &display_name(path), meta.len(), || std::fs::read(path))?;
+        self.origins.stage(draft, &file, path);
+        Ok(file)
     }
 
     /// **A folder goes on the tray as itself** ([`LocalRef`]): its real path (links resolved, so
@@ -381,7 +384,9 @@ impl MacAttachments {
         // path differs from it only by the folders above it.
         let name = display_name(&located.path);
         let path = checked.path.clone();
-        self.stage_file(draft, id, &name, checked.bytes, move || read_nofollow(&path))
+        let file = self.stage_file(draft, id, &name, checked.bytes, || read_nofollow(&path))?;
+        self.origins.stage(draft, &file, &path);
+        Ok(file)
     }
 
     /// **Attach bytes the page already holds** (a paste). The declared type is used when it is
@@ -407,6 +412,7 @@ impl MacAttachments {
         if !attachments::valid_id(draft) {
             return Ok(false);
         }
+        self.origins.discard(draft, id);
         if self.references.lock().unwrap().remove(&(draft.to_string(), id.to_string())).is_some() {
             return Ok(true);
         }
@@ -506,6 +512,8 @@ impl MacAttachments {
             held.remove(&(draft.to_string(), f.view.id.clone()));
             files.push(f.view);
         }
+        drop(held);
+        self.origins.save(thread, draft, &described, &files, wanted);
         let authorship = authorship.trimmed(text).unwrap_or_else(|| richos_core::swearmeter::Authorship::prefix(Some(described.len().saturating_add(1))));
         Ok(Committed { text: Some(described), files, missing: Vec::new(), authorship })
     }
@@ -516,6 +524,15 @@ const RECORDING_TAIL: &str = ", read where it is):";
 
 /// The phone gets the attachment count. Rich's input on the Mac keeps the original paths.
 pub(crate) fn phone_recording_summary(text: &str) -> Option<String> {
+    let summary = recording_summary(text);
+    if summary.is_none() && text.contains("Folders on this Mac (") {
+        let words = crate::your_files::search_text(text);
+        return (words != text).then_some(words);
+    }
+    summary
+}
+
+fn recording_summary(text: &str) -> Option<String> {
     let (message, block) = text.rsplit_once("\n\n").unwrap_or(("", text));
     let (heading, entries) = block.split_once('\n')?;
     let (count, word) = heading.strip_prefix(RECORDING_HEADING)?.strip_suffix(RECORDING_TAIL)?.split_once(' ')?;
@@ -537,7 +554,7 @@ pub(crate) fn phone_recording_summary(text: &str) -> Option<String> {
         }
     }
     let summary = format!("{count} {word} attached on your Mac.");
-    Some(if message.is_empty() { summary } else { format!("{message}\n\n{summary}") })
+    Some(if message.is_empty() { summary } else { format!("{}\n\n{summary}", crate::your_files::search_text(message)) })
 }
 
 /// The words Rich reads for the folders of one message, under the files' block when there is one:
@@ -777,7 +794,13 @@ pub fn attach_pasted_file(state: State<'_, MacAttachments>, request: tauri::ipc:
     if name.len() > attachments::MAX_RAW_NAME_BYTES {
         return Err(NOT_SAVED.into());
     }
-    state.attach_bytes(&header("x-richos-draft"), &header("x-richos-attachment"), &name, &header("x-richos-type"), bytes)
+    let draft = header("x-richos-draft");
+    let file = state.attach_bytes(&draft, &header("x-richos-attachment"), &name, &header("x-richos-type"), bytes)?;
+    #[cfg(target_os = "macos")]
+    if let Some(path) = crate::your_files::pasted(crate::cleaner_service::pasted_files(), &name, bytes) {
+        state.origins.stage(&draft, &file, &path);
+    }
+    Ok(file)
 }
 
 /// *Add to chat* from the Output panel (Output side panel PRD §5.4, slice S7). The page names

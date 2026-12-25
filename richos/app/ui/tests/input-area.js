@@ -438,8 +438,9 @@ async function main() {
     await page.focus("#input");
     await page.keyboard.type("Use these for the one-pager.");
     await page.keyboard.press("Enter");
-    await page.waitForFunction(() => [...document.querySelectorAll("#messages .tl-user-text")].some((n) => n.textContent.includes("Folders on this Mac")));
-    const sent = await page.evaluate(() => { const all = document.querySelectorAll("#messages .tl-user-text"); return all[all.length - 1].textContent; });
+    await page.waitForFunction(() => document.querySelector(".tl-user:not(.is-pending) .yf-name")?.textContent === "Comps 2026");
+    assertEqual(await page.locator(".tl-user .yf-name").allTextContents(), ["Comps 2026", "brief.pdf"], "tray order");
+    const sent = await page.evaluate(async () => (await RichBridge.invoke("get_messages", {threadId: activeThreadId})).filter(m => m.role === "user").at(-1).text);
     assert(sent.includes("Attached on this Mac (1 file, saved by RichOS):") && sent.includes("Folders on this Mac (1 folder, not copied; read them where they are):\n- /mock/Desktop/Comps 2026 (folder, 12 items)"), "what Rich is sent: " + JSON.stringify(sent));
     assert(page.__errors.length === 0, "page errors: " + page.__errors.join(" | "));
     await page.close();

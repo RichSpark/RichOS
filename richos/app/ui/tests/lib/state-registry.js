@@ -66,7 +66,7 @@
 "use strict";
 
 module.exports = [
-  { s: "button, label, input, select, textarea, a, summary, [role=button], [role=option], [role=listitem][tabindex], [role=menuitem], [role=tab], [role=switch], [contenteditable=true], .tl-rfile, .ef-steps, #bp-calendar-row, #cx-name, #home-door-cap, #home-overlay", c: "NOT-RENDERED", why: "Selector for the control that owns a press during a redraw." },
+  { s: "button, label, input, select, textarea, a, summary, [role=button], [role=option], [role=listitem][tabindex], [role=menuitem], [role=tab], [role=switch], [contenteditable=true], .tl-rfile, .yf-item, .ef-steps, #bp-calendar-row, #cx-name, #home-door-cap, #home-overlay", c: "NOT-RENDERED", why: "Selector for the control that owns a press during a redraw." },
   { s: ", click observed", c: "NOT-RENDERED", why: "Local support detail when a native click reached the pressed control." },
   { s: ", no matching click observed", c: "NOT-RENDERED", why: "Local support detail for a press that ended without a matching click, including cancellation." },
   // Chat list and reminder actions.
@@ -375,7 +375,18 @@ module.exports = [
   {"s": "The screen is back, so this is carrying on", "c": "INFORMATIONAL", "why": "CEO §56: the same line once the screen is back, until Stu reports on the job. States what is happening; asks nothing."},
   {"s": "The screen is back, so this is carrying on.", "c": "INFORMATIONAL", "why": "The record's carrying-on detail (screen::says::carrying_on) that timeline.js reads to show the line above. Not drawn itself; the same fact, asking nothing."},
   {"s": "1 file attached", "c": "INFORMATIONAL", "why": "The accessible name of the tray's list (`#attach-list`), counting what is on the composer. It asks nothing."},
-  {"s": "Attaching 1 file:", "c": "FRAGMENT", "why": "The head of the placeholder bubble a new thread's first message shows for the moment before the thread exists; the file names follow it, and the real bubble replaces it with the words Rich receives."},
+  {"s": ", not copied; read them where they are):", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": ", saved by RichOS):", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": ", saved on this Mac):", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": "Attached from the phone (", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": "Folders on this Mac (", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": "recordings, read where they are):", "c": "NOT-RENDERED", "why": "Part of the saved block grammar used to recognize attachments in a user message."},
+  {"s": "1 file you attached", "c": "FRAGMENT", "why": "Accessible label of the attachment list on a user message."},
+  {"s": "files you attached", "c": "FRAGMENT", "why": "Accessible label of the attachment list on a user message."},
+  {"s": "This file can’t be opened safely.", "c": "INFORMATIONAL", "why": "The attachment card reports that the file could not be opened or is no longer available."},
+  {"s": "Couldn’t open this file.", "c": "INFORMATIONAL", "why": "The attachment card reports that the file could not be opened or is no longer available."},
+  {"s": "No longer on this Mac", "c": "INFORMATIONAL", "why": "The attachment card reports that the file could not be opened or is no longer available."},
+  {"s": "Show in Finder:", "c": "FRAGMENT", "why": "The folder name completes the spoken label of its Finder button."},
   {"s": "The file picker did not open. Nothing was attached; try the plus again or drop the files on the window.", "c": "ACTIONABLE", "control": "#attach-add", "fixture": null, "why": "Round 50/51's plus: `attach_pick_files` in `mac_attachments.rs` when the macOS file picker could not be shown or did not answer. `attachments.js` `addPicked` shows it on the tray's line (#attach-note); the plus that asked is in the same row, and a drop works too."},
   {"s": "Drop files or folders here to hand them to Rich", "c": "ACTIONABLE", "control": "#input", "fixture": null, "why": "Round 51's drop-zone words (`r51.js` `dragOn`), shown only while a drag carrying files or folders is over the window (`rich://file-drag`). The action is the drop he is already making; the composer it lands on is on screen. tests/attachments.js check 8 shows and hides it."},
   {"s": "A file is still being added. Press Send again in a moment.", "c": "ACTIONABLE", "control": "#send", "fixture": null, "why": "Send pressed while a pasted or dropped file is still crossing to the desk. Send stays enabled beside it."},
