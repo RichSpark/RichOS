@@ -38,6 +38,7 @@ class Probe(unittest.TestCase):
         (self.engine / 'app' / 'routing.md').write_text('You classify.\n')
         (self.engine / 'app' / 'agents' / 'rich.md').write_text('You are Rich.\n')
         (self.engine / 'app' / 'agents' / 'stu.md').write_text('You are Stu.\n')
+        (self.engine / 'app' / 'meeting-history.md').write_text('Meetings are here.\n')
         self.claude = root / 'claude'
         self.claude.write_text(FAKE)
         self.claude.chmod(0o755)
@@ -86,15 +87,38 @@ class Probe(unittest.TestCase):
         for flag, value in [('--model', 'claude-haiku-5-5'), ('--effort', 'low'), ('--tools', ''),
                             ('--setting-sources', ''), ('--system-prompt', 'You classify.\n')]:
             self.assertEqual(argv[argv.index(flag) + 1], value)
+        self.assertTrue(argv[argv.index('--append-system-prompt') + 1].startswith('Meetings are here.\n\nMeeting folder: '))
         self.assertIn('--no-session-persistence', argv)
         sent = [row['sent'] for row in rows if 'sent' in row]
         # One run: the warm-up, the two earlier requests of run P, then the judged one.
         self.assertEqual(sent[0], '{"warmup":true}')
         judged = json.loads(sent[3])
-        self.assertEqual(list(judged), ['recent_conversation', 'roles', 'user_request'])
+        self.assertEqual(list(judged), ['user_request', 'recent_conversation', 'current_recording', 'roles'])
+        self.assertIs(judged['current_recording'], False)
         self.assertEqual(judged['roles'], {'rich': 'You are Rich.\n', 'stu': 'You are Stu.\n'})
         self.assertIn('Write it yourself, right here in the chat.', judged['user_request'])
         self.assertIn('user: What is 17 times 19?', judged['recent_conversation'])
+
+    def test_a_file_of_cases_is_played_judged_both_ways_and_counted_by_group(self):
+        cases, out = self.log.with_name('cases.json'), self.log.with_name('out.jsonl')
+        cases.write_text(json.dumps({'sum': {'request': 'What is 14 plus 14?', 'to': 'rich', 'group': 'quick'},
+                                     'job': {'request': 'Do it.', 'context': 'user: Hi', 'to': 'stu', 'group': 'work'}}))
+
+        def play(label, *more):
+            env = dict(os.environ, FAKE_LOG=str(self.log), FAKE_LABEL=label)
+            return subprocess.run([sys.executable, str(TOOL), '--engine', str(self.engine), '--cases', str(cases), '--runs', '3',
+                                   '--jobs', '2', '--json', str(out), '--claude', str(self.claude), *more],
+                                  capture_output=True, text=True, env=env, timeout=60)
+        r = play('new_stu_handoff')
+        self.assertEqual(r.returncode, 1, r.stderr)
+        for line in ('sum: 0 of 3 passed', 'job: 3 of 3 passed', 'group quick: 0 of 3 passed', 'group work: 3 of 3 passed'):
+            self.assertIn(line, r.stdout)
+        rows = [json.loads(line) for line in out.read_text().splitlines()]
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows[0]['label'], 'new_stu_handoff')
+        self.assertEqual(play('rich_handles_message', '--case', 'sum').returncode, 0)
+        cases.write_text(json.dumps({'sum': {'request': 'What is 14 plus 14?', 'to': 'the team'}}))
+        self.assertEqual(play('new_stu_handoff').returncode, 2)
 
     def test_missing_engine_or_claude_is_refused(self):
         self.assertEqual(self.probe('write-it-yourself', 'x', engine=self.log.parent / 'none').returncode, 2)
