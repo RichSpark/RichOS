@@ -199,6 +199,7 @@
         draft.busy = true;
         save.disabled = true;
         save.textContent = "Saving…";
+        const focusAtSend = document.activeElement;
         try {
           await bridge().invoke(command, args);
           draft.busy = false;
@@ -206,7 +207,7 @@
           item.gitName = command === "git_name_save"
             ? Object.assign({}, g, { state: "saved", name: args.name.trim(), email: args.email.trim() })
             : Object.assign({}, g, { state: "richos" });
-          redraw(item);
+          redraw(item, focusAtSend);
           paintRow();
         } catch (e) {
           draft.busy = false;
@@ -241,7 +242,7 @@
   }
 
   /// Draw the card again in place, keeping the field the user is in.
-  function redraw(item) {
+  function redraw(item, focusAtSend) {
     // The bridge may return after a refresh mounted another copy of the
     // question. Update its item too, unless the observer already answered it.
     const card = document.getElementById("git-name-card");
@@ -251,11 +252,14 @@
     const row = card.closest(".tg-ask-row");
     if (!row) return;
     const focused = document.activeElement && card.contains(document.activeElement) ? document.activeElement.id : null;
+    // WebKit can keep focus on the conversation during a button click.
+    // Leave it alone if the user has since moved to another control.
+    const followAnswer = focused || document.activeElement === focusAtSend;
     const fresh = render(current);
     row.replaceWith(fresh);
     const back = focused && document.getElementById(focused);
     if (back) back.focus();
-    else if (current.gitName.state !== "open" && (focused || document.activeElement === document.body)) fresh.querySelector("#git-name-change")?.focus();
+    else if (current.gitName.state !== "open" && followAnswer) fresh.querySelector("#git-name-change")?.focus();
     document.dispatchEvent(new Event("richos-questions-changed"));
   }
 
