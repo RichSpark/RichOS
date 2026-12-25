@@ -522,7 +522,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let mac = MacAttachments::open(&root);
-        let original = root.join("private").join("notes.txt");
+        let origin_folder = "richos-original-only-7fd4c92b";
+        let original = root.join(origin_folder).join("notes.txt");
         fs::create_dir(original.parent().unwrap()).unwrap();
         fs::write(&original, "hello").unwrap();
         let file = mac.attach_path("draft", "a", &original).unwrap();
@@ -538,7 +539,7 @@ mod tests {
             )
             .unwrap();
         let text = done.text.as_ref().unwrap();
-        assert!(!serde_json::to_string(&done).unwrap().contains("private/"));
+        assert!(!serde_json::to_string(&done).unwrap().contains(origin_folder));
         drop(mac);
         let copy = root.join("attachments/chat/draft/notes.txt");
         assert_eq!(resolve(&root, "chat", text, 0), Ok(original.clone()));
