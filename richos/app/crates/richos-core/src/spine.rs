@@ -178,7 +178,104 @@ pub enum FrontDeskReady {
     NotReady(String),
 }
 
+const LINK_REPLY: &str = "mcp__richos_continuity__link-reply";
+
+/// A plain Stu report may turn out to need no presentation. Hold its events
+/// together until Rich decides. Any other action, ambiguous evidence or the
+/// buffer limit releases the whole sequence through the normal streaming path.
+#[derive(Default)]
+struct StuReport {
+    items: Vec<crate::cognition::RetainedItem>,
+    bytes: usize,
+    link: Option<(String, String)>,
+    receipt: Option<String>,
+    output: Option<crate::output::OutputStore>,
+    latest_write: Option<u64>,
+}
+
+impl StuReport {
+    fn hold(&mut self, item: &TurnItem, thread: &str, turn: &str) -> bool {
+        if self.items.len() >= 512 { return false; }
+        match item {
+            // Rich must mark a repeat before writing. Otherwise stream from
+            // the first word, even if a link follows later in this turn.
+            TurnItem::Text { .. } if self.link.is_none() => return false,
+            TurnItem::Text { text, .. } => self.bytes += text.len(),
+            TurnItem::AnswerComplete => return false,
+            TurnItem::Machinery(row) => {
+                if row.parent_tool_use_id.is_some() || !row.locations.is_empty() {
+                    return false;
+                }
+                if let Some(payload) = &row.payload {
+                    self.bytes += payload.to_string().len();
+                    if row.kind == crate::machinery::MachineryKind::ToolCall
+                        && (row.truncated || !self.accept_tool(row, payload, thread, turn)) {
+                        return false;
+                    }
+                } else if row.tool_call_id.is_some() {
+                    return false;
+                }
+            }
+        }
+        self.bytes <= 256 * 1024
+    }
+
+    fn accept_tool(&mut self, row: &MachineryRecord, payload: &serde_json::Value, thread: &str, turn: &str) -> bool {
+        use crate::machinery::ToolStatus;
+        let Some(id) = row.tool_call_id.as_deref() else { return false };
+        if row.status == Some(ToolStatus::Pending) {
+            return row.title == LINK_REPLY && self.link.is_none();
+        }
+        if payload["type"] == "tool_use" {
+            let input = &payload["input"];
+            let Some(item) = input["item_id"].as_str() else { return false };
+            if payload["name"] != LINK_REPLY || input["already_given"] != true || self.link.is_some() {
+                return false;
+            }
+            self.link = Some((id.into(), item.into()));
+            return true;
+        }
+        let Some((call, item)) = &self.link else { return false };
+        if call != id || self.receipt.is_some() { return false; }
+        if row.status == Some(ToolStatus::InProgress) { return true; }
+        if row.status != Some(ToolStatus::Completed) || payload["block"]["type"] != "tool_result" {
+            return false;
+        }
+        let content = &payload["block"]["content"];
+        let text = content.as_str().or_else(|| match content.as_array()?.as_slice() {
+            [block] if block["type"] == "text" => block["text"].as_str(),
+            _ => None,
+        });
+        let Some(reply) = text.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) else { return false };
+        if reply["linked"] != true || reply["already_given"] != true || reply["obligation_id"] != item.as_str()
+            || reply["reply_turn"] != format!("ledger:{thread}:{turn}") {
+            return false;
+        }
+        self.receipt = reply["source_ref"].as_str().map(str::to_owned);
+        self.receipt.is_some()
+    }
+
+    fn previous_answer(&self, ledger: &Ledger, report: &crate::ledger::Turn) -> Option<crate::ledger::PreviousAnswer> {
+        use sha2::Digest;
+        let source_ref = self.receipt.as_ref()?;
+        let id = source_ref.strip_prefix(&format!("ledger:{}:", report.thread_id))?;
+        let prior = ledger.turn(id)?;
+        if self.latest_write.is_some_and(|at| at >= prior.created_at)
+            || !matches!(prior.source, Source::Text | Source::Jam) || prior.quarantined || prior.superseded_by.is_some()
+            || prior.thread_id != report.thread_id || prior.entity_id != report.entity_id
+            || prior.state != crate::ledger::TurnState::Completed || prior.stop_reason.as_deref() != Some("end_turn")
+            || prior.assistant_text.trim().is_empty() || prior.created_at > report.created_at {
+            return None;
+        }
+        Some(crate::ledger::PreviousAnswer {
+            item_id: self.link.as_ref()?.1.clone(), source_ref: source_ref.clone(),
+            reply_sha256: format!("{:x}", sha2::Sha256::digest(prior.assistant_text.as_bytes())),
+        })
+    }
+}
+
 struct Delivery {
+    report: Option<Box<StuReport>>,
     connection:Option<ConnectionPlan>,
     retry_wait:Option<(std::time::Duration,std::sync::Arc<dyn crate::upstream::RetryClock>)>,
     turn_id:String,
@@ -213,7 +310,17 @@ fn run_delivery(delivery: &mut Delivery, on_item: &mut dyn FnMut(&mut Delivery, 
         return Ok(delivery.preparation_stop.take().unwrap_or_else(|| crate::native::STOP_REASON_CANCELLED.into()));
     }
     let response = delivery.response.take().ok_or_else(|| CognitionError::Protocol("No submitted conversation input".into()))?;
-    response.wait(&mut |item| on_item(delivery, item))
+    let result = response.wait(&mut |item| on_item(delivery, item));
+    // Read output witnesses outside the shared state lock, only on a candidate.
+    if let Some(report) = delivery.report.as_mut().filter(|r| r.receipt.is_some()) {
+        if let Some(store) = &report.output {
+            match store.read(delivery.binding.thread_id()) {
+                Ok(record) if record.corrupt == 0 => report.latest_write = record.rows.iter().map(|row| row.at).max(),
+                _ => report.receipt = None,
+            };
+        }
+    }
+    result
 }
 
 /// **One conversation's inputs reach its provider in the order they were accepted.**
@@ -1003,6 +1110,8 @@ impl Spine {
     /// `thread::summaries` computes the sidebar today — same title, same scoped message
     /// count, same recency — so a live row and a re-listed row can never disagree.
     fn thread_summary_event(&self, binding: &ThreadBinding, turn_id: &str, status: ThreadStatus) -> Vec<LiveEvent> {
+        if status == ThreadStatus::Queued
+            && self.ledger.turn(turn_id).is_some_and(|t| t.withheld_report()) { return Vec::new(); }
         let thread_id = binding.thread_id();
         let Some(thread) = self.ledger.threads().iter().find(|t| t.id == thread_id) else {
             return Vec::new();
@@ -1012,7 +1121,7 @@ impl Spine {
             .ledger
             .turns()
             .iter()
-            .filter(|tn| tn.thread_id == thread_id)
+            .filter(|tn| tn.thread_id == thread_id && !tn.withheld_report())
             .map(|tn| tn.created_at)
             .max()
             .unwrap_or(thread.created_at);
@@ -1066,6 +1175,8 @@ impl Spine {
         supersedes_turn_id: Option<String>,
     ) -> Vec<LiveEvent> {
         let turn = self.ledger.turn(turn_id);
+        if status == TurnStatus::Queued
+            && turn.is_some_and(|t| t.withheld_report()) { return Vec::new(); }
         vec![LiveEvent::TurnStatus {
             fence: EventFence::for_turn(binding, turn_id),
             status,
@@ -2565,27 +2676,26 @@ impl Spine {
         let lease=self.resident.entry(thread_id.into()).or_default().lease.clone();
         let session_id=control.lease_session();
         self.ledger.mark_turn_started(turn_id,session_id.as_deref().unwrap_or(""))?;
+        let active = control.active_turn();
+        let held = self.ledger.turn(turn_id).is_some_and(|turn| turn.withheld_report());
+        // A provider can fold this input into another answer and route all the
+        // prose to the latest input. Never hide a potentially shared reply.
+        let report = held && active.as_ref().is_none_or(|other| other.turn_id == turn_id);
+        if held && !report {
+            self.ledger.release_report(turn_id)?;
+        }
         self.turn_in_progress = true;
         // Publish the running turn to the shared control. A MIRROR of `turn_in_progress`,
         // written at the same instant and from the same durable fact — never inferred from
         // activity or from silence (continuity §5.2).
-        if control.active_turn().is_none() {control.begin_turn(ActiveTurn {
+        if active.is_none() {control.begin_turn(ActiveTurn {
             turn_id: turn_id.to_string(),
             thread_id: thread_id.to_string(),
             entity_id: Some(binding.entity_id().clone()),
             started_at: self.ledger.turn(turn_id).and_then(|t| t.started_at),
         });}
 
-        // Turn start: the UI shows the calm "Rich is working" state now.
-        self.emit(StreamEvent::TurnStarted {
-            thread_id: thread_id.to_string(),
-            turn_id: turn_id.to_string(),
-            at: now_millis(),
-        });
-        // ADDITIVE (§13), after the SAME durable write and after the existing event, never
-        // instead of it.
-        self.emit_live(self.turn_status_event(binding, turn_id, TurnStatus::Working, None));
-        self.emit_live(self.thread_summary_event(binding, turn_id, ThreadStatus::Working));
+        if !report { self.announce_turn(binding, turn_id); }
 
         // A turn the CEO never sees (re-prime injection, the rotation handoff summary)
         // produces machinery he must never see either — §1.5's `internal` rule, the same
@@ -2609,12 +2719,24 @@ impl Spine {
             self.resident.get_mut(thread_id).unwrap().upstream_budget.new_message();
         }
         self.turn_in_progress=false;
-        Ok(Delivery {turn_id:turn_id.into(),binding:binding.clone(),text:text.into(),allow_recovery,
+        Ok(Delivery {
+            report:report.then(|| Box::new(StuReport {
+                output: self.output.as_ref().map(|(store,_)| store.clone()),
+                ..StuReport::default()
+            })),
+            turn_id:turn_id.into(),binding:binding.clone(),text:text.into(),allow_recovery,
             connection:Some(connection),retry_wait:None,internal_turn,live_turn,persist_err:None,stopped_before_prompt,preparation_failed,
             preparation_stop,preparation,session_id,lease,usage:None,response:None,account:None,model:None,reply_linked:false})
     }
 
     fn capture_delivery_item(&mut self,delivery:&mut Delivery,item:TurnItem) {
+        if let Some(report) = &mut delivery.report {
+            if report.hold(&item, delivery.binding.thread_id(), &delivery.turn_id) {
+                report.items.push(item.into());
+                return;
+            }
+            self.release_report(delivery);
+        }
         let turn_id=delivery.turn_id.as_str();
         let binding=&delivery.binding;
         let thread_id=binding.thread_id();
@@ -2662,7 +2784,8 @@ impl Spine {
                 }
                 TurnItem::Machinery(record) => {
                     let record = record.stamp(thread_id, Some(turn_id), internal_turn);
-                    if record.title == "mcp__richos_continuity__link-reply" && record.parent_tool_use_id.is_none() {
+                    if record.parent_tool_use_id.is_none() && record.payload.as_ref()
+                        .is_some_and(|p| p["type"] == "tool_use" && p["name"] == LINK_REPLY) {
                         delivery.reply_linked = true;
                     }
                     // THE ONE machinery record that is read rather than merely retained.
@@ -2716,6 +2839,26 @@ impl Spine {
             }
     }
 
+    fn announce_turn(&self, binding: &ThreadBinding, turn_id: &str) {
+        self.emit(StreamEvent::TurnStarted {
+            thread_id: binding.thread_id().into(), turn_id: turn_id.into(),
+            at: self.ledger.turn(turn_id).and_then(|t| t.started_at).unwrap_or_else(now_millis),
+        });
+        self.emit_live(self.turn_status_event(binding, turn_id, TurnStatus::Working, None));
+        self.emit_live(self.thread_summary_event(binding, turn_id, ThreadStatus::Working));
+    }
+
+    fn release_report(&mut self, delivery: &mut Delivery) {
+        let Some(report) = delivery.report.take() else { return };
+        if let Err(error) = self.ledger.release_report(&delivery.turn_id) {
+            delivery.persist_err = Some(error);
+        }
+        self.announce_turn(&delivery.binding, &delivery.turn_id);
+        for item in report.items {
+            item.emit(&mut |item| self.capture_delivery_item(delivery, item));
+        }
+    }
+
     fn close_delivered_continuity_reply(&self, delivery: &Delivery) {
         if !delivery.reply_linked { return; }
         let bridge = delivery.lease.lock().ok().and_then(|lease| lease.as_ref()?.continuity_bridge());
@@ -2730,6 +2873,23 @@ impl Spine {
     }
 
     fn finish_delivery(&mut self,mut delivery:Delivery,stop:Result<String,CognitionError>)->Result<(),SpineError> {
+        let previous = delivery.report.as_ref().and_then(|report| {
+            if stop.as_deref().ok() != Some("end_turn") { return None; }
+            let turn = self.ledger.turn(&delivery.turn_id)?;
+            report.previous_answer(&self.ledger, turn)
+        });
+        if previous.is_none() {
+            self.release_report(&mut delivery);
+        } else if let Some(report) = delivery.report.take() {
+            delivery.reply_linked = true;
+            for item in report.items {
+                if let crate::cognition::RetainedItem::Machinery(row) = item {
+                    if let Some(usage) = row.context_usage() { delivery.usage = Some(usage); }
+                    Self::retain_and_emit_machinery(self.machinery_journal.as_ref(), None,
+                        row.stamp(delivery.binding.thread_id(), Some(&delivery.turn_id), true));
+                }
+            }
+        }
         let turn_id=delivery.turn_id.as_str();
         let binding=&delivery.binding;
         let thread_id=binding.thread_id();
@@ -2809,6 +2969,15 @@ impl Spine {
             self.emit_live(self.turn_status_event(binding, turn_id, TurnStatus::Failed, None));
             self.emit_live(self.thread_summary_event(binding, turn_id, ThreadStatus::Failed));
             return Err(e.into());
+        }
+
+        if let Some(previous) = previous {
+            self.ledger.complete_reply(turn_id, "end_turn", Some(previous))?;
+            if let Some(claim) = stop_claim { self.ledger.stop_turn(turn_id, claim.requested_at)?; }
+            if let Some(desk) = self.resident.get_mut(thread_id) { desk.upstream_budget.succeeded(); }
+            eprintln!("[richos] ECS reply already given: prior delivery recorded");
+            self.close_delivered_continuity_reply(&delivery);
+            return Ok(());
         }
 
         // THE CEO STOPPED IT (§9.3 steps 4 and 5) — IF the stop is what ended the turn.
