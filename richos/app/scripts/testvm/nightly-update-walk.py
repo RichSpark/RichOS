@@ -62,6 +62,9 @@ review) and runs one more step right after `engine`:
             furniture review.": the same link carries exactly that title, the same guest and time, and its page
             in Safari shows the new title and offers Join. The walk cancels the call at its end
 
+--files sends a text file and a picture, pasted, in the previous build's conversation and runs one more step after `kept`:
+  cards     that old message shows its files as cards, without a path, and a click on the text file's card opens it
+
 --microphone runs one more step after `engine`. The guest gets a sound output that is also an input
 before the previous build is opened as a user has it, and its answers are forgotten each time:
   microphone  the candidate started by the update asks for no microphone by itself; RichScribe turned on:
@@ -90,8 +93,11 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+
+from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -117,7 +123,7 @@ ERRORS = (engine_update.StepFailed, update_relaunch.StepFailed, in_place.StepFai
           subprocess.TimeoutExpired, subprocess.CalledProcessError)
 StepFailed = engine_update.StepFailed
 BEFORE = 'What is 12 times 12? Answer in one short sentence.'
-STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'call_kept', 'microphone', 'asks', 'later', 'call_now', 'richmeet']
+STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'cards', 'engine', 'call_kept', 'microphone', 'asks', 'later', 'call_now', 'richmeet']
 VIDEO_CALL = re.compile(r'\bvideo call\b', re.I)
 ORDINARY = 'What is 7 times 8? Answer in one short sentence.'
 # Three different calls, so none can be answered from what Rich prepared for another; his name is given,
@@ -352,10 +358,58 @@ done
             print('model: %s' % json.dumps(app_model.choose(self, self.a.model, self.reopen_previous)), flush=True)
         row = self.ask(BEFORE, 'before-answer')
         self.kept_thread = self.thread
+        if self.a.files:
+            row = {**row, 'files': self.send_files()}
         if self.a.call_kept:
             row = {**row, 'call': self.book_call()}
         self.rows_before = self.ledger_rows()
         return row
+
+    def send_files(self):
+        """A text file and a picture handed over by the clipboard, with a question about the file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'Brief.txt').write_text('Harbor lamps\nDelivery date: March 14\n')
+            Image.new('RGB', (1200, 800), (20, 140, 60)).save(Path(tmp) / 'Sky.png')
+            for name in ('Brief.txt', 'Sky.png'):
+                engine_update.new_user.command([HERE / 'guest.sh', self.vm, '--push', Path(tmp) / name, '/Users/admin/'])
+        self.ax('click', '--id', 'input', '--first')
+        for name in ('Brief.txt', 'Sky.png'):
+            engine_update.new_user.command([HERE / 'hand-file.sh', self.vm, 'paste', '/Users/admin/' + name])
+            time.sleep(3)
+        self.shot('files-pasted.png')
+        words, sent = 'What is the delivery date in the attached file? One short sentence.', self.clock()
+        self.type_into(words, '--role', 'AXTextArea', '--title', 'Message to Rich')
+        engine_update.new_user.command([HERE / 'ax.sh', self.vm, '--key', engine_update.new_user.RETURN_KEY])
+        end, got = time.monotonic() + self.a.turn_within, None
+        while time.monotonic() < end and not (got and got['state'] not in ('none', 'open')):
+            rows = self.ledger_rows()
+            prompt = next((r for r in rows if r.get('event') == 'PromptReceived' and r['at'] > sent and str(r.get('text')).startswith(words)), None)
+            got = prompt and {**turn_record(rows, prompt['turn_id']), 'message': prompt['text']}
+            time.sleep(2)
+        self.shot('files-answered.png')
+        if not got or got['message'].count('\n- ') != 2 or 'March 14' not in got['reply']:
+            raise StepFailed('the previous build did not take both files and answer: %s' % got)
+        return got
+
+    def cards(self):
+        time.sleep(2)
+        for dark in ('true', 'false'):
+            engine_update.new_user.command([HERE / 'ax.sh', self.vm, 'tell application "System Events" to tell appearance preferences to set dark mode to ' + dark])
+            time.sleep(3)
+            self.shot('cards-%s.png' % ('dark' if dark == 'true' else 'light'))
+        nodes = [n for n in self.ax('tree', timeout=60) if not n.get('meta')]
+        said = [str(n.get(k)) for n in nodes for k in ('title', 'desc', 'value') if n.get(k)]
+        shown = sorted({s for s in said if s.startswith('Open ')})
+        paths = [s[:200] for s in said if '/Users/' in s or 'saved by RichOS' in s]
+        if len(shown) != 2 or paths:
+            raise StepFailed('the old message shows the cards %s and the paths %s' % (shown, paths))
+        self.ax('click', '--title', 'Open Brief.txt', '--contains', '--first')
+        time.sleep(5)
+        self.shot('cards-opened.png')
+        if not [n for n in self.ax('find', '--value', 'Harbor lamps', '--contains', app='TextEdit') if 'x' in n]:
+            raise StepFailed('the click on the old card did not open the file')
+        guest(self.vm, 'killall TextEdit; osascript -e \'tell application "System Events" to set frontmost of process "richos-tauri" to true\'')
+        return {'cards': shown}
 
     def serve(self):
         # macOS may ask about this walk's own Python server the moment it is first used, and holds the
@@ -751,6 +805,7 @@ def main():
                    help='a message sent in the earlier conversation after a quit and reopen; repeatable')
     p.add_argument('--call-now', metavar='GUEST', help='after a reopen, a call right now with GUEST in a new conversation, then canceled')
     p.add_argument('--call-kept', metavar='GUEST', help='a scheduled call with GUEST made in the previous build and renamed right after the update')
+    p.add_argument('--files', action='store_true', help='files sent in the previous build, looked at after the update, see above')
     p.add_argument('--microphone', action='store_true', help="macOS's microphone question before and after the update, see above")
     p.add_argument('--short', action='store_true',
                    help='leave out the video calls nobody named: RichMeet is then NOT CHECKED and a good run exits 3')
@@ -775,7 +830,7 @@ def main():
     ok = True
     richmeet_end.stoppable(a.vm)
     try:
-        for step in [s for s in STEPS if s not in ('microphone', 'call_now', 'call_kept') or getattr(a, s)]:
+        for step in [s for s in STEPS if s not in ('microphone', 'call_now', 'call_kept', 'cards') or getattr(a, s if s != 'cards' else 'files')]:
             began, row = time.monotonic(), {'step': step}
             try:
                 if step == 'richmeet' and a.short:

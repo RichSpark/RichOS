@@ -15,6 +15,13 @@ as early as a quick person could.
   new    a sum, into a new chat, opened with one real click on "New chat"
   work   real work for the team into a new chat, and a sum right behind it: the sum must be answered before the
          work's result is there
+  file   a sum with a file dragged from the Desktop into the message box first
+With two companies (a second one, Beta, is added before the first of these) nothing says where a first message belongs,
+so RichOS must ask "Which company is this work in?" and typing on must neither answer it nor lose a word:
+  ask-click  a real click on Beta answers it
+  ask-keys   Tab, the arrow down and Return answer it with Beta
+  ask-close  Escape closes it: nothing is sent, the words are back in the box and RichOS says so
+A message must be received exactly once, and in the company that was chosen.
 --slow SECONDS adds one more start: a sum begun in a new chat, left lying half written, finished and sent SECONDS
 after it was begun.
 
@@ -48,9 +55,12 @@ def load(name, file):
 
 
 one = load('one_answer_walk', 'one-answer-walk.py')
+drop = load('chat_drop_walk', 'chat-drop-walk.py')
 first_send = load('first_send_walk', 'first-send-walk.py')
-live, conversation, adopt_walk, StepFailed, ERRORS = one.live, one.conversation, one.adopt_walk, one.StepFailed, one.ERRORS
-KINDS = ['open', 'new', 'work']
+live, conversation, adopt_walk, StepFailed, ERRORS = one.live, one.conversation, one.adopt_walk, one.StepFailed, (*one.ERRORS, drop.rail.StepFailed)
+ASKS = ['ask-click', 'ask-keys', 'ask-close']
+KINDS = ['open', 'new', 'work', 'file', *ASKS]
+QUESTION = 'Which company is this work in?'
 HID = '/usr/bin/python3 -B /Users/admin/hid-key.py '
 NOW = '/usr/bin/python3 -c "import time; print(round(time.time() * 1000))"'
 WORK = ('Compare three made-up office cleaning companies for me, with prices, strengths and weaknesses, and save the comparison as '
@@ -92,7 +102,7 @@ def work_problem(result, answered):
     return None if answered < result else 'the sum was answered only after the team was done'
 
 
-class FirstMessageWalk(one.OneAnswerWalk):
+class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
     def at_home(self, seconds=90):
         """RichOS opened again; returns when its home screen offers the way in, and when RichOS was opened."""
         quit_app(self.vm)
@@ -116,7 +126,9 @@ class FirstMessageWalk(one.OneAnswerWalk):
         self.pressed(self.arm([self.plus()], 'now'))
 
     def received(self, text, since):
-        turn = self.until(lambda: conversation.find_turn(self.ledger_rows(), 'say', text, since), 45)
+        # A message with a file carries the app's own block of files after the words.
+        turn = self.until(lambda: next((r['turn_id'] for r in self.ledger_rows() if r.get('event') == 'PromptReceived' and r['at'] > since and
+                                        (r.get('text') == text or str(r.get('text')).startswith(text + '\n\nAttached on this Mac'))), None), 45)
         if not turn:
             raise StepFailed('"%s" was never received as typed' % text)
         return turn
@@ -148,7 +160,11 @@ class FirstMessageWalk(one.OneAnswerWalk):
         opened = self.at_home()
         messages = [WORK, self.sum()] if kind == 'work' else [self.sum()]
         self.leave_home()
-        if kind != 'open':
+        if kind in ASKS:
+            return self.asked_where(name, kind, opened, messages[0])
+        if kind == 'file':
+            self.dragged(name)
+        elif kind != 'open':
             self.new_chat_by_hand()
         sent = [self.keys(messages[0])]
         self.shot(name + '-sent.png')
@@ -156,6 +172,91 @@ class FirstMessageWalk(one.OneAnswerWalk):
             self.received(messages[0], opened)
             sent.append(self.keys(text))
         self.after(name, kind, opened, messages, sent)
+
+    def dragged(self, name):
+        if not hasattr(self, 'points'):
+            self.icons(['Brief.txt'])
+        self.mouse(self.points['Brief.txt'], live.center(self.nodes('--id', 'input', '--first')[0]), flags=['--as-is'])
+        self.shot(name + '-dropped.png')
+        if not self.until(self.tray, 10):
+            raise StepFailed('the dropped file is not in the message box')
+
+    def box(self):
+        return next((n.get('value') or '' for n in self.nodes('--id', 'input')), None)
+
+    def second_company(self):
+        folder = self.home + '/Beta'
+        guest(self.vm, 'mkdir -p {c} && cd {c} && printf "Beta notes\\n" > README.md && git init -q && git add README.md && '
+                       'git -c user.name=QA -c user.email=qa@example.invalid commit -q -m init'.format(c=shlex.quote(folder)))
+        self.ax('click', '--id', 'rail-new-thread', '--first')
+        time.sleep(1)
+        role = next((r for r in ('AXMenuItem', 'AXButton', 'AXStaticText') if self.present('New company', r)), None)
+        if not role:
+            raise StepFailed('the "+ New chat or company" menu offers no "New company"')
+        self.press('New company', role=role)
+        self.wait_for('Add this company')
+        self.type_into('Beta', '--role', 'AXTextField', '--title', "What's the company called?")
+        self.type_into(folder, '--role', 'AXTextField', '--title', 'Its folder on this Mac')
+        self.press('Add this company')
+        read = lambda: json.loads(guest(self.vm, 'cat ' + shlex.quote(self.data + '/entities.json')))  # noqa: E731
+        beta = lambda: next((e['id'] for e in read().get('entities', []) if e.get('display_name', e.get('name', e['id'])).lower() == 'beta'), None)  # noqa: E731
+        self.beta = self.until(beta, 60)
+        if not self.beta:
+            raise StepFailed('Beta was not registered')
+        time.sleep(3)
+        self.shot('two-companies.png')
+
+    def asked_where(self, name, kind, opened, text):
+        asked = lambda: any(n['x'] > 0 for n in self.nodes('--value', QUESTION, '--contains') + self.nodes('--title', QUESTION, '--contains'))  # noqa: E731
+        got = lambda: [r for r in self.ledger_rows() if r.get('event') == 'PromptReceived' and r.get('text') == text and r['at'] >= opened]  # noqa: E731
+        sent = self.keys(text)
+        self.shot(name + '-sent.png')
+        if not self.until(asked, 30):
+            self.shot(name + '-no-question.png')
+            raise StepFailed('RichOS did not ask which company the work is in; received: %s' % [r.get('thread_id') for r in got()])
+        more = 'And one more thing'
+        self.keys(more, enter=False)
+        time.sleep(1)
+        self.shot(name + '-typed-on.png')
+        row = {'start': name, 'message': text, 'return_after_opening_s': round((sent - opened) / 1000, 1), 'open_after_typing': asked(), 'box_after_typing': self.box(),
+               'received_while_asked': len(got())}
+        if not row['open_after_typing'] or row['box_after_typing'] != more or row['received_while_asked']:
+            self.problems.append('%s: typing on changed the question or lost words: %s' % (name, row))
+        if kind == 'ask-close':
+            guest(self.vm, HID + '53 --char 1b >/dev/null')
+            time.sleep(2)
+            self.shot(name + '-closed.png')
+            row.update(open_at_end=asked(), box=self.box(), says=bool(self.nodes('--value', 'Nothing was sent', '--contains')))
+            time.sleep(self.a.watch)
+            row['received'] = len(got())
+            if row['open_at_end'] or row['received'] or text not in (row['box'] or '') or more not in (row['box'] or '') or not row['says']:
+                self.problems.append('%s: closing the question went wrong: %s' % (name, row))
+        else:
+            if kind == 'ask-click':
+                self.pressed(self.arm([self.option_beta()], 'now'))
+            else:
+                for key in ('48 --char 09', '125', '36 --char 0d'):
+                    guest(self.vm, HID + key + ' >/dev/null')
+                    time.sleep(0.4)
+            turn = self.received(text, opened)
+            self.shot(name + '-answered.png')
+            self.settle(name, turn, False)
+            rows, prompts = self.ledger_rows(), got()
+            thread = prompts[0].get('thread_id')
+            row.update(received=len(prompts), company=next((r.get('entity_id') for r in rows if r.get('event') == 'ThreadCreated' and r.get('thread_id') == thread), None),
+                       box=self.box(), reply=conversation.turn_record(rows, turn)['reply'], **told(rows, turn, sent))
+            if row['received'] != 1 or row['company'] != self.beta or more not in (row['box'] or '') or not row['reply'].strip():
+                self.problems.append('%s: %s' % (name, row))
+        self.records.append(row)
+        print('%s: %s' % (name, json.dumps(row)), flush=True)
+        (self.out / 'starts.json').write_text(json.dumps(self.records, indent=2) + '\n')
+
+    def option_beta(self):
+        """Beta's row in the question, not its rows in the sidebar."""
+        rows = [n for role in ('AXButton', 'AXStaticText', 'AXCheckBox', 'AXRadioButton', 'AXMenuItem') for n in self.nodes('--title', 'Beta', '--contains', '--role', role) if n['x'] > 540]
+        if not rows:
+            raise StepFailed('the question offers no Beta')
+        return live.center(max(rows, key=lambda n: n['w']))
 
     def after(self, name, kind, opened, messages, sent, **more):
         turns = [self.received(text, opened) for text in messages]
@@ -168,6 +269,11 @@ class FirstMessageWalk(one.OneAnswerWalk):
             print('%s: the team\'s result reached Rich at %s' % (name, result), flush=True)
             if why:
                 self.problems.append('%s: %s' % (name, why))
+        for text in messages:
+            times = sum(r.get('event') == 'PromptReceived' and str(r.get('text') or '').startswith(text) for r in rows)
+            more['received'] = times
+            if times != 1:
+                self.problems.append('%s: "%s" was received %d times' % (name, text[:60], times))
         for text, turn, at in zip(messages, turns, sent):
             route = next((r for r in routes if str(r.get('instruction_ledger_ref')).endswith(turn)), None)
             row = {'start': name, 'message': text, 'return_after_opening_s': round((at - opened) / 1000, 1), **told(rows, turn, at),
@@ -223,10 +329,14 @@ def main():
             adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', HERE / tool, '/Users/admin/' + tool], 60)
         if a.dark:
             walk.dark()
+        if 'file' in starts:
+            guest(a.vm, 'cd ~/Desktop && touch Reset.txt && echo "Delivery date: March 14." > Brief.txt')
         if a.model:
             print('model: %s' % json.dumps(app_model.choose(walk, a.model, walk.reopen)), flush=True)
         for n, kind in enumerate(starts, 1):
             try:
+                if kind in ASKS and not hasattr(walk, 'beta'):
+                    walk.second_company()
                 walk.start(n, kind)
             except ERRORS as exc:
                 walk.problems.append('start %d (%s) stopped: %s' % (n, kind, str(exc)[-900:]))
