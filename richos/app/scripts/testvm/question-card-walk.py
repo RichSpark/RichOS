@@ -5,13 +5,15 @@ Run by run-walk.py, which holds one guest slot for this run only, boots the gues
 removes the clone (it passes the owned VM name as the first argument):
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE_TAR --report REPORT.json -- \\
-      question-card-walk.py --out DIR --model opus [--steps answer,typed,rest,change,clicks] [--dark]
+      question-card-walk.py --out DIR --model opus [--steps answer,typed,rest,change,retry,clicks] [--dark]
 
 Every click is ONE click of the real mouse (turn-press.py), every word typed comes from real key events.
 
 STEPS, each in a new chat, on a card Rich puts up ("Blue" or "Green"). After each, Rich must have been given
 exactly the answer that was meant (the ledger's own message to him) and the card must say so ("You answered: ...")
 and no longer that it waits for a confirmation
+  retry    one card he waits on, "Blue" clicked: when the card then offers "Retry saved answer", that is clicked once,
+           and Rich must be given the answer once and reply once
   clicks   --clicks (10) cards he waits on, one click on "Blue" each: what the card says 6 seconds later
   answer   he waits for the answer. "Blue" is clicked, then nothing is touched for --watch (90) seconds
            after his reply has ended: the reply must be on screen by itself
@@ -55,7 +57,7 @@ def load(name, file):
 one = load('one_answer_walk', 'one-answer-walk.py')
 first_send = load('first_send_walk', 'first-send-walk.py')
 live, conversation, adopt_walk, StepFailed, ERRORS = one.live, one.conversation, one.adopt_walk, one.StepFailed, one.ERRORS
-STEPS = ['answer', 'typed', 'rest', 'change', 'clicks']
+STEPS = ['answer', 'typed', 'rest', 'change', 'retry', 'clicks']
 OTHER = ('--title', 'Other answer', '--role', 'AXTextArea')
 THINGS = ['door sign', 'shop window', 'delivery van', 'garden bench', 'front gate', 'market stall', 'paper bags', 'name badges', 'price tags', 'gift boxes']
 
@@ -279,6 +281,33 @@ class QuestionCardWalk(one.OneAnswerWalk):
             return held
         self.tries('change', once)
 
+
+    def retry(self):
+        _, turn, thread = self.ask(False)
+        self.wait_idle(self.a.within)
+        at = self.clock()
+        self.click(self.option('Blue'))
+        button = self.until(lambda: self.card('--title', 'Retry saved answer', '--role', 'AXButton'), 10)
+        self.shot('retry-offered.png')
+        if not button:
+            raise StepFailed('the card did not offer "Retry saved answer", so nothing could be tried')
+        self.click(button)
+        time.sleep(3)
+        self.shot('retry-clicked.png')
+        quiet = time.monotonic()
+        while time.monotonic() - quiet < self.a.watch:
+            time.sleep(2)
+            if self.busy(1):
+                quiet = time.monotonic()
+        self.shot('retry-end.png')
+        rows = self.ledger_rows()
+        later = [r for r in rows if r.get('event') == 'PromptReceived' and r.get('thread_id') == thread and r.get('at', 0) > at]
+        replies = [conversation.turn_record(rows, r['turn_id'])['reply'] for r in later]
+        self.records.append({'step': 'retry', 'prompts_after': [r.get('text') for r in later], 'replies_after': replies, 'card': self.card_says('Blue') or 'right'})
+        times = sum(given([r.get('text')], 'Blue') for r in later)
+        print('retry: Rich was given "Blue" %d times and replied %d times; the card at the end: %s' % (times, sum(bool(r.strip()) for r in replies), self.card_says('Blue') or 'right'), flush=True)
+        if times != 1 or len(later) != 1:
+            self.problems.append('retry: Rich was given the answer %d times, %d turns followed' % (times, len(later)))
 
     def clicks(self):
         wrong = 0
