@@ -162,6 +162,11 @@ def mark_at_click(folder, box, down, up):
     return {'without_ms': before, 'seen_ms': seen, 'seen_by_ms': by, 'there': there}
 
 
+def wrote_on(closed_ms, up_ms):
+    """Whether an answer that ended at CLOSED_MS (None: it has not) went on for a second after a click let go at UP_MS."""
+    return closed_ms is None or closed_ms > up_ms + 1000
+
+
 def mark_times(changes, prompt, completed):
     """How long after its message the mark came and how long after the answer's end it went: two different
     changes, the first nearer to the message than to the end."""
@@ -340,13 +345,13 @@ class LivePressWalk(conversation.ConversationWalk):
             raise StepFailed('the pictures of %s could not be copied, they stay in the guest: %s' % (name, (done.stderr or done.stdout)[-300:]))
         return 'frames/' + name
 
-    def judged(self, out, label, moment, test, wrong=None, keep=False):
+    def judged(self, out, label, moment, test, wrong=None, keep=False, counts=None):
         """The press read back and judged: TEST() is what must be on screen after one press; WRONG() is
         what two presses, or another one, would leave."""
         row = {'label': label, 'moment': moment, **self.pressed(out)}
         row['acted'] = bool(self.until(test))
         row['wrong'] = wrong() if wrong else None
-        row['on_time'] = row['late_ms'] <= ON_TIME_MS
+        row['on_time'] = counts(row) if counts else row['late_ms'] <= ON_TIME_MS
         name = '%03d-%s' % (self.number, label.replace(' ', '-').lower())
         try:
             self.shot(name + '.png')
@@ -355,7 +360,7 @@ class LivePressWalk(conversation.ConversationWalk):
             row['shot'] = 'failed: ' + str(exc)[-200:]
         if keep or not row['acted'] or row['wrong']:
             row['frames_kept'] = self.keep_frames(out, name)
-        if not row['acted'] or row['wrong']:
+        if (not row['acted'] or row['wrong']) and (row['on_time'] or not counts):
             self.problems.append('%s %s: %s' % (name, moment, row['wrong'] or 'THE CLICK DID NOTHING'))
         guest(self.vm, 'rm -rf %s.frames' % out)
         self.presses.append(row)
@@ -910,15 +915,14 @@ class LivePressWalk(conversation.ConversationWalk):
                 raise StepFailed('the search lists no such message')
             try:
                 out = self.arm([center(found[0])], 'text', 0, '--double', '--after', 4, message=text, since=sent)
-                row = self.judged(out, 'search-result', ('text', 0.0), lambda: self.heading() == far and self.in_view('marzipan order goes out'), keep=True)
+                row = self.judged(out, 'search-result', ('text', 0.0), lambda: self.heading() == far and self.in_view('marzipan order goes out'), keep=True,
+                                  counts=lambda r: wrote_on(conversation.turn_record(self.ledger_rows(), turn)['closed_at_ms'], r['up_ms']))
             except StepFailed as exc:
                 if 'already ended' not in str(exc):
                     raise
                 print('search: his answer was over before the double click; asked again', flush=True)
                 self.escape()
                 continue
-            closed = conversation.turn_record(self.ledger_rows(), turn)['closed_at_ms']
-            row['on_time'] = closed is None or closed > row['up_ms'] + 1000
             print('  Rich wrote on in the other chat for a second or more after it: %s' % (row['on_time'] or 'NO, NOT COUNTED'), flush=True)
             counted += row['on_time']
             lost += row['on_time'] and not row['acted']

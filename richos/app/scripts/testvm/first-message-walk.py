@@ -124,12 +124,16 @@ class FirstMessageWalk(one.OneAnswerWalk):
     def settle(self, name, turn, work):
         """Watched until all is over and the watch has passed, as one-answer-walk.py's talk does."""
         thread = conversation.thread_of(self.ledger_rows(), turn)
-        began = quiet = time.monotonic()
+        began, ended = time.monotonic(), None
+        quiet = began
         while time.monotonic() - began < self.a.within:
             time.sleep(2)
             if work:
                 self.name_question()
                 self.team_question()
+            ends = [r['at'] for r in self.ledger_rows() if r.get('event') in conversation.CLOSED]
+            if ends and ends[-1] != ended:  # an answer that ended between two looks starts the watch anew
+                ended, quiet = ends[-1], time.monotonic()
             if self.busy(self.reports(thread) or not work):
                 quiet = time.monotonic()
             if one.settled(time.monotonic() - quiet, work and self.reports(thread), work, self.a.watch):

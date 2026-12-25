@@ -169,6 +169,13 @@ class OneAnswerWalk(live.LivePressWalk):
         """The last answer's end must be on screen by itself. When it is not, one real click into the message box,
         and whether that brought it."""
         turns = [r['turn_id'] for r in rows if r.get('event') == 'PromptReceived' and r.get('thread_id') == thread]
+        last = next((r for t in reversed(turns) if (r := conversation.turn_record(rows, t)['reply'].strip())), '')
+        if re.fullmatch(r'\D?[\d.,]+\D?', last):  # a bare number stands in an element of its own
+            seen = self.until(lambda: [n for n in self.nodes('--value', last) if n['x'] > 540], 6)
+            print('%s: the number %s is %s' % (name, last, 'on screen' if seen else 'NOT on screen'), flush=True)
+            if not seen:
+                self.problems.append('%s: the answer %s was not on screen' % (name, last))
+            return
         words = next((w for t in reversed(turns) if (w := last_words(conversation.turn_record(rows, t)['reply']))), None)
         log = self.nodes('--subrole', 'AXApplicationLog', '--first')[0]
         # A tree cuts long values, a find does not. What is scrolled away has a place too, so it must overlap the visible part.

@@ -161,14 +161,20 @@ class QuestionCardWalk(one.OneAnswerWalk):
                                                                  'held' if not any(said.values()) else said), flush=True)
         return not any(said.values())
 
-    def finish(self, name, turn, thread, answer, after_ms):
-        """Untouched until everything has ended and --watch seconds more: his whole text and his reply are on screen, and the
-        app saved ANSWER."""
-        quiet = time.monotonic()
+    def rest_over(self):
+        """Untouched until nothing has run for --watch seconds; a turn that never ends is a failure after --within more."""
+        began = quiet = time.monotonic()
         while time.monotonic() - quiet < self.a.watch:
             time.sleep(2)
             if self.busy(1):
                 quiet = time.monotonic()
+            if time.monotonic() - began > self.a.within + self.a.watch:
+                raise StepFailed('Rich was still working %d s after the answer' % (time.monotonic() - began))
+
+    def finish(self, name, turn, thread, answer, after_ms):
+        """Untouched until everything has ended and --watch seconds more: his whole text and his reply are on screen, and the
+        app saved ANSWER."""
+        self.rest_over()
         self.shot(name + '-end.png')
         rows = self.ledger_rows()
         self.on_screen_now(name, rows, thread)
@@ -301,11 +307,7 @@ class QuestionCardWalk(one.OneAnswerWalk):
         self.click(button)
         time.sleep(3)
         self.shot('retry-clicked.png')
-        quiet = time.monotonic()
-        while time.monotonic() - quiet < self.a.watch:
-            time.sleep(2)
-            if self.busy(1):
-                quiet = time.monotonic()
+        self.rest_over()
         self.shot('retry-end.png')
         rows = self.ledger_rows()
         later = [r for r in rows if r.get('event') == 'PromptReceived' and r.get('thread_id') == thread and r.get('at', 0) > at]
