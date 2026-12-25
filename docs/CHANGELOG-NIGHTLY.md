@@ -2,6 +2,20 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.17-nightly.20261225.180
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261225.180)
+
+- Improved handing longer work to Rich's team: jobs such as research or fixing your website now go there right away much more often, so you can keep talking with Rich
+- Improved starting a new chat: RichOS now gets Rich ready while you type your first message, so his first answer can come sooner, for example right after you open RichOS or when you switch to another company
+- Fixed your team's finished result staying hidden until you clicked somewhere, which happened after you answered "What name should go on your team's saved work?"
+- Fixed a quick question, such as a sum, sometimes being answered twice: once by Rich and again when his team's result came in
+- Fixed a longer job in your first message after opening RichOS often staying with Rich instead of going to his team, which made your next question wait
+- Fixed a step of a RichMeet call, such as moving it to another time, sometimes going to Rich's team instead of Rich doing it himself
+- Fixed a new question card moving the one you were just answering, so you could click the wrong answer or lose your place while typing
+- Fixed Rich's answer standing still while you select text in it, which happened when you started dragging from the empty strip beside "Rich is working"
+- [technical] Added to what Rich looks at when you press Bust a bug: how long RichOS took to decide whether Rich or his team handles your latest messages, without the messages themselves
+
 ## 1.3.17-nightly.20261225.178
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261225.178)
