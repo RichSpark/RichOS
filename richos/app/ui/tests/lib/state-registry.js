@@ -4069,17 +4069,12 @@ module.exports = [
   {
     s: "Open a conversation first.",
     c: "ACTIONABLE",
-    control: "#rail-new-thread",
+    control: "#rail-new-thread, #nr-chats, #home-enter",
     fixture: null,
     why:
-      "`send_prompt`'s refusal at main.rs:518, three lines above its neighbour and reached " +
-      "the other way: `spine.active_thread()` is None, so there is no conversation to file " +
-      "the message under. ACTIONABLE and the control is `#rail-new-thread`, the rail's own " +
-      "new-conversation button — one press makes the thread the message needed. NO FIXTURE, " +
-      "and the reason is a real one rather than an omission: every path a browser can drive " +
-      "reaches the composer through a thread that already exists, so the mock bridge has no " +
-      "way to present a live composer with no active thread. The control claim is held " +
-      "statically here and `#rail-new-thread` is asserted present on every shell walk.",
+      "Send needs a conversation. The rail can start one. When a page covers the chat, " +
+      "attachments.js check 8d exercises the same line on drop. Chats or the Home entry " +
+      "button returns to the composer without staging a file behind that page.",
   },
   { s: "Waiting for its saved messages", c: "INFORMATIONAL", why: "The selected conversation has not finished loading." },
   { s: "No messages in this conversation yet.", c: "INFORMATIONAL", why: "An empty cached destination while its ordered activation is pending." },
