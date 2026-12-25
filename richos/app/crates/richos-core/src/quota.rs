@@ -1378,6 +1378,22 @@ impl Service {
     pub fn view(&self) -> View {
         self.view_at(crate::util::now_millis())
     }
+    /// New Chat is speculative. Use only a current reading for the subscription
+    /// a lease would actually use. Never probe sign-in, refresh or spend API credits here.
+    pub fn can_prepare_draft(&self) -> bool {
+        let now = crate::util::now_millis();
+        let view = self.view_at(now);
+        let account = self.lease_account();
+        view.signed_in == Some(true) && view.state == State::Fresh
+            && view.in_use.is_some_and(|shown| shown.id == account.id)
+            && view.moving.is_none() && view.api_credits.selected.is_none()
+            && view.admission.allows_work() && view.held_until.is_none()
+            && self.accounts.limited_until(&account.id).is_none_or(|until| until <= now)
+            && !view.windows.is_empty()
+            && view.windows.iter().all(|w| w.used_percent < 100. && w.resets_at.is_none_or(|at| at > now))
+            && view.accounts.iter().all(|a| !a.in_use || a.exhausted_until.is_none())
+    }
+
     /// Wake the desktop reader at a new-session boundary without blocking the
     /// session's launch or Stop controls on provider I/O. Bursts coalesce.
     pub fn request_refresh(&self) {
@@ -2542,6 +2558,28 @@ pub(crate) mod tests {
             enabled: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn draft_preparation_needs_current_sign_in_and_quota_even_with_pausing_off() {
+        let root = Scratch::new();
+        let service = Service::open(root.path()).unwrap();
+        assert!(!service.can_prepare_draft());
+        let now = crate::util::now_millis();
+        let check = |signed_in, used, checked_at| {
+            let mut reading = snapshot(used, 60_000);
+            reading.windows[0].resets_at = Some(now + 60_000);
+            reading.signed_in = signed_in;
+            reading.checked_at = Some(checked_at);
+            *service.snapshot.lock().unwrap() = reading;
+            service.can_prepare_draft()
+        };
+        service.policy.lock().unwrap().enabled = false;
+        assert!(!check(None, 20., now));
+        assert!(!check(Some(false), 20., now));
+        assert!(!check(Some(true), 100., now));
+        assert!(!check(Some(true), 20., now - 86_400_000));
+        assert!(check(Some(true), 20., now));
     }
 
     #[test]

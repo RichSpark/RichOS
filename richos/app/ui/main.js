@@ -1440,6 +1440,9 @@ function showEntityView(entityId, mode) {
   stashThreadViewState(ENTITY_DRAFT_PREFIX + entityId);
   viewEntityId = entityId;
   viewEntityMode = mode;
+  // Start the scoped spare while he types. Sending still creates the thread
+  // and works if preparation fails or he sends immediately.
+  if (mode === "new") Bridge.invoke("prepare_new_chat", { entityId }).catch(() => {});
   // A draft thread bound to this entity, with NO record persisted (§3.3). The record is
   // created on first send, inside `send()`.
   draftEntityId = entityId;

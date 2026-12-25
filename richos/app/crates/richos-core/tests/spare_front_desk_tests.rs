@@ -187,3 +187,22 @@ fn a_build_that_cannot_spawn_a_lease_says_so_and_costs_him_nothing() {
     assert!(reprimes.lock().unwrap().is_empty());
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn an_unused_spare_expires_even_when_conversation_retirement_is_off() {
+    let (path, ledger) = tmp_ledger("unused-spare");
+    let controls = richos_core::steering::TurnControl::detached();
+    let mut spine = support::spine(ledger);
+    spine.set_turn_control(controls.clone());
+    spine.set_lease_factory(Box::new(MockLeaseFactory::new(vec!["On it!"])));
+    spine.ready_a_spare_front_desk(&femcboost());
+    let control = controls.for_thread(spine.spare_front_desk_reserved_thread().unwrap());
+    assert!(control.lease_session().is_some());
+    let later = richos_core::util::now_millis() + 120_000;
+    let retired = spine.retire_idle_front_desks(later, std::time::Duration::ZERO, &|_| true);
+    assert!(retired.is_empty(), "no actual chat retired");
+    assert!(spine.spare_front_desk_reserved_thread().is_none());
+    assert!(control.lease_session().is_none());
+    assert!(spine.threads().is_empty());
+    std::fs::remove_file(path).unwrap();
+}

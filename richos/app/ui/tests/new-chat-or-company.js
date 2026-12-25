@@ -57,8 +57,10 @@ async function openApp(browser, opts) {
       set(v) {
         real = v;
         const invoke = v.invoke.bind(v);
+        window.preparedDrafts = [];
         const atBoot = new Set();
         v.invoke = async (cmd, args) => {
+          if (cmd === "prepare_new_chat") window.preparedDrafts.push(args.entityId);
           const out = await invoke(cmd, args);
           if (cmd === "navigation_tree" && out && out.groups) {
             if (!atBoot.size) for (const g of out.groups) atBoot.add(g.entity.id);
@@ -160,6 +162,7 @@ async function main() {
     const page = await openApp(browser);
     await page.click("#rail-new-thread");
     const m = await menuState(page);
+    assertEqual(await page.evaluate(() => window.preparedDrafts), [], "opening a menu must not start a conversation");
     assert(m.exists && m.open, "no menu opened under the button");
     assertEqual(m.label.trim(), "New chat in", "the menu's heading");
     assertEqual(m.items.map((i) => i.name), ["Northwind Traders", "Lumen Labs", "New company"], "the menu's rows");
@@ -189,6 +192,7 @@ async function main() {
     assertEqual(s.draftCompany, "Lumen Labs", "the section the row is in");
     assertEqual(s.otherActive, 0, "another chat is still marked as the one on screen");
     assert(s.canType, "the composer is off");
+    assertEqual(await page.evaluate(() => window.preparedDrafts), ["lumen"], "prepare the selected company while typing");
     const ink = await page.evaluate(() => {
       const dot = document.querySelector(".nav-thread-row.is-draft .draft-dot");
       const probe = document.createElement("span");

@@ -1731,15 +1731,8 @@ fn ready_the_front_desk(app: &AppHandle, thread_id: &str) {
 /// A company confirmation, an opened conversation or a newly created thread can prepare a
 /// spare. Launching onto Home with no selected conversation spends no model turn on a spare.
 ///
-/// **The hook that is MISSING is the entity's new-thread screen itself, and that is a gap, not
-/// a design.** `showEntityView` in `ui/main.js` makes no bridge call at all: it is pure local
-/// rendering, so nothing in Rust can know he is sitting on that screen. One `Bridge.invoke` there
-/// would close it and would be the exactly-right hook (it is the window in which he is typing his
-/// first sentence). It is not taken here because `app/ui/**` is another agent's live surface
-/// today. Until it is, the uncovered case is: he uses eight threads, comes back to the entity
-/// screen much later, and starts a ninth — the spare readied after his last thread open is still
-/// standing, so even that case is usually covered; it fails only if the entity changed in
-/// between.
+/// Choosing New chat also asks for this spare while the user types. A menu
+/// opening or an idle Home launch does not ask for one.
 ///
 /// **One attempt per call and nothing is surfaced to him.** The verdict goes to stderr like its
 /// sibling's: this is an optimization of WHEN the waiting happens, so a failure is not his
@@ -4706,6 +4699,7 @@ fn main() {
             navigation_tree,
             active_context,
             thread_scope,
+            prepare_new_chat,
             create_thread_in,
             search_nav,
             nav_state,
@@ -6837,6 +6831,17 @@ fn thread_scope(state: State<AppState>, thread_id: String) -> Result<ActiveConte
             binding_revision: b.binding_revision(),
         })
         .map_err(|e| e.to_string())
+}
+
+/// A draft is only a company choice. The spare uses a reserved ID and cannot
+/// create a thread or access another company's conversation.
+#[richos_command::command]
+fn prepare_new_chat(app: AppHandle, state: State<AppState>, entity_id: String) -> Result<(), String> {
+    let entity = EntityId::parse(entity_id.trim()).map_err(|e| e.to_string())?;
+    if state.quota.can_prepare_draft() {
+        ready_a_spare_front_desk(&app, entity);
+    }
+    Ok(())
 }
 
 /// Create a thread inside an EXPLICITLY CHOSEN entity and make it the active context.

@@ -68,6 +68,7 @@ pub enum SpineError {
 }
 
 struct SpareFrontDesk {
+    prepared_at_ms: u64,
     lease: Box<dyn Cognition>,
     /// The entity this spare was primed FOR. A spare primed for one entity is never adopted by
     /// another — the same entity-boundary rule `IntakeRecord::Steer::thread_id` states — and the
@@ -1456,7 +1457,7 @@ impl Spine {
         // A waiting spare is already live and receives the same Settings control.
         plan.control.set_cancel(lease.cancel_handle());
         plan.control.set_lease_session(Some(lease.session_id().to_string()));
-        self.spare=Some(SpareFrontDesk{lease,entity:plan.entity,reserved_thread:plan.reserved});
+        self.spare=Some(SpareFrontDesk{prepared_at_ms:now_millis(),lease,entity:plan.entity,reserved_thread:plan.reserved});
         SpareReady::Ready{millis:plan.started.elapsed().as_millis() as u64}
     }
 
@@ -1557,10 +1558,13 @@ impl Spine {
     /// - `held` says so — the shell's facts the spine does not own (an unanswered question,
     ///   the app's own worker observations). An unbound thread is kept, never guessed at.
     ///
-    /// Returns the threads retired, in no particular order. `idle_after` of zero retires
-    /// nothing: zero is the off switch, not "retire at once".
+    /// Returns the threads retired, in no particular order. Zero disables conversation
+    /// retirement. An unused spare has no thread and always has a two-minute lifetime.
     pub fn retire_idle_front_desks(&mut self, now_ms: u64, idle_after: std::time::Duration,
         held: &dyn Fn(&ThreadBinding) -> bool) -> Vec<String> {
+        if self.spare.as_ref().is_some_and(|s| now_ms.saturating_sub(s.prepared_at_ms) >= 120_000) {
+            self.discard_spare();
+        }
         if idle_after.is_zero() || self.turn_in_progress { return Vec::new(); }
         let idle_ms = u64::try_from(idle_after.as_millis()).unwrap_or(u64::MAX);
         let chair = self.active_thread().map(str::to_string);
