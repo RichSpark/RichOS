@@ -912,6 +912,7 @@
   }
 
   function paint() {
+    if (window.RichRedraw.defer(page, paint)) return;
     paintClock();
     paintPage();
     paintCalendarRecovery($("mn-calendar-recovery"));
@@ -1584,20 +1585,32 @@
     if (thread && thread === revealedThread) return;
     revealedThread = null;
     if (!force && thread === checkThread) return;
-    checkThread = thread;
     const ticket = ++checkRead;
-    host.hidden = true;
-    host.replaceChildren();
+    // The new chat can be visible before the bridge accepts its first
+    // read. Only keep cards across a refresh of the same chat.
+    if (thread !== checkThread || !thread || !st?.available) {
+      host.hidden = true;
+      host.replaceChildren();
+    }
+    checkThread = thread;
     if (!thread || !st?.available) return;
+    if (window.RichRedraw.defer(host, () => refreshChecks(true))) return;
     try {
       const rows = await check(thread, "list");
       if (ticket !== checkRead) return;
+      if (window.RichRedraw.defer(host, () => refreshChecks(true))) return;
+      const expanded = host.querySelector("details")?.open;
+      const focused = host.contains(document.activeElement) && document.activeElement;
+      const id = focused && focused.closest(".rb-selection")?.dataset.check;
+      host.replaceChildren();
       const earlier = document.createElement("details");
       part(earlier, "summary", "Earlier meeting checks");
+      earlier.open = !!expanded;
       for (const row of rows) {
         if (!row.armed && !row.found && row.status === "Canceled.") continue;
         const past = !row.armed && (!row.found || row.revealed);
         const card = part(past ? earlier : host, "div", "", "rb-selection");
+        card.dataset.check = row.id;
         if (row.found) {
           part(card, "span", row.revealed ? row.label + " " : "RichBrief has a finding. ");
           button(card, row.saved ? "Show saved copy" : "Review finding", () => reveal(thread,row.id,host), true);
@@ -1611,6 +1624,10 @@
       }
       if (earlier.childElementCount > 1) host.appendChild(earlier);
       host.hidden = !host.childElementCount;
+      if (id) {
+        const row = host.querySelector(`[data-check="${CSS.escape(id)}"]`);
+        [...(row?.querySelectorAll("button") || [])].find(b => b.textContent === focused.textContent)?.focus({preventScroll:true});
+      } else if (focused && focused.matches("summary")) earlier.querySelector("summary").focus({preventScroll:true});
     } catch (_) { if (ticket === checkRead) checkThread = null; }
   }
 

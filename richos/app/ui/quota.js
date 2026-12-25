@@ -332,7 +332,9 @@
   }
   function renderLanes() {
     const box = field("quota-lanes"), focus = document.activeElement;
-    const keep = box.contains(focus) ? (focus.dataset.focus || "") : null;
+    if (window.RichRedraw.defer(box, renderLanes)) return;
+    const keep = box.contains(focus) ? focus.dataset.focus : null;
+    const confirmation = box.contains(focus) && focus.closest(".quota-lane-confirm") && focus.id;
     box.replaceChildren(); box.hidden = !multi(); order.hidden = !multi();
     if (!multi()) return;
     const nx = nextAcct(), many = accounts().length > 2, old = stale(), sel = selectedAcct(), cur = inUseAcct();
@@ -409,7 +411,8 @@
       lane.addEventListener("keydown", event => { if ((event.key === "Enter" || event.key === " ") && event.target === lane) { event.preventDefault(); choose(); } });
       box.appendChild(lane);
     }
-    if (keep) box.querySelector(`[data-focus="${keep}"]`)?.focus();
+    if (keep) box.querySelector(`[data-focus="${CSS.escape(keep)}"]`)?.focus({ preventScroll: true });
+    if (confirmation) field(confirmation)?.focus({ preventScroll: true });
   }
 
   // ---- the decision: one sentence, the switch its subject, Pause or Switch its verb -----
@@ -473,6 +476,7 @@
     return null;
   }
   function renderStatus() {
+    if (window.RichRedraw.defer(field("quota-status-card"), renderStatus)) return;
     const held = activity?.held || [], released = activity?.released || [];
     const weeklyHeld = view?.windows?.some(w => w.id === "seven_day" && w.usedPercent >= (view.actAt?.seven_day ?? 99) && w.resetsAt > Date.now());
     const enabled = view?.policy.enabled, state = view?.admission?.state, now = Date.now();
@@ -623,8 +627,9 @@
     const atLimit = weekly?.usedPercent >= r.weeklyThreshold && (!view?.inUse || view.inUse.id === "1");
     const key = JSON.stringify([r, fresh, atLimit, offers.map(o => o.id), resetDraft, resetSaving]);
     if (key === resetPaint) return;
-    resetPaint = key;
     const container = field("quota-reset-offers"), focus = document.activeElement?.id;
+    if (window.RichRedraw.defer(container, renderResets)) return;
+    resetPaint = key;
     container.replaceChildren();
     const keepUsage = () => container.appendChild(usageOpen);
     // Outside a weekly hold or a refused check, keep the section compact
@@ -812,6 +817,7 @@
   }
 
   function render() {
+    if (window.RichRedraw.defer(sheet, render)) return;
     paintMenu();
     // Refresh always shows the shared answer. The reader owns the next request slot.
     field("quota-refresh").disabled = busy || saving;

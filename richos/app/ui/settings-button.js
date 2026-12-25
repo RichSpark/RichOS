@@ -810,7 +810,9 @@ window.RichSettings = (function () {
 
   function rebuild() {
     if (!wrap) return;
+    if (menuEl && window.RichRedraw?.defer(menuEl, rebuild)) return;
     var wasOpen = menuEl && !menuEl.hidden;
+    var scroll = wasOpen && menuEl.scrollTop;
     // A rebuild while the panel is open (the company answer moving, a capability arriving)
     // must not cost him the field he is in: the parts main.js owns are moved into the new
     // panel, not copied, so the same node can take focus back.
@@ -824,7 +826,10 @@ window.RichSettings = (function () {
       // Reopened as the SAME open: no fresh read of the held model choice, which would put
       // back what he picked a moment ago.
       open({ rebuilt: true });
-      if (focused && menuEl.contains(focused)) focused.focus();
+      menuEl.scrollTop = scroll;
+      var next = focused && (menuEl.contains(focused) ? focused : document.getElementById(focused.id));
+      if (focused?.dataset.th) next = menuEl.querySelector('[data-th="' + focused.dataset.th + '"]');
+      if (next && menuEl.contains(next)) next.focus({ preventScroll: true });
     }
   }
 
@@ -832,6 +837,7 @@ window.RichSettings = (function () {
 
   function paint() {
     if (!menuEl) return;
+    if (window.RichRedraw?.defer(btnEl, paint)) return;
     var opts = menuEl.querySelectorAll(".theme-opt");
     for (var i = 0; i < opts.length; i++) {
       opts[i].setAttribute("aria-pressed", String(opts[i].dataset.th === T.theme()));

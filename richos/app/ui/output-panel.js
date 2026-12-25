@@ -300,6 +300,7 @@
   /// that could not be read, there is no count and the name says only "Output" — never a number
   /// nobody has read (§6.7: "the buttons show no count").
   function paintButtons() {
+    if (window.RichRedraw.defer(el("out-top"), paintButtons)) return;
     const known = !!state.list && !state.error;
     const n = known ? state.list.count : 0;
     const name = !known
@@ -378,6 +379,18 @@
     }
     if (ctx.onLinksChanged) ctx.onLinksChanged();
     if (!state.open || git.active || state.view === "media" || state.view === "meeting") return;
+    // Counts and links are live. A list or file paint would detach the
+    // pressed control. The click may itself open a different view or file.
+    const body = el("op-body");
+    const view = body.firstElementChild;
+    function refresh() {
+      if (thread !== state.thread || view !== body.firstElementChild || !state.open || git.active) return;
+      if (!window.RichRedraw.defer(body, refresh)) repaintOutput(opts, before, beforeGroups);
+    }
+    refresh();
+  }
+
+  function repaintOutput(opts, before, beforeGroups) {
     // Redrawn under him: focus stays on the same control of the same file (D6's re-read can land
     // a few milliseconds after the panel put focus on its first row).
     const anchor = focusAnchor();
@@ -2616,7 +2629,10 @@
     },
     true
   );
-  window.addEventListener("resize", () => closeMenu({ focus: false }));
+  window.addEventListener("resize", event => {
+    // A layout notification from Home or SwearMeter is not a window resize.
+    if (event.isTrusted) closeMenu({ focus: false });
+  });
   if (el("op-body")) el("op-body").addEventListener("scroll", () => closeMenu({ focus: false }), { passive: true });
 
   window.RichOutput = {

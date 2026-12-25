@@ -139,11 +139,15 @@
     tree.appendChild(line);
     if (!expanded) return;
     expanded.rows.forEach(child => renderRow(child, level + 1));
-    if (expanded.next_offset != null) tree.appendChild(button("More folders", "", () => expand(row.id, expanded.next_offset)));
+    if (expanded.next_offset != null) {
+      const more = button("More folders", "", () => expand(row.id, expanded.next_offset));
+      more.id = "rf-folder-more-" + row.id;
+      tree.appendChild(more);
+    }
   }
 
   function paint() {
-    if (sheet.hidden) return;
+    if (sheet.hidden || window.RichRedraw.defer(sheet, paint)) return;
     const prior = document.activeElement?.id;
     for (const radio of sheet.querySelectorAll('[name="rf-folder-mode"]')) {
       radio.checked = radio.value === preferences?.mode;
@@ -161,6 +165,8 @@
   }
 
   function paintCoverage() {
+    if (window.RichRedraw.defer(coverage, paintCoverage)) return;
+    const prior = coverage.contains(document.activeElement) && document.activeElement.id;
     coverage.replaceChildren();
     coverage.appendChild(element("h3", "", "Document search"));
     const folder = status?.folder;
@@ -198,10 +204,12 @@
     }
     for (const row of savedRows.filter(item => preferences?.mode === "chosen" && item.state !== "eligible")) {
       const line = element("div", "rf-folder-unavailable");
-      line.append(element("span", "", row.name + " · " + (row.reason || "Unavailable")),
-        button("Remove", "", () => save("set_search_folder_selected", { folderId: row.id, selected: false })));
+      const remove = button("Remove", "", () => save("set_search_folder_selected", { folderId: row.id, selected: false }));
+      remove.id = "rf-folder-remove-" + row.id;
+      line.append(element("span", "", row.name + " · " + (row.reason || "Unavailable")), remove);
       coverage.appendChild(line);
     }
+    if (prior) document.getElementById(prior)?.focus({ preventScroll: true });
     coverage.append(element("h3", "", "Never searched"),
       element("p", "", "System folders, app data, dependencies and generated output stay excluded. Links are skipped."));
   }

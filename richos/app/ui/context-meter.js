@@ -145,6 +145,7 @@
   }
 
   function paintReadouts() {
+    if (window.RichRedraw.defer(meter, paintReadouts)) return;
     var reads = meter.querySelectorAll(".cm-read");
     var t = current ? target(current) : target(null);
     for (var i = 0; i < 2; i++) {

@@ -298,6 +298,8 @@
   }
   let lastWins = "", lastApps = "";
   function paintCard() {
+    // The changing readings are children of the two detail buttons.
+    if (window.RichRedraw.defer(card, paintCard)) return;
     const P = palette();
     chip($("chip"));
     $("hero").textContent = tokens(R.m1);
@@ -347,6 +349,7 @@
 
   // open, pin, close: the Mac square's own behavior (`resources.js`), with SwearMeter's card rules
   function place() {
+    if (window.RichRedraw.defer(btn, place)) return;
     const r = btn.querySelector(".res-tile").getBoundingClientRect();
     const foot = Math.min(window.innerHeight - 10, r.bottom + 14);
     card.style.left = Math.round(r.right + 14) + "px";
@@ -432,6 +435,7 @@
   }
 
   function paintSheet() {
+    if (window.RichRedraw.defer(sheet, paintSheet)) return;
     if (!sheetOpen()) return;
     const P = palette();
     chip($s("chip"));

@@ -978,8 +978,9 @@ async function main() {
     await page.click("#set-btn"); await enableTechnical(page); await page.click("#set-quota-open");
     await page.waitForSelector(".quota-lane");
     await page.click('.quota-lane[data-id="2"] .quota-lane-remove');
-    // The passing line's 3.6 s is run on a fake clock, so the verdict never waits on the host.
+    // Installing alone still lets wall time advance between the controlled steps.
     await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
     await page.click("#quota-remove-yes");
     await page.clock.runFor(1);
     assert((await page.locator("#quota-account-feedback").textContent()).includes("removed from this Mac"), "Remove says what it did");

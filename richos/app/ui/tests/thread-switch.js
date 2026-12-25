@@ -424,15 +424,20 @@ async function main() {
       await page.click(inRail + " + .nav-thread-more");
       await page.locator("#thread-menu button", { hasText: /^Rename…$/ }).click();
       await field.waitFor();
-      await page.evaluate(sel => { window.__railRowBeforeSave = document.querySelector(sel); }, inRail);
+      await page.evaluate(sel => {
+        window.__railRowBeforeSave = document.querySelector(sel);
+        window.__treeBeforeSave = navTree;
+      }, inRail);
       await page.keyboard.type("Acme counteroffer, signed");
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => window.renames.length === 3);
-      // The save is over once the rail has been rebuilt from the store (a new row element).
-      await page.waitForFunction(sel => {
-        const n = document.querySelector(sel);
-        return n && n !== window.__railRowBeforeSave && n.textContent.includes("Acme counteroffer, signed");
-      }, inRail);
+      // The rail title changes optimistically. Wait for the new snapshot from the store.
+      await page.waitForFunction(() => navTree !== window.__treeBeforeSave &&
+        threadRow("acme").display_title === "Acme counteroffer, signed");
+      assert(await page.locator(inRail).evaluate(n => n === window.__railRowBeforeSave),
+        "the saved row kept its button");
+      assertEqual(await page.locator(inRail + " .nav-thread-title").innerText(), "Acme counteroffer, signed",
+        "the rail row carries the saved title");
       const overviewTitle = await page.locator(inOverview + " .nav-thread-title").innerText();
       assertEqual(overviewTitle, "Acme counteroffer, signed", "the overview's row carries the new title");
       await page.hover(inOverview);

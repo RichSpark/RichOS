@@ -66,6 +66,9 @@
 "use strict";
 
 module.exports = [
+  { s: "button, label, input, select, textarea, a, summary, [role=button], [role=option], [role=listitem][tabindex], [role=menuitem], [role=tab], [role=switch], [contenteditable=true], .tl-rfile, .ef-steps, #bp-calendar-row, #cx-name, #home-door-cap, #home-overlay", c: "NOT-RENDERED", why: "Selector for the control that owns a press during a redraw." },
+  { s: ", click observed", c: "NOT-RENDERED", why: "Local support detail when a native click reached the pressed control." },
+  { s: ", no matching click observed", c: "NOT-RENDERED", why: "Local support detail for a press that ended without a matching click, including cancellation." },
   // Chat list and reminder actions.
   { s: "Bring back later…", c: "CONTROL", why: "Opens the three reminder presets and the custom time picker." },
   { s: "Bring back now", c: "CONTROL", why: "Returns a chat from Later without waiting for its scheduled time." },

@@ -202,6 +202,7 @@
         const stop = document.createElement("button");
         stop.type = "button";
         stop.className = "slideover-close assignment-stop";
+        stop.dataset.assignment = row.id;
         // **Per assignment, and it says which one.** Stop stays the conversation's Stop
         // (the CEO, 2026-09-17: "OK, go with recommended"), so this control is the only way
         // to stop one piece of running work, and a control labeled just "Stop" beside three

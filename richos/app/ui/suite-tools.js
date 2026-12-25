@@ -669,6 +669,8 @@
     const key = "F" + s.key;
     if (box.dataset.key === key) return;
     box.dataset.key = key;
+    const cap = box.querySelector(".suite-kcap");
+    if (cap) { cap.textContent = key; return; }
     const talk = el("button", "suite-hint-talk", TALK_NOW);
     talk.type = "button";
     talk.id = "voice-hint-talk";

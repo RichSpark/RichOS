@@ -521,13 +521,14 @@ async function main() {
   }
 
   await run.check("8c. the status line's tooltip still comes up when its counts change while the pointer rests on it", async () => {
-    // The chip is rebuilt on every count change (renderDrillChip). Rebuilt inside the 380ms rest,
-    // the tooltip used to wait on the chip that was gone and never came up (seen as a timeout in
-    // check 8 on a loaded run).
+    // Force a remount during the hover delay. A normal update now retains the chip.
+    // The tooltip used to wait on a detached chip and never appear.
     const page = await openApp(browser, { theme: "dark" });
     await page.waitForSelector("#drill-chip-zone .drill-chip");
     await page.evaluate(() => {
-      document.querySelector("#drill-chip-zone .drill-chip").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      const chip = document.querySelector("#drill-chip-zone .drill-chip");
+      chip.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      chip.remove();
       window.__RICHOS_MOCK__.simulateDrillChip("acme");
     });
     await page.waitForFunction(() => document.getElementById("composer-tip").classList.contains("is-on"));
@@ -549,8 +550,19 @@ async function main() {
         const tip = document.getElementById("composer-tip");
         return tip.classList.contains("is-on") && getComputedStyle(tip).opacity === "1";
       });
+      const retained = await page.evaluate(() => {
+        const old = document.querySelector("#drill-chip-zone .drill-chip");
+        const before = old.textContent;
+        workerCounts.active++;
+        renderDrillChip();
+        return old === document.querySelector("#drill-chip-zone .drill-chip") &&
+          old.textContent !== before && old.getAttribute("aria-describedby") === "composer-tip";
+      });
+      assert(retained, "a live count change keeps the hovered button and its description");
+      // Also exercise the fallback for losing a hovered button without a mouseout.
       const replaced = await page.evaluate(() => {
         const old = document.querySelector("#drill-chip-zone .drill-chip");
+        old.remove();
         window.__RICHOS_MOCK__.simulateDrillChip("acme");
         const chip = document.querySelector("#drill-chip-zone .drill-chip");
         return !old.isConnected && old !== chip && chip.getAttribute("aria-describedby") === "composer-tip";

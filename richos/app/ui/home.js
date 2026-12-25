@@ -722,6 +722,8 @@ window.RichHome = (function () {
     state.entityCount = visible.length;
     state.entityTotal = rows.length;
 
+    if (window.RichRedraw?.defer(box, function () { renderEntities(entityRows); })) return;
+    var focused = box.contains(document.activeElement) && document.activeElement.dataset.entity;
     var old = box.querySelectorAll(".home-chip");
     for (var j = 0; j < old.length; j++) old[j].remove();
 
@@ -756,6 +758,7 @@ window.RichHome = (function () {
       box.appendChild(chip(id, rest, name, state.entity === id));
     }
     measureChips();
+    if (focused) box.querySelector('[data-entity="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
     // If his selection was a company that is no longer in the row, fall back to the default
     // rather than leaving a selection with nothing pressed.
     if (state.entity !== ALL_COMPANIES && !box.querySelector('.home-chip[aria-pressed="true"]')) {
@@ -2216,7 +2219,7 @@ window.RichHome = (function () {
     if (root.contains(t)) return;
     if (t.closest && t.closest(".settings")) return;
     // ...AND THE COMPANY-BUTTONS PANEL, for exactly the same reason, which this file was
-    // missing. `openSettings()` focuses the first label field; `#home-prefs` is appended to
+    // missing. `openSettings()` focuses the dialog. `#home-prefs` is appended to
     // `document.body` rather than to `#home`, so `root.contains` is false for everything in it
     // and this listener pulled focus straight back to the door. Measured, driving the real
     // panel: focus landed on the field and was on `#home-enter` before the next keystroke, so
@@ -2302,9 +2305,10 @@ window.RichHome = (function () {
       document.body.appendChild(prefsEl);
     }
     prefsEl.hidden = false;
+    // The first field may still belong to the previous opening. Start on
+    // the dialog so the fresh rows only restore a choice the user made.
+    if (!prefsEl.contains(document.activeElement)) prefsEl.querySelector(".home-prefs-panel").focus({ preventScroll: true });
     refreshPrefs();
-    var first = prefsEl.querySelector(".home-prefs-label");
-    if (first && first.focus) first.focus();
   }
 
   function closeSettings() {
@@ -2322,6 +2326,7 @@ window.RichHome = (function () {
     // with focus on its label field, WebKit would leave the Settings button out of the
     // accessibility tree, and Settings is above every overlay (§15).
     var panel = elem("div", "home-prefs-panel", {
+      tabindex: "-1",
       role: "dialog",
       "aria-labelledby": "home-prefs-title",
     });
@@ -2382,6 +2387,8 @@ window.RichHome = (function () {
     rows = rows || [];
     var list = prefsEl && prefsEl.querySelector("#home-prefs-list");
     if (!list) return;
+    if (window.RichRedraw?.defer(list, function () { drawPrefsRows(rows); })) return;
+    var focused = list.querySelector("input:focus");
     list.innerHTML = "";
     // The number each button shows, worked out the same way the row works it out — over the
     // companies that are SHOWN, in order. A company he has hidden gets the number it would take
@@ -2398,15 +2405,6 @@ window.RichHome = (function () {
     // The home screen's own row follows the same answer, live, so he can see what he is doing
     // to it while the panel is open.
     renderEntities(rows);
-  }
-
-  window.addEventListener("richos:company-order-changed", function () {
-    if (!prefsEl) {
-      renderEntities(entityRows);
-      return;
-    }
-    var focused = prefsEl.querySelector("input:focus");
-    drawPrefsRows(entityRows);
     if (!focused) return;
     var selector = 'input[type="' + focused.type + '"][data-entity="' + CSS.escape(focused.dataset.entity) + '"]';
     var replacement = prefsEl.querySelector(selector);
@@ -2416,6 +2414,11 @@ window.RichHome = (function () {
       replacement.setSelectionRange(focused.selectionStart, focused.selectionEnd);
     }
     replacement.focus({ preventScroll: true });
+  }
+
+  window.addEventListener("richos:company-order-changed", function () {
+    if (prefsEl) drawPrefsRows(entityRows);
+    else renderEntities(entityRows);
   });
 
   function prefsRow(row, number) {

@@ -1,0 +1,462 @@
+"use strict";
+
+const path = require("node:path");
+const { loadPlaywright, createRun, assert, assertEqual, UI_DIR, leaveHome, shellSettled } = require("./lib/harness");
+
+// WebKit decides whether to generate the click. Calling element.click() after a
+// refresh would bypass the very decision we need to exercise.
+async function pressAcross(page, selector, redraw) {
+  const target = page.locator(selector);
+  await target.hover();
+  await target.evaluate((button) => {
+    window.pressed = button;
+    window.clicks = [];
+    button.addEventListener("click", event => window.clicks.push(event.isTrusted));
+  });
+  const before = await target.boundingBox();
+  await page.mouse.down();
+  try {
+    await redraw();
+    assert(await target.evaluate(button => button === window.pressed), selector + " remains attached through release");
+    assertEqual(await target.boundingBox(), before, selector + " stayed in place");
+  } finally {
+    await page.mouse.up();
+  }
+  assertEqual(await page.evaluate(() => window.clicks), [true], selector + " gets exactly one native click");
+}
+
+async function working(page) {
+  await page.evaluate(() => {
+    liveStatus.set("general", "working");
+    renderRail();
+    renderScopeHeader();
+  });
+  assertEqual(await page.locator('#rail-nav [data-thread-id="general"] .chat-word').first().textContent(), "Working", "updated before release");
+}
+
+async function run() {
+  const run = createRun("Click through a live redraw");
+  const browser = await loadPlaywright().webkit.launch();
+  async function check(name, test, preset = {}) {
+    await run.check(name, async () => {
+      const page = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 1440, height: 900 } });
+      try {
+        page.setDefaultTimeout(5000);
+        const errors = [];
+        page.on("pageerror", error => errors.push(String(error)));
+        await page.addInitScript(extra => { window.__RICHOS_MOCK_PRESET__ = { output: "round-17", ...extra }; }, preset);
+        await page.goto("file://" + path.join(UI_DIR, "index.html"));
+        await leaveHome(page);
+        await shellSettled(page);
+        await test(page);
+        assertEqual(errors, [], "page errors");
+      } finally {
+        await page.close();
+      }
+    });
+  }
+
+  await check("a step joins the reply while Open in Preview is pressed", async page => {
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    const id = "rf_0a1b2c3d4e5f6071";
+    const card = '.tl-rfile[data-file-id="' + id + '"]';
+    await page.waitForSelector(card);
+    await pressAcross(page, card + " .tl-rfile-open", async () => {
+      await page.evaluate(card => {
+        const turnId = document.querySelector(card).closest("[data-turn-id]").dataset.turnId;
+        window.__RICHOS_MOCK__.emit("rich://activity-upserted", {
+          turnId, threadId:activeThreadId, entityId:timelineModel.entityId,
+          at:Date.now(), id:"file-step", kind:"activity", summary:"Reading"
+        });
+      }, card);
+      await page.waitForFunction(() => timelineModel.items.has("file-step"));
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    });
+    assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.richFileActions().map(a => [a.cmd,a.id])),
+      [["rich_file_open",id]], "opened the right file exactly once");
+  }, {richFiles:"round-36"});
+  await check("a reply ends with the waiting band above the composer", async page => {
+    await page.setViewportSize({width:1440, height:800});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    const id = "rf_0a1b2c3d4e5f6071";
+    const card = '.tl-rfile[data-file-id="' + id + '"]';
+    await page.waitForSelector(card);
+    await page.evaluate(() => {
+      const api = window.__RICHOS_MOCK__;
+      const turn = {threadId:activeThreadId, entityId:timelineModel.entityId, turnId:"live",
+        at:Date.now(), startedAt:Date.now(), status:"working"};
+      window.reply = {...turn, messageId:"reply", phase:"unknown", text:"One.\n\nTwo.\n\nThree.\n\nFour."};
+      api.emit("rich://turn-started", turn);
+      api.emit("rich://turn-status", turn);
+      api.emit("rich://message-started", window.reply);
+      api.emit("rich://message-delta", {...window.reply, textDelta:window.reply.text});
+    });
+    await page.waitForSelector("#turn-wait");
+    await page.waitForFunction(() => document.getElementById("messages").innerText.includes("Four."));
+    await pressAcross(page, card + " .tl-rfile-main", async () => {
+      await page.evaluate(() => {
+        const api = window.__RICHOS_MOCK__;
+        const done = {...window.reply, status:"completed"};
+        api.emit("rich://message-completed", done);
+        api.emit("rich://turn-status", done);
+        api.emit("rich://turn-completed", done);
+      });
+      await page.waitForFunction(() => !timelineModel.items.has("reply"));
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      assert(await page.isVisible("#turn-wait"), "band retained through release");
+    });
+    assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.richFileActions().map(a => [a.cmd,a.id])),
+      [["rich_file_open",id]], "opened the right file exactly once");
+    await page.waitForSelector("#turn-wait", {state:"detached"});
+  }, {richFiles:"round-36"});
+  await check("New chat as the answer changes to Working", async (page) => {
+    const company = '.nav-group--entity[data-entity="harbor"]';
+    await page.hover(company + " .nav-group-head");
+    await pressAcross(page, company + " .nav-group-add", () => working(page));
+    assert(await page.locator(company + " .is-draft").isVisible(), "composer is on the new chat");
+  });
+  for (const mode of ["pinned", "technical"]) {
+    for (const start of [true, false]) {
+      for (const kind of ["plus", "chat"]) {
+        await check(mode + " above " + kind + (start ? " starts" : " stops") + " Working", async page => {
+          const target = kind === "plus" ? '.nav-group--entity[data-entity="harbor"] .nav-group-add'
+            : '#rail-nav .nav-group--entity [data-thread-id="ecs"]';
+          const update = on => page.evaluate(({mode, on}) => {
+            const row = threadRow("acme");
+            row.pinned = mode === "pinned";
+            row.chat = on ? { working_since: Date.now(), technical: !row.pinned, detail: "Team" } : {};
+            renderRail();
+          }, {mode, on});
+          await update(!start);
+          await pressAcross(page, target, () => update(start));
+          await page.waitForFunction(on => !!document.querySelector('#rail-nav [data-thread-id="acme"] .chat-word') === on, start);
+          await page.waitForSelector(kind === "plus" ? ".is-draft" : target + '[aria-current="true"]');
+        });
+      }
+    }
+  }
+  await check("a new attention group above the overview list", async page => {
+    await page.click("#nav-label-northwind");
+    await pressAcross(page, '#entity-view-thread-list [data-thread-id="acme"]', () => page.evaluate(() => {
+      threadRow("acme").chat = { question_count: 1 };
+      renderEntityRows();
+    }));
+    await page.waitForSelector('#rail-nav [data-thread-id="acme"][aria-current="true"]');
+  });
+  async function openBrief(page) {
+    await page.evaluate(() => {
+      const api = window.RichBridge, invoke = api.invoke.bind(api);
+      const row = { id:"weekly", title:"Weekly", companyId:"a", companyName:"Able", startsAt:1800000000000,
+        endsAt:1800000900000, recordings:1, ready:true };
+      api.invoke = async (cmd, args) => {
+        if (cmd === "call_history_rows") return {rows:[row], companies:[{id:"a",name:"Able"}]};
+        if (cmd === "call_history_search") return {rows:[row]};
+        if (cmd === "call_history_notes") return window.notes || "Confirmed " + args.call;
+        if (cmd === "call_filing_state") return {multi:true, calls:[], companies:[{id:"a",name:"Able"}]};
+        return invoke(cmd, args);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.waitForSelector('[data-cc-row="weekly"]');
+  }
+  await check("a finding clears before another company's chat has finished opening", async page => {
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await page.evaluate(async () => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const switching = new Promise(resolve => { window.finishSwitch = resolve; });
+      bridge.invoke = async (cmd, args) => {
+        if (cmd === "switch_thread") await switching;
+        if (cmd === "meeting_check") {
+          if (args.thread !== "acme") throw Error("Not yet active");
+          if (args.action === "list") return [{id:"finding", found:true}];
+          if (args.action === "review") return {summary:"Acme terms", coverage:"",
+            invite:{title:"Renewal",start:Date.now(),people:[]},
+            evidence:{source:"brief-live call 00:11",words:"Terms",meeting:"Renewal"}};
+        }
+        return invoke(cmd, args);
+      };
+      await window.RichMeetingNotes.refreshChecks(true);
+    });
+    await page.click('#meeting-checks button:text-is("Review finding")');
+    await page.waitForSelector("#meeting-checks strong");
+    await page.evaluate(() => window.RichMeetingNotes.refreshChecks(true));
+    assertEqual(await page.textContent("#meeting-checks strong"), "Acme terms", "same chat keeps the open finding");
+    await page.click('#rail-nav .nav-group--entity [data-thread-id="ecs"]');
+    try {
+      await page.waitForFunction(() => activeThreadId === "ecs" && mainView === "opening");
+      assert(await page.locator("#meeting-checks").evaluate(h => h.hidden && !h.childElementCount),
+        "old company finding removed during activation");
+    } finally { await page.evaluate(() => window.finishSwitch()); }
+    await page.waitForFunction(() => mainView === "conversation" && activeThreadId === "ecs");
+  }, {meetingNotes:{}});
+  await check("selection, scrolling and divider drags allow stream and header paints", async page => {
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    const held = [];
+    async function paint(label) {
+      held.push(await page.evaluate(label => {
+        const turn = {threadId:activeThreadId, entityId:timelineModel.entityId, turnId:"stream",
+          at:Date.now(), startedAt:Date.now(), status:"working"};
+        const message = {...turn, messageId:"answer", phase:"unknown", textDelta:label};
+        const api = window.__RICHOS_MOCK__;
+        api.emit("rich://turn-status", turn);
+        api.emit("rich://message-started", message);
+        api.emit("rich://message-delta", message);
+        flushRender();
+        threadRow(activeThreadId).display_title = label;
+        renderScopeHeader();
+        return [document.getElementById("messages").innerText.includes(label),
+          document.getElementById("scope-thread").textContent === label];
+      }, label));
+    }
+    // WebKit may draw a native scrollbar outside the DOM. Target its scroll
+    // container directly, then drive the actual dividers with the mouse.
+    for (const selector of ["#messages .tl-prose", "#conversation"]) {
+      const target = page.locator(selector).first();
+      const pointer = type => target.dispatchEvent(type, {pointerId:12, isPrimary:true, pointerType:"mouse", buttons:type === "pointerdown" ? 1 : 0});
+      await pointer("pointerdown");
+      try { await paint(selector === "#conversation" ? "Scrolling" : "Selecting"); }
+      finally { await pointer("pointerup"); }
+    }
+    for (const selector of ["#rail-resizer", "#op-resizer"]) {
+      if (selector === "#op-resizer") await page.click("#out-top");
+      await page.hover(selector);
+      await page.mouse.down();
+      try {
+        const r = await page.locator(selector).boundingBox();
+        await page.mouse.move(r.x + (selector === "#op-resizer" ? -30 : 30), r.y + r.height/2);
+        await paint(selector === "#op-resizer" ? "Output drag" : "Sidebar drag");
+      } finally { await page.mouse.up(); }
+    }
+    assertEqual(held, Array(4).fill([true,true]), "stream and header updated before each release");
+  });
+  await check("filing and meeting state both repaint after one press", async page => {
+    await openBrief(page);
+    await page.click('[data-cc-row="weekly"]');
+    const notes = page.locator(".cc-sheet .tl-prose");
+    await notes.filter({hasText:"Confirmed weekly"}).waitFor();
+    await page.hover(".cc-transcript");
+    await page.mouse.down();
+    try {
+      await page.evaluate(async () => {
+        window.notes = "Revised weekly";
+        const state = await window.RichBridge.invoke("meeting_state");
+        window.__RICHOS_MOCK__.callFiled("weekly");
+        window.__RICHOS_MOCK__.emit("meeting-state", {...state, available:true, paused:true});
+      });
+      assertEqual(await notes.innerText(), "Confirmed weekly", "no replacement during press");
+      await page.mouse.move(1,1);
+    } finally { await page.mouse.up(); }
+    await page.waitForFunction(() => !document.getElementById("mn-paused-chip").hidden);
+    assertEqual(await notes.innerText(), "Revised weekly", "filing refresh also ran");
+  }, {meetingNotes:{}});
+  await check("RichBrief keeps call, search and filter controls on a chat refresh", async page => {
+    await openBrief(page);
+    const call = '[data-cc-row="weekly"]';
+    await page.waitForSelector(call);
+    const refresh = () => page.evaluate(async () => {
+      window.__RICHOS_MOCK__.emit("rich://chat-list-changed", null);
+      await new Promise(requestAnimationFrame);
+    });
+    await page.focus(".cc-filter");
+    await page.evaluate(() => { window.beforeRefresh = [...document.querySelectorAll(".cc-filter,#cc-query,[data-cc-row]")]; });
+    await refresh();
+    assert(await page.evaluate(() => window.beforeRefresh.every(n => n.isConnected)), "refresh retained the list controls");
+    await pressAcross(page, '.cc-filter:text-is("Able")', refresh);
+    await pressAcross(page, "#cc-query", refresh);
+    await page.fill("#cc-query", "Weekly");
+    await page.waitForSelector(".cc-res");
+    await page.focus(call);
+    await page.evaluate(async () => {
+      window.priorCall = document.activeElement;
+      await window.RichCallFiling.loadHistory();
+    });
+    await page.waitForSelector(".cc-res");
+    assert(await page.evaluate(() => window.priorCall === document.activeElement && window.priorCall.isConnected),
+      "a background search refresh retained the focused result");
+    await pressAcross(page, ".cc-clear", refresh);
+    await pressAcross(page, call, refresh);
+    await page.locator(".cc-sheet .tl-prose").filter({hasText:"Confirmed weekly"}).waitFor();
+  }, {meetingNotes:{}});
+  await check("Settings during the same refresh", async (page) => {
+    await pressAcross(page, "#set-btn", () => working(page));
+    assertEqual(await page.getAttribute("#set-btn", "aria-expanded"), "true", "Settings opened");
+    assert(await page.locator("#set-menu").isVisible() && await page.locator("#set-techy").isVisible(), "menu and Technical view visible");
+    await page.focus("#font-up");
+    await page.keyboard.down("Space");
+    await page.evaluate(() => {
+      window.beforeScale = window.RichTheme.scale();
+      window.beforeMenu = document.getElementById("set-menu");
+      registerCompanySetting();
+    });
+    await page.keyboard.up("Space");
+    await page.waitForFunction(() => window.beforeMenu !== document.getElementById("set-menu"));
+    assert(await page.evaluate(() => window.RichTheme.scale() > window.beforeScale), "Space activated the setting");
+    assert(await page.locator("#set-menu").isVisible(), "rebuild kept the menu open");
+    assert(await page.locator("#font-up").evaluate(b => b === document.activeElement), "rebuilt menu kept keyboard focus");
+  });
+  await check("the chat and its actions stay attached to the right chat", async (page) => {
+    const row = '#rail-nav [data-thread-id="acme"]';
+    await pressAcross(page, row, () => working(page));
+    await page.locator(row + '[aria-current="true"]').waitFor();
+    const more = row + " + .nav-thread-more";
+    await page.focus(more);
+    await page.evaluate(() => {
+      const group = navTree.groups.find(g => g.threads.some(t => t.id === "acme"));
+      group.threads = group.threads.map(t => t.id === "acme" ? { ...t, display_title: "Updated" } : t);
+      renderRail();
+    });
+    assert(await page.locator(more).evaluate(b => b === document.activeElement), "keyboard focus survived");
+    await pressAcross(page, more, () => page.evaluate(() => { renderRail(); renderRail(); }));
+    const rename = "#thread-menu .menu-item:first-child";
+    await page.evaluate(() => renderRail());
+    assert(await page.locator(rename).evaluate(b => b === document.activeElement), "open menu retained focus");
+    await pressAcross(page, rename, () => page.evaluate(() => renderRail()));
+    assertEqual(await page.inputValue("#rail-nav .nav-rename-input"), "Updated", "live anchor and current title");
+  });
+  await check("no retarget or replay when rows appear above the press", async (page) => {
+    const plus = '.nav-group--entity[data-entity="harbor"] .nav-group-add';
+    await page.focus(plus);
+    await page.hover(plus);
+    await page.mouse.down();
+    await page.evaluate(() => {
+      threadRow("acme").chat = { question_count: 1 };
+      renderRail();
+    });
+    await page.mouse.move(700, 200);
+    await page.mouse.up();
+    await page.locator('.nav-group--needs [data-thread-id="acme"]').waitFor();
+    assertEqual(await page.locator(".is-draft").count(), 0, "release outside cancels the click");
+    assertEqual(await page.locator('#rail-nav [data-thread-id="acme"]').count(), 2, "independent shelf and company copies");
+  });
+  await check("a held press delays a layout shift, releases once and leaves bounded support evidence", async (page) => {
+    const plus = '.nav-group--entity[data-entity="harbor"] .nav-group-add';
+    await page.focus(plus);
+    await pressAcross(page, plus, () => page.evaluate(() => {
+      threadRow("acme").chat = { question_count: 1 };
+      renderRail();
+      renderRail();
+    }));
+    await page.locator('.nav-group--needs [data-thread-id="acme"]').waitFor();
+    await page.locator(".is-draft").waitFor();
+    await page.waitForFunction(() => window.RichRedraw.lastDeferredPress());
+    await page.click("#set-btn");
+    await page.click("#bug-btn");
+    await page.fill("#bugdock-input", "Check the button");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => window.__RICHOS_MOCK_BUG__.calls.some(c => c.cmd === "bug_report_write"));
+    const content = await page.evaluate(() => window.__RICHOS_MOCK_BUG__.calls.find(c => c.cmd === "bug_report_write").screen.content);
+    assertEqual(content.split("\n")[0], "[Last deferred redraw: sidebar, click observed]", "finite outcome without content or identifiers");
+    assert(content.length <= 12000, "existing support limit");
+  });
+  await check("company overview and profile work list", async (page) => {
+    await page.click(".tl-rich-meta .tl-avatar");
+    await pressAcross(page, '.rich-profile-now-row[data-id="ecs"]', () => working(page));
+    await page.locator('[data-thread-id="ecs"][aria-current="true"]').first().waitFor();
+    await pressAcross(page, "#nav-label-northwind", () => page.evaluate(() => renderRail()));
+    await pressAcross(page, '#entity-view-thread-list [data-thread-id="acme"]', () => page.evaluate(() => renderEntityRows()));
+    await page.locator('[data-thread-id="acme"][aria-current="true"]').waitFor();
+  });
+  await check("work summary and a live assignment", async (page) => {
+    await page.evaluate(() => {
+      assignments = { rows: [{ id: "one", state: "running", title: "First", canStop: true }] };
+      window.stopped = [];
+      stopAssignment = id => window.stopped.push(id);
+      renderDrillChip();
+    });
+    await pressAcross(page, ".drill-chip", () => page.evaluate(() => {
+      workerCounts.active++;
+      renderDrillChip();
+    }));
+    const stop = "#slideover .assignment-stop";
+    await page.focus(stop);
+    await page.evaluate(() => renderSlideOver());
+    assert(await page.locator(stop).evaluate(b => b === document.activeElement), "keyboard focus on assignment");
+    await pressAcross(page, stop, () => page.evaluate(() => {
+      assignments.rows[0].title = "Revised";
+      renderSlideOver();
+    }));
+    await page.locator('#slideover [aria-label="Stop Revised"]').waitFor();
+    assertEqual(await page.evaluate(() => window.stopped), ["one"], "stopped exactly the displayed job once");
+  });
+  await check("worker chip and inspector disclosure", async (page) => {
+    await page.click('[data-thread-id="hiring"]');
+    const disclosure = page.locator(".tl-duration-btn:not(.tl-duration-btn--static)").first();
+    if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
+    await pressAcross(page, '[id="chip:agt_clark_1"]', () => page.evaluate(async () => {
+      await window.RichOutput.reload(); // output revision invalidates even a previously rendered turn
+      flushRender();
+    }));
+    await pressAcross(page, "#insp-chron-toggle", () => page.evaluate(() => renderInspector()));
+    assertEqual(await page.getAttribute("#insp-chron-toggle", "aria-expanded"), "true", "opened once");
+  });
+  await check("Output header, row, file toolbar and open menu", async (page) => {
+    await page.click('[data-thread-id="acme"]');
+    await page.waitForFunction(() => window.RichOutput.snapshot().count === 9);
+    const reload = () => page.evaluate(() => window.RichOutput.reload());
+    await pressAcross(page, "#out-top", reload);
+    const first = "#op-body .og:first-child .og-head + .orow-wrap";
+    await pressAcross(page, first + " .orow", reload);
+    await pressAcross(page, "#of-back", reload);
+    const more = first + ' [data-act="menu"]';
+    await page.focus(more);
+    await pressAcross(page, more, reload);
+    await page.locator("#op-menu").waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await reload();
+    assert(await page.locator("#op-menu").evaluate(menu => menu.contains(document.activeElement)), "menu retained focus");
+    await page.keyboard.press("Escape");
+    assert(await page.locator(more).evaluate(b => b === document.activeElement), "Escape returns to file action");
+  });
+  const checkedAt = Date.now();
+  const windows = [
+    { id: "five_hour", label: "Five-hour", usedPercent: 10, resetsAt: checkedAt + 7200000, durationMs: 18000000 },
+    { id: "seven_day", label: "Weekly", usedPercent: 20, resetsAt: checkedAt + 86400000, durationMs: 604800000 },
+  ];
+  const quota = { state: "fresh", checkedAt, windows, accounts: [
+    { id: "1", label: "Home", inUse: true, checkedAt, windows },
+    { id: "2", label: "Work", inUse: false, checkedAt, windows },
+  ] };
+  await check("Accounts refresh keeps the action on the correct card", async page => {
+    await page.evaluate(() => window.RichAccounts.open());
+    const remove = '.acc-card button[data-act="remove"][data-id="2"]';
+    await page.waitForSelector(remove);
+    await pressAcross(page, remove, () => page.evaluate(async () => {
+      const bridge = window.RichBridge;
+      const invoke = bridge.invoke.bind(bridge);
+      bridge.invoke = async (cmd, args) => {
+        const value = await invoke(cmd, args);
+        if (cmd === "claude_quota") value.accounts.find(a => a.id === "2").label = "Revised";
+        return value;
+      };
+      await window.RichAccounts.refresh();
+    }));
+    assertEqual(await page.textContent("#acc-remove-yes"), "Remove Revised", "current account label");
+    await page.click("#acc-remove-no");
+    assert(await page.locator(remove).evaluate(b => b === document.activeElement), "focus returned to the action");
+  }, { quota });
+  await check("Usage account actions survive the one-second timer", async page => {
+    await page.click("#set-btn");
+    await page.click("#set-techy");
+    if (await page.isVisible("#techy-scope")) await page.click("#techy-scope-confirm");
+    if (!await page.isVisible("#set-menu")) await page.click("#set-btn");
+    await page.clock.install();
+    await page.click("#set-quota-open");
+    const remove = '.quota-lane[data-id="2"] .quota-lane-remove';
+    await page.waitForSelector(remove);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    const tick = () => page.clock.runFor(1000);
+    await pressAcross(page, remove, tick);
+    await tick();
+    assert(await page.locator("#quota-remove-yes").evaluate(b => b === document.activeElement),
+      "timer kept focus on the confirmation");
+    await pressAcross(page, "#quota-remove-no", tick);
+    await tick();
+    assertEqual(await page.locator(".quota-lane").count(), 2, "Keep it retained both accounts");
+    assert(await page.locator(remove).evaluate(b => b === document.activeElement),
+      "timer kept focus on the right account");
+  }, { quota });
+  await browser.close();
+  if (run.report()) process.exitCode = 1;
+}
+
+run().catch((error) => { console.error(error); process.exitCode = 1; });

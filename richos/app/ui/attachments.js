@@ -191,7 +191,7 @@
     if (!zone || !list) return;
     const tray = trayFor(key, false);
     const items = tray ? tray.items : [];
-    list.replaceChildren(...items.map(chip));
+    window.RichRedraw.rows(list, items.map(chip), row => row.dataset.seq, () => { dirty = true; render(); });
     list.hidden = items.length === 0;
     list.setAttribute("aria-label", items.length === 1 ? "1 file attached" : items.length + " files attached");
     if (hint) {

@@ -1310,6 +1310,9 @@ body.home-open {
   background: var(--scrim);
 }
 .home-prefs-panel {
+  /* Programmatic focus starts on the dialog while its rows load.
+     Only its interactive controls draw a keyboard focus ring. */
+  outline: none;
   position: relative;
   width: min(560px, calc(100vw - 48px));
   max-height: calc(100vh - 64px);
