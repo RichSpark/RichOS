@@ -18,6 +18,8 @@ STEPS
   new-plain      --clicks (10) clicks on "New chat" beside the company. Each must show one empty
                  new chat, and the next message must be the first of a chat of its own
   new-pinned     the same with a pinned chat above, which is the one that is working
+  new-working    the same as new-plain, each click as the message is received and its chat's row turns to
+                 "Working" (0 to 0.1 s after it)
   new-technical  the same in Technical view, where a working chat's row grows a line
   others         one click each, three times, on: another chat in the list, a chat's actions, Output, a
                  file's actions in it, Settings, Add another Claude account and its Cancel and a call under
@@ -27,6 +29,7 @@ STEPS
                  conversation's scrollbar, from the strip under the conversation up into the text and on
                  the sidebar's divider. The answer must go on, on
                  screen, while the button is down
+  strip          only the third of these, three times, the button resting 5 seconds in the text
   companies      a RichBrief finding is open in a chat of the first company: a chat of the second
                  shows nothing of it, and it is still the first one's when he comes back
   marks          how long after the message was received, and after the answer ended, the row in the
@@ -64,7 +67,7 @@ from relaunch import guest, quit_app, relaunch  # noqa: E402
 
 RETURN_KEY = '36'
 ESCAPE_KEY = '53'
-STEPS = ['new-plain', 'new-pinned', 'new-technical', 'others', 'keep-alive', 'hold', 'companies', 'marks', 'escape', 'fresh']
+STEPS = ['new-plain', 'new-pinned', 'new-technical', 'others', 'keep-alive', 'hold', 'companies', 'marks', 'escape', 'fresh', 'new-working', 'strip']
 SECOND = ('harborview', 'Harborview Lamps')
 FINDING = 'The decision and your draft use different dates.'
 FINDING_WORDS = 'We agreed on March 14 for the shelf delivery.'
@@ -74,6 +77,7 @@ ON_TIME_MS = 50  # a press later than this after its moment is made and judged, 
 # screen several times within about a second (the row, the title, the files), its start at once.
 MOMENTS = [('completed', 0.0), ('prompt', 0.0), ('completed', 1.0), ('prompt', 0.1), ('completed', 0.3),
            ('prompt', 0.3), ('completed', 0.05), ('prompt', 0.6), ('completed', 0.7), ('prompt', 0.03)]
+WORKING_MOMENTS = [('prompt', d) for d in (0.0, 0.03, 0.05, 0.1)]
 
 
 def load(name, file):
@@ -387,12 +391,12 @@ class LivePressWalk(conversation.ConversationWalk):
         self.asked = getattr(self, 'asked', 10) + 1
         return 'What is %d plus %d? Just the number.' % (self.asked, self.asked)
 
-    def new_chats(self, kind, pinned=None):
+    def new_chats(self, kind, pinned=None, moments=MOMENTS):
         self.aim = self.steady(pinned) if pinned else 0
         self.open_new()
         counted, tries = 0, 0
         while counted < self.a.clicks:
-            on, delay = MOMENTS[counted % len(MOMENTS)]
+            on, delay = moments[counted % len(moments)]
             tries += 1
             if tries > self.a.clicks + 8:
                 raise StepFailed('%d of %d clicks on time in %d tries' % (counted, self.a.clicks, tries - 1))
@@ -422,6 +426,9 @@ class LivePressWalk(conversation.ConversationWalk):
 
     def new_plain(self):
         self.new_chats('plain')
+
+    def new_working(self):
+        self.new_chats('working', moments=WORKING_MOMENTS)
 
     def new_pinned(self):
         self.open_new()
@@ -613,13 +620,13 @@ class LivePressWalk(conversation.ConversationWalk):
                   and not (log['y'] + log['h'] <= n['y'] and len(str(n.get('value') or '')) < 40)]  # not the words under it
         return {'top': min(n['y'] for n in inside), 'bottom': max(n['y'] + n['h'] for n in inside), 'edge': log['y'] + log['h']}
 
-    def held(self, label, points, took_effect):
-        """The button held for 7 seconds over POINTS while an answer arrives: the conversation must grow
+    def held(self, label, points, took_effect, rest=7):
+        """The button held for REST seconds over POINTS while an answer arrives: the conversation must grow
         meanwhile, and TOOK_EFFECT(row) must say that the drag did what such a drag does."""
         sent, text = self.clock(), self.long('the history of street lamps') + ' Make it 900 words this time.'
         self.send(text)
         was = self.value('--title', 'Left navigation width')
-        out = self.arm(points(), 'text', 0.3, '--nth', 15, '--rest', 7, message=text, since=sent)
+        out = self.arm(points(), 'text', 0.3, '--nth', 15, '--rest', rest, message=text, since=sent)
         ahead, seen, end = self.clock() - time.time() * 1000, [], time.monotonic() + self.a.within
         while time.monotonic() < end and '"down_ms"' not in guest(self.vm, 'cat %s.json' % out):
             began = time.time() * 1000 + ahead
@@ -651,6 +658,18 @@ class LivePressWalk(conversation.ConversationWalk):
                 self.problems.append('held-%s: %s' % (label, what))
         return row
 
+    def bottom(self):
+        log = self.nodes('--subrole', 'AXApplicationLog', '--first')[0]
+        return round(log['y'] + log['h'])
+
+    def strip(self):
+        self.open_new()
+        self.told(self.long('why shelves bend'))
+        self.told(self.long('why shelves bend'))
+        for n in range(1, 4):
+            self.held('strip-%d' % n, lambda: [(1420, self.bottom() + 14), (900, self.bottom() - 120)],
+                      lambda row: (row['pictures']['selected_pixels'] or 0) > 10000, rest=5)
+
     def hold(self):
         self.open_new()
         self.told(self.long('why shelves bend'))
@@ -658,9 +677,7 @@ class LivePressWalk(conversation.ConversationWalk):
         marked = lambda row: (row['pictures']['selected_pixels'] or 0) > 10000  # noqa: E731
         self.held('selection', lambda: [(650, 420), (1150, 470)], marked)
 
-        def bottom():
-            log = self.nodes('--subrole', 'AXApplicationLog', '--first')[0]
-            return round(log['y'] + log['h'])
+        bottom = self.bottom
         # At the end of a conversation the scrollbar's handle reaches the lower edge.
         self.held('scrollbar', lambda: [(1533, bottom() - 14), (1533, bottom() - 160)],
                   lambda row: row['while_held'] and row['while_held'][0]['bottom'] > row['while_held'][0]['edge'] + 100)
@@ -855,7 +872,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('vm')
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--steps', default=','.join(STEPS))
+    p.add_argument('--steps', default=','.join(STEPS[:10]))
     p.add_argument('--company', default='Acme')
     p.add_argument('--model', choices=('opus', 'fable'), help='chosen for Rich and the team in Settings before the first message')
     p.add_argument('--clicks', type=int, default=10)

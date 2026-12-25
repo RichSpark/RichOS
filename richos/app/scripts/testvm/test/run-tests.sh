@@ -2163,6 +2163,10 @@ t "live-press-walk, turn-press and glance-pointer-walk: a press waits for its mo
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/live-press-walk.test.py" >"$TMP/live-press-walk.log" 2>&1; ok $? "$(cat "$TMP/live-press-walk.log")"
 t_done
 
+t "one-answer-walk: each refusal of a plan, when a conversation is over, and the clicks as a row turns to Working"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/one-answer-walk.test.py" >"$TMP/one-answer-walk.log" 2>&1; ok $? "$(cat "$TMP/one-answer-walk.log")"
+t_done
+
 t "second-display: it compiles, each refusal with a sentence, and no display added outside a virtual machine"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/second-display.test.py" >"$TMP/second-display.log" 2>&1; ok $? "$(cat "$TMP/second-display.log")"
 t_done

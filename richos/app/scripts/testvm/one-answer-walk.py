@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""one-answer-walk.py - how often is each message answered, and by whom, on the real app?
+
+Run by run-walk.py, which holds one guest slot for this run only, boots the guest, runs this and
+removes the clone (it passes the owned VM name as the first argument):
+
+  run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE_TAR --report REPORT.json -- \\
+      one-answer-walk.py --out DIR --model opus [--sums 20] [--plan plan.json] [--file F ...] [--dark]
+
+--sums N opens N new conversations, each with one sum of its own ("What is 11 plus 11? Just the number."),
+and keeps each on screen for --watch seconds (40) after its answer: long enough for a second one.
+
+--plan is a JSON list of conversations, each new, run in order:
+  {"name": "freight", "say": ["Compare ...", "What is 14 plus 14? Just the number."], "work": true}
+  say    the messages. The first goes into the new conversation, each further one as soon as the app
+         has received the one before, whether or not Rich is still answering
+  work   true: the team's result is waited for, up to --within seconds (900): a report has come back, no turn is
+         open and no line about running work is on screen, for --watch seconds on end. Without any
+         report the walk goes on once that was so for 90 seconds, and says so. false: as with a sum
+`one-answer-walk.py --check FILE` checks a plan without a guest. --file puts a file into the company's folder first.
+
+Nothing is judged by this walk but the sums and that every message was answered. The rest is read by
+a person: OUT/answers.txt and OUT/answers.json (qa/answer-owners.py: each message with its routing
+record, each answer with its seconds, model and tools), one picture per conversation, OUT/company/
+(the company's folder afterwards, with what the team saved), the ledger and Claude's own records.
+
+Exit 0 only when every message was answered, every sum exactly once and no other model answered.
+Added with the nightly 179 walk.
+"""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import app_model  # noqa: E402
+from relaunch import guest, quit_app  # noqa: E402
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+live = load('live_press_walk', HERE / 'live-press-walk.py')
+owners = load('answer_owners', HERE.parent / 'qa' / 'answer-owners.py')
+conversation, adopt_walk, StepFailed, ERRORS = live.conversation, live.adopt_walk, live.StepFailed, live.ERRORS
+CHIP = '. Open the work summary.'  # how the line about running work ends (ui/main.js renderDrillChip)
+NO_REPORT_S = 90
+
+
+def plan_problems(path):
+    """Every reason the plan cannot be walked, as sentences; [] when it can."""
+    try:
+        plan = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        return ['%s: cannot be read as JSON (%s)' % (path, exc)]
+    if not isinstance(plan, list) or not plan:
+        return ['%s: must be a non-empty JSON list of conversations' % path]
+    bad, names = [], set()
+    for n, item in enumerate(plan, 1):
+        if not isinstance(item, dict) or set(item) != {'name', 'say', 'work'}:
+            bad.append('conversation %d: takes exactly name, say and work' % n)
+            continue
+        if not isinstance(item['name'], str) or not item['name'].replace('-', '').isalnum() or item['name'] in names:
+            bad.append('conversation %d: "name" must be letters, digits and dashes, and its own' % n)
+        else:
+            names.add(item['name'])
+        if not isinstance(item['say'], list) or not item['say'] or not all(isinstance(s, str) and s.strip() for s in item['say']):
+            bad.append('conversation %d: "say" must be a non-empty list of messages' % n)
+        elif len({s.strip() for s in item['say']}) != len(item['say']):
+            bad.append('conversation %d: the same words twice cannot be told apart' % n)
+        if not isinstance(item['work'], bool):
+            bad.append('conversation %d: "work" must be true or false' % n)
+    return bad
+
+
+def settled(quiet_s, reported, work, watch):
+    """Whether a conversation that has been quiet for QUIET_S seconds is over."""
+    return quiet_s >= (watch if reported or not work else max(watch, NO_REPORT_S))
+
+
+class OneAnswerWalk(live.LivePressWalk):
+    def reports(self, thread):
+        """How many reports from the team have been answered in THREAD."""
+        rows = self.ledger_rows()
+        return sum(r.get('event') == 'PromptReceived' and r.get('thread_id') == thread and r.get('source') == 'agent'
+                   and bool(conversation.turn_record(rows, r['turn_id'])['reply'].strip()) for r in rows)
+
+    def busy(self):
+        rows = self.ledger_rows()
+        notices = conversation.notice_turns(rows)
+        return any(t['open'] and tid not in notices for tid, t in conversation.turn_states(rows).items()) or \
+            self.shown('--title', CHIP, '--contains')
+
+    def talk(self, name, messages, work):
+        self.open_new()
+        turns = []
+        for text in messages:
+            sent = self.clock()
+            self.send(text)
+            turn = self.until(lambda: conversation.find_turn(self.ledger_rows(), 'say', text, sent), 30)
+            if not turn:
+                raise StepFailed('"%s" was never received' % text)
+            turns.append(turn)
+        thread = conversation.thread_of(self.ledger_rows(), turns[0])
+        began = quiet = time.monotonic()
+        while True:
+            time.sleep(2)
+            now = time.monotonic()
+            if self.busy():
+                quiet = now
+            if settled(now - quiet, work and self.reports(thread), work, self.a.watch):
+                break
+            if now - began > self.a.within + self.a.watch:
+                self.problems.append('%s: still working after %d s' % (name, now - began))
+                break
+        self.shot(name + '.png')
+        rows = self.ledger_rows()
+        for text, turn in zip(messages, turns):
+            record = conversation.turn_record(rows, turn)
+            if record['state'] != 'completed' or not record['reply'].strip():
+                self.problems.append('%s: "%s" was not answered (%s)' % (name, text, record['state']))
+        reports = self.reports(thread)
+        if work and not reports:
+            print('%s: no report from the team came back' % name, flush=True)
+        self.records.append({'name': name, 'thread': thread, 'turns': turns, 'reports': reports, 'watched_s': round(time.monotonic() - began, 1)})
+        print('%s: %d messages, %d reports, %d s' % (name, len(messages), reports, time.monotonic() - began), flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('vm', nargs='?')
+    p.add_argument('--out', type=Path)
+    p.add_argument('--sums', type=int, default=0)
+    p.add_argument('--plan', type=Path)
+    p.add_argument('--file', type=Path, action='append', default=[])
+    p.add_argument('--company', default='Acme')
+    p.add_argument('--model', choices=('opus', 'fable'))
+    p.add_argument('--watch', type=float, default=40)
+    p.add_argument('--within', type=float, default=900)
+    p.add_argument('--dark', action='store_true')
+    p.add_argument('--check', type=Path, metavar='FILE')
+    a = p.parse_args()
+    bad = plan_problems(a.check or a.plan) if a.check or a.plan else []
+    if a.check:
+        print('\n'.join(bad) or 'ok')
+        return 1 if bad else 0
+    bad += ['--file %s: no such file' % f for f in a.file if not f.is_file()]
+    if not (a.vm and a.out and (a.sums > 0 or a.plan)):
+        bad.append('the VM name (run-walk.py gives it), --out and --sums or --plan are required')
+    if bad:
+        p.error('; '.join(bad))
+    a.memory, a.press_grace = False, 20
+    walk, ok = OneAnswerWalk(a), True
+    try:
+        walk.setup()
+        if walk.present('Not now'):
+            walk.press('Not now')
+        for f in a.file:
+            adopt_walk.command([HERE / 'guest.sh', a.vm, '--push', f, walk.company + '/' + f.name], 120)
+        if a.dark:
+            walk.dark()
+        if a.model:
+            print('model: %s' % json.dumps(app_model.choose(walk, a.model, walk.reopen)), flush=True)
+        talks = [('sum-%02d' % n, [walk.sum()], False) for n in range(1, a.sums + 1)]
+        talks += [(i['name'], i['say'], i['work']) for i in (json.loads(a.plan.read_text()) if a.plan else [])]
+        for name, messages, work in talks:
+            try:
+                walk.talk(name, messages, work)
+            except ERRORS as exc:
+                walk.problems.append('%s stopped: %s' % (name, str(exc)[-900:]))
+                walk.shot('stopped-%s.png' % name)
+    except ERRORS as exc:
+        walk.problems.append('setup: ' + str(exc)[-900:])
+    finally:
+        (a.out / 'records.json').write_text(json.dumps(walk.records, indent=2) + '\n')
+        walk.pull()
+        done = subprocess.run([str(HERE / 'guest.sh'), a.vm, '--pull', walk.company, str(a.out / 'company')], capture_output=True, text=True, timeout=300)
+        if done.returncode:
+            walk.problems.append('the company folder could not be copied: ' + (done.stderr or done.stdout)[-300:])
+        print("company folder: " + guest(a.vm, 'cd %s && find . -type f -not -path "./.git/*" | sort' % shlex.quote(walk.company)).replace('\n', ' '), flush=True)
+        if a.model:
+            found, why = app_model.problem(a.out / 'native-projects', a.model)
+            print('replies by model: ' + json.dumps(found) + (' - NOT RIGHT: ' + why if why else ''), flush=True)
+            ok = not why
+        reader = [sys.executable, '-B', str(HERE.parent / 'qa' / 'answer-owners.py'), str(a.out)]
+        for extra, name in ((['--json'], 'answers.json'), ([], 'answers.txt')):
+            (a.out / name).write_text(subprocess.run(reader + extra, capture_output=True, text=True).stdout)
+        if a.sums:
+            said = subprocess.run(reader + ['--sums'], capture_output=True, text=True)
+            print((said.stdout + said.stderr).strip(), flush=True)
+            ok = ok and not said.returncode
+        try:
+            quit_app(a.vm)
+            print('RichOS quit', flush=True)
+        except ERRORS as exc:
+            walk.problems.append('RichOS could not be quit: ' + str(exc)[-300:])
+    for why in walk.problems:
+        print('PROBLEM ' + why, flush=True)
+    ok = ok and not walk.problems
+    print('exit %d' % (0 if ok else 1), flush=True)
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
