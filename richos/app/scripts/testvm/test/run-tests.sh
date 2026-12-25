@@ -2159,6 +2159,10 @@ t "hid-move: a move as a hardware mouse reports it (reports at a rate, deltas ad
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/hid-move.test.py" >"$TMP/hid-move.log" 2>&1; ok $? "$(cat "$TMP/hid-move.log")"
 t_done
 
+t "live-press-walk, turn-press and glance-pointer-walk: a press waits for its moment in the ledger, one new chat and a chat of its own are told apart, the guide lines are found, and nothing is pressed or pictured outside a virtual machine"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/live-press-walk.test.py" >"$TMP/live-press-walk.log" 2>&1; ok $? "$(cat "$TMP/live-press-walk.log")"
+t_done
+
 t "second-display: it compiles, each refusal with a sentence, and no display added outside a virtual machine"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/second-display.test.py" >"$TMP/second-display.log" 2>&1; ok $? "$(cat "$TMP/second-display.log")"
 t_done

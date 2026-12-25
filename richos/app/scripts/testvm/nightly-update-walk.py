@@ -90,6 +90,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -357,7 +358,22 @@ done
         return row
 
     def serve(self):
-        return self.up.serve()
+        # macOS may ask about this walk's own Python server the moment it is first used, and holds the
+        # request until it is answered (nightly 178 walk): it is answered while the server starts.
+        answered, server = threading.Event(), {}
+
+        def start():
+            try:
+                server['row'] = self.up.serve()
+            except Exception as exc:  # noqa: BLE001 - raised below, in the step's own thread
+                server['failed'] = exc
+            answered.set()
+        threading.Thread(target=start, daemon=True).start()
+        while not answered.wait(3):
+            conversation.ConversationWalk.allow_local_network(self)
+        if 'failed' in server:
+            raise server['failed']
+        return server['row']
 
     def open_app(self):
         # A blank RICHOS_ENGINE_DIR is unset to the app: the installed engine is the user's own.
