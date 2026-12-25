@@ -2677,14 +2677,18 @@ impl Spine {
         // Publish the running turn to the shared control. A MIRROR of `turn_in_progress`,
         // written at the same instant and from the same durable fact — never inferred from
         // activity or from silence (continuity §5.2).
-        if control.active_turn().is_none() {control.begin_turn(ActiveTurn {
+        let active = control.active_turn();
+        if active.is_none() {control.begin_turn(ActiveTurn {
             turn_id: turn_id.to_string(),
             thread_id: thread_id.to_string(),
             entity_id: Some(binding.entity_id().clone()),
             started_at: self.ledger.turn(turn_id).and_then(|t| t.started_at),
         });}
 
-        let report = self.ledger.turn(turn_id).is_some_and(|turn| turn.stu_report());
+        // A provider can fold this input into another answer and route all the
+        // prose to the latest input. Never hide a potentially shared reply.
+        let report = active.is_none_or(|other| other.turn_id == turn_id)
+            && self.ledger.turn(turn_id).is_some_and(|turn| turn.stu_report());
         if !report { self.announce_turn(binding, turn_id); }
 
         // A turn the CEO never sees (re-prime injection, the rotation handoff summary)

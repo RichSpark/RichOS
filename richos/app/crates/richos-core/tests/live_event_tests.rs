@@ -1419,7 +1419,7 @@ fn stu_report_hidden_only_on_richs_successful_scoped_already_given_link() {
         }
     }
 
-    for case in ["repeat", "empty", "new", "error", "wrong-turn", "unrelated", "file", "output", "failed", "user", "nested", "no-answer", "unfinished"] {
+    for case in ["repeat", "empty", "new", "error", "wrong-turn", "unrelated", "file", "output", "failed", "user", "nested", "no-answer", "unfinished", "folded"] {
         let (path, ledger) = tmp_ledger(case);
         let mut spine = support::spine(ledger);
         let thread = spine.create_thread("General", &femcboost()).unwrap();
@@ -1441,6 +1441,11 @@ fn stu_report_hidden_only_on_richs_successful_scoped_already_given_link() {
         let mut message = json!({"from":"stu","text":"28","instruction":null});
         if case=="file" { message["files"]=json!(["answer.pdf"]); }
         if case=="failed" { message["failed"]=json!(true); }
+        if case == "folded" {
+            spine.turn_control().begin_turn(richos_core::steering::ActiveTurn {
+                turn_id: "another-input".into(), thread_id: thread.clone(), entity_id: Some(femcboost()), started_at: None,
+            });
+        }
         let source = if case=="user" {Source::Text} else {Source::Agent};
         let report = spine.submit_prompt(&message.to_string(), source).unwrap();
         let reopened = Ledger::open(&path).unwrap();
