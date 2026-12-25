@@ -267,6 +267,8 @@ window.RichBug = (function () {
     if (line) lines.push(line);
     // Keep the last collision separate from the screen words and within
     // the same bounded, private review input. No history or content log.
+    var launchSend = host?.launchSend?.();
+    if (launchSend) lines.unshift("[Launch send: " + launchSend + "]");
     var deferred = window.RichRedraw?.lastDeferredPress();
     if (deferred) lines.unshift("[Last deferred redraw: " + deferred + "]");
     return lines.join("\n").slice(0, SCREEN_MAX);

@@ -213,7 +213,7 @@
     const next = document.querySelector(".attach-chip .attach-remove:not([disabled])");
     (next || el("input")).focus();
     if (item.id) {
-      bridge.invoke("discard_attachment", { draftId: tray.draftId, attachmentId: item.id }).catch(() => {
+      bridge.invoke("discard_attachment", { draftId: item.draftId, attachmentId: item.id }).catch(() => {
         // Not his problem: the file was never sent, and the desk's seven-day sweep takes it.
       });
     }
@@ -224,6 +224,7 @@
       note(item.name + ": " + TOO_MANY);
       return false;
     }
+    item.draftId = tray.draftId;
     tray.items.push(item);
     changed();
     return true;
@@ -439,24 +440,41 @@
       const tray = trayFor(composerKey(), false);
       return !!tray && tray.items.length > 0;
     },
+    // A Send made before launch resolves takes the whole staging folder with it. The
+    // next drop must get a fresh folder (committing a draft removes that folder).
+    // On cancellation, put those items back alongside any newer files, in drop order.
+    move(from, to) {
+      const tray = trays.get(from);
+      if (!tray || from === to) return;
+      trays.delete(from);
+      const target = trays.get(to);
+      if (target) {
+        target.items = target.items.concat(tray.items).sort((a, b) => a.seq - b.seq);
+      } else {
+        tray.key = to;
+        trays.set(to, tray);
+      }
+      changed();
+    },
     /// What Send needs: the tray for the composer on screen, or null when it holds nothing.
     forSend() {
       const tray = trayFor(composerKey(), false);
       if (!tray || !tray.items.length) return null;
       return {
         key: tray.key,
-        draftId: tray.draftId,
+        drafts: [...new Set(tray.items.map(i => i.draftId))],
         busy: tray.items.some((i) => i.state !== "ready"),
         names: tray.items.map((i) => i.name),
-        attachments: tray.items.filter((i) => i.state === "ready").map((i) => ({ id: i.id, sha256: i.sha256 })),
+        attachments: tray.items.filter((i) => i.state === "ready").map((i) => ({ id: i.id, sha256: i.sha256, draftId: i.draftId })),
       };
     },
     /// Send committed these files: the tray empties and the next message gets a new folder.
-    sent(key) {
+    sent(key, draftId) {
       const tray = trays.get(key);
       if (!tray) return;
-      tray.items.forEach(releaseThumb);
-      trays.delete(key);
+      tray.items.filter(i => i.draftId === draftId).forEach(releaseThumb);
+      tray.items = tray.items.filter(i => i.draftId !== draftId);
+      if (!tray.items.length) trays.delete(key);
       clearNote();
       changed();
     },

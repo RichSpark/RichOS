@@ -283,6 +283,10 @@ module.exports = [
   {"s":"Enable automatic cleanup first.","c":"NOT-RENDERED","why":"The settings command rejects enabling learning while automatic cleanup is off. The settings handler shows its own save failure message."},
   {"s":"The saved spellings changed. Reopen settings.","c":"NOT-RENDERED","why":"The settings command rejects a stale Forget request. The settings handler catches the error and shows its own save failure message."},
   {"s":"You are a text normalizer for speech-to-text transcripts. The input begins with a control line specifying the styling, structure and context settings; clean the transcript to match those settings and output only the cleaned text.","c":"NOT-RENDERED","why":"Instruction sent to the local speech text formatter. It is never displayed."},
+  // Private launch diagnostics collected by Bust a bug.
+  { s: "waiting for startup", c: "NOT-RENDERED", why: "The launch snapshot records that Send preceded the startup decision." },
+  { s: "waiting for company", c: "NOT-RENDERED", why: "The snapshot records a pending company choice. The picker itself holds the controls." },
+  { s: "returned to composer", c: "NOT-RENDERED", why: "The snapshot records withdrawal. The composer displays the cancellation line separately." },
   // The document search test module builds a temporary index and checks its results.
   {"s":"Apple's sentence embedding for 'en' is not available on this Mac.","c":"NOT-RENDERED","why":"Error returned by the stand-in embedding loader in document search tests."},
   {"s":"Malachite replacement note.","c":"NOT-RENDERED","why":"Replacement document in a temporary search test folder."},

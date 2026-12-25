@@ -1044,6 +1044,163 @@ async function main() {
     });
   }
 
+  // Pause the launch before it chooses a destination, independently of machine speed.
+  // A company with existing chats has no active thread on a fresh process launch.
+  for (const scenario of ["sole", "pick", "cancel", "restore", "creating", "wrong company", "hand choice", "after"]) {
+    await run.check("first Send on relaunch: " + scenario, async () => {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      try {
+        await page.addInitScript((mode) => {
+          window.__RICHOS_MOCK_PRESET__ = { memory: "ready", chosenEntity: "harbor" };
+          window.__RICHOS_LAUNCH__ = Object.freeze({ kind: "fresh", ordinal: 2 });
+          const log = window.launchLog = { creates: [], sends: [], files: [] };
+          const boot = new Promise(resolve => { window.finishBoot = resolve; });
+          const creating = new Promise(resolve => { window.finishCreate = resolve; });
+          let bridge;
+          Object.defineProperty(window, "RichBridge", {
+            configurable: true,
+            get: () => bridge,
+            set(v) {
+              bridge = v;
+              const invoke = v.invoke.bind(v);
+              v.invoke = async (cmd, args) => {
+                if (cmd === "memory_status") await boot;
+                if (cmd === "create_thread_in" && mode === "wrong company") {
+                  log.creates.push(args.entityId);
+                  return "general"; // Harbor, although the user chose Northwind
+                }
+                if (cmd === "active_thread" && mode !== "restore" && !log.creates.length) return null;
+                if (cmd === "create_thread_in") {
+                  log.creates.push(args.entityId);
+                  if (mode === "creating") await creating;
+                }
+                if (cmd === "commit_attachments") log.files.push(args.threadId);
+                if (cmd === "send_message") log.sends.push([args.threadId, args.text]);
+                const out = await invoke(cmd, args);
+                if (cmd === "navigation_tree") {
+                  if (mode !== "restore" && !log.creates.length) out.active = null;
+                  if (["sole", "creating", "after"].includes(mode)) out.groups = out.groups.filter(g => g.entity.id === "harbor");
+                }
+                if (cmd === "create_thread_in") log.created = out;
+                return out;
+              };
+            },
+          });
+        }, scenario);
+        await page.goto(APP);
+        await leaveSplash(page);
+        await page.waitForSelector("#home-enter");
+        await page.keyboard.press("Enter");
+        await page.waitForSelector("#input");
+        const submit = async (text, file) => {
+          await page.fill("#input", text);
+          if (file) {
+            await page.evaluate(name => window.__RICHOS_MOCK__.dropFiles([
+              { name, bytes: [37, 80, 68, 70, 45, 49, 46, 55, 10, 37, 226, 227, 207, 211, 10] },
+            ]), file);
+            await page.waitForFunction(() => {
+              const tray = window.RichAttachments.forSend();
+              return tray && !tray.busy;
+            });
+          }
+          if (scenario === "sole" && text === "first") await page.click("#send");
+          else await page.keyboard.press("Enter");
+        };
+        const log = () => page.evaluate(() => window.launchLog);
+        const release = () => page.evaluate(() => window.finishBoot());
+        if (scenario === "after") {
+          await release();
+          await page.waitForSelector("#entity-view");
+        }
+        const files = ["restore", "creating", "cancel"].includes(scenario);
+        await submit("first", files && "first.pdf");
+        if (scenario !== "after") {
+          if (scenario === "creating") {
+            await release();
+            await page.waitForFunction(() => launchLog.creates.length || document.querySelector("#input").value === "first");
+            assertEqual((await log()).creates, ["harbor"], "one new chat is opening");
+          }
+          await submit("second", files && "second.pdf");
+          await page.fill("#input", "still typing");
+          assertEqual((await log()).sends, [], "nothing went out before a destination was ready");
+          if (scenario === "hand choice") {
+            await page.click("#rail-new-thread");
+            await page.click('#new-chat-menu .m-item[data-company="northwind"]');
+          }
+          await release();
+        }
+        if (["pick", "cancel", "wrong company"].includes(scenario)) {
+          await page.waitForSelector("#entity-picker");
+          assertEqual((await log()).creates, [], "no guess from the saved company");
+          assertEqual(await page.inputValue("#input"), "still typing", "held words stay out of the draft");
+          await page.waitForSelector(".wait-head");
+          assertEqual(await page.locator(".wait-head").innerText(), "Sending your message", "waiting is visible");
+          assertEqual(await page.locator(".tl-user-text").count(), 2, "both messages visible behind the question");
+          if (scenario === "cancel") {
+            await page.keyboard.press("Escape");
+            assertEqual(await page.inputValue("#input"), "first\n\nsecond\n\nstill typing", "cancel returns all words");
+            await page.waitForSelector("text=Canceled. Nothing was sent.");
+            assertEqual(await page.locator(".tl-user-text").count(), 0, "no false sent bubbles");
+            assertEqual(await page.evaluate(() => window.RichAttachments.forSend().names), ["first.pdf", "second.pdf"], "files returned");
+            assertEqual(await log(), { creates: [], sends: [], files: [] }, "cancel sent nothing");
+            await page.keyboard.press("Enter");
+            await page.waitForSelector("#entity-picker");
+            assertEqual((await log()).sends, [], "retry still needs a company");
+            await page.click('#entity-picker [data-company="northwind"]');
+            await page.waitForFunction(() => launchLog.sends.length);
+            const retry = await log();
+            assertEqual(retry.creates, ["northwind"], "retry went only to the chosen company");
+            assertEqual(retry.sends.length, 1, "one explicit retry");
+            assertEqual(retry.files, [retry.created, retry.created], "both staging folders followed the retry");
+            const [id, body] = retry.sends[0];
+            assert(id === retry.created && body.startsWith("first\n\nsecond\n\nstill typing") &&
+              body.includes("first.pdf") && body.includes("second.pdf"), "retry carried all words and files");
+            return "Escape restored both messages and their files before an explicit retry";
+          }
+          await page.click('#entity-picker [data-company="northwind"]');
+          if (scenario === "wrong company") {
+            await page.waitForSelector("#composer-blocked");
+            assertEqual((await log()).sends, [], "a mismatched row never receives the launch queue");
+            assertEqual(await page.inputValue("#input"), "first\n\nsecond\n\nstill typing", "failure returned the words");
+            return "refused a chat bound to a different company";
+          }
+        }
+        await page.evaluate(() => window.finishCreate());
+        const count = scenario === "after" ? 1 : 2;
+        await page.waitForFunction(n => launchLog.sends.length >= n || document.querySelector("#input").value.startsWith("first"), count);
+        const result = await log();
+        const thread = scenario === "restore" ? "general" : result.created;
+        assertEqual(result.creates, scenario === "restore" ? [] : [["pick", "hand choice"].includes(scenario) ? "northwind" : "harbor"], "only the intended chat created");
+        assert(thread, "a real thread");
+        assertEqual(result.sends.map(([id, text]) => [id, text.split("\n")[0]]),
+          ["first", "second"].slice(0, count).map(text => [thread, text]), "sent once each in order");
+        if (files) {
+          assertEqual(result.files, [thread, thread], "files committed to the chosen chat");
+          for (const [i, name] of ["first.pdf", "second.pdf"].entries()) {
+            assert(result.sends[i][1].includes(name) && !result.sends[1-i][1].includes(name), "each Send owns its files");
+          }
+        }
+        assertEqual(await page.inputValue("#input"), count === 2 ? "still typing" : "", "later typing survived");
+        if (scenario === "sole") {
+          await page.waitForFunction(() => launchSendStatus === "sent");
+          await page.click("#set-btn");
+          await page.click("#bug-btn");
+          await page.fill("#bugdock-input", "Check my launch");
+          await page.keyboard.press("Enter");
+          await page.waitForFunction(() => window.__RICHOS_MOCK_BUG__.calls.some(c => c.cmd === "bug_report_write"));
+          const content = await page.evaluate(() => window.__RICHOS_MOCK_BUG__.calls.find(c => c.cmd === "bug_report_write").screen.content);
+          assert(content.split("\n").includes("[Launch send: sent]") && content.length <= 12000, "bounded launch outcome in private support snapshot");
+        }
+        assertEqual(errors, [], "no page errors");
+        return "delivered to " + thread;
+      } finally {
+        await page.close();
+      }
+    });
+  }
+
   await browser.close();
   process.exitCode = run.report() > 0 ? 1 : 0;
 }

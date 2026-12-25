@@ -476,9 +476,15 @@ const liveStatus = new Map();
 // screen.
 let activeThreadId = null;
 /// Every Send pressed while `init()` had not yet opened any conversation, in the order he pressed
-/// them — `{ text, at, id }`, `id` its bubble — sent in that order by `openThread` as it starts
+/// them, each with its own bubble, authorship and files. Sent by `openThread` as it starts
 /// opening one (`send()`'s launch hold). Empty when none waits.
 let launchSendsHeld = [];
+let launchCreating = null;
+let launchNeedsCompany = false;
+// One finite status for the private Bust a bug screen snapshot. No message,
+// file, company or conversation identifiers.
+let launchSendStatus = null;
+const LAUNCH_TRAY = "launch:composer";
 /// **HELD SENDS GO TO RICH IN LINE, one after another.** Tauri runs every command as its own task
 /// on a multi-threaded runtime (`crates/richos-command/src/lib.rs`), so two `send_message` calls
 /// issued together race each other to the intake log, and nightly 69 lost that race: the
@@ -489,7 +495,7 @@ let launchSendsHeld = [];
 /// `sendWaitingForAcceptance` is the one call in flight, `{ threadId, leave }`.
 let sendLine = null;
 let sendWaitingForAcceptance = null;
-/// `init()` has made its landing decision; from here no Send is held (`send()`).
+/// The initial lookup is done. A picker or thread creation can still be outstanding.
 let launchLanded = false;
 let voiceMode = false;
 /// **CAN THIS MACHINE TURN SPEECH INTO WORDS?** Read once at launch from `voice_readiness`.
@@ -1470,6 +1476,12 @@ function showEntityView(entityId, mode) {
   companyQuestionWaits = false;
   closeAnsweredThreadQuestion();
   leaveRailPage();
+  if (launchCreating) parkLaunchDraft();
+  if (launchSendsHeld.length) {
+    startLaunchChat(entityId);
+    return;
+  }
+  launchNeedsCompany = false;
   stashThreadViewState(ENTITY_DRAFT_PREFIX + entityId);
   viewEntityId = entityId;
   viewEntityMode = mode;
@@ -1640,6 +1652,9 @@ window.RichCompanyOnScreen = companyOnScreen;
 /// restore emptied the box and his first sentence was gone before he pressed Send. They were
 /// addressed to no company, so they go to the first thing he lands on, after any draft it kept.
 function stashThreadViewState(destination) {
+  if (destination && !activeThreadId && mainView === "conversation" && window.RichAttachments) {
+    window.RichAttachments.move(LAUNCH_TRAY, destination);
+  }
   if ((mainView === "conversation" || mainView === "opening") && activeThreadId) {
     drafts.set(activeThreadId, inputEl.value);
     if (mainView === "conversation") scrollTops.set(activeThreadId, conversationEl.scrollTop);
@@ -1713,7 +1728,10 @@ async function openThread(threadId, opts) {
   // THE RESTORE NEVER OVERWRITES A CHOICE, and it is checked here as well as at the call site
   // so that a future second caller of the restore path inherits the rule rather than having to
   // remember it.
-  if (opts.restore && handNavigations > 0) return;
+  if (opts.restore && !nothingChosen()) return;
+  if (launchCreating) parkLaunchDraft();
+  if (!row.entity_id && launchSendsHeld.length) cancelLaunchSends();
+  launchNeedsCompany = false;
   // Counted BEFORE the "already there" return below: pressing the row you are on is still a
   // statement of where you want to be, and the restore has nothing to add to it.
   if (!opts.restore) handNavigations++;
@@ -1835,8 +1853,9 @@ async function openThread(threadId, opts) {
   // each bubble is on screen at once.
   // Exactly the words at each press; whatever he has typed since stays in the box.
   const heldSends = launchSendsHeld;
+  if (heldSends.length) launchSendStatus = "opening chat";
   launchSendsHeld = [];
-  for (const held of heldSends) send(held.text, { inLine: true });
+  for (const held of heldSends) send(held.text, { inLine: true, held });
   try {
     await switchThreadInOrder(threadId);
   } catch (e) {
@@ -1952,7 +1971,9 @@ async function openThread(threadId, opts) {
 /// view: §21 says "Never default to the last entity", and one keystroke is a cheap price
 /// for never filing the CEO's first sentence somewhere he did not choose.
 function startNewThreadFlow() {
-  openEntityPicker((entityId) => showEntityView(entityId, "new"));
+  if (!activeThreadId && !draftEntityId) launchNeedsCompany = true;
+  if (launchSendsHeld.length) launchSendStatus = "waiting for company";
+  openEntityPicker((entityId) => showEntityView(entityId, "new"), { onCancel: cancelLaunchSends });
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3020,7 +3041,66 @@ const pendingSends = new Map();
 
 function visiblePendingSend() {
   return [...pendingSends.values()].find((request) => !request.turnId &&
-    (request.model === timelineModel || request.threadId && request.threadId === activeThreadId));
+    (request.model === timelineModel || request.threadId && request.threadId === activeThreadId))
+    || launchSendsHeld[0];
+}
+
+// Only the company the picker returned (including its sole-company shortcut) or
+// an explicit company navigation can start this chat. Keep the launch composer
+// alive throughout creation so another Return joins the same ordered queue.
+async function startLaunchChat(entityId) {
+  const first = launchSendsHeld[0];
+  launchCreating = { entityId, first };
+  launchSendStatus = "creating chat";
+  let id;
+  try {
+    id = await Bridge.invoke("create_thread_in", {
+      entityId,
+      title: provisionalTitle(first.text || first.files.names[0]),
+    });
+  } catch (_) {
+    // No verified destination. Never fall back to the active company.
+  }
+  if (launchCreating?.first !== first) return;
+  if (id) await refreshNavigation();
+  if (launchCreating?.first !== first) return;
+  launchCreating = null;
+  if (id && threadRow(id)?.entity_id === entityId) {
+    await openThread(id);
+    return;
+  }
+  cancelLaunchSends();
+  showEntityView(entityId, "new");
+  composerBlockedEl.textContent = "I couldn't start that thread just now. Your words are still in the box below. Press Send to try again.";
+  composerBlockedEl.hidden = false;
+}
+
+// A different navigation during creation must never inherit this company's
+// queue, even as a draft. Its eventual create reply is stale.
+function parkLaunchDraft() {
+  const key = ENTITY_DRAFT_PREFIX + launchCreating.entityId;
+  cancelLaunchSends();
+  stashThreadViewState(key);
+}
+
+function cancelLaunchSends() {
+  if (!launchSendsHeld.length) return;
+  const held = launchSendsHeld;
+  launchSendsHeld = [];
+  launchCreating = null;
+  launchSendStatus = "returned to composer";
+  for (const h of held) {
+    window.RichTimeline.dropPendingUserMessage(timelineModel, h.id);
+    if (h.files) window.RichAttachments.move(h.files.key, LAUNCH_TRAY);
+  }
+  inputEl.value = [...held.map(h => h.text), inputEl.value].filter(Boolean).join("\n\n");
+  autoGrow();
+  startOrStopWaitTimer();
+  renderWaitBand();
+  inputEl.focus({ preventScroll: true });
+  composerBlockedEl.textContent = sendBlockedReason || "Canceled. Nothing was sent.";
+  composerBlockedEl.hidden = false;
+  scheduleRender();
 }
 
 function restoreUnsentText(text, threadId, capture) {
@@ -3052,25 +3132,30 @@ let foldingAttachments = false;
 /// `null` when they could not be, having said why on the tray's line. A file the desk no longer
 /// holds is taken off the tray by name and NOTHING is committed (the Rust side moves all or
 /// none), so no message ever leaves with part of its files.
-async function foldAttachments(text, threadId, files, capture) {
-  foldingAttachments = true;
+async function foldAttachments(text, threadId, files, capture, queued = false) {
+  if (!queued) foldingAttachments = true;
   try {
-    const answer = await Bridge.invoke("commit_attachments", {
-      threadId,
-      draftId: files.draftId,
-      text,
-      attachments: files.attachments,
-      authorship: capture,
-    });
-    if (answer && Array.isArray(answer.missing) && answer.missing.length) {
-      window.RichAttachments.forget(files.key, answer.missing);
-      return null;
+    // Normally one draft. Canceling several queued sends can return files
+    // from independent staging folders to the same composer.
+    for (const draftId of files.drafts) {
+      const answer = await Bridge.invoke("commit_attachments", {
+        threadId, draftId, text,
+        attachments: files.attachments.filter(i => i.draftId === draftId).map(({ id, sha256 }) => ({ id, sha256 })),
+        authorship: capture,
+      });
+      if (answer && Array.isArray(answer.missing) && answer.missing.length) {
+        window.RichAttachments.forget(files.key, answer.missing);
+        return null;
+      }
+      window.RichAttachments.sent(files.key, draftId);
+      text = answer.text;
+      capture = window.RichAuthored.capture(text, window.RichAuthored.ranges(text, answer));
+      rememberAuthoredDraft(threadId, text, capture);
+      // A retry after cancel can span several folders. If a later one fails,
+      // the draft must retain the references already committed.
+      if (files.drafts.length > 1) files.committed = { text, capture };
     }
-    window.RichAttachments.sent(files.key);
-    const known = window.RichAuthored.ranges(answer.text, answer);
-    const returnedCapture = window.RichAuthored.capture(answer.text, known);
-    rememberAuthoredDraft(threadId, answer.text, returnedCapture);
-    return { text: answer.text, capture: returnedCapture };
+    return { text, capture };
   } catch (e) {
     window.RichAttachments.note(
       typeof e === "string" && e.trim()
@@ -3079,7 +3164,7 @@ async function foldAttachments(text, threadId, files, capture) {
     );
     return null;
   } finally {
-    foldingAttachments = false;
+    if (!queued) foldingAttachments = false;
   }
 }
 
@@ -3101,15 +3186,16 @@ async function send(explicitText, opts) {
   // durable inbox even while its saved timeline is loading.
   // One Send at a time while files are being filed into the conversation: a second Return in
   // that gap would otherwise send the same words twice, once with the files and once without.
-  if (foldingAttachments) return;
+  const held = opts?.held;
+  if (foldingAttachments && !held) return;
   // Start/Resume sends its own acceptance without silently submitting or deleting a draft.
   const preserveDraft = typeof explicitText === "string";
   let text = preserveDraft ? explicitText.trim() : inputEl.value.trim();
-  let capture = preserveDraft ? { authoredBytes: utf8Length(text) } : authoredDraftCapture(draftAuthorshipKey(), text);
+  let capture = held ? held.capture : preserveDraft ? { authoredBytes: utf8Length(text) } : authoredDraftCapture(draftAuthorshipKey(), text);
   // FILES HE DROPPED OR PASTED (CEO §86). Never on a Start/Resume send, which is not his
   // composer's content.
   const files = preserveDraft || !window.RichAttachments ? null : window.RichAttachments.forSend();
-  if (!text && !files) return;
+  if (!text && !files && !held?.files) return;
   if (files && files.busy) {
     window.RichAttachments.note(window.RichAttachments.STILL_ADDING);
     return;
@@ -3126,16 +3212,28 @@ async function send(explicitText, opts) {
   // There is no thread to send it to yet (`send_message` takes one), and sending anyway was
   // refused with an argument error over a box the restore then emptied: the swallowed first send
   // after a relaunch (esc-20261020T171021Z-8fd0fca7, measured in the test guest with real keys).
-  if (!launchLanded && !preserveDraft && !files && !activeThreadId && !draftEntityId && mainView === "conversation") {
+  if ((!launchLanded || launchNeedsCompany || launchCreating) && !preserveDraft &&
+      !activeThreadId && !draftEntityId && mainView === "conversation") {
     // EVERY Send in this window is held, in order: a second one ("Correction: do not send it
     // until I approve.") is as much his instruction as the first (handover review
     // rv-20261020T191206Z-fa2ee4a4-778c), and it goes up on screen at once like the first.
     const at = Date.now();
-    launchSendsHeld.push({ text, at, id: window.RichTimeline.addPendingUserMessage(timelineModel, text, at) });
+    const bubble = files ? [text, attachingLine(files)].filter(Boolean).join("\n\n") : text;
+    const id = window.RichTimeline.addPendingUserMessage(timelineModel, bubble, at);
+    if (files) {
+      window.RichAttachments.move(files.key, id);
+      files.key = id;
+    }
+    launchSendsHeld.push({ text, bubble, files, capture, startedAt: at, id });
+    if (!launchCreating) launchSendStatus = "waiting for startup";
+    composerBlockedEl.hidden = true;
+    startOrStopWaitTimer();
+    renderWaitBand();
     inputEl.value = "";
     autoGrow();
     followBottom = true;
     scheduleRender();
+    if (launchLanded && !launchCreating && entityPickerEl.hidden) startNewThreadFlow();
     return;
   }
   // THE FILES GO INTO THE CONVERSATION'S FOLDER BEFORE THE WORDS LEAVE THE BOX, so a refusal
@@ -3145,7 +3243,15 @@ async function send(explicitText, opts) {
   if (files && !draftEntityId) {
     const foldThread = activeThreadId;
     const folded = await foldAttachments(text, foldThread, files, capture);
-    if (folded === null) return;
+    if (folded === null) {
+      if (files.committed) {
+        if (activeThreadId === foldThread) {
+          inputEl.value = files.committed.text;
+          autoGrow();
+        } else drafts.set(foldThread, files.committed.text);
+      }
+      return;
+    }
     capture = folded.capture;
     if (activeThreadId !== foldThread || (mainView !== "conversation" && mainView !== "opening")) {
       // He moved in the milliseconds the files took. They are filed under the thread he sent
@@ -3276,7 +3382,7 @@ async function send(explicitText, opts) {
         window.RichTimeline.dropPendingUserMessage(timelineModel, optimisticId);
         scheduleRender();
         showEntityView(entityId, "new");
-        inputEl.value = text;
+        inputEl.value = files.committed?.text || text;
         autoGrow();
         return;
       }
@@ -3316,7 +3422,7 @@ async function send(explicitText, opts) {
     ? carriedPendingUserId
     : pressed
       ? "pressed:" + Date.now()
-      : window.RichTimeline.addPendingUserMessage(sentModel, text, Date.now());
+      : window.RichTimeline.addPendingUserMessage(sentModel, held ? held.bubble : text, Date.now());
   if (adopt) carriedPendingUserId = null;
   const request = { model: sentModel, threadId: sentThreadId, turnId: null, startedAt: Date.now(), pressed: !!pressed };
   pendingSends.set(pendingId, request);
@@ -3346,20 +3452,40 @@ async function send(explicitText, opts) {
       release();
     };
     if (ahead) await ahead;
-    sendWaitingForAcceptance = { threadId: sentThreadId, leave: leaveLine };
   }
 
   try {
+    // Reserve the position before committing files. A later text-only Send
+    // must not overtake this one while the desk moves its files.
+    if (held?.files) {
+      const folded = await foldAttachments(text, sentThreadId, held.files, capture, true);
+      if (!folded) {
+        launchSendStatus = "file unavailable";
+        window.RichAttachments.move(held.files.key, sentThreadId);
+        window.RichTimeline.dropPendingUserMessage(sentModel, pendingId);
+        if (held.files.committed) ({ text, capture } = held.files.committed);
+        if (text) restoreUnsentText(text, sentThreadId, capture);
+        scheduleRender();
+        return;
+      }
+      ({ text, capture } = folded);
+      const item = sentModel.items.get(pendingId);
+      if (item) item.text = text;
+    }
+    if (held) launchSendStatus = "sending";
+    if (leaveLine) sendWaitingForAcceptance = { threadId: sentThreadId, leave: leaveLine };
     await Bridge.invoke(
       "send_message",
       pressed ? { text, threadId: sentThreadId, pressed: true } : { text, threadId: sentThreadId, authorship: capture }
     );
+    if (held) launchSendStatus = "sent";
     if (authoredDrafts.get(sentThreadId)?.text === text) authoredDrafts.delete(sentThreadId);
     if (pressedTurnFailed()) return false;
   } catch (e) {
     // A terminal event already explains this attempt. If the command rejected without
     // one, end only this invocation's local live state. A queued turn is not proof that
     // the operation survived its rejection, nor is another thread's live turn relevant.
+    if (held) launchSendStatus = request.turnId ? "accepted" : "send refused";
     if (request.turnId) {
       const turn = sentModel.turns.get(request.turnId);
       if (turn && !turn.live) return pressedTurnFailed() ? false : undefined;
@@ -4476,7 +4602,7 @@ if (window.RichAttachments) {
       if (window.RichHome && window.RichHome.isOpen && window.RichHome.isOpen()) return null;
       if (mainView === "opening" && openingThread) return openingThread.threadId;
       if (mainView === "entity" && viewEntityId) return ENTITY_DRAFT_PREFIX + viewEntityId;
-      if (mainView === "conversation" && activeThreadId) return activeThreadId;
+      if (mainView === "conversation") return activeThreadId || LAUNCH_TRAY;
       return null;
     },
     onChange: () => { syncDraftSpare(); syncComposerMode(); },
@@ -4524,6 +4650,7 @@ if (window.RichBug) {
       return row ? row.display_title : "";
     },
     view: () => mainView,
+    launchSend: () => launchSendStatus,
     voiceOn: () => voiceMode,
     // Voice mode's own off path, the one the Talk to Rich button takes.
     voiceOff: () => { if (voiceMode) exitVoiceMode(); },
@@ -7560,7 +7687,7 @@ function closeAnsweredThreadQuestion() {
 /// composer would have nowhere to send, so the question is asked then (review
 /// rv-20261214T123015Z-47b7fde4-ad4a). A conversation or a company he opens clears it.
 function nothingChosen() {
-  return handNavigations === 0 && mainView !== "entity";
+  return handNavigations === 0 && mainView !== "entity" && !launchCreating;
 }
 window.addEventListener("richos:rail-page", (e) => {
   syncDraftSpare();
@@ -13006,9 +13133,10 @@ async function init() {
   // has to be asked whatever is on screen — skipping it would hand him an armed composer over
   // a company he never chose, which is the §21 leak that gate exists for. So it still runs, and
   // it is the same question he would have been asked had he pressed the row a second later.
-  const chose = handNavigations > 0;
-  const active = chose ? null : activeContext ? activeContext.thread_id : await invokeQuiet("active_thread");
-  if (active && threadRow(active)) {
+  // The fallback read can itself straddle a conversation or company choice.
+  const active = nothingChosen() ? (activeContext ? activeContext.thread_id : await invokeQuiet("active_thread")) : null;
+  const chose = !nothingChosen();
+  if (!chose && active && threadRow(active)) {
     // `restore: true` — see `openThread`. It carries the same rule a second time, on purpose.
     await openThread(active, { restore: true });
   } else if (entityChoice && !entityChoice.chosen) {
@@ -13042,18 +13170,10 @@ async function init() {
     startNewThreadFlow();
   }
   if (startupWaits) askStartupQuestionsOffHome();
-  // A LAUNCH THAT OPENED NO CONVERSATION sends nothing he pressed before it: his words go back in
-  // the box for whatever he chooses next, and are never sent there unasked. A conversation he
-  // pressed himself that is still opening takes them instead.
+  // A pending company question owns the queue through its answer or
+  // cancellation. Setup blocks and a launch without a destination fail closed.
   launchLanded = true;
-  if (launchSendsHeld.length && mainView !== "opening") {
-    const held = launchSendsHeld;
-    launchSendsHeld = [];
-    for (const h of held) window.RichTimeline.dropPendingUserMessage(timelineModel, h.id);
-    inputEl.value = held.map((h) => h.text).join("\n\n") + (inputEl.value.trim() ? "\n\n" + inputEl.value : "");
-    autoGrow();
-    scheduleRender();
-  }
+  if (!launchCreating && !launchNeedsCompany && !pickerAfterHome) cancelLaunchSends();
   // WHAT IS RUNNING RIGHT NOW, read from the backend rather than assumed from the absence
   // of events. A webview reload does not restart the Rust side, so a turn can be mid-flight
   // with this script one second old; without this the row renders "Status unavailable" and
