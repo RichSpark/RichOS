@@ -421,6 +421,52 @@ class AppProtocolTests(unittest.TestCase):
         from mcp import TOOLS
         self.assertNotIn("answer-delivered", {tool["name"] for tool in TOOLS})
 
+    def test_already_given_links_only_a_finished_answer_and_uses_prior_delivery_evidence(self):
+        seat = "ceo-thread:thread-a"
+        self.binding = self.call("bind", seat=seat, request_id="report",
+            scope={"entity_id": "depot", "thread_id": "thread-a", "session_id": "session-a",
+                   "turn_id": "report", "audience": "ceo"}, source_ref="ledger:thread-a:report")["binding"]
+        scope = self.root / "scope.json"
+        scope.write_text(json.dumps({"version": 1, "binding": self.binding, "actions_allowed": True,
+                                     "seat": seat, "bridge": {"state_root": str(self.store)}}))
+        source = "ledger:thread-a:original"
+        for name in ("sum", "other"):
+            self.call("checkpoint", seat=seat, request_id="assignment-obligation:" + name, checkpoint={
+                "statements": [{"verb": "commitment", "fields": {"id": name, "title": "Check it"}}]})
+            self.call("answer-complete", seat=seat, obligation_id=name, answer_text="28", source_ref=source)
+        marker = {"item_id": "sum", "already_given": True}
+        with self.assertRaises(ValueError):
+            tool_call(str(scope), "link-reply", {**marker, "already_given": "yes"})
+        expected = {"linked": True, "obligation_id": "sum", "reply_turn": "ledger:thread-a:report",
+                    "already_given": True, "source_ref": source}
+        self.assertEqual(tool_call(str(scope), "link-reply", marker), expected)
+        self.assertEqual(tool_call(str(scope), "link-reply", marker), expected)
+        self.assertTrue(tool_call(str(scope), "link-reply", {"item_id": "other"})["linked"])
+        self.assertEqual(len(self.call("pending-replies")["items"]), 2)
+        delivery = dict(entity_id="depot", thread_id="thread-a", turn_id="report", reply_sha256="a" * 64)
+        self.assertEqual(self.call("answer-delivered", **delivery, already_given={
+            "item_id": "sum", "source_ref": "ledger:thread-a:wrong"})["delivered"], 0)
+        delivery["already_given"] = {"item_id": "sum", "source_ref": source}
+        self.assertEqual(self.call("answer-delivered", **delivery)["delivered"], 1)
+        self.assertEqual(self.call("answer-delivered", **delivery)["delivered"], 0)
+        item = self.call("inspect", seat=seat, query={"item_id": "sum"})["item"]
+        self.assertEqual((item["reply_owed"], item["reply_evidence"]), (0, source + "#" + "a" * 64))
+        self.assertEqual([row["item_id"] for row in self.call("pending-replies")["items"]], ["other"])
+
+    def test_already_given_refuses_unverified_and_withdrawn_outcomes(self):
+        seat = "ceo-thread:thread-a"
+        self.binding = self.call("bind", seat=seat, request_id="report",
+            scope={"entity_id": "depot", "thread_id": "thread-a", "session_id": "session-a",
+                   "turn_id": "report", "audience": "ceo"}, source_ref="ledger:thread-a:report")["binding"]
+        self.call("checkpoint", seat=seat, request_id="start", checkpoint={
+            "statements": [{"verb": "commitment", "fields": {"id": "job", "title": "Check it"}}]})
+        for status in ("open", "cancelled"):
+            if status != "open":
+                self.call("checkpoint", seat=seat, request_id="withdraw", checkpoint={
+                    "statements": [{"verb": "close", "fields": {"id": "job", "status": status}}]})
+            self.call("link-reply", seat=seat, item_id="job", already_given=True, ok=False)
+            self.assertEqual(self.call("pending-replies")["items"], [])
+
     def test_a_partial_reply_cannot_settle_assigned_work(self):
         seat = "ceo-thread:thread-a"
         self.binding = self.call("bind", seat=seat, request_id="owner-scope",

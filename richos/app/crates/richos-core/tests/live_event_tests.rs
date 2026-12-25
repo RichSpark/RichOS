@@ -1378,3 +1378,113 @@ fn a_pressed_button_s_words_reach_rich_and_are_never_shown_as_his() {
 
     std::fs::remove_file(&path).expect("the test ledger is removable");
 }
+
+#[test]
+fn stu_report_hidden_only_on_richs_successful_scoped_already_given_link() {
+    struct Report {
+        case: &'static str,
+        original: String,
+        current: String,
+    }
+    impl Cognition for Report {
+        fn session_id(&self) -> &str { "report-session" }
+
+        fn prepare_work_turn(&mut self, binding: &richos_core::entity::ThreadBinding, turn: &str, _: &str,
+            _: richos_core::cognition::WorkTurnInput<'_>, _: &mut dyn FnMut(TurnItem)) -> Result<(), CognitionError> {
+            self.current = format!("ledger:{}:{turn}", binding.thread_id());
+            Ok(())
+        }
+
+        fn prompt(&mut self, _: &str, emit: &mut dyn FnMut(TurnItem)) -> Result<String, CognitionError> {
+            let marked = self.case != "new";
+            let receipt = json!({"linked":true, "already_given":marked, "obligation_id":"job",
+                "source_ref":self.original, "reply_turn":if self.case=="wrong-turn" { "other" } else { &self.current }});
+            let call = json!({"type":"assistant","parent_tool_use_id":if self.case=="nested" {Some("worker")} else {None},
+                "message":{"content":[{"type":"tool_use","id":"link",
+                "name":"mcp__richos_continuity__link-reply","input":{"item_id":"job","already_given":marked}}]}});
+            let result = json!({"type":"user","message":{"content":[{"type":"tool_result",
+                "tool_use_id": if self.case=="unrelated" {"other"} else {"link"}, "is_error":self.case=="error",
+                "content":[{"type":"text","text":receipt.to_string()}]}]}});
+            let start = json!({"type":"stream_event","event":{"type":"content_block_start","content_block":{
+                "type":"tool_use","id":"link","name":"mcp__richos_continuity__link-reply","input":{}}}});
+            for (seq, frame) in [start, call, result].iter().enumerate() {
+                for record in MachineryRecord::from_native_event(frame, self.session_id(), seq as u64) {
+                    emit(TurnItem::Machinery(record));
+                }
+            }
+            if self.case != "empty" {
+                emit(TurnItem::Text { seq: 3, text: "Provider closing text" });
+            }
+            Ok(if self.case=="unfinished" { "max_tokens" } else { "end_turn" }.into())
+        }
+    }
+
+    for case in ["repeat", "empty", "new", "error", "wrong-turn", "unrelated", "file", "output", "failed", "user", "nested", "no-answer", "unfinished"] {
+        let (path, ledger) = tmp_ledger(case);
+        let mut spine = support::spine(ledger);
+        let thread = spine.create_thread("General", &femcboost()).unwrap();
+        spine.attach_lease(Box::new(MockCognition::new("first", vec![if case=="no-answer" {""} else {"28"}])));
+        let original = spine.submit_prompt("What is 14 plus 14?", Source::Text).unwrap();
+        spine.attach_lease(Box::new(Report { case, original: format!("ledger:{thread}:{original}"), current:String::new() }));
+        let live = RecordingLive::default();
+        let stream = RecordingStream::default();
+        spine.set_live_observer(Box::new(live.clone()));
+        spine.set_observer(Box::new(stream.clone()));
+        let root = path.with_extension("evidence");
+        if case == "output" {
+            use richos_core::output::{Actor, OutputStore, WriteRow, WriteSource};
+            let store = OutputStore::new(&root);
+            store.append(&thread, &[WriteRow::witnessed("hook:test".into(), &thread, Some(&original),
+                "result.pdf", Actor::Backend, WriteSource::Hook, richos_core::util::now_millis())]).unwrap();
+            spine.set_output_store(store, None);
+        }
+        let mut message = json!({"from":"stu","text":"28","instruction":null});
+        if case=="file" { message["files"]=json!(["answer.pdf"]); }
+        if case=="failed" { message["failed"]=json!(true); }
+        let source = if case=="user" {Source::Text} else {Source::Agent};
+        let report = spine.submit_prompt(&message.to_string(), source).unwrap();
+        let reopened = Ledger::open(&path).unwrap();
+        let turn = reopened.turn(&report).unwrap();
+        if matches!(case, "repeat" | "empty") {
+            assert!(turn.assistant_text.is_empty(), "{case}: provider text leaked");
+            if case == "empty" { reconcile_previous_answer(turn, &original, &root); }
+            assert!(turn.text_runs.is_empty());
+            assert_eq!(spine.messages(&thread).unwrap().len(), 2);
+            assert!(stream.payloads().is_empty(), "{case}: {:?}",stream.payloads());
+            assert!(live.payloads().is_empty(), "{case}: {:?}", live.payloads());
+            let timeline = Timeline::project(&reopened, &reopened.thread_binding(&thread).unwrap(), &[]).unwrap();
+            assert!(timeline.view(ViewMode::Technical).items().iter().all(|i| i.turn_id()!=report));
+        } else {
+            assert_eq!(turn.assistant_text, "Provider closing text", "{case}");
+            assert!(!live.of("rich://message-delta").is_empty(), "{case}");
+        }
+        if root.exists() { std::fs::remove_dir_all(root).unwrap(); }
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+/// A crash after the ledger commit but before the ECS call must leave enough
+/// evidence for peer_messages to deliver just this obligation on restart.
+fn reconcile_previous_answer(turn: &richos_core::ledger::Turn, original: &str, root: &std::path::Path) {
+    use richos_core::ecs::{ceo_seat, EcsBridge};
+    use sha2::Digest;
+    let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().join("engine");
+    let interpreter = std::process::Command::new("python3").args(["-c","import sys; print(sys.executable)"]).output().unwrap();
+    let python = std::path::PathBuf::from(String::from_utf8(interpreter.stdout).unwrap().trim());
+    let bridge = EcsBridge::new(&python, &engine, root).unwrap();
+    let thread = &turn.thread_id;
+    let source = format!("ledger:{thread}:{original}");
+    let seat = ceo_seat(thread).unwrap();
+    let binding = bridge.bind("femcboost", thread, "session", &turn.id, Some(&seat), "ceo").unwrap();
+    bridge.request("checkpoint", json!({"seat":seat,"binding":binding,"request_id":"assignment-obligation:job",
+        "checkpoint":{"statements":[{"verb":"commitment","fields":{"id":"job","title":"Calculate"}}]}})).unwrap();
+    bridge.request("answer-complete",json!({"seat":seat,"binding":binding,"obligation_id":"job",
+        "answer_text":"The calculation gives 28", "source_ref":source})).unwrap();
+    bridge.request("link-reply",json!({"seat":seat,"binding":binding,"item_id":"job","already_given":true})).unwrap();
+    assert_eq!(bridge.read_obligation("femcboost",thread,"job").unwrap()["reply_owed"],1);
+    bridge.delivered_reply(turn).unwrap();
+    bridge.delivered_reply(turn).unwrap();
+    let job = bridge.read_obligation("femcboost",thread,"job").unwrap();
+    assert_eq!(job["reply_owed"],0);
+    assert_eq!(job["reply_evidence"],format!("{source}#{:x}",sha2::Sha256::digest(b"28")));
+}

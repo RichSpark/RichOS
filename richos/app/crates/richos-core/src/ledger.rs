@@ -459,7 +459,11 @@ pub enum Event {
         seq: Option<u64>,
     },
     VoiceReplyObserved { turn_id: String, observation: crate::voice_playback::Observation, at: u64 },
-    TurnCompleted { turn_id: String, stop_reason: String, at: u64 },
+    TurnCompleted {
+        turn_id: String, stop_reason: String, at: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        already_given: Option<PreviousAnswer>,
+    },
     TurnInterrupted {
         turn_id: String,
         reason: String,
@@ -632,6 +636,15 @@ thread_local! {
     static HISTORY_READS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
+/// Evidence for one obligation, persisted with completion so the pending-reply
+/// reconciler can retry even if the app exits before ECS acknowledges delivery.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PreviousAnswer {
+    pub item_id: String,
+    pub source_ref: String,
+    pub reply_sha256: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Turn {
     /// Stable numeric slot in a disposable checkpoint, never serialized or displayed.
@@ -696,6 +709,8 @@ pub struct Turn {
     /// Set once this turn has been superseded by a mid-turn-crash replay (§5.3) — the
     /// id of the turn that completed the work instead. `messages()`/re-prime skip it.
     pub superseded_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub already_given: Option<PreviousAnswer>,
     /// When the CEO's stop request became durable, for a turn in [`TurnState::Stopped`].
     /// `None` for every other state. Kept beside `ended_at` rather than folded into it so
     /// the LAG between "he asked" and "it let go" stays measurable after a restart.
@@ -749,6 +764,23 @@ pub struct Turn {
 }
 
 impl Turn {
+    /// Only the plain peer envelope can be withheld. Unknown fields (including
+    /// attached files and failure metadata) require normal presentation.
+    pub(crate) fn stu_report(&self) -> bool {
+        if self.source != Source::Agent || self.quarantined || self.superseded_by.is_some() {
+            return false;
+        }
+        let Ok(serde_json::Value::Object(message)) = serde_json::from_str(&self.user_text) else { return false };
+        message.get("from").is_some_and(|v| v == "stu")
+            && message.get("text").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty())
+            && message.keys().all(|k| matches!(k.as_str(), "from" | "text" | "instruction"))
+    }
+
+    pub(crate) fn withheld_report(&self) -> bool {
+        self.already_given.is_some() || (matches!(self.state, TurnState::Received | TurnState::InFlight)
+            && self.assistant_text.is_empty() && self.stu_report())
+    }
+
     pub(crate) fn message_roles(&self) -> (bool, bool) {
         if self.source == Source::Internal || self.superseded_by.is_some() {
             return (false, false);
@@ -1236,7 +1268,7 @@ impl Ledger {
                     started_at: None,
                     ended_at: None,
                     tier: None,
-                    superseded_by: None,
+                    superseded_by: None, already_given: None,
                     stop_requested_at: None,
                     intake_id,
                     upstream_failure: None,
@@ -1278,10 +1310,11 @@ impl Ledger {
                     }
                 }
             }
-            Event::TurnCompleted { turn_id, stop_reason, at } => {
+            Event::TurnCompleted { turn_id, stop_reason, at, already_given } => {
                 if let Some(t) = self.turn_mut(&turn_id) {
                     t.state = TurnState::Completed;
                     t.stop_reason = Some(stop_reason);
+                    t.already_given = already_given;
                     t.ended_at = Some(at);
                 }
             }
@@ -1368,7 +1401,7 @@ impl Ledger {
                     started_at: None,
                     ended_at: None,
                     tier: Some(tier),
-                    superseded_by: None,
+                    superseded_by: None, already_given: None,
                     stop_requested_at: None,
                     intake_id: None,
                     upstream_failure: None,
@@ -2153,8 +2186,12 @@ impl Ledger {
     }
 
     pub fn complete_turn(&mut self, turn_id: &str, stop_reason: &str) -> Result<(), LedgerError> {
+        self.complete_reply(turn_id, stop_reason, None)
+    }
+
+    pub(crate) fn complete_reply(&mut self, turn_id: &str, stop_reason: &str, already_given: Option<PreviousAnswer>) -> Result<(), LedgerError> {
         self.append(
-            Event::TurnCompleted { turn_id: turn_id.to_string(), stop_reason: stop_reason.to_string(), at: now_millis() },
+            Event::TurnCompleted { turn_id: turn_id.to_string(), stop_reason: stop_reason.to_string(), at: now_millis(), already_given },
             true,
         )
     }
@@ -2396,6 +2433,7 @@ impl Ledger {
         for turn in self.history_iter() {
             let thread_id = turn.thread_id.as_str();
             let Some(history) = threads.get_mut(thread_id) else { continue };
+            if turn.withheld_report() { continue; }
             // Recency has always used the latest ledger timestamp, including entries
             // excluded from the scoped conversation. Only the timestamp is kept here.
             history.last_activity = std::cmp::max(history.last_activity, Some(turn.created_at));
@@ -2891,7 +2929,7 @@ mod tests {
             started_at: Some(1_000),
             ended_at: None,
             tier: None,
-            superseded_by: None,
+            superseded_by: None, already_given: None,
             stop_requested_at: None,
             intake_id: None,
             upstream_failure: None,
