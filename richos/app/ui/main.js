@@ -449,10 +449,8 @@ function parkViewStateNow() {
   if (Object.keys(authoredRanges).length) out.__authoredRanges = authoredRanges;
   writeJsonLocal(KEY_DRAFTS, out);
 
-  const tops = {};
-  for (const [key, top] of scrollTops) tops[key] = top;
-  if (mainView === "conversation" && activeThreadId) tops[activeThreadId] = conversationEl.scrollTop;
-  writeJsonLocal(KEY_SCROLL, tops);
+  rememberScrollPosition();
+  writeJsonLocal(KEY_SCROLL, Object.fromEntries(scrollTops));
 }
 
 /// Park soon. Every caller uses this rather than `parkViewStateNow`, so no path can turn
@@ -1662,18 +1660,16 @@ function stashThreadViewState(destination) {
   }
   if ((mainView === "conversation" || mainView === "opening") && activeThreadId) {
     drafts.set(activeThreadId, inputEl.value);
-    if (mainView === "conversation") scrollTops.set(activeThreadId, conversationEl.scrollTop);
   } else if (mainView === "entity" && viewEntityId) {
     drafts.set(ENTITY_DRAFT_PREFIX + viewEntityId, inputEl.value);
   } else if (destination && inputEl.value.trim()) {
     const kept = drafts.get(destination);
     drafts.set(destination, kept && kept.trim() ? kept + "\n\n" + inputEl.value : inputEl.value);
   }
+  // Take the position before clearing the composer can resize the conversation.
+  parkViewStateNow();
   inputEl.value = "";
   autoGrow();
-  // A navigation is a settled moment and cheap to write, so it is written at once rather
-  // than debounced — the debounce exists for keystrokes, not for this.
-  parkViewStateNow();
 }
 
 /// Namespace for a draft that belongs to an ENTITY's new-thread composer rather than to a
@@ -1685,6 +1681,16 @@ const ENTITY_DRAFT_PREFIX = "entity:";
 /// be applied where it is set.
 let pendingScrollRestore = null;
 let pendingSearchAnchor = null;
+
+function rememberScrollPosition() {
+  // On the first send the temporary bubble has no thread yet, but the old ID
+  // is still active. A rail page can also hide the pane before a delayed save.
+  if (mainView !== "conversation" || !activeThreadId || timelineModel.threadId !== activeThreadId ||
+      pendingScrollRestore?.threadId === activeThreadId || !conversationEl.clientHeight) return;
+  // No saved offset means follow the newest answer, even if the window changes size.
+  if (atBottom()) scrollTops.delete(activeThreadId);
+  else scrollTops.set(activeThreadId, conversationEl.scrollTop);
+}
 
 function restoreThreadViewState(threadId) {
   inputEl.value = drafts.get(threadId) || "";
@@ -2445,7 +2451,8 @@ conversationEl.addEventListener("scroll", () => {
   // up, stop auto-following."
   else followBottom = atBottom();
   updateJumpButton();
-  // And where he scrolled TO outlives the process. Debounced: a scroll fires per frame.
+  // Capture while visible. Only the storage write waits for the debounce.
+  rememberScrollPosition();
   parkViewStateSoon();
 });
 

@@ -496,6 +496,57 @@ async function main() {
     return 'no exit handler in main.js; "send this one" was on disk AND in the map before the send, and gone from both after it';
   });
 
+  await run.check("§15 the first send in a new chat cannot move the previous chat", async () => {
+    const sc = await openApp(browser, { width: 1200, height: 420 });
+    await open(sc, "acme");
+    // Let the temporary message paint before the new chat gets its own ID.
+    await sc.evaluate(() => {
+      const invoke = window.RichBridge.invoke.bind(window.RichBridge);
+      window.RichBridge.invoke = async (command, args, options) => {
+        if (command === "create_thread_in") {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }
+        return invoke(command, args, options);
+      };
+    });
+    const position = () => sc.evaluate(() => {
+      const pane = document.getElementById("conversation");
+      return { top: pane.scrollTop, end: pane.scrollHeight - pane.clientHeight };
+    });
+    const before = await position();
+    assert(before.end > 100 && before.top === before.end, "start at the end of a scrollable chat");
+    await sc.click("#rail-new-thread");
+    await sc.click('#new-chat-menu [data-company="northwind"]');
+    await sc.fill("#input", "Check the latest order");
+    await sc.press("#input", "Enter");
+    await sc.waitForFunction(() => mainView === "conversation" && timelineModel.threadId && timelineModel.threadId !== "acme");
+    await sc.setViewportSize({ width: 1200, height: 350 });
+    await open(sc, "acme");
+    const back = await position();
+    assert(back.end > before.end, "the end must have moved while away");
+    assertEqual(back.top, back.end, "return to the newest answer after a first send");
+    await sc.close();
+    return "returned to the end after the viewport changed";
+  });
+
+  await run.check("§15 a rail page cannot park a hidden conversation at zero", async () => {
+    const sc = await browser.newPage({ viewport: { width: 1200, height: 420 } });
+    await sc.addInitScript(() => { window.__RICHOS_MOCK_PRESET__ = { richFiles: true }; });
+    await loadShell(sc);
+    await open(sc, "acme");
+    const parked = await sc.evaluate(() => {
+      const pane = document.getElementById("conversation");
+      pane.scrollTop = 50;
+      pane.dispatchEvent(new Event("scroll"));
+      document.getElementById("nr-richfiles").click();
+      return { hidden: !pane.clientHeight, top: pane.scrollTop };
+    });
+    assert(parked.hidden && parked.top === 0, "the hidden pane must read as zero");
+    await parkedAs(sc, { scroll: { acme: 50 } });
+    assertEqual(await sc.evaluate(() => JSON.parse(localStorage.getItem("richos.view.scroll")).acme), 50, "saved place while hidden");
+    await sc.close();
+  });
+
   // =====================================================================================
   // 2. SCOPE — §25 Integrity, through the whole shell
   // =====================================================================================
