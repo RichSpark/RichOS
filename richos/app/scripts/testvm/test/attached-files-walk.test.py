@@ -47,7 +47,11 @@ for file, args, word in (('attached-files-walk', ('--steps', 'nothing'), 'the st
                          ('first-message-walk', ('--starts', 'ask-later'), 'a start is one of')):
     r = subprocess.run([sys.executable, '-B', str(ROOT / (file + '.py')), 'vm', '--out', '/nowhere', *args], capture_output=True, text=True)
     check(file + ' refuses what it does not know before a guest is touched', r.returncode == 2 and word in r.stderr, r)
-updates = load('nightly-update-walk')
+updates, first = load('nightly-update-walk'), load('first-message-walk')
+block = '\n\nAttached on this Mac (1 file, saved by RichOS):\n- /x/attachments/t/d/Brief.txt (text/plain, 25 bytes)'
+check('a message sent with a file arrived only when it names that file', first.arrived('Sum?' + block, 'Sum?', 'Brief.txt') and not first.arrived('Sum?', 'Sum?', 'Brief.txt')
+      and not first.arrived('Sum?' + block, 'Sum?', 'Plan.md') and not first.arrived('?' + block, 'Sum?', 'Brief.txt'))
+check('a message sent without a file arrived only exactly as typed', first.arrived('Sum?', 'Sum?') and not first.arrived('Sum?' + block, 'Sum?') and not first.arrived('um?', 'Sum?'))
 made = [{'event': 'ThreadCreated', 'thread_id': 'a', 'title': 'Onboarding'}, {'event': 'ThreadCreated', 'thread_id': 'b', 'title': 'Run the'}]
 check('a kept chat is found by its id, whatever stands first in the sidebar', updates.title_of({'auto_titles': {'a': 'Sums', 'b': 'Date'}}, made, 'a') == 'Sums'
       and updates.title_of({}, made, 'a') == 'Onboarding' and updates.title_of({'auto_titles': {'a': 'Sums'}, 'renamed_threads': {'a': 'Mine'}}, made, 'a') == 'Mine')

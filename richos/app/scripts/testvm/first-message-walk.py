@@ -75,6 +75,15 @@ WORK = ('Compare three made-up office cleaning companies for me, with prices, st
         'Cleaning companies.md in my company folder.')
 
 
+def arrived(got, text, file=None):
+    """Whether GOT, what Rich received, is TEXT as it was typed and, when a FILE was given with it, names that file in the
+    app's own block after the words. Without one nothing may follow."""
+    if not file:
+        return got == text
+    words, _, block = str(got).partition('\n\nAttached on this Mac (1 file')
+    return words == text and '/%s (' % file in block
+
+
 def told(rows, turn, sent_ms):
     """Seconds from SENT_MS until TURN's message was received and until the first word of its answer came; None for what did not."""
     turns, first = {turn}, None
@@ -133,13 +142,21 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
     def new_chat_by_hand(self):
         self.pressed(self.arm([self.plus()], 'now'))
 
-    def received(self, text, since):
-        # A message with a file carries the app's own block of files after the words.
+    def received(self, text, since, file=None):
         turn = self.until(lambda: next((r['turn_id'] for r in self.ledger_rows() if r.get('event') == 'PromptReceived' and r['at'] > since and
-                                        (r.get('text') == text or str(r.get('text')).startswith(text + '\n\nAttached on this Mac'))), None), 45)
+                                        arrived(r.get('text'), text, file)), None), 45)
         if not turn:
-            raise StepFailed('"%s" was never received as typed' % text)
+            raise StepFailed('"%s"%s was never received as typed; received: %s' % (text, ' with ' + file if file else '', self.since(since)))
         return turn
+
+    def stood_still(self, name):
+        """What the app was doing when a start did not get on: a sample of it and its own log of this start."""
+        print('%s: what the app was doing: %s' % (name, self.photograph_app()), flush=True)
+        photo = self.out / 'unanswered-photo.txt'
+        if photo.exists():
+            photo.rename(self.out / (name + '-sample.txt'))
+        (self.out / (name + '-app.log')).write_text(guest(
+            self.vm, 'cat "$(ls -t %s/relaunch-*.log | head -1)" 2>/dev/null || true' % shlex.quote(self.payload), 60) + '\n')
 
     def settle(self, name, turn, work):
         """Watched until all is over and the watch has passed, as one-answer-walk.py's talk does."""
@@ -366,7 +383,7 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
         return live.center(max(rows, key=lambda n: n['w']))
 
     def after(self, name, kind, opened, messages, sent, **more):
-        turns = [self.received(text, opened) for text in messages]
+        turns = [self.received(text, opened, 'Brief.txt' if kind == 'file' else None) for text in messages]
         self.settle(name, turns[0], kind == 'work')
         rows, routes = self.ledger_rows(), self.routed(turns)
         if kind == 'work':
@@ -448,6 +465,7 @@ def main():
             except ERRORS as exc:
                 walk.problems.append('start %d (%s) stopped: %s' % (n, kind, str(exc)[-900:]))
                 walk.shot('stopped-%d.png' % n)
+                walk.stood_still('stopped-%d' % n)
         if a.slow:
             try:
                 walk.slow(a.slow)
@@ -456,8 +474,7 @@ def main():
                 walk.shot('stopped-slow.png')
     except ERRORS as exc:
         walk.problems.append('setup: ' + str(exc)[-900:])
-        print('what the app was doing: ' + walk.photograph_app(), flush=True)  # a home screen that stood still, 2026-12-26
-        (a.out / 'relaunch.log').write_text(guest(a.vm, 'cat "$(ls -t %s/relaunch-*.log | head -1)" 2>/dev/null || true' % shlex.quote(walk.payload), 60) + '\n')
+        walk.stood_still('setup')  # a home screen did not get on, 2026-12-26
     finally:
         walk.pull()
         ok = one.read_answers(a.out, a.model, True)
