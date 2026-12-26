@@ -473,7 +473,7 @@ const liveStatus = new Map();
 // snapshot, with `sessionLiveTurns` carrying what is running in threads that are not on
 // screen.
 let activeThreadId = null;
-/// Every Send pressed while `init()` had not yet opened any conversation, in the order he pressed
+/// Sends pressed before launch or New chat has a thread, in the order he pressed
 /// them, each with its own bubble, authorship and files. Sent by `openThread` as it starts
 /// opening one (`send()`'s launch hold). Empty when none waits.
 let launchSendsHeld = [];
@@ -1491,6 +1491,7 @@ function showEntityView(entityId, mode) {
   ++navTicket;
   activeThreadId = null;
   activeContext = null;
+  refreshTechy("");
   viewEntityId = entityId;
   viewEntityMode = mode;
   // A draft thread bound to this entity, with NO record persisted (§3.3). The record is
@@ -1667,7 +1668,7 @@ function stashThreadViewState(destination) {
     drafts.set(activeThreadId, inputEl.value);
   } else if (mainView === "entity" && viewEntityId) {
     drafts.set(ENTITY_DRAFT_PREFIX + viewEntityId, inputEl.value);
-  } else if (destination && inputEl.value.trim()) {
+  } else if (destination && !activeThreadId && mainView === "conversation" && inputEl.value.trim()) {
     const kept = drafts.get(destination);
     drafts.set(destination, kept && kept.trim() ? kept + "\n\n" + inputEl.value : inputEl.value);
   }
@@ -1772,6 +1773,7 @@ async function openThread(threadId, opts) {
   if (liveStatus.get(threadId) === "unseen") liveStatus.delete(threadId);
   window.RichChatList.open(row, !pendingSearchAnchor);
   activeThreadId = threadId;
+  draftEntityId = null;
   savedWork = {items: [], omitted: 0};
   ++workStatusRead;
   // **AND THE OTHER TWO THINGS THE CHIP IS BUILT FROM, which were NOT being cleared.**
@@ -1840,12 +1842,6 @@ async function openThread(threadId, opts) {
   composerScopeEl.hidden = true;
   setMainView("opening");
   renderScopeHeader();
-  // A newly created thread already has a locally published message. Carry it before
-  // this first paint, not only after the awaited snapshot read below. The initial
-  // snapshot replaces this temporary item; the post-read carry gives send() its ID.
-  if (opts.pendingUser) {
-    window.RichTimeline.addPendingUserMessage(timelineModel, opts.pendingUser.text, opts.pendingUser.at, opts.pendingUser.tray);
-  }
   // Paint the destination in this animation frame, before any activation/read completes.
   flushRender();
   syncComposerMode();
@@ -1871,7 +1867,9 @@ async function openThread(threadId, opts) {
   const heldSends = launchSendsHeld;
   if (heldSends.length) launchSendStatus = "opening chat";
   launchSendsHeld = [];
-  for (const held of heldSends) send(held.text, { inLine: true, held });
+  for (const held of heldSends) {
+    held.result = send(held.text, { inLine: true, held, pressed: held.pressed });
+  }
   try {
     await switchThreadInOrder(threadId);
   } catch (e) {
@@ -1903,27 +1901,6 @@ async function openThread(threadId, opts) {
   await loadTimeline();
   if (stale()) return;
   if (mainView !== "opening") return; // loadTimeline fell into the unbound state
-  // **HIS SENTENCE IS PUT BACK INTO THE MODEL THAT REPLACED THE ONE IT WAS IN** — Ray's
-  // candidate-.11 defect 2.2, and the reason it has to happen HERE.
-  //
-  // Measured on his walk (§2, frames 04 and 05): he typed into a brand-new thread, his message
-  // appeared at +0.28 s, and from **+6.3 s to +10.9 s the thread was replaced by the first-run
-  // greeting** — "I'm Rich — your chief of staff…" — with his message and the card gone.
-  //
-  // The cause is two lines of this file rather than anything in the renderer. `send()`'s
-  // `draftEntityId` branch puts a DISPOSABLE bubble in a throwaway model, then awaits
-  // `openThread`, which builds a fresh model above and whose `loadTimeline` clears `items` and
-  // `pendingUser` wholesale. From `showConversationView()` below until `send()` resumes after
-  // this function RETURNS, the model on screen is empty — and `flushRender`'s empty test then
-  // draws the greeting. The 4.6 s width is the awaits still ahead of that return
-  // (`renderFirstRunNotice` takes the spine's lock, which the pre-prime holds for a model turn).
-  //
-  // So the bubble is carried across the replacement instead of being re-added after it. One
-  // bubble, never two: `send()` adopts this id rather than adding its own.
-  if (opts.pendingUser) {
-    carriedPendingUserId = window.RichTimeline.addPendingUserMessage(
-      timelineModel, opts.pendingUser.text, opts.pendingUser.at, opts.pendingUser.tray);
-  }
   drafts.set(threadId, inputEl.value); // typing while opening belongs to this destination
   showConversationView();
   renderRail();
@@ -2993,6 +2970,7 @@ async function showDictationFeature(threadId) {
 async function loadTimeline() {
   const loadedModel = timelineModel;
   const loadedThread = activeThreadId;
+  if (!loadedThread) return;
   const loadedEpoch = threadViewEpoch;
   const techy = techyOn();
   // THE VIEW IT ASKED FOR IS PART OF WHAT MAKES A REPLY CURRENT. A reload that asked for the
@@ -3087,13 +3065,18 @@ async function startLaunchChat(entityId) {
   if (launchCreating?.first !== first) return;
   launchCreating = null;
   if (id && threadRow(id)?.entity_id === entityId) {
+    if (toolsNote && !toolsNote.thread && toolsNote.entity === entityId) toolsNote.thread = id;
+    if (toolsNoteWaitsForVoice && !toolsNoteWaitsForVoice.thread && toolsNoteWaitsForVoice.entity === entityId) toolsNoteWaitsForVoice.thread = id;
     await openThread(id);
-    return;
+    return first.result;
   }
   cancelLaunchSends();
   showEntityView(entityId, "new");
-  composerBlockedEl.textContent = "I couldn't start that thread just now. Your words are still in the box below. Press Send to try again.";
+  composerBlockedEl.textContent = first.pressed
+    ? "I couldn't start that thread just now. Press " + first.pressed + " to try again."
+    : "I couldn't start that thread just now. Your words are still in the box below. Press Send to try again.";
   composerBlockedEl.hidden = false;
+  return false;
 }
 
 // A different navigation during creation must never inherit this company's
@@ -3114,7 +3097,7 @@ function cancelLaunchSends() {
     window.RichTimeline.dropPendingUserMessage(timelineModel, h.id);
     if (h.files) window.RichAttachments.move(h.files.key, LAUNCH_TRAY);
   }
-  inputEl.value = [...held.map(h => h.text), inputEl.value].filter(Boolean).join("\n\n");
+  inputEl.value = [...held.filter(h => !h.pressed).map(h => h.text), inputEl.value].filter(Boolean).join("\n\n");
   autoGrow();
   startOrStopWaitTimer();
   renderWaitBand();
@@ -3136,15 +3119,6 @@ function restoreUnsentText(text, threadId, capture) {
   }
   parkViewStateNow();
 }
-
-/// **The bubble `openThread` carried across the model it replaced** — Ray's candidate-.11
-/// defect 2.2, and the handover between the two halves of that fix.
-///
-/// `openThread(threadId, { pendingUser })` adds his message to the FRESH model before the
-/// conversation is shown, so the screen is never empty and the greeting is never reachable.
-/// `send()` then adopts this id instead of adding a second bubble for the same sentence.
-/// Consumed exactly once, and cleared by whoever reads it.
-let carriedPendingUserId = null;
 
 /// True while `commit_attachments` runs, so a second Send in that gap is not a second message.
 let foldingAttachments = false;
@@ -3227,39 +3201,48 @@ async function send(explicitText, opts) {
     composerBlockedEl.hidden = false;
     return;
   }
-  // A SEND PRESSED BEFORE THE LAUNCH HAS OPENED ANY CONVERSATION is held: his message goes up at
-  // once, as any send does, and `openThread` sends it as soon as it has a thread to send it to.
-  // There is no thread to send it to yet (`send_message` takes one), and sending anyway was
-  // refused with an argument error over a box the restore then emptied: the swallowed first send
-  // after a relaunch (esc-20261020T171021Z-8fd0fca7, measured in the test guest with real keys).
-  if ((!launchLanded || launchNeedsCompany || launchCreating) && !preserveDraft &&
-      !activeThreadId && !draftEntityId && mainView === "conversation") {
-    // EVERY Send in this window is held, in order: a second one ("Correction: do not send it
-    // until I approve.") is as much his instruction as the first (handover review
-    // rv-20261020T191206Z-fa2ee4a4-778c), and it goes up on screen at once like the first.
+  // A new company chat and a cold launch both have a composer before
+  // they have a thread. Use one queue until a verified ID takes ownership.
+  if (!activeThreadId) {
+    if (!draftEntityId && (preserveDraft || mainView !== "conversation")) return false;
+    const company = draftEntityId;
+    if (company) {
+      // Start and Resume submit their own text. Keep any existing company
+      // draft alongside its files when the temporary composer takes over.
+      const key = ENTITY_DRAFT_PREFIX + company;
+      if (preserveDraft) {
+        drafts.set(key, inputEl.value);
+        inputEl.value = "";
+      } else drafts.delete(key);
+      timelineModel = window.RichTimeline.createModel();
+      showConversationView();
+    }
     const at = Date.now();
-    const id = window.RichTimeline.addPendingUserMessage(timelineModel, text, at, files?.tray);
+    const id = pressed ? "pressed:" + at : window.RichTimeline.addPendingUserMessage(timelineModel, text, at, files?.tray);
     if (files) {
       window.RichAttachments.move(files.key, id);
       files.key = id;
     }
-    launchSendsHeld.push({ text, files, capture, startedAt: at, id });
+    launchSendsHeld.push({ text, files, capture, startedAt: at, id, pressed });
     if (!launchCreating) launchSendStatus = "waiting for startup";
     composerBlockedEl.hidden = true;
     startOrStopWaitTimer();
     renderWaitBand();
-    inputEl.value = "";
+    if (!preserveDraft) inputEl.value = "";
     autoGrow();
     followBottom = true;
     scheduleRender();
+    if (company) {
+      parkViewStateNow();
+      return startLaunchChat(company);
+    }
     if (launchLanded && !launchCreating && entityPickerEl.hidden) startNewThreadFlow();
     return;
   }
   // THE FILES GO INTO THE CONVERSATION'S FOLDER BEFORE THE WORDS LEAVE THE BOX, so a refusal
   // leaves both where he put them. What Rich receives is the phone's shape: his words, then
-  // one line per file with its path, type and size (`describe_from` in Rust). A new thread's
-  // files wait for the thread to exist; that case is below.
-  if (files && !draftEntityId) {
+  // one line per file with its path, type and size (`describe_from` in Rust).
+  if (files) {
     const foldThread = activeThreadId;
     const folded = await foldAttachments(text, foldThread, files, capture);
     if (folded === null) {
@@ -3281,7 +3264,6 @@ async function send(explicitText, opts) {
     }
     text = folded.text;
   }
-  const keptDraft = preserveDraft ? inputEl.value : "";
   if (!preserveDraft) inputEl.value = "";
   // The box is empty again: Talk to Rich glides back up into the placeholder (round 51).
   placeTalk(true);
@@ -3292,156 +3274,15 @@ async function send(explicitText, opts) {
   if (activeThreadId && !preserveDraft) drafts.delete(activeThreadId);
   parkViewStateNow();
 
-  // §3.3 first send in a draft thread: NOTHING was persisted when the CEO opened the
-  // new-thread screen. The record is created here, with its immutable entity_id, before the
-  // message goes anywhere — step 1 then step 2 of §3.3, in that order.
-  if (draftEntityId) {
-    const entityId = draftEntityId;
-
-    // HIS WORDS GO UP BEFORE THE THREAD EXISTS, AND THIS IS THE FIRST MESSAGE ANYONE EVER
-    // SENDS. Measured on the published build under WebKit, with every bridge call delayed
-    // to model a cold first run: the composer emptied at 161ms (`inputEl.value = ""` above
-    // is synchronous, before any await) and then, for the whole ten seconds that were
-    // sampled, `#messages` held zero user bubbles and the screen still read the greeting.
-    // His sentence left the box and NOTHING took its place — which is what makes a person
-    // press Send a second time, and two messages is a worse defect than a slow one.
-    //
-    // The cause is the await chain below: `create_thread_in`, then `refreshNavigation`,
-    // then `openThread` (itself `switch_thread` + `active_context` + `get_timeline`), and
-    // only after all of it did the §25 bubble get added. It could not simply be moved
-    // earlier for two reasons, and this block answers both:
-    //
-    //   1. THE SURFACE IS WRONG. Until `openThread` runs he is looking at the entity's
-    //      new-thread screen; `#messages` is hidden, so a bubble put there is invisible.
-    //      So the conversation surface is shown FIRST, which is where the sentence is
-    //      about to live anyway.
-    //   2. THE MODEL IS REPLACED. `openThread` builds a fresh model (one thread, one
-    //      model) and `applySnapshot` clears `items` and `pendingUser` wholesale, so any
-    //      bubble added before it is destroyed by it. This one is therefore deliberately
-    //      DISPOSABLE — it lives in a throwaway model for the seconds before the thread
-    //      exists, and the real §25 bubble is added to the real model below, exactly as it
-    //      always was. Nothing here changes what a live turn renders.
-    //
-    // The throwaway model is UNBOUND, and that is what makes it inert: `accepts()` refuses
-    // every payload while `model.threadId == null`, so no `rich://` event for any other
-    // thread can reach it, adopt it or write into it.
-    //
-    // The one guard this moves past: `openThread` returns early when the thread asked for
-    // is already active AND the view is already `conversation`. The view is now
-    // `conversation` when it reaches there, so only the first half is left holding it —
-    // and `newId` is a thread `create_thread_in` has just minted, so it cannot be the
-    // active one. The early return stays unreachable on this path.
-    timelineModel = window.RichTimeline.createModel();
-    showConversationView(); // clears `draftEntityId`; `entityId` is captured above
-    // The throwaway bubble names the files it is carrying; the real one, below, carries the
-    // exact words Rich receives once the thread exists and the files are in its folder.
-    const optimisticId = pressed
-      ? "pressed:" + Date.now()
-      : window.RichTimeline.addPendingUserMessage(
-          timelineModel,
-          text, Date.now(), files?.tray
-        );
-    pendingSends.set(optimisticId, { model: timelineModel, threadId: null, turnId: null, startedAt: Date.now(), pressed: !!pressed });
-    startOrStopWaitTimer();
-    renderWaitBand();
-    followBottom = true;
-    scheduleRender();
-
-    let newId;
-    try {
-      newId = await Bridge.invoke("create_thread_in", {
-        entityId,
-        title: provisionalTitle(text || (files ? files.names[0] : "")),
-      });
-    } catch (e) {
-      // THE BUBBLE IS WITHDRAWN BEFORE ANYTHING ELSE. No thread was created, so nothing was
-      // sent; a sentence left on screen looking delivered would be a worse lie than the
-      // blank wait this block exists to fix. Then back to the screen he was on, with his
-      // words in the box — `showEntityView` re-arms `draftEntityId`, so pressing Send again
-      // takes the same path rather than filing the message somewhere he did not choose.
-      pendingSends.delete(optimisticId);
-      startOrStopWaitTimer();
-      removeWaitBand();
-      window.RichTimeline.dropPendingUserMessage(timelineModel, optimisticId);
-      scheduleRender();
-      showEntityView(entityId, "new");
-      // WAS: `composerBlockedEl.textContent = String(e)` — a raw Rust error string dropped
-      // straight under the composer. Whatever `create_thread_in` refused with is machinery
-      // ("scope mismatch on thread …", "stale binding on thread …"), and §21's own rule for
-      // this class is that the reason is not shown (timeline.js `renderFailureCard`:
-      // "`cognition io: broken pipe` is implementation machinery"). The words were already
-      // put back in the box, which was the right half; the sentence never said so, and never
-      // named the control that sends them.
-      if (pressed) {
-        // Not his words, so they are not put in his box (finding 14); the button is offered again.
-        composerBlockedEl.textContent =
-          "I couldn't start that thread just now. Press " + pressed + " to try again.";
-        composerBlockedEl.hidden = false;
-        return false;
-      }
-      composerBlockedEl.textContent =
-        "I couldn't start that thread just now. Your words are still in the box below." +
-        " Press Send to try again.";
-      composerBlockedEl.hidden = false;
-      inputEl.value = text; // never swallow the CEO's words
-      autoGrow();
-      return;
-    }
-    if (files) {
-      const folded = await foldAttachments(text, newId, files, capture);
-      if (folded === null) {
-        // THE SAME WITHDRAWAL AS A THREAD THAT COULD NOT START: nothing was sent, so nothing
-        // may look sent. His words go back in the box and his files stay on the composer
-        // (they are keyed to this company's new-thread draft, which is where he is returned).
-        // `foldAttachments` has already said what happened to the files.
-        pendingSends.delete(optimisticId);
-        startOrStopWaitTimer();
-        removeWaitBand();
-        window.RichTimeline.dropPendingUserMessage(timelineModel, optimisticId);
-        scheduleRender();
-        showEntityView(entityId, "new");
-        inputEl.value = files.committed?.text || text;
-        autoGrow();
-        return;
-      }
-      text = folded.text;
-      capture = folded.capture;
-    }
-    drafts.delete(ENTITY_DRAFT_PREFIX + entityId);
-    if (preserveDraft && keptDraft) drafts.set(newId, keptDraft);
-    pendingSends.get(optimisticId).threadId = newId;
-    draftEntityId = null;
-    // Round 70: the tools note made on this screen goes with his first message into the
-    // conversation it makes, and into no other.
-    if (toolsNote && !toolsNote.thread) toolsNote.thread = newId;
-    if (toolsNoteWaitsForVoice && !toolsNoteWaitsForVoice.thread) toolsNoteWaitsForVoice.thread = newId;
-    await refreshNavigation();
-    // AND HIS SENTENCE TRAVELS WITH THE OPEN. See `openThread`'s own note at the line that
-    // reads `opts.pendingUser` — the model this bubble lives in is about to be thrown away,
-    // and without this the screen holds the first-run greeting until this call returns.
-    await openThread(newId, pressed ? {} : { pendingUser: { text, at: Date.now(), tray: files?.tray } });
-    pendingSends.delete(optimisticId);
-  }
-
   // §25: "The submitted message renders immediately on the right in a quiet highlighted
   // surface." It carries a synthetic id until `rich://turn-status` names the turn, then it
   // is RE-KEYED onto `{turnId}:user` — the same id the ledger derives — so the CEO's one
   // sentence is never drawn twice.
   const sentModel = timelineModel;
   const sentThreadId = activeThreadId;
-  // ADOPTED, NOT ADDED AGAIN. `openThread` has already put this sentence in this model when
-  // the send created the thread (defect 2.2); a second `addPendingUserMessage` here would draw
-  // the CEO's one sentence twice, which is the defect §25 names by name.
-  // The carried bubble is adopted only when it is THIS sentence, still pending, in THIS model,
-  // and a send that does not match leaves it for the one that does.
-  const carriedItem = carriedPendingUserId !== null ? sentModel.items.get(carriedPendingUserId) : null;
-  const adopt = !pressed && carriedItem && carriedItem.pending && carriedItem.text === text;
-  const pendingId = adopt
-    ? carriedPendingUserId
-    : pressed
-      ? "pressed:" + Date.now()
-      : window.RichTimeline.addPendingUserMessage(sentModel, text, Date.now(), (held?.files || files)?.tray);
-  if (adopt) carriedPendingUserId = null;
+  const pendingId = pressed
+    ? "pressed:" + Date.now()
+    : window.RichTimeline.addPendingUserMessage(sentModel, text, Date.now(), (held?.files || files)?.tray);
   const request = { model: sentModel, threadId: sentThreadId, turnId: null, startedAt: Date.now(), pressed: !!pressed };
   pendingSends.set(pendingId, request);
   startOrStopWaitTimer();
@@ -7269,7 +7110,7 @@ Bridge.listen("rich://richdesktop-chat", async ({ payload }) => {
   }
   if (!threadRow(target.thread)) return answer(false);
   const changing = activeThreadId !== target.thread || mainView !== "conversation";
-  if (changing && activeThreadId && !payload.explicit) return answer(false, true);
+  if (changing && (activeThreadId || draftEntityId || launchCreating) && !payload.explicit) return answer(false, true);
   // Let the chat retain ownership while the composer or an app operation is in use.
   if ((changing || target.output != null) && (anyLiveTurn() || voiceMode || inputEl.value.trim())) {
     return answer(false, changing);
@@ -12261,6 +12102,7 @@ function renderBetweenTurns(payload) {
 /// is a sentence rather than a blank: the bytes, "not kept this long", or "I can't read
 /// it". `pane` is the element `timeline.js` created and is already in the document.
 async function fillMachineryRaw(machineryId, pane) {
+  if (!activeThreadId) return;
   let res;
   try {
     res = await Bridge.invoke("get_machinery_raw", { threadId: activeThreadId, machineryId });
@@ -12402,10 +12244,9 @@ async function setTechyDefault(on) {
   threadViewEpoch++;
   await invokeQuiet("set_techy_default", { enabled: on });
   refreshNavigation();
-  await refreshTechy(activeThreadId);
-  const top = conversationEl.scrollTop;
-  await loadTimeline();
-  conversationEl.scrollTop = top;
+  // As at startup, the empty string reads the global setting. There is
+  // no timeline to reload and a chat opened in the meantime owns its read.
+  if (!activeThreadId) await refreshTechy("");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -12515,7 +12356,9 @@ async function confirmTechyScope() {
   const scope = picked ? picked.value : TECHY_SCOPE_PRESELECTED;
   threadViews.clear();
   threadViewEpoch++;
-  const mode = await invokeQuiet("set_techy_scope", { threadId: activeThreadId, scope, enabled: on });
+  const threadId = activeThreadId;
+  const mode = await invokeQuiet("set_techy_scope", { threadId, scope, enabled: on });
+  if (threadId !== activeThreadId) return closeTechyScope();
   techyScopeAsk = null;
   techyScopeEl.hidden = true;
   // A refusal (an unknown scope, a write failure, an unwired bridge) must not leave the

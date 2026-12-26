@@ -3413,6 +3413,13 @@
 
     async invoke(cmd, args, options) {
       args = args || {};
+      // These commands take a required String in Tauri. A missing ID is not
+      // the active chat, even when the mock still has a backend selection.
+      if (["get_timeline", "get_machinery", "get_machinery_raw", "techy_mode", "set_techy_mode",
+           "set_techy_scope", "switch_thread", "commit_attachments"].includes(cmd) &&
+          typeof (args.threadId ?? args.thread_id) !== "string") {
+        throw new Error("invalid threadId for " + cmd + ", expected a string");
+      }
       switch (cmd) {
         // Only the test harness replies to Connect in a browser. Never save
         // a submitted credential in the preview, its recordings or its fixtures.
@@ -4836,14 +4843,16 @@
           // synthetic id and `onTurnStatus`'s `adoptPendingUserMessage` re-keys it onto
           // `turn_memory_01:user` when `queued` arrives — so "just after send" is the state
           // the CEO actually sees, not one the fixture painted.
-          if (activeThreadId === MEMORY_THREAD_ID && args.text === MEMORY_PROMPT) {
+          if (args.threadId === MEMORY_THREAD_ID && args.text === MEMORY_PROMPT) {
             memoryScenario = memoryStrategy({ anchor: memoryStrategyAnchor });
             memoryScenario.runTo(2);
             return messagesByThread[MEMORY_THREAD_ID];
           }
           // A pressed button's words reach Rich and are never his row (`Turn::pressed`, finding 14).
-          simulateTurn(activeThreadId, args.text, args.pressed ? { pressed: true } : undefined);
-          return messagesByThread[activeThreadId];
+          // A send during activation already has its destination. The
+          // selection of the simulated backend can still be a chat behind.
+          simulateTurn(args.threadId, args.text, args.pressed ? { pressed: true } : undefined);
+          return messagesByThread[args.threadId];
         }
 
         // ---- the loro correction desk (`correction.rs`) -------------------------------
