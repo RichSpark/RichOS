@@ -2,6 +2,32 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.17-nightly.20261226.184
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261226.184)
+
+- Fixed a chat losing your half-typed message and opening at its first message when you came back to it after sending a message in a new chat
+- Fixed "Which company is this work in?" popping up as soon as you open RichOS, which swallowed your first click and could take your first typed word as the answer, so your message went to the first company; RichOS now asks only when you send a message or start talking with no chat open and waits until you choose
+- Fixed what you typed or sent right after your first message in a new chat sometimes ending up in the chat you had open before and RichOS pulling you back when you opened another chat at that moment
+- Fixed Rich and Stu not knowing about documents and pictures you sent in another chat of the same company, such as a price list; they can now use them in every chat of that company
+- Fixed a chat looking finished while your team's work was still being checked or a new teammate joined: Working disappeared or New showed up early; it now says Working until the work is done
+- Fixed a chat showing Working while your team was waiting for your answer to "What name should go on your team's saved work?"; it now shows Needs you
+- Fixed what you say with Talk to Rich going to the wrong chat when you started it in a new chat or opened another chat while talking; opening another chat now turns it off and your last words stay in the chat you said them in
+- Fixed the microphone staying on when you closed RichOS's window during Talk to Rich while Rich was still working
+- Fixed the last thing you say in Bust a bug or Request a feature getting lost when you turned off the microphone right after saying it
+- Fixed RichOS saying a command Rich started was still running when it had already finished, which held back updates and made RichOS ask before quitting
+- Fixed Quit counting one assignment as two and a reply as an assignment; it now gives the right number and names a reply in progress separately
+- Fixed a chat not showing that Rich was still working in it and having no Stop button after you closed and reopened RichOS's window while he worked in several chats
+- Fixed Rich sometimes stopping at a Claude usage limit although another of your accounts still had room; he now carries on with the same request there
+- Fixed Return and Space sometimes doing nothing on Home right after you open RichOS; you can now press them while the opening movie is still playing
+- Fixed Your instructions overwriting a rule Rich added or a change you made in another app while you were editing there; RichOS now keeps both and asks you to review them
+- Fixed a company Rich had just added for you disappearing when you added another one yourself while he was still answering
+- Fixed Start meeting notes in a new chat filing the recording under the company of the chat you had open before
+- Fixed a call in RichBrief not staying in the company you chose when Rich's own guess came in later or when you chose it after leaving the call and joining again
+- Fixed RichGlance showing old chat names when you choose a chat for your screenshot; they now match the sidebar
+- Fixed Rich's profile still saying he thinks with Fable while he was working on Opus because you had reached your Fable limit
+- [technical] Added to what Rich looks at when you press Bust a bug: how many of Rich's commands and how many of Git's own background helpers are running, without their names
+
 ## 1.3.17-nightly.20261225.181
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261225.181)
