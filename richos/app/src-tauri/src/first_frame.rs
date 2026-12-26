@@ -205,6 +205,11 @@ mod tests {
         let webview = native.find(".add_child(").expect("the page joins the window later");
         assert!(overlay < visible && visible < ready && ready < webview,
             "start the native layer before waiting for application state and creating WebKit");
+        // Wry only sets the first responder for a top-level webview.
+        // Focusing the outer window before add_child leaves keys there.
+        let attach = &native[webview..native.find("remember_window_geometry(").unwrap()];
+        assert!(without_comments(attach).contains("child.set_focus()"),
+            "the Home child must receive keyboard focus when it joins the native splash window");
         assert!(!window_setup.contains("displayIfNeeded") && !native[..webview].contains("displayIfNeeded"),
             "a synchronous AppKit redraw can reenter Tao setup");
     }

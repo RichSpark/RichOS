@@ -260,13 +260,50 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 }
 @end
 
+// The movie starts before the WKWebView exists. Keep one intent for this
+// window only, never a keystroke to replay against a later first responder.
+@interface RichSplashKeys : NSObject
+@property(nonatomic, strong) id monitor;
+@property(nonatomic) BOOL pending;
+@end
+
+@implementation RichSplashKeys
+- (BOOL)accept:(NSEvent *)event inWindow:(NSWindow *)window {
+    if (!window || event.window != window || !window.isKeyWindow || window.attachedSheet ||
+        [window.firstResponder isKindOfClass:NSControl.class] || [window.firstResponder isKindOfClass:NSText.class] ||
+        event.isARepeat || (event.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl |
+            NSEventModifierFlagOption | NSEventModifierFlagCommand))) return NO;
+    if (event.keyCode != 36 && event.keyCode != 76 && event.keyCode != 49) return NO;
+    self.pending = YES;
+    return YES;
+}
+
+- (void)listen:(NSWindow *)window {
+    __weak NSWindow *owner = window;
+    __weak RichSplashKeys *keys = self;
+    self.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        return [keys accept:event inWindow:owner] ? nil : event;
+    }];
+}
+
+- (BOOL)take {
+    if (self.monitor) [NSEvent removeMonitor:self.monitor];
+    self.monitor = nil;
+    BOOL pending = self.pending;
+    self.pending = NO;
+    return pending;
+}
+@end
+
 @interface RichSplashCover : NSView
+@property(nonatomic, strong) RichSplashKeys *keys;
 @property(nonatomic, copy) dispatch_block_t lostWindow;
 @end
 
 @implementation RichSplashCover
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
+    if (!self.window) [self.keys take];
     if (!self.window && self.lostWindow) self.lostWindow();
 }
 
@@ -645,6 +682,8 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
         [self.video addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew context:NULL];
     }
     [view addSubview:self.cover positioned:NSWindowAbove relativeTo:nil];
+    self.cover.keys = [RichSplashKeys new];
+    [self.cover.keys listen:view.window];
     self.cover.lostWindow = ^{
         RichSplashPlayer *player = weak;
         if (player) dispatch_async(player.timeline, ^{ [player fail:VideoSurfaceLost]; });
@@ -802,6 +841,11 @@ bool richos_splash_attach(void *window, void *handle, void (*restart)(void)) {
     player.restartApp = restart;
     [player attach:view];
     return true;
+}
+
+bool richos_splash_take_home_key(void *handle, void *window) {
+    RichSplashPlayer *player = (__bridge RichSplashPlayer *)handle;
+    return player.cover.window == (__bridge NSWindow *)window && [player.cover.keys take];
 }
 
 void richos_splash_raise_cover(void *handle) {

@@ -113,6 +113,41 @@ void richos_chat_notification_observation(unsigned int event) {}
 #include <assert.h>
 #include <stddef.h>
 
+// AppKit sends these before the web view exists. No real window or posted input.
+@interface LaunchKey : NSObject
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic) unsigned short keyCode;
+@property(nonatomic) NSEventModifierFlags modifierFlags;
+@property(nonatomic) BOOL isARepeat;
+@end
+@implementation LaunchKey
+- (BOOL)isKeyWindow { return YES; }
+- (id)attachedSheet { return nil; }
+- (id)firstResponder { return nil; }
+@end
+
+static void earlyHomeKeys(void) {
+    LaunchKey *event = [LaunchKey new];
+    NSWindow *window = (id)event;
+    event.window = window;
+    for (NSNumber *key in @[@36, @49, @76]) {
+        event.keyCode = key.unsignedShortValue;
+        RichSplashKeys *keys = [RichSplashKeys new];
+        assert(![keys accept:(id)event inWindow:nil]);
+        event.modifierFlags = NSEventModifierFlagCommand;
+        assert(![keys accept:(id)event inWindow:window]);
+        event.modifierFlags = 0;
+        event.isARepeat = YES;
+        assert(![keys accept:(id)event inWindow:window]);
+        event.isARepeat = NO;
+        assert(![keys take]);
+        assert([keys accept:(id)event inWindow:window]);
+        assert([keys accept:(id)event inWindow:window]);
+        assert([keys take]);
+        assert(![keys take]);
+    }
+}
+
 static void cueFollowsTheHostClock(void) {
     float authored[] = {1, 2, 3, 4, 5, 6};
     float output[2][4];
@@ -260,6 +295,7 @@ static void missingStillIsKeptOnlyWhenAllowed(const char *movie, NSString *scrat
 }
 
 int main(int argc, char **argv) {
+    earlyHomeKeys();
     cueFollowsTheHostClock();
     @autoreleasepool {
         NSString *path = [NSBundle.mainBundle pathForResource:@"test" ofType:@"wav" inDirectory:@"ChatSounds"];

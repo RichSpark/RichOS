@@ -133,12 +133,110 @@ async function withField(page) {
   await page.waitForFunction("window.RichHome.state.field === 'live' && !!window.__loro", null, { timeout: 90000 });
 }
 
+// Hold the native endpoint and the one-time keyboard handoff independently.
+async function duringMovie(browser, early = false) {
+  const page = await browser.newPage();
+  await page.addInitScript((early) => {
+    window.__RICHOS_LAUNCH__ = { kind: "fresh", ordinal: 2, splash: { id: "round-11/v1", native: true } };
+    window.__TAURI_INTERNALS__ = {
+      invoke(cmd) {
+        if (cmd === "splash_native_finished") return new Promise(resolve => { window.finishMovie = resolve; });
+        if (cmd === "splash_take_home_key" && early) return Promise.resolve(true);
+        if (cmd === "splash_take_home_key") return new Promise(resolve => { window.takeKey = resolve; });
+        return Promise.resolve(null);
+      },
+    };
+    window.trace = [];
+    window.addEventListener("keydown", e => window.trace.push(e.target.id), true);
+    document.addEventListener("keydown", () => window.trace.push("document"), true);
+  }, early);
+  await page.goto(APP);
+  await page.waitForFunction(() => window.finishMovie && window.RichHome);
+  if (!early) assertEqual(await page.evaluate(() => document.activeElement.id), "home-enter", "initial focus");
+  await page.evaluate(() => {
+    window.leaves = 0;
+    new MutationObserver(records => {
+      for (const record of records) {
+        if (record.oldValue?.includes("home-open") && !document.body.classList.contains("home-open")) window.leaves++;
+      }
+    }).observe(document.body, { attributes: true, attributeFilter: ["class"], attributeOldValue: true });
+  });
+  return page;
+}
+
 async function main() {
   const run = createRun("Home screen standard (round 73)");
   const { webkit } = loadPlaywright();
   const browser = await webkit.launch();
 
   // ---------------------------------------------------------------------------------------
+  await run.check("Return and Space during the movie open the composer once and keep the next words", async () => {
+    const results = [];
+    for (const key of ["Enter", "Space"]) {
+      const page = await duringMovie(browser);
+      try {
+        await page.keyboard.down(key);
+        await page.keyboard.down(key); // auto-repeat
+        const before = await page.evaluate(() => ({
+          trace: window.trace.slice(), covered: window.RichSplash.state.reason === null,
+          ignored: window.RichSplash.state.ignored, open: window.RichHome.isOpen(),
+        }));
+        await page.keyboard.insertText("First words");
+        await page.evaluate(() => {
+          window.takeKey(true); // even an overlapping handoff must not activate anything again
+          window.finishMovie({ state: "finished" });
+        });
+        await page.waitForFunction(() => !window.RichSplash.isUp());
+        await page.keyboard.down(key); // still held as the movie disappears
+        await page.keyboard.up(key);
+        const after = await page.evaluate(() => ({
+          open: window.RichHome.isOpen(), text: document.getElementById("input").value,
+          leaves: window.leaves, focused: document.activeElement.id,
+        }));
+        results.push({ key, before, after });
+      } finally {
+        await page.close();
+      }
+    }
+    assert(results.every(r => r.before.covered && !r.before.open && !r.after.open && r.after.leaves === 1 &&
+      r.after.focused === "input" && r.after.text === "First words"), JSON.stringify(results));
+    return JSON.stringify(results);
+  });
+
+  await run.check("A pre-page request belongs only to launch Home, never a sheet or a later visit", async () => {
+    for (const target of ["before-parse", "home", "panel", "reopened"]) {
+      const early = target === "before-parse";
+      const page = await duringMovie(browser, early);
+      try {
+        if (target === "panel") {
+          await page.evaluate(() => window.RichHome.openSettings());
+          await page.focus('.home-prefs-label[data-entity="northwind"]');
+          await page.keyboard.press("Enter");
+          await page.keyboard.press("Space");
+        } else if (target === "reopened") {
+          await page.evaluate(() => {
+            window.RichHome.hide("switch");
+            window.RichHome.show("wordmark");
+          });
+        } else if (!early) {
+          await page.keyboard.press("Shift+Enter");
+          await page.keyboard.press("Shift+Space");
+          assert(await page.evaluate(() => window.RichHome.isOpen()), "a modified key opened Home");
+        }
+        if (!early) await page.evaluate(() => window.takeKey(true));
+        const enters = early || target === "home";
+        if (enters) await page.keyboard.type("First words");
+        await page.evaluate(() => window.finishMovie({ state: "finished" }));
+        await page.waitForFunction(() => !window.RichSplash.isUp());
+        assertEqual(await page.evaluate(() => window.RichHome.isOpen()), !enters, target);
+        if (enters) assertEqual(await page.inputValue("#input"), "First words", "typing during playback");
+      } finally {
+        await page.close();
+      }
+    }
+    return "Only the first visit opened. A text field and a later visit kept their keys.";
+  });
+
   await run.check("Enter or Space, either key alone, opens Talk to Rich from anywhere on the home screen", async () => {
     const page = await openApp(browser, {});
     const press = async (key, focus) => {
