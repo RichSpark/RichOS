@@ -2171,6 +2171,10 @@ t "question-card-walk and first-message-walk: a card that held, one that changed
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/question-card-walk.test.py" >"$TMP/question-card-walk.log" 2>&1; ok $? "$(cat "$TMP/question-card-walk.log")"
 t_done
 
+t "attached-files-walk and place-and-text-walk: a path on screen, a picture that went and a place that was lost are told from none"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/attached-files-walk.test.py" >"$TMP/attached-files-walk.log" 2>&1; ok $? "$(cat "$TMP/attached-files-walk.log")"
+t_done
+
 t "second-display: it compiles, each refusal with a sentence, and no display added outside a virtual machine"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/second-display.test.py" >"$TMP/second-display.log" 2>&1; ok $? "$(cat "$TMP/second-display.log")"
 t_done

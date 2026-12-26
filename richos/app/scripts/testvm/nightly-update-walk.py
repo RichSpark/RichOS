@@ -62,6 +62,14 @@ review) and runs one more step right after `engine`:
             furniture review.": the same link carries exactly that title, the same guest and time, and its page
             in Safari shows the new title and offers Join. The walk cancels the call at its end
 
+--files sends a text file and a picture, pasted, in the previous build's conversation and runs one more step after `kept`.
+With `read` nothing else changes. With `command` Rich also runs one short shell command in the previous build, opened as a
+user has it, before the update is taken: the command has ended, so the update must be offered all the same and restart
+RichOS by itself (at most 4 minutes are given for the offer). `way-out` is for a previous build known to hold the update
+back after a command: when it is not offered within a minute, what RichOS says instead is written down, RichOS is quit
+with "Quit and stop the work" and opened again, and then the update must be offered and taken:
+  cards     that old message shows its files as cards, without a path, and a click on the text file's card opens it
+
 --microphone runs one more step after `engine`. The guest gets a sound output that is also an input
 before the previous build is opened as a user has it, and its answers are forgotten each time:
   microphone  the candidate started by the update asks for no microphone by itself; RichScribe turned on:
@@ -90,8 +98,11 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+
+from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -117,7 +128,7 @@ ERRORS = (engine_update.StepFailed, update_relaunch.StepFailed, in_place.StepFai
           subprocess.TimeoutExpired, subprocess.CalledProcessError)
 StepFailed = engine_update.StepFailed
 BEFORE = 'What is 12 times 12? Answer in one short sentence.'
-STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'engine', 'call_kept', 'microphone', 'asks', 'later', 'call_now', 'richmeet']
+STEPS = ['setup', 'before', 'serve', 'install', 'ready', 'download', 'kept', 'cards', 'engine', 'call_kept', 'microphone', 'asks', 'later', 'call_now', 'richmeet']
 VIDEO_CALL = re.compile(r'\bvideo call\b', re.I)
 ORDINARY = 'What is 7 times 8? Answer in one short sentence.'
 # Three different calls, so none can be answered from what Rich prepared for another; his name is given,
@@ -263,13 +274,19 @@ def used_richmeet(folder, words, sent, until, refs):
     return False
 
 
-def actions_name(nodes):
-    """The conversation's name, from the first node whose accessible name is "Actions for <name>"."""
-    for n in nodes:
-        for value in n.values():
-            if isinstance(value, str) and value.startswith('Actions for '):
-                return value[len('Actions for '):]
-    raise StepFailed('no conversation is listed after the update')
+def title_of(navigation, rows, thread):
+    """The name THREAD has in the sidebar, from the app's own navigation.json and ledger: the user's, else the one RichOS
+    gave it, else the one it was made with."""
+    made = next((r.get('title') for r in rows if r.get('event') == 'ThreadCreated' and r.get('thread_id') == thread), None)
+    name = (navigation.get('renamed_threads') or {}).get(thread) or (navigation.get('auto_titles') or {}).get(thread) or made
+    if not name:
+        raise StepFailed('the app has no name for conversation %s' % thread)
+    return name
+
+
+def held_by_a_command(said):
+    """What of SAID, the app's words about a waiting update, gives a command that is still running as the reason."""
+    return [s for s in said if 'is ready to install' in s and re.search(r'\bcommands? Rich started\b.*\bstill running\b', s)]
 
 
 def kept_rows(before, after):
@@ -352,10 +369,67 @@ done
             print('model: %s' % json.dumps(app_model.choose(self, self.a.model, self.reopen_previous)), flush=True)
         row = self.ask(BEFORE, 'before-answer')
         self.kept_thread = self.thread
+        if self.a.files:
+            row = {**row, 'files': self.send_files()}
         if self.a.call_kept:
             row = {**row, 'call': self.book_call()}
         self.rows_before = self.ledger_rows()
         return row
+
+    def send_files(self):
+        """A text file and a picture handed over by the clipboard, with a question about the file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'Brief.txt').write_text('Harbor lamps\nDelivery date: March 14\n')
+            Image.new('RGB', (1200, 800), (20, 140, 60)).save(Path(tmp) / 'Sky.png')
+            for name in ('Brief.txt', 'Sky.png'):
+                engine_update.new_user.command([HERE / 'guest.sh', self.vm, '--push', Path(tmp) / name, '/Users/admin/'])
+        self.ax('click', '--id', 'input', '--first')
+        for name in ('Brief.txt', 'Sky.png'):
+            engine_update.new_user.command([HERE / 'hand-file.sh', self.vm, 'paste', '/Users/admin/' + name])
+            time.sleep(3)
+        self.shot('files-pasted.png')
+        words, sent = 'What is the delivery date in the attached file? One short sentence.', self.clock()
+        self.type_into(words, '--role', 'AXTextArea', '--title', 'Message to Rich')
+        engine_update.new_user.command([HERE / 'ax.sh', self.vm, '--key', engine_update.new_user.RETURN_KEY])
+        end, got = time.monotonic() + self.a.turn_within, None
+        while time.monotonic() < end and not (got and got['state'] not in ('none', 'open')):
+            rows = self.ledger_rows()
+            prompt = next((r for r in rows if r.get('event') == 'PromptReceived' and r['at'] > sent and str(r.get('text')).startswith(words)), None)
+            got = prompt and {**turn_record(rows, prompt['turn_id']), 'message': prompt['text']}
+            time.sleep(2)
+        if not got or got['message'].count('\n- ') != 2:
+            self.shot('files-answered.png')
+            raise StepFailed('the previous build did not take both files: %s' % got)
+        # Rich may say "I'll check." and hand it to his team: then the date comes in a later turn of this chat.
+        said = lambda: [str(r.get('text') or '') for r in self.ledger_rows() if r.get('event') == 'AssistantDelta' and r['at'] > sent]  # noqa: E731
+        while 'March 14' not in ''.join(said()) and time.monotonic() < end:
+            time.sleep(3)
+        got['answered'] = 'March 14' in ''.join(said())
+        time.sleep(5)
+        self.shot('files-answered.png')
+        if not got['answered']:
+            raise StepFailed('no answer from the file within %g s: %s' % (self.a.turn_within, ''.join(said())[-300:]))
+        return got
+
+    def cards(self):
+        time.sleep(2)
+        for dark in ('true', 'false'):
+            engine_update.new_user.command([HERE / 'ax.sh', self.vm, 'tell application "System Events" to tell appearance preferences to set dark mode to ' + dark])
+            time.sleep(3)
+            self.shot('cards-%s.png' % ('dark' if dark == 'true' else 'light'))
+        nodes = [n for n in self.ax('tree', timeout=60) if not n.get('meta')]
+        said = [str(n.get(k)) for n in nodes for k in ('title', 'desc', 'value') if n.get(k)]
+        shown = sorted({s for s in said if s.startswith('Open ')})
+        paths = [s[:200] for s in said if '/Users/' in s or 'saved by RichOS' in s]
+        if len(shown) != 2 or paths:
+            raise StepFailed('the old message shows the cards %s and the paths %s' % (shown, paths))
+        self.ax('click', '--title', 'Open Brief.txt', '--contains', '--first')
+        time.sleep(5)
+        self.shot('cards-opened.png')
+        if not [n for n in self.ax('find', '--value', 'Harbor lamps', '--contains', app='TextEdit') if 'x' in n]:
+            raise StepFailed('the click on the old card did not open the file')
+        guest(self.vm, 'killall TextEdit; osascript -e \'tell application "System Events" to set frontmost of process "richos-tauri" to true\'')
+        return {'cards': shown}
 
     def serve(self):
         # macOS may ask about this walk's own Python server the moment it is first used, and holds the
@@ -417,7 +491,41 @@ done
         raise StepFailed('no composer within 120 s of the start')
 
     def ready(self):
-        return self.r.ready()
+        if self.a.files not in ('command', 'way-out'):
+            return self.r.ready()
+        self.new_conversation()
+        row = self.ask('Run the command "date" in your shell and tell me the year it says. One short sentence.', 'command-answered')
+        time.sleep(20)
+        left = guest(self.vm, 'ps -axww -o etime=,command= | grep "[f]smonitor--daemon run" | sed -E "s/ -c .*(fsmonitor--daemon run)/ ... \\1/" || true').splitlines()
+        print('ready: Rich said %r; still there: %s' % (row['reply'], left), flush=True)
+        within, row = self.r.a.within, {'command': row['reply'], 'still_there': left}
+        self.r.a.within = 240 if self.a.files == 'command' else 60
+        try:
+            return {**self.r.ready(), **row}
+        except update_relaunch.StepFailed:
+            if self.a.files == 'command':
+                raise
+        finally:
+            self.r.a.within = within
+        self.shot('held-back.png')
+        said = [str(n.get('title')) for n in self.ax('find', '--title', 'is ready to install', '--contains') if 'x' in n]
+        row['held_back'] = held_by_a_command(said)
+        if not row['held_back']:
+            raise StepFailed('the update was not offered, and RichOS does not name a running command as the reason: %s' % said)
+        pid = self.r.facts['pid_before']
+        self.ax('click', '--title', 'Quit RichOS', '--role', 'AXMenuItem', '--in', 'menubar', '--first')
+        self.wait_for('Quit and stop the work', seconds=15)
+        self.shot('quit-asked.png')
+        self.press('Quit and stop the work')
+        end = time.monotonic() + 45
+        while guest(self.vm, 'kill -0 %d 2>/dev/null && echo alive || true' % pid) == 'alive':
+            if time.monotonic() > end:
+                raise StepFailed('RichOS was still running 45 s after "Quit and stop the work"')
+            time.sleep(1)
+        self.open_app()
+        self.go_in()
+        print('ready: held back: %s; quit and opened again' % row['held_back'], flush=True)
+        return {**self.r.ready(), **row, 'offered_after_reopening': True}
 
     def call_hold(self, phase):
         """Require app evidence of a call. An unrelated busy task cannot pass this step."""
@@ -521,10 +629,10 @@ done
 
     def open_kept(self):
         """Open the earlier conversation; answers its name. RichOS names it by itself after the first
-        answer and keeps that name outside the ledger; its row's "Actions for <name>" button carries
-        it, and the row's own name can end in its state (", unread"), so it is matched inside it."""
-        if not self.title:
-            self.title = actions_name(self.ax('find', '--title', 'Actions for ', '--contains'))
+        answer, so the name is looked up by the conversation's id each time. The row's own name can
+        end in its state (", unread"), so it is matched inside it."""
+        said = guest(self.vm, 'cat %s 2>/dev/null || echo "{}"' % shlex.quote(self.data + '/navigation.json'), 60)
+        self.title = title_of(json.loads(said), self.ledger_rows(), self.kept_thread)
         self.ax('click', '--title', self.title, '--contains', '--first')
         self.thread, self.new = self.kept_thread, False
         time.sleep(3)
@@ -751,6 +859,7 @@ def main():
                    help='a message sent in the earlier conversation after a quit and reopen; repeatable')
     p.add_argument('--call-now', metavar='GUEST', help='after a reopen, a call right now with GUEST in a new conversation, then canceled')
     p.add_argument('--call-kept', metavar='GUEST', help='a scheduled call with GUEST made in the previous build and renamed right after the update')
+    p.add_argument('--files', choices=('read', 'command', 'way-out'), help='files sent in the previous build, looked at after the update, see above')
     p.add_argument('--microphone', action='store_true', help="macOS's microphone question before and after the update, see above")
     p.add_argument('--short', action='store_true',
                    help='leave out the video calls nobody named: RichMeet is then NOT CHECKED and a good run exits 3')
@@ -768,14 +877,14 @@ def main():
     a.update_version, a.next_sha256 = a.built['version'], a.built['engine_sha256']
     a.from_sha256, a.expect_sha = a.from_sha256.lower(), a.from_sha
     if a.from_sha256 == a.next_sha256:
-        p.error('the two builds pin the same engine')
+        print('both builds carry the same engine: the engine step only shows that it is still the installed one', flush=True)
     ask_for_calls(a)
     walk = NightlyUpdateWalk(a)
     report = {'vm': a.vm, 'to': a.built, 'short': a.short, 'steps': []}
     ok = True
     richmeet_end.stoppable(a.vm)
     try:
-        for step in [s for s in STEPS if s not in ('microphone', 'call_now', 'call_kept') or getattr(a, s)]:
+        for step in [s for s in STEPS if s not in ('microphone', 'call_now', 'call_kept', 'cards') or getattr(a, s if s != 'cards' else 'files')]:
             began, row = time.monotonic(), {'step': step}
             try:
                 if step == 'richmeet' and a.short:

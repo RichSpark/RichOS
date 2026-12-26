@@ -170,10 +170,10 @@ class Kept(unittest.TestCase):
         self.assertEqual(update.kept_rows([1, 2], [1, 9, 2]), 1)
 
     def test_the_kept_conversation_is_found_under_the_name_on_screen(self):
-        self.assertEqual(update.actions_name([{'meta': True}, {'role': 'AXButton', 'title': 'Actions for Twelve times twelve'}]),
-                         'Twelve times twelve')
+        rows = [{'event': 'ThreadCreated', 'thread_id': 'a', 'title': None}]
+        self.assertEqual(update.title_of({'auto_titles': {'a': 'Twelve times twelve'}}, rows, 'a'), 'Twelve times twelve')
         with self.assertRaises(update.StepFailed):
-            update.actions_name([{'role': 'AXButton', 'title': 'Search'}])
+            update.title_of({}, rows, 'a')
 
 
 

@@ -11,6 +11,10 @@ alongside facts.json. To isolate a failure use --windows fresh or rebuilt,
 --targets composer or conversation and --cases single,files,folder,picture,
 pictures,mixed,leave,unsupported (a comma-separated subset).
 
+--photo WxH imports a picture of that size into Photos and writes down the size that arrived beside it.
+--others text,link,home,richfiles drags what must not land: selected text and a link from Safari, a file onto
+Home and one onto RichFiles. Each is judged by the chat afterwards: no chip, no text, the same header.
+
 Use a bundle containing Contents/Resources/Splash for the native start. For a
 branch-bundle.sh build, copy that folder from the matching release before
 ad-hoc signing and zipping, or pass --without-pack to exercise ordinary startup.
@@ -37,6 +41,16 @@ CASES = {
     "unsupported": ["Unknown.xyzzy"],
     "mixed": ["Plan.md", "Notes", "Trees.png"],
 }
+
+
+CARRIES = {"text": "plain-text", "link": "public.url", "home": "file-url", "richfiles": "file-url"}
+DRAGGED = '''ObjC.import("AppKit"); var p = $.NSPasteboard.pasteboardWithName($.NSPasteboardNameDrag);
+JSON.stringify([p.changeCount, ObjC.deepUnwrap(p.types) || []])'''
+
+
+def carries(what, types):
+    """Whether a drag that offers TYPES carries what the case WHAT is about. One that carries nothing proves nothing."""
+    return any(CARRIES[what] in t for t in types)
 
 
 def seed(w):
@@ -103,6 +117,10 @@ screencapture -x -R50,40,160,110 "$HOME/source.png"
 cat "$HOME/source.png" > Sky.png
 screencapture -x -R200,40,160,110 "$HOME/source.png"
 cat "$HOME/source.png" > Trees.png""")
+        self.icons({name for files in CASES.values() for name in files})
+
+    def icons(self, names):
+        """Where the icons of NAMES and of Reset.txt stand on the Desktop, in self.points."""
         end = time.monotonic() + 15
         while time.monotonic() < end:
             icons = self.remote("osascript -l JavaScript -e " + shlex.quote("""
@@ -114,7 +132,7 @@ for (var i = 0; i < icons.length; ++i) {
 }
 JSON.stringify(points)"""))
             points = json.loads(icons)
-            if 'Reset.txt' in points and all(name in points for files in CASES.values() for name in files):
+            if 'Reset.txt' in points and all(name in points for name in names):
                 self.points = points
                 self.facts["icons"] = points
                 return
@@ -185,6 +203,7 @@ JSON.stringify(points)"""))
             self.remote("cd " + shlex.quote(self.payload) + """ && cp ~/Desktop/Sky.png Picture.png &&
 echo '<body style="margin:0"><img width="460" height="460" src="Picture.png">' > page.html &&
 open -a Safari page.html""")
+            self.facts["safari-original"] = self.pixels("echo " + shlex.quote(self.payload + "/Picture.png"))
             self.script('''tell application "System Events" to tell process "Safari"
 repeat 60 times
 if (count of windows) > 0 then exit repeat
@@ -197,7 +216,13 @@ end tell''')
         elif source == "photos":
             # Import into the clean guest library. On first launch Photos
             # puts its Get Started button over the selected thumbnail.
-            self.remote('open -a Photos "$HOME/Desktop/Sky.png"')
+            path = "$HOME/Desktop/Sky.png"
+            if self.a.photo:
+                width, height = self.a.photo.split("x")
+                path = "$HOME/Large.jpg"
+                self.remote(f'sips -s format jpeg --resampleHeightWidth {height} {width} "$HOME/Desktop/Sky.png" --out "{path}" >/dev/null')
+            self.facts["photos-original"] = self.pixels(f'echo "{path}"')
+            self.remote(f'open -a Photos "{path}"')
             self.script('''tell application "System Events" to tell process "Photos"
 repeat 60 times
 if (count of windows) > 0 then exit repeat
@@ -217,8 +242,11 @@ end tell''')
             start = (1560, 911)
         time.sleep(1)  # Allow the guest to place the floating preview or load the local page.
         self.shot(source + "-source.png")
+        self.remote("touch /tmp/before-drop")
         self.held_drop(start, target, source)
         self.shot(source + "-after.png")
+        self.facts[source + "-arrived"] = self.pixels("find " + shlex.quote(self.data + "/phone/attachment-staging") + " -name '*.bin' -newer /tmp/before-drop")
+        print(source, "arrived:", self.facts[source + "-arrived"], "original:", self.facts.get(source + "-original"), flush=True)
         self.check_title(source)
         self.facts[source] = self.tray()
         print(source, self.facts[source], flush=True)
@@ -227,6 +255,78 @@ end tell''')
         if len(self.facts[source]) != 1 or not any(self.text_on_screen(label) for label in labels):
             raise rail.StepFailed(source + " did not produce a picture chip")
         self.press("Remove " + self.facts[source][0], contains=False)
+
+    def pixels(self, listing):
+        """[file name, width, height, bytes] of every picture the guest command LISTING names."""
+        said = self.remote(listing + """ | while IFS= read -r f; do echo "$(basename "$f")|$(sips -g pixelWidth -g pixelHeight "$f" |
+awk '/pixel/{print $2}' | tr '\\n' '|')$(stat -f %z "$f")"; done""")
+        return [line.split("|") for line in said.splitlines()]
+
+    def composer(self):
+        return next((n.get("value") or "" for n in self.nodes("--id", "input")), None)
+
+    def other(self, what):
+        """A drag that must leave nothing behind in the chat."""
+        x, y = self.center("input")
+        if what in ("text", "link"):
+            self.remote("cd " + shlex.quote(self.payload) + """ && echo '<body style="margin:40px;font:40px sans-serif">
+<p>Marmalade</p><p><a href="https://example.invalid/lamps">Lamp list</a></p>' > words.html && open -a Safari words.html""")
+            self.script('''tell application "System Events" to tell process "Safari"
+repeat 60 times
+if (count of windows) > 0 then exit repeat
+delay 0.2
+end repeat
+set position of window 1 to {0, 30}
+set size of window 1 to {630, 680}
+end tell''')
+            time.sleep(2)
+            node = next(n for n in self.ax("find", "--value", "Marmalade" if what == "text" else "Lamp list", "--contains", "--first", app="Safari") if "x" in n)
+            start = round(node["x"] + 60), round(node["y"] + node["h"] / 2)
+            if what == "text":
+                rail.command([HERE / "pointer-drag.sh", self.vm, "%d,%d" % start, "--double", "--as-is"], 45)
+            target = (1320, 470)
+        else:
+            self.click_id("nr-home" if what == "home" else "nr-richfiles")
+            end = time.monotonic() + 40
+            while not (self.center("home-enter") if what == "home" else self.nodes("--title", "Open RichFiles", "--contains")):
+                if time.monotonic() > end:
+                    raise rail.StepFailed("no " + what)
+                time.sleep(1)
+            time.sleep(2)
+            start, target = self.points["Brief.txt"], (900, 500)
+        near = start[0] + 4, start[1] + 4
+        dragged = lambda: json.loads(self.remote("osascript -l JavaScript -e " + shlex.quote(DRAGGED)))
+        before, offers = dragged()[0], []
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            drag = pool.submit(self.mouse, start, near, target, flags=["--as-is", "--rest", "4"])
+            # Read while the button is down: the sender may clear it as the button comes up.
+            while not drag.done() and not carries(what, offers):
+                count, types = dragged()
+                offers = types if count != before else []
+            held = not drag.done()
+            if held:
+                time.sleep(3)  # the pointer is over RichOS by now
+                self.shot("other-" + what + "-over.png")
+            drag.result()
+        if not held or not carries(what, offers):
+            raise rail.StepFailed("%s: NOT TESTED, the drag carried %s" % (what, offers))
+        time.sleep(1)
+        self.shot("other-" + what + "-after.png")
+        said = self.text_on_screen("Open a conversation first.")
+        if what == "home":
+            self.ax("click", "--id", "home-enter", "--first")
+        elif what == "richfiles":
+            self.click_id("nr-chats")
+        self.script('tell application "RichOS" to activate')
+        time.sleep(3)
+        self.shot("other-" + what + "-chat.png")
+        row = {"offers": offers, "tray": self.tray(), "composer": self.composer(), "told him": said}
+        self.facts["other-" + what] = row
+        self.save()
+        print(what, row, flush=True)
+        self.check_title("other-" + what)
+        if row["tray"] or row["composer"]:
+            raise rail.StepFailed(what + " left something in the chat: " + json.dumps(row))
 
     def tray(self):
         buttons = self.nodes("--role", "AXButton", "--title", "Remove ", "--contains")
@@ -284,12 +384,15 @@ def main():
     parser.add_argument("--targets", default="composer,conversation")
     parser.add_argument("--without-pack", action="store_true")
     parser.add_argument("--pictures", default="", help="safari,preview,photos")
+    parser.add_argument("--photo", default="", metavar="WxH")
+    parser.add_argument("--others", default="", help="text,link,home,richfiles")
     a = parser.parse_args()
     for items, allowed in [(a.cases, [*CASES, "leave"]), (a.targets, ["conversation", "composer"]),
-                           (a.windows, ["fresh", "rebuilt"]), (a.pictures, ["safari", "preview", "photos"])]:
+                           (a.windows, ["fresh", "rebuilt"]), (a.pictures, ["safari", "preview", "photos"]),
+                           (a.others, ["text", "link", "home", "richfiles"])]:
         if items and set(items.split(",")) - set(allowed):
             parser.error("unknown selection: " + items)
-    if not a.windows or not a.targets or not (a.cases or a.pictures):
+    if not a.windows or not a.targets or not (a.cases or a.pictures or a.others):
         parser.error("select a window, target and at least one drag")
     walk = Walk(a)
     try:
@@ -314,9 +417,9 @@ def main():
             if a.cases:
                 walk.run_cases(window)
         errors = []
-        for source in filter(None, a.pictures.split(",")):
+        for source, drop in [(s, walk.picture) for s in a.pictures.split(",") if s] + [(s, walk.other) for s in a.others.split(",") if s]:
             try:
-                walk.picture(source)
+                drop(source)
             except rail.StepFailed as exc:
                 errors.append(str(exc))
         if errors:
