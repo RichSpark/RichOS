@@ -576,7 +576,7 @@ fn assert_limit_replay(inputs: &[(String, String)], next: &str) {
 
 #[test]
 fn a_turn_cut_by_a_usage_limit_is_re_served_under_the_next_account() {
-    check_limit_replay(two_accounts("backstop", 40.), "known");
+    check_limit_replay(two_accounts("backstop", 40.), "known", false);
 }
 
 #[test]
@@ -586,19 +586,80 @@ fn a_turn_cut_by_a_usage_limit_checks_an_unread_account_before_replay() {
     let fixture = unread_accounts("unread", 40., move |_, label| {
         seen.lock().unwrap().push(label.map(str::to_string));
     });
-    check_limit_replay(fixture, "unread");
+    check_limit_replay(fixture, "unread", false);
     assert_eq!(*checks.lock().unwrap(), [Some("Work".into()), None]);
 }
 
-fn check_limit_replay((dir, quota): (std::path::PathBuf, Arc<richos_core::quota::Service>), tag: &str) {
+#[test]
+fn a_turn_cut_by_a_usage_limit_waits_for_the_old_lease_before_replay() {
+    check_limit_replay(two_accounts("finishing", 40.), "finishing", true);
+}
+
+#[test]
+fn an_unreadable_command_at_the_deadline_never_replays_on_the_refused_account() {
+    struct Expired;
+    impl richos_core::upstream::RetryClock for Expired {
+        fn wait(&self, _: std::time::Duration, stop: &dyn Fn() -> bool) -> bool {
+            assert!(!stop(), "the old lease still owns work");
+            true
+        }
+    }
+    let (dir, quota) = two_accounts("blocked", 40.);
+    let (path, ledger) = tmp_ledger("blocked-limit");
+    let mut spine = support::spine(ledger);
+    spine.create_thread("General", &femcboost()).unwrap();
+    spine.set_retry_clock(Arc::new(Expired));
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let spawned = Arc::new(Mutex::new(Vec::new()));
+    spine.attach_lease(Box::new(Busy {
+        lease: AccountLease { session_id: "old".into(), account: "1".into(), streamed: Arc::new(Mutex::new(None)),
+            fail_with: Some(richos_core::claude_accounts::usage_limit_error(None, "limit")), prompts: prompts.clone() },
+        commands: Arc::new(Mutex::new(Some(richos_core::lease_commands::CommandReading::Unreadable))),
+        pending: Arc::new(false.into()),
+    }));
+    spine.set_lease_factory(Box::new(AccountFactory { quota, spawned: spawned.clone(),
+        streamed: Arc::new(Mutex::new(None)), prompts: prompts.clone() }));
+    let error = spine.submit_prompt("Draft the board update", Source::Text).unwrap_err();
+    assert!(error.to_string().contains("previous Claude account is still in use"), "{error}");
+    assert_eq!(prompts.lock().unwrap().len(), 1);
+    assert!(spawned.lock().unwrap().is_empty());
+    drop(std::fs::remove_file(path));
+    drop(std::fs::remove_dir_all(dir));
+}
+
+// The command has answered, but its last supervisor snapshot still includes it.
+// The next snapshot clears it. A second prompt on this lease is already a failure.
+struct FinishingCommand(AccountLease, std::sync::atomic::AtomicBool);
+impl Cognition for FinishingCommand {
+    fn session_id(&self) -> &str { self.0.session_id() }
+    fn account(&self) -> Option<&str> { self.0.account() }
+    fn running_commands(&self) -> Option<richos_core::lease_commands::CommandReading> {
+        use richos_core::lease_commands::CommandReading;
+        Some(if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            CommandReading::Running(1)
+        } else { CommandReading::Clear })
+    }
+    fn prompt(&mut self, text: &str, on_item: &mut dyn FnMut(TurnItem)) -> Result<String, CognitionError> {
+        assert!(self.0.prompts.lock().unwrap().is_empty(), "replayed on the refused account");
+        self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.0.prompt(text, on_item)
+    }
+}
+
+fn check_limit_replay((dir, quota): (std::path::PathBuf, Arc<richos_core::quota::Service>), tag: &str, finishing: bool) {
     let (path, ledger) = tmp_ledger(tag);
     let mut spine = support::spine(ledger);
     let thread = spine.create_thread("General", &femcboost()).unwrap();
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let spawned = Arc::new(Mutex::new(Vec::new()));
     let refusal = richos_core::claude_accounts::usage_limit_error(Some(4_070_908_800_000), "[\"You've hit your session limit\"]");
-    spine.attach_lease(Box::new(AccountLease { session_id: "sess-account-1".into(), account: "1".into(),
-        streamed: Arc::new(Mutex::new(None)), fail_with: Some(refusal), prompts: prompts.clone() }));
+    let lease = AccountLease { session_id: "sess-account-1".into(), account: "1".into(),
+        streamed: Arc::new(Mutex::new(None)), fail_with: Some(refusal), prompts: prompts.clone() };
+    if finishing {
+        spine.attach_lease(Box::new(FinishingCommand(lease, false.into())));
+    } else {
+        spine.attach_lease(Box::new(lease));
+    }
     spine.set_lease_factory(Box::new(AccountFactory { quota: quota.clone(), spawned: spawned.clone(),
         streamed: Arc::new(Mutex::new(None)), prompts: prompts.clone() }));
 
