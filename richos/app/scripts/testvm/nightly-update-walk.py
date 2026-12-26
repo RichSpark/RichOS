@@ -274,13 +274,19 @@ def used_richmeet(folder, words, sent, until, refs):
     return False
 
 
-def actions_name(nodes):
-    """The conversation's name, from the first node whose accessible name is "Actions for <name>"."""
-    for n in nodes:
-        for value in n.values():
-            if isinstance(value, str) and value.startswith('Actions for '):
-                return value[len('Actions for '):]
-    raise StepFailed('no conversation is listed after the update')
+def title_of(navigation, rows, thread):
+    """The name THREAD has in the sidebar, from the app's own navigation.json and ledger: the user's, else the one RichOS
+    gave it, else the one it was made with."""
+    made = next((r.get('title') for r in rows if r.get('event') == 'ThreadCreated' and r.get('thread_id') == thread), None)
+    name = (navigation.get('renamed_threads') or {}).get(thread) or (navigation.get('auto_titles') or {}).get(thread) or made
+    if not name:
+        raise StepFailed('the app has no name for conversation %s' % thread)
+    return name
+
+
+def held_by_a_command(said):
+    """What of SAID, the app's words about a waiting update, gives a command that is still running as the reason."""
+    return [s for s in said if 'is ready to install' in s and re.search(r'\bcommands? Rich started\b.*\bstill running\b', s)]
 
 
 def kept_rows(before, after):
@@ -501,8 +507,11 @@ done
                 raise
         finally:
             self.r.a.within = within
-        row['held_back'] = [n.get('title') for n in self.ax('find', '--title', 'is ready to install', '--contains') if 'x' in n]
         self.shot('held-back.png')
+        said = [str(n.get('title')) for n in self.ax('find', '--title', 'is ready to install', '--contains') if 'x' in n]
+        row['held_back'] = held_by_a_command(said)
+        if not row['held_back']:
+            raise StepFailed('the update was not offered, and RichOS does not name a running command as the reason: %s' % said)
         pid = self.r.facts['pid_before']
         self.ax('click', '--title', 'Quit RichOS', '--role', 'AXMenuItem', '--in', 'menubar', '--first')
         self.wait_for('Quit and stop the work', seconds=15)
@@ -620,10 +629,10 @@ done
 
     def open_kept(self):
         """Open the earlier conversation; answers its name. RichOS names it by itself after the first
-        answer and keeps that name outside the ledger; its row's "Actions for <name>" button carries
-        it, and the row's own name can end in its state (", unread"), so it is matched inside it."""
-        if not self.title:
-            self.title = actions_name(self.ax('find', '--title', 'Actions for ', '--contains'))
+        answer, so the name is looked up by the conversation's id each time. The row's own name can
+        end in its state (", unread"), so it is matched inside it."""
+        said = guest(self.vm, 'cat %s 2>/dev/null || echo "{}"' % shlex.quote(self.data + '/navigation.json'), 60)
+        self.title = title_of(json.loads(said), self.ledger_rows(), self.kept_thread)
         self.ax('click', '--title', self.title, '--contains', '--first')
         self.thread, self.new = self.kept_thread, False
         time.sleep(3)

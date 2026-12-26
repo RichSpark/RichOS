@@ -288,7 +288,7 @@ end tell''')
         else:
             self.click_id("nr-home" if what == "home" else "nr-richfiles")
             end = time.monotonic() + 40
-            while not (self.center("home-enter") if what == "home" else self.text_on_screen("Quick Access")):
+            while not (self.center("home-enter") if what == "home" else self.nodes("--title", "Open RichFiles", "--contains")):
                 if time.monotonic() > end:
                     raise rail.StepFailed("no " + what)
                 time.sleep(1)

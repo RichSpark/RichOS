@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""attached-files-walk.py, place-and-text-walk.py and the new starts of first-message-walk.py without a guest: what is
+"""attached-files-walk.py, place-and-text-walk.py, nightly-update-walk.py's files and the new starts of first-message-walk.py without a guest: what is
 read off a screen or a picture, and each refusal of an argument."""
 import importlib.util
 from pathlib import Path
@@ -47,5 +47,12 @@ for file, args, word in (('attached-files-walk', ('--steps', 'nothing'), 'the st
                          ('first-message-walk', ('--starts', 'ask-later'), 'a start is one of')):
     r = subprocess.run([sys.executable, '-B', str(ROOT / (file + '.py')), 'vm', '--out', '/nowhere', *args], capture_output=True, text=True)
     check(file + ' refuses what it does not know before a guest is touched', r.returncode == 2 and word in r.stderr, r)
+updates = load('nightly-update-walk')
+made = [{'event': 'ThreadCreated', 'thread_id': 'a', 'title': 'Onboarding'}, {'event': 'ThreadCreated', 'thread_id': 'b', 'title': 'Run the'}]
+check('a kept chat is found by its id, whatever stands first in the sidebar', updates.title_of({'auto_titles': {'a': 'Sums', 'b': 'Date'}}, made, 'a') == 'Sums'
+      and updates.title_of({}, made, 'a') == 'Onboarding' and updates.title_of({'auto_titles': {'a': 'Sums'}, 'renamed_threads': {'a': 'Mine'}}, made, 'a') == 'Mine')
+check('an update counts as held back by a command only when RichOS says so', updates.held_by_a_command(["RichOS 1 is ready to install. A command Rich started is still running. I'll wait."])
+      and updates.held_by_a_command(['RichOS 1 is ready to install. 5 commands Rich started are still running.']) and not updates.held_by_a_command([])
+      and not updates.held_by_a_command(['RichOS 1 is ready to install. A RichMeet call is in progress.']))
 print('attached-files-walk.test.py: %d failed' % len(failures))
 sys.exit(1 if failures else 0)
