@@ -591,8 +591,15 @@ fn prepare_delivery_io(state: &mut impl PreparationState, delivery: &mut Deliver
                 .map(|turn|(turn.id.clone(),turn.assistant_text.clone())).collect();
             app_messages.extend(s.ledger.actions().iter().filter(|action|action.kind=="settings_change"&&action.turn_id.as_deref().is_some_and(current))
                 .map(|action|(action.id.clone(),action.detail.clone())));
-            if restart_attempt > 0 {
-                let report = serde_json::json!({"event": "restart_recovery", "attempt": restart_attempt});
+            // A usage limit can interrupt a turn after an action. Mark its replay for
+            // Rich without spending one of the three app restart attempts.
+            let limit_replay = original != turn.id && scoped.iter().any(|prior| {
+                prior.superseded_by.as_deref() == Some(turn.id.as_str())
+                    && prior.stop_reason.as_deref().and_then(crate::claude_accounts::UsageLimit::from_error).is_some()
+            });
+            let recovery_attempt = restart_attempt + usize::from(limit_replay);
+            if recovery_attempt > 0 {
+                let report = serde_json::json!({"event": "restart_recovery", "attempt": recovery_attempt});
                 app_messages.push((format!("restart:{}", turn.id), report.to_string()));
             }
             let live_meeting_at = (original == turn.id && his(turn)).then_some(turn.created_at);
@@ -3804,15 +3811,6 @@ impl Spine {
 
 
 
-    /// Mid-turn-crash recovery + replay (continuity §5.3). The dead lease is dropped;
-    /// a fresh one is spawned and re-primed (`prime_connection`, called from the
-    /// nested `deliver`, naturally carries the just-interrupted turn forward — it is
-    /// still `Interrupted` in the ledger at this point, so `reprime.rs`'s
-    /// `pending_decisions` picks it up as "Unfinished: <text>" — plus the full action
-    /// ledger, the anti-double-execution guard). The CEO's original prompt is then
-    /// RE-SERVED as a brand-new turn; the failed turn is marked superseded (never edited
-    /// in place — it stays in the ledger as the durable crash record) so the CEO sees
-    /// ONE clean exchange, not a duplicate.
     /// **Was this turn's outcome an upstream model-API failure?** `None` for everything
     /// else, which is the answer this returns almost always.
     ///
@@ -4030,8 +4028,9 @@ impl Spine {
     /// The replay turn is journaled first and published as the running turn, so his Stop (and
     /// a quit, which stops the running turn) reaches it during the wait: the wait ends at once
     /// and `deliver` then finds the stop before the prompt and ends the turn as stopped. The
-    /// failed turn is superseded exactly as `recover_and_replay` supersedes one; unlike it, the
-    /// lease is NOT cleared, so the session keeps what it had worked out.
+    /// failed turn remains in the ledger, superseded by the replay. A usage limit can
+    /// select a new account. Like a restart, that replay carries `restart_recovery`
+    /// so Rich can check what was already done before acting again.
     fn retry_saved_input(
         &mut self,
         failed_turn_id: &str,
