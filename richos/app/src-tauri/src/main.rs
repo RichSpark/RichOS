@@ -10111,14 +10111,13 @@ struct RunningTurn {
 }
 
 #[richos_command::command]
-fn running_turn(state: State<AppState>) -> Option<RunningTurn> {
-    let view=state.reader.snapshot();
-    state.control.for_thread(view.active_thread()?).active_turn().map(|a| RunningTurn {
+fn running_turn(state: State<AppState>) -> Vec<RunningTurn> {
+    state.control.active_turns().into_iter().map(|a| RunningTurn {
         turn_id: a.turn_id,
         thread_id: a.thread_id,
         entity_id: a.entity_id.map(|e| e.as_str().to_string()),
         started_at: a.started_at,
-    })
+    }).collect()
 }
 
 // ---------------------------------------------------------------------------------------
@@ -12212,9 +12211,9 @@ fn your_instructions_read() -> Result<serde_json::Value, String> {
 /// The sheet saves the whole text as the user types. A new conversation and Rich's next
 /// prompt after compaction read the current file.
 #[richos_command::command]
-fn your_instructions_save(text: String) -> Result<(), String> {
+fn your_instructions_save(text: String, expected: String) -> Result<Option<String>, String> {
     let folder = richos_core::company::install_central_root().ok_or("there is no home folder")?;
-    richos_core::your_instructions::save(&folder, &text)
+    richos_core::your_instructions::save_if_unchanged(&folder, &expected, &text)
 }
 
 #[cfg(test)]

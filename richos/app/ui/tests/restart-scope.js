@@ -202,6 +202,42 @@ async function main() {
 
   const page = await openApp(browser);
 
+  await run.check("a reopened window restores Stop in every running chat without another event", async () => {
+    const reopened = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await reopened.addInitScript(() => {
+      window.__RICHOS_MOCK_PRESET__ = { runningChats: ["acme", "hiring"] };
+    });
+    await loadShell(reopened);
+    for (const id of ["acme", "hiring", "acme"]) {
+      await open(reopened, id);
+      await reopened.getByText("Still answering in " + id, { exact: true }).waitFor();
+      await settle(reopened);
+      assert(await reopened.locator(".tl-duration-label").filter({ hasText: /^Working/ }).first().isVisible(), id + " should say Working");
+      assert(await reopened.isVisible("#stop") && await reopened.isEnabled("#stop"), id + " must have Stop");
+    }
+    await open(reopened, "partner");
+    await settle(reopened);
+    assert(!await reopened.isVisible("#stop"), "a finished chat must not have Stop");
+    // A turn can end while the snapshot is on its way back to the page.
+    const live = await reopened.evaluate(async () => {
+      const invoke = RichBridge.invoke.bind(RichBridge);
+      RichBridge.invoke = async (cmd, ...args) => {
+        const result = await invoke(cmd, ...args);
+        if (cmd === "running_turn") {
+          const turn = result.find(t => t.threadId === "hiring");
+          window.__RICHOS_MOCK__.emit("rich://turn-status", {
+            ...turn, bindingRevision: 1, status: "completed", visibility: "ceo", at: Date.now(),
+          });
+        }
+        return result;
+      };
+      await hydrateRunningTurn();
+      return [...sessionLiveTurns.values()].map(t => t.threadId);
+    });
+    assertEqual(live, ["acme"], "a late snapshot revived a finished turn");
+    await reopened.close();
+  });
+
   await run.check("§25 a working thread stays visibly active while another thread is selected", async () => {
     await open(page, "acme");
     const before = await railMarks(page);

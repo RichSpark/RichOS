@@ -123,6 +123,10 @@
 
   // What the file holds, as last read or saved. `null` until the first read answers.
   let text = null;
+  // The Settings row can refresh independently of the editor.
+  let editorBase = "";
+  let conflict = false;
+  const REVIEW = "The file changed elsewhere. Review both edits. Your next edit saves them.";
   let exists = false;
   let shown = "~/myrichos/" + FILE;
   let timer = null;
@@ -194,6 +198,7 @@
     editor.placeholder = HINT;
     hideTips = [wireInfo("yi-every"), wireInfo("yi-tech")];
     editor.addEventListener("input", () => {
+      conflict = false;
       glowRules = null;
       paintGlow();
       paintEmpty();
@@ -256,8 +261,27 @@
     timer = null;
     const want = editor.value;
     chain = chain.then(async () => {
+      if (conflict) return;
       try {
-        await invoke("your_instructions_save", { text: want });
+        const newer = await invoke("your_instructions_save", { text: want, expected: editorBase });
+        if (typeof newer === "string") {
+          // Include typing since this save started. Stop queued saves until the
+          // user edits the combined draft, even if Done already closed the sheet.
+          clearTimeout(timer);
+          timer = null;
+          conflict = true;
+          const extra = newer.startsWith(editorBase) ? newer.slice(editorBase.length) : newer;
+          const draft = editor.value;
+          editor.value = draft + (draft && extra && !draft.endsWith("\n") && !extra.startsWith("\n") ? "\n" : "") + extra;
+          text = editorBase = newer;
+          exists = !!newer;
+          paintEmpty();
+          paintGlow();
+          paintRow();
+          setSave("error", REVIEW);
+          return;
+        }
+        editorBase = want;
         text = want;
         exists = true;
         if (editor.value === want && !timer) setSave(want.trim() ? "saved" : "empty");
@@ -270,11 +294,10 @@
   }
 
   async function openFile(reveal) {
-    if (timer) flush();
+    if (timer || !exists) flush();
     await chain;
+    if (!exists) return;
     try {
-      // A new user's file may not be there yet: an empty one is what the app makes anyway.
-      if (!exists) { await invoke("your_instructions_save", { text: editor.value }); exists = true; text = editor.value; }
       await invoke("instructions_file_open", { name: FILE, reveal });
     } catch (error) {
       setSave("error", "That could not be done: " + String(error));
@@ -288,6 +311,13 @@
     glowRules = opts.glow || null;
     sheet.hidden = false;
     editor.readOnly = true;
+    await chain;
+    if (conflict) {
+      editor.readOnly = false;
+      setSave("error", REVIEW);
+      if (!opts.noFocus) editor.focus();
+      return;
+    }
     setSave("");
     try {
       await read();
@@ -296,6 +326,7 @@
       return;
     }
     $("#yi-path", sheet).textContent = shown;
+    editorBase = text;
     editor.value = text;
     editor.readOnly = false;
     editor.scrollTop = 0;

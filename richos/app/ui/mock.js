@@ -794,6 +794,15 @@
     p.state = "interrupted";
     p.endedAt = null;
   }
+  const runningTurns = (preset.runningChats || []).map(threadId => {
+    const turnId = "running-" + threadId;
+    seedTurn(threadId, turnId, "Still answering in " + threadId, "", now() - 5000, 0);
+    const turn = turnsById.get(turnId);
+    turn.state = "working";
+    turn.endedAt = null;
+    return { threadId, turnId, startedAt: turn.startedAt, entityId: turn.entityId };
+  });
+
   // Real semantic activity on the Acme turn, so §5.3's rollup and §6.4's collapse have
   // something to act on. Ids are machinery ids, as `activity_item` derives them.
   //
@@ -3684,6 +3693,8 @@
               "which entity this work belongs to. An operator must bind it explicitly.",
           };
         }
+        case "running_turn":
+          return runningTurns;
         case "get_timeline": {
           const id = args.threadId ?? args.thread_id;
           const t = threads.find((x) => x.id === id);
@@ -4711,6 +4722,7 @@
             exists: yourInstructions.exists, text: yourInstructions.text };
         case "your_instructions_save":
           if (yourInstructions.failSave) return Promise.reject(yourInstructions.failSave);
+          if (args.expected !== yourInstructions.text && args.text !== yourInstructions.text) return yourInstructions.text;
           yourInstructions.text = String(args.text);
           yourInstructions.exists = true;
           yourInstructions.saves.push(String(args.text));

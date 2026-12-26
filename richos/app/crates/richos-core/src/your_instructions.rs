@@ -64,6 +64,18 @@ pub fn save(folder: &Path, text: &str) -> Result<(), String> {
     save_target(&target, text)
 }
 
+/// Compare the sheet's last read with the file under the same lock as add_rules.
+/// On conflict return the newer text without writing anything.
+pub fn save_if_unchanged(folder: &Path, expected: &str, text: &str) -> Result<Option<String>, String> {
+    let (target, _lock) = locked_target(folder)?;
+    let current = read(folder)?;
+    if current != expected && current != text {
+        return Ok(Some(current));
+    }
+    save_target(&target, text)?;
+    Ok(None)
+}
+
 // Lock a stable sidecar, not the atomically replaced instructions inode. Independent
 // conversation servers and the settings writer hold this same lock through readback.
 fn locked_target(folder: &Path) -> Result<(PathBuf, std::fs::File), String> {
@@ -270,6 +282,22 @@ mod tests {
         let saved = add_rules(&dir.0, &["- Ask me first.".into(), "Mornings are for deep work.".into(), "Mornings are for deep work.".into()]).unwrap();
         assert_eq!(saved, vec!["Ask me first.", "Mornings are for deep work."]);
         assert_eq!(read(&dir.0).unwrap(), "Write in plain English.\n- Ask me first.\n- Mornings are for deep work.\n");
+    }
+
+    #[test]
+    fn stale_sheet_save_keeps_rich_and_editor_changes() {
+        let dir = Dir::new("stale");
+        let original = "- First.\n";
+        save(&dir.0, original).unwrap();
+        add_rules(&dir.0, &["Second.".into()]).unwrap();
+        let added = read(&dir.0).unwrap();
+        assert_eq!(save_if_unchanged(&dir.0, original, "Mine").unwrap(), Some(added.clone()));
+        assert_eq!(read(&dir.0).unwrap(), added);
+        std::fs::write(path(&dir.0), "Replaced").unwrap();
+        assert_eq!(save_if_unchanged(&dir.0, &added, "Mine").unwrap().as_deref(), Some("Replaced"));
+        assert_eq!(read(&dir.0).unwrap(), "Replaced");
+        assert_eq!(save_if_unchanged(&dir.0, "Replaced", "Reviewed").unwrap(), None);
+        assert_eq!(read(&dir.0).unwrap(), "Reviewed");
     }
 
     #[test]
