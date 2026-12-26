@@ -241,6 +241,19 @@ async function main() {
     await page.close();
   });
 
+  await run.check("A reopened window keeps a failed stop visible through a chat redraw", async () => {
+    const page = await readyChat("acme");
+    await page.evaluate(async () => {
+      window.__RICHOS_MOCK__.emit("rich://voice-capture", {
+        open: true, threadId: "acme", revision: 5, stopFailed: true,
+      });
+      await openThread("acme", { reopen: true });
+    });
+    assert(await page.evaluate(() => voiceMode && !composerBlockedEl.hidden &&
+      composerBlockedEl.textContent.includes("microphone")), "chat redraw hid the failed stop");
+    await page.close();
+  });
+
   await run.check("Unsent speech waits for its own chat, appends once and stays out of storage", async () => {
     const page = await readyChat("acme", { pendingSpeech: [] });
     await page.fill("#input", "Keep this");

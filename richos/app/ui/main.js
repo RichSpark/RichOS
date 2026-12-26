@@ -1517,6 +1517,7 @@ function showEntityView(entityId, mode) {
   draftEntityId = entityId;
   sendBlockedReason = null;
   composerBlockedEl.hidden = !returningDraft;
+  showVoiceDraftLine();
   inputEl.disabled = false;
   sendBtn.disabled = false;
   sendBtn.hidden = false;
@@ -6075,8 +6076,8 @@ function showVoicePanel(on) {
 const missingSpeech = "I missed the end. Nothing was sent. Please finish the message before sending.";
 
 function showVoiceDraftLine() {
-  if (beforeSpeech.has(draftAuthorshipKey()) && !sendBlockedReason && !voiceCapture.stopFailed) {
-    composerBlockedEl.textContent = missingSpeech;
+  if (voiceCapture.stopFailed || (beforeSpeech.has(draftAuthorshipKey()) && !sendBlockedReason)) {
+    composerBlockedEl.textContent = voiceCapture.stopFailed ? releaseFailed : missingSpeech;
     composerBlockedEl.hidden = false;
   }
 }
@@ -6135,12 +6136,8 @@ function applyVoiceCapture(fact) {
   voiceCapture = fact;
   // A speech model offer is a panel without a stream.
   if (fact.open || wasOpen) showCapture(fact.open);
-  if (fact.stopFailed) {
-    composerBlockedEl.textContent = releaseFailed;
-    composerBlockedEl.hidden = false;
-  } else if (composerBlockedEl.textContent === releaseFailed) {
-    composerBlockedEl.hidden = true;
-  }
+  if (composerBlockedEl.textContent === releaseFailed) composerBlockedEl.hidden = true;
+  showVoiceDraftLine();
 }
 
 // Subscribe first so a release during startup cannot be missed. A late
