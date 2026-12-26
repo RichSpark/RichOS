@@ -404,7 +404,7 @@ pub fn retry_facts(corpus: &Path, dir: &Path, entity: Option<&str>, retry: &Save
     let id = facts.continues.as_deref().unwrap_or(dir.file_name()?.to_str()?);
     let calls = crate::call_filing::checked_calls(corpus).ok()?;
     let bound = match calls.get(id) {
-        Some(call) => call.allows(corpus, entity) && call.zone == dir.parent()?
+        Some(call) => call.allows(entity) && call.zone == dir.parent()?
             && call.thread.as_ref() == Some(&retry.thread),
         None => facts.thread.as_ref().is_none_or(|t| t == &retry.thread)
             && facts.entity.as_deref().is_none_or(|e| Some(e) == entity),

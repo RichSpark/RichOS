@@ -91,7 +91,7 @@ pub fn recording(
     let local = notes::meeting_zone(corpus, company);
     let mut zones = BTreeSet::from([&local]);
     for call in &calls.calls {
-        if call.allows(corpus, company) { zones.insert(&call.zone); }
+        if call.allows(company) { zones.insert(&call.zone); }
     }
     zones.iter().copied().find_map(|dir| {
         let physical = notes::zone_company(dir);
@@ -102,7 +102,7 @@ pub fn recording(
         let original = facts_in(&first, physical)?;
         if original.continues.is_some() { return None; }
         if let Some(call) = calls.get(first.file_name()?.to_str()?) {
-            if !call.allows(corpus, company) || call.zone != *dir || original.started_at != call.starts_at
+            if !call.allows(company) || call.zone != *dir || original.started_at != call.starts_at
                 || (dir != &local && original.filing.is_none()) {
                 return None;
             }
@@ -450,7 +450,7 @@ impl RecordedCall {
 
     /// Only attach conversation, invitation and filing data from this same home.
     pub fn belongs_to(&self, call: &Call, corpus: &Path) -> bool {
-        call.allows(corpus, self.company.as_deref())
+        call.allows(self.company.as_deref())
             && self.id == call.id
             && if self.company == self.facts.entity {
                 call.zone == notes::meeting_zone(corpus, self.company.as_deref())

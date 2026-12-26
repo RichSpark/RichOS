@@ -2415,7 +2415,7 @@ fn transcription_command(action: &str, dir: &Path, zone: &Path, model: &Path, co
 fn rejoin_recordings(source: &meeting_notes::LiveMeetingSource, link: &meeting_notes::LiveRejoin) -> Option<Vec<String>> {
     let calls = call_filing::checked_calls(&source.corpus).ok()?;
     let call = calls.get(&link.first)?;
-    if !call.allows(&source.corpus, Some(&link.entity)) || call.zone != source.zone
+    if !call.allows(Some(&link.entity)) || call.zone != source.zone
         || call.thread.as_ref() != Some(&link.thread) || call_id(&source.zone.join(&link.first)) != link.first {
         return Some(Vec::new());
     }

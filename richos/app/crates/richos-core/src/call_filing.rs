@@ -820,14 +820,9 @@ impl Call {
             CallState::Held { .. } => None,
         }
     }
-    /// A guess cannot grant a different company access while the recorder
-    /// still holds the old folder. An explicit choice takes effect at once.
-    pub fn allows(&self, corpus: &Path, company: Option<&str>) -> bool {
+    /// The filed company owns the call even while its folder is still moving.
+    pub fn allows(&self, company: Option<&str>) -> bool {
         self.home().and_then(Home::company) == company
-            && (self.zone == crate::meeting_notes::meeting_zone(corpus, company)
-                || matches!(self.state, CallState::Filed {
-                    rung: Rung::Chose | Rung::Answered { .. } | Rung::Confirmed | Rung::Moved { .. }, ..
-                }))
     }
     pub fn held(&self) -> bool {
         matches!(self.state, CallState::Held { .. })

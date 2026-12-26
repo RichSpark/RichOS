@@ -672,15 +672,29 @@ impl CallFiling {
         if !rung.guess() {
             return Ok(());
         }
-        let home = home.clone();
-        let line = self.teach_call(&call, &home, None);
-        self.record_call(id, |c| {
-            c.state = CallState::Filed { home: home.clone(), rung: Rung::Confirmed };
-            c.learned = Some(line.clone());
-        });
+        self.confirm_company(&call, home)
+    }
+
+    // The picker and “That's right” both confirm in place. Moving would
+    // withdraw the conversation opened by Ask Rich after the guess.
+    fn confirm_company(&self, call: &Call, home: &Home) -> Result<(), String> {
+        let line = self.teach_call(call, home, None);
+        let corpus = self.corpus();
+        {
+            let _one = self.write.lock().unwrap();
+            Self::save_confirmation(&corpus, &call.id, home, line)?;
+        }
         eprintln!("[richos] call filing: a guess confirmed (confirmed)");
-        self.changed(id);
+        self.changed(&call.id);
         Ok(())
+    }
+
+    fn save_confirmation(corpus: &Path, id: &str, home: &Home, line: String) -> Result<(), String> {
+        let mut calls = cf::checked_calls(corpus).map_err(|e| e.to_string())?;
+        let call = calls.get_mut(id).filter(|c| c.home() == Some(home)).ok_or("That call has changed.")?;
+        call.state = CallState::Filed { home: home.clone(), rung: Rung::Confirmed };
+        call.learned = Some(line);
+        cf::write_calls(corpus, &calls).map_err(|e| e.to_string())
     }
 
     // ---- moving the whole call ------------------------------------------------------------------
@@ -706,15 +720,17 @@ impl CallFiling {
     pub fn move_call(&self, id: &str, to: Home, rung: Rung) -> Result<(), String> {
         let holds = self.rejoins.lock().unwrap();
         let corpus = self.corpus();
-        let call = {
+        let (call, confirm) = {
             let retrying = self.retrying.lock().unwrap();
             let mut moving = self.moving.lock().unwrap();
             let _one = self.write.lock().unwrap();
             let Some(call) = Self::call_to_move(&corpus, id, &to, &rung, &moving)? else { return Ok(()) };
             if retrying.contains(id) {return Err("The call is still being processed. Try again when its notes are ready.".into());}
-            moving.insert(id.to_string(), to.clone());
-            call
+            let confirm = matches!(rung, Rung::Chose) && call.home() == Some(&to);
+            if !confirm { moving.insert(id.to_string(), to.clone()); }
+            (call, confirm)
         };
+        if confirm { return self.confirm_company(&call, &to); }
         let from = call.home().cloned();
         self.changed(id);
         let result = self.move_now(&call, &to, &rung, holds.contains_key(id));
@@ -1013,8 +1029,7 @@ impl CallFiling {
             // Only a call of this conversation's company, or one filed nowhere yet: a call in
             // another company is never reached from here (a company is a privacy boundary).
             let mut mine: Vec<&Call> = calls.calls.iter().filter(|c| notes_finished(c)).filter(|c| match c.home() {
-                Some(Home::Company(id)) => id == &request.entity_id
-                    && c.allows(&corpus, Some(id)),
+                Some(Home::Company(id)) => id == &request.entity_id,
                 _ => true,
             }).collect();
             mine.sort_by_key(|c| std::cmp::Reverse(c.starts_at));
@@ -2091,7 +2106,9 @@ mod tests {
             ("second ended", true, false, true, true),
             ("second ready", true, true, true, true),
         ] {
-            for (choice, change) in [(false,false), (true,false), (true,true)] {
+            for action in ["guess", "confirm guess", "choose", "change"] {
+                let choice = matches!(action, "choose" | "change");
+                let change = action == "change";
                 let root = tempfile::tempdir().unwrap();
                 let corpus = root.path();
                 let zone = meeting_notes::meeting_zone(corpus, None);
@@ -2113,6 +2130,7 @@ mod tests {
                 start("first", 1, None, ended);
                 if ready {
                     let mut calls = cf::read_calls(corpus);
+                    std::fs::write(first.join(meeting_notes::BRIEF_FILE), "First notes").unwrap();
                     meeting_notes::write_state(&first, &meeting_notes::BriefState { filed: true, ..Default::default() }).unwrap();
                     CallFiling::finish_notes(calls.get_mut("first").unwrap(), false);
                     cf::write_calls(corpus, &calls).unwrap();
@@ -2150,13 +2168,12 @@ mod tests {
                 let target = meeting_notes::meeting_zone(corpus, expected.company());
                 let physical = if holds.is_empty() { &target } else { &zone };
                 assert_eq!(&call.zone, physical);
-                // Ask Rich and Open the call, including a cold read before
-                // finish_notes. A guess alone cannot grant cross-zone access.
+                // Ask Rich and Open the call use the filed company even
+                // before finish_notes or a folder move, including a guess.
                 let company = expected.company().unwrap();
-                let allowed = choice || physical == &target;
                 let recording = if second { "second" } else { "first" };
                 let access = |id| richos_core::call_history::recording(corpus, Some(id), recording);
-                assert_eq!(access(company).is_some(), allowed, "{moment} Ask Rich");
+                assert!(access(company).is_some(), "{moment} Ask Rich in {company}");
                 for other in ["acme", "lumen", "other"] {
                     if other != company { assert!(access(other).is_none(), "{moment} leaked to {other}"); }
                 }
@@ -2164,16 +2181,25 @@ mod tests {
                 let mut row = History::read(corpus, &companies).unwrap().calls.remove(0);
                 assert!(completed(call) && row.show_filing(call, corpus));
                 assert_eq!(row.company.as_deref(), Some(company), "{moment} saved receipt");
-                assert!(row.owner_brief(corpus, call).is_ok(), "{moment} Open the call");
-                assert_eq!(row.source_folder(corpus, Some(call), recording).is_ok(), allowed, "{moment} source");
-                if allowed {
-                    call.thread = Some("ask".into());
-                }
+                let notes = ready.then_some("First notes");
+                assert_eq!(row.brief(corpus, Some(call)).unwrap().as_deref(), notes, "{moment} Open the call in {company}");
+                assert_eq!(row.owner_brief(corpus, call).unwrap().as_deref(), notes);
+                assert!(row.source_folder(corpus, Some(call), recording).is_ok(), "{moment} source");
+                call.thread = Some("ask".into());
                 assert!(!CallFiling::finish_notes(call, false));
                 cf::write_calls(corpus, &calls).unwrap();
+                if action == "confirm guess" {
+                    assert!(CallFiling::call_to_move(corpus, "first", &expected, &Rung::Chose, &BTreeMap::new()).unwrap().is_some());
+                    CallFiling::save_confirmation(corpus, "first", &expected, String::new()).unwrap();
+                    let late = Rung::Said { clause: "another company".into() };
+                    assert!(!pick(&Home::Company("lumen".into()), late), "{moment} late guess");
+                    let confirmed = cf::read_calls(corpus);
+                    assert!(matches!(confirmed.get("first").unwrap().state, CallState::Filed { rung: Rung::Confirmed, .. }));
+                }
                 let resume = || CallFiling::continued_session(corpus, &cf::read_calls(corpus), None, Some(("meeting",1))).unwrap();
                 let (first, original) = resume();
                 assert_eq!(first, physical.join("first"));
+                assert_eq!(original.thread.as_deref(), Some("ask"), "{moment} {action} chat");
                 assert_eq!(original.filing.as_ref().unwrap().home.as_ref(), Some(&expected));
                 if !second {
                     let next = physical.join("second");
@@ -2200,7 +2226,7 @@ mod tests {
                 assert!(CallFiling::reconcile(corpus, "first").unwrap().is_none());
                 assert_eq!(resume().0, target.join("first"));
                 let saved = richos_core::call_history::recording(corpus, Some(company), "second").unwrap().1;
-                assert_eq!(saved.thread.as_deref(), allowed.then_some("ask"), "{moment} after move");
+                assert_eq!(saved.thread.as_deref(), Some("ask"), "{moment} after move");
                 assert_eq!(cf::read_calls(corpus).get("first").unwrap().zone, target);
                 let parts = meeting_notes::segments(&target.join("first"));
                 let (text, missing) = meeting_notes::joined_transcript(&parts);

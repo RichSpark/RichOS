@@ -126,6 +126,17 @@ async function main() {
   const run = createRun("meeting notes' floating panel");
   const browser = await loadPlaywright().webkit.launch();
 
+  await run.check("picking the company already shown confirms the filing during recording", async () => {
+    const page = await open(browser);
+    const filing = {key:"Recording for", button:"Acme", current:"acme", companies:[{id:"acme",name:"Acme"}]};
+    await say(page, "meeting-panel", {view:"recording", startedAt:Date.now(), company:"acme", filing});
+    await page.click('[data-act="pick"]');
+    await page.click('[data-pick="acme"][aria-selected="true"]');
+    assertEqual(await calls(page, "meeting_call_company"), [{choice:"acme"}]);
+    assertEqual(await page.locator(".fl-pick").count(), 0);
+    await page.close();
+  });
+
   await run.check("the first live recording explains transcript processing once and keeps Finish meeting available", async () => {
     const page = await open(browser);
     await page.evaluate(() => localStorage.removeItem("richbrief-recording-notice"));
