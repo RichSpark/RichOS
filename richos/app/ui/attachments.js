@@ -464,11 +464,16 @@
       composerKey = opts.composerKey;
       onChange = opts.onChange || (() => {});
       window.addEventListener("richos:rail-page", () => setDragging(false));
-      bridge.listen("rich://file-drag", ({ payload }) => setDragging(payload?.phase === "enter" && !!dropTarget()));
+      const explainDrop = () => window.RichSettings?.toast("Open a conversation first.");
+      bridge.listen("rich://file-drag", ({ payload }) => {
+        if (payload?.phase !== "enter") return setDragging(false);
+        setDragging(!!dropTarget());
+        if (window.RichHome?.isOpen() || window.RichNavRail?.page === "richfiles") explainDrop();
+      });
       bridge.listen("rich://file-drop", ({ payload }) => {
         setDragging(false);
         if (dropTarget()) addDropped(payload);
-        else window.RichSettings?.toast("Open a conversation first.");
+        else explainDrop();
       });
       dirty = true;
       render();
