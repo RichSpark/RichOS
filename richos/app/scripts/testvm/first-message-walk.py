@@ -23,14 +23,14 @@ as early as a quick person could.
   file   a sum with a file dragged from the Desktop into the message box first
 With two companies (a second one, Beta, is added before the first of these) nothing says where a first message belongs,
 so RichOS must ask "Which company is this work in?" and typing must neither answer it nor lose a word:
-  ask-now    a message typed and sent at once, 0.6 s after the home screen is left: nothing may be received before he chose
+  ask-now    a message typed and sent at once, 0.6 s after the home screen is left: require a choice and one exact delivery in Beta. Repeat six times to cover click, Tab and arrow twice
   ask-look   the question is waited for and then a few words are typed: it must stay, and the words must be in the box
   ask-plain  the question is answered with the arrow down, which selects the first company, once more and Return before anything is typed; the message then typed must
              go to Beta. Started again, a real click on Beta must do the same, and Escape must close the question
   ask-click  a message sent before the start is over: the home screen is left with Return, blindly, a little earlier or
              later at each try (at most 12) until the question comes with the message waiting. More is typed, then a real
              click on Beta answers it
-  ask-keys   the same, answered with Tab, the arrow down and Return
+  ask-keys   the same, answered with two presses of the down arrow and Return
   ask-close  the same, closed with Escape: nothing is sent, the words are back in the box and RichOS says so
 A message must be received exactly once, and in the company that was chosen.
 --slow SECONDS adds one more start: a sum begun in a new chat, left lying half written, finished and sent SECONDS
@@ -56,6 +56,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_model  # noqa: E402
+import walk_receipts  # noqa: E402
 from relaunch import guest, quit_app, relaunch  # noqa: E402
 
 
@@ -257,7 +258,7 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
         turn = self.received(text, sent)
         self.wait_idle(self.a.within)
         time.sleep(60)
-        row = {'start': name, 'reply': conversation.turn_record(self.ledger_rows(), turn)['reply'], 'still_there': self.helpers(), **self.quit_asked(name)}
+        row = {'start': name, 'date_turn': turn, 'reply': conversation.turn_record(self.ledger_rows(), turn)['reply'], 'still_there': self.helpers(), **self.quit_asked(name)}
         self.records.append(row)
         print('%s: %s' % (name, json.dumps(row)), flush=True)
         if row['asked'] or row['running']:
@@ -326,11 +327,28 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
         time.sleep(3)
         self.shot(name + '.png')
         row = {'start': name, 'sent': text, 'question_open': self.question_up(), 'received': self.since(opened), 'box': self.box()}
+        method = ('click', 'tab', 'arrow')[getattr(self, 'fast_choices', 0) % 3]
+        self.fast_choices = getattr(self, 'fast_choices', 0) + 1
+        row['method'] = method
         self.records.append(row)
+        if row['received'] or not row['question_open']:
+            raise StepFailed('%s: expected an unanswered company question: %s' % (name, row))
+        self.choose_beta(method)
+        turn = self.received(text, opened)
+        self.settle(name, turn, False)
+        row['after_choice'] = self.since(opened)
         print('%s: %s' % (name, json.dumps(row)), flush=True)
-        if row['received']:
-            self.problems.append('%s: sent without a choice: %s' % (name, row))
-        self.wait_idle(self.a.within)
+        if row['after_choice'] != [(text, self.beta)] or self.question_up() or self.box() != '':
+            self.problems.append('%s: expected one delivery to Beta and an empty composer: %s' % (name, row))
+
+    def choose_beta(self, method):
+        if method == 'click':
+            self.pressed(self.arm([self.option_beta()], 'now'))
+            return
+        key = {'tab': '48 --char 09', 'arrow': '125'}[method]
+        for code in (key, key, '36 --char 0d'):
+            guest(self.vm, HID + code + ' >/dev/null')
+            time.sleep(0.4)
 
     def asked_look(self, name):
         self.at_home()
@@ -416,12 +434,7 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
             if row['open_at_end'] or row['received'] or text not in (row['box'] or '') or more not in (row['box'] or '') or not row['says']:
                 self.problems.append('%s: closing the question went wrong: %s' % (name, row))
         else:
-            if kind == 'ask-click':
-                self.pressed(self.arm([self.option_beta()], 'now'))
-            else:
-                for key in ('48 --char 09', '125', '36 --char 0d'):
-                    guest(self.vm, HID + key + ' >/dev/null')
-                    time.sleep(0.4)
+            self.choose_beta('click' if kind == 'ask-click' else 'arrow')
             turn = self.received(text, opened)
             self.shot(name + '-answered.png')
             self.settle(name, turn, False)
@@ -537,6 +550,17 @@ def main():
         walk.stood_still('setup')  # a home screen did not get on, 2026-12-26
     finally:
         walk.pull()
+        for row in walk.records:
+            if isinstance(row, dict) and 'date_turn' in row:
+                try:
+                    rows = [json.loads(line) for line in (a.out / 'ledger.jsonl').read_text().splitlines()]
+                    row['date_receipt'] = walk_receipts.date_receipt(rows, row['date_turn'], a.out / 'native-projects')
+                except (OSError, ValueError, KeyError) as exc:
+                    walk.problems.append('Cannot verify the date command for %s: %s' % (row['start'], exc))
+                    continue
+                if not row['date_receipt']:
+                    walk.problems.append('No successful date command recorded for ' + row['start'])
+        (a.out / 'starts.json').write_text(json.dumps(walk.records, indent=2) + '\n')
         ok = one.read_answers(a.out, a.model, True)
         try:
             quit_app(a.vm)

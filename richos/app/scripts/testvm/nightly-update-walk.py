@@ -111,6 +111,7 @@ from PIL import Image
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_model  # noqa: E402
+import walk_receipts  # noqa: E402
 import microphone_question  # noqa: E402
 import richmeet_end  # noqa: E402
 from relaunch import guest, quit_app, relaunch  # noqa: E402
@@ -195,7 +196,7 @@ def reply_to(rows, words, after_ms, thread=None, not_threads=()):
     where = conversation.thread_of(rows, tid)
     if not where or (thread and where != thread) or where in not_threads:
         raise StepFailed('%r went to conversation %s, not to %s' % (words, where, thread or 'a new one'))
-    return {**turn_record(rows, tid), 'thread': where, 'refs': ledger_refs(rows, tid)}
+    return {**turn_record(rows, tid), 'turn': tid, 'thread': where, 'refs': ledger_refs(rows, tid)}
 
 
 def ledger_refs(rows, tid):
@@ -337,7 +338,7 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
         if got['state'] != 'completed' or not got['reply'].strip():
             raise StepFailed('%r was not answered: %s' % (words, got['state']))
         self.thread, self.new = got['thread'], False
-        return {'asked': words, 'reply': got['reply'], 'conversation': got['thread'], 'sent_at_ms': sent,
+        return {'asked': words, 'turn': got['turn'], 'reply': got['reply'], 'conversation': got['thread'], 'sent_at_ms': sent,
                 'refs': sorted(got['refs'])}
 
     def processes(self, name):
@@ -500,10 +501,14 @@ done
             return self.r.ready()
         self.new_conversation()
         row = self.ask('Run the command "date" in your shell and tell me the year it says. One short sentence.', 'command-answered')
+        self.pull_projects()
+        proof = walk_receipts.date_receipt(self.ledger_rows(), row['turn'], self.out / 'native-projects')
+        if not proof:
+            raise StepFailed('No successful date command recorded for the update check')
         time.sleep(20)
         left = guest(self.vm, 'ps -axww -o etime=,command= | grep "[f]smonitor--daemon run" | sed -E "s/ -c .*(fsmonitor--daemon run)/ ... \\1/" || true').splitlines()
         print('ready: Rich said %r; still there: %s' % (row['reply'], left), flush=True)
-        within, row = self.r.a.within, {'command': row['reply'], 'still_there': left}
+        within, row = self.r.a.within, {'command': row['reply'], 'date_receipt': proof, 'still_there': left}
         self.r.a.within = 240 if self.a.files == 'command' else 60
         try:
             return {**self.r.ready(), **row}
@@ -926,7 +931,7 @@ def main():
                 (a.out / 'app.log').write_text(walk.current_log() + '\n')
             except ERRORS:
                 pass
-            if not (a.out / 'native-projects').exists():
+            if a.files in ('command', 'way-out') or not (a.out / 'native-projects').exists():
                 walk.pull_projects()
             if a.model:
                 found, why = app_model.problem(a.out / 'native-projects', a.model)

@@ -20,7 +20,7 @@ a message is typed into a new chat too. Then the user goes away and comes back:
   message  the long chat, far up, with half a message and a file in its box, is left by New chat and a message there: once
            coming back when it is answered, once at once
   beta     the same with the new chat in a second company, Beta (first-message-walk.py adds it), and after RichOS was
-           quit and opened again
+           quit and opened again (place and words only across a quit)
   pages    the same after RichFiles and after RichBrief
   race     six times: the first message of a new chat in Acme is sent and a chat of Beta clicked at once, from 0 to 1.2
            seconds after Return, in one command inside the guest. The message must be received once, in Acme; the chat
@@ -47,6 +47,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_model  # noqa: E402
+import walk_receipts  # noqa: E402
 from relaunch import guest, quit_app  # noqa: E402
 
 
@@ -253,11 +254,11 @@ class PlaceWalk(first.FirstMessageWalk):
         """What is on screen now beside WANT: the chat's name, its place, its box and its files."""
         now = {'chat': self.heading(), 'place': self.place(), 'box': self.box(), 'files': self.tray()}
         self.shot(name + '.png')
-        wrong = [k + ' %r' % now[k] for k in ('chat', 'box', 'files') if now[k] != want[k]]
+        wrong = [k + ' %r' % now[k] for k in ('chat', 'box', 'files') if k in want and now[k] != want[k]]
         if (why := moved(want['place'], now['place'], self.a.slack)):
             wrong.append('the place: ' + why)
         self.records.append({'step': name, 'want': want, 'now': now, 'wrong': wrong, **more})
-        print('%s: %s %s' % (name, '; '.join(wrong) or 'chat, place, text and files as left', json.dumps(more) if more else ''), flush=True)
+        print('%s: %s %s' % (name, '; '.join(wrong) or ('chat, place, text and files as left' if 'files' in want else 'chat, place and text as left'), json.dumps(more) if more else ''), flush=True)
         self.problems += ['%s: %s' % (name, w) for w in wrong]
 
     def view(self, title, text, file):
@@ -282,9 +283,12 @@ class PlaceWalk(first.FirstMessageWalk):
 
     def return_to(self, title):
         self.pressed(self.arm([self.point(*self.row(title))], 'now'))
+        if not self.until(lambda: self.heading() == title):
+            raise StepFailed('The requested chat did not open: %s' % title)
         time.sleep(3)
 
     def message(self, companies=('Acme',), prefix='message'):
+        acme = next(r['entity_id'] for r in self.ledger_rows() if r.get('event') == 'ThreadCreated')
         want = self.view(self.far, HALF, 'Brief.txt')
         self.shot(prefix + '-left.png')
         for company in companies:
@@ -299,7 +303,11 @@ class PlaceWalk(first.FirstMessageWalk):
                     time.sleep(2)
                 self.return_to(self.far)
                 self.wait_idle(self.a.within)
-                self.judged_view('%s-%s-%s' % (prefix, company, how), want, sent_to=[g[0] for g in self.got(text, sent)])
+                self.received(text, sent)
+                got = self.got(text, sent)
+                if not walk_receipts.first_prompt(self.ledger_rows(), got, self.beta if company == 'Beta' else acme, sent):
+                    self.problems.append('%s %s: wrong first receipt: %s' % (company, how, got))
+                self.judged_view('%s-%s-%s' % (prefix, company, how), want, sent_to=[g[0] for g in got])
         return want
 
     def with_beta(self):
@@ -316,7 +324,7 @@ class PlaceWalk(first.FirstMessageWalk):
             time.sleep(1)
             print('beta: the company question was open; after a click on the row %r is open' % self.heading(), flush=True)
         self.return_to(self.far)
-        self.judged_view('beta-restart', want)
+        self.judged_view('beta-restart', {k: v for k, v in want.items() if k != 'files'})
 
     def pages(self):
         want = self.view(self.far, HALF, 'Brief.txt')
@@ -336,7 +344,8 @@ class PlaceWalk(first.FirstMessageWalk):
     def beta_chat(self, about, count):
         self.new_in('Beta')
         for n in range(count):
-            self.told(self.long(about) if count > 1 else about)
+            turn = self.told(self.long(about) if count > 1 else about)
+            self.beta_target = conversation.thread_of(self.ledger_rows(), turn)
         end, title = time.monotonic() + 20, None  # RichOS names it after the first answer
         while (now := self.heading()) != title or now in (about, 'New chat'):
             if time.monotonic() > end:
@@ -345,13 +354,18 @@ class PlaceWalk(first.FirstMessageWalk):
             time.sleep(3)
         return now
 
+    def visible_row(self, title):
+        areas = self.nodes('--id', 'rail-nav')
+        rows = self.nodes(*self.row(title))
+        if len(areas) != 1 or len(rows) != 1 or not walk_receipts.inside(rows[0], areas[0]):
+            raise StepFailed('NOT TESTED: expected one fully visible row in the chat list for %r' % title)
+        return live.center(rows[0])
+
     def leave_at_once(self, text, to, delay, more=''):
         """TEXT typed, sent and the row at TO clicked DELAY seconds after Return, in one guest command; pictures are kept in the guest."""
-        if to[1] > 900:  # half hidden at the window's lower edge: a press there says nothing about the message
-            raise StepFailed('NOT TESTED: the row to click stands at the lower edge of the list, at %s' % (to,))
         self.number += 1
         out = '/Users/admin/press-%03d' % self.number
-        said = guest(self.vm, 'osascript -e %s; sleep 0.3; %s; %s36 --char 0d >/dev/null; /usr/bin/python3 -B %s %s %d,%d --on now --delay %s%s' % (
+        said = guest(self.vm, 'osascript -e %s; %s; %s36 --char 0d >/dev/null; /usr/bin/python3 -B %s %s %d,%d --on now --delay %s%s' % (
             shlex.quote(first_send.keystrokes(text)), first.NOW, first.HID, self.tool, shlex.quote(self.ledger), *to, delay, more or ' --frames %s.frames --after 2' % out), 120)
         sent = next(int(s) for s in said.splitlines() if s.strip().isdigit())
         press = next(json.loads(s) for s in said.splitlines() if '"down_ms"' in s)
@@ -367,7 +381,7 @@ class PlaceWalk(first.FirstMessageWalk):
             self.return_to(long_one)
             self.new_in(self.a.company)
             text, began = self.sum(), self.clock()
-            out, sent, after = self.leave_at_once(text, self.point(*self.row(long_one)), delay)
+            out, sent, after = self.leave_at_once(text, self.visible_row(long_one), delay)
             problems = len(self.problems)
             self.judged_view(name + '-at-once', want, clicked_ms_after_return=after)
             self.received(text, began)
@@ -375,9 +389,9 @@ class PlaceWalk(first.FirstMessageWalk):
             time.sleep(4)
             got = self.got(text, began)
             self.judged_view(name + '-answered', want, received_in=[g[0] for g in got])
-            if [g[0] for g in got] != [acme]:
+            if not walk_receipts.first_prompt(self.ledger_rows(), got, acme, began):
                 self.problems.append('%s: "%s" was received in %s' % (name, text, got))
-            elif str(2 * self.asked) not in conversation.turn_record(self.ledger_rows(), got[0][2])['reply']:
+            elif conversation.turn_record(self.ledger_rows(), got[0][2])['reply'].strip() != str(2 * self.asked):
                 self.problems.append('%s: "%s" was not answered' % (name, text))
             if len(self.problems) > problems:
                 print('%s: pictures: %s' % (name, self.keep_frames(out, name)), flush=True)
@@ -389,26 +403,34 @@ class PlaceWalk(first.FirstMessageWalk):
         for n, pause in enumerate((1.0, 0.5, 0.3), 1):
             name = 'reply-%d' % n
             self.new_in(self.a.company)
-            question, text, began = 'Explain in about 300 words how a brass hook is polished, way %d. No file.' % n, self.sum(), self.clock()
-            _, _, after = self.leave_at_once(question, self.point(*self.row(short)), 0, ' ; sleep %s; osascript -e %s; %s36 --char 0d >/dev/null' % (
+            question, text, began = self.long('how a brass hook is polished'), self.sum(), self.clock()
+            _, sent, after = self.leave_at_once(question, self.visible_row(short), 0, ' ; sleep %s; osascript -e %s; %s36 --char 0d >/dev/null' % (
                 pause, shlex.quote(first_send.keystrokes(text)), first.HID))
             self.shot(name + '-sent.png')
+            self.records.append({'step': name + '-sent', 'question': question, 'sum': text,
+                                 'return_ms': sent, 'clicked_ms_after_return': after,
+                                 'chat': self.heading(), 'box': self.box(), 'expected_thread': self.beta_target})
             for words in (question, text):
                 self.received(words, began)
             self.wait_idle(self.a.within)
             time.sleep(4)
             rows, asked, said = self.ledger_rows(), self.got(question, began), self.got(text, began)
-            over = lambda turn: next((r['at'] for r in rows if r.get('event') == 'TurnCompleted' and r.get('turn_id') == turn), None)  # noqa: E731
-            at = next(r['at'] for r in rows if r.get('event') == 'PromptReceived' and r['turn_id'] == said[0][2])
+            if not walk_receipts.first_prompt(rows, asked, acme, began) or len(said) != 1 or not self.beta_target or said[0][:2] != (self.beta, self.beta_target):
+                raise StepFailed('%s: expected a new Acme chat and the selected Beta chat %s, got %s and %s' %
+                                 (name, self.beta_target, asked, said))
+            logs = self.nodes('--subrole', 'AXApplicationLog')
+            answers = self.nodes('--role', 'AXStaticText', '--value', str(2 * self.asked))
+            visible = len(logs) == 1 and any(walk_receipts.inside(m, logs[0]) for m in answers)
             row = {'step': name, 'clicked_ms_after_return': after, 'question_in': [g[0] for g in asked], 'sum_in': [g[0] for g in said], 'chat': self.heading(), 'box': self.box(),
                    'sum_answer': conversation.turn_record(rows, said[0][2])['reply'], 'question_answer': conversation.turn_record(rows, asked[0][2])['reply'][:80],
-                   'question_still_running': (over(asked[0][2]) or 0) > at,
-                   'own_chats': len(asked) == len(said) == 1 and asked[0][1] != said[0][1], 'sum_on_screen': bool([m for m in self.nodes('--value', str(2 * self.asked)) if m['x'] > 540])}
+                   'question_still_running': walk_receipts.overlapping(rows, asked[0][2], said[0][2]),
+                   'own_chats': len(asked) == len(said) == 1 and asked[0][1] != said[0][1], 'sum_on_screen': visible}
             self.shot(name + '-answered.png')
             self.records.append(row)
             print('%s: %s' % (name, json.dumps(row)), flush=True)
             if row['question_in'] != [acme] or row['sum_in'] != [self.beta] or row['chat'] != short or row['box'] or not row['own_chats'] or not row['sum_on_screen'] \
-                    or str(2 * self.asked) not in row['sum_answer'] or not row['question_answer']:
+                    or row['sum_answer'].strip() != str(2 * self.asked) or not row['question_answer'] or not row['question_still_running'] \
+                    or conversation.turn_record(rows, said[0][2])['state'] != 'completed':
                 self.problems.append('%s: %s' % (name, row))
             if not row['question_still_running']:
                 print('%s: NOT TESTED: the answer in Acme was over before the sum was received' % name, flush=True)
@@ -455,6 +477,11 @@ def main():
     finally:
         (a.out / 'places.json').write_text(json.dumps(walk.records, indent=2) + '\n')
         walk.pull()
+        if 'reply' in steps or 'race' in steps:
+            try:
+                adopt_walk.command([HERE / 'guest.sh', a.vm, '--pull', walk.data + '/intake.jsonl', a.out / 'intake.jsonl'], 60)
+            except ERRORS as exc:
+                walk.problems.append('No durable intake evidence: ' + str(exc)[-300:])
         ok = one.read_answers(a.out, a.model, False)
         try:
             quit_app(a.vm)
