@@ -1,14 +1,44 @@
 //! Replayable state machine over the desktop intake, delivery and recovery paths.
 //! Only the provider is scripted. Check its inputs independently of the visible ledger.
 use richos_core::{
-    cognition::MockLeaseFactory,
-    entity::EntityId,
+    cognition::{Cognition, CognitionError, LeaseFactory, MockCognition},
+    entity::{EntityId, ThreadBinding},
     ledger::{Ledger, Source},
     spine::{drive_shared_turns, Spine},
-    steering::TurnControl,
+    steering::{ConversationControl, TurnControl},
 };
-use std::{path::Path, sync::Mutex};
+use std::{path::Path, sync::{Arc, Mutex}};
 mod support;
+
+// Concurrent spawns can append to two separate observation logs in different
+// orders. Keep the actual provider's prompt log and its binding in one record.
+struct Session {
+    binding: ThreadBinding,
+    prompts: Arc<Mutex<Vec<String>>>,
+}
+
+#[derive(Clone, Default)]
+struct Providers(Arc<Mutex<Vec<Session>>>);
+
+impl LeaseFactory for Providers {
+    fn spawn(&self) -> Result<Box<dyn Cognition>, CognitionError> {
+        panic!("a desktop prompt must have a chat binding")
+    }
+
+    fn spawn_scoped(
+        &self,
+        binding: &ThreadBinding,
+        _: &ConversationControl,
+    ) -> Result<Box<dyn Cognition>, CognitionError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let provider = MockCognition::new(&id, vec!["Received"; 32]);
+        self.0.lock().unwrap().push(Session {
+            binding: binding.clone(),
+            prompts: provider.prompts.clone(),
+        });
+        Ok(Box::new(provider))
+    }
+}
 
 fn open(root: &Path) -> (Spine, TurnControl) {
     let mut spine = support::spine(Ledger::open(root.join("ledger.jsonl")).unwrap());
@@ -34,11 +64,9 @@ fn delayed_delivery_and_reopen_preserve_the_owner_and_order_of_every_send() {
             random = random.wrapping_mul(1664525).wrapping_add(1013904223);
             (random >> 16) as usize
         };
-        let mut providers = Vec::new();
+        let providers = Providers::default();
         for batch in 0..6 {
-            let factory = MockLeaseFactory::new(vec!["Received"; 32]);
-            providers.push((factory.scoped_to.clone(), factory.spawned_prompts.clone()));
-            spine.set_lease_factory(Box::new(factory));
+            spine.set_lease_factory(Box::new(providers.clone()));
             // Leave intake pending across a close. Two destinations always have work.
             let first = pick() % 3;
             for index in 0..(2 + pick() % 3) {
@@ -54,9 +82,7 @@ fn delayed_delivery_and_reopen_preserve_the_owner_and_order_of_every_send() {
             if batch % 2 == 0 {
                 drop((spine, control));
                 (spine, control) = open(&root);
-                let factory = MockLeaseFactory::new(vec!["Received"; 32]);
-                providers.push((factory.scoped_to.clone(), factory.spawned_prompts.clone()));
-                spine.set_lease_factory(Box::new(factory));
+                spine.set_lease_factory(Box::new(providers.clone()));
                 spine.recover_after_restart().unwrap();
             } else {
                 spine.poll_intake().unwrap();
@@ -75,15 +101,11 @@ fn delayed_delivery_and_reopen_preserve_the_owner_and_order_of_every_send() {
             let context = format!("seed {seed}, batch {batch}");
             assert_eq!(spine.active_thread(), Some(selected.as_str()), "{context}");
             let mut seen: [Vec<String>; 3] = Default::default();
-            for (scopes, prompts) in &providers {
-                let scopes = scopes.lock().unwrap();
-                let prompts = prompts.lock().unwrap();
-                assert_eq!(scopes.len(), prompts.len(), "{context}");
-                for ((company, chat), log) in scopes.iter().zip(prompts.iter()) {
-                    let index = chats.iter().position(|s| s == chat).unwrap();
-                    assert_eq!(company, companies[index].as_str(), "{context}");
-                    seen[index].extend(log.lock().unwrap().iter().cloned());
-                }
+            for session in providers.0.lock().unwrap().iter() {
+                let chat = session.binding.thread_id();
+                let index = chats.iter().position(|s| s == chat).unwrap();
+                assert_eq!(session.binding.entity_id(), &companies[index], "{context}");
+                seen[index].extend(session.prompts.lock().unwrap().iter().cloned());
             }
             for (i, chat) in chats.iter().enumerate() {
                 let binding = spine.ledger().thread_binding(chat).unwrap();
