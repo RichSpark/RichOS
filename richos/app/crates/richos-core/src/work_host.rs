@@ -97,7 +97,9 @@ struct Inner {
     /// The assignment being worked in the current provider turn.
     assignment_turn: Option<AssignmentTurn>,
     /// A team change continues the same work on a new inbox entry, keyed by its offset.
-    reloads: std::collections::HashMap<u64, AssignmentTurn>,
+    reloads: std::collections::HashMap<u64, Vec<AssignmentTurn>>,
+    /// Live inputs can finish before the turn that applies their change of team.
+    pending_reload: Vec<AssignmentTurn>,
     /// Only jobs actually started on this lease can own a workspace under review.
     following: std::collections::HashMap<String, AssignmentTurn>,
     /// Each independently admitted live input lasts until its own native result.
@@ -161,7 +163,7 @@ struct Inner {
 impl Inner {
     fn assignment_turns(&self) -> Vec<AssignmentTurn> {
         self.assignment_turn.iter().chain(self.live_assignment_inputs.values())
-            .chain(self.reloads.values()).chain(self.following.values()).cloned().collect()
+            .chain(self.reloads.values().flatten()).chain(self.pending_reload.iter()).chain(self.following.values()).cloned().collect()
     }
 
     /// What `session` was already given in this process, for [`WorkHost::next_for_stu`].
@@ -1540,8 +1542,13 @@ impl WorkHost {
         };
         input.send_observed_input(id, text, Some(started), Box::new(move |outcome| {
             if let (Some(host), Some(backend)) = (host.upgrade(), backend.upgrade()) {
+                let team = outcome.result.as_deref().is_ok_and(|reason| reason == "end_turn")
+                    .then(|| host.factory.team_digest()).flatten();
                 let mut inner = backend.inner.lock().unwrap();
-                if inner.live_assignment_inputs.remove(&key).is_some() {
+                if let Some(turn) = inner.live_assignment_inputs.remove(&key) {
+                    if team.is_some() && team != inner.lease_team {
+                        inner.pending_reload.push(turn);
+                    }
                     host.publish_assignment_activity(&binding, &inner);
                 }
             }
@@ -1577,18 +1584,22 @@ impl WorkHost {
     /// registered and he gets one turn per change, through his own inbox.
     fn reload_team_after_turn(&self, backend: &Arc<Backend>, binding: &ThreadBinding,
         lease: &mut dyn Cognition) -> Result<(), String> {
-        if self.refresh_peer_team(backend, lease)? {
-            let mut inner = backend.inner.lock().unwrap();
+        let refreshed = self.refresh_peer_team(backend, lease);
+        let mut inner = backend.inner.lock().unwrap();
+        let mut owners = std::mem::take(&mut inner.pending_reload);
+        let had_live = !owners.is_empty();
+        if matches!(refreshed, Ok(true)) {
+            owners.extend(inner.assignment_turn.iter().cloned());
+            owners.extend(inner.live_assignment_inputs.values().cloned());
             match crate::session_tools::observe_team_reloaded(&self.message_scope(binding)) {
-                Ok(through) => {
-                    if let Some(turn) = inner.assignment_turn.clone() {
-                        inner.reloads.insert(through, turn);
-                    }
-                }
+                Ok(through) => { inner.reloads.insert(through, owners); }
                 Err(error) => eprintln!("[richos] the team reload could not be passed to Stu: {error}"),
             }
         }
-        Ok(())
+        if had_live {
+            self.publish_assignment_activity(binding, &inner);
+        }
+        refreshed.map(|_| ())
     }
 
     fn finish_reload(&self, backend: &Backend, binding: &ThreadBinding, through: u64) {
@@ -2041,6 +2052,7 @@ impl WorkHost {
                 let mut inner = backend.inner.lock().unwrap();
                 inner.live_assignment_inputs.clear();
                 inner.reloads.clear();
+                inner.pending_reload.clear();
                 inner.following.clear();
                 inner.assignment_turn = None;
                 self.publish_assignment_activity(binding, &inner);
@@ -8660,5 +8672,96 @@ done
         assert_eq!(all[1]["previous_delivery_attempt"]["session_id"], "work-session-one",
             "a redelivery read as a fresh order: {:?}", all[1]);
         std::fs::remove_dir_all(&h.root).unwrap();
+    }
+
+    mod live_team_reload {
+        use super::*;
+        use crate::steering::InputOutcome;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        type Observation = (Box<dyn FnOnce() + Send>, Box<dyn FnOnce(InputOutcome) + Send>);
+        struct Live(mpsc::Sender<Observation>);
+        impl TurnCancel for Live {
+            fn cancel(&self) -> bool { false }
+            fn send_observed_input(&self, _: &str, _: &str, started: Option<Box<dyn FnOnce() + Send>>,
+                completed: Box<dyn FnOnce(InputOutcome) + Send>) -> Result<bool, String> {
+                self.0.send((started.expect("a fresh handoff is attributable"), completed)).unwrap();
+                Ok(true)
+            }
+        }
+        type Turns = mpsc::Sender<(String, mpsc::Sender<()>)>;
+        struct Team(Arc<AtomicUsize>, Turns, Arc<dyn TurnCancel>);
+        impl LeaseFactory for Team {
+            fn spawn(&self) -> Result<Box<dyn Cognition>, CognitionError> { unreachable!() }
+            fn spawn_work(&self, _: &ThreadBinding) -> Result<Box<dyn Cognition>, CognitionError> {
+                Ok(Box::new(Team(self.0.clone(), self.1.clone(), self.2.clone())))
+            }
+            fn team_digest(&self) -> Option<String> { Some(self.0.load(Ordering::SeqCst).to_string()) }
+        }
+        impl Cognition for Team {
+            fn session_id(&self) -> &str { "work-session-one" }
+            fn cancel_handle(&self) -> Option<Arc<dyn TurnCancel>> { Some(self.2.clone()) }
+            fn refresh_team(&mut self) -> Result<bool, CognitionError> { Ok(true) }
+            fn prompt(&mut self, _: &str, _: &mut dyn FnMut(TurnItem)) -> Result<String, CognitionError> { unreachable!() }
+            fn enqueue_prompt(&mut self, prompt: &str, _: Box<dyn FnOnce() -> Result<(), String> + Send>)
+                -> Result<crate::cognition::PendingReply, CognitionError> {
+                let (entered, prompt) = (self.1.clone(), prompt.to_owned());
+                Ok(crate::cognition::PendingReply::new(move |_| {
+                    let (release, wait) = mpsc::channel();
+                    entered.send((prompt, release)).unwrap();
+                    // load-bound: the test releases each actual provider turn after reading the display.
+                    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                    Ok("end_turn".into())
+                }))
+            }
+        }
+        /// Stu works on job A. The user's second job B reaches him live, he hires a teammate for B
+        /// and the team reloads. `folded`: B ran inside A's turn; otherwise as its own turn after it.
+        fn second_job_through_reload(folded: bool) {
+            let h = harness(0);
+            let digest = Arc::new(AtomicUsize::new(0));
+            let (entered, turns) = mpsc::channel();
+            let (sent, observed) = mpsc::channel();
+            let host = WorkHost::new(&h.state, Box::new(Team(digest.clone(), entered, Arc::new(Live(sent)))), Arc::new(SilentNotifier));
+            let (a, scope) = screen_job(&h, "tours", "Write up the summer tours", false);
+            host.wake_messages(&h.binding);
+            // load-bound: hang guards only. Every assertion reads the admitted turn or reload.
+            let (_, release_a) = turns.recv_timeout(Duration::from_secs(30)).unwrap();
+            let (b, _) = screen_job(&h, "plan", "Make a market plan", false);
+            host.wake_messages(&h.binding);
+            let (started, finished) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+            let sample = || {
+                let rows = [&a.id, &b.id].map(|id| assignment::read(&h.state, "depot", "thread-one", id).unwrap());
+                let shown = host.assignment_activity(&rows);
+                assert_eq!(shown, assignment_activity::read(&scope, &rows));
+                (shown[1], host.background_work().running)
+            };
+            let before;
+            if folded {
+                started();
+                before = sample();
+                digest.store(1, Ordering::SeqCst);
+                finished(InputOutcome { result: Ok("end_turn".into()), report_failure: false });
+                release_a.send(()).unwrap();
+            } else {
+                release_a.send(()).unwrap();
+                assert!(host.wait_for_completed(1, Duration::from_secs(30)));
+                started();
+                before = sample();
+                digest.store(1, Ordering::SeqCst);
+                finished(InputOutcome { result: Ok("end_turn".into()), report_failure: true });
+            }
+            let (prompt, release) = turns.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert!(prompt.contains("team_reloaded"), "{prompt}");
+            let during = sample();
+            release.send(()).unwrap();
+            host.shutdown();
+            std::fs::remove_dir_all(&h.root).unwrap();
+            assert_eq!(before.0.state, Some(AssignmentState::Running));
+            assert_eq!(before, during, "job B vanished during the reload");
+            assert_eq!(during.1, if folded { 2 } else { 1 });
+        }
+        #[test] fn second_job_folded_keeps_showing_through_its_team_reload() { second_job_through_reload(true); }
+        #[test] fn second_job_own_turn_keeps_showing_through_its_team_reload() { second_job_through_reload(false); }
     }
 }
