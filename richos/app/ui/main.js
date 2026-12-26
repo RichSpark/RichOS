@@ -7066,12 +7066,18 @@ function formatFableReset(at) {
     .format(new Date(at));
 }
 
+function activeFablePeriod(view) {
+  return view?.active?.[view.account];
+}
+
 function updateFableQuota(next) {
   if (!next) return;
   if (deferWhilePressed(el("fable-setting"), () => updateFableQuota(next))) return;
   const changed = JSON.stringify(fableQuota?.changes) !== JSON.stringify(next.changes);
+  const period = activeFablePeriod(next);
+  const switched = !!period !== !!activeFablePeriod(fableQuota);
   fableQuota = next;
-  const period = next.active?.[next.account];
+  if (switched) window.RichProfile.renderWork();
   const estimated = period?.estimateBasedOn != null;
   const stayedOnFable = next.enabled && next.mode === "otherAccountFirst"
     && next.changes?.at(-1)?.reason === "otherAccountWithFable"
@@ -13467,7 +13473,7 @@ async function hydrateRunningTurn() {
 }
 
 window.RichProfile.init({
-  model: () => MODEL_NAME[modelSaved.rich],
+  model: () => MODEL_NAME[activeFablePeriod(fableQuota) ? "opus" : modelSaved.rich],
   launchState: () => Bridge.invoke("launch_state", { utcOffsetMinutes: -new Date().getTimezoneOffset() }),
   work: () => allRows().filter((row) => !row.archived).flatMap((row) => {
     const state = statusFor(row)?.key;
