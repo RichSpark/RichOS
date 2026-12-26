@@ -3429,7 +3429,10 @@ async function dispatchSend(sentModel, sentThreadId, { text, capture, pressed, f
       return false;
     }
     restoreUnsentText(text, sentThreadId, capture);
-    if (timelineModel !== sentModel) return;
+    if (timelineModel !== sentModel) {
+      if (queued) window.RichSettings.toast("Your message was not sent. It is saved in the new chat.");
+      return;
+    }
 
     // WHAT THIS USED TO DO, AND WHY IT WAS THE WORST STATE IN THE APP. It said
     // "Something went sideways on my end — one moment, I'll sort it." and then left the
