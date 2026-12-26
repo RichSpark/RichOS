@@ -628,13 +628,16 @@ async function main() {
   });
 
   await run.check("8d. a drop on Home or a rail page never reaches the hidden conversation", async () => {
-    const page = await openApp(browser, { preset: { richFiles: true } });
+    const notices = [];
     for (const place of ["richfiles", "pass", "home"]) {
-      await page.evaluate((name) => {
-        if (name === "home") window.RichHome.show("nav-rail");
-        else window.RichNavRail.showPage(name);
-        window.__RICHOS_MOCK__.dragOver(true);
-      }, place);
+      // A fresh page for each drag: a notice from the last drop must not count.
+      const page = await openApp(browser, { preset: { richFiles: true } });
+      await page.click("#nr-" + place);
+      await page.evaluate(() => window.__RICHOS_MOCK__.dragOver(true));
+      const notice = page.locator("#bug-toast");
+      if (place === "richfiles" || place === "home") {
+        notices.push([place, await notice.isVisible() ? await notice.innerText() : null]);
+      }
       const target = await page.evaluate(() => ({
         page: window.RichHome.isOpen() ? "home" : window.RichNavRail.page,
         zone: !document.getElementById("attach-drop").hidden,
@@ -651,8 +654,9 @@ async function main() {
         window.RichNavRail.showPage("chats");
       });
       assertEqual((await readTray(page)).chips, [], "nothing slipped into the chat");
+      await page.close();
     }
-    await page.close();
+    assertEqual(notices, ["richfiles", "home"].map((place) => [place, "Open a conversation first."]), "while dragging");
     return "three visible notices and no staging";
   });
 
