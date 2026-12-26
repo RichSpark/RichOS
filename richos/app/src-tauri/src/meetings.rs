@@ -41,6 +41,7 @@ pub mod checks;
 pub mod source;
 pub mod inline;
 
+use crate::call_filing_host::RecordingChat;
 use crate::dictation::appkit::{self, Win};
 use richos_core::meeting::{parse_watch_line, Action, EndReason, Input, MeetingMonitor, PromptKind, WatchLine};
 use richos_core::ledger::AttentionTier;
@@ -1014,14 +1015,14 @@ impl Meetings {
     // ---- what the monitor decided ------------------------------------------------------------
 
     fn apply(&self, actions: Vec<Action>) {
-        self.apply_pressed(actions, false)
+        self.apply_pressed(actions, false, None)
     }
 
     /// The monitor's decisions; `own_start`: they answer a start he pressed with no prompt up
     /// (Settings, RichBrief's page), so the recording is filed as his own start is filed, in the
     /// company conversation on screen, also when it is bound to the call still on the microphone
     /// and so ends with it (review rv-20261214T081838Z-663b1559-d096 #2).
-    fn apply_pressed(&self, actions: Vec<Action>, own_start: bool) {
+    fn apply_pressed(&self, actions: Vec<Action>, own_start: bool, chat: Option<&RecordingChat>) {
         self.save_intervals();
         let notes_taken = takes_notes(&actions);
         // HidePrompt precedes the new capture. Consume its retry context now.
@@ -1059,7 +1060,7 @@ impl Meetings {
                         self.show(PanelView::Hidden);
                     }
                 }
-                Action::StartCapture { title, event_id, manual } => self.start_capture(title, event_id, manual, own_start, retry.take()),
+                Action::StartCapture { title, event_id, manual } => self.start_capture(title, event_id, manual, own_start, chat, retry.take()),
                 Action::Recognized { title, event_id } => {
                     let mut guard = self.inner.lock().unwrap();
                     let inner = &mut *guard;
@@ -1370,19 +1371,23 @@ impl Meetings {
 
     // ---- the capture -------------------------------------------------------------------------
 
-    fn start_capture(&self, title: Option<String>, event_id: Option<String>, manual: bool, own_start: bool, retry: Option<Interrupted>) {
+    fn start_capture(&self, title: Option<String>, event_id: Option<String>, manual: bool, own_start: bool, chat: Option<&RecordingChat>, retry: Option<Interrupted>) {
         let known = retry.as_ref().and_then(|r| r.previous.clone()).or_else(||
             event_id.as_ref().filter(|_| !manual).and_then(|e| self.inner.lock().unwrap().continued.get(e).cloned()));
-        let (Scope { zone, entity, thread, continues }, filing) = match (known.as_ref(), crate::call_filing_host::get(&self.app)) {
-            (None, Some(calls)) => {
-                // Where it goes is the ladder's answer at the last calendar sync, or his choice;
-                // the conversation on screen no longer decides (design piece 3).
-                let (filing, here) = calls.start(event_id.as_deref(), manual || own_start, self.active_scope());
+        let start = match (known.as_ref(), chat.filter(|_| manual || own_start)) {
+            (Some(_), _) => None,
+            (None, Some(chat)) => Some(chat.filing(&*self.app.state::<crate::AppState>().reader.snapshot())),
+            (None, None) => crate::call_filing_host::get(&self.app).map(|calls|
+                calls.start(event_id.as_deref(), manual || own_start, self.active_scope())),
+        };
+        let (Scope { zone, entity, thread, continues }, filing) = match start {
+            Some((filing, here)) => {
                 let entity = filing.home.as_ref().and_then(Home::company).map(str::to_string);
                 let zone = meeting_zone(&self.corpus_root(), entity.as_deref());
                 (Scope { zone, entity, thread: here, continues: None }, filing)
             }
-            (known, _) => {
+            None => {
+                let known = known.as_ref();
                 let filing = known.map(|k| k.filing.clone()).unwrap_or_default();
                 (capture_scope(known, || self.active_scope(), || self.corpus_root()), filing)
             }
@@ -2931,7 +2936,7 @@ fn hides_panel(answer: &str, view: &PanelView, actions: &[Action]) -> bool {
 /// start while one records or a finish for a recording that is not running any more, changes
 /// nothing: a double press never starts an unasked recording or finishes the next one.
 #[richos_command::command]
-pub fn meeting_start_or_stop(app: AppHandle, intent: Option<String>, started_at: Option<u64>) -> Result<MeetingState, String> {
+pub fn meeting_start_or_stop(app: AppHandle, intent: Option<String>, started_at: Option<u64>, chat: Option<RecordingChat>) -> Result<MeetingState, String> {
     let m = meetings(&app)?;
     let (actions, own_start) = {
         let mut inner = m.inner.lock().unwrap();
@@ -2948,7 +2953,7 @@ pub fn meeting_start_or_stop(app: AppHandle, intent: Option<String>, started_at:
         log_prompt_actions(&inner.monitor, &actions);
         (actions, own_start)
     };
-    m.apply_pressed(actions, own_start);
+    m.apply_pressed(actions, own_start, chat.as_ref());
     Ok(m.state())
 }
 

@@ -116,6 +116,7 @@
       // The press does what the row said when it was pressed; a second press after that changes
       // nothing in Rust (no unasked recording, no finishing the next one).
       const press = startOrFinish();
+      if (press.intent === "start") press.chat = window.RichBriefRecordingChat();
       if (window.RichSettings && window.RichSettings.close) window.RichSettings.close();
       apply(await call("meeting_start_or_stop", press));
     });
