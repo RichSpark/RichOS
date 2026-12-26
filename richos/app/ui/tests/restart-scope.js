@@ -626,6 +626,31 @@ async function main() {
     await sc.close();
   });
 
+  await run.check("a draft typed while opening a chat survives a refused switch", async () => {
+    const sc = await openApp(browser);
+    await open(sc, "acme");
+    await sc.evaluate(() => {
+      const invoke = RichBridge.invoke.bind(RichBridge);
+      RichBridge.invoke = async (cmd, args, ...rest) => {
+        if (cmd === "switch_thread" && args.threadId === "general" && !window.refuseSwitch) {
+          await new Promise(resolve => { window.refuseSwitch = resolve; });
+          throw Error("switch refused");
+        }
+        return invoke(cmd, args, ...rest);
+      };
+    });
+    await open(sc, "general");
+    await sc.waitForFunction(() => !!window.refuseSwitch);
+    await sc.fill("#input", "While it opens");
+    await sc.evaluate(() => window.refuseSwitch());
+    await sc.waitForFunction(() => mainView === "unbound");
+    await open(sc, "acme");
+    assertEqual(await sc.inputValue("#input"), "", "draft crossed threads");
+    await open(sc, "general");
+    assertEqual(await sc.inputValue("#input"), "While it opens", "failed opening lost the draft");
+    await sc.close();
+  });
+
   await run.check("§15 a rail page cannot park a hidden conversation at zero", async () => {
     const sc = await browser.newPage({ viewport: { width: 1200, height: 420 } });
     await sc.addInitScript(() => { window.__RICHOS_MOCK_PRESET__ = { richFiles: true }; });

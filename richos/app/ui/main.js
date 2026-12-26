@@ -1435,6 +1435,7 @@ function showConversationView() {
 /// (`LedgerError::UnboundThread`, surfaced verbatim through `navigation_tree`), so the
 /// screen and the guard that produced it can never drift apart.
 function showUnboundView(row, rawError) {
+  if (row?.entity_id && row.id === activeThreadId) drafts.set(activeThreadId, inputEl.value);
   const title = row ? row.display_title : "This thread";
   el("unbound-view-title").textContent = title;
   el("unbound-view-body").textContent =
