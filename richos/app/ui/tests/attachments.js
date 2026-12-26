@@ -439,6 +439,29 @@ async function main() {
     return `dropped on ${first}, absent on ${other}, back on ${first}`;
   });
 
+  await run.check("a delayed file picker answer belongs to the chat that opened it", async () => {
+    const page = await openApp(browser);
+    await openThread(page, "acme");
+    await page.evaluate(bytes => {
+      window.__RICHOS_MOCK__.pickFiles([{ name: "acme.png", bytes }]);
+      const invoke = RichBridge.invoke.bind(RichBridge);
+      RichBridge.invoke = async (cmd, ...args) => {
+        const result = await invoke(cmd, ...args);
+        if (cmd === "attach_pick_files") await new Promise(resolve => { window.releasePick = resolve; });
+        return result;
+      };
+      window.picking = RichAttachments.pick();
+    }, PNG);
+    await page.waitForFunction(() => !!window.releasePick);
+    await openThread(page, "hiring");
+    await page.evaluate(() => { window.releasePick(); return window.picking; });
+    assertEqual(await page.evaluate(() => RichAttachments.forSend()), null, "the other chat must send no file");
+    await openThread(page, "acme");
+    await readyChips(page, 1);
+    assertEqual(await page.evaluate(() => RichAttachments.forSend().names), ["acme.png"], "picker destination");
+    await page.close();
+  });
+
   await run.check("5. a file the Mac no longer holds leaves the tray by name, and nothing is sent", async () => {
     const page = await openApp(browser);
     await drop(page, [{ name: "old.png", bytes: PNG }, { name: "kept.pdf", bytes: PDF }]);

@@ -314,8 +314,8 @@
 
   // ---- drop ----------------------------------------------------------------------------
 
-  async function addDropped(payload) {
-    const tray = trayFor(composerKey(), true);
+  async function addDropped(payload, key = composerKey()) {
+    const tray = trayFor(key, true);
     if (!tray || !payload || !Array.isArray(payload.files)) return;
     clearNote();
     if (!payload.files.length) {
@@ -367,7 +367,9 @@
   /// The picker answers like a drop (`{ drop, files }`), or null when he cancels; a refusal to
   /// open it at all comes back as the shell's sentence, on the tray's line.
   async function addPicked() {
-    if (!composerKey()) return;
+    // The active chat can change after the sheet closes and before its answer arrives.
+    const key = composerKey();
+    if (!key) return;
     let view = null;
     try {
       view = await bridge.invoke("attach_pick_files");
@@ -375,7 +377,7 @@
       note(String(e));
       return;
     }
-    if (view && Array.isArray(view.files) && view.files.length) await addDropped(view);
+    if (view && Array.isArray(view.files) && view.files.length) await addDropped(view, key);
   }
 
   // ---- a file the thread produced (Add to chat, Output side panel PRD §12.7) --------------
