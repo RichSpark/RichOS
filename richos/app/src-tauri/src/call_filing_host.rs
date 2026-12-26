@@ -621,21 +621,35 @@ impl CallFiling {
 
     // ---- moving the whole call ------------------------------------------------------------------
 
+    fn call_to_move(
+        corpus: &Path, id: &str, to: &Home, rung: &Rung, moving: &BTreeMap<String, Home>,
+    ) -> Result<Option<Call>, String> {
+        let call = cf::read_calls(corpus).get(id).cloned().ok_or("That call is not in RichBrief.")?;
+        // A guess can only claim a held call. His move may still be copying the recordings.
+        if rung.guess() && (!call.held() || moving.contains_key(id)) {
+            return Ok(None);
+        }
+        if call.home() == Some(to) && !matches!(rung, Rung::Answered { .. }) {
+            return Ok(None);
+        }
+        Ok(Some(call))
+    }
+
     /// **Move the whole call** to `to`, because of `rung` (his move, his answer, Rich's guess). All
     /// or none: the recordings and brief move, old automatic messages are withdrawn
     /// from where it was; a failed step puts back every step before it, and the line says so.
     pub fn move_call(&self, id: &str, to: Home, rung: Rung) -> Result<(), String> {
         let corpus = self.corpus();
-        let call = cf::read_calls(&corpus).get(id).cloned().ok_or("That call is not in RichBrief.")?;
-        let from = call.home().cloned();
-        if from.as_ref() == Some(&to) && !matches!(rung, Rung::Answered { .. }) {
-            return Ok(());
-        }
-        {
+        let call = {
             let retrying = self.retrying.lock().unwrap();
+            let mut moving = self.moving.lock().unwrap();
+            let _one = self.write.lock().unwrap();
+            let Some(call) = Self::call_to_move(&corpus, id, &to, &rung, &moving)? else { return Ok(()) };
             if retrying.contains(id) {return Err("The call is still being processed. Try again when its notes are ready.".into());}
-            self.moving.lock().unwrap().insert(id.to_string(), to.clone());
-        }
+            moving.insert(id.to_string(), to.clone());
+            call
+        };
+        let from = call.home().cloned();
         self.changed(id);
         let result = self.move_now(&call, &to, &rung);
         self.moving.lock().unwrap().remove(id);
@@ -1663,6 +1677,39 @@ mod tests {
         assert_eq!(weak["reason"], "I couldn’t reliably match this invitation to an earlier call.");
         up.chosen.insert("event".into(), Some(Home::Personal));
         assert!(read(up.earlier(Some("event"), &both))["company"].is_null());
+    }
+
+    #[test]
+    fn a_guess_finishing_after_his_move_leaves_the_call_where_he_put_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = dir.path();
+        let mut calls: Calls = serde_json::from_value(json!({"calls": [{
+            "id": "call", "title": "Review", "starts_at": 1, "zone": corpus,
+            "state": {"state": "held"}, "notes_ready": true
+        }]})).unwrap();
+        cf::write_calls(corpus, &calls).unwrap();
+
+        let (started, waiting) = std::sync::mpsc::channel();
+        let (release, guess) = std::sync::mpsc::channel();
+        let root = corpus.to_owned();
+        let pending = std::thread::spawn(move || {
+            let to = Home::Company("other".into());
+            let rung = Rung::Said { clause: "the review".into() };
+            assert!(CallFiling::call_to_move(&root, "call", &to, &rung, &BTreeMap::new()).unwrap().is_some());
+            started.send(()).unwrap();
+            guess.recv().unwrap();
+            CallFiling::call_to_move(&root, "call", &to, &rung, &BTreeMap::new()).unwrap()
+        });
+
+        waiting.recv().unwrap();
+        let home = Home::Company("acme".into());
+        let rung = Rung::Moved { from: "RichBrief".into() };
+        let mut call = CallFiling::call_to_move(corpus, "call", &home, &rung, &BTreeMap::new()).unwrap().unwrap();
+        call.state = CallState::Filed { home, rung };
+        calls.upsert(call);
+        cf::write_calls(corpus, &calls).unwrap();
+        release.send(()).unwrap();
+        assert_eq!(pending.join().unwrap(), None, "the late guess must not start another move");
     }
 
     #[test]
