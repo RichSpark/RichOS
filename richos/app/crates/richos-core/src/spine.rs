@@ -291,7 +291,11 @@ impl StuReport {
     }
 }
 
+enum LimitRetry { Model, Account, Credits }
+
 struct Delivery {
+    limit_retry: Option<LimitRetry>,
+    limit_notices: Vec<String>,
     report: Option<Box<StuReport>>,
     connection:Option<ConnectionPlan>,
     retry_wait:Option<(std::time::Duration,std::sync::Arc<dyn crate::upstream::RetryClock>)>,
@@ -313,6 +317,27 @@ struct Delivery {
     account:Option<String>,
     model:Option<crate::config::ModelChoice>,
     reply_linked: bool,
+}
+
+impl Delivery {
+    /// The account probe can wait for Claude. Do that on this conversation's
+    /// delivery worker, before taking the shared spine to finish the turn.
+    fn check_limit(&mut self, result: &Result<String, CognitionError>) {
+        let Err(error) = result else { return };
+        let Some(limit) = crate::claude_accounts::UsageLimit::from_error(&error.to_string()) else { return };
+        let (Some(plan), Some(account)) = (&self.connection, self.account.as_deref()) else { return };
+        if self.persist_err.is_some() || plan.control.stop_claim_for(&self.turn_id).is_some() { return; }
+        let Some(quota) = plan.factory.as_ref().and_then(|factory| factory.quota()) else { return };
+        if quota.fable_limit_reached(account, self.model, limit) {
+            self.limit_retry = Some(LimitRetry::Model);
+        } else if quota.recover_limit(self.binding.thread_id(), account, limit.resets_at, |line| {
+            self.limit_notices.push(line.to_string());
+        }) == crate::claude_accounts::AfterLimit::Continue {
+            self.limit_retry = Some(if crate::quota::credits::is_api(&quota.billing_account().id) {
+                LimitRetry::Credits
+            } else { LimitRetry::Account });
+        }
+    }
 }
 
 fn enqueue_delivery(delivery: &mut Delivery) -> Result<(), CognitionError> {
@@ -416,6 +441,7 @@ pub fn drive_shared_turns(spine: &std::sync::Mutex<Spine>) -> Result<(), SpineEr
                     let result = queued.and_then(|_| run_delivery(&mut delivery, &mut |delivery, item| {
                         spine.lock().unwrap().capture_delivery_item(delivery, item);
                     }));
+                    delivery.check_limit(&result);
                     let mut state = spine.lock().unwrap();
                     let delivered = state.finish_delivery(delivery, result);
                     let boundary = state.after_turn_boundary(&binding);
@@ -2717,6 +2743,7 @@ impl Spine {
         }
         prepare_delivery_io(&mut &mut *self,&mut delivery);
         let result=enqueue_delivery(&mut delivery).and_then(|_|run_delivery(&mut delivery,&mut |delivery,item|self.capture_delivery_item(delivery,item)));
+        delivery.check_limit(&result);
         self.finish_delivery(delivery,result)
     }
 
@@ -2797,6 +2824,7 @@ impl Spine {
         }
         self.turn_in_progress=false;
         Ok(Delivery {
+            limit_retry: None, limit_notices: Vec::new(),
             report:report.then(|| Box::new(StuReport {
                 output: self.output.as_ref().map(|(store,_)| store.clone()),
                 ..StuReport::default()
@@ -3141,26 +3169,23 @@ impl Spine {
         // lease exactly as the mid-turn-crash path does: one clean exchange, the failed turn
         // superseded. With no account left, nothing changes here and the turn ends as it
         // would have with one account.
-        if let Err(error)=&stop {
-            if let Some(limit)=crate::claude_accounts::UsageLimit::from_error(&error.to_string()) {
-                if let (Some(quota),Some(account))=(self.quota_service(),delivery.account.as_deref()) {
-                    if quota.fable_limit_reached(account, delivery.model, limit) {
-                        self.ledger.interrupt_turn(turn_id, &error.to_string())?;
-                        self.emit_live(self.turn_status_event(binding, turn_id, TurnStatus::Recovering, None));
-                        return self.retry_saved_input(turn_id, binding, text, std::time::Duration::ZERO);
-                    }
-                    if quota.limit_reached(account,limit.resets_at)==crate::claude_accounts::AfterLimit::Continue {
-                        self.ledger.interrupt_turn(turn_id,&error.to_string())?;
-                        self.raise_quota_notices(Some(thread_id));
-                        self.emit(StreamEvent::TurnError{thread_id:thread_id.into(),turn_id:turn_id.into(),
-                            reason:if crate::quota::credits::is_api(&quota.billing_account().id) {
-                                "Continuing with Claude API credits."
-                            } else { "Continuing on the next Claude account." }.into(),at:now_millis()});
-                        self.emit_live(self.turn_status_event(binding,turn_id,TurnStatus::Recovering,None));
-                        return self.retry_saved_input(turn_id,binding,text,std::time::Duration::ZERO);
-                    }
-                }
+        for line in &delivery.limit_notices {
+            if let Err(error) = self.raise_proactive(Some(thread_id), AttentionTier::Digest, line) {
+                eprintln!("[richos] quota check notice: {error}");
             }
+        }
+        if let (Err(error), Some(retry)) = (&stop, &delivery.limit_retry) {
+            self.ledger.interrupt_turn(turn_id, &error.to_string())?;
+            if !matches!(retry, LimitRetry::Model) {
+                self.raise_quota_notices(Some(thread_id));
+                let reason = if matches!(retry, LimitRetry::Credits) {
+                    "Continuing with Claude API credits."
+                } else { "Continuing on the next Claude account." };
+                self.emit(StreamEvent::TurnError { thread_id: thread_id.into(), turn_id: turn_id.into(),
+                    reason: reason.into(), at: now_millis() });
+            }
+            self.emit_live(self.turn_status_event(binding, turn_id, TurnStatus::Recovering, None));
+            return self.retry_saved_input(turn_id, binding, text, std::time::Duration::ZERO);
         }
 
         if let Some(failure) = self.detect_upstream_failure(turn_id, &stop) {

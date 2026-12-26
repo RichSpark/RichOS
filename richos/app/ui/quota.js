@@ -144,6 +144,7 @@
   // No room: the app will not hand work to it until exhaustedUntil (claude_accounts.rs gone),
   // which includes a five-hour window past the line while the setting is switch.
   const isGone = a => a.exhaustedUntil > Date.now();
+  const unreadHeld = () => multi() && view?.heldUntil > Date.now() && accounts().find(a => !isGone(a) && !a.checkedAt);
   // Used up, as round 16 draws it (quota.html isGone): a window at 100%, or Claude Code's own
   // usage limit before any reading, or every account held. An account past the line but under
   // 100% has no room yet still reads "week resets" with no tag (round 16's switched state).
@@ -483,21 +484,24 @@
     const title = field("quota-hold-status"), detail = field("quota-hold-detail"), list = field("quota-held");
     const agents = held.filter(r => r.kind === "agent").length;
     const assignments = held.filter(r => r.kind === "assignment").length;
-    const many = multi(), cur = inUseAcct(), nx = nextAcct(), allGone = many && view?.heldUntil > now;
+    const many = multi(), cur = inUseAcct(), nx = nextAcct(), onHold = many && view?.heldUntil > now, unread = unreadHeld();
     // Unknown or missing telemetry never creates a hold.
-    const quiet = !held.length && !allGone && enabled;
+    const quiet = !held.length && !onHold && enabled;
     const noReading = quiet && (state === "unknown" || state === "noReading");
     const admitted = !enabled || state !== "held";
-    let head, body, holding = !!held.length || allGone, acting = false;
+    let head, body, holding = !!held.length || onHold, acting = false;
     const five = (view?.windows || []).find(w => w.id === "five_hour");
     // Refresh is never locked: a failure's backoff holds only the automatic check (quota.rs
     // `due`), and round 16 says "Refresh asks sooner" beside it.
-    field("quota-hold-refresh").hidden = !noReading;
+    field("quota-hold-refresh").hidden = !noReading && !unread;
     field("quota-hold-refresh").disabled = busy || saving;
     field("quota-release").hidden = !enabled || !held.length;
     field("quota-release").disabled = saving;
     field("quota-release").textContent = held.length ? "Let them continue now" : "Turn it off";
-    if (allGone) {
+    if (unread) {
+      head = `Usage unknown for ${unread.label}.`;
+      body = "Work is on hold until a Claude account has room.";
+    } else if (onHold) {
       // Every account used up: held until the soonest reset, named by account.
       const back = accounts().filter(isGone).sort((a, b) => a.exhaustedUntil - b.exhaustedUntil), first = back[0];
       head = "Every account is used up.";
@@ -587,7 +591,7 @@
     field("quota-status-card").classList.toggle("is-holding", holding);
     // The status dot before the head (round 14 and 16): filled gold while on, a gold ring while
     // holding, breathing while usage is fast, an ink ring while off or with nothing to act on.
-    const dot = node("span", "quota-status-dot" + (speed && !held.length && !allGone ? " is-fast" : holding ? " is-holding" : enabled && !noReading ? " is-on" : ""));
+    const dot = node("span", "quota-status-dot" + (speed && !held.length && !onHold ? " is-fast" : holding ? " is-holding" : enabled && !noReading ? " is-on" : ""));
     dot.setAttribute("aria-hidden", "true");
     title.replaceChildren(dot, head);
     detail.innerHTML = paragraphs.join("");
@@ -612,7 +616,8 @@
     const cur = inUseAcct(), nx = multi() ? nextAcct() : null;
     let reading = week ? `${Math.round(week.usedPercent)}% weekly used` : "";
     if (week && multi() && cur) reading = `${cur.label} ${Math.round(week.usedPercent)}% weekly${nx ? " · next " + nx.label : ""}`;
-    text.textContent = multi() && view?.heldUntil > Date.now() ? "every account used up" : n ? `holding ${n} ${n === 1 ? "agent" : "agents"}` : week ? `${reading}${stale() ? " · stale" : ""}${fastNow() ? " · fast" : ""}` : "no reading";
+    const unread = unreadHeld();
+    text.textContent = unread ? `${unread.label} usage unknown` : multi() && view?.heldUntil > Date.now() ? "every account used up" : n ? `holding ${n} ${n === 1 ? "agent" : "agents"}` : week ? `${reading}${stale() ? " · stale" : ""}${fastNow() ? " · fast" : ""}` : "no reading";
     let mini = row.querySelector(".quota-mini");
     if (!mini) { mini = node("span", "quota-mini"); mini.setAttribute("aria-hidden", "true"); mini.appendChild(node("i", "")); row.insertBefore(mini, row.lastChild); }
     mini.hidden = !week;

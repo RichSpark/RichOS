@@ -175,12 +175,23 @@ impl LeaseFactory for AccountFactory {
 /// A quota service with Account 1 and "Work", both read once by a fake `claude` (the
 /// `quota/probe.rs` style): Account 1's five-hour window at `one_five`%, Work's at 5%.
 fn two_accounts(tag: &str, one_five: f64) -> (std::path::PathBuf, Arc<richos_core::quota::Service>) {
+    let (dir, quota) = unread_accounts(tag, one_five, |_, _| panic!("already read"));
+    let initial = quota.refresh(&dir.join("claude-fixture"), true);
+    assert!(initial.accounts.len() == 2 && initial.accounts.iter().all(|a| a.checked_at.is_some()),
+        "the fake replies supply both verified account readings");
+    (dir, quota)
+}
+
+fn unread_accounts(
+    tag: &str, one_five: f64, progress: impl Fn(&str, Option<&str>) + Send + Sync + 'static,
+) -> (std::path::PathBuf, Arc<richos_core::quota::Service>) {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("richos-fill-first-{tag}-{}-{}", std::process::id(), richos_core::util::now_millis()));
     std::fs::create_dir_all(&dir).unwrap();
-    let quota = Arc::new(richos_core::quota::Service::open(&dir).unwrap());
-    quota.accounts.add("Work").unwrap();
     let bin = dir.join("claude-fixture");
+    let quota = Arc::new(richos_core::quota::Service::open(&dir).unwrap()
+        .with_limit_probe(Arc::new(Mutex::new(bin.clone())), progress));
+    quota.accounts.add("Work").unwrap();
     std::fs::write(&bin, format!(r#"#!/usr/bin/env python3
 import json, os, sys
 # Work's folder is under this data folder's claude-accounts/. Account 1 inherits the caller's
@@ -201,9 +212,6 @@ for line in sys.stdin:
     print(json.dumps({{"type": "control_response", "response": {{"subtype": "success", "request_id": v["request_id"], "response": payload}}}}), flush=True)
 "#)).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let initial = quota.refresh(&bin, true);
-    assert!(initial.accounts.len() == 2 && initial.accounts.iter().all(|a| a.checked_at.is_some()),
-        "the fake replies supply both verified account readings");
     (dir, quota)
 }
 
@@ -568,8 +576,22 @@ fn assert_limit_replay(inputs: &[(String, String)], next: &str) {
 
 #[test]
 fn a_turn_cut_by_a_usage_limit_is_re_served_under_the_next_account() {
-    let (dir, quota) = two_accounts("backstop", 40.);
-    let (path, ledger) = tmp_ledger("fill-first-backstop");
+    check_limit_replay(two_accounts("backstop", 40.), "known");
+}
+
+#[test]
+fn a_turn_cut_by_a_usage_limit_checks_an_unread_account_before_replay() {
+    let checks = Arc::new(Mutex::new(Vec::new()));
+    let seen = checks.clone();
+    let fixture = unread_accounts("unread", 40., move |_, label| {
+        seen.lock().unwrap().push(label.map(str::to_string));
+    });
+    check_limit_replay(fixture, "unread");
+    assert_eq!(*checks.lock().unwrap(), [Some("Work".into()), None]);
+}
+
+fn check_limit_replay((dir, quota): (std::path::PathBuf, Arc<richos_core::quota::Service>), tag: &str) {
+    let (path, ledger) = tmp_ledger(tag);
     let mut spine = support::spine(ledger);
     let thread = spine.create_thread("General", &femcboost()).unwrap();
     let prompts = Arc::new(Mutex::new(Vec::new()));
