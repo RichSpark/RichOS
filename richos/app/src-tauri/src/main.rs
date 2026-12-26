@@ -936,6 +936,7 @@ fn meetings_corpus_root(install: Option<&richos_core::loro::LoroInstall>) -> Pat
 }
 
 struct EngineLeaseFactory {
+    reader: SpineReader,
     #[cfg(target_os = "macos")]
     app: AppHandle,
     quota: Arc<richos_core::quota::Service>,
@@ -1084,7 +1085,7 @@ impl LeaseFactory for EngineLeaseFactory {
         ensure_app_codex_watch(&dir, &self.data_dir, false);
         let mut profile = richos_core::engine_profile::EngineProfile::prepare(&dir, &self.data_dir, runtime.clone())
             .map_err(|e| CognitionError::Io(e.to_string()))?;
-        profile.scope_to(binding).map_err(|e| CognitionError::Io(e.to_string()))?;
+        profile.scope_to_chat(binding, self.reader.snapshot().ledger()).map_err(|e| CognitionError::Io(e.to_string()))?;
         profile.install_quota_gate(&executable).map_err(|e| CognitionError::Io(e.to_string()))?;
         profile.install_git_name_wait(&executable).map_err(|e| CognitionError::Io(e.to_string()))?;
 
@@ -1182,7 +1183,7 @@ impl EngineLeaseFactory {
         ensure_app_codex_watch(&dir, &self.data_dir, false);
         let mut profile = richos_core::engine_profile::EngineProfile::prepare(&dir, &self.data_dir, runtime.clone())
             .map_err(|e| CognitionError::Io(e.to_string()))?;
-        if let Some(binding) = binding { profile.scope_to(binding).map_err(|e| CognitionError::Io(e.to_string()))?; }
+        if let Some(binding) = binding { profile.scope_to_chat(binding, self.reader.snapshot().ledger()).map_err(|e| CognitionError::Io(e.to_string()))?; }
         profile.install_quota_gate(&executable).map_err(|e| CognitionError::Io(e.to_string()))?;
         profile.install_git_name_wait(&executable).map_err(|e| CognitionError::Io(e.to_string()))?;
 
@@ -3980,7 +3981,9 @@ fn main() {
                     let app = app.clone();
                     chat_readings.set_observer(Arc::new(move |thread, chat| chat_cache_host::publish(&app, thread, chat)));
                 }
+                let reader = spine.reader();
                 let lease_factory = || EngineLeaseFactory {
+                    reader: reader.clone(),
                     #[cfg(target_os = "macos")]
                     app: app.clone(),
                     quota: quota.clone(),

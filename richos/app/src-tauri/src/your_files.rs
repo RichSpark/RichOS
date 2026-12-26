@@ -476,6 +476,74 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn sent_files_follow_the_person_and_company_across_chats() {
+        use richos_core::{engine_profile::EngineProfile, entity::{EntityId, PersonId}, ledger::Ledger, runtime::EngineRuntime};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("ledger");
+        let mac = MacAttachments::open(&root);
+        let attach = |thread: &str, draft: &str, price: &str| {
+            let original = root.join("Price list.csv");
+            fs::write(&original, format!("Lamp,Price\nHarbor,{price}\n")).unwrap();
+            let drop = mac.record_drop(vec![original]);
+            let file = mac.attach_drop(draft, "csv", drop.drop, 0).unwrap();
+            mac.commit(thread, draft, "", &[Wanted { id: file.id, sha256: file.sha256 }]).unwrap().text.unwrap()
+        };
+        let old = attach("old", "old-send", "45");
+        fs::write(&path, format!("{}\n{}\n",
+            serde_json::json!({"event":"ThreadCreated","thread_id":"old","title":"Old","at":1}),
+            serde_json::json!({"event":"PromptReceived","thread_id":"old","turn_id":"legacy","text":old,"source":"text","at":2})
+        )).unwrap();
+        let mut ledger = Ledger::open(&path).unwrap();
+        let a = EntityId::parse("alder").unwrap();
+        let b = EntityId::parse("other").unwrap();
+        let source = ledger.create_thread("Prices", &a).unwrap();
+        let catalog = ledger.create_thread("Catalog", &a).unwrap();
+        let redirect = ledger.create_thread("Redirect", &a).unwrap();
+        let other = ledger.create_thread("Prices", &b).unwrap();
+        let peer = ledger.create_thread_for(&PersonId::new("other"), "Other", &a).unwrap();
+        for (chat, price) in [(&source, "98"), (&other, "999"), (&peer, "777")] {
+            ledger.record_prompt_received(&ledger.thread_binding(chat).unwrap(),
+                &attach(chat, "sent", price), Source::Text).unwrap();
+        }
+        drop(ledger);
+        let mut ledger = Ledger::open(&path).unwrap();
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine");
+        let runtime = EngineRuntime { root:root.clone(), python:"/usr/bin/python3".into(), node:"/usr/bin/node".into(), git:"/usr/bin/git".into(), versions:Default::default() };
+        let mut profile = EngineProfile::prepare_with_settings(&engine, &root, runtime, Default::default()).unwrap();
+        let mut grant = |ledger: &Ledger, chat: &str, role: &str| {
+            profile.scope_to_chat(&ledger.thread_binding(chat).unwrap(), ledger).unwrap();
+            profile.meetings_corpus = (role == "rich").then(|| root.join("corpus"));
+            let mut cmd = std::process::Command::new("claude");
+            profile.configure(&mut cmd, Path::new("claude"), role, &root.join("scope"));
+            let roots = cmd.get_envs().find(|(k,_)| *k == "RICHOS_APP_READ_ROOTS").unwrap().1.unwrap();
+            let roots: Vec<PathBuf> = serde_json::from_str(roots.to_str().unwrap()).unwrap();
+            let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+            let dirs = args.iter().skip_while(|a| *a != "--add-dir").skip(1).take_while(|a| !a.starts_with("--"));
+            assert_eq!(dirs.map(|d| PathBuf::from(d.as_ref())).collect::<Vec<_>>(), roots);
+            assert!(!roots.contains(&root.join("attachments")));
+            if chat == catalog && root.join("attachments").join(&source).exists() {
+                assert!(args.iter().any(|s| s.contains("sent") && s.contains(&source)));
+                assert!(args.iter().all(|s| !s.contains(&other) && !s.contains(&peer)));
+            }
+            roots.into_iter().filter(|p| p.starts_with(root.join("attachments"))).collect::<Vec<_>>()
+        };
+        let folder = |id: &str| richos_core::attachments::conversation_folder(&root, id);
+        std::os::unix::fs::symlink(folder(&other), folder(&redirect)).unwrap();
+        for role in ["rich", "stu"] {
+            let roots = grant(&ledger, &catalog, role);
+            let prices: Vec<_> = roots.iter().filter_map(|p| fs::read_to_string(p.join("sent/Price list.csv")).ok()).collect();
+            assert_eq!(prices, ["Lamp,Price\nHarbor,98\n"], "{role} should find only Alder's price list");
+            assert!(!roots.contains(&folder("old")));
+        }
+        assert_eq!(grant(&ledger, &other, "stu"), [folder(&other)]);
+        ledger.adopt_unbound_thread("old", &a, "test").unwrap();
+        assert!(grant(&ledger, &catalog, "rich").contains(&folder("old")));
+        attachments::AttachmentDesk::open(&root).delete_thread(&source).unwrap();
+        assert!(!grant(&ledger, &catalog, "stu").contains(&folder(&source)));
+    }
+
+    #[test]
     fn held_drops_keep_the_original_and_order_when_another_draft_joins() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

@@ -11,9 +11,8 @@
 //! `blockReadsOutsideWorkingDirectories`, and `<app data>/attachments/` was in none of the
 //! directories they were given, so every attached file, phone or Mac, was out of reach. Found
 //! by the Mac composer's VM walk (CEO §86; richos-hq `docs/verification/2026-09-24-mac-drop/`).
-//! The grant is ONE conversation's folder, never the root: an attachment is the CEO's, for the
-//! conversation he handed it to, and a conversation under another company must not be able to
-//! read it.
+//! Each grant names a conversation folder. Only chats of the same person and company
+//! share attachments. Never grant the root.
 
 use sha2::Digest;
 use std::path::{Path, PathBuf};

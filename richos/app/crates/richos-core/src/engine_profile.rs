@@ -159,6 +159,7 @@ pub struct EngineProfile {
     pub runtime: EngineRuntime,
     pub engine_archive_digest: Option<String>,
     pub work_scope: Option<(String, String)>,
+    pub(crate) other_attachments: Vec<PathBuf>,
     pub(crate) search_binding: Option<crate::entity::ThreadBinding>,
     /// Host-selected shared coordination root, also passed to scoped tools.
     pub codex_root: PathBuf,
@@ -763,7 +764,7 @@ impl EngineProfile {
             .collect();
         write(&plugin.join("spawn-preflight.json"),
               &json!({"hooks":{"PreToolUse":[{"matcher":"Agent","hooks":preflight}]}}).to_string())?;
-        let profile = Self { engine, coordination, plugin, state, runtime, engine_archive_digest, work_scope: None, search_binding: None, codex_root:crate::codex_bridge::root(),
+        let profile = Self { engine, coordination, plugin, state, runtime, engine_archive_digest, work_scope: None, other_attachments: Vec::new(), search_binding: None, codex_root:crate::codex_bridge::root(),
                   claude_account: None, billing: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None,
                   lease_models: crate::config::lease_models_from_config(&data),
                   lease_efforts: crate::config::lease_efforts_from_config(&data), machine_settings, user };
@@ -846,7 +847,23 @@ impl EngineProfile {
         Some(zone)
     }
 
+    /// A lease may start for a reserved chat before its first message. Keep its own
+    /// folder and add only existing folders with the same durable person and company.
+    pub fn scope_to_chat(&mut self, binding: &crate::entity::ThreadBinding, ledger: &crate::Ledger) -> Result<(), RuntimeError> {
+        self.scope_to(binding)?;
+        let data = self.state.parent().unwrap();
+        self.other_attachments = ledger.threads().iter()
+            .filter(|t| !t.withdrawn && t.id != binding.thread_id() && matches!(t.entity(),
+                crate::ThreadEntity::Bound { person_id, entity_id, .. }
+                    if person_id == binding.person_id() && entity_id == binding.entity_id()))
+            .map(|t| crate::attachments::conversation_folder(data, &t.id))
+            .filter(|p| !p.is_symlink() && p.is_dir())
+            .collect();
+        Ok(())
+    }
+
     pub fn scope_to(&mut self, binding: &crate::entity::ThreadBinding) -> Result<(), RuntimeError> {
+        self.other_attachments.clear();
         self.work_scope = Some((binding.entity_id().to_string(), binding.thread_id().to_string()));
         self.search_binding = Some(binding.clone());
         // The team this lease runs is the company's own: its governed repository's definitions
@@ -1079,6 +1096,7 @@ impl EngineProfile {
         if self.work_scope.is_some() {
             read_roots.push(self.target_state());
             read_roots.extend(attachments.iter().cloned());
+            read_roots.extend(self.other_attachments.iter().cloned());
             read_roots.extend(meetings.iter().filter(|p| p.is_dir()).cloned());
             // Dedicated channels belong to this permanent conversation only.
             // Scoped tools use the shared writer; no session sees another chat's
@@ -1092,14 +1110,22 @@ impl EngineProfile {
         // host-selected folders. A path in a model's brief is not a grant.
         command.env("RICHOS_APP_READ_ROOTS", serde_json::to_string(&read_roots).unwrap());
         command.env_remove("RICHOS_CALENDAR_CORPUS");
+        let mut instructions = Vec::new();
+        if !self.other_attachments.is_empty() {
+            instructions.push(format!("Files the user sent in this company's other chats are in these folders: {}",
+                serde_json::to_string(&self.other_attachments).unwrap()));
+        }
         if let Some(zone) = &meetings {
             match crate::meeting_notes::folder_description(&self.engine, zone) {
-                Ok(instructions) => {
-                    command.arg("--append-system-prompt").arg(instructions);
+                Ok(history) => {
+                    instructions.push(history);
                     eprintln!("[richos] meeting notes: supplied instructions, history root granted={}", read_roots.contains(zone));
                 }
                 Err(err) => eprintln!("[richos] could not load meeting history instructions: {err}"),
             }
+        }
+        if !instructions.is_empty() {
+            command.arg("--append-system-prompt").arg(instructions.join("\n\n"));
         }
         if crate::user_settings::AUTO_MEMORY_ENABLED {
             command.env_remove("CLAUDE_CODE_DISABLE_AUTO_MEMORY");
