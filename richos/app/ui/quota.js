@@ -144,7 +144,7 @@
   // No room: the app will not hand work to it until exhaustedUntil (claude_accounts.rs gone),
   // which includes a five-hour window past the line while the setting is switch.
   const isGone = a => a.exhaustedUntil > Date.now();
-  const unreadHeld = () => multi() && view?.heldUntil > Date.now() && accounts().find(a => !isGone(a) && !a.checkedAt);
+  const unreadHeld = () => multi() && view?.heldUntil > Date.now() && accounts().find(a => a.signedIn !== false && !isGone(a) && !a.checkedAt);
   // Used up, as round 16 draws it (quota.html isGone): a window at 100%, or Claude Code's own
   // usage limit before any reading, or every account held. An account past the line but under
   // 100% has no room yet still reads "week resets" with no tag (round 16's switched state).
