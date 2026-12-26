@@ -1214,12 +1214,13 @@ struct Shared {
     /// `CaptureBrain::invite_reply` on its next frame and clears this.
     reply_invited: AtomicBool,
     /// Voice is going off: the capture callback closes the open recording on its next frame.
-    finish_capture: AtomicBool,
+    finish_capture: Arc<AtomicBool>,
     /// The capture callback has closed it and sent what became of it.
     capture_finished: AtomicBool,
     /// The supervisor has drained everything the capture callback sent before it finished, so
     /// his last utterance is with the recognizer and counted in the turn.
     drained_after_finish: AtomicBool,
+    floor_hold: FloorHold,
     running: AtomicBool,
 }
 
@@ -1947,6 +1948,21 @@ impl VoiceController {
         observer: Arc<dyn VoiceObserver>,
         submit: Arc<dyn Fn(String, bool) + Send + Sync>,
     ) -> Result<VoiceController, VoiceStartError> {
+        Self::start_with_finish(opts, observer, submit, Arc::default())
+    }
+
+    /// The window can end capture even while the shell is still starting
+    /// the controller or waiting for a lock. The callback drains as on Off.
+    pub fn finishing(&self) -> bool {
+        self.shared.finish_capture.load(Ordering::SeqCst)
+    }
+
+    pub fn start_with_finish(
+        opts: VoiceOptions,
+        observer: Arc<dyn VoiceObserver>,
+        submit: Arc<dyn Fn(String, bool) + Send + Sync>,
+        finish_capture: Arc<AtomicBool>,
+    ) -> Result<VoiceController, VoiceStartError> {
         let recognizer = Recognizer::resolve().map_err(VoiceStartError::Stt)?;
 
         // Automatic model selection is recorded in recognizer provenance. It does not
@@ -1969,9 +1985,10 @@ impl VoiceController {
             his_onset: AtomicBool::new(false),
             takes_a_reply: AtomicBool::new(false),
             reply_invited: AtomicBool::new(false),
-            finish_capture: AtomicBool::new(false),
+            finish_capture,
             capture_finished: AtomicBool::new(false),
             drained_after_finish: AtomicBool::new(false),
+            floor_hold: Default::default(),
             pending_speech: AtomicUsize::new(0),
             pending_answer: AtomicUsize::new(0),
             unheard: Mutex::new(Unheard::default()),
@@ -2002,7 +2019,7 @@ impl VoiceController {
         // Finding 4: turns withdrawn before the submit thread reached them, the count of turns
         // started, and the shell's way to stop the one that is running.
         let withdrawn: Arc<Mutex<HashSet<u64>>> = Arc::new(Mutex::new(HashSet::new()));
-        let his_floor_hold: FloorHold = Default::default();
+        let his_floor_hold = shared.floor_hold.clone();
         let submits_done = Arc::new(AtomicU64::new(0));
         let turns_started = Arc::new(AtomicU64::new(0));
         let withdraw: WithdrawHook = Arc::new(Mutex::new(None));
@@ -2023,7 +2040,7 @@ impl VoiceController {
         let mut brain = CaptureBrain::with_aec(aec);
         let aec_state = aec_state_for_diagnostics.clone();
 
-        let capture = capture::start(&opts.source, move |frame| {
+        let capture = capture::start_if_open(&opts.source, &shared.finish_capture, move |frame| {
             // VOICE IS GOING OFF: close what he is still saying, once, and hear nothing after.
             if cb_shared.finish_capture.load(Ordering::SeqCst) {
                 if !cb_shared.capture_finished.load(Ordering::SeqCst) {
@@ -2064,6 +2081,7 @@ impl VoiceController {
             );
         })
         .map_err(VoiceStartError::Capture)?;
+        observer.capture_changed(true);
 
         let diagnostics = Diagnostics {
             input_source: capture.source_label.clone(),
@@ -2111,7 +2129,6 @@ impl VoiceController {
             let observer = observer.clone();
             let notices = notices.clone();
             let scratch = opts.scratch_dir.clone();
-            let submit_tx = submit_tx.clone();
             threads.push(std::thread::spawn(move || {
                 // THE WHOLE DECISION LIVES IN `RecognizerDesk`, deliberately.
                 //
@@ -2129,16 +2146,10 @@ impl VoiceController {
                         |samples| recognizer.transcribe(samples, &scratch),
                         |text, rich_audible| words = Some((text, rich_audible)),
                     );
-                    // To the supervisor, which holds it until his turn is over. If the supervisor
-                    // is already gone, voice was switched off while this fragment was at the
-                    // recognizer, and words he said before the toggle have always still reached
-                    // the conversation: they go straight to the submit thread, as they did before
-                    // turns were assembled.
+                    // A reply later than the final drain is never a standalone command.
                     if let Err(unsent) = words_tx.send(words) {
-                        if let Some(fragment) = unsent.0 {
-                            if submit_tx.send(fragment).is_err() {
-                                eprintln!("[richos-voice] a fragment recognized after voice went off could not be handed over: the submit thread has ended");
-                            }
+                        if let Some((text, _)) = unsent.0 {
+                            observer.unsent_words(&text);
                         }
                     }
                 }
@@ -2592,46 +2603,67 @@ fn reclaim_unheard(shared: &Shared, gate: &Mutex<AnswerGate<SpeakMsg>>, played: 
     n
 }
 
-/// Drop `held` (the microphone) FIRST, then join the workers.
-///
-/// The recognition and submission threads drain their queues, so a join can last as long as a
-/// transcription or an assistant turn. Holding the capture stream through that wait kept the
-/// microphone open after the CEO had already said stop listening. The capture callback only
-/// sends on channels, so closing it first cannot strand a worker: the channels just end.
-fn release_then_join<T>(held: T, threads: Vec<std::thread::JoinHandle<()>>) {
-    drop(held);
-    for t in threads {
-        let _ = t.join();
-    }
-}
-
 /// How long switching voice off waits for his last open recording to be closed and handed over:
 /// one capture callback (a 16.000 ms frame) plus one supervisor tick (25 ms) is the expected
 /// cost; this bounds a dead capture stream, it is not an estimate.
 const FINISH_WAIT: Duration = Duration::from_millis(500);
 
+/// Only the stream owner can publish Off. Never wait here for the
+/// recognizer, the conversation lock or a reply.
+fn release_capture<T>(
+    shared: &Shared,
+    capture: &mut Option<T>,
+    pause: impl FnOnce(&T) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(stream) = capture.as_ref() else { return Ok(()) };
+    shared.finish_capture.store(true, Ordering::SeqCst);
+    let asked = Instant::now();
+    while !shared.drained_after_finish.load(Ordering::SeqCst) && asked.elapsed() < FINISH_WAIT {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !shared.drained_after_finish.load(Ordering::SeqCst) {
+        shared.floor_hold.missing_end.store(true, Ordering::SeqCst);
+    }
+    pause(stream)?;
+    drop(capture.take());
+    shared.running.store(false, Ordering::SeqCst);
+    if let Some(observer) = &shared.playback_observer {
+        observer.capture_changed(false);
+        observer.on_voice_event(&VoiceEvent::State {
+            state: VoiceState::Off,
+            level: 0.0,
+            barge_in_armed: false,
+            no_audio: false,
+            at: now_millis(),
+        });
+    }
+    eprintln!("[richos-voice] capture released in {} ms", asked.elapsed().as_millis());
+    Ok(())
+}
+
+impl VoiceController {
+    /// Keep ownership on failure. On success the caller can drain the
+    /// controller on a worker while a new session opens its own device.
+    pub fn release_capture(&mut self) -> Result<(), String> {
+        release_capture(&self.shared, &mut self.capture, Capture::pause)
+    }
+}
+
 impl Drop for VoiceController {
     fn drop(&mut self) {
+        // Standalone callers can still drop a live session. Here no owner
+        // remains to retry, so let CPAL perform its ordinary destruction.
+        release_capture(&self.shared, &mut self.capture, |_| Ok(())).expect("infallible stream drop");
         stop_pressed(&self.shared, &self.gate, &*self.playout);
-        // **HIS LAST WORDS FIRST** (review rv-20261013T183507Z). What he said in the last 0.800 s
-        // is still an open recording inside the capture callback, and destroying the stream
-        // destroyed it. Ask the callback to close it, wait until the supervisor has handed it to
-        // the recognizer, and only then shut down; `TurnDesk`'s drop then waits for its words and
-        // sends the turn whole.
-        self.shared.finish_capture.store(true, Ordering::SeqCst);
-        let asked = Instant::now();
-        while !self.shared.drained_after_finish.load(Ordering::SeqCst) && asked.elapsed() < FINISH_WAIT {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        self.shared.running.store(false, Ordering::SeqCst);
-        cut_audio(&self.shared, &*self.playout, None);
         if let Ok(mut m) = self.machine.lock() {
             m.stop();
         }
-        // Close the speaker channel first: the speaker thread blocks on recv() and can only
-        // exit when every sender is gone. Joining before this would deadlock.
         self.speak_tx.take();
-        release_then_join(self.capture.take(), self.threads.drain(..).collect());
+        for thread in self.threads.drain(..) {
+            if thread.join().is_err() {
+                eprintln!("[richos-voice] a voice worker failed while draining");
+            }
+        }
     }
 }
 
@@ -3077,13 +3109,8 @@ const LAST_WORDS_WAIT: Duration = Duration::from_secs(30);
 impl Drop for TurnDesk {
     fn drop(&mut self) {
         let mut starts_a_turn = self.collect();
-        // **HIS LAST WORDS ARE PART OF THE TURN, even when he switches voice off before they are
-        // recognized** (review rv-20261013T163358Z, finding 1). Without this wait the words already
-        // recognized went out as one turn and the fragment still at the recognizer went out after
-        // it as another — the instruction without its condition. The recognizer is still running
-        // here (`supervise` still holds `utt_tx`; parameters outlive this local), so every
-        // admitted fragment comes back, and the turn goes out once, whole. The shutdown join
-        // already waits on recognition, so this adds no new wait to switching voice off.
+        // An explicit None is a complete answer. A disconnected recognizer
+        // or an expired wait leaves an admitted piece unaccounted for.
         while self.assembler.awaiting_recognition() > 0 {
             match self.words_rx.recv_timeout(LAST_WORDS_WAIT) {
                 Ok(words) => {
@@ -3091,7 +3118,7 @@ impl Drop for TurnDesk {
                 }
                 Err(_) => {
                     eprintln!(
-                        "[richos-voice] {} fragment(s) did not come back from the recognizer within {:.0} s of voice going off; the turn goes out without them",
+                        "[richos-voice] {} fragment(s) did not come back from the recognizer within {:.0} s of voice going off; holding the turn for review",
                         self.assembler.awaiting_recognition(),
                         LAST_WORDS_WAIT.as_secs_f32()
                     );
@@ -3099,13 +3126,18 @@ impl Drop for TurnDesk {
                 }
             }
         }
+        // An unplugged headset can miss the callback even during silence.
+        // After recognition drains, only his open recording or new words
+        // still hold the floor. An earlier submitted request never does.
+        let incomplete = self.assembler.awaiting_recognition() > 0
+            || (self.floor.missing_end.load(Ordering::SeqCst) && self.assembler.has_floor());
         // **AND A CONTINUATION IS STILL ONE THOUGHT** (review rv-20261013T202747Z, finding 1). If
         // these last words go on from a turn Rich had not yet begun to answer aloud, that turn is
         // carried into this one and withdrawn, exactly as the supervisor does while voice is on.
         // `turn_active` is passed as true because voice-off has already reset the state machine;
         // the stop is asked only when that partial turn is the last one started, and a turn that
         // already finished answers it with "nothing running".
-        if starts_a_turn {
+        if starts_a_turn || incomplete {
             if let Some(stop_it) = self.withdraw_unanswered(true) {
                 eprintln!(
                     "[richos-voice] {} voice is going off; his earlier turn joins his last words",
@@ -3118,7 +3150,10 @@ impl Drop for TurnDesk {
                 }
             }
         }
-        if let Some(turn) = self.assembler.flush() {
+        let held = self.assembler.flush();
+        if incomplete {
+            self.observer.unsent_words(held.as_ref().map_or("", |turn| turn.text.as_str()));
+        } else if let Some(turn) = held {
             self.send(turn, "voice is going off");
         }
         // Voice is off: nothing is his floor any more, and a turn waiting on it goes ahead.
@@ -3139,6 +3174,9 @@ type Submitting = std::cell::RefCell<Option<(u64, WithdrawnTurns, FloorHold)>>;
 /// when the desk is dropped, so nothing waiting on it outlives voice.
 #[derive(Default)]
 struct HisFloor {
+    /// At shutdown the callback missed its handover deadline. The turn
+    /// holding this floor may be recovered but cannot be submitted.
+    missing_end: AtomicBool,
     /// He has the floor, and how many spoken turns are waiting for it.
     held: Mutex<(bool, usize)>,
     changed: std::sync::Condvar,
@@ -3686,7 +3724,11 @@ fn supervise(
                 }
             }
         }
-        turns.release();
+        // Once asked to finish, only the final drain can establish
+        // completeness, including a missed capture handover.
+        if !shared.finish_capture.load(Ordering::SeqCst) {
+            turns.release();
+        }
         // 1c. The floor. While he has it Rich's sentences wait; when he gives it back they go to
         //     the speaker in order (unless the answer was superseded, which dropped them).
         let his_floor = turns.publish_floor();
@@ -3799,16 +3841,6 @@ fn supervise(
 
         std::thread::sleep(TICK);
     }
-
-    // Voice mode is off: say so once, unambiguously. A stale "listening" left on screen
-    // would be a lie about a hot mic.
-    observer.on_voice_event(&VoiceEvent::State {
-        state: VoiceState::Off,
-        level: 0.0,
-        barge_in_armed: false,
-        no_audio: false,
-        at: now_millis(),
-    });
 }
 
 #[cfg(test)]
@@ -4613,9 +4645,10 @@ mod tests {
             his_onset: AtomicBool::new(false),
             takes_a_reply: AtomicBool::new(false),
             reply_invited: AtomicBool::new(false),
-            finish_capture: AtomicBool::new(false),
+            finish_capture: Arc::default(),
             capture_finished: AtomicBool::new(false),
             drained_after_finish: AtomicBool::new(false),
+            floor_hold: Default::default(),
             pending_speech: AtomicUsize::new(0),
             pending_answer: AtomicUsize::new(0),
             unheard: Mutex::new(Unheard::default()),
@@ -6660,28 +6693,214 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Turning voice off must close the microphone before it waits for queued work.
     #[test]
-    fn the_microphone_is_released_before_the_workers_are_joined() {
-        struct Mic(Arc<AtomicBool>);
-        impl Drop for Mic {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::SeqCst);
+    fn close_must_not_submit_an_instruction_missing_its_condition() {
+        for complete in [true, false] {
+            let rec = Arc::new(Recorder::default());
+            let (words_tx, words_rx) = channel();
+            let (submit_tx, submit_rx) = channel();
+            let mut desk = TurnDesk {
+                assembler: TurnAssembler::new(),
+                words_rx,
+                submit_tx,
+                observer: rec.clone(),
+                last_end: None,
+                sent: 0,
+                unanswered: None,
+                withdrawn: Default::default(),
+                turns_started: Default::default(),
+                submits_done: Default::default(),
+                stop: Default::default(),
+                floor: Default::default(),
+            };
+            for _ in 0..2 {
+                desk.assembler.his_utterance_started();
+                desk.assembler.utterance_admitted(1200);
+            }
+            words_tx.send(Some(("Send the proposal".to_string(), false))).unwrap();
+            if complete {
+                words_tx.send(Some(("only after approval".to_string(), false))).unwrap();
+            }
+            drop(words_tx); // Recognizer gone. No wall-clock wait.
+            drop(desk);
+            let delivered = submit_rx.try_iter().collect::<Vec<_>>();
+            if complete {
+                assert_eq!(delivered, [("Send the proposal only after approval".to_string(), false)]);
+            } else {
+                assert!(delivered.is_empty(), "executed an incomplete instruction: {delivered:?}");
+                assert!(rec.events.lock().unwrap().iter().any(|e|
+                    matches!(e, VoiceEvent::Error { .. } | VoiceEvent::Notice { .. })),
+                    "no recovery notice");
             }
         }
-        let released = Arc::new(AtomicBool::new(false));
-        let seen_by_worker = Arc::new(AtomicBool::new(false));
-        let (r, seen) = (released.clone(), seen_by_worker.clone());
-        // A worker that is "mid-turn" until the microphone is gone; joining first would hang.
-        let worker = std::thread::spawn(move || {
-            // load-bound: the deadline only bounds a hang; the verdict is the released flag, never elapsed time
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !r.load(Ordering::SeqCst) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(5));
+    }
+
+
+    // Stop on a microphone that no longer delivers frames (headphones put away, a stream that has
+    // not delivered its first frame): the user said nothing after a request Rich is already working on.
+    #[test]
+    fn stop_with_nothing_being_said_leaves_a_running_request_alone() {
+        #[derive(Default)]
+        struct Drafts(Mutex<Vec<String>>);
+        impl VoiceObserver for Drafts {
+            fn on_voice_event(&self, _: &VoiceEvent) {}
+            fn unsent_words(&self, words: &str) { self.0.lock().unwrap().push(words.into()); }
+        }
+        for (device_delivers, spoke_before) in [(true, true), (false, true), (true, false), (false, false)] {
+            let drafts = Arc::new(Drafts::default());
+            let shared = test_shared();
+            let (words_tx, words_rx) = channel();
+            let (submit_tx, submit_rx) = channel();
+            let stops = Arc::new(AtomicU32::new(0));
+            let counted = stops.clone();
+            let stop: WithdrawHook = Arc::new(Mutex::new(Some(Arc::new(move |_| { counted.fetch_add(1, Ordering::SeqCst); }))));
+            let mut desk = TurnDesk {
+                assembler: TurnAssembler::new(), words_rx, submit_tx, observer: drafts.clone(),
+                last_end: None, sent: 0, unanswered: None, withdrawn: Default::default(),
+                turns_started: Default::default(), submits_done: Default::default(), stop,
+                floor: shared.floor_hold.clone(),
+            };
+            if spoke_before {
+                desk.assembler.his_utterance_started();
+                desk.assembler.utterance_admitted(1500);
+                words_tx.send(Some(("Prepare the board report".into(), false))).unwrap();
+                desk.collect();
+                desk.assembler.quiet();
+                desk.release();
+                assert_eq!(submit_rx.try_recv().unwrap().0, "Prepare the board report");
+                desk.turns_started.fetch_add(1, Ordering::SeqCst); // Rich is working on it, silently
             }
-            seen.store(r.load(Ordering::SeqCst), Ordering::SeqCst);
+            if device_delivers { shared.drained_after_finish.store(true, Ordering::SeqCst); }
+            release_capture(&shared, &mut Some(()), |_| Ok(())).unwrap();
+            drop(words_tx);
+            drop(desk);
+            assert_eq!(stops.load(Ordering::SeqCst), 0, "device={device_delivers}, request={spoke_before}");
+            assert!(drafts.0.lock().unwrap().is_empty(), "nothing was being said");
+            assert!(submit_rx.try_recv().is_err(), "an earlier request was sent again");
+        }
+    }
+
+    #[test]
+    fn missing_capture_or_recognition_holds_the_whole_continuation_for_review() {
+        #[derive(Default)]
+        struct Drafts(Mutex<Vec<String>>);
+        impl VoiceObserver for Drafts {
+            fn on_voice_event(&self, _: &VoiceEvent) {}
+            fn unsent_words(&self, words: &str) {
+                self.0.lock().unwrap().push(words.into());
+            }
+        }
+        for missed_callback in [true, false] {
+            let drafts = Arc::new(Drafts::default());
+            let shared = test_shared();
+            let (words_tx, words_rx) = channel();
+            let (submit_tx, submit_rx) = channel();
+            let withdrawn: Arc<Mutex<HashSet<u64>>> = Default::default();
+            let stops = Arc::new(AtomicU32::new(0));
+            let counted = stops.clone();
+            let stop: WithdrawHook = Arc::new(Mutex::new(Some(Arc::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }))));
+            let mut desk = TurnDesk {
+                assembler: TurnAssembler::new(),
+                words_rx,
+                submit_tx,
+                observer: drafts.clone(),
+                last_end: None,
+                sent: 0,
+                unanswered: None,
+                withdrawn: withdrawn.clone(),
+                turns_started: Default::default(),
+                submits_done: Default::default(),
+                stop,
+                floor: shared.floor_hold.clone(),
+            };
+            desk.assembler.his_utterance_started();
+            desk.assembler.utterance_admitted(900);
+            words_tx.send(Some(("Send".into(), false))).unwrap();
+            desk.collect();
+            desk.assembler.quiet();
+            desk.release();
+            assert_eq!(submit_rx.try_recv().unwrap().0, "Send");
+            desk.turns_started.fetch_add(1, Ordering::SeqCst);
+            desk.assembler.his_utterance_started();
+            desk.assembler.utterance_admitted(800);
+            words_tx.send(Some(("the proposal".into(), false))).unwrap();
+            desk.assembler.his_utterance_started();
+            if missed_callback {
+                // The stream never answers. Exercise the actual FINISH_WAIT
+                // path and judge only the disposition, never elapsed time.
+                release_capture(&shared, &mut Some(()), |_| Ok(())).unwrap();
+            } else {
+                desk.assembler.utterance_admitted(1200);
+            }
+            drop(words_tx);
+            drop(desk);
+            assert!(submit_rx.try_recv().is_err());
+            assert_eq!(*drafts.0.lock().unwrap(), ["Send the proposal"]);
+            assert!(withdrawn.lock().unwrap().contains(&1));
+            assert_eq!(stops.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn a_recognized_piece_without_words_is_complete() {
+        let (words, words_rx) = channel();
+        let (submit_tx, sent) = channel();
+        let mut desk = TurnDesk {
+            assembler: TurnAssembler::new(), words_rx, submit_tx, observer: Arc::new(Recorder::default()),
+            last_end: None, sent: 0, unanswered: None, withdrawn: Default::default(),
+            turns_started: Default::default(), submits_done: Default::default(),
+            stop: Default::default(), floor: Default::default(),
+        };
+        for piece in [Some(("Please check".to_string(), false)), None] {
+            desk.assembler.his_utterance_started();
+            desk.assembler.utterance_admitted(800);
+            words.send(piece).unwrap();
+        }
+        drop(desk);
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [("Please check".to_string(), false)]);
+    }
+
+    #[test]
+    fn capture_release_precedes_off_and_does_not_wait_for_recognition() {
+        #[derive(Default)]
+        struct Trace(Mutex<Vec<&'static str>>);
+        impl VoiceObserver for Trace {
+            fn capture_changed(&self, open: bool) {
+                assert!(!open);
+                self.0.lock().unwrap().push("closed");
+            }
+            fn on_voice_event(&self, event: &VoiceEvent) {
+                assert!(matches!(event, VoiceEvent::State { state: VoiceState::Off, .. }));
+                self.0.lock().unwrap().push("off");
+            }
+        }
+        struct Mic(Arc<Trace>);
+        impl Drop for Mic {
+            fn drop(&mut self) {
+                self.0.0.lock().unwrap().push("drop");
+            }
+        }
+        let trace = Arc::new(Trace::default());
+        let mut shared = test_shared();
+        Arc::get_mut(&mut shared).unwrap().playback_observer = Some(trace.clone());
+        let mut mic = Some(Mic(trace.clone()));
+        let (finish, hold) = channel();
+        let worker = std::thread::spawn({
+            let shared = shared.clone();
+            move || {
+                shared.drained_after_finish.store(true, Ordering::SeqCst);
+                hold.recv().unwrap()
+            }
         });
-        release_then_join(Mic(released), vec![worker]);
-        assert!(seen_by_worker.load(Ordering::SeqCst), "the worker finished before the microphone was released");
+        assert!(release_capture(&shared, &mut mic, |_| Err("device busy".into())).is_err());
+        assert!(mic.is_some() && shared.running.load(Ordering::SeqCst));
+        assert!(trace.0.lock().unwrap().is_empty());
+        release_capture(&shared, &mut mic, |_| Ok(())).unwrap();
+        assert_eq!(*trace.0.lock().unwrap(), ["drop", "closed", "off"]);
+        assert!(!worker.is_finished());
+        finish.send(()).unwrap();
+        worker.join().unwrap();
     }
 }

@@ -2321,6 +2321,18 @@ impl Spine {
         self.submit_prompt_inner(text, source, Some(rich_audible), false, None)
     }
 
+    /// Talk may finish recognition after navigation. Verify the original home
+    /// without activating it or borrowing a different conversation's selection.
+    pub fn submit_spoken_to(
+        &mut self, binding: &ThreadBinding, text: &str, rich_audible: bool,
+    ) -> Result<String, SpineError> {
+        self.ledger.verify_binding(binding)?;
+        // Reopening the very same chat advances the window's live-event
+        // revision. Refresh it only for the verified session destination.
+        let current = self.fence_binding(binding.thread_id())?;
+        self.submit_bound_prompt(current, text, Source::Jam, Some(rich_audible), false, None)
+    }
+
     fn submit_prompt_inner(
         &mut self,
         text: &str,
@@ -4281,6 +4293,49 @@ impl Spine {
     #[doc(hidden)]
     pub fn debug_set_turn_in_progress(&mut self, in_progress: bool) {
         self.turn_in_progress = in_progress;
+    }
+}
+
+#[cfg(test)]
+mod talk_revision_tests {
+    use super::*;
+    use crate::cognition::MockCognition;
+    use crate::entity::{Entity, EntityId, EntityRegistry};
+    use crate::live::{LiveEvent, LiveObserver};
+    use std::sync::{Arc, Mutex};
+
+    struct Seen(Arc<Mutex<Vec<u64>>>);
+    impl LiveObserver for Seen {
+        fn on_live_event(&self, event: &LiveEvent) {
+            self.0.lock().unwrap().push(event.fence().binding_revision());
+        }
+    }
+
+    #[test]
+    fn reopening_the_same_chat_keeps_spoken_turns_visible() {
+        let dir = std::env::temp_dir().join(crate::util::new_id("talk-reopen"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut spine = Spine::new(Ledger::open(dir.join("ledger.jsonl")).unwrap());
+        let company = Entity::new("alpha", "Alpha", &["/fixture/alpha"]).unwrap();
+        spine.set_entity_registry(EntityRegistry::new(vec![company]).unwrap());
+        let thread = spine.create_thread("A", &EntityId::parse("alpha").unwrap()).unwrap();
+        spine.switch_thread(&thread).unwrap();
+        spine.attach_lease(Box::new(MockCognition::new("m", vec!["One", "Two"])));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        spine.set_live_observer(Box::new(Seen(seen.clone())));
+        let talk = spine.active_binding().unwrap().clone();
+        spine.switch_thread(&thread).unwrap();
+        let window = spine.active_binding().unwrap().binding_revision();
+        assert!(window > talk.binding_revision());
+        seen.lock().unwrap().clear();
+        spine.submit_spoken_to(&talk, "Hello", false).unwrap();
+        let spoken = std::mem::take(&mut *seen.lock().unwrap());
+        spine.submit_prompt_spoken("Hello again", Source::Jam, false).unwrap();
+        let control = seen.lock().unwrap().clone();
+        drop(spine);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!control.is_empty() && control.iter().all(|r| *r >= window));
+        assert!(!spoken.is_empty() && spoken.iter().all(|r| *r >= window), "window {window}, Talk {spoken:?}");
     }
 }
 

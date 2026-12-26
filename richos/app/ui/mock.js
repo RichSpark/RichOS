@@ -3201,6 +3201,7 @@
     changing: new Set(),
   };
   // A release lets through what is held now and anything that arrives after it.
+  let captureState = preset.captureState || { open: false, threadId: null, revision: 0 };
   const bugHold = (kind) => (bugMock.held[kind] === "released" ? Promise.resolve() : new Promise((r) => bugMock.held[kind].push(r)));
   const bugRelease = (kind) => {
     const waiting = bugMock.held[kind];
@@ -3347,7 +3348,7 @@
     releaseStop: () => bugRelease("stop"),
     /// An utterance recognized by the shell, as `rich://voice-transcript` carries it. The shell
     /// emits it whether or not it held the words back for a report (`bug_report_voice`).
-    say(text) { emit("rich://voice-transcript", { text, at: now() }); },
+    say(text) { emit("rich://voice-transcript", { owner: captureState.owner, text, at: now() }); },
     /// A retry that was already sending when the user pressed Cancel: it goes out, and says so.
     retryGoesOut() {
       bugMock.waiting.splice(0).forEach((w) => {
@@ -5414,12 +5415,20 @@
         // says with `__RICHOS_MOCK_BUG__.say` and reads the hold off `bug_report_voice`'s calls.
         // `preset.bugStopHold` keeps each stop unanswered until `releaseStop()`, as a microphone
         // that takes a moment to close does (review rv-20261010T183313Z-fe4cd6b1-1e66 finding 2).
+        case "take_voice_drafts":
+          return (preset.pendingSpeech || []).splice(0);
+        case "voice_capture_state":
+          return captureState;
         case "start_voice_capture":
         case "stop_voice_capture":
           if (!preset.bugVoice) return Promise.reject(`mock: no such command "${cmd}"`);
           bugMock.calls.push({ cmd, threadId: args.threadId });
           if (cmd === "stop_voice_capture" && preset.bugStopHold) await bugHold("stop");
-          return { started: cmd === "start_voice_capture" };
+          if (cmd === "stop_voice_capture" && (!captureState.open || captureState.owner !== args.owner)) return captureState;
+          captureState = { open: cmd === "start_voice_capture", owner: args.owner, threadId: args.threadId,
+            revision: captureState.revision + 1, stopFailed: false };
+          emit("rich://voice-capture", captureState);
+          return captureState.open ? { capture: captureState } : captureState;
         case "bug_report_open_issue":
           bugMock.calls.push({ cmd, url: args.url, post: args.post });
           return null;

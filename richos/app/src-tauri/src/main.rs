@@ -2264,11 +2264,12 @@ where
 fn run_the_spoken_turn(
     shared: &Mutex<Spine>,
     work: &Arc<richos_core::work_host::WorkHost>,
+    binding: &richos_core::entity::ThreadBinding,
     text: &str,
     rich_audible: bool,
 ) {
     let mut spine=shared.lock().unwrap();
-    if let Err(e) = spine.submit_prompt_spoken(text, Source::Jam, rich_audible) {
+    if let Err(e) = spine.submit_spoken_to(binding, text, rich_audible) {
         eprintln!("[richos] voice turn failed: {e}");
     }
     drop(spine);
@@ -4681,6 +4682,8 @@ fn main() {
             loro_unsuppress_record,
             // --- voice mode (2026-08-24) — appended, never reordered ---
             voice_readiness,
+            take_voice_drafts,
+            voice_capture_state,
             start_voice_capture,
             stop_voice_capture,
             voice_speak_delta,
@@ -5710,15 +5713,177 @@ use richos_voice::playback::{ReplyCutoff, ReplyId};
 use richos_core::voice_playback::{Observation, Pending, ReplyObservation};
 // (`Arc` is imported at the top of this file.)
 
-/// Live voice mode, or `None` when the `◉` toggle is off. Managed lazily (see
-/// `ensure_voice_state`) so this whole feature stays one appended block.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CaptureOwner {
+    Chat,
+    Report,
+}
+
+#[derive(Default, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureState {
+    owner: Option<CaptureOwner>,
+    open: bool,
+    thread_id: Option<String>,
+    revision: u64,
+    stop_failed: bool,
+}
+
+impl CaptureState {
+    fn may_stop(&self, owner: CaptureOwner, thread: Option<&str>, revision: Option<u64>) -> bool {
+        self.owner == Some(owner)
+            && (owner == CaptureOwner::Report || self.thread_id.as_deref() == thread)
+            && revision.is_none_or(|r| self.revision == r)
+    }
+
+    fn can_play(&self, reply: Option<&ReplyId>) -> bool {
+        self.open && self.owner == Some(CaptureOwner::Chat)
+            && reply.is_none_or(|r| Some(r.thread_id.as_str()) == self.thread_id.as_deref())
+    }
+}
+
+#[test]
+fn report_capture_does_not_play_or_accept_a_chat_stop() {
+    let mut state = CaptureState {
+        owner: Some(CaptureOwner::Report), open: true, thread_id: Some("A".into()), revision: 1, stop_failed: false,
+    };
+    assert_eq!(serde_json::json!(&state)["owner"], "report");
+    assert!(!state.can_play(None));
+    assert!(!state.may_stop(CaptureOwner::Chat, Some("A"), Some(1)));
+    assert!(state.may_stop(CaptureOwner::Report, Some("B"), None));
+    state.owner = Some(CaptureOwner::Chat);
+    assert_eq!(serde_json::json!(&state)["owner"], "chat");
+    assert!(state.can_play(None));
+    assert!(!state.may_stop(CaptureOwner::Report, Some("A"), None));
+    assert!(!state.may_stop(CaptureOwner::Chat, Some("A"), Some(0)));
+    assert!(state.may_stop(CaptureOwner::Chat, Some("A"), Some(1)));
+}
+
+/// Keep unfinished speech only until a window takes it or the app quits.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceDraft {
+    thread_id: String,
+    text: String,
+}
+
+#[richos_command::command]
+fn take_voice_drafts(app: AppHandle) -> Vec<VoiceDraft> {
+    ensure_voice_state(&app);
+    app.state::<VoiceHandle>().take_drafts()
+}
+
+#[test]
+fn speech_waiting_for_a_window_is_taken_once_and_does_not_survive_quit() {
+    let voice = VoiceHandle::default();
+    for chat in ["alpha", "beta"] {
+        voice.drafts.lock().unwrap().push(VoiceDraft { thread_id: chat.into(), text: "Check first".into() });
+    }
+    let taken = voice.take_drafts();
+    assert_eq!(taken.iter().map(|d| d.thread_id.as_str()).collect::<Vec<_>>(), ["alpha", "beta"]);
+    assert!(voice.take_drafts().is_empty());
+    voice.drafts.lock().unwrap().extend(taken);
+    drop(voice);
+    assert!(VoiceHandle::default().take_drafts().is_empty());
+}
+
 #[derive(Default)]
 struct VoiceHandle {
+    drafts: Mutex<Vec<VoiceDraft>>,
+    capture: Mutex<CaptureState>,
+    // Separate from the controller lock: opening the device and joining
+    // recognizer threads must never block a close on the event loop.
+    finish: Mutex<Arc<std::sync::atomic::AtomicBool>>,
     controller: Mutex<Option<VoiceController>>,
     /// This voice session's gate on its turns: closed when dictation takes the microphone, so
     /// the utterance in progress is discarded, never sent (dictation plan section 2).
     #[cfg(target_os = "macos")]
     gate: Mutex<Option<dictation_app::TurnGate>>,
+}
+
+impl VoiceHandle {
+    fn capture_signal(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        let mut signal = self.finish.lock().unwrap_or_else(|p| p.into_inner());
+        if signal.load(std::sync::atomic::Ordering::SeqCst) {
+            *signal = Arc::default();
+        }
+        signal.clone()
+    }
+
+    fn finish_page(&self) {
+        self.finish.lock().unwrap_or_else(|p| p.into_inner()).store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl VoiceHandle {
+    fn take_drafts(&self) -> Vec<VoiceDraft> {
+        std::mem::take(&mut *self.drafts.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn snapshot(&self) -> CaptureState {
+        self.capture.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn publish(&self, app: &AppHandle, mut fact: CaptureState) {
+        let fact = {
+            let mut state = self.capture.lock().unwrap_or_else(|p| p.into_inner());
+            fact.revision = state.revision + 1;
+            *state = fact.clone();
+            fact
+        };
+        if app.emit("rich://voice-capture", fact).is_err() {
+            eprintln!("[richos] voice: could not notify the window of capture status");
+        }
+    }
+
+    // The caller holds the slot through device release. No worker join,
+    // playback ledger write or recognition can delay the acknowledgment.
+    fn stop(&self, app: &AppHandle, slot: &mut Option<VoiceController>) -> Result<CaptureState, String> {
+        if let Some(ctl) = slot.as_mut() {
+            if let Err(error) = ctl.release_capture() {
+                eprintln!("[richos] voice: microphone release failed: {error}");
+                self.publish(app, CaptureState { stop_failed: true, ..self.snapshot() });
+                return Err("The microphone is still on. Press Stop talking again.".into());
+            }
+            let draining = slot.take();
+            drop(tauri::async_runtime::spawn_blocking(move || drop(draining)));
+        }
+        Ok(self.snapshot())
+    }
+}
+
+/// Window lifecycle hook. Disarm even a Start waiting for permission.
+/// Only drain a canceled session, never a new one from a quick reopen.
+#[allow(dead_code)]
+fn close_window_voice(app: &AppHandle) {
+    let Some(handle) = app.try_state::<VoiceHandle>() else { return };
+    handle.finish_page();
+    let app = app.clone();
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        let handle = app.state::<VoiceHandle>();
+        let mut slot = handle.controller.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.as_ref().is_some_and(VoiceController::finishing) {
+            drop(handle.stop(&app, &mut slot));
+        }
+    }));
+}
+
+#[cfg(test)]
+pub(crate) fn close_voice_for_test(handle: &VoiceHandle) {
+    handle.finish_page();
+}
+
+#[test]
+fn closing_the_page_disarms_capture_even_during_startup() {
+    let handle = VoiceHandle::default();
+    let starting = handle.capture_signal();
+    let _controller_busy = handle.controller.lock().unwrap();
+    close_voice_for_test(&handle);
+    assert!(starting.load(std::sync::atomic::Ordering::SeqCst));
+    let reopened = handle.capture_signal();
+    assert!(!reopened.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(starting.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 /// Voice mode, as dictation's yield sees it: ended the moment a dictation starts listening.
@@ -5761,24 +5926,13 @@ impl dictation_app::VoiceMode for AppVoice {
     }
     fn end_for_dictation(&self) -> bool {
         let Some(handle) = self.app.try_state::<VoiceHandle>() else { return false };
+        let mut slot = handle.controller.lock().unwrap_or_else(|p| p.into_inner());
         // The gate FIRST: dropping the controller drains its recognizer, and whatever it still
         // held must reach a closed gate.
         if let Some(gate) = handle.gate.lock().unwrap_or_else(|p| p.into_inner()).take() {
             gate.close();
         }
-        let controller = handle.controller.lock().unwrap_or_else(|p| p.into_inner()).take();
-        let was_on = controller.is_some();
-        drop(controller); // closes the microphone and joins the voice threads
-        if was_on {
-            // The window leaves voice mode the way it does when the pipeline stops on its own.
-            if let Err(e) = self.app.emit(
-                richos_voice::event::EVENT_VOICE_STATE,
-                serde_json::json!({ "state": "off", "at": richos_voice::controller::now_millis() }),
-            ) {
-                eprintln!("[richos] voice: the window could not be told voice mode ended: {e}");
-            }
-        }
-        was_on
+        slot.is_some() && handle.stop(&self.app, &mut slot).is_ok()
     }
 
     /// **Open RichOS**, **Dictation settings…** and **Fix it** from the dictation tool (plan
@@ -5849,16 +6003,43 @@ mod dictation_sheet_request_tests {
 #[cfg(target_os = "macos")]
 const DICTATION_SETTINGS_CHANGED: &str = "dictation-settings-changed";
 
-/// Forwards voice events to the webview. Same shape as `TauriEmitter` above — the voice
-/// crate is UI-agnostic and names its own events; this just relays them verbatim.
+/// Mark events at their source so a late transcript or Off event cannot
+/// affect a Talk session in another chat.
 struct TauriVoiceEmitter {
+    owner: CaptureOwner,
     app: AppHandle,
+    thread_id: Option<String>,
     pending: Option<Pending>,
+    recovery: Option<String>,
+    #[cfg(target_os = "macos")]
+    gate: Option<dictation_app::TurnGate>,
 }
 
 impl VoiceObserver for TauriVoiceEmitter {
+    fn unsent_words(&self, text: &str) {
+        let Some(thread_id) = self.recovery.clone() else { return };
+        #[cfg(target_os = "macos")]
+        if self.gate.as_ref().is_some_and(dictation_app::TurnGate::closed) {
+            return;
+        }
+        let handle = self.app.state::<VoiceHandle>();
+        handle.drafts.lock().unwrap_or_else(|p| p.into_inner()).push(VoiceDraft { thread_id, text: text.into() });
+        drop(self.app.emit("rich://voice-drafts", ()));
+    }
+
+    fn capture_changed(&self, open: bool) {
+        self.app.state::<VoiceHandle>().publish(&self.app, CaptureState {
+            owner: Some(self.owner), open, thread_id: self.thread_id.clone(), ..CaptureState::default()
+        });
+    }
+
     fn on_voice_event(&self, event: &VoiceEvent) {
-        let _ = self.app.emit(event.event_name(), event.payload());
+        let mut payload = event.payload();
+        payload["owner"] = serde_json::json!(self.owner);
+        if let Some(thread) = &self.thread_id {
+            payload["threadId"] = thread.as_str().into();
+        }
+        let _ = self.app.emit(event.event_name(), payload);
     }
 
     fn record_reply_cut(&self, cut: &mut dyn FnMut() -> Vec<ReplyCutoff>) {
@@ -6048,11 +6229,14 @@ fn cancel_speech_model_download(app: AppHandle) -> serde_json::Value {
     serde_json::json!({ "stopping": was_running })
 }
 
+fn talk_binding(spine: &Spine, thread_id: &str) -> Option<richos_core::entity::ThreadBinding> {
+    spine.active_binding().filter(|b| b.thread_id() == thread_id).cloned()
+}
+
 /// Enter voice mode: open the mic and start listening. Returns the resolved audio
 /// configuration for developer eyes; the CEO-facing UI only renders `rich://voice-state`.
 #[richos_command::command]
-fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serde_json::Value, String> {
-    let _ = thread_id; // voice rides the ACTIVE thread — there is no per-thread voice.
+fn start_voice_capture(app: AppHandle, owner: CaptureOwner, thread_id: Option<String>) -> Result<serde_json::Value, String> {
     // REFUSE BEFORE THE MICROPHONE, NOT AFTER IT. `VoiceController::start` resolves the
     // recognizer first today and would raise the same sentence, but it does so eight lines
     // and one `EchoCanceller` into a function whose next act is `capture::start` — and the
@@ -6060,11 +6244,13 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
     // relying on to keep a hot mic off a machine that cannot transcribe. Asked here, the
     // guarantee is local and structural: no permission dialog, no orange indicator, no
     // "listening…" panel in a build with no speech model.
+    ensure_voice_state(&app);
+    let handle = app.state::<VoiceHandle>();
+    let finish = handle.capture_signal();
     speech_preflight()?;
     // Rich's voice has been loaded since launch; this only installs it if it is somehow missing
     // (his sentences wait for it). Pressing Talk loads nothing.
     voice_provision::fetch_rich_voice_in_background();
-    ensure_voice_state(&app);
     // A dictation listening right now is written first, as if its key had been tapped, so voice
     // mode and dictation never hold the microphone at once (dictation plan section 2). A
     // dictation that does not stop keeps the microphone: voice mode does not open, rather than
@@ -6075,18 +6261,50 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
             return Err("RichScribe is still listening; tap its key to finish, then try again".into());
         }
     }
-    let handle = app.state::<VoiceHandle>();
+    let visible = app.config().app.windows.first()
+        .and_then(|main| app.get_window(&main.label))
+        .is_some_and(|window| window.is_visible().unwrap_or(false));
     let mut slot = handle.controller.lock().map_err(|_| "voice state poisoned")?;
+    let canceled = "The conversation window closed. Press Talk to Rich to start again.";
+    if !visible || finish.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(canceled.into());
+    }
+    if slot.as_ref().is_some_and(VoiceController::finishing) {
+        handle.stop(&app, &mut slot)?;
+    }
     if slot.is_some() {
-        return Ok(serde_json::json!({ "already": true }));
+        let capture = handle.snapshot();
+        if capture.owner != Some(owner) || capture.thread_id != thread_id {
+            return Err("The microphone is still on. Press Stop talking again.".into());
+        }
+        return Ok(serde_json::json!({ "already": true, "capture": capture }));
     }
 
     let state = app.state::<AppState>();
-    let pending = take_the_spine_or_give_up(&state.spine)
-        .ok_or("Quit RichOS and open it again to use Talk to Rich.")?
-        .pending_voice_playback();
+    // Resolve the named chat once. A report can record without a chat,
+    // but must never fall back to whichever conversation is open later.
+    let spine = take_the_spine_or_give_up(&state.spine)
+        .ok_or("Quit RichOS and open it again to use Talk to Rich.")?;
+    let binding = thread_id.as_deref().and_then(|id| talk_binding(&spine, id));
+    // The caller names its destination before preflight. The report's
+    // hold can cancel a delayed Start but can never retarget the words.
+    let report_only = owner == CaptureOwner::Report;
+    if report_only && !bug_report::holding_voice(&app) {
+        return Err(canceled.into());
+    }
+    if binding.is_none() && !report_only {
+        return Err("Open a conversation first.".into());
+    }
+    let pending = spine.pending_voice_playback();
+    drop(spine);
+    #[cfg(target_os = "macos")]
+    let gate = dictation_app::TurnGate::new();
     let observer: Arc<dyn VoiceObserver> = Arc::new(TauriVoiceEmitter {
-        app: app.clone(), pending: Some(pending.clone()),
+        owner,
+        recovery: binding.as_ref().filter(|_| !report_only).map(|b| b.thread_id().to_owned()),
+        #[cfg(target_os = "macos")]
+        gate: Some(gate.clone()),
+        app: app.clone(), thread_id, pending: Some(pending.clone()),
     });
 
     // The submit callback: a recognized utterance takes the SAME path typed text takes.
@@ -6101,10 +6319,11 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
         Arc::new(move |text: String, rich_audible: bool| {
             // BUST A BUG (round 21): while a report waits on the user's words, what they say is
             // the report's. The window takes it from `rich://voice-transcript`; it is not a turn.
-            if bug_report::holding_voice(&submit_app) {
+            if report_only {
                 eprintln!("[richos] a spoken answer went to the bug report, not to the conversation");
                 return;
             }
+            let Some(binding) = binding.as_ref() else { return };
             let state = submit_app.state::<AppState>();
             let Some(spine) = take_the_spine_or_give_up(&state.spine) else { return };
             // HIS WHOLE THOUGHT IS ONE REQUEST, even after a wait here: earlier work held the
@@ -6171,12 +6390,11 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
             // The turn, and then its boundary: work he gave aloud starts the way typed work
             // does (`adopt_at_the_turn_boundary`, CEO ruling §88).
             drop(spine);
-            run_the_spoken_turn(&state.spine, &state.work, &text, rich_audible);
+            run_the_spoken_turn(&state.spine, &state.work, binding, &text, rich_audible);
         });
     // Behind this session's gate, which dictation closes when it takes the microphone.
     #[cfg(target_os = "macos")]
     let submit = {
-        let gate = dictation_app::TurnGate::new();
         *handle.gate.lock().map_err(|_| "voice state poisoned")? = Some(gate.clone());
         dictation_app::gated_submit(gate, submit)
     };
@@ -6188,7 +6406,7 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
         .join("voice-scratch");
 
     let opts = VoiceOptions { source: AudioSource::from_env(), scratch_dir };
-    match VoiceController::start(opts, observer, submit) {
+    match VoiceController::start_with_finish(opts, observer, submit, finish.clone()) {
         Ok(ctl) => {
             // HIS WHOLE THOUGHT IS ONE REQUEST (review rv-20261013T184256Z, finding 4). When he
             // goes on after a pause longer than the end of turn, before Rich has said a word,
@@ -6218,7 +6436,12 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
             });
             let d = ctl.diagnostics().clone();
             *slot = Some(ctl);
+            if finish.load(std::sync::atomic::Ordering::SeqCst) {
+                handle.stop(&app, &mut slot)?;
+                return Err(canceled.into());
+            }
             Ok(serde_json::json!({
+                "capture": handle.snapshot(),
                 "inputSource": d.input_source,
                 "inputRate": d.input_rate,
                 "outputDevice": d.output_device,
@@ -6236,16 +6459,22 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
     }
 }
 
-/// Leave voice mode. Dropping the controller closes the microphone — "off" means the mic
-/// is genuinely closed, not merely ignored.
 #[richos_command::command]
-fn stop_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<(), String> {
-    let _ = thread_id;
+fn voice_capture_state(app: AppHandle) -> CaptureState {
+    ensure_voice_state(&app);
+    app.state::<VoiceHandle>().snapshot()
+}
+
+#[richos_command::command]
+fn stop_voice_capture(app: AppHandle, owner: CaptureOwner, thread_id: Option<String>, revision: Option<u64>) -> Result<CaptureState, String> {
     ensure_voice_state(&app);
     let handle = app.state::<VoiceHandle>();
-    let mut slot = handle.controller.lock().map_err(|_| "voice state poisoned")?;
-    slot.take(); // Drop closes the device and joins the threads.
-    Ok(())
+    let mut slot = handle.controller.lock().unwrap_or_else(|p| p.into_inner());
+    let fact = handle.snapshot();
+    if fact.open && !fact.may_stop(owner, thread_id.as_deref(), revision) {
+        return Ok(fact);
+    }
+    handle.stop(&app, &mut slot)
 }
 
 /// One `rich://chunk` delta, relayed by the UI while voice mode is on. Completed sentences
@@ -6255,7 +6484,7 @@ fn voice_speak_delta(app: AppHandle, text: String, reply: Option<ReplyId>) {
     if meetings::capturing(&app) { return; }
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(reply.as_ref())) {
                 if let Some(reply) = &reply {
                     ctl.speak_reply_delta(reply, &text);
                 } else {
@@ -6273,7 +6502,7 @@ fn voice_speak_end(app: AppHandle, reply: Option<ReplyId>) {
     let audible = !meetings::capturing(&app);
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(reply.as_ref())) {
                 if let Some(reply) = &reply {
                     ctl.end_reply_speech(reply, audible);
                 } else if audible {
@@ -6291,7 +6520,7 @@ fn voice_speak_end(app: AppHandle, reply: Option<ReplyId>) {
 fn voice_turn_started(app: AppHandle, reply: Option<ReplyId>) {
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(reply.as_ref())) {
                 ctl.reply_started(reply.as_ref());
             }
         }
@@ -6303,7 +6532,7 @@ fn voice_turn_started(app: AppHandle, reply: Option<ReplyId>) {
 fn voice_turn_ended(app: AppHandle) {
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(None)) {
                 ctl.turn_ended();
             }
         }
@@ -6333,7 +6562,7 @@ fn voice_turn_cut_off(app: AppHandle, reason: Option<String>, reply: Option<Repl
     let silent = meetings::capturing(&app);
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(reply.as_ref())) {
                 if let Some(reply) = &reply {
                     ctl.end_reply_speech(reply, false);
                 }
@@ -6341,7 +6570,11 @@ fn voice_turn_cut_off(app: AppHandle, reason: Option<String>, reply: Option<Repl
                     ctl.turn_ended();
                     return;
                 }
-                let observer = TauriVoiceEmitter { app: app.clone(), pending: None };
+                let observer = TauriVoiceEmitter {
+                    owner: CaptureOwner::Chat, app: app.clone(), thread_id: None, pending: None, recovery: None,
+                    #[cfg(target_os = "macos")]
+                    gate: None,
+                };
                 ctl.turn_cut_off(reason.as_deref(), &observer);
             }
         }
@@ -6355,7 +6588,7 @@ fn voice_turn_cut_off(app: AppHandle, reason: Option<String>, reply: Option<Repl
 fn voice_barge_in(app: AppHandle) -> serde_json::Value {
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(None)) {
                 let rate = ctl.diagnostics().output_rate.max(1) as f32;
                 let dropped = ctl.force_barge_in();
                 return serde_json::json!({

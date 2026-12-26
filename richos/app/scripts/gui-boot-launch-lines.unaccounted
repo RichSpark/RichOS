@@ -140,7 +140,8 @@
 [richos] voice: ready on this machine ({}) — {}
 [richos] voice: speech decoder initialization failed: {}
 [richos] voice: the partial turn could not be stopped: {}
-[richos] voice: the window could not be told voice mode ended: {}
+[richos] voice: could not notify the window of capture status
+[richos] voice: microphone release failed: {}
 [richos] window closed with pending questions: the phone service stays available. Quit ends it; the questions are saved.
 [richos] window closed with work registered: RichOS stays running with no window. The Dock icon brings it back.
 [richos] window did not come to the front: {}

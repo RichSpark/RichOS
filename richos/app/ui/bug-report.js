@@ -1616,8 +1616,9 @@ window.RichBug = (function () {
     var was = document.activeElement;
     var cancel = $("dict-capture-cancel");
     if (cancel) cancel.click();
-    if (host && host.voiceOn()) host.voiceOff();
+    var quiet = host && host.voiceOn() ? host.voiceOff() : null;
     if (keep && document.activeElement !== was && $("bugdock").contains(keep)) keep.focus();
+    return quiet;
   }
   function hideDock() {
     $("bugdock").hidden = true;
@@ -1669,32 +1670,59 @@ window.RichBug = (function () {
   /// (`main.rs`, `start_voice_capture`'s submit), so the next sentence became a turn in Rich's
   /// conversation. `micStopping` is that stop while it runs: the hold stays on through it.
   var micStopping = null;
+  var micStarting = null;
+  var holdChange = null;
   function syncVoiceHold() {
     var f = liveFlow();
     if (dockVoice && !waitsForWords(f)) return setDockVoice(false);
     var want = takesSpeech(f) || !!micStopping;
-    if (want === voiceHeld || !bridge) return;
+    if (want === voiceHeld || !bridge) return holdChange;
     voiceHeld = want;
-    bridge.invoke("bug_report_voice", { on: want }).catch(function () {});
+    holdChange = bridge.invoke("bug_report_voice", { on: want }).catch(function () {});
+    return holdChange;
   }
+  function paintDockVoice(on) {
+    dockVoice = on;
+    $("bugdock-talk").setAttribute("aria-pressed", String(on));
+    $("bugdock-form").hidden = on;
+    $("bugdock-voice").hidden = !on;
+  }
+
+  // Only report capture changes reach here. A chat Stop must not
+  // interrupt a report that is just taking over the device.
+  function captureChanged(fact) {
+    if (!fact.open && !micStopping) {
+      paintDockVoice(false);
+      syncVoiceHold();
+    } else if (fact.stopFailed) {
+      paintDockVoice(true);
+      host.toast("The microphone is still on. Press Stop talking again.");
+    } else if (fact.open && !dockVoice && !micStopping) {
+      // A reloaded page has no report left for an orphaned stream.
+      bridge.invoke("stop_voice_capture", { owner: "report", revision: fact.revision }).catch(function () {});
+    }
+  }
+
+  function stopVoice() {
+    if (dockVoice) setDockVoice(false);
+    return micStopping;
+  }
+
   function setDockVoice(on) {
     if (dockVoice === on) return;
     // Nothing waits for words: the microphone stays off.
     if (on && !waitsForWords(liveFlow())) return;
     // The talk button is a way into the panel just as focus is (WebKit does not focus a button
     // that is clicked): the other input modes go off by their own off paths first.
-    if (on) quietOtherInputs($("bugdock-talk"));
-    dockVoice = on;
-    var t = $("bugdock-talk");
-    if (t) t.setAttribute("aria-pressed", String(on));
-    $("bugdock-form").hidden = on;
-    $("bugdock-voice").hidden = !on;
+    var quiet = on && quietOtherInputs($("bugdock-talk"));
+    paintDockVoice(on);
     if (!bridge) return;
-    var args = { threadId: host ? host.activeThread() : null };
+    var args = { owner: "report", threadId: host ? host.activeThread() : null };
     if (!on) {
       // Stopped first; the hold goes only once the shell says the microphone is closed. A stop
       // that fails keeps the hold: words said then go nowhere rather than to the conversation.
-      var stop = bridge.invoke("stop_voice_capture", args);
+      var closeMic = function () { return bridge.invoke("stop_voice_capture", args); };
+      var stop = micStarting ? micStarting.then(closeMic, closeMic) : closeMic();
       micStopping = stop;
       stop.then(function () {
         if (micStopping === stop) micStopping = null;
@@ -1706,13 +1734,20 @@ window.RichBug = (function () {
     // **A START THAT WAITED FOR A STOP RUNS ONLY IF THE TALK BUTTON IS STILL ON THEN** (review
     // rv-20261010T183313Z-fe4cd6b1-1e66 finding 2): on fe4cd6b14 talk turned on and off again
     // while a stop ran left the start queued, and it opened the microphone with the hold released.
-    syncVoiceHold();
-    var open = function () { return dockVoice ? bridge.invoke("start_voice_capture", args) : Promise.resolve(); };
-    (micStopping ? micStopping.then(open, open) : open()).catch(function (e) {
-      dockVoice = false;
-      if (t) t.setAttribute("aria-pressed", "false");
-      $("bugdock-form").hidden = false;
-      $("bugdock-voice").hidden = true;
+    var held = syncVoiceHold();
+    var open = function () {
+      if (!dockVoice || micStarting !== start) return;
+      return bridge.invoke("start_voice_capture", args);
+    };
+    var start = Promise.all([quiet, held, micStopping]).then(open);
+    micStarting = start;
+    start.then(function () {
+      if (micStarting === start) micStarting = null;
+    }, function (e) {
+      if (micStarting !== start) return;
+      micStarting = null;
+      if (!dockVoice) return;
+      paintDockVoice(false);
       syncVoiceHold();
       var f = dockFlow();
       if (f) richSays(f, [typeof e === "string" && e ? e : "I couldn't open the microphone. Type it instead."]);
@@ -1839,16 +1874,16 @@ window.RichBug = (function () {
       bridge.invoke("bug_report_voice", { on: false }).catch(function () {});
       bridge.listen("rich://bug-report", function (e) { onDelivered(e.payload); });
       bridge.listen("rich://voice-state", function (e) {
-        if (!dockVoice || !e.payload) return;
+        if (!dockVoice || e.payload?.owner !== "report" || e.payload.state === "off") return;
         var label = $("bugdock-voice-label");
         if (label) label.textContent = e.payload.state === "hearing" ? "hearing you…" : e.payload.state === "thinking" ? "got it…" : "listening…";
-        if (e.payload.state === "off") setDockVoice(false);
       });
-      // The panel's own talk button: what is said is the report's. Exactly one listener takes
-      // each utterance: this one, or, when the conversation's voice mode was turned on again
-      // as well, main.js's, which asks `takeSpoken` itself before it draws anything.
+      bridge.listen("rich://voice-error", function (e) {
+        var f = dockFlow();
+        if (dockVoice && f && e.payload?.owner === "report" && e.payload.message) richSays(f, [e.payload.message]);
+      });
       bridge.listen("rich://voice-transcript", function (e) {
-        if (dockVoice && !(host && host.voiceOn()) && e.payload && e.payload.text) takeSpoken(e.payload.text);
+        if (e.payload?.owner === "report" && e.payload.text) takeSpoken(e.payload.text);
       });
       if (window.RichSettings && window.RichSettings.registerBugReport) {
         // `open("idea")` is Request a feature (round 24); `open()` is Bust a bug.
@@ -1856,7 +1891,8 @@ window.RichBug = (function () {
       }
     },
     start: start,
-    takeSpoken: takeSpoken,
+    captureChanged: captureChanged,
+    stopVoice: stopVoice,
     /// READ-ONLY, for the acceptance harness.
     state: function () {
       return flows.map(function (f) { return { kind: postOf(f), step: f.step, pendingId: f.pendingId || null, issue: f.issue || null, screen: f.screen.key }; });
