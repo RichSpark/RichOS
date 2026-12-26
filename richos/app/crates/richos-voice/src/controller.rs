@@ -1214,7 +1214,7 @@ struct Shared {
     /// `CaptureBrain::invite_reply` on its next frame and clears this.
     reply_invited: AtomicBool,
     /// Voice is going off: the capture callback closes the open recording on its next frame.
-    finish_capture: AtomicBool,
+    finish_capture: Arc<AtomicBool>,
     /// The capture callback has closed it and sent what became of it.
     capture_finished: AtomicBool,
     /// The supervisor has drained everything the capture callback sent before it finished, so
@@ -1947,6 +1947,21 @@ impl VoiceController {
         observer: Arc<dyn VoiceObserver>,
         submit: Arc<dyn Fn(String, bool) + Send + Sync>,
     ) -> Result<VoiceController, VoiceStartError> {
+        Self::start_with_finish(opts, observer, submit, Arc::default())
+    }
+
+    /// The window can end capture even while the shell is still starting
+    /// the controller or waiting for a lock. The callback drains as on Off.
+    pub fn finishing(&self) -> bool {
+        self.shared.finish_capture.load(Ordering::SeqCst)
+    }
+
+    pub fn start_with_finish(
+        opts: VoiceOptions,
+        observer: Arc<dyn VoiceObserver>,
+        submit: Arc<dyn Fn(String, bool) + Send + Sync>,
+        finish_capture: Arc<AtomicBool>,
+    ) -> Result<VoiceController, VoiceStartError> {
         let recognizer = Recognizer::resolve().map_err(VoiceStartError::Stt)?;
 
         // Automatic model selection is recorded in recognizer provenance. It does not
@@ -1969,7 +1984,7 @@ impl VoiceController {
             his_onset: AtomicBool::new(false),
             takes_a_reply: AtomicBool::new(false),
             reply_invited: AtomicBool::new(false),
-            finish_capture: AtomicBool::new(false),
+            finish_capture,
             capture_finished: AtomicBool::new(false),
             drained_after_finish: AtomicBool::new(false),
             pending_speech: AtomicUsize::new(0),
@@ -2023,7 +2038,7 @@ impl VoiceController {
         let mut brain = CaptureBrain::with_aec(aec);
         let aec_state = aec_state_for_diagnostics.clone();
 
-        let capture = capture::start(&opts.source, move |frame| {
+        let capture = capture::start_if_open(&opts.source, &shared.finish_capture, move |frame| {
             // VOICE IS GOING OFF: close what he is still saying, once, and hear nothing after.
             if cb_shared.finish_capture.load(Ordering::SeqCst) {
                 if !cb_shared.capture_finished.load(Ordering::SeqCst) {
@@ -2064,6 +2079,7 @@ impl VoiceController {
             );
         })
         .map_err(VoiceStartError::Capture)?;
+        observer.capture_changed(true);
 
         let diagnostics = Diagnostics {
             input_source: capture.source_label.clone(),
@@ -2592,46 +2608,64 @@ fn reclaim_unheard(shared: &Shared, gate: &Mutex<AnswerGate<SpeakMsg>>, played: 
     n
 }
 
-/// Drop `held` (the microphone) FIRST, then join the workers.
-///
-/// The recognition and submission threads drain their queues, so a join can last as long as a
-/// transcription or an assistant turn. Holding the capture stream through that wait kept the
-/// microphone open after the CEO had already said stop listening. The capture callback only
-/// sends on channels, so closing it first cannot strand a worker: the channels just end.
-fn release_then_join<T>(held: T, threads: Vec<std::thread::JoinHandle<()>>) {
-    drop(held);
-    for t in threads {
-        let _ = t.join();
-    }
-}
-
 /// How long switching voice off waits for his last open recording to be closed and handed over:
 /// one capture callback (a 16.000 ms frame) plus one supervisor tick (25 ms) is the expected
 /// cost; this bounds a dead capture stream, it is not an estimate.
 const FINISH_WAIT: Duration = Duration::from_millis(500);
 
+/// Only the stream owner can publish Off. Never wait here for the
+/// recognizer, the conversation lock or a reply.
+fn release_capture<T>(
+    shared: &Shared,
+    capture: &mut Option<T>,
+    pause: impl FnOnce(&T) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(stream) = capture.as_ref() else { return Ok(()) };
+    shared.finish_capture.store(true, Ordering::SeqCst);
+    let asked = Instant::now();
+    while !shared.drained_after_finish.load(Ordering::SeqCst) && asked.elapsed() < FINISH_WAIT {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pause(stream)?;
+    drop(capture.take());
+    shared.running.store(false, Ordering::SeqCst);
+    if let Some(observer) = &shared.playback_observer {
+        observer.capture_changed(false);
+        observer.on_voice_event(&VoiceEvent::State {
+            state: VoiceState::Off,
+            level: 0.0,
+            barge_in_armed: false,
+            no_audio: false,
+            at: now_millis(),
+        });
+    }
+    eprintln!("[richos-voice] capture released in {} ms", asked.elapsed().as_millis());
+    Ok(())
+}
+
+impl VoiceController {
+    /// Keep ownership on failure. On success the caller can drain the
+    /// controller on a worker while a new session opens its own device.
+    pub fn release_capture(&mut self) -> Result<(), String> {
+        release_capture(&self.shared, &mut self.capture, Capture::pause)
+    }
+}
+
 impl Drop for VoiceController {
     fn drop(&mut self) {
+        // Standalone callers can still drop a live session. Here no owner
+        // remains to retry, so let CPAL perform its ordinary destruction.
+        release_capture(&self.shared, &mut self.capture, |_| Ok(())).expect("infallible stream drop");
         stop_pressed(&self.shared, &self.gate, &*self.playout);
-        // **HIS LAST WORDS FIRST** (review rv-20261013T183507Z). What he said in the last 0.800 s
-        // is still an open recording inside the capture callback, and destroying the stream
-        // destroyed it. Ask the callback to close it, wait until the supervisor has handed it to
-        // the recognizer, and only then shut down; `TurnDesk`'s drop then waits for its words and
-        // sends the turn whole.
-        self.shared.finish_capture.store(true, Ordering::SeqCst);
-        let asked = Instant::now();
-        while !self.shared.drained_after_finish.load(Ordering::SeqCst) && asked.elapsed() < FINISH_WAIT {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        self.shared.running.store(false, Ordering::SeqCst);
-        cut_audio(&self.shared, &*self.playout, None);
         if let Ok(mut m) = self.machine.lock() {
             m.stop();
         }
-        // Close the speaker channel first: the speaker thread blocks on recv() and can only
-        // exit when every sender is gone. Joining before this would deadlock.
         self.speak_tx.take();
-        release_then_join(self.capture.take(), self.threads.drain(..).collect());
+        for thread in self.threads.drain(..) {
+            if thread.join().is_err() {
+                eprintln!("[richos-voice] a voice worker failed while draining");
+            }
+        }
     }
 }
 
@@ -3799,16 +3833,6 @@ fn supervise(
 
         std::thread::sleep(TICK);
     }
-
-    // Voice mode is off: say so once, unambiguously. A stale "listening" left on screen
-    // would be a lie about a hot mic.
-    observer.on_voice_event(&VoiceEvent::State {
-        state: VoiceState::Off,
-        level: 0.0,
-        barge_in_armed: false,
-        no_audio: false,
-        at: now_millis(),
-    });
 }
 
 #[cfg(test)]
@@ -4613,7 +4637,7 @@ mod tests {
             his_onset: AtomicBool::new(false),
             takes_a_reply: AtomicBool::new(false),
             reply_invited: AtomicBool::new(false),
-            finish_capture: AtomicBool::new(false),
+            finish_capture: Arc::default(),
             capture_finished: AtomicBool::new(false),
             drained_after_finish: AtomicBool::new(false),
             pending_speech: AtomicUsize::new(0),
@@ -6660,28 +6684,45 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Turning voice off must close the microphone before it waits for queued work.
     #[test]
-    fn the_microphone_is_released_before_the_workers_are_joined() {
-        struct Mic(Arc<AtomicBool>);
-        impl Drop for Mic {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::SeqCst);
+    fn capture_release_precedes_off_and_does_not_wait_for_recognition() {
+        #[derive(Default)]
+        struct Trace(Mutex<Vec<&'static str>>);
+        impl VoiceObserver for Trace {
+            fn capture_changed(&self, open: bool) {
+                assert!(!open);
+                self.0.lock().unwrap().push("closed");
+            }
+            fn on_voice_event(&self, event: &VoiceEvent) {
+                assert!(matches!(event, VoiceEvent::State { state: VoiceState::Off, .. }));
+                self.0.lock().unwrap().push("off");
             }
         }
-        let released = Arc::new(AtomicBool::new(false));
-        let seen_by_worker = Arc::new(AtomicBool::new(false));
-        let (r, seen) = (released.clone(), seen_by_worker.clone());
-        // A worker that is "mid-turn" until the microphone is gone; joining first would hang.
-        let worker = std::thread::spawn(move || {
-            // load-bound: the deadline only bounds a hang; the verdict is the released flag, never elapsed time
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !r.load(Ordering::SeqCst) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(5));
+        struct Mic(Arc<Trace>);
+        impl Drop for Mic {
+            fn drop(&mut self) {
+                self.0.0.lock().unwrap().push("drop");
             }
-            seen.store(r.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+        let trace = Arc::new(Trace::default());
+        let mut shared = test_shared();
+        Arc::get_mut(&mut shared).unwrap().playback_observer = Some(trace.clone());
+        let mut mic = Some(Mic(trace.clone()));
+        let (finish, hold) = channel();
+        let worker = std::thread::spawn({
+            let shared = shared.clone();
+            move || {
+                shared.drained_after_finish.store(true, Ordering::SeqCst);
+                hold.recv().unwrap()
+            }
         });
-        release_then_join(Mic(released), vec![worker]);
-        assert!(seen_by_worker.load(Ordering::SeqCst), "the worker finished before the microphone was released");
+        assert!(release_capture(&shared, &mut mic, |_| Err("device busy".into())).is_err());
+        assert!(mic.is_some() && shared.running.load(Ordering::SeqCst));
+        assert!(trace.0.lock().unwrap().is_empty());
+        release_capture(&shared, &mut mic, |_| Ok(())).unwrap();
+        assert_eq!(*trace.0.lock().unwrap(), ["drop", "closed", "off"]);
+        assert!(!worker.is_finished());
+        finish.send(()).unwrap();
+        worker.join().unwrap();
     }
 }

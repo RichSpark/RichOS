@@ -189,13 +189,13 @@ async function main() {
       await talk.change(to);
       assertEqual(await page.evaluate(() => [voiceMode, talkToggleBtn.getAttribute("aria-pressed"),
         voicePanelEl.hidden, window.__RICHOS_MOCK_BUG__.calls.filter(c => c.cmd === "stop_voice_capture").map(c => c.threadId)]),
-        [false, "false", true, [from]], "previous microphone left on or stopped against the new chat");
+        [true, "true", false, [from]], "displayed Off before capture was released");
       await page.click("#talk-toggle");
       assertEqual(await page.evaluate(() => [voiceMode, talkToggleBtn.getAttribute("aria-busy"),
-        talkToggleBtn.getAttribute("aria-pressed"), talkToggleBtn.textContent, window.captures.length]), [false, "true", "false", "…", 1], "dead or prematurely listening");
+        talkToggleBtn.getAttribute("aria-pressed"), talkToggleBtn.textContent, window.captures.length]), [true, "true", "true", "…", 1], "dead or prematurely listening");
       assert(await page.isVisible("#composer-tip") && (await page.innerText("#composer-tip")).includes("Starting"), "no visible starting status");
       await page.evaluate(() => window.__RICHOS_MOCK_BUG__.releaseStop());
-      await page.waitForFunction(() => voiceMode);
+      await page.waitForFunction(() => voiceMode && window.captures.length === 2 && !voiceOpening);
       await finishOld();
       await talk.recognition(to, "New company words")();
       const seen = await page.evaluate(oldId => {
@@ -208,12 +208,38 @@ async function main() {
       assertEqual(seen, [[from, to], null, ["New company words"], true, false], "late transcript crossed into the new session");
       await page.click("#rail-new-thread");
       await page.click('#new-chat-menu [data-company="northwind"]');
+      await page.evaluate(() => window.__RICHOS_MOCK_BUG__.releaseStop());
+      await page.evaluate(() => voiceStopping);
       assertEqual(await page.getAttribute("#talk-toggle", "aria-pressed"), "false", "still listening on a company draft");
       assertEqual((await cmds(page)).filter(c => c.endsWith("_voice_capture")),
         ["start_voice_capture", "stop_voice_capture", "start_voice_capture", "stop_voice_capture"], "microphone lifetime");
       await page.close();
     });
   }
+
+  await run.check("A reopened window shows native capture and a failed stop stays on", async () => {
+    const page = await open(browser, { bugVoice: true, captureState: { open: true, threadId: "acme", revision: 5 } });
+    assert(await page.evaluate(() => voiceMode && !voicePanelEl.hidden), "missed open microphone at launch");
+    await page.evaluate(async () => {
+      const invoke = RichBridge.invoke;
+      RichBridge.invoke = async (cmd, ...args) => {
+        if (cmd === "stop_voice_capture") throw new Error("release failed");
+        return invoke(cmd, ...args);
+      };
+      await exitVoiceMode();
+    });
+    assert(await page.evaluate(() => voiceMode && !voicePanelEl.hidden && !composerBlockedEl.hidden &&
+      composerBlockedEl.textContent.includes("microphone")), "stop failure hidden");
+    assertEqual(await page.evaluate(() => {
+      const fact = (open, revision) => window.__RICHOS_MOCK__.emit("rich://voice-capture", { open, threadId: "acme", revision });
+      fact(false, 6);
+      fact(true, 5);
+      const closed = !voiceMode;
+      fact(true, 7);
+      return [closed, voiceMode];
+    }), [true, true], "capture events out of order");
+    await page.close();
+  });
 
   await run.check("Changing chat cancels a pending Talk start", async () => {
     const page = await readyChat("acme");

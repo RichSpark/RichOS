@@ -100,6 +100,9 @@ pub trait VoiceObserver: Send + Sync {
     /// that blocks here drops frames and clicks the CEO's audio.
     fn on_voice_event(&self, event: &VoiceEvent);
 
+    /// A device was opened or actually released. Independent of speech state.
+    fn capture_changed(&self, _open: bool) {}
+
     /// On a controller thread. Run the cut while excluding native request
     /// preparation, then record its results. The audio callback never calls this.
     fn record_reply_cut(&self, cut: &mut dyn FnMut() -> Vec<crate::playback::ReplyCutoff>) {

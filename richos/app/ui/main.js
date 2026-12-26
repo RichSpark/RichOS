@@ -500,6 +500,7 @@ let launchLanded = false;
 let voiceMode = false;
 let voiceOpening = null;
 let voiceStopping = null;
+let voiceCapture = { open: false, revision: -1 };
 /// **CAN THIS MACHINE TURN SPEECH INTO WORDS?** Read once at launch from `voice_readiness`.
 ///
 /// FALSE UNTIL PROVEN, and the direction is the whole point. A command that is missing, a
@@ -5940,7 +5941,7 @@ function provisionNeedLabel(offer) {
 /// `aria-pressed` already reports what it IS. "Stop talking" is the action; the state is
 /// carried by `aria-pressed="true"` beside it, so nothing is said twice.
 function setTalkPressed(pressed) {
-  const starting = !pressed && !!voiceOpening;
+  const starting = !!voiceOpening && (!pressed || !!voiceStopping);
   const label = starting ? "Starting…" : pressed ? "Stop talking" : "Talk to Rich";
   // Keep a visible wait indicator even when the pointer leaves the tooltip.
   if (starting) {
@@ -5993,13 +5994,13 @@ async function enterVoiceMode() {
   if (sendBlockedReason) return voiceChatRefused();
   const request = {};
   voiceOpening = request;
-  setTalkPressed(false);
+  setTalkPressed(voiceMode);
   // Home and rail pages cover the conversation without changing navTicket.
   const left = () => voiceOpening !== request || homeIsUp() || (window.RichNavRail && window.RichNavRail.page !== "chats");
   try {
     // Wait for the previous controller to release the device before opening it again.
     const ticket = navTicket;
-    if (voiceStopping) await voiceStopping;
+    if (voiceStopping && !(await voiceStopping)) return;
     if (left() || ticket !== navTicket) return;
     let threadId = activeThreadId;
     if (draftEntityId) {
@@ -6016,8 +6017,10 @@ async function enterVoiceMode() {
     if (left() || activeThreadId !== threadId) return;
     if (sendBlockedReason || selected?.thread_id !== threadId ||
         selected.entity_id !== threadRow(threadId)?.entity_id) return voiceChatRefused();
+    request.threadId = threadId;
     request.capture = Bridge.invoke("start_voice_capture", { threadId });
-    await request.capture;
+    const opened = await request.capture;
+    applyVoiceCapture(opened.capture);
     if (voiceOpening !== request) return;
     if (left()) return exitVoiceMode();
   } catch (e) {
@@ -6033,15 +6036,9 @@ async function enterVoiceMode() {
   } finally {
     if (voiceOpening === request) {
       voiceOpening = null;
-      setTalkPressed(false);
+      setTalkPressed(voiceMode);
     }
   }
-  voiceMode = true;
-  setTalkPressed(true);
-  showVoicePanel(true);
-  renderVoiceModelState(null);
-  renderVoiceState("listening", false);
-  renderVoiceLevel(0);
 }
 
 /// Round 51: talking, the box itself becomes the listening panel. The text area gives way (what
@@ -6062,27 +6059,79 @@ function showVoicePanel(on) {
   syncComposerMode();
 }
 
+const releaseFailed = "The microphone is still on. Press Stop talking again.";
+
+function voiceInThisChat() {
+  return voiceCapture.open && voiceCapture.threadId === activeThreadId && !voiceStopping;
+}
+
+function showCapture(open) {
+  voiceMode = open;
+  voiceBusy = false;
+  setTalkPressed(open);
+  showVoicePanel(open);
+  if (open) {
+    renderVoiceModelState(null);
+    renderVoiceState("listening", false);
+    renderVoiceLevel(0);
+  }
+}
+
+function applyVoiceCapture(fact) {
+  if (!fact || !(fact.revision > voiceCapture.revision)) return;
+  const wasOpen = voiceCapture.open;
+  voiceCapture = fact;
+  // A speech model offer is a panel without a stream.
+  if (fact.open || wasOpen) showCapture(fact.open);
+  if (fact.stopFailed) {
+    composerBlockedEl.textContent = releaseFailed;
+    composerBlockedEl.hidden = false;
+  } else if (composerBlockedEl.textContent === releaseFailed) {
+    composerBlockedEl.hidden = true;
+  }
+}
+
+// Subscribe first so a release during startup cannot be missed. A late
+// snapshot can never undo a newer event.
+Bridge.listen("rich://voice-capture", ({ payload }) => applyVoiceCapture(payload))
+  .then(() => invokeQuiet("voice_capture_state")).then(applyVoiceCapture);
+
 async function exitVoiceMode() {
   const opening = voiceOpening;
   voiceOpening = null;
-  voiceMode = false;
-  voiceBusy = false;
-  setTalkPressed(false);
-  showVoicePanel(false);
-  inputEl.focus();
-  if (opening && !opening.capture) return;
-  const threadId = activeThreadId;
-  const stop = () => invokeQuiet("stop_voice_capture", { threadId });
-  // A pending permission dialog can outlive the draft. Finish closing
-  // that device before a new Talk press can open it again.
-  const closing = opening ? opening.capture.then(stop, stop) : stop();
-  voiceStopping = closing;
-  await closing;
+  if (voiceStopping) {
+    setTalkPressed(voiceMode);
+    return voiceStopping;
+  }
+  if (!voiceCapture.open && !opening?.capture) {
+    showCapture(false);
+    return true;
+  }
+  const threadId = opening?.threadId ?? voiceCapture.threadId;
+  const stop = async () => {
+    if (opening?.capture) await opening.capture.catch(() => {});
+    try {
+      const revision = voiceCapture.open ? voiceCapture.revision : null;
+      applyVoiceCapture(await Bridge.invoke("stop_voice_capture", { threadId, revision }));
+      return !voiceCapture.open;
+    } catch {
+      applyVoiceCapture(await invokeQuiet("voice_capture_state"));
+      if (voiceCapture.open) {
+        composerBlockedEl.textContent = releaseFailed;
+        composerBlockedEl.hidden = false;
+      }
+      return !voiceCapture.open;
+    }
+  };
+  const closing = voiceStopping = stop();
+  const closed = await closing;
   if (voiceStopping === closing) voiceStopping = null;
+  if (closed && !voiceOpening && activeThreadId === threadId) inputEl.focus();
+  return closed;
 }
 
 talkToggleBtn.addEventListener("click", () => {
-  if (voiceMode || voiceOpening) exitVoiceMode();
+  if (voiceOpening || (voiceMode && !voiceStopping)) exitVoiceMode();
   else enterVoiceMode();
 });
 
@@ -6108,30 +6157,11 @@ bargeInBtn.addEventListener("click", () => {
 voiceRetryBtn.addEventListener("click", async () => {
   if (voiceRetryBtn.disabled) return;
   voiceRetryBtn.disabled = true;
+  const threadId = activeThreadId, ticket = navTicket;
   try {
-    try {
-      await Bridge.invoke("stop_voice_capture", { threadId: activeThreadId });
-    } catch (_e) {
-      /* already down — the restart below is what matters */
+    if (await exitVoiceMode() && threadId && activeThreadId === threadId && ticket === navTicket && !voiceOpening) {
+      await enterVoiceMode();
     }
-    if (!voiceMode || !activeThreadId) return;
-    const retry = { capture: Bridge.invoke("start_voice_capture", { threadId: activeThreadId }) };
-    voiceOpening = retry;
-    try {
-      await retry.capture;
-      if (voiceOpening !== retry) return;
-    } finally {
-      if (voiceOpening === retry) voiceOpening = null;
-    }
-    renderVoiceState("listening", false);
-    renderVoiceLevel(0);
-  } catch (e) {
-    exitVoiceMode();
-    richVoiceSays(
-      Bridge.isMock || String(e).startsWith("mock:")
-        ? "Talking out loud needs the desktop app. Here in the preview, type to me."
-        : "The mic still won't open. I've switched us back to typing. Tap ◉ when you want to try voice again."
-    );
   } finally {
     voiceRetryBtn.disabled = false;
   }
@@ -6245,13 +6275,8 @@ Bridge.listen("rich://voice-model", ({ payload }) => {
 });
 
 Bridge.listen("rich://voice-state", ({ payload }) => {
-  if (!voiceMode || (payload.threadId && payload.threadId !== activeThreadId)) return;
-  if (payload.state === "off") {
-    // The pipeline stopped on its own (device lost, mode torn down). Never leave a stale
-    // "listening" on screen claiming a hot mic.
-    exitVoiceMode();
-    return;
-  }
+  if (!voiceCapture.open || payload.state === "off" ||
+      (payload.threadId && payload.threadId !== activeThreadId)) return;
   renderVoiceState(payload.state, payload.noAudio);
   renderVoiceLevel(payload.level);
 });
@@ -6338,14 +6363,14 @@ function voiceReply(payload) {
 }
 Bridge.listen("rich://turn-started", ({ payload }) => {
   if (window.RichMeetingNotes?.recording?.()) silentMeetingReplies.add(payload.turnId);
-  if (voiceMode && payload.threadId === activeThreadId) Bridge.invoke("voice_turn_started", { reply: voiceReply(payload) }).catch(() => {});
+  if (voiceInThisChat() && payload.threadId === activeThreadId) Bridge.invoke("voice_turn_started", { reply: voiceReply(payload) }).catch(() => {});
 });
 Bridge.listen("rich://chunk", ({ payload }) => {
-  if (voiceMode && payload.threadId === activeThreadId && !silentMeetingReplies.has(payload.turnId)) Bridge.invoke("voice_speak_delta", { text: payload.textDelta, reply: voiceReply(payload) }).catch(() => {});
+  if (voiceInThisChat() && payload.threadId === activeThreadId && !silentMeetingReplies.has(payload.turnId)) Bridge.invoke("voice_speak_delta", { text: payload.textDelta, reply: voiceReply(payload) }).catch(() => {});
 });
 Bridge.listen("rich://turn-completed", ({ payload }) => {
   silentMeetingReplies.delete(payload.turnId);
-  if (!voiceMode || payload.threadId !== activeThreadId) return;
+  if (!voiceInThisChat() || payload.threadId !== activeThreadId) return;
   Bridge.invoke("voice_speak_end", { reply: voiceReply(payload) }).catch(() => {});
   Bridge.invoke("voice_turn_ended").catch(() => {});
 });
@@ -6369,7 +6394,7 @@ Bridge.listen("rich://turn-completed", ({ payload }) => {
 // Nothing here parses it — one classifier owns that decision and it is not this file.
 Bridge.listen("rich://turn-error", ({ payload }) => {
   const silent = silentMeetingReplies.delete(payload?.turnId);
-  if (!voiceMode || payload.threadId !== activeThreadId) return;
+  if (!voiceInThisChat() || payload.threadId !== activeThreadId) return;
   if (silent) {
     Bridge.invoke("voice_turn_ended").catch(() => {});
     return;

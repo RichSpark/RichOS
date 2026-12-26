@@ -721,11 +721,18 @@ module.exports = [
     why: "Every PlayoutError variant is a missing or unusable output device. Plugging one in is his.",
   },
   {
-    s: "The mic still won't open. I've switched us back to typing. Tap ◉ when you want to try voice again.",
+    s: "The microphone is still on. Press Stop talking again.",
     c: "ACTIONABLE",
     control: "#talk-toggle",
     fixture: "shell",
-    why: "Said after #voice-retry fails and voice mode is torn down. ◉ is the way back in.",
+    why: "Stop retains the open stream on failure. The Talk button retries release.",
+  },
+  {
+    s: "The conversation window closed. Press Talk to Rich to start again.",
+    c: "ACTIONABLE",
+    control: "#talk-toggle",
+    fixture: "shell",
+    why: "A canceled start needs a fresh press in the reopened window.",
   },
   {
     s: "I didn't catch that. Say it again?",

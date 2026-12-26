@@ -55,6 +55,7 @@ use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum CaptureError {
+    WindowClosed,
     NoInputDevice,
     DeviceConfig(String),
     UnsupportedFormat(String),
@@ -66,6 +67,7 @@ impl CaptureError {
     /// What the CEO is told. Calm, Rich-voiced, no OSStatus codes — those go to stderr.
     pub fn ceo_message(&self) -> String {
         match self {
+            CaptureError::WindowClosed => "The conversation window closed. Press Talk to Rich to start again.".into(),
             CaptureError::NoInputDevice => {
                 "I can't find a microphone on this machine. Plug one in and tap ◉ again.".into()
             }
@@ -93,6 +95,7 @@ impl CaptureError {
 impl std::fmt::Display for CaptureError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            CaptureError::WindowClosed => write!(f, "window closed before capture"),
             CaptureError::NoInputDevice => write!(f, "no input device"),
             CaptureError::DeviceConfig(e) => write!(f, "input device config: {e}"),
             CaptureError::UnsupportedFormat(e) => write!(f, "unsupported input format: {e}"),
@@ -180,6 +183,15 @@ pub struct Capture {
 }
 
 impl Capture {
+    /// CPAL's destructor cannot report a device stop failure. Check it
+    /// before surrendering the handle so a failed Stop can be retried.
+    pub(crate) fn pause(&self) -> Result<(), String> {
+        if let Some(stream) = &self._stream {
+            stream.pause().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// The device's reported input latency, in seconds — see [`Capture::latency_us`].
     pub fn input_latency_secs(&self) -> f32 {
         self.latency.secs()
@@ -222,13 +234,26 @@ pub fn start(
     source: &AudioSource,
     on_frame: impl FnMut(&[f32]) + Send + 'static,
 ) -> Result<Capture, CaptureError> {
+    start_if_open(source, &AtomicBool::new(false), on_frame)
+}
+
+fn check_open(finish: &AtomicBool) -> Result<(), CaptureError> {
+    if finish.load(Ordering::SeqCst) { Err(CaptureError::WindowClosed) } else { Ok(()) }
+}
+
+pub(crate) fn start_if_open(
+    source: &AudioSource,
+    finish: &AtomicBool,
+    on_frame: impl FnMut(&[f32]) + Send + 'static,
+) -> Result<Capture, CaptureError> {
+    check_open(finish)?;
     match source {
-        AudioSource::Device => start_device(on_frame),
+        AudioSource::Device => start_device(finish, on_frame),
         AudioSource::Wav(path) => start_wav(path.clone(), on_frame),
     }
 }
 
-fn start_device(mut on_frame: impl FnMut(&[f32]) + Send + 'static) -> Result<Capture, CaptureError> {
+fn start_device(finish: &AtomicBool, mut on_frame: impl FnMut(&[f32]) + Send + 'static) -> Result<Capture, CaptureError> {
     let host = cpal::default_host();
     let device = host.default_input_device().ok_or(CaptureError::NoInputDevice)?;
     let supported = device
@@ -250,6 +275,7 @@ fn start_device(mut on_frame: impl FnMut(&[f32]) + Send + 'static) -> Result<Cap
     let mut at16: Vec<f32> = Vec::with_capacity(4096);
     let err_fn = |e| eprintln!("[richos-voice] input stream error: {e}");
 
+    check_open(finish)?;
     let stream = match fmt {
         cpal::SampleFormat::F32 => device.build_input_stream(
             &config,
@@ -290,6 +316,9 @@ fn start_device(mut on_frame: impl FnMut(&[f32]) + Send + 'static) -> Result<Cap
     }
     .map_err(|e| CaptureError::BuildStream(e.to_string()))?;
 
+    // Opening a device may have waited for permission. Never start a
+    // stream after the window that requested it has gone away.
+    check_open(finish)?;
     stream.play().map_err(|e| CaptureError::BuildStream(e.to_string()))?;
     Ok(Capture {
         _stream: Some(stream),
@@ -633,5 +662,12 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_canceled_start_never_reaches_the_audio_source() {
+        let source = AudioSource::Wav("missing-start-fixture.wav".into());
+        let canceled = AtomicBool::new(true);
+        assert!(matches!(start_if_open(&source, &canceled, |_| {}), Err(CaptureError::WindowClosed)));
     }
 }

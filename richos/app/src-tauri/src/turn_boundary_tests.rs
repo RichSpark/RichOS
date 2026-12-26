@@ -506,3 +506,61 @@ fn late_speech_from_alpha_stays_in_alpha() { finish_speaking_after_switch("alpha
 
 #[test]
 fn late_speech_from_beta_stays_in_beta() { finish_speaking_after_switch("beta", "alpha"); }
+
+/// Uses the same capture cancellation token as a pending Start. A page close
+/// must win even while another thread owns the controller lock. Physical
+/// device shutdown is checked separately on the signed candidate.
+#[test]
+fn switch_close_and_reopen_while_the_last_sentence_is_being_recognized() {
+    use richos_core::cognition::MockCognition;
+    use std::sync::atomic::Ordering;
+
+    for (from, to) in [("alpha", "beta"), ("beta", "alpha")] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.jsonl");
+        let mut spine = Spine::new(Ledger::open(&path).unwrap());
+        let companies = EntityRegistry::new(vec![
+            Entity::new("alpha", "Alpha", &["/fixture/alpha"]).unwrap(),
+            Entity::new("beta", "Beta", &["/fixture/beta"]).unwrap(),
+        ]).unwrap();
+        spine.set_entity_registry(companies.clone());
+        let mut chat = |name: &str| {
+            let id = spine.create_thread(name, &EntityId::parse(name).unwrap()).unwrap();
+            spine.switch_thread(&id).unwrap();
+            spine.attach_lease(Box::new(MockCognition::new(name, vec!["Received"])));
+            id
+        };
+        let destination = chat(to);
+        let original = chat(from);
+        let reader = spine.reader();
+        let control = TurnControl::open(dir.path().join("intake.jsonl")).unwrap();
+        spine.set_turn_control(control.clone());
+        let work = WorkHost::new(dir.path(), Box::new(RecordsWorkStarts(Arc::default())), Arc::new(SilentNotifier));
+        let shared = Mutex::new(spine);
+        let voice = VoiceHandle::default();
+        let session = voice.capture_signal();
+        let finish = hold_recognition(&shared, &work, &original);
+        let sentence = "Send the proposal only after approval";
+        let (release, recognition) = std::sync::mpsc::channel::<&str>();
+        std::thread::scope(|scope| {
+            scope.spawn(move || finish(recognition.recv().unwrap()));
+            switch_thread_in(&shared, &reader, &control, &destination, false).unwrap();
+            assert_eq!(reader.snapshot().active_thread(), Some(destination.as_str()));
+            let starting = voice.controller.lock().unwrap();
+            assert!(!session.load(Ordering::SeqCst));
+            close_voice_for_test(&voice);
+            assert!(session.load(Ordering::SeqCst), "closing waited for the controller");
+            drop(starting);
+            release.send(sentence).unwrap();
+        });
+        assert!(session.load(Ordering::SeqCst), "a late result reopened capture");
+        assert!(voice.controller.lock().unwrap().is_none());
+        assert_eq!(shared.lock().unwrap().active_thread(), Some(destination.as_str()));
+        drop(shared);
+        let mut reopened = Spine::new(Ledger::open(&path).unwrap());
+        reopened.set_entity_registry(companies);
+        let texts = |chat| reopened.messages(chat).unwrap().into_iter().map(|m| m.text).collect::<Vec<_>>();
+        assert_eq!(texts(&original), [sentence, "Received"]);
+        assert!(texts(&destination).is_empty());
+    }
+}

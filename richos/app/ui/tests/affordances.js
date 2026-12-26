@@ -1249,7 +1249,7 @@ const FIXTURES = {
   async "voice-no-audio"(browser) {
     const page = await openApp(browser);
     await page.evaluate(() => {
-      window.__overrides.start_voice_capture = { value: {} };
+      window.__overrides.start_voice_capture = { value: { capture: { open: true, threadId: activeThreadId, revision: 1 } } };
     });
     await page.click("#talk-toggle");
     await page.waitForSelector("#voice-panel:not([hidden])");
