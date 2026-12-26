@@ -1842,8 +1842,6 @@ async function openThread(threadId, opts) {
   composerScopeEl.hidden = true;
   setMainView("opening");
   renderScopeHeader();
-  // Paint the destination in this animation frame, before any activation/read completes.
-  flushRender();
   syncComposerMode();
   renderRail();
   // THE CARET IS ALREADY IN THE BOX (round 51, his note: "The cursor should be blinking in
@@ -1870,6 +1868,9 @@ async function openThread(threadId, opts) {
   for (const held of heldSends) {
     held.result = send(held.text, { inLine: true, held, pressed: held.pressed });
   }
+  // Paint once the held messages belong to this model. Painting the empty
+  // destination first leaves a blank pane until the next scheduled render.
+  flushRender();
   try {
     await switchThreadInOrder(threadId);
   } catch (e) {
