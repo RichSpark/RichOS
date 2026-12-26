@@ -501,6 +501,11 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
         self.after('slow', 'new', opened, [text], [sent], written_over_s=round((sent - began) / 1000))
 
 
+def expects_sums(starts, slow):
+    # Command checks send no sum. Looking at a question or closing it sends none either.
+    return bool(slow) or any(kind not in ('quit', 'busy', 'ask-look', 'ask-close') for kind in starts)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('vm')
@@ -561,7 +566,7 @@ def main():
                 if not row['date_receipt']:
                     walk.problems.append('No successful date command recorded for ' + row['start'])
         (a.out / 'starts.json').write_text(json.dumps(walk.records, indent=2) + '\n')
-        ok = one.read_answers(a.out, a.model, True)
+        ok = one.read_answers(a.out, a.model, expects_sums(starts, a.slow))
         try:
             quit_app(a.vm)
             print('RichOS quit', flush=True)

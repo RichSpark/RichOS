@@ -67,6 +67,10 @@ for file, args, word in (('attached-files-walk', ('--steps', 'nothing'), 'the st
     r = subprocess.run([sys.executable, '-B', str(ROOT / (file + '.py')), 'vm', '--out', '/nowhere', *args], capture_output=True, text=True)
     check(file + ' refuses what it does not know before a guest is touched', r.returncode == 2 and word in r.stderr, r)
 updates, first = load('nightly-update-walk'), load('first-message-walk')
+check('command checks do not require an arithmetic answer', not first.expects_sums(['quit', 'busy'], 0))
+check('an unanswered company question sends no sum', not first.expects_sums(['ask-look', 'ask-close'], 0))
+check('mixed and slow runs still require each arithmetic answer',
+      first.expects_sums(['busy', 'new'], 0) and first.expects_sums(['quit'], 10) and first.expects_sums(['ask-keys'], 0))
 block = '\n\nAttached on this Mac (1 file, saved by RichOS):\n- /x/attachments/t/d/Brief.txt (text/plain, 25 bytes)'
 check('a message sent with a file arrived only when it names that file', first.arrived('Sum?' + block, 'Sum?', 'Brief.txt') and not first.arrived('Sum?', 'Sum?', 'Brief.txt')
       and not first.arrived('Sum?' + block, 'Sum?', 'Plan.md') and not first.arrived('?' + block, 'Sum?', 'Brief.txt'))
