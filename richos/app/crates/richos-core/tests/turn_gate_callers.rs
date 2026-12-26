@@ -297,6 +297,10 @@ const PASSES: &[(&str, &str)] = &[
 /// fails the test until it asks the rule or is listed with its reason.
 const UNASKED: &[(&str, &str)] = &[
     ("crates/richos-core/src/spine.rs::submit_prompt", "HIS WORDS: what he typed or said, now"),
+    ("crates/richos-core/src/spine.rs::submit_background_prompt",
+        "HIS WORDS: he pressed Send before leaving New chat. The verified binding keeps that send in its own chat"),
+    ("crates/richos-core/src/spine.rs::submit_bound_prompt",
+        "HIS WORDS OR PRESS: records the current submission on its verified binding. Spine::deliver asks the rule"),
     ("crates/richos-core/src/spine.rs::submit_prompt_inner", "HIS WORDS: what he typed or said, now"),
     ("crates/richos-core/src/spine.rs::submit_prompt_spoken", "HIS WORDS: what he said, now"),
     ("crates/richos-core/src/spine.rs::submit_prompt_to", "HIS WORDS: what he typed, now"),
