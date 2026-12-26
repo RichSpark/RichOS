@@ -309,10 +309,14 @@ fn message<'a>(
 ) -> Option<&'a str> {
     let binding = ledger.thread_binding(thread).ok()?;
     let row = ledger.thread_turn_scoped(&binding, turn).ok()??;
+    user_message(row)
+}
+
+fn user_message(row: &richos_core::ledger::Turn) -> Option<&str> {
     if row.pressed
         || row.superseded_by.is_some()
         || !matches!(row.source, Source::Text | Source::Jam)
-        || turn.starts_with("question-answer:")
+        || row.id.starts_with("question-answer:")
     {
         return None;
     }
@@ -468,12 +472,119 @@ pub fn pasted(paths: Vec<PathBuf>, name: &str, bytes: &[u8]) -> Option<PathBuf> 
             && crate::mac_attachments::read_nofollow(path).is_ok_and(|b| b == bytes)
     })
 }
+/// An open or prepared session can predate the chat that receives the file.
+/// Only a saved copy on a user message counts. Never follow the original on the Mac.
+pub fn bind_sent_files(
+    session: &richos_core::native::NativeCognition,
+    reader: richos_core::read_view::SpineReader,
+    nav: std::sync::Arc<Mutex<crate::nav::NavStore>>,
+    root: PathBuf,
+    binding: richos_core::ThreadBinding,
+) {
+    session.set_sent_files_reader(move || {
+        let view = reader.snapshot();
+        let mut chats = std::collections::BTreeMap::new();
+        view.ledger().visit_person_turns(binding.person_id(), Some(binding.entity_id()), |chat, title, turn| {
+            let id = chat.thread_id();
+            if id == binding.thread_id() || chats.contains_key(id) {
+                return true;
+            }
+            let Some(text) = user_message(turn) else { return true };
+            if read(text).1.iter().any(|file| file.kind == Kind::Copy && target(&root, id, file, None).is_ok()) {
+                chats.insert(id.to_owned(), title.to_owned());
+            }
+            true
+        });
+        if chats.is_empty() { return Vec::new(); }
+        let nav = nav.lock().unwrap();
+        chats.into_iter().map(|(id, title)| serde_json::json!({
+            "chat": nav.state().display_title(&id, &title),
+            "folder": richos_core::attachments::conversation_folder(&root, &id),
+        })).collect()
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mac_attachments::{MacAttachments, Wanted};
     use crate::opener::{FILE_GONE, FILE_REFUSED};
     use std::fs;
+
+    #[test]
+    fn sent_files_before_opening_catalog() { catalog_files(true); }
+
+    #[test]
+    fn sent_files_after_opening_catalog() { catalog_files(false); }
+
+    fn catalog_files(file_first: bool) {
+        use richos_core::{Cognition, EntityId, EntityRegistry, Ledger, Spine, cognition::MockLeaseFactory, native::NativeCognition};
+        use std::{os::unix::fs::PermissionsExt, sync::Arc};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let nav = Arc::new(Mutex::new(crate::nav::NavStore::open(root.join("navigation.json"))));
+        let mut spine = Spine::new(Ledger::open(root.join("ledger")).unwrap());
+        let company = EntityId::parse("alder").unwrap();
+        let other = EntityId::parse("other").unwrap();
+        spine.set_entity_registry(EntityRegistry::from_existing_ids(&[company.clone(), other.clone()]));
+        spine.set_lease_factory(Box::new(MockLeaseFactory::new(vec!["Saved.", "Saved."])));
+        let folder = |id: &str| richos_core::attachments::conversation_folder(&root, id);
+        let empty = spine.create_thread("No files", &company).unwrap();
+        fs::create_dir_all(folder(&empty)).unwrap();
+        let send = |spine: &mut Spine, owner: &EntityId| {
+            let prices = spine.create_thread("New chat", owner).unwrap();
+            let saved = folder(&prices).join("draft/Price list.csv");
+            fs::create_dir_all(saved.parent().unwrap()).unwrap();
+            fs::write(&saved, "Harbor,98").unwrap();
+            let text = format!("Attached on this Mac (1 file, saved by RichOS):\n- {} (text/csv, 9 bytes)", saved.display());
+            spine.submit_prompt_to_authored(&prices, &text, 0).unwrap();
+            prices
+        };
+        send(&mut spine, &other);
+        let prices = file_first.then(|| send(&mut spine, &company));
+        let catalog = spine.create_thread("Catalog", &company).unwrap();
+        let binding = spine.ledger().thread_binding(&catalog).unwrap();
+        // Echo what the native client actually gives the provider, separately from the request.
+        let script = root.join("provider");
+        fs::write(&script, r#"#!/usr/bin/env python3
+import json,sys
+def emit(**frame): print(json.dumps(frame),flush=True)
+def read(): return json.loads(sys.stdin.readline())
+read()
+emit(type="control_response",response=dict(subtype="success",request_id="req_init",response={}))
+for line in sys.stdin:
+    cmd=json.loads(line)
+    if cmd["type"]!="user": break
+    prompt=cmd["message"]["content"][0]["text"]
+    emit(type="command_lifecycle",state="started",command_uuid=cmd["uuid"])
+    emit(type="control_request",request_id=cmd["uuid"],request=dict(subtype="hook_callback",callback_id="richos-input-context",input=dict(hook_event_name="UserPromptSubmit",prompt=prompt)))
+    context=read()["response"]["response"].get("hookSpecificOutput",{}).get("additionalContext","")
+    with open("received","w") as f: f.write(context)
+    emit(type="assistant",message=dict(content=[dict(type="text",text="Received.")]))
+    emit(type="result",stop_reason="end_turn")
+"#).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/app");
+        let mut session = NativeCognition::start(&script, &root, &app.join("agents/rich.md"), &app).unwrap();
+        bind_sent_files(&session, spine.reader(), nav.clone(), root.clone(), binding);
+        session.prompt("Draft a catalog.", &mut |_| {}).unwrap();
+        let prices = prices.unwrap_or_else(|| send(&mut spine, &company));
+        nav.lock().unwrap().rename_thread(&prices, "Wholesale prices").unwrap();
+        let check = |title: &str| {
+            let context = fs::read_to_string(root.join("received")).unwrap();
+            let fact = context.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find(|v| v.get("sent_files").is_some()).unwrap_or_default();
+            assert_eq!(fact["sent_files"], serde_json::json!([{"chat":title,"folder":folder(&prices)}]));
+        };
+        session.prompt("Use our prices.", &mut |_| {}).unwrap();
+        check("Wholesale prices");
+        nav.lock().unwrap().rename_thread(&prices, "Latest prices").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(session.cancel_handle().unwrap().send_input("live", r#"{"handoff":true,"from":"rich","text":"Use our prices."}"#,
+            Box::new(move |outcome| tx.send(outcome.result).unwrap())).unwrap());
+        rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
+        check("Latest prices");
+    }
 
     #[test]
     fn sent_files_follow_the_person_and_company_across_chats() {
@@ -500,6 +611,7 @@ mod tests {
         let source = ledger.create_thread("Prices", &a).unwrap();
         let catalog = ledger.create_thread("Catalog", &a).unwrap();
         let redirect = ledger.create_thread("Redirect", &a).unwrap();
+        let empty = ledger.create_thread("Empty", &a).unwrap();
         let other = ledger.create_thread("Prices", &b).unwrap();
         let peer = ledger.create_thread_for(&PersonId::new("other"), "Other", &a).unwrap();
         for (chat, price) in [(&source, "98"), (&other, "999"), (&peer, "777")] {
@@ -523,18 +635,20 @@ mod tests {
             assert_eq!(dirs.map(|d| PathBuf::from(d.as_ref())).collect::<Vec<_>>(), roots);
             assert!(!roots.contains(&root.join("attachments")));
             if chat == catalog && root.join("attachments").join(&source).exists() {
-                assert!(args.iter().any(|s| s.contains("sent") && s.contains(&source)));
+                assert!(!args.windows(2).any(|pair| pair[0] == "--append-system-prompt" && pair[1].contains(&source)));
                 assert!(args.iter().all(|s| !s.contains(&other) && !s.contains(&peer)));
             }
             roots.into_iter().filter(|p| p.starts_with(root.join("attachments"))).collect::<Vec<_>>()
         };
         let folder = |id: &str| richos_core::attachments::conversation_folder(&root, id);
+        fs::create_dir_all(folder(&empty)).unwrap();
         std::os::unix::fs::symlink(folder(&other), folder(&redirect)).unwrap();
         for role in ["rich", "stu"] {
             let roots = grant(&ledger, &catalog, role);
             let prices: Vec<_> = roots.iter().filter_map(|p| fs::read_to_string(p.join("sent/Price list.csv")).ok()).collect();
             assert_eq!(prices, ["Lamp,Price\nHarbor,98\n"], "{role} should find only Alder's price list");
             assert!(!roots.contains(&folder("old")));
+            assert!(!roots.contains(&folder(&empty)));
         }
         assert_eq!(grant(&ledger, &other, "stu"), [folder(&other)]);
         ledger.adopt_unbound_thread("old", &a, "test").unwrap();

@@ -857,7 +857,8 @@ impl EngineProfile {
                 crate::ThreadEntity::Bound { person_id, entity_id, .. }
                     if person_id == binding.person_id() && entity_id == binding.entity_id()))
             .map(|t| crate::attachments::conversation_folder(data, &t.id))
-            .filter(|p| !p.is_symlink() && p.is_dir())
+            // scope_to creates an empty directory even for a chat with no files.
+            .filter(|p| !p.is_symlink() && p.read_dir().is_ok_and(|mut entries| entries.next().is_some()))
             .collect();
         Ok(())
     }
@@ -1110,22 +1111,14 @@ impl EngineProfile {
         // host-selected folders. A path in a model's brief is not a grant.
         command.env("RICHOS_APP_READ_ROOTS", serde_json::to_string(&read_roots).unwrap());
         command.env_remove("RICHOS_CALENDAR_CORPUS");
-        let mut instructions = Vec::new();
-        if !self.other_attachments.is_empty() {
-            instructions.push(format!("Files the user sent in this company's other chats are in these folders: {}",
-                serde_json::to_string(&self.other_attachments).unwrap()));
-        }
         if let Some(zone) = &meetings {
             match crate::meeting_notes::folder_description(&self.engine, zone) {
-                Ok(history) => {
-                    instructions.push(history);
+                Ok(instructions) => {
+                    command.arg("--append-system-prompt").arg(instructions);
                     eprintln!("[richos] meeting notes: supplied instructions, history root granted={}", read_roots.contains(zone));
                 }
                 Err(err) => eprintln!("[richos] could not load meeting history instructions: {err}"),
             }
-        }
-        if !instructions.is_empty() {
-            command.arg("--append-system-prompt").arg(instructions.join("\n\n"));
         }
         if crate::user_settings::AUTO_MEMORY_ENABLED {
             command.env_remove("CLAUDE_CODE_DISABLE_AUTO_MEMORY");
