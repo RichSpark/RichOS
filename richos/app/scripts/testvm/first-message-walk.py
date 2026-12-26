@@ -15,8 +15,11 @@ as early as a quick person could.
   new    a sum, into a new chat, opened with one real click on "New chat"
   work   real work for the team into a new chat, and a sum right behind it: the sum must be answered before the
          work's result is there
-  quit   Rich is asked to run one short command; when he has answered, RichOS is quit from its menu: it may not ask about
-         a command that has ended
+  quit   Rich is asked to run one short command; a minute after he has answered, RichOS is quit from its menu: it may not
+         ask about a command that has ended, and must be gone
+  busy   a command of two minutes: RichOS is quit while Rich waits for it, then while another one runs in the background after his
+         answer. It must ask both times, and "Keep working" must leave the command running. A minute after the second has
+         ended, quitting may ask nothing
   file   a sum with a file dragged from the Desktop into the message box first
 With two companies (a second one, Beta, is added before the first of these) nothing says where a first message belongs,
 so RichOS must ask "Which company is this work in?" and typing must neither answer it nor lose a word:
@@ -43,6 +46,7 @@ received as typed, sorted and answered, every sum once. Added with the nightly 1
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -67,7 +71,8 @@ drop = load('chat_drop_walk', 'chat-drop-walk.py')
 first_send = load('first_send_walk', 'first-send-walk.py')
 live, conversation, adopt_walk, StepFailed, ERRORS = one.live, one.conversation, one.adopt_walk, one.StepFailed, (*one.ERRORS, drop.rail.StepFailed)
 ASKS = ['ask-now', 'ask-look', 'ask-plain', 'ask-click', 'ask-keys', 'ask-close']
-KINDS = ['open', 'new', 'work', 'file', 'quit', *ASKS]
+KINDS = ['open', 'new', 'work', 'file', 'quit', 'busy', *ASKS]
+PING = 'ping -c 120 127.0.0.1'
 QUESTION = 'Which company is this work in?'
 HID = '/usr/bin/python3 -B /Users/admin/hid-key.py '
 NOW = '/usr/bin/python3 -c "import time; print(round(time.time() * 1000))"'
@@ -184,6 +189,8 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
         name = '%d-%s' % (n, kind)
         if kind == 'quit':
             return self.quit_after_a_command(name)
+        if kind == 'busy':
+            return self.quit_during_a_command(name)
         if kind in ASKS:
             return {'ask-now': self.asked_now, 'ask-look': self.asked_look, 'ask-plain': self.asked_plain}[kind](name) if kind in ('ask-now', 'ask-look', 'ask-plain') else self.asked_where(name, kind)
         opened = self.at_home()
@@ -249,17 +256,68 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
         self.send(text)
         turn = self.received(text, sent)
         self.wait_idle(self.a.within)
-        time.sleep(20)
-        left = guest(self.vm, 'ps -axww -o etime=,command= | grep "fsmonitor--daemon run" | grep -v grep | sed -E "s/ -c .*(fsmonitor--daemon run)/ ... \\1/" || true').splitlines()
-        self.ax('click', '--title', 'Quit RichOS', '--role', 'AXMenuItem', '--in', 'menubar', '--first')
-        time.sleep(4)
-        said = [str(n['value']) for n in self.nodes('--value', 'You have ', '--contains')]
-        self.shot(name + '.png')
-        row = {'start': name, 'reply': conversation.turn_record(self.ledger_rows(), turn)['reply'], 'asked_on_quit': said, 'still_running': left}
+        time.sleep(60)
+        row = {'start': name, 'reply': conversation.turn_record(self.ledger_rows(), turn)['reply'], 'still_there': self.helpers(), **self.quit_asked(name)}
         self.records.append(row)
         print('%s: %s' % (name, json.dumps(row)), flush=True)
-        if said:
-            self.problems.append('%s: RichOS asked on quitting: %s' % (name, said))
+        if row['asked'] or row['running']:
+            self.problems.append('%s: RichOS asked on quitting, or did not quit: %s' % (name, row))
+
+    def helpers(self):
+        return guest(self.vm, 'ps -axww -o etime=,command= | grep "[f]smonitor--daemon run" | sed -E "s/ -c .*(fsmonitor--daemon run)/ ... \\1/" || true').splitlines()
+
+    def quit_asked(self, name):
+        """Quit RichOS pressed in its menu: what it asks, and whether it still runs 10 seconds later."""
+        pid = (Path(os.environ.get('TESTVM_ROOT', str(Path.home() / '.richos-testvm'))) / 'run' / self.vm / 'app.pid').read_text().strip()
+        alive = lambda: guest(self.vm, 'kill -0 %s 2>/dev/null && echo yes || true' % pid) == 'yes'  # noqa: E731
+        self.ax('click', '--title', 'Quit RichOS', '--role', 'AXMenuItem', '--in', 'menubar', '--first')
+        time.sleep(4)
+        said = [str(n['value']) for n in self.nodes('--value', 'Quit while work is running?') + self.nodes('--value', 'You have ', '--contains')] if alive() else []
+        self.shot(name + '.png')
+        self.until(lambda: said or not alive(), 10)
+        return {'asked': said, 'running': alive()}
+
+    def pinging(self):
+        return guest(self.vm, 'pgrep -x ping || true').split()
+
+    def quit_during_a_command(self, name):
+        self.at_home()
+        self.leave_home()
+        time.sleep(3)
+        for how, text in (('waits', 'Run the command "%s | tail -1" in your shell yourself, wait for it and tell me what it says. One short sentence.' % PING),
+                          ('background', 'Run the command "%s > /dev/null" in the background of your shell yourself, do not wait for it, and tell me in one short sentence that it has started.' % PING)):
+            self.open_new()
+            sent = self.clock()
+            self.send(text)
+            turn = self.received(text, sent)
+            if not self.until(self.pinging, 90):
+                raise StepFailed('%s: NOT TESTED: the command did not start' % how)
+            if how == 'background':
+                self.wait_idle(100)
+                time.sleep(3)
+            before = self.pinging()
+            row = {'start': name, 'how': how, 'command_ran': bool(before), **self.quit_asked('%s-%s' % (name, how))}
+            if row['asked']:
+                self.press('Keep working')
+                time.sleep(2)
+            row['command_runs_on'] = self.pinging() == before
+            self.records.append(row)
+            print('%s: %s' % (name, json.dumps(row)), flush=True)
+            if not row['command_ran']:
+                raise StepFailed('%s: NOT TESTED: the command was over before RichOS was quit' % how)
+            if not row['asked'] or not row['running'] or not row['command_runs_on']:
+                self.problems.append('%s: quitting during a command: %s' % (name, row))
+                return
+            self.until(lambda: not self.pinging(), 150)
+            self.wait_idle(self.a.within)
+            print('%s: %s: Rich said %r' % (name, how, conversation.turn_record(self.ledger_rows(), turn)['reply']), flush=True)
+        time.sleep(60)
+        self.wait_idle(self.a.within)
+        row = {'start': name, 'how': 'ended', 'still_there': self.helpers(), **self.quit_asked(name + '-ended')}
+        self.records.append(row)
+        print('%s: %s' % (name, json.dumps(row)), flush=True)
+        if row['asked'] or row['running']:
+            self.problems.append('%s: the command has ended and RichOS asks on quitting, or did not quit: %s' % (name, row))
 
     def asked_now(self, name):
         opened, text = self.at_home(), self.sum()

@@ -70,6 +70,10 @@ back after a command: when it is not offered within a minute, what RichOS says i
 with "Quit and stop the work" and opened again, and then the update must be offered and taken:
   cards     that old message shows its files as cards, without a path, and a click on the text file's card opens it
 
+--offer-only VERSION asks one thing: does a build hold its update back after a command? There is no newer build than the candidate, so
+--bundle, --from-sha and --from-sha256 are the candidate's own and its own archive is offered to it as VERSION, which must be a
+newer one. The walk ends with `ready`, as --files command does it: the update must be offered. Nothing is downloaded.
+
 --microphone runs one more step after `engine`. The guest gets a sound output that is also an input
 before the previous build is opened as a user has it, and its answers are forgotten each time:
   microphone  the candidate started by the update asks for no microphone by itself; RichScribe turned on:
@@ -860,6 +864,7 @@ def main():
     p.add_argument('--call-now', metavar='GUEST', help='after a reopen, a call right now with GUEST in a new conversation, then canceled')
     p.add_argument('--call-kept', metavar='GUEST', help='a scheduled call with GUEST made in the previous build and renamed right after the update')
     p.add_argument('--files', choices=('read', 'command', 'way-out'), help='files sent in the previous build, looked at after the update, see above')
+    p.add_argument('--offer-only', metavar='VERSION', help="the candidate's own archive offered to itself as VERSION after a command, see above")
     p.add_argument('--microphone', action='store_true', help="macOS's microphone question before and after the update, see above")
     p.add_argument('--short', action='store_true',
                    help='leave out the video calls nobody named: RichMeet is then NOT CHECKED and a good run exits 3')
@@ -876,6 +881,10 @@ def main():
         p.error(str(exc))
     a.update_version, a.next_sha256 = a.built['version'], a.built['engine_sha256']
     a.from_sha256, a.expect_sha = a.from_sha256.lower(), a.from_sha
+    if a.offer_only:
+        if not a.built['build_commit'].startswith(a.from_sha):
+            p.error('--offer-only is for the candidate itself: --from-sha must be its build commit ' + a.built['build_commit'])
+        a.update_version, a.files, a.short = a.offer_only, 'command', True
     if a.from_sha256 == a.next_sha256:
         print('both builds carry the same engine: the engine step only shows that it is still the installed one', flush=True)
     ask_for_calls(a)
@@ -884,7 +893,7 @@ def main():
     ok = True
     richmeet_end.stoppable(a.vm)
     try:
-        for step in [s for s in STEPS if s not in ('microphone', 'call_now', 'call_kept', 'cards') or getattr(a, s if s != 'cards' else 'files')]:
+        for step in STEPS[:STEPS.index('ready') + 1] if a.offer_only else [s for s in STEPS if s not in ('microphone', 'call_now', 'call_kept', 'cards') or getattr(a, s if s != 'cards' else 'files')]:
             began, row = time.monotonic(), {'step': step}
             try:
                 if step == 'richmeet' and a.short:
