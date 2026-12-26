@@ -1904,7 +1904,7 @@ module.exports = [
       "below; the path between the halves is a fact about one machine, not a string.",
   },
   {
-    s: "and I couldn't read it just now, so I'm not showing any, rather than showing you a wrong list. That file is fixed by whoever set RichOS up. You can also add a company here in the meantime.",
+    s: "and I couldn't read it just now, so I'm not showing any, rather than showing you a wrong list. That file is fixed by whoever set RichOS up.",
     c: "NEEDS-SOMEONE-ELSE",
     fixture: "company-registry-unreadable",
     why:
@@ -1912,8 +1912,7 @@ module.exports = [
       "will not parse is fixed by whoever set RichOS up, and it names that party. It is " +
       "NOT the empty-list sentence and must never be collapsed into it — telling him he has " +
       "not named a company, when he has and it is one typo from working, would invite him " +
-      "to enter it twice. The last clause carries the thing he CAN do, which is add one " +
-      "here without waiting.",
+      "to enter it twice. Adding a company waits for the list to be readable.",
   },
   // ---- and the Rust refusals the shell relays verbatim ---------------------------------
   {

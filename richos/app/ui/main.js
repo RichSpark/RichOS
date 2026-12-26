@@ -7511,7 +7511,7 @@ function registryUnreadableLine(path) {
   return (
     "Your list of companies is saved at " + path + " and I couldn't read it just now, so " +
     "I'm not showing any, rather than showing you a wrong list. That file is fixed by " +
-    "whoever set RichOS up. You can also add a company here in the meantime."
+    "whoever set RichOS up."
   );
 }
 
