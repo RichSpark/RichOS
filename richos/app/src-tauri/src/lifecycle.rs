@@ -193,8 +193,9 @@ fn window_close_excerpt(mut log: std::fs::File) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registered {
     pub running: usize,
-    /// A turn or pending input can belong to an assignment already counted above.
-    pub conversation_busy: bool,
+    pub replies: usize,
+    /// Peer activity and queued input can belong to an assignment already counted above.
+    pub pending: bool,
     pub awaiting_you: usize,
     /// `false` when the register could not be read at all. **Never collapsed into zero.**
     pub readable: bool,
@@ -207,13 +208,13 @@ pub struct Registered {
 
 impl Registered {
     pub fn nothing() -> Self {
-        Registered { running: 0, conversation_busy: false, awaiting_you: 0, readable: true, commands: Default::default() }
+        Registered { running: 0, replies: 0, pending: false, awaiting_you: 0, readable: true, commands: Default::default() }
     }
     /// Is there anything this app would be destroying by going away? An unreadable register
     /// answers `true`, which is the standing rule everywhere else in this system: what
     /// cannot be witnessed counts as work, never as zero (`app_workers.rs:33-47`).
     pub fn anything(&self) -> bool {
-        !self.readable || self.conversation_busy || self.running > 0 || self.awaiting_you > 0
+        !self.readable || self.replies > 0 || self.pending || self.running > 0 || self.awaiting_you > 0
             || self.commands.running > 0 || self.commands.unreadable > 0
     }
 }
@@ -308,7 +309,16 @@ pub fn quit_question(registered: &Registered) -> String {
             "{running} {} still running in the background",
             if running == 1 { "assignment" } else { "assignments" }
         ));
-    } else if registered.conversation_busy {
+    }
+    if registered.replies > 0 {
+        if !what.is_empty() {
+            what.push_str(", and ");
+        }
+        match registered.replies {
+            1 => what.push_str("a reply in progress"),
+            n => what.push_str(&format!("{n} replies in progress")),
+        }
+    } else if running == 0 && registered.pending {
         what.push_str("work in progress");
     }
     if waiting > 0 {

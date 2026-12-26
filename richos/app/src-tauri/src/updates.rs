@@ -2109,7 +2109,17 @@ mod tests {
         let quit = crate::registered_from(&work, &control, &|_| false);
         assert!(quit.anything());
         assert_eq!(quit.running, 0);
-        assert!(crate::lifecycle::quit_question(&quit).starts_with("You have work in progress."));
+        assert!(crate::lifecycle::quit_question(&quit).starts_with("You have a reply in progress."));
+        // While waiting for the file, the user asks a question in another chat.
+        richos_core::assignment::register(root.path(), &richos_core::assignment::Registration {
+            entity_id: "depot".into(), thread_id: "newsletter".into(), obligation_id: "obligation-1".into(),
+            instruction_ledger_ref: "ledger:newsletter:turn-1".into(), instruction_sha256: "1".repeat(64),
+            title: "Write the newsletter".into(), repositories: vec![], needs_screen: false,
+        }).unwrap();
+        let both = crate::registered_from(&work, &control, &|_| false);
+        assert_eq!(both.running, 1);
+        let question = crate::lifecycle::quit_question(&both);
+        assert!(question.starts_with("You have 1 assignment still running in the background, and a reply in progress."), "{question}");
         work.shutdown();
     }
 

@@ -12235,7 +12235,8 @@ fn registered_from(work_host: &richos_core::work_host::WorkHost, control: &TurnC
         // The host already counts the job Stu is processing. Conversation activity
         // can keep the app alive on its own, but it is never an extra assignment.
         running: work.running,
-        conversation_busy: control.has_active_turns() || work_host.peer_work_pending()
+        replies: control.active_turn_count(),
+        pending: work_host.peer_work_pending()
             // An agent's message held until the user is active in its chat waits.
             || control.pending_intake().iter().any(|record| !work_host.intake_waits(record) && !finished(record)),
         awaiting_you: work.awaiting_you,
