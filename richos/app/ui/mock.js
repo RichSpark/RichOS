@@ -4711,6 +4711,7 @@
             exists: yourInstructions.exists, text: yourInstructions.text };
         case "your_instructions_save":
           if (yourInstructions.failSave) return Promise.reject(yourInstructions.failSave);
+          if (args.expected !== yourInstructions.text && args.text !== yourInstructions.text) return yourInstructions.text;
           yourInstructions.text = String(args.text);
           yourInstructions.exists = true;
           yourInstructions.saves.push(String(args.text));

@@ -254,6 +254,28 @@ async function main() {
     await page.context().close();
   });
 
+  for (const outside of ["- Original.\n- Added by Rich.\n", "- Replaced in an editor.\n"]) {
+    await run.check("a change outside the open sheet is kept: " + outside.trim().split("\n").pop(), async () => {
+      const page = await openApp(browser, { preset: { yourInstructions: "- Original.\n" } });
+      await openSheet(page);
+      await page.evaluate(words => window.__RICHOS_MOCK__.yourInstructionsEditedElsewhere(words), outside);
+      await page.keyboard.type("- From the sheet.");
+      await page.waitForFunction(() => document.getElementById("yi-save").dataset.s !== "saving");
+      const disk = await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructions().text);
+      assertEqual(disk, outside, "a stale save cannot replace the new file");
+      assertEqual(await page.getAttribute("#yi-save", "data-s"), "error", "no false Saved");
+      const words = await page.inputValue("#yi-editor");
+      assert(words.includes(outside.trim().split("\n").pop()) && words.includes("- From the sheet."), "both edits available");
+      await page.click("#yi-done");
+      await openSheet(page);
+      assertEqual(await page.inputValue("#yi-editor"), words, "closing did not discard the unresolved edit");
+      await page.fill("#yi-editor", outside + "- Reviewed.");
+      await page.waitForFunction(() => document.getElementById("yi-save").dataset.s === "saved");
+      assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructions().text), outside + "- Reviewed.", "reviewed changes saved");
+      await page.context().close();
+    });
+  }
+
   await run.check("a refused save says so, in place of Saved", async () => {
     const page = await openApp(browser);
     await openSheet(page);
