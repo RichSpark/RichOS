@@ -658,11 +658,18 @@ module.exports = [
     why: "The company draft is back under New chat. restart-scope.js opens that menu and verifies the words and files.",
   },
   {
-    s: "Your message was not sent. Open the new chat and press Send to try again.",
+    s: "Your message was not sent. Return to “” and press Send to try again.",
     c: "ACTIONABLE",
     control: ".nav-thread",
     fixture: null,
-    why: "Open the new chat from the rail to edit or resend its saved draft.",
+    why: "The interpolated title identifies the destination row. restart-scope.js checks both new and restored chats.",
+  },
+  {
+    s: "Your message was not sent. Return to that chat and press Send to try again.",
+    c: "ACTIONABLE",
+    control: ".nav-thread",
+    fixture: null,
+    why: "Return to the destination row to edit or resend its draft. The notice names that row when its title is available.",
   },
   {
     s: "I couldn't start that thread just now. Your words are still in the box below. Press Send to try again.",

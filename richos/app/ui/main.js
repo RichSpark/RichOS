@@ -3100,7 +3100,8 @@ async function startLaunchChat(entityId, activationRevision) {
     }
     const model = window.RichTimeline.createModel();
     window.RichTimeline.bind(model, entityId, id, row.binding_revision);
-    const results = await Promise.all(creation.held.map(held => dispatchSend(model, id, held, true)));
+    const recovery = { notified: false };
+    const results = await Promise.all(creation.held.map(held => dispatchSend(model, id, held, true, recovery)));
     return results[0];
   }
   launchCreating = null;
@@ -3148,10 +3149,16 @@ function cancelLaunchSends() {
   scheduleRender();
 }
 
-function restoreUnsentText(text, threadId, capture) {
+function restoreUnsentText(text, threadId, capture, recovery) {
   const current = threadId === draftAuthorshipKey();
   const draft = current ? inputEl.value : drafts.get(threadId) || "";
-  const captured = window.RichAuthored.join(text, capture || { authoredBytes: utf8Length(text) }, draft, authoredDraftCapture(threadId, draft));
+  const words = capture || { authoredBytes: utf8Length(text) };
+  const kept = authoredDraftCapture(threadId, draft);
+  // A refusal releases the next Send in line. Save each immediately, even
+  // if a later turn runs for minutes. Keep their order in the new chat.
+  const captured = recovery && draft
+    ? window.RichAuthored.join(draft, kept, text, words, true)
+    : window.RichAuthored.join(text, words, draft, kept);
   const restored = captured.text;
   if (threadId) { drafts.set(threadId, restored); authoredDrafts.set(threadId, captured); }
   if (current) {
@@ -3317,9 +3324,17 @@ async function send(explicitText, opts) {
   return dispatchSend(timelineModel, activeThreadId, { text, capture, pressed, files }, false);
 }
 
+// Launch can also reopen an existing chat. Use its current rail title.
+function refusedSendNotice(threadId) {
+  const title = threadRow(threadId)?.display_title?.trim();
+  return title
+    ? `Your message was not sent. Return to “${title}” and press Send to try again.`
+    : "Your message was not sent. Return to that chat and press Send to try again.";
+}
+
 // Both the visible conversation and a creation left in the background
 // use the same file commit, acceptance order and rejection handling.
-async function dispatchSend(sentModel, sentThreadId, { text, capture, pressed, files }, queued) {
+async function dispatchSend(sentModel, sentThreadId, { text, capture, pressed, files }, queued, recovery) {
   // §25: "The submitted message renders immediately on the right in a quiet highlighted
   // surface." It carries a synthetic id until `rich://turn-status` names the turn, then it
   // is RE-KEYED onto `{turnId}:user` — the same id the ledger derives — so the CEO's one
@@ -3369,7 +3384,7 @@ async function dispatchSend(sentModel, sentThreadId, { text, capture, pressed, f
         window.RichAttachments.move(files.key, sentThreadId);
         window.RichTimeline.dropPendingUserMessage(sentModel, pendingId);
         if (files.committed) ({ text, capture } = files.committed);
-        if (text) restoreUnsentText(text, sentThreadId, capture);
+        if (text) restoreUnsentText(text, sentThreadId, capture, recovery);
         scheduleRender();
         return;
       }
@@ -3428,9 +3443,12 @@ async function dispatchSend(sentModel, sentThreadId, { text, capture, pressed, f
       }
       return false;
     }
-    restoreUnsentText(text, sentThreadId, capture);
+    restoreUnsentText(text, sentThreadId, capture, recovery);
     if (timelineModel !== sentModel) {
-      if (queued) window.RichSettings.toast("Your message was not sent. Open the new chat and press Send to try again.");
+      if (queued && !recovery?.notified) {
+        if (recovery) recovery.notified = true;
+        window.RichSettings.toast(refusedSendNotice(sentThreadId));
+      }
       return;
     }
 
