@@ -124,6 +124,15 @@ struct AccountLease {
     prompts: Arc<Mutex<Vec<(String, String)>>>,
 }
 impl Cognition for AccountLease {
+    fn set_app_messages(&mut self, messages: Vec<(String, String)>) {
+        // Record recovery alongside the prompts so the test also checks delivery order.
+        for (id, text) in messages {
+            if id.starts_with("restart:") {
+                self.prompts.lock().unwrap().push((self.account.clone(), text));
+            }
+        }
+    }
+
 
     fn session_id(&self) -> &str { &self.session_id }
     fn account(&self) -> Option<&str> { Some(&self.account) }
@@ -539,13 +548,22 @@ fn api_credits_rich_replays_once_and_returns_to_plan() {
     spine.submit_prompt("Draft the board update", Source::Text).unwrap();
 
     assert_eq!(quota.billing_account().id,route);
-    assert_eq!(prompts.lock().unwrap().iter().map(|(a,_)|a.clone()).collect::<Vec<_>>(),["1",&route]);
+    assert_limit_replay(&prompts.lock().unwrap(), &route);
     assert_eq!(spine.messages(&thread).unwrap().len(),2);
     quota.accounts.reset_used("1").unwrap();
     spine.submit_prompt("Continue", Source::Text).unwrap();
     assert_eq!(prompts.lock().unwrap().last().unwrap().0,"1");
     drop(std::fs::remove_file(path));
     drop(std::fs::remove_dir_all(dir));
+}
+
+fn assert_limit_replay(inputs: &[(String, String)], next: &str) {
+    let recovery = serde_json::json!({"event": "restart_recovery", "attempt": 1});
+    assert_eq!(inputs, &[
+        ("1".into(), "Draft the board update".into()),
+        (next.into(), recovery.to_string()),
+        (next.into(), "Draft the board update".into()),
+    ]);
 }
 
 #[test]
@@ -564,6 +582,7 @@ fn a_turn_cut_by_a_usage_limit_is_re_served_under_the_next_account() {
 
     spine.submit_prompt("Draft the board update", Source::Text).unwrap();
 
+    assert_limit_replay(&prompts.lock().unwrap(), "2");
     assert_eq!(quota.lease_account().id, "2");
     assert_eq!(*spawned.lock().unwrap(), vec!["2".to_string()]);
     let msgs = spine.messages(&thread).unwrap();
