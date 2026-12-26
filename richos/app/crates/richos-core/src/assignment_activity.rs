@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Cause {
     Input(String),
+    /// A handoff taken on this lease. Only its own pending workspace can keep it active.
+    FollowThrough(String),
     WorkerResult(Vec<String>),
 }
 
@@ -124,6 +126,19 @@ pub(crate) fn read(scope: &StatusToolScope, rows: &[Assignment]) -> Vec<Display>
     project(scope, rows, receipts.as_ref(), &[], &turns, &HashSet::new())
 }
 
+/// The job-specific evidence shared by the chat, status tool, Quit and updater.
+pub(crate) fn active_since(row: &Assignment, launches: Option<&work_status::Launches>, turns: &[Turn]) -> Option<u64> {
+    let state = row.reported_state();
+    turns.iter().filter(|turn| match &turn.cause {
+        Cause::Input(id) => id == &row.id,
+        Cause::FollowThrough(id) => id == &row.id && state != Some(AssignmentState::Blocked)
+            && launches.is_some_and(|l| l.pending_delivery.contains(&turn.session)),
+        Cause::WorkerResult(tasks) => state != Some(AssignmentState::Blocked)
+            && launches.is_some_and(|launches| launches.tasks.iter()
+                .any(|(session, id)| session == &turn.session && tasks.contains(id))),
+    }).map(|turn| turn.started_at).min()
+}
+
 /// Current activity is attributed to the assignment whose handoff, command or worker result
 /// is being handled, or whose named helper is running. An open record preserves history and
 /// keeps its recovery path available when current activity cannot be confirmed.
@@ -143,12 +158,7 @@ pub(crate) fn project(
             return inactive;
         }
         let launches = receipts.and_then(|r| r.by_obligation.get(&row.obligation_id));
-        let turn_start = turns.iter().filter(|turn| match &turn.cause {
-            Cause::Input(id) => id == &row.id,
-            Cause::WorkerResult(tasks) => state != Some(AssignmentState::Blocked)
-                && launches.is_some_and(|launches| launches.tasks.iter()
-                    .any(|(session, id)| session == &turn.session && tasks.contains(id))),
-        }).map(|turn| turn.started_at).min();
+        let turn_start = active_since(row, launches, turns);
         if state == Some(AssignmentState::Blocked) && turn_start.is_none() {
             return inactive;
         }

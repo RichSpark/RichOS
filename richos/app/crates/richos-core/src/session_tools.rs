@@ -284,8 +284,10 @@ pub(crate) fn observe_fable_switch(scope: &StatusToolScope, facts: &Value) -> Re
 
 /// The reload after Stu's turn registered a changed team (`work_host.rs` run_message): one
 /// more turn for him, so the work he left for it goes on. A host observation, like the others.
-pub(crate) fn observe_team_reloaded(scope:&StatusToolScope)->Result<(),String> {
-    append(scope,"stu",&Message {bridge:None,handoff:false,from:"team-reload".into(),text:json!({"event":"team_reloaded"}).to_string(),instruction:None,work:None})
+pub(crate) fn observe_team_reloaded(scope: &StatusToolScope) -> Result<u64, String> {
+    let mut message = Message { bridge: None, handoff: false, from: "team-reload".into(),
+        text: json!({"event":"team_reloaded"}).to_string(), instruction: None, work: None };
+    append_record(scope, "stu", &mut message, false, None).map(|(through, _)| through)
 }
 
 pub(crate) fn observe_user_stop(scope:&StatusToolScope,assignment:&str,obligation:&str,at:u64)->Result<(),String> {
