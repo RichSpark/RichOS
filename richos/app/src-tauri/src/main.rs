@@ -936,6 +936,8 @@ fn meetings_corpus_root(install: Option<&richos_core::loro::LoroInstall>) -> Pat
 }
 
 struct EngineLeaseFactory {
+    reader: SpineReader,
+    nav: Arc<Mutex<nav::NavStore>>,
     #[cfg(target_os = "macos")]
     app: AppHandle,
     quota: Arc<richos_core::quota::Service>,
@@ -1084,7 +1086,7 @@ impl LeaseFactory for EngineLeaseFactory {
         ensure_app_codex_watch(&dir, &self.data_dir, false);
         let mut profile = richos_core::engine_profile::EngineProfile::prepare(&dir, &self.data_dir, runtime.clone())
             .map_err(|e| CognitionError::Io(e.to_string()))?;
-        profile.scope_to(binding).map_err(|e| CognitionError::Io(e.to_string()))?;
+        profile.scope_to_chat(binding, self.reader.snapshot().ledger()).map_err(|e| CognitionError::Io(e.to_string()))?;
         profile.install_quota_gate(&executable).map_err(|e| CognitionError::Io(e.to_string()))?;
         profile.install_git_name_wait(&executable).map_err(|e| CognitionError::Io(e.to_string()))?;
 
@@ -1104,6 +1106,7 @@ impl LeaseFactory for EngineLeaseFactory {
         let skills = profile.standing_plugin(&skills);
         let doctrine = doctrine.file_name().map(|name| skills.join("agents").join(name)).unwrap_or(doctrine);
         let cog = richos_core::native::NativeCognition::start_work_lease(&bin, &doctrine, &skills, &executable, bridge, profile)?;
+        your_files::bind_sent_files(&cog, self.reader.clone(), self.nav.clone(), self.data_dir.clone(), binding.clone());
         Ok(Box::new(cog))
     }
 }
@@ -1182,7 +1185,7 @@ impl EngineLeaseFactory {
         ensure_app_codex_watch(&dir, &self.data_dir, false);
         let mut profile = richos_core::engine_profile::EngineProfile::prepare(&dir, &self.data_dir, runtime.clone())
             .map_err(|e| CognitionError::Io(e.to_string()))?;
-        if let Some(binding) = binding { profile.scope_to(binding).map_err(|e| CognitionError::Io(e.to_string()))?; }
+        if let Some(binding) = binding { profile.scope_to_chat(binding, self.reader.snapshot().ledger()).map_err(|e| CognitionError::Io(e.to_string()))?; }
         profile.install_quota_gate(&executable).map_err(|e| CognitionError::Io(e.to_string()))?;
         profile.install_git_name_wait(&executable).map_err(|e| CognitionError::Io(e.to_string()))?;
 
@@ -1208,6 +1211,9 @@ impl EngineLeaseFactory {
         let skills = profile.standing_plugin(&skills);
         let doctrine = doctrine.file_name().map(|name| skills.join("agents").join(name)).unwrap_or(doctrine);
         let cog = NativeCognition::start_with_engine(&bin, &doctrine, &skills, &executable, bridge, profile, control)?;
+        if let Some(binding) = binding {
+            your_files::bind_sent_files(&cog, self.reader.clone(), self.nav.clone(), self.data_dir.clone(), binding.clone());
+        }
         Ok(Box::new(cog))
     }
 }
@@ -1312,7 +1318,7 @@ struct AppState {
     /// Durable navigation view state (UX §3.1/§25: pin, rename, archive, rail width).
     /// Separate from `config` because it is view state, not a CEO preference about how
     /// Rich behaves — and separate from the ledger because it is not evidence (nav.rs).
-    nav: Mutex<nav::NavStore>,
+    nav: Arc<Mutex<nav::NavStore>>,
     navigation_sequence: Mutex<u64>,
     /// THE CEO'S TWO MID-TURN CONTROLS (UX §9.2/§9.3), and the one thing here that is
     /// DELIBERATELY NOT behind `spine`'s mutex.
@@ -3980,7 +3986,14 @@ fn main() {
                     let app = app.clone();
                     chat_readings.set_observer(Arc::new(move |thread, chat| chat_cache_host::publish(&app, thread, chat)));
                 }
+                let reader = spine.reader();
+                // Left-navigation view state — same app data dir, same durability posture as
+                // the ledger and config, and never fatal: a corrupt file degrades to defaults
+                // rather than refusing the launch (nav.rs).
+                let nav_store = Arc::new(Mutex::new(nav::NavStore::open(data_dir.join("navigation.json"))));
                 let lease_factory = || EngineLeaseFactory {
+                    nav: nav_store.clone(),
+                    reader: reader.clone(),
                     #[cfg(target_os = "macos")]
                     app: app.clone(),
                     quota: quota.clone(),
@@ -4070,11 +4083,6 @@ fn main() {
                 // ==============================================================================
                 let engine_update_now = !setup_on_worker
                     && report_startup_setup(app, boot_engine.as_deref());
-
-                // Left-navigation view state — same app data dir, same durability posture as
-                // the ledger and config, and never fatal: a corrupt file degrades to defaults
-                // rather than refusing the launch (nav.rs).
-                let nav_store = nav::NavStore::open(data_dir.join("navigation.json"));
 
                 // THE STOP/STEER CONTROL (UX §9.2/§9.3). Its intake log sits beside the
                 // ledger, same app data dir, same durability posture — and deliberately NOT
@@ -4355,7 +4363,7 @@ fn main() {
                     // names who owns it, instead of silently swallowing his answer.
                     entity_pinned_by_env: std::env::var_os("RICHOS_ENTITY").is_some(),
                     entity_source: Mutex::new(boot.source),
-                    nav: Mutex::new(nav_store),
+                    nav: nav_store,
                     navigation_sequence: Mutex::new(0),
                     control,
                     search,

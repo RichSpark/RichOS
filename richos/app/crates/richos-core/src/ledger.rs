@@ -2474,7 +2474,7 @@ impl Ledger {
 
     /// Walk only the bound threads of one person in a single pass over the turn log.
     /// The optional entity further narrows the walk. A false visitor return stops it.
-    pub(crate) fn visit_person_turns(
+    pub fn visit_person_turns(
         &self,
         person: &PersonId,
         entity: Option<&EntityId>,
