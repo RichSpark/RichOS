@@ -8,12 +8,14 @@ and a company added while another writer holds an old list exposed this class.
 
 | Guarantee | Who decides | Evidence to collect |
 | --- | --- | --- |
-| No silent input loss | The draft owns unsent text and files until durable acceptance. The recognizer accounts for every admitted fragment. | Refuse a send, interrupt recognition and try an update with staged files. Restore intact input or tell the person exactly what failed and what to do. Never submit half an instruction. |
-| No wrong destination | The company and chat bound to the operation at its start | Pause delivery in A, switch to B, then finish. Check both ledgers, both views and staged file bytes. Repeat in reverse. Ambiguous input stays unsent. |
+| No silent input loss | The draft owns unsent text until durable acceptance. The recognizer accounts for every admitted fragment. | Refuse a send, interrupt recognition and restart with typed drafts. Restore the text or tell the person exactly what failed and what to do. Never submit half an instruction. |
+| No wrong destination | The company and chat bound to the operation at its start | Pause delivery in A, switch to B, then finish. Check both ledgers, both views and the bytes of sent files. Repeat in reverse. Ambiguous input stays unsent. |
 | No unintended duplicate execution | The durable intake record and its delivery outcome | Hold acceptance, switch away and back, then reopen. Count provider requests and recorded turns by operation. Each accepted action runs once. A refusal runs zero times. |
 | No stale overwrite | The latest committed record at the writer | Interleave tool and window company additions, a repository connection and an instructions edit from another writer. Reload from disk. Preserve both changes or refuse visibly with the user's edit intact. |
 | Work shown matches work running | Native turn and process ownership | Reopen during two replies. Check status and Stop in each chat. Quit and update after a completed command with a live helper, then during genuine work. Only genuine work should hold them. |
 | Microphone off means capture stopped | Native capture session and device lifetime | Switch and close during capture and during Start. Check actual device release, no delayed reopening and no audio accepted after closure. Reopen with work still running. |
+
+Unsent attachments may disappear on close, quit or update. They require no warning and never hold an update. Typed drafts must survive.
 
 ## Combined test
 
