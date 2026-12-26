@@ -92,7 +92,8 @@ def main():
 # with a state path, each snapshot writes {"owner": <the desktop's pid>,
 # "outside_provider_group": [pid, ...], "outside_provider_groups": [pgid, ...]}:
 # descendants alive OUTSIDE the provider's own group, and their distinct groups
-# (one per running command). Language servers, MCP servers and caffeinate share
+# including git_helper_groups, the subset doing only Git housekeeping. The
+# complete ownership sets still govern cleanup. Language servers, MCP servers and caffeinate share
 # the provider's group and do not count; tool shells and background commands
 # have their own groups and do.
 #
@@ -173,32 +174,38 @@ def _process_table():
 SESSION_TAG = "RICHOS_SESSION_PID"   # the provider's own pid, set in its environment before the exec
 
 
+def _darwin_arguments(pid):
+    """KERN_PROCARGS2 supplies both vectors from one snapshot of the process."""
+    ctypes = _darwin_libproc()[0]
+    libc = ctypes.CDLL(None, use_errno=True)
+    argmax = ctypes.c_int(0)
+    size = ctypes.c_size_t(ctypes.sizeof(argmax))
+    if libc.sysctl((ctypes.c_int * 2)(1, 8), 2, ctypes.byref(argmax), ctypes.byref(size), None, 0):
+        return [], None                                           # KERN_ARGMAX
+    buf = ctypes.create_string_buffer(argmax.value)
+    size = ctypes.c_size_t(len(buf))
+    if libc.sysctl((ctypes.c_int * 3)(1, 49, pid), 3, buf, ctypes.byref(size), None, 0):
+        return [], None                                           # KERN_PROCARGS2
+    raw = buf.raw[:size.value]
+    argc, rest = int.from_bytes(raw[:4], "little"), raw[4:]
+    i = rest.index(b"\0")
+    while i < len(rest) and rest[i] == 0:
+        i += 1
+    parts = rest[i:].split(b"\0")
+    env = []
+    for item in parts[argc:]:
+        if not item:
+            break
+        env.append(item)
+    return parts[:argc], env
+
+
 def _environment(pid):
     """The process's environment strings (bytes), or None when the OS will not show them.
     Read in process (KERN_PROCARGS2 on macOS, /proc on Linux), never by spawning `ps`."""
     if sys.platform == "darwin":
         try:
-            ctypes = _darwin_libproc()[0]
-            libc = ctypes.CDLL(None, use_errno=True)
-            argmax = ctypes.c_int(0)
-            size = ctypes.c_size_t(ctypes.sizeof(argmax))
-            if libc.sysctl((ctypes.c_int * 2)(1, 8), 2, ctypes.byref(argmax), ctypes.byref(size), None, 0):
-                return None                                           # KERN_ARGMAX
-            buf = ctypes.create_string_buffer(argmax.value)
-            size = ctypes.c_size_t(len(buf))
-            if libc.sysctl((ctypes.c_int * 3)(1, 49, pid), 3, buf, ctypes.byref(size), None, 0):
-                return None                                           # KERN_PROCARGS2
-            raw = buf.raw[:size.value]
-            argc, rest = int.from_bytes(raw[:4], "little"), raw[4:]
-            i = rest.index(b"\0")
-            while i < len(rest) and rest[i] == 0:
-                i += 1
-            env = []
-            for item in rest[i:].split(b"\0")[argc:]:
-                if not item:
-                    break
-                env.append(item)
-            return env
+            return _darwin_arguments(pid)[1]
         except (OSError, ValueError, AttributeError):
             return None
     try:
@@ -206,6 +213,59 @@ def _environment(pid):
             return [item for item in fh.read().split(b"\0") if item]
     except OSError:
         return None
+
+
+def _git_service(image, argv, env, tag):
+    """Require this lease's tag and Git's own exec directory, then match a service invocation.
+    Neither a shell mentioning the helper nor a server called git is evidence of a Git service."""
+    if not argv or tag not in env:
+        return False
+    name, args = os.path.basename(argv[0]), argv[1:]
+    if name == b"git-credential-cache--daemon":
+        args = [b"credential-cache--daemon"] + args
+    elif name != b"git":
+        return False
+    if args[:3] == [b"fsmonitor--daemon", b"run", b"--detach"]:
+        service = all(a.startswith(b"--ipc-threads=") and a.split(b"=", 1)[1].isdigit() for a in args[3:])
+    elif args[:1] == [b"credential-cache--daemon"]:
+        service = len(args) == 2 and os.path.isabs(args[1])
+    elif args[:2] == [b"maintenance", b"run"] or args[:1] == [b"gc"]:
+        flags = args[2:] if args[0] == b"maintenance" else args[1:]
+        service = b"--auto" in flags and all(
+            flag in (b"--auto", b"--quiet", b"--no-quiet", b"--detach") for flag in flags)
+    else:
+        return False
+    directory = next((e.split(b"=", 1)[1] for e in env if e.startswith(b"GIT_EXEC_PATH=")), b"")
+    if not service or not os.path.isabs(directory):
+        return False
+    try:
+        return os.path.samefile(image, os.path.join(directory, name))
+    except OSError:
+        return False
+
+
+def _git_housekeeping(pid, tag):
+    """Read only a Git candidate's arguments. Missing evidence always leaves the group busy."""
+    try:
+        if sys.platform == "darwin":
+            ctypes, lib, _ = _darwin_libproc()
+            buf = ctypes.create_string_buffer(4096)
+            if lib.proc_pidpath(pid, buf, len(buf)) <= 0:
+                return False
+            image = buf.value
+        else:
+            image = os.readlink(b"/proc/%d/exe" % pid)
+        if os.path.basename(image) not in (b"git", b"git-credential-cache--daemon"):
+            return False
+        if sys.platform == "darwin":
+            argv, env = _darwin_arguments(pid)
+        else:
+            with open("/proc/%d/cmdline" % pid, "rb") as fh:
+                argv = fh.read().rstrip(b"\0").split(b"\0")
+            env = _environment(pid)
+        return bool(env) and _git_service(image, argv, env, tag)
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 class Record(object):
@@ -343,11 +403,16 @@ def _write_state(record, table, owner, ended=False):
     try:
         import json
         outside = record.outside_provider_group(table)
+        # Preserve the full ownership record for teardown. Only a group in which
+        # every live member is a verified helper may be discounted by the app.
         groups = sorted({record.procs[pid][1] for pid in outside})
+        work = {record.procs[pid][1] for pid in outside if not _git_housekeeping(pid, record.tag)}
+        helpers = [group for group in groups if group not in work]
         tmp = "%s.%d.tmp" % (path, os.getpid())
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"provider": record.provider, "own_group": record.own_group, "owner": owner, "at": time.time(),
-                       "ended": ended, "outside_provider_group": outside, "outside_provider_groups": groups}, fh)
+                       "ended": ended, "git_helper_groups": helpers,
+                       "outside_provider_group": outside, "outside_provider_groups": groups}, fh)
         os.replace(tmp, path)
     except OSError:
         pass

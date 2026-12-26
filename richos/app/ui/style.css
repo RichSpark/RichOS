@@ -4986,6 +4986,7 @@ body:has(#talk-toggle[aria-pressed="true"]) .talk-icon-inline .talk-icon-bar {
 }
 
 .picker-item:hover,
+.picker-item[data-highlighted],
 .picker-item:focus-visible {
   background: var(--bg-selected);
   outline: none;
