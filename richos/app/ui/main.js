@@ -273,11 +273,11 @@ let companyQuestionWaits = false; // the launch's company question, held while h
 /// window is repainted, it is remembered. Chaining them costs the second press one round trip
 /// and buys an ordering that does not depend on how long either takes.
 let switchChain = Promise.resolve();
+let creatingChats = 0;
 function switchThreadInOrder(threadId) {
-  const next = switchChain.then(
-    () => Bridge.invoke("switch_thread", { threadId }),
-    () => Bridge.invoke("switch_thread", { threadId })
-  );
+  const args = creatingChats ? {threadId, duringCreation:true} : {threadId};
+  const activate = () => Bridge.invoke("switch_thread", args);
+  const next = switchChain.then(activate, activate);
   switchChain = next.then(
     () => {},
     () => {}
@@ -478,6 +478,7 @@ let activeThreadId = null;
 /// opening one (`send()`'s launch hold). Empty when none waits.
 let launchSendsHeld = [];
 let launchCreating = null;
+let draftActivationRevision = 0;
 let launchNeedsCompany = false;
 // One finite status for the private Bust a bug screen snapshot. No message,
 // file, company or conversation identifiers.
@@ -1490,6 +1491,7 @@ function showEntityView(entityId, mode) {
   // The old chat no longer owns the composer. Its ID must not reach the
   // first Send or the temporary conversation shown while creation waits.
   ++navTicket;
+  draftActivationRevision = activeContext?.binding_revision ?? navTree.active?.binding_revision ?? 0;
   activeThreadId = null;
   activeContext = null;
   refreshTechy("");
@@ -3055,19 +3057,24 @@ function visiblePendingSend() {
 // Only the company the picker returned (including its sole-company shortcut) or
 // an explicit New chat action can start this chat. Keep the launch composer
 // alive throughout creation so another Return joins the same ordered queue.
-async function startLaunchChat(entityId) {
+async function startLaunchChat(entityId, activationRevision) {
   const first = launchSendsHeld[0];
   const creation = { entityId, held: launchSendsHeld };
   launchCreating = creation;
   launchSendStatus = "creating chat";
   let id;
   try {
+    creatingChats++;
     id = await Bridge.invoke("create_thread_in", {
       entityId,
       title: provisionalTitle(first.text || first.files.names[0]),
+      // A later switch must win even if create acquires the native lock last.
+      activationRevision,
     });
   } catch (_) {
     // No verified destination. Never fall back to the active company.
+  } finally {
+    creatingChats--;
   }
   if (id) await refreshNavigation();
   const row = id && threadRow(id);
@@ -3094,12 +3101,6 @@ async function startLaunchChat(entityId) {
     const model = window.RichTimeline.createModel();
     window.RichTimeline.bind(model, entityId, id, row.binding_revision);
     const results = await Promise.all(creation.held.map(held => dispatchSend(model, id, held, true)));
-    // Both creation and native submission can activate their destination.
-    // Keep the later hand selection for the next launch too.
-    if (activeThreadId && activeThreadId !== id && threadRow(activeThreadId)?.entity_id) {
-      try { await switchThreadInOrder(activeThreadId); }
-      catch (_) { window.RichSettings.toast("I couldn't save your chat selection."); }
-    }
     return results[0];
   }
   launchCreating = null;
@@ -3273,7 +3274,7 @@ async function send(explicitText, opts) {
     scheduleRender();
     if (company) {
       parkViewStateNow();
-      return startLaunchChat(company);
+      return startLaunchChat(company, draftActivationRevision);
     }
     if (launchLanded && !launchCreating && entityPickerEl.hidden) startNewThreadFlow();
     return;
@@ -3378,10 +3379,9 @@ async function dispatchSend(sentModel, sentThreadId, { text, capture, pressed, f
     }
     if (queued) launchSendStatus = "sending";
     if (leaveLine) sendWaitingForAcceptance = { threadId: sentThreadId, leave: leaveLine };
-    await Bridge.invoke(
-      "send_message",
-      pressed ? { text, threadId: sentThreadId, pressed: true } : { text, threadId: sentThreadId, authorship: capture }
-    );
+    const message = pressed ? { text, threadId: sentThreadId, pressed: true } : { text, threadId: sentThreadId, authorship: capture };
+    if (queued && activeThreadId !== sentThreadId) message.background = true;
+    await Bridge.invoke("send_message", message);
     if (queued) launchSendStatus = "sent";
     if (authoredDrafts.get(sentThreadId)?.text === text) authoredDrafts.delete(sentThreadId);
     if (pressedTurnFailed()) return false;

@@ -661,15 +661,24 @@ async function main() {
         const invoke = RichBridge.invoke.bind(RichBridge);
         window.deliveries = [];
         window.commits = [];
+        window.answers = [];
         RichBridge.invoke = async (cmd, args, ...rest) => {
           if (cmd === "create_thread_in") {
+            // Native creation wins the lock. Its reply arrives after the switch.
+            window.revision = args.activationRevision;
+            if (!refused) window.createdId = await invoke(cmd, args, ...rest);
             await new Promise(resolve => { window.finishCreation = resolve; });
             if (refused) throw Error("creation refused");
-            return window.createdId = await invoke(cmd, args, ...rest);
+            return window.createdId;
           }
+          if (cmd === "switch_thread") window.switchedDuringCreation = args.duringCreation;
           if (cmd === "commit_attachments") window.commits.push(args.threadId);
           if (cmd === "send_message") {
             window.deliveries.push([args.threadId, args.text.split("\n")[0], args.authorship.authoredBytes]);
+            if (!args.background) await invoke("switch_thread", {threadId:args.threadId});
+            const answer = await invoke(cmd, args, ...rest);
+            await new Promise(resolve => window.answers.push(resolve));
+            return answer;
           }
           return invoke(cmd, args, ...rest);
         };
@@ -685,7 +694,15 @@ async function main() {
       await open(sc, "acme");
       await sc.waitForFunction(() => mainView === "conversation" && activeThreadId === "acme");
       await sc.fill("#input", "Unrelated");
-      await sc.evaluate(async () => { window.finishCreation(); await window.sending; });
+      await sc.evaluate(() => window.finishCreation());
+      if (!refused) {
+        await sc.waitForFunction(() => window.answers.length === 2);
+        const during = await sc.evaluate(async () => (await RichBridge.invoke("active_context")).thread_id);
+        assertEqual(during, "acme", "speech would be delivered to the other company while its turn runs");
+        await sc.evaluate(() => window.answers.forEach(resolve => resolve()));
+      }
+      await sc.evaluate(() => window.sending);
+      assertEqual(await sc.evaluate(() => [window.revision, window.switchedDuringCreation]), [1, true], "missing creation guard");
       const result = await sc.evaluate(async () => ({
         id: window.createdId, sent: window.deliveries, files: window.commits, shown: timelineModel.threadId, header: activeContext.thread_id,
         active: (await RichBridge.invoke("active_context")).thread_id, leaked: RichAttachments.hasItems()
