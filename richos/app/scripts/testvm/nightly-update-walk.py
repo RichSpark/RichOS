@@ -364,7 +364,8 @@ done
         started = relaunch(self.vm, None, {'RICHOS_ENGINE_DIR': ''})  # its own installed engine, as in open_app
         self.r.facts.update({'log': started['log'], 'pid_before': started['pid']})
         self.go_in()
-        self.kept_thread = self.thread
+        # Before the first question the only conversation is the one RichOS made with the company.
+        self.kept_thread = self.thread or next(r['thread_id'] for r in self.ledger_rows() if r.get('event') == 'ThreadCreated')
         self.open_kept()
         self.title = None  # RichOS names it after the first answer
 
