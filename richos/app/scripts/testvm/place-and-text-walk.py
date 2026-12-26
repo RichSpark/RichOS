@@ -60,7 +60,7 @@ def load(name, file):
 first = load('first_message_walk', 'first-message-walk.py')
 one, drop, first_send = first.one, first.drop, first.first_send
 live, conversation, adopt_walk = one.live, one.conversation, one.adopt_walk
-StepFailed, ERRORS = one.StepFailed, (*one.ERRORS, drop.rail.StepFailed)
+StepFailed, ERRORS = one.StepFailed, (*one.ERRORS, drop.rail.StepFailed, StopIteration)
 STEPS = ['chats', 'search', 'restart', 'files', 'end', 'message', 'beta', 'pages', 'race', 'reply']
 HALF, NEW = 'Half a thought about the harbor lamps', 'A new chat begun and left'
 HALF_BETA = 'Half a thought about the packing list'
@@ -332,8 +332,13 @@ class PlaceWalk(first.FirstMessageWalk):
         self.new_in('Beta')
         for n in range(count):
             self.told(self.long(about) if count > 1 else about)
-        time.sleep(4)
-        return self.heading()
+        end, title = time.monotonic() + 20, None  # RichOS names it after the first answer
+        while (now := self.heading()) != title or now in (about, 'New chat'):
+            if time.monotonic() > end:
+                break
+            title = now
+            time.sleep(3)
+        return now
 
     def leave_at_once(self, text, to, delay, more=''):
         """TEXT typed, sent and the row at TO clicked DELAY seconds after Return, in one guest command; pictures are kept in the guest."""
