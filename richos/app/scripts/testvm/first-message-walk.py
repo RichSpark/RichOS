@@ -25,7 +25,7 @@ With two companies (a second one, Beta, is added before the first of these) noth
 so RichOS must ask "Which company is this work in?" and typing must neither answer it nor lose a word:
   ask-now    a message typed and sent at once, 0.6 s after the home screen is left: nothing may be received before he chose
   ask-look   the question is waited for and then a few words are typed: it must stay, and the words must be in the box
-  ask-plain  the question is answered with the arrow down and Return before anything is typed; the message then typed must
+  ask-plain  the question is answered with the arrow down, which selects the first company, once more and Return before anything is typed; the message then typed must
              go to Beta. Started again, a real click on Beta must do the same, and Escape must close the question
   ask-click  a message sent before the start is over: the home screen is left with Return, blindly, a little earlier or
              later at each try (at most 12) until the question comes with the message waiting. More is typed, then a real
@@ -357,9 +357,11 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
             if how == 'click':
                 self.pressed(self.arm([self.option_beta()], 'now'))
             else:
-                for key in ('125', '36 --char 0d') if how == 'keys' else ('53 --char 1b',):
+                for n, key in enumerate(('125', '125', '36 --char 0d') if how == 'keys' else ('53 --char 1b',), 1):
                     guest(self.vm, HID + key + ' >/dev/null')
                     time.sleep(0.4)
+                    if key == '125':  # which company wears the selection now
+                        self.shot('%s-down-%d.png' % (name, n))
             time.sleep(1.5)
             self.shot('%s-%s.png' % (name, how))
             text = self.sum()
