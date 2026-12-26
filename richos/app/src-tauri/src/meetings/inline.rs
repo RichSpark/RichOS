@@ -115,10 +115,10 @@ pub fn meeting_question_send(
     check(&m, started_at, &company, &thread)?;
     let rows = crate::send_message(
         app.clone(),
-        state,
         app.state(),
         text.into(),
         thread.clone(),
+        None,
         None,
         None,
     )?;
@@ -165,10 +165,10 @@ pub fn meeting_blindside(
     let rows = crate::send_message(
         app.clone(),
         app.state(),
-        app.state(),
         text.clone(),
         thread.clone(),
         Some(true),
+        None,
         None,
     )?;
     check()?;

@@ -1598,18 +1598,20 @@ fn tell_the_phone_the_threads(app: &AppHandle) {
 }
 
 #[richos_command::command]
-fn switch_thread(app: tauri::AppHandle, state: State<AppState>, thread_id: String) -> Result<(), String> {
-    switch_thread_in(&state.spine, &state.reader, &state.control, &thread_id)?;
+fn switch_thread(app: tauri::AppHandle, state: State<AppState>, thread_id: String, during_creation: Option<bool>) -> Result<(), String> {
+    switch_thread_in(&state.spine, &state.reader, &state.control, &thread_id, during_creation == Some(true))?;
     richfiles_integration::active_git_chat_changed(&app);
     Ok(())
 }
 
 fn switch_thread_in(spine: &Mutex<Spine>, reader: &SpineReader, control: &TurnControl,
-    thread_id: &str) -> Result<(), String> {
+    thread_id: &str, during_creation: bool) -> Result<(), String> {
     // Startup is already preparing this exact active conversation independently.
     // Reopening it is a read, not another switch. Let the window paint while preparation
     // runs. A different thread takes only the short state-switching lock.
-    if control.for_thread(thread_id).front_desk_priming().is_some()
+    // A switch during creation must advance the revision even on the
+    // priming chat, so a late create cannot take the selection back.
+    if !during_creation && control.for_thread(thread_id).front_desk_priming().is_some()
         && reader.snapshot().active_thread() == Some(thread_id) {
         return Ok(());
     }
@@ -1995,7 +1997,6 @@ fn hold_the_spine<'a>(
 #[richos_command::command]
 fn send_message(
     app: AppHandle,
-    state: State<AppState>,
     // **THE PHONE, INJECTED RATHER THAN REACHED FOR.** It is managed unconditionally at boot
     // (`app.manage(phone_runtime)`) and is inert until a phone is paired, so this costs a Mac
     // with no phone nothing at all.
@@ -2008,7 +2009,9 @@ fn send_message(
     // his phone before the spine is free.
     pressed: Option<bool>,
     authorship: Option<richos_core::swearmeter::Authorship>,
+    background: Option<bool>,
 ) -> Result<Vec<Message>, String> {
+    let state = app.state::<AppState>();
     let pressed = pressed == Some(true);
     let authorship = authorship.unwrap_or_else(|| richos_core::swearmeter::Authorship::all(&text));
     // ===================================================================================
@@ -2201,6 +2204,12 @@ fn send_message(
                 e.to_string(),
             )
         })?;
+    } else if background == Some(true) {
+        // The intake path above already uses the record's binding. Do the
+        // same on direct submission without ever selecting the other chat.
+        spine
+            .submit_background_prompt(&thread_id, &text, pressed, authorship)
+            .map_err(|e| refused_send("the spine refused the prompt", e.to_string()))?;
     } else if pressed {
         spine
             .submit_pressed_prompt_to(&thread_id, &text)
@@ -6868,7 +6877,7 @@ fn prepare_new_chat(app: AppHandle, state: State<AppState>, entity_id: String,
 /// §3.3: *"no pre-created thread record until the CEO sends the first message"* — so the
 /// UI holds a draft with no record and calls this on first send, not on picker open.
 #[richos_command::command]
-fn create_thread_in(app: AppHandle, state: State<AppState>, entity_id: String, title: String) -> Result<String, String> {
+fn create_thread_in(app: AppHandle, state: State<AppState>, entity_id: String, title: String, activation_revision: Option<u64>) -> Result<String, String> {
     let entity = EntityId::parse(entity_id.trim()).map_err(|e| e.to_string())?;
     let title = if title.trim().is_empty() { "New thread".to_string() } else { title.trim().to_string() };
     {
@@ -6877,10 +6886,7 @@ fn create_thread_in(app: AppHandle, state: State<AppState>, entity_id: String, t
         // thread the id the spare was already scoped to and files the spare as its desk, primed.
         // `get_timeline` -> `ready_the_front_desk` then finds nothing left to do, which is the
         // whole of the saving (CEO §55).
-        let id = spine.create_thread(&title, &entity).map_err(|e| e.to_string())?;
-        // Activate it: `Spine::create_thread` only auto-activates when nothing is active, and
-        // a thread the CEO just started must become the scope every subsequent send runs under.
-        spine.switch_thread(&id).map_err(|e| e.to_string())?;
+        let id = create_for_composer(&mut spine, &title, &entity, activation_revision)?;
         // THE LOCK IS RELEASED BEFORE THE NEXT SPARE IS ASKED FOR, and the scope block is what
         // guarantees it: the spare's priming is a model turn, and starting one while this
         // command still held the mutex would put it in front of the `send_message` that is
@@ -6890,6 +6896,17 @@ fn create_thread_in(app: AppHandle, state: State<AppState>, entity_id: String, t
         ready_a_spare_front_desk(&app, entity);
         Ok(id)
     }
+}
+
+// Compare while holding the same lock as switch_thread. Even a switch
+// back to the same conversation gives it a new binding revision.
+fn create_for_composer(spine: &mut Spine, title: &str, entity: &EntityId, revision: Option<u64>) -> Result<String, String> {
+    let selected = spine.active_binding().map_or(0, |b| b.binding_revision());
+    let id = spine.create_thread(title, entity).map_err(|e| e.to_string())?;
+    if revision.is_none_or(|expected| expected == selected) {
+        spine.switch_thread(&id).map_err(|e| e.to_string())?;
+    }
+    Ok(id)
 }
 
 // ---- WHICH COMPANY THIS COPY OF RICH WORKS FOR (slice 4) ------------------------------

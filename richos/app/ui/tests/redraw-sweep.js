@@ -264,7 +264,7 @@ function collect() {
 async function sweep(page) {
   const count = await page.evaluate(collect);
   const problems = [];
-  let checked = 0, covered = 0, listeners = 0, pills = 0, uploads = 0;
+  let meter = false, checked = 0, covered = 0, listeners = 0, pills = 0, uploads = 0;
   for (let i=0; i<count; i++) {
     const point = await page.evaluate(async i => {
       const {el, selector} = targets[i];
@@ -283,7 +283,11 @@ async function sweep(page) {
       for (const spot of spots) {
         const r = spot.getBoundingClientRect();
         if (!r.width || !r.height) continue;
-        for (const dy of [0.5,0.15,0.85,0.02,0.98]) for (const dx of [0.5,0.2,0.8,0.02,0.98]) {
+        // The previous release can refit the header during mouse.move. A
+        // gap between figures can then land on text that paintReadouts
+        // replaces, cancelling WebKit's click. Stay above or below the digits.
+        const heights = target.id === "ctx-meter" ? [0.15,0.85] : [0.5,0.15,0.85,0.02,0.98];
+        for (const dy of heights) for (const dx of [0.5,0.2,0.8,0.02,0.98]) {
           const x = Math.floor(r.left+r.width*dx), y = Math.floor(r.top+r.height*dy);
           const hit = document.elementFromPoint(x,y);
           if (!spot.contains(hit) || (directOnly(target) && hit !== target)) continue;
@@ -291,7 +295,7 @@ async function sweep(page) {
           while (owner !== target && !ownsPress(owner)) owner = owner.parentElement;
           if (owner !== target) continue;
           window.probe = {target, selector, clicks:0, pill:spot === pill};
-          return {x,y,max:target.matches('.ef-step[data-l="max"]')};
+          return {x,y,context:target.id === "ctx-meter",max:target.matches('.ef-step[data-l="max"]')};
         }
       }
     }, i);
@@ -328,6 +332,9 @@ async function sweep(page) {
         probe.measure = () => {
           const {target,rect} = probe;
           const r = target.getBoundingClientRect();
+          if (target.id === "ctx-meter" && !target.querySelector("#ctx-card")?.getClientRects().length) {
+            probe.error ||= "context card closed on hover";
+          }
           if (!target.isConnected) probe.error = "detached";
           else if (r.x !== rect.x || r.y !== rect.y || r.width !== rect.width || r.height !== rect.height) {
             probe.error ||= "moved " + [r.x-rect.x,r.y-rect.y,r.width-rect.width,r.height-rect.height].join(",");
@@ -347,13 +354,14 @@ async function sweep(page) {
       await page.keyboard.press("Escape");
       await page.waitForSelector(".efw",{state:"hidden"});
     }
+    if (point.context) meter = true;
     if (listener) listeners++;
     if (pill) pills++;
     if (upload) uploads++;
     checked++;
     if (failure) problems.push(failure);
   }
-  return {checked,covered,listeners,pills,uploads,problems};
+  return {meter,checked,covered,listeners,pills,uploads,problems};
 }
 
 async function main() {
@@ -382,6 +390,7 @@ async function main() {
         for (const id of await panelsOnScreen(p,[...panels])) panels.delete(id);
         const result = await sweep(p);
         console.log("PRESS",state.name,JSON.stringify(result));
+        if (state.name === "meters") assert(result.meter, "press and hover the context meter");
         if (state.name === "user-file-cards") assert(result.uploads === 2, "press the attachment and Show in Finder");
         if (state.name === "file-cards") assert(result.pills === 2, "press both file pills during a step and band finish");
         assert(result.checked || state.holdSplash,"no reachable controls");

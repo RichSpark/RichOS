@@ -2265,6 +2265,15 @@ impl Spine {
         self.submit_prompt_inner(text, Source::Text, None, false, Some(authorship))
     }
 
+    /// A Send already addressed to a chat the user has since left. As in
+    /// drain_intake, use its own binding and leave the speech target alone.
+    pub fn submit_background_prompt(
+        &mut self, thread_id: &str, text: &str, pressed: bool, authorship: crate::swearmeter::Authorship,
+    ) -> Result<String, SpineError> {
+        let binding = self.fence_binding(thread_id)?;
+        self.submit_bound_prompt(binding, text, Source::Text, None, pressed, Some(authorship))
+    }
+
     pub fn keep_intake_channel(&mut self, keep: bool) {
         self.keep_intake_channel = keep;
     }
@@ -2314,6 +2323,13 @@ impl Spine {
         authorship: Option<crate::swearmeter::Authorship>,
     ) -> Result<String, SpineError> {
         let binding = self.ensure_active_thread()?;
+        self.submit_bound_prompt(binding, text, source, rich_audible, pressed, authorship)
+    }
+
+    fn submit_bound_prompt(
+        &mut self, binding: ThreadBinding, text: &str, source: Source, rich_audible: Option<bool>,
+        pressed: bool, authorship: Option<crate::swearmeter::Authorship>,
+    ) -> Result<String, SpineError> {
         let intake_id = self.control.take_input_order();
         let turn_id = if pressed {
             self.accept_pressed_prompt(&binding, text, intake_id)?

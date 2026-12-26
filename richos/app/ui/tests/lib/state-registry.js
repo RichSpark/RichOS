@@ -651,6 +651,20 @@ module.exports = [
     why: "Only reachable with a live turn, which is exactly when syncComposerMode shows Stop.",
   },
   {
+    s: "Your messages were not sent. Open New chat in",
+    c: "ACTIONABLE",
+    control: "#rail-new-thread",
+    fixture: null,
+    why: "The company draft is back under New chat. restart-scope.js opens that menu and verifies the words and files.",
+  },
+  {
+    s: "Your message was not sent. Open the new chat and press Send to try again.",
+    c: "ACTIONABLE",
+    control: ".nav-thread",
+    fixture: null,
+    why: "Open the new chat from the rail to edit or resend its saved draft.",
+  },
+  {
     s: "I couldn't start that thread just now. Your words are still in the box below. Press Send to try again.",
     c: "ACTIONABLE",
     control: "#send",
