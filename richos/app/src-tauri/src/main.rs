@@ -10084,6 +10084,11 @@ mod navigation_tests {
         assert!(!show_haiku_title(&nav, BOUND_ID, "Something else"));
         assert_eq!(shown(&nav, BOUND_ID), "My plan");
 
+        // Pick the renamed chat as the destination for a RichGlance screenshot.
+        let list = glance_chat::chat_list(&*reader.snapshot(), nav.lock().unwrap().state());
+        let choice = list["chats"].as_array().unwrap().iter().find(|c| c["id"] == BOUND_ID).unwrap();
+        assert_eq!(choice["title"], shown(&nav, BOUND_ID), "RichGlance must match the sidebar");
+
         // He named it before Haiku answered: Haiku's title is never kept for it.
         nav.lock().unwrap().rename_thread(UNBOUND_ID, "Old notes").unwrap();
         assert!(!show_haiku_title(&nav, UNBOUND_ID, "General discussion"));
