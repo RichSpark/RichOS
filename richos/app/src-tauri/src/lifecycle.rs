@@ -193,6 +193,8 @@ fn window_close_excerpt(mut log: std::fs::File) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registered {
     pub running: usize,
+    /// A turn or pending input can belong to an assignment already counted above.
+    pub conversation_busy: bool,
     pub awaiting_you: usize,
     /// `false` when the register could not be read at all. **Never collapsed into zero.**
     pub readable: bool,
@@ -205,13 +207,13 @@ pub struct Registered {
 
 impl Registered {
     pub fn nothing() -> Self {
-        Registered { running: 0, awaiting_you: 0, readable: true, commands: Default::default() }
+        Registered { running: 0, conversation_busy: false, awaiting_you: 0, readable: true, commands: Default::default() }
     }
     /// Is there anything this app would be destroying by going away? An unreadable register
     /// answers `true`, which is the standing rule everywhere else in this system: what
     /// cannot be witnessed counts as work, never as zero (`app_workers.rs:33-47`).
     pub fn anything(&self) -> bool {
-        !self.readable || self.running > 0 || self.awaiting_you > 0
+        !self.readable || self.conversation_busy || self.running > 0 || self.awaiting_you > 0
             || self.commands.running > 0 || self.commands.unreadable > 0
     }
 }
@@ -306,6 +308,8 @@ pub fn quit_question(registered: &Registered) -> String {
             "{running} {} still running in the background",
             if running == 1 { "assignment" } else { "assignments" }
         ));
+    } else if registered.conversation_busy {
+        what.push_str("work in progress");
     }
     if waiting > 0 {
         if !what.is_empty() {
@@ -439,7 +443,7 @@ mod tests {
     }
 
     fn some_work() -> Registered {
-        Registered { running: 1, awaiting_you: 0, readable: true, commands: Default::default() }
+        Registered { running: 1, awaiting_you: 0, ..Registered::nothing() }
     }
 
     fn lease_with_git_helper(other_work: bool) -> richos_core::lease_commands::CommandsReading {
@@ -504,11 +508,11 @@ mod tests {
     fn every_allowed_exit_has_exactly_one_reason_and_no_other_decision_has_any() {
         let registers = [
             Registered::nothing(),
-            Registered { running: 1, awaiting_you: 0, readable: true, commands: Default::default() },
-            Registered { running: 0, awaiting_you: 1, readable: true, commands: Default::default() },
-            Registered { running: 2, awaiting_you: 3, readable: true, commands: Default::default() },
-            Registered { running: 0, awaiting_you: 0, readable: false, commands: Default::default() },
-            Registered { running: 1, awaiting_you: 1, readable: false, commands: Default::default() },
+            Registered { running: 1, awaiting_you: 0, ..Registered::nothing() },
+            Registered { running: 0, awaiting_you: 1, ..Registered::nothing() },
+            Registered { running: 2, awaiting_you: 3, ..Registered::nothing() },
+            Registered { running: 0, awaiting_you: 0, readable: false, ..Registered::nothing() },
+            Registered { running: 1, awaiting_you: 1, readable: false, ..Registered::nothing() },
             // A command Rich started, and a lease whose commands cannot be read (reap gap C5).
             Registered { commands: richos_core::lease_commands::CommandsReading { running: 1, unreadable: 0 }, ..Registered::nothing() },
             Registered { commands: richos_core::lease_commands::CommandsReading { running: 0, unreadable: 1 }, ..Registered::nothing() },
@@ -586,7 +590,7 @@ mod tests {
         // An assignment waiting for HIM also keeps it alive — §7.8 says so outright: he
         // comes back to a running app rather than to a relaunch.
         assert_eq!(
-            decide(&request(false, Registered { running: 0, awaiting_you: 1, readable: true, commands: Default::default() })),
+            decide(&request(false, Registered { running: 0, awaiting_you: 1, ..Registered::nothing() })),
             ExitDecision::StayResident
         );
         // NOTHING registered: exactly today's behavior, which §2.4 requires by name —
@@ -598,7 +602,7 @@ mod tests {
     /// gate keeps, and the positive control beside it.
     #[test]
     fn an_unreadable_register_is_treated_as_work_rather_than_as_nothing() {
-        let unreadable = Registered { running: 0, awaiting_you: 0, readable: false, commands: Default::default() };
+        let unreadable = Registered { running: 0, awaiting_you: 0, readable: false, ..Registered::nothing() };
         assert!(unreadable.anything());
         assert_eq!(decide(&request(false, unreadable.clone())), ExitDecision::StayResident);
         // Positive control: the same zeros, readable, quit.
@@ -641,10 +645,10 @@ mod tests {
         assert!(one.contains("You have 1 assignment still running in the background."), "{one}");
         assert!(one.contains("Everything it has done so far is kept"), "{one}");
         assert!(one.contains("nothing is landed"), "{one}");
-        let many = quit_question(&Registered { running: 2, awaiting_you: 3, readable: true, commands: Default::default() });
+        let many = quit_question(&Registered { running: 2, awaiting_you: 3, ..Registered::nothing() });
         assert!(many.contains("2 assignments still running in the background"), "{many}");
         assert!(many.contains("3 assignments waiting for you to approve them"), "{many}");
-        let waiting_one = quit_question(&Registered { running: 0, awaiting_you: 1, readable: true, commands: Default::default() });
+        let waiting_one = quit_question(&Registered { running: 0, awaiting_you: 1, ..Registered::nothing() });
         assert!(waiting_one.contains("You have 1 assignment waiting for you to approve it."), "{waiting_one}");
         // Nothing technical reaches him.
         for word in ["lease", "session", "process", "assignment id", "obligation"] {
