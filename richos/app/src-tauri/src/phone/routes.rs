@@ -107,6 +107,16 @@ impl Outcome {
     }
 }
 
+/// Pairing, hello and live updates all use this same list entry. A held call or
+/// an unbound chat has no company. Older clients read just the id and title.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PhoneThread {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company: Option<String>,
+}
+
 /// What the phone was accepted as having said.
 pub struct Accepted {
     pub message_id: String,
@@ -170,8 +180,8 @@ pub trait Bridge: Send + Sync {
     /// The thread the phone should be looking at, and what it is called.
     fn current_thread(&self) -> Option<(String, String)>;
 
-    /// Every thread, for the phone's picker. `(id, title)`.
-    fn threads(&self) -> Vec<(String, String)>;
+    /// Every thread, for the phone's picker and share sheet.
+    fn threads(&self) -> Vec<PhoneThread>;
 }
 
 /// **THE HANDLE A REQUEST HANDLER DOES NOT OTHERWISE HAVE — the one that ends the channel it is
@@ -580,12 +590,7 @@ fn complete_pairing(channel: &Channel, body: &Value, code: &str) -> Outcome {
     let offer = channel.api_base.current();
     channel.api_base.mark_told(offer.clone());
     let (thread_id, thread_title) = channel.bridge.current_thread().unwrap_or_default();
-    let threads: Vec<Value> = channel
-        .bridge
-        .threads()
-        .into_iter()
-        .map(|(id, title)| json!({ "id": id, "title": title }))
-        .collect();
+    let threads = channel.bridge.threads();
     Outcome::Json {
         status: 200,
         body: json!({
@@ -788,7 +793,7 @@ fn voice_message(channel: &Channel, request: &Incoming) -> Outcome {
     }
     let Some(client) = query_value(&request.query,"client_id").and_then(|v| percent_decode_component(v).ok()) else { return Outcome::NotFound };
     let Some(thread) = query_value(&request.query,"thread_id").and_then(|v| percent_decode_component(v).ok()) else { return Outcome::NotFound };
-    if client.is_empty() || client.len()>128 || !channel.bridge.threads().iter().any(|(id,_)| *id == thread) { return Outcome::NotFound; }
+    if client.is_empty() || client.len()>128 || !channel.bridge.threads().iter().any(|t| t.id == thread) { return Outcome::NotFound; }
     let duration_ms = match super::voice::validate(&request.body) {
         Ok(samples) => super::voice_notes::duration_ms(samples.len()),
         Err(message) => return refuse(422,&message),
@@ -868,7 +873,7 @@ fn attachment_upload(channel: &Channel, request: &Incoming) -> Outcome {
 fn attachments_message(channel: &Channel, request: &Incoming, body: &Value, client_id: &str) -> Outcome {
     use super::attachments::{describe, valid_id, MAX_FILES_PER_MESSAGE};
     let Some(thread) = body.get("thread_id").and_then(Value::as_str) else { return Outcome::NotFound };
-    if !channel.bridge.threads().iter().any(|(id, _)| id == thread) { return Outcome::NotFound; }
+    if !channel.bridge.threads().iter().any(|t| t.id == thread) { return Outcome::NotFound; }
     let text = match body.get("text") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(t)) => t.trim().to_string(),
@@ -1018,12 +1023,7 @@ fn hello_frame(channel: &Channel, thread_id: &str) -> Result<Frame, ()> {
     })?;
     let offer = channel.api_base.current();
     channel.api_base.mark_told(offer.clone());
-    let threads: Vec<Value> = channel
-        .bridge
-        .threads()
-        .into_iter()
-        .map(|(id, title)| json!({ "id": id, "title": title }))
-        .collect();
+    let threads = channel.bridge.threads();
     let data = json!({
         "challenge": challenge,
         "api_base": offer.as_ref().map(|o| o.api_base.clone()),
@@ -1348,8 +1348,8 @@ mod tests {
         fn current_thread(&self) -> Option<(String, String)> {
             Some(("thr_5c1e".into(), "the proposal".into()))
         }
-        fn threads(&self) -> Vec<(String, String)> {
-            vec![("thr_5c1e".into(), "the proposal".into())]
+        fn threads(&self) -> Vec<PhoneThread> {
+            vec![PhoneThread { id: "thr_5c1e".into(), title: "the proposal".into(), company: Some("Harbor Analytics".into()) }]
         }
     }
 
@@ -1782,6 +1782,7 @@ mod tests {
                 assert!(v.get("ca_fingerprint_words").is_none(), "the Mac sent words");
                 assert!(!v["challenge"].as_str().unwrap().is_empty());
                 assert_eq!(v["threads"][0]["id"], "thr_5c1e");
+                assert_eq!(v["threads"][0]["company"], "Harbor Analytics");
                 // Nothing about the conversation travels in a pair response.
                 assert!(v.get("messages").is_none());
                 assert!(v.get("timeline").is_none());
@@ -2065,6 +2066,7 @@ mod tests {
                 // The Oxford comma setting, his default off (CEO, 2026-10-19).
                 assert_eq!(data["oxford_comma"], false);
                 assert_eq!(data["threads"][0]["title"], "the proposal");
+                assert_eq!(data["threads"][0]["company"], "Harbor Analytics");
                 assert_eq!(data["messages"].as_array().unwrap().len(), 4);
                 assert_eq!(data["messages"][0]["cursor"], 1);
                 assert_eq!(data["messages"][3]["cursor"], 4);
@@ -2623,7 +2625,7 @@ mod tests {
             Ok(json!({"items":[item("t7:user","jam","said at the desk",1),item("t8:user","text","typed",2),item("t9:user","text","A spoken request",3)]}))
         }
         fn current_thread(&self) -> Option<(String, String)> { Some(("thr_5c1e".into(), "the proposal".into())) }
-        fn threads(&self) -> Vec<(String, String)> { vec![("thr_5c1e".into(), "the proposal".into())] }
+        fn threads(&self) -> Vec<PhoneThread> { vec![PhoneThread { id: "thr_5c1e".into(), title: "the proposal".into(), company: Some("Harbor Analytics".into()) }] }
     }
 
     /// A bridge over a real `rich_files` record: one turn in which Rich attached a PDF before he
@@ -2644,7 +2646,7 @@ mod tests {
             Ok(json!({"items": items}))
         }
         fn current_thread(&self) -> Option<(String, String)> { Some(("thr_5c1e".into(), "the proposal".into())) }
-        fn threads(&self) -> Vec<(String, String)> { vec![("thr_5c1e".into(), "the proposal".into())] }
+        fn threads(&self) -> Vec<PhoneThread> { vec![PhoneThread { id: "thr_5c1e".into(), title: "the proposal".into(), company: Some("Harbor Analytics".into()) }] }
     }
 
     /// **A FILE RICH ATTACHED REACHES THE PHONE** (round 36 screen 3): a `file` row under his

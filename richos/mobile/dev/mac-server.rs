@@ -9,7 +9,7 @@ use crate::phone::{
     device::DeviceDesk,
     listen::{tls_config, Listener},
     names::LocalNames,
-    routes::{Accepted, Bridge, Channel, StopSwitch},
+    routes::{Accepted, Bridge, Channel, PhoneThread, StopSwitch},
     stream::{PhoneHub, PhoneLiveEmitter},
 };
 use richos_core::{
@@ -112,8 +112,9 @@ impl Bridge for IsolatedBridge {
     fn current_thread(&self) -> Option<(String, String)> {
         Some((self.thread.clone(), "Isolated mobile check".into()))
     }
-    fn threads(&self) -> Vec<(String, String)> {
-        vec![self.current_thread().unwrap()]
+    fn threads(&self) -> Vec<PhoneThread> {
+        let (id, title) = self.current_thread().unwrap();
+        vec![PhoneThread { id, title, company: None }]
     }
 }
 

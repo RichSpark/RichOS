@@ -28,7 +28,8 @@
 //! second source of truth, and never something the phone can disagree with the Mac about for
 //! longer than one turn.
 
-use super::routes::{Accepted, Bridge};
+use super::routes::{Accepted, Bridge, PhoneThread};
+use richos_core::entity::{EntityId, EntityRegistry};
 use crate::timeline_view::timeline_payload;
 use crate::AppState;
 use richos_core::read_view::SpineView;
@@ -49,7 +50,7 @@ pub struct PhoneBridge {
 #[derive(Default)]
 struct Cache {
     payloads: HashMap<String, Value>,
-    threads: Vec<(String, String)>,
+    threads: Vec<PhoneThread>,
     active: Option<String>,
 }
 
@@ -69,8 +70,8 @@ impl PhoneBridge {
     pub fn refresh(&self) {
         let state = self.app.state::<AppState>();
         let Ok(spine) = state.spine.try_lock() else { return };
-        let threads = with_held_calls(titled(spine.threads(), state.nav.lock().unwrap().state()));
-        let active = spine.active_thread().map(|s| s.to_string()).or_else(|| threads.first().map(|t| t.0.clone()));
+        let threads = with_held_calls(titled(spine.threads(), spine.entity_registry(), state.nav.lock().unwrap().state()));
+        let active = spine.active_thread().map(|s| s.to_string()).or_else(|| threads.first().map(|t| t.id.clone()));
         let mut payloads = HashMap::new();
         if let Some(id) = active.as_deref() {
             if let Ok(payload) = timeline_payload(&*spine, id) {
@@ -90,9 +91,10 @@ impl PhoneBridge {
     /// picker until opened, because this list was read only at construction and after a turn).
     /// Read from the reader's snapshot, which needs no spine lock, so a running turn cannot
     /// leave it stale; returned for [`super::PhoneRuntime::threads_changed`] to send.
-    pub fn threads_changed(&self) -> Vec<(String, String)> {
+    pub fn threads_changed(&self) -> Vec<PhoneThread> {
         let state = self.app.state::<AppState>();
-        let threads = with_held_calls(titled(state.reader.snapshot().threads(), state.nav.lock().unwrap().state()));
+        let view = state.reader.snapshot();
+        let threads = with_held_calls(titled(view.threads(), view.entity_registry(), state.nav.lock().unwrap().state()));
         self.cache.lock().unwrap().threads = threads.clone();
         threads
     }
@@ -101,23 +103,30 @@ impl PhoneBridge {
 /// The phone's list also holds each held call whose company question is open (`call:<id>`, its
 /// meeting's title): a held call is in no conversation, and the question must reach the phone
 /// like every other card (design round 146).
-fn with_held_calls(mut threads: Vec<(String, String)>) -> Vec<(String, String)> {
-    threads.extend(crate::call_filing_host::instance().map(|f| f.phone_threads()).unwrap_or_default());
+fn with_held_calls(mut threads: Vec<PhoneThread>) -> Vec<PhoneThread> {
+    if let Some(host) = crate::call_filing_host::instance() {
+        threads.extend(host.phone_threads().into_iter().map(|(id, title)| PhoneThread { id, title, company: None }));
+    }
     threads
 }
 
-/// `(id, title)` per conversation, with the title the Mac's rail shows
+/// Each conversation names its own company and uses the title the Mac's rail shows
 /// (`nav::NavState::display_title`): the CEO's rename where he made one, then the title Haiku
 /// wrote from the first message, the ledger's title otherwise.
 pub(crate) fn titled(
     threads: Vec<richos_core::thread::ThreadSummary>,
+    registry: &EntityRegistry,
     nav: &crate::nav::NavState,
-) -> Vec<(String, String)> {
+) -> Vec<PhoneThread> {
     threads
         .into_iter()
         .map(|t| {
             let title = nav.display_title(&t.id, &t.title);
-            (t.id, title)
+            let company = t.entity_id.as_deref()
+                .and_then(|id| EntityId::parse(id).ok())
+                .and_then(|id| registry.get(&id))
+                .map(|entity| entity.display_name.clone());
+            PhoneThread { id: t.id, title, company }
         })
         .collect()
 }
@@ -219,13 +228,13 @@ impl Bridge for PhoneBridge {
         let title = self
             .shown(threads)
             .into_iter()
-            .find(|(known, _)| *known == id)
-            .map(|(_, t)| t)
+            .find(|t| t.id == id)
+            .map(|t| t.title)
             .unwrap_or_else(|| "Rich".to_string());
         Some((id, title))
     }
 
-    fn threads(&self) -> Vec<(String, String)> {
+    fn threads(&self) -> Vec<PhoneThread> {
         let threads = self.cache.lock().unwrap().threads.clone();
         self.shown(threads)
     }
@@ -236,12 +245,12 @@ impl PhoneBridge {
     /// cache was filled: his own rename, then the title Haiku wrote from the first message
     /// (`nav::NavState::display_title`). So a conversation is called the same thing on both,
     /// and a title Haiku wrote after the last turn is on the phone's next list.
-    fn shown(&self, threads: Vec<(String, String)>) -> Vec<(String, String)> {
+    fn shown(&self, threads: Vec<PhoneThread>) -> Vec<PhoneThread> {
         let state = self.app.state::<AppState>();
         let Ok(nav) = state.nav.lock() else { return threads };
-        threads.into_iter().map(|(id, title)| {
-            let shown = nav.state().display_title(&id, &title);
-            (id, shown)
+        threads.into_iter().map(|mut thread| {
+            thread.title = nav.state().display_title(&thread.id, &thread.title);
+            thread
         }).collect()
     }
 }
@@ -328,7 +337,8 @@ mod tests {
         let mut nav = crate::nav::NavState::default();
         nav.renamed_threads.insert("thr_b".to_string(), "Welcome email".to_string());
         assert_eq!(
-            titled(vec![summary("thr_a", "Onboarding"), summary("thr_b", "New thread")], &nav),
+            titled(vec![summary("thr_a", "Onboarding"), summary("thr_b", "New thread")], &Default::default(), &nav)
+                .into_iter().map(|t| (t.id, t.title)).collect::<Vec<_>>(),
             vec![("thr_a".to_string(), "Onboarding".to_string()), ("thr_b".to_string(), "Welcome email".to_string())]
         );
     }
