@@ -697,3 +697,6 @@
 [richos] ECS reply already given: prior delivery recorded
 # Only after Send when the private original-location record cannot be saved.
 [richos] attachment origins unavailable, using saved copies
+# A running turn reached a provider limit and checked another account.
+[richos] quota check notice: {}
+[richos] quota limit check: account={} received={} unread={}

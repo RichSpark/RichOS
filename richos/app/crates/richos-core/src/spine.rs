@@ -291,7 +291,11 @@ impl StuReport {
     }
 }
 
+enum LimitRetry { Model, Account, Credits }
+
 struct Delivery {
+    limit_retry: Option<LimitRetry>,
+    limit_notices: Vec<String>,
     report: Option<Box<StuReport>>,
     connection:Option<ConnectionPlan>,
     retry_wait:Option<(std::time::Duration,std::sync::Arc<dyn crate::upstream::RetryClock>)>,
@@ -313,6 +317,27 @@ struct Delivery {
     account:Option<String>,
     model:Option<crate::config::ModelChoice>,
     reply_linked: bool,
+}
+
+impl Delivery {
+    /// The account probe can wait for Claude. Do that on this conversation's
+    /// delivery worker, before taking the shared spine to finish the turn.
+    fn check_limit(&mut self, result: &Result<String, CognitionError>) {
+        let Err(error) = result else { return };
+        let Some(limit) = crate::claude_accounts::UsageLimit::from_error(&error.to_string()) else { return };
+        let (Some(plan), Some(account)) = (&self.connection, self.account.as_deref()) else { return };
+        if self.persist_err.is_some() || plan.control.stop_claim_for(&self.turn_id).is_some() { return; }
+        let Some(quota) = plan.factory.as_ref().and_then(|factory| factory.quota()) else { return };
+        if quota.fable_limit_reached(account, self.model, limit) {
+            self.limit_retry = Some(LimitRetry::Model);
+        } else if quota.recover_limit(self.binding.thread_id(), account, limit.resets_at, |line| {
+            self.limit_notices.push(line.to_string());
+        }) == crate::claude_accounts::AfterLimit::Continue {
+            self.limit_retry = Some(if crate::quota::credits::is_api(&quota.billing_account().id) {
+                LimitRetry::Credits
+            } else { LimitRetry::Account });
+        }
+    }
 }
 
 fn enqueue_delivery(delivery: &mut Delivery) -> Result<(), CognitionError> {
@@ -416,6 +441,7 @@ pub fn drive_shared_turns(spine: &std::sync::Mutex<Spine>) -> Result<(), SpineEr
                     let result = queued.and_then(|_| run_delivery(&mut delivery, &mut |delivery, item| {
                         spine.lock().unwrap().capture_delivery_item(delivery, item);
                     }));
+                    delivery.check_limit(&result);
                     let mut state = spine.lock().unwrap();
                     let delivered = state.finish_delivery(delivery, result);
                     let boundary = state.after_turn_boundary(&binding);
@@ -458,6 +484,7 @@ impl PreparationState for &std::sync::Mutex<Spine> {
     }
 }
 struct ConnectionPlan {
+    refused_account: Option<String>,
     binding: ThreadBinding,
     control: crate::steering::ConversationControl,
     factory: Option<std::sync::Arc<dyn LeaseFactory>>,
@@ -511,6 +538,11 @@ fn prepare_connection(state:&mut impl PreparationState,plan:&ConnectionPlan,slot
             plan.control.set_cancel(lease.cancel_handle());
             plan.control.set_lease_session(Some(lease.session_id().to_string()));
         }
+        // A timeout, a new command or a second switch must never send a replay
+        // back to the provider that just refused it.
+        if plan.refused_account.as_deref().is_some_and(|id| lease.account() == Some(id)) {
+            return Err(CognitionError::Protocol("The previous Claude account is still in use after a usage limit.".into()).into());
+        }
         crate::cognition::apply_model_for_turn(plan.factory.as_deref(), lease.as_mut(), false)?;
         state.state(|s| {
             if let Some(active)=plan.control.active_turn() {s.ledger.mark_turn_started(&active.turn_id,lease.session_id())?;}
@@ -563,9 +595,20 @@ fn prepare_delivery_io(state: &mut impl PreparationState, delivery: &mut Deliver
     let stopped = || plan.control.stop_claim().is_some_and(|claim| claim.covers(&delivery.turn_id, intake_id));
     if stopped() { delivery.stopped_before_prompt = true; return; }
     if let Some((wait, clock)) = delivery.retry_wait.take() {
-        clock.wait(wait, &|| {
-            plan.control.stop_claim_for(&delivery.turn_id).is_some()
-        });
+        if let Some(refused) = plan.refused_account.as_deref() {
+            // A command can finish before its supervisor's next snapshot. Keep
+            // the old lease alive until it can move, without holding its slot
+            // between polls or the spine while other conversations run.
+            clock.wait(crate::work_host::ROTATION_WAITS_FOR_COMMANDS, &|| {
+                stopped() || delivery.lease.lock().unwrap().as_ref().is_none_or(|lease| {
+                    lease.is_closed() || lease.account() != Some(refused)
+                        || !crate::cognition::account_resume_blocked(lease.as_ref())
+                })
+            });
+            if stopped() { delivery.stopped_before_prompt = true; return; }
+        } else {
+            clock.wait(wait, &|| plan.control.stop_claim_for(&delivery.turn_id).is_some());
+        }
     }
     let prepared=prepare_connection(state,plan,&delivery.lease,&delivery.turn_id).and_then(|_| {
         if stopped() {return Ok(())}
@@ -2717,6 +2760,7 @@ impl Spine {
         }
         prepare_delivery_io(&mut &mut *self,&mut delivery);
         let result=enqueue_delivery(&mut delivery).and_then(|_|run_delivery(&mut delivery,&mut |delivery,item|self.capture_delivery_item(delivery,item)));
+        delivery.check_limit(&result);
         self.finish_delivery(delivery,result)
     }
 
@@ -2797,6 +2841,7 @@ impl Spine {
         }
         self.turn_in_progress=false;
         Ok(Delivery {
+            limit_retry: None, limit_notices: Vec::new(),
             report:report.then(|| Box::new(StuReport {
                 output: self.output.as_ref().map(|(store,_)| store.clone()),
                 ..StuReport::default()
@@ -3141,26 +3186,24 @@ impl Spine {
         // lease exactly as the mid-turn-crash path does: one clean exchange, the failed turn
         // superseded. With no account left, nothing changes here and the turn ends as it
         // would have with one account.
-        if let Err(error)=&stop {
-            if let Some(limit)=crate::claude_accounts::UsageLimit::from_error(&error.to_string()) {
-                if let (Some(quota),Some(account))=(self.quota_service(),delivery.account.as_deref()) {
-                    if quota.fable_limit_reached(account, delivery.model, limit) {
-                        self.ledger.interrupt_turn(turn_id, &error.to_string())?;
-                        self.emit_live(self.turn_status_event(binding, turn_id, TurnStatus::Recovering, None));
-                        return self.retry_saved_input(turn_id, binding, text, std::time::Duration::ZERO);
-                    }
-                    if quota.limit_reached(account,limit.resets_at)==crate::claude_accounts::AfterLimit::Continue {
-                        self.ledger.interrupt_turn(turn_id,&error.to_string())?;
-                        self.raise_quota_notices(Some(thread_id));
-                        self.emit(StreamEvent::TurnError{thread_id:thread_id.into(),turn_id:turn_id.into(),
-                            reason:if crate::quota::credits::is_api(&quota.billing_account().id) {
-                                "Continuing with Claude API credits."
-                            } else { "Continuing on the next Claude account." }.into(),at:now_millis()});
-                        self.emit_live(self.turn_status_event(binding,turn_id,TurnStatus::Recovering,None));
-                        return self.retry_saved_input(turn_id,binding,text,std::time::Duration::ZERO);
-                    }
-                }
+        for line in &delivery.limit_notices {
+            if let Err(error) = self.raise_proactive(Some(thread_id), AttentionTier::Digest, line) {
+                eprintln!("[richos] quota check notice: {error}");
             }
+        }
+        if let (Err(error), Some(retry)) = (&stop, &delivery.limit_retry) {
+            self.ledger.interrupt_turn(turn_id, &error.to_string())?;
+            if !matches!(retry, LimitRetry::Model) {
+                self.raise_quota_notices(Some(thread_id));
+                let reason = if matches!(retry, LimitRetry::Credits) {
+                    "Continuing with Claude API credits."
+                } else { "Continuing on the next Claude account." };
+                self.emit(StreamEvent::TurnError { thread_id: thread_id.into(), turn_id: turn_id.into(),
+                    reason: reason.into(), at: now_millis() });
+            }
+            self.emit_live(self.turn_status_event(binding, turn_id, TurnStatus::Recovering, None));
+            let refused = if matches!(retry, LimitRetry::Model) { None } else { delivery.account.as_deref() };
+            return self.retry_saved_input(turn_id, binding, text, std::time::Duration::ZERO, refused);
         }
 
         if let Some(failure) = self.detect_upstream_failure(turn_id, &stop) {
@@ -4028,7 +4071,7 @@ impl Spine {
         // that met the `529` is kept and asked again, so its context is not lost.
         if may_retry && failure.fault == crate::upstream::UpstreamFault::Overloaded {
             self.emit_live(self.turn_status_event(binding, turn_id, TurnStatus::Recovering, None));
-            return self.retry_saved_input(turn_id, binding, original_text, wait);
+            return self.retry_saved_input(turn_id, binding, original_text, wait, None);
         }
         self.emit_live(self.turn_status_event(binding, turn_id, TurnStatus::Failed, None));
         self.emit_live(self.thread_summary_event(binding, turn_id, ThreadStatus::Failed));
@@ -4049,6 +4092,7 @@ impl Spine {
         binding: &ThreadBinding,
         original_text: &str,
         wait: std::time::Duration,
+        refused_account: Option<&str>,
     ) -> Result<(), SpineError> {
         let original_channel = self.input_channels.get(failed_turn_id).cloned()
             .or_else(|| self.ledger.turn(failed_turn_id).and_then(|t| t.channel.clone()));
@@ -4067,6 +4111,9 @@ impl Spine {
         });
         eprintln!("[richos] retrying the saved input after {} s", wait.as_secs());
         let mut delivery=self.prepare_delivery(&retry_turn_id,binding,original_text,true)?;
+        if let Some(plan) = delivery.connection.as_mut() {
+            plan.refused_account = refused_account.map(str::to_string);
+        }
         delivery.retry_wait=Some((wait,self.retry_clock.clone()));
         self.dispatch_delivery(delivery)
     }
@@ -4260,7 +4307,7 @@ impl Spine {
 
 
     fn select_connection(&mut self,binding:&ThreadBinding)->Result<ConnectionPlan,SpineError> {
-        Ok(ConnectionPlan{binding:binding.clone(),control:self.control.for_thread(binding.thread_id()),factory:self.lease_factory.clone()})
+        Ok(ConnectionPlan{refused_account:None,binding:binding.clone(),control:self.control.for_thread(binding.thread_id()),factory:self.lease_factory.clone()})
     }
 
     /// Synchronous headless entry. The desktop uses prime_front_desk_without_the_spine

@@ -5314,10 +5314,23 @@ function counted(n, singular, plural) {
 
 // The agents this conversation has working, as the chip last counted them (`renderDrillChip`).
 let quotaWorking = 0;
+const quotaChecks = new Map();
+Bridge.listen("rich://quota-check", ({ payload }) => {
+  if (payload.label) quotaChecks.set(payload.threadId, payload.label);
+  else quotaChecks.delete(payload.threadId);
+  if (payload.threadId === activeThreadId) renderQuotaWorkStatus();
+});
 function renderQuotaWorkStatus() {
   const status = el("quota-work-status");
   if (deferWhilePressed(status, renderQuotaWorkStatus)) return;
   if (!status) return; // A pending read can finish after this document has been replaced.
+  const checking = quotaChecks.get(activeThreadId);
+  if (checking) {
+    status.hidden = false;
+    status.dataset.state = "working";
+    status.textContent = `Checking usage for ${checking}.`;
+    return;
+  }
   const n = (quotaActivity.held || []).filter(row => row.kind === "agent").length;
   // Round 16's working row: with two or more Claude accounts, the agents working say which
   // account they are working on ("3 agents working on Work"). `account` is set only then.

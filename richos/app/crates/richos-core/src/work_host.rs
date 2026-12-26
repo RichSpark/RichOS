@@ -491,7 +491,9 @@ impl WorkHost {
             (account, session, fable)
         };
         let continued = fable_move
-            || quota.limit_reached(&account, limit.resets_at) == crate::claude_accounts::AfterLimit::Continue;
+            || quota.recover_limit(binding.thread_id(), &account, limit.resets_at, |line| {
+                self.notifier.overload_retry(binding.thread_id(), line);
+            }) == crate::claude_accounts::AfterLimit::Continue;
         // `Continue` says only that another account is in use, which it already is when another
         // conversation's turn moved there first; that account may since have been refused too
         // (review of e58c2c825, P2), or be used up by its readings with no refusal yet (second
@@ -521,7 +523,12 @@ impl WorkHost {
         let wait = std::time::Duration::from_millis(until.saturating_sub(now));
         if !room {
             // Shown as the overload wait is: RichOS's own retry sentence, never Stu's words.
-            self.notifier.overload_retry(binding.thread_id(), &usage_limit_hold_sentence(wait));
+            let line = if quota.view().unread_accounts().next().is_some() {
+                "The team’s work is on hold until a Claude account has room.".to_string()
+            } else {
+                usage_limit_hold_sentence(wait)
+            };
+            self.notifier.overload_retry(binding.thread_id(), &line);
         }
         Some(UsageLimitHold {wait, ..hold})
     }
@@ -917,7 +924,9 @@ impl WorkHost {
                         if inner.closing || inner.lease_session.as_deref()!=Some(session)
                             || !inner.worker_limit_notices.insert(call.to_string()) {return}
                     }
-                    if quota.limit_reached(&account,limit.resets_at)==crate::claude_accounts::AfterLimit::Continue {
+                    if quota.recover_limit(binding.thread_id(), &account, limit.resets_at, |line| {
+                        self.notifier.overload_retry(binding.thread_id(), line);
+                    }) == crate::claude_accounts::AfterLimit::Continue {
                         let fact=serde_json::json!({"event":"worker_usage_limit",
                             "worker":{"tool_use_id":call,"agent_id":frame.get("agent_id"),"task":task}});
                         if let Err(error)=crate::session_tools::observe_overload_retry(&self.message_scope(binding),&fact) {

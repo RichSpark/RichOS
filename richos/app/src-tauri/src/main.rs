@@ -3902,7 +3902,11 @@ fn main() {
                 // if Claude wasn't signed in at launch, wiring the factory means a later sign-in
                 // + retry (or a crash recovery attempt) has a real respawn path rather than none.
 
-                let quota = Arc::new(richos_core::quota::Service::open_account_wide(&data_dir)?);
+                let check_app = app.clone();
+                let quota = Arc::new(richos_core::quota::Service::open_account_wide(&data_dir)?
+                    .with_limit_probe(claude_bin_cell.clone(), move |thread, label| {
+                        let _sent = check_app.emit("rich://quota-check", serde_json::json!({"threadId": thread, "label": label}));
+                    }));
                 // THE FIRST READ OF THE WHOLE HISTORY, off the launch path (§118): every account's
                 // transcripts priced once, so the Token spend screen opens on its figure. 9.28 GB took
                 // 15.97 s on the CEO's Mac (2026-10-11); it waits 20 s so the launch has the machine.
