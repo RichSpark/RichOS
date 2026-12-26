@@ -10897,7 +10897,7 @@ function offerCallList(band, now) {
 window.RichBriefThread = () => ["opening","conversation"].includes(mainView) ? activeThreadId : null;
 window.RichBriefRecordingChat = () => {
   if (homeIsUp() || window.RichNavRail.page !== "chats") return null;
-  const company = launchCreating?.entityId || (mainView === "entity" && viewEntityMode === "new" && draftEntityId);
+  const company = launchCreating?.entityId || (mainView === "entity" && draftEntityId);
   if (company) return { company, thread: null };
   const thread = window.RichBriefThread();
   return thread ? { company: threadRow(thread)?.entity_id || "", thread } : null;

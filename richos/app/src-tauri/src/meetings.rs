@@ -355,6 +355,7 @@ struct CaptureRun {
     recording: bool,
     live_unavailable: bool,
     retry_after: Option<(u64, u64)>,
+    pressed_chat: Option<RecordingChat>,
     stalled: bool,
     stop: Option<EndReason>,
     receipt: Option<u64>,
@@ -487,9 +488,25 @@ struct Interrupted {
     started: u64,
     stopped: u64,
     previous: Option<Continued>,
+    pressed_chat: Option<RecordingChat>,
+}
+
+fn recording_chat<'a>(retry: Option<&'a Interrupted>, press: Option<&'a RecordingChat>) -> Option<&'a RecordingChat> {
+    // Settings Start on the failed card is also a retry, even from another chat.
+    retry.map_or(press, |failure| failure.pressed_chat.as_ref())
+}
+
+impl Interrupted {
+    fn before_start(now: u64, pressed_chat: Option<RecordingChat>) -> Self {
+        Self { started: now, stopped: now, previous: None, pressed_chat }
+    }
 }
 
 impl CaptureRun {
+    fn interrupted(&self, saved: bool, started: u64, stopped: u64) -> Interrupted {
+        Interrupted { started, stopped, previous: self.resume_after_failure(saved), pressed_chat: self.pressed_chat.clone() }
+    }
+
     fn resume_after_failure(&self, saved: bool) -> Option<Continued> {
         // A retry can fail before the companion even supplies a folder.
         if self.continues.is_some() {
@@ -1374,7 +1391,8 @@ impl Meetings {
     fn start_capture(&self, title: Option<String>, event_id: Option<String>, manual: bool, own_start: bool, chat: Option<&RecordingChat>, retry: Option<Interrupted>) {
         let known = retry.as_ref().and_then(|r| r.previous.clone()).or_else(||
             event_id.as_ref().filter(|_| !manual).and_then(|e| self.inner.lock().unwrap().continued.get(e).cloned()));
-        let start = match (known.as_ref(), chat.filter(|_| manual || own_start)) {
+        let chat = recording_chat(retry.as_ref(), chat.filter(|_| manual || own_start));
+        let start = match (known.as_ref(), chat) {
             (Some(_), _) => None,
             (None, Some(chat)) => Some(chat.filing(&*self.app.state::<crate::AppState>().reader.snapshot())),
             (None, None) => crate::call_filing_host::get(&self.app).map(|calls|
@@ -1393,7 +1411,7 @@ impl Meetings {
             }
         };
         if let Err(e) = std::fs::create_dir_all(&zone) {
-            self.start_failed(&e, retry);
+            self.start_failed(&e, chat.cloned(), retry);
             return;
         }
         self.show(PanelView::Starting);
@@ -1419,7 +1437,7 @@ impl Meetings {
         let mut child = match command.spawn() {
             Ok(c) => c,
             Err(e) => {
-                self.start_failed(&e, retry);
+                self.start_failed(&e, chat.cloned(), retry);
                 return;
             }
         };
@@ -1442,6 +1460,7 @@ impl Meetings {
                 dir: None,
                 recording: false,
                 live_unavailable: false,
+                pressed_chat: chat.cloned(),
                 retry_after: retry.as_ref().map(|failed| (failed.started,failed.stopped)),
                 stalled: false,
                 stop: None, receipt: None,
@@ -1607,13 +1626,12 @@ impl Meetings {
             self.inner.lock().unwrap().continued.retain(|_, k| k.first != *dir);
         }
         if current && !clean {
-            let previous = finished.resume_after_failure(saved);
             let (started, stopped) = if saved {
                 (finished.started_at, stopped.unwrap_or(exited_at))
             } else {
                 finished.retry_after.unwrap_or((finished.started_at, exited_at))
             };
-            self.warn_stopped(Interrupted { started, stopped, previous }, saved);
+            self.warn_stopped(finished.interrupted(saved, started, stopped), saved);
         }
         if saved {
             let generation = finished.receipt.filter(|_| clean);
@@ -1656,12 +1674,12 @@ impl Meetings {
         self.emit_saved();
     }
 
-    fn start_failed(&self, error: &std::io::Error, retry: Option<Interrupted>) {
+    fn start_failed(&self, error: &std::io::Error, pressed_chat: Option<RecordingChat>, retry: Option<Interrupted>) {
         eprintln!("[richos] meeting notes: recorder could not start: {error}");
         let now = now_millis();
         self.inner.lock().unwrap().monitor.input(Input::CaptureEnded);
         if retry.is_none() { self.record_failure(now, now); }
-        self.warn_stopped(retry.unwrap_or(Interrupted { started:now, stopped:now, previous:None }), false);
+        self.warn_stopped(retry.unwrap_or_else(|| Interrupted::before_start(now, pressed_chat)), false);
     }
 
     fn warn_stopped(&self, failed: Interrupted, saved: bool) {
@@ -3292,6 +3310,7 @@ mod tests {
             recording: true,
             live_unavailable: false,
             retry_after: None,
+            pressed_chat: None,
             stalled: false,
             stop: None, receipt: None,
             warnings: Vec::new(),
@@ -3330,6 +3349,22 @@ mod tests {
         assert!(capture.live_scope("acme", "original-thread", 99).is_none());
         capture.stop = Some(EndReason::CallEnded);
         assert!(capture.live_scope("acme", "original-thread", 101).is_none());
+    }
+
+    #[test]
+    fn retry_without_audio_keeps_the_chat_that_started_the_recording() {
+        let chat = |company: &str, thread: Option<&str>| serde_json::from_value::<RecordingChat>(
+            serde_json::json!({"company": company, "thread": thread})).unwrap();
+        let other = chat("northwind", Some("acme"));
+        for original in [chat("lumen", None), chat("lumen", Some("partner"))] {
+            let mut run = run(7);
+            let mut failure = Interrupted::before_start(1, recording_chat(None, Some(&original)).cloned());
+            for press in [None, Some(&other), None] {
+                run.pressed_chat = recording_chat(Some(&failure), press).cloned();
+                assert_eq!(run.pressed_chat.as_ref(), Some(&original));
+                failure = run.interrupted(false, 1, 2);
+            }
+        }
     }
 
     #[test]
