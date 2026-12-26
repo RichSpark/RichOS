@@ -1991,7 +1991,7 @@ function startNewThreadFlow() {
   if (launchSendsHeld.length) launchSendStatus = "waiting for company";
   openEntityPicker((entityId) => showEntityView(entityId, "new"), {
     onCancel: cancelLaunchSends,
-    keepComposer: launchNeedsCompany && (launchSendsHeld.length > 0 || inputEl.value.length > 0),
+    keepComposer: launchNeedsCompany,
   });
 }
 
@@ -4464,14 +4464,58 @@ composerEl.addEventListener("submit", (e) => {
   e.preventDefault();
   send();
 });
+// The launch question can appear between keystrokes. Leave native typing,
+// paste and composition in the textarea. Only explicit navigation selects a
+// company and any edit clears that selection before Return can confirm it.
+let startupChoices = null;
+
+function clearStartupChoice() {
+  const row = startupChoices?.selected;
+  if (!row) return;
+  row.setAttribute("aria-selected", "false");
+  delete row.dataset.highlighted;
+  inputEl.removeAttribute("aria-activedescendant");
+  startupChoices.selected = null;
+}
+
+function endStartupChoices() {
+  if (!startupChoices) return;
+  clearStartupChoice();
+  startupChoices = null;
+  inputEl.removeAttribute("aria-controls");
+}
+
+function navigateStartupChoices(e) {
+  const { selected } = startupChoices;
+  if (e.key === "Enter" && !e.shiftKey) {
+    if (e.repeat) return true;
+    if (!selected) return false; // normal Send, held until a company is chosen
+    selected.click();
+    return true;
+  }
+  if (e.altKey || e.metaKey || e.ctrlKey) return false;
+  if (!["ArrowUp", "ArrowDown", "Tab"].includes(e.key)) return false;
+  const backward = e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey);
+  const rows = Array.from(entityPickerListEl.children); // follow any live reordering
+  const at = selected ? rows.indexOf(selected) : backward ? 0 : -1;
+  const row = rows[(at + (backward ? -1 : 1) + rows.length) % rows.length];
+  clearStartupChoice();
+  startupChoices.selected = row;
+  row.dataset.highlighted = "";
+  row.setAttribute("aria-selected", "true");
+  inputEl.setAttribute("aria-activedescendant", row.id);
+  row.scrollIntoView({ block: "nearest" });
+  return true;
+}
+
+for (const type of ["compositionstart", "paste", "beforeinput", "input"]) {
+  inputEl.addEventListener(type, clearStartupChoice);
+}
 inputEl.addEventListener("keydown", (e) => {
-  if (e.key === "Tab" && !entityPickerEl.hidden && entityPickerAsksThread) {
-    const row = entityPickerListEl.querySelector(e.shiftKey ? ".picker-item:last-child" : ".picker-item");
-    if (row) {
-      e.preventDefault();
-      row.focus();
-      return;
-    }
+  if (e.isComposing || e.keyCode === 229) return;
+  if (startupChoices && navigateStartupChoices(e)) {
+    e.preventDefault();
+    return;
   }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
@@ -7607,6 +7651,7 @@ function registryUnreadableLine(path) {
 const FIRST_RUN_ORDER = ["engine", "corpus", "company"];
 
 function openEntityPicker(onPick, opts) {
+  endStartupChoices();
   entityPickerCancel?.();
   entityPickerCancel = null;
   // The company form is borrowed by "+ New chat or company"; closing that menu puts it back here.
@@ -7625,8 +7670,8 @@ function openEntityPicker(onPick, opts) {
   entityPickerCancel = opts?.onCancel || null;
   entityPickerAsksThread = !forCompany;
   entityPickerTitleEl.textContent = forCompany ? PICKER_TITLE_COMPANY : PICKER_TITLE_THREAD;
-  entityPickerNoteEl.textContent = forCompany ? PICKER_NOTE_COMPANY : "";
-  entityPickerNoteEl.hidden = !forCompany;
+  entityPickerNoteEl.textContent = forCompany ? PICKER_NOTE_COMPANY : "Use ↑ or ↓ to choose a company, then press Return.";
+  entityPickerNoteEl.hidden = !forCompany && !opts?.keepComposer;
   // THE DEFERRAL, on the first-run question only — see the markup's own note. `forCompany`
   // is the same flag that decides the title, the note and the add-a-company form, so the
   // four cannot come apart.
@@ -7675,7 +7720,11 @@ function openEntityPicker(onPick, opts) {
   entityPickerEl.hidden = false;
   // This question can arrive between two keystrokes, even just after Return
   // emptied the box. Typing must never activate the first company.
-  if (opts?.keepComposer) {
+  if (opts?.keepComposer && entityPickerListEl.childElementCount) {
+    const rows = Array.from(entityPickerListEl.children);
+    rows.forEach((row, i) => { row.id = "startup-company-" + i; });
+    startupChoices = { selected: null };
+    inputEl.setAttribute("aria-controls", entityPickerListEl.id);
     inputEl.focus({ preventScroll: true });
     return;
   }
@@ -7735,6 +7784,7 @@ window.addEventListener("richos:rail-page", (e) => {
 });
 
 function closeEntityPicker() {
+  endStartupChoices();
   const cancel = entityPickerCancel;
   entityPickerCancel = null;
   cancel?.();

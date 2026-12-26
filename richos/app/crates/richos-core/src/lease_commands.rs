@@ -7,6 +7,8 @@
 //! so the app has to see them: once a second the supervisor writes a small state file per
 //! lease naming the process groups alive OUTSIDE the provider's own group, one per running tool
 //! command (a background heartbeat, a server Rich was asked to start, a long `npm install`).
+//! The supervisor also identifies groups made up entirely of Git's own helpers.
+//! Those remain in the ownership record but are not work for quit or restart.
 //! Language servers and MCP servers share the provider's group and are not counted.
 //!
 //! This module owns three things and nothing else:
@@ -99,16 +101,27 @@ pub enum CommandReading {
     Unreadable,
 }
 
+#[derive(serde::Deserialize)]
+struct Groups {
+    outside_provider_groups: Vec<u32>,
+    // Older supervisors supply only the full list. Count all of it in that case.
+    #[serde(default)]
+    git_helper_groups: std::collections::BTreeSet<u32>,
+}
+
+fn snapshot(state: &Path) -> (CommandReading, usize) {
+    let Some(groups) = std::fs::read(state).ok().and_then(|data| serde_json::from_slice::<Groups>(&data).ok()) else {
+        return (CommandReading::Unreadable, 0);
+    };
+    let running = groups.outside_provider_groups.iter()
+        .filter(|group| !groups.git_helper_groups.contains(*group)).count();
+    let reading = if running == 0 { CommandReading::Clear } else { CommandReading::Running(running) };
+    (reading, groups.outside_provider_groups.len() - running)
+}
+
 /// Read one state file.
 pub fn read(state: &Path) -> CommandReading {
-    let Some(value) = std::fs::read_to_string(state).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
-        return CommandReading::Unreadable;
-    };
-    match value.get("outside_provider_groups").and_then(Value::as_array) {
-        Some(groups) if groups.is_empty() => CommandReading::Clear,
-        Some(groups) => CommandReading::Running(groups.len()),
-        None => CommandReading::Unreadable,
-    }
+    snapshot(state).0
 }
 
 /// Every live product lease's reading, summed: the update gate's and the quit sheet's input.
@@ -162,8 +175,19 @@ impl LiveLeases {
     }
 
     pub fn reading(&self) -> CommandsReading {
+        self.reading_with_helpers().0
+    }
+
+    /// Include the excluded group count for local diagnostics, never argv or paths.
+    pub fn reading_with_helpers(&self) -> (CommandsReading, usize) {
         let states: Vec<PathBuf> = self.0.lock().unwrap().values().cloned().collect();
-        CommandsReading::of(states.iter().map(|state| read(state)))
+        let mut helpers = 0;
+        let reading = CommandsReading::of(states.iter().map(|state| {
+            let (reading, excluded) = snapshot(state);
+            helpers += excluded;
+            reading
+        }));
+        (reading, helpers)
     }
 }
 
@@ -214,6 +238,10 @@ mod tests {
         assert_eq!(read(&path), CommandReading::Clear);
         std::fs::write(&path, json!({"outside_provider_groups": [4242, 4343]}).to_string()).unwrap();
         assert_eq!(read(&path), CommandReading::Running(2));
+        std::fs::write(&path, json!({"outside_provider_groups": [42, 43], "git_helper_groups": [42, 99]}).to_string()).unwrap();
+        assert_eq!(snapshot(&path), (CommandReading::Running(1), 1), "only matching groups are excluded");
+        std::fs::write(&path, json!({"outside_provider_groups": [42], "git_helper_groups": "42"}).to_string()).unwrap();
+        assert_eq!(read(&path), CommandReading::Unreadable);
         std::fs::remove_dir_all(dir).ok();
     }
 

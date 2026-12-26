@@ -499,6 +499,11 @@ pub async fn bug_report_write(app: AppHandle, answer: String, screen: bug::Scree
             }
         }
         if post == bug::Post::Bug {
+            let (commands, helpers) = richos_core::lease_commands::LiveLeases::process().reading_with_helpers();
+            if helpers > 0 || commands.running > 0 || commands.unreadable > 0 {
+                prompt.push_str(&format!("\n\nLease groups: {} running commands, {} Git helper groups, {} unreadable leases.",
+                    commands.running, helpers, commands.unreadable));
+            }
             if let Some(routing) = richos_core::recent_routing_timings() {
                 prompt.push_str("\n\nRecent message routing timings:\n");
                 prompt.push_str(&routing);
