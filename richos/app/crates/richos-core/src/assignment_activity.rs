@@ -10,8 +10,6 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Cause {
     Input(String),
-    /// A handoff taken on this lease. Only its own pending workspace can keep it active.
-    FollowThrough(String),
     WorkerResult(Vec<String>),
     Monitor(Vec<String>),
 }
@@ -134,7 +132,14 @@ fn live_pid(record: &serde_json::Value, field: &str, start: Option<&str>) -> boo
     matches!(process_start(pid), ProcessStart::Running(found) if start.is_none_or(|s| found == s))
 }
 
-fn last_handover(root: &Path, work: &str) -> Option<f64> {
+// A revision keeps the first writer's work key. Both the running review and the
+// verdict name the current writer and session, even across a change of account.
+fn same_writer(record: &serde_json::Value, session: &str, name: &str) -> bool {
+    record["session"] == session && record["name"] == name
+        && record["work"].as_str().is_some_and(|work| work.starts_with("teammate:"))
+}
+
+fn last_handover(root: &Path, session: &str, name: &str) -> Option<f64> {
     use std::io::{Read, Seek, SeekFrom};
     let path = root.join("attempts.jsonl");
     if !path.symlink_metadata().ok()?.is_file() { return None; }
@@ -145,7 +150,7 @@ fn last_handover(root: &Path, work: &str) -> Option<f64> {
     file.take(64 * 1024).read_to_end(&mut tail).ok()?;
     tail.split(|b| *b == b'\n').rev().find_map(|line| {
         let row: serde_json::Value = serde_json::from_slice(line).ok()?;
-        (row["work"] == work && row["trigger"] == "handover" && row["outcome"] == "verdict")
+        (same_writer(&row, session, name) && row["trigger"] == "handover" && row["outcome"] == "verdict")
             .then(|| row["ended_at"].as_f64()).flatten()
     })
 }
@@ -163,7 +168,6 @@ fn review_active(scope: &StatusToolScope, row: &Assignment, session: &str, name:
     let state = &scope.state_root;
     let root = crate::review_watch::state_dir(state);
     let key = format!("{session}--{name}");
-    let work = format!("teammate:{key}");
     let now = crate::util::now_millis() as f64 / 1000.0;
     let watcher = || bounded_json::<Value>(&root.join("host-child-app.json"))
         .filter(|owner| owner["mode"] == "app" && live_pid(owner, "pid", None));
@@ -173,7 +177,7 @@ fn review_active(scope: &StatusToolScope, row: &Assignment, session: &str, name:
         for file in entries.flatten().take(1024) {
             if file.path().extension().is_none_or(|ext| ext != "lock") { continue; }
             let Some(lock) = bounded_json::<Value>(&file.path()) else { continue };
-            if lock["work"] != work || lock["session"] != session || lock["name"] != name { continue; }
+            if !same_writer(&lock, session, name) { continue; }
             if lock["pid_start"].as_str().is_some_and(|start| live_pid(&lock, "pid", Some(start))) {
                 return true;
             }
@@ -188,10 +192,18 @@ fn review_active(scope: &StatusToolScope, row: &Assignment, session: &str, name:
     let waiting = || crate::questions::Store::new(state).list(&scope.entity_id, &scope.thread_id)
         .is_ok_and(|questions| questions.iter().any(|q| q.state == crate::questions::State::Open
             && q.obligation_id.as_ref() == Some(&row.obligation_id)));
+    // Saved notices and handovers from a prior launch stay quiet until this
+    // conversation opens for work. Use the review monitor's own open-chat record.
+    let gate = state.join("turn-gate.json");
+    if gate.exists() && !bounded_json::<Value>(&gate).is_some_and(|gate|
+        gate["open"].as_array().is_some_and(|rows| rows.iter().any(|chat|
+            chat["entity_id"] == scope.entity_id && chat["thread_id"] == scope.thread_id))) {
+        return false;
+    }
     if crate::session_tools::notice_waiting(scope, name) {
         return true;
     }
-    if let Some(ended) = last_handover(&root, &work) {
+    if let Some(ended) = last_handover(&root, session, name) {
         let monitor = state.join("stall-watch").join(session).join("monitor.json");
         return bounded_json::<Value>(&monitor).is_some_and(|m| m["session"] == session
             && m["last_look"].as_f64().is_some_and(|at| awaiting_look(ended, at, now))
@@ -218,16 +230,17 @@ pub(crate) fn active_since(scope: &StatusToolScope, row: &Assignment, launches: 
     let state = row.reported_state();
     turns.iter().filter(|turn| match &turn.cause {
         Cause::Input(id) => id == &row.id,
-        Cause::FollowThrough(id) => id == &row.id && state != Some(AssignmentState::Blocked)
-            && launches.is_some_and(|l| l.workers.iter().any(|(session, name, open)|
-                *open && session == &turn.session && review_active(scope, row, session, name))),
         Cause::Monitor(names) => state != Some(AssignmentState::Blocked)
             && launches.is_some_and(|l| l.workers.iter().any(|(session, name, _)|
                 session == &turn.session && names.contains(name))),
         Cause::WorkerResult(tasks) => state != Some(AssignmentState::Blocked)
             && launches.is_some_and(|launches| launches.tasks.iter()
                 .any(|(session, id)| session == &turn.session && tasks.contains(id))),
-    }).map(|turn| turn.started_at).min()
+    }).map(|turn| turn.started_at).min().or_else(|| {
+        // The reviewer belongs to the app. A provider switch cannot end it.
+        (state != Some(AssignmentState::Blocked) && launches?.workers.iter().any(|(session, name, open)|
+            *open && review_active(scope, row, session, name))).then_some(row.updated_at_ms)
+    })
 }
 
 /// Current activity is attributed to the assignment whose handoff, command or worker result

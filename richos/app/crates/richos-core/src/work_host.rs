@@ -100,8 +100,6 @@ struct Inner {
     reloads: std::collections::HashMap<u64, Vec<AssignmentTurn>>,
     /// Live inputs can finish before the turn that applies their change of team.
     pending_reload: Vec<AssignmentTurn>,
-    /// Only jobs actually started on this lease can own a workspace under review.
-    following: std::collections::HashMap<String, AssignmentTurn>,
     /// Each independently admitted live input lasts until its own native result.
     live_assignment_inputs: std::collections::HashMap<String, AssignmentTurn>,
     peer_stopper: Option<(String, Arc<dyn TurnCancel>)>,
@@ -163,7 +161,7 @@ struct Inner {
 impl Inner {
     fn assignment_turns(&self) -> Vec<AssignmentTurn> {
         self.assignment_turn.iter().chain(self.live_assignment_inputs.values())
-            .chain(self.reloads.values().flatten()).chain(self.pending_reload.iter()).chain(self.following.values()).cloned().collect()
+            .chain(self.reloads.values().flatten()).chain(self.pending_reload.iter()).cloned().collect()
     }
 
     /// What `session` was already given in this process, for [`WorkHost::next_for_stu`].
@@ -1535,7 +1533,6 @@ impl WorkHost {
                 let turn = AssignmentTurn {
                     session, started_at: crate::util::now_millis(), cause: assignment,
                 };
-                host.follow_job(&binding, &mut inner, &turn);
                 inner.live_assignment_inputs.insert(key, turn);
                 host.publish_assignment_activity(&binding, &inner);
             })
@@ -2064,7 +2061,6 @@ impl WorkHost {
                 inner.live_assignment_inputs.clear();
                 inner.reloads.clear();
                 inner.pending_reload.clear();
-                inner.following.clear();
                 inner.assignment_turn = None;
                 self.publish_assignment_activity(binding, &inner);
             }
@@ -2639,23 +2635,8 @@ impl WorkHost {
         assignment_activity::project(&scope, rows, receipts.as_ref(), &hosted, &turns, &command_jobs)
     }
 
-    fn follow_job(&self, binding: &ThreadBinding, inner: &mut Inner, turn: &AssignmentTurn) {
-        let Cause::Input(id) = &turn.cause else { return };
-        // Prune on the next handoff. The display always checks the current record,
-        // so a report or Stop takes effect immediately, even before another handoff.
-        inner.following.retain(|key, previous| previous.session == turn.session
-            && assignment::read(&self.state, binding.entity_id().as_str(), binding.thread_id(), key)
-                .is_ok_and(|job| job.accepts_input()));
-        inner.following.insert(id.clone(), AssignmentTurn {
-            cause: Cause::FollowThrough(id.clone()), ..turn.clone()
-        });
-    }
-
     fn set_assignment_turn(&self, binding: &ThreadBinding, inner: &mut Inner, turn: Option<AssignmentTurn>) {
         if inner.assignment_turn == turn { return; }
-        if let Some(started) = &turn {
-            self.follow_job(binding, inner, started);
-        }
         inner.assignment_turn = turn;
         self.publish_assignment_activity(binding, inner);
     }
@@ -8110,13 +8091,18 @@ done
         // The receipt alone and a stale review lock are both idle.
         let lock = |name: &str, stamp: &str| {
             std::fs::write(locks.join(format!("{name}.lock")), json!({
-                "work":format!("teammate:{session}--{name}"), "session":session, "name":name,
+                // A revision keeps the original work key but names the current writer.
+                "work":format!("teammate:{session}--original-{name}"), "session":session, "name":name,
                 "pid":pid, "pid_start":stamp
             }).to_string()).unwrap();
         };
         lock("writer", "different process");
         check(&[]);
         lock("writer", &start);
+        // Renewing the account clears the prior provider's input. The independent
+        // review remains active in the app until the review process finishes.
+        h.host.note_back_end(&h.binding, None);
+        check(&[&first.id]);
         lock("planner", &start);
         check(&[&first.id, &second.id]);
         assignment::record_user_stop(&h.state, "depot", "thread-one", &second.id).unwrap();
@@ -8129,7 +8115,7 @@ done
         let now = crate::util::now_millis() as f64 / 1000.0;
         let monitor = h.state.join("stall-watch").join(session);
         std::fs::create_dir_all(&monitor).unwrap();
-        std::fs::write(root.join("attempts.jsonl"), json!({"session":session,"work":"teammate:work-session-one--writer",
+        std::fs::write(root.join("attempts.jsonl"), json!({"session":session,"name":"writer","work":"teammate:work-session-one--original",
             "trigger":"handover","outcome":"verdict","ended_at":now}).to_string()).unwrap();
         let looked = |at: f64| std::fs::write(monitor.join("monitor.json"),
             json!({"session":session,"pid":pid,"last_look":at}).to_string()).unwrap();
@@ -8204,6 +8190,10 @@ done
         let now = crate::util::now_millis() as f64 / 1000.0;
         handover(now, "base");
         assert!(!visible(), "no draft to review");
+        // The earlier verdict belongs to a different writer of the same draft.
+        std::fs::write(monitor.join("attempts.jsonl"), json!({"session":session,"name":"original",
+            "work":"teammate:work-session-one--original","trigger":"handover","outcome":"verdict","ended_at":now-600.0
+        }).to_string()).unwrap();
         handover(now, "new-draft");
         assert!(visible(), "a draft is in transit to the first review scan");
         let store = Store::new(&h.state);
