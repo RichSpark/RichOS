@@ -703,6 +703,12 @@ pub fn start(app: &AppHandle) {
         resume.publish_state();
         resume.resume_unfinished(unfinished);
         resume.resume_filing(unfiled);
+        // A previous recorder and any orphaned transcription have released
+        // their paths. Finish the moves before the audio storage scan.
+        if let Some(calls) = crate::call_filing_host::get(&resume.app) {
+            let _job = resume.notes_jobs.clone();
+            calls.resume_folders();
+        }
         drop(jobs);
         // Calls processed before this launch, or before RichOS kept one compressed copy of a
         // processed call's audio, still holding their WAV files.
@@ -1389,13 +1395,24 @@ impl Meetings {
     // ---- the capture -------------------------------------------------------------------------
 
     fn start_capture(&self, title: Option<String>, event_id: Option<String>, manual: bool, own_start: bool, chat: Option<&RecordingChat>, retry: Option<Interrupted>) {
+        let calls = crate::call_filing_host::get(&self.app);
+        let mut holds = calls.as_ref().map(|c| c.rejoins.lock().unwrap());
         let known = retry.as_ref().and_then(|r| r.previous.clone()).or_else(||
             event_id.as_ref().filter(|_| !manual).and_then(|e| self.inner.lock().unwrap().continued.get(e).cloned()));
+        let rejoin = match (&known, &calls, &mut holds) {
+            (Some(k), Some(calls), Some(holds)) => {
+                let id = crate::call_filing_host::call_id(&k.first);
+                *holds.entry(id.clone()).or_default() += 1;
+                Some(crate::call_filing_host::Rejoin(calls.clone(), id))
+            }
+            _ => None,
+        };
+        drop(holds);
         let chat = recording_chat(retry.as_ref(), chat.filter(|_| manual || own_start));
         let start = match (known.as_ref(), chat) {
             (Some(_), _) => None,
             (None, Some(chat)) => Some(chat.filing(&*self.app.state::<crate::AppState>().reader.snapshot())),
-            (None, None) => crate::call_filing_host::get(&self.app).map(|calls|
+            (None, None) => calls.map(|calls|
                 calls.start(event_id.as_deref(), manual || own_start, self.active_scope())),
         };
         let (Scope { zone, entity, thread, continues }, filing) = match start {
@@ -1488,7 +1505,7 @@ impl Meetings {
                     }
                 }
                 let status = child.wait();
-                me.capture_exited(pid, status.ok().and_then(|s| s.code()), live, now_millis());
+                me.capture_exited(pid, status.ok().and_then(|s| s.code()), live, now_millis(), rejoin);
             })
             .ok();
     }
@@ -1584,7 +1601,7 @@ impl Meetings {
 
     /// The capture process ended. After a stop this is the normal end; otherwise the recording
     /// ended by itself, and the monitor is told so the call does not prompt again.
-    fn capture_exited(&self, pid: u32, code: Option<i32>, live: Option<Child>, exited_at: u64) {
+    fn capture_exited(&self, pid: u32, code: Option<i32>, live: Option<Child>, exited_at: u64, rejoin: Option<crate::call_filing_host::Rejoin>) {
         // Take the hold before removing a recording from capture or draining.
         let job = self.notes_jobs.clone();
         let (finished, current) = {
@@ -1635,7 +1652,7 @@ impl Meetings {
         }
         if saved {
             let generation = finished.receipt.filter(|_| clean);
-            self.recording_closed(finished, live, job, generation, if clean { exited_at } else { stopped.unwrap_or(exited_at) });
+            self.recording_closed(finished, live, (rejoin, job), generation, if clean { exited_at } else { stopped.unwrap_or(exited_at) });
         } else {
             if finished.continues.is_none() {
                 let start = finished.retry_after.map_or(finished.started_at, |(start, _)| start);
@@ -1698,7 +1715,8 @@ impl Meetings {
 
     /// A recording is closed on disk: write down what the app knows about it (`meeting.json`),
     /// then prepare the notes on that recording.
-    fn recording_closed(&self, run: CaptureRun, live: Option<Child>, job: Arc<()>, generation:Option<u64>, exited_at: u64) {
+    fn recording_closed(&self, run: CaptureRun, live: Option<Child>,
+        job: (Option<crate::call_filing_host::Rejoin>, Arc<()>), generation:Option<u64>, exited_at: u64) {
         let Some(dir) = run.dir.clone() else {
             finish_live_transcription(live);
             eprintln!("[richos] meeting notes: the recorder closed without naming its session");
@@ -2679,6 +2697,12 @@ pub fn meeting_call_company(app: AppHandle, choice: String) -> Result<(), String
                 let mut inner = m.inner.lock().unwrap();
                 let run = inner.capture.as_mut().ok_or("That recording has changed.")?;
                 let (filing, note) = calls.choose_during(&run.filing, &choice)?;
+                if let (Some(id), Some(home)) = (run.continues.clone(), filing.home.clone()) {
+                    if call_filing::read_calls(&m.corpus_root()).get(&id).is_some() {
+                        drop(inner);
+                        return calls.move_call(&id, home, call_filing::Rung::Chose);
+                    }
+                }
                 let entity = filing.home.as_ref().and_then(Home::company).map(str::to_string);
                 if entity != run.entity {
                     run.thread = None;
@@ -2698,6 +2722,19 @@ pub fn meeting_call_company(app: AppHandle, choice: String) -> Result<(), String
     }
     drop(app.emit("meeting-agenda-changed", ()));
     Ok(())
+}
+
+// Update the label, never the active recorder's path or live chat grant.
+pub(super) fn show_recorded_choice(app: &AppHandle, id: &str, calls: &crate::call_filing_host::CallFiling,
+                                    home: &Home, rung: &call_filing::Rung) {
+    let Ok(m) = meetings(app) else { return };
+    let mut inner = m.inner.lock().unwrap();
+    if inner.capture.as_ref().and_then(|r| r.continues.as_deref()) != Some(id) { return; }
+    let PanelView::Recording { filing, note, .. } = &mut inner.view else { return };
+    *filing = calls.recording_line(&Filing { home: Some(home.clone()), rung: Some(rung.clone()), ..Default::default() });
+    *note = None;
+    drop(inner);
+    logged("the panel event", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
 }
 
 /// A call was moved (call_filing_host.rs): a rejoin of its meeting later in this launch continues

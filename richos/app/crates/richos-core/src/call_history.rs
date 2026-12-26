@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RecordedCall {
     pub id: String,
     pub company: Option<String>,
@@ -381,6 +381,39 @@ impl RecordedCall {
             .any(|p| invited.iter().any(|q| p.email.contains('@') && q.email == p.email))
     }
 
+    /// Your calls can show the owner's filed choice before the recorder releases
+    /// its folder. Company readers still require belongs_to and current_folder.
+    pub fn show_filing(&mut self, call: &Call, corpus: &Path) -> bool {
+        if self.belongs_to(call, corpus) {
+            return true;
+        }
+        if !self.can_show_filing(call, corpus) {
+            return false;
+        }
+        self.company = call.home().and_then(Home::company).map(str::to_owned);
+        true
+    }
+
+    fn can_show_filing(&self, call: &Call, corpus: &Path) -> bool {
+        call.home().is_some()
+            && self.id == call.id
+            && self.facts.started_at == call.starts_at
+            && call.zone == notes::meeting_zone(corpus, self.facts.entity.as_deref())
+            && self.facts.filing.is_some()
+    }
+
+    /// Only the owner's notes view can read across a pending folder move.
+    pub fn owner_brief(&self, corpus: &Path, call: &Call) -> io::Result<Option<String>> {
+        if !self.can_show_filing(call, corpus)
+            || self.company.as_deref() != call.home().and_then(Home::company)
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut physical = self.clone();
+        physical.company.clone_from(&self.facts.entity);
+        physical.brief(corpus, None)
+    }
+
     /// Only attach conversation, invitation and filing data from this same home.
     pub fn belongs_to(&self, call: &Call, corpus: &Path) -> bool {
         self.id == call.id
@@ -398,7 +431,8 @@ impl RecordedCall {
     pub fn current_folder(&self, corpus: &Path, filed: Option<&Call>) -> io::Result<PathBuf> {
         let company = self.company.as_deref();
         let dir = zone(corpus, company)?;
-        if Path::new(&self.id).file_name().and_then(|n| n.to_str()) != Some(&self.id)
+        if self.company != self.facts.entity
+            || Path::new(&self.id).file_name().and_then(|n| n.to_str()) != Some(&self.id)
             || filed.is_some_and(|call| !self.belongs_to(call, corpus))
         {
             return Err(io::ErrorKind::InvalidInput.into());
