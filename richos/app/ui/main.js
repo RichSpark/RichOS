@@ -1486,6 +1486,11 @@ function showEntityView(entityId, mode) {
   }
   launchNeedsCompany = false;
   stashThreadViewState(ENTITY_DRAFT_PREFIX + entityId);
+  // The old chat no longer owns the composer. Its ID must not reach the
+  // first Send or the temporary conversation shown while creation waits.
+  ++navTicket;
+  activeThreadId = null;
+  activeContext = null;
   viewEntityId = entityId;
   viewEntityMode = mode;
   // A draft thread bound to this entity, with NO record persisted (§3.3). The record is

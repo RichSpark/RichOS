@@ -499,12 +499,22 @@ async function main() {
   await run.check("§15 the first send in a new chat cannot move the previous chat", async () => {
     const sc = await openApp(browser, { width: 1200, height: 420 });
     await open(sc, "acme");
+    const words = "A half-written thought";
+    await sc.fill("#input", words);
+    await sc.evaluate(() => {
+      rememberAuthoredDraft("acme", inputEl.value, { authoredBytes: 6 });
+      window.__RICHOS_MOCK__.dropFiles([{ name: "notes.txt", bytes: [65] }]);
+    });
+    await sc.waitForFunction(() => window.RichAttachments.forSend()?.busy === false);
+    await settle(sc);
+    const tray = await sc.evaluate(() => window.RichAttachments.forSend().drafts);
     // Let the temporary message paint before the new chat gets its own ID.
     await sc.evaluate(() => {
       const invoke = window.RichBridge.invoke.bind(window.RichBridge);
       window.RichBridge.invoke = async (command, args, options) => {
         if (command === "create_thread_in") {
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          window.trayDuringCreation = window.RichAttachments.hasItems();
         }
         return invoke(command, args, options);
       };
@@ -516,17 +526,25 @@ async function main() {
     const before = await position();
     assert(before.end > 100 && before.top === before.end, "start at the end of a scrollable chat");
     await sc.click("#rail-new-thread");
-    await sc.click('#new-chat-menu [data-company="northwind"]');
+    await sc.click('#new-chat-menu [data-company="lumen"]');
     await sc.fill("#input", "Check the latest order");
     await sc.press("#input", "Enter");
     await sc.waitForFunction(() => mainView === "conversation" && timelineModel.threadId && timelineModel.threadId !== "acme");
+    assertEqual(await sc.evaluate(() => window.trayDuringCreation), false, "the other company's file appeared during creation");
     await sc.setViewportSize({ width: 1200, height: 350 });
     await open(sc, "acme");
     const back = await position();
     assert(back.end > before.end, "the end must have moved while away");
     assertEqual(back.top, back.end, "return to the newest answer after a first send");
+    assertEqual(await sc.inputValue("#input"), words, "the previous chat lost its draft");
+    assertEqual(await sc.evaluate(() => window.RichAttachments.forSend()?.drafts), tray, "the staged file changed");
+    await sc.reload({ waitUntil: "domcontentloaded" });
+    await leaveHome(sc);
+    await open(sc, "acme");
+    assertEqual(await sc.inputValue("#input"), words, "the draft did not survive restart");
+    assertEqual(await sc.evaluate(() => authoredDraftCapture("acme", inputEl.value)), { authoredBytes: 6 }, "draft authorship after restart");
     await sc.close();
-    return "returned to the end after the viewport changed";
+    return "kept the old chat’s place, draft and file across a first send in another company";
   });
 
   await run.check("§15 a rail page cannot park a hidden conversation at zero", async () => {
