@@ -128,6 +128,9 @@ window.RichProfile = (() => {
 
   function renderWork() {
     if (!panel?.isConnected || panel.hidden || panel.inert) return;
+    const model = panel.querySelector("[data-model]");
+    const current = context.model();
+    if (model.textContent !== current) model.textContent = current;
     const list = panel.querySelector(".rich-profile-now");
     const work = context.work();
     // Keep a focused row in place across chat-list refreshes with the same data.
@@ -254,7 +257,6 @@ window.RichProfile = (() => {
     panel.hidden = false;
     syncLayout();
     panel.querySelector(".rich-profile-body").scrollTop = 0;
-    panel.querySelector("[data-model]").textContent = context.model();
     panel.querySelector(".rich-profile-actions").hidden = !!setup;
     syncTalk();
     renderWork();
