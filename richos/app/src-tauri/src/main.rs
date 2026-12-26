@@ -10113,11 +10113,17 @@ mod navigation_tests {
             let frame = rx.try_recv().expect("a threads frame on the live stream");
             assert_eq!(frame.kind, "threads");
             let data: serde_json::Value = serde_json::from_str(&frame.data).unwrap();
-            data["threads"].as_array().unwrap().iter()
-                .find(|t| t["id"] == BOUND_ID).expect("listed")["title"].as_str().unwrap().to_string()
+            let threads = data["threads"].as_array().unwrap();
+            let bound = threads.iter().find(|t| t["id"] == BOUND_ID).expect("listed");
+            assert_eq!(bound["company"], "RichOS", "the display name of the chat's company");
+            let unbound = threads.iter().find(|t| t["id"] == UNBOUND_ID).expect("legacy chat listed");
+            assert!(unbound.get("company").is_none(), "never guess a company");
+            bound["title"].as_str().unwrap().to_string()
         };
-        let tell_the_phone =
-            || phone::send_threads(&hub, &phone::bridge::titled(reader.snapshot().threads(), nav.lock().unwrap().state()));
+        let tell_the_phone = || {
+            let view = reader.snapshot();
+            phone::send_threads(&hub, &phone::bridge::titled(view.threads(), view.entity_registry(), nav.lock().unwrap().state()));
+        };
 
         assert!(show_haiku_title(&nav, BOUND_ID, "Weekly running plan"));
         tell_the_phone();

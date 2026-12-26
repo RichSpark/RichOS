@@ -1853,15 +1853,13 @@ struct Gathered {
 
 /// The conversation list on the live stream as its own `threads` frame, under the newest cursor:
 /// a list is not a row and takes none (`stream.rs`, `subscribe_from`).
-pub(crate) fn send_threads(hub: &stream::PhoneHub, threads: &[(String, String)]) {
+pub(crate) fn send_threads(hub: &stream::PhoneHub, threads: &[routes::PhoneThread]) {
     drop(hub.publish("threads", hub.cursor_now(), threads_frame(threads)));
 }
 
 /// The data of a `threads` frame: the conversation list in the `hello`'s own shape.
-fn threads_frame(threads: &[(String, String)]) -> String {
-    let list: Vec<serde_json::Value> =
-        threads.iter().map(|(id, title)| serde_json::json!({ "id": id, "title": title })).collect();
-    serde_json::json!({ "threads": list }).to_string()
+fn threads_frame(threads: &[routes::PhoneThread]) -> String {
+    serde_json::json!({ "threads": threads }).to_string()
 }
 
 #[cfg(test)]
@@ -1878,13 +1876,16 @@ mod tests {
         hub.set_live(true);
         let mut rx = hub.subscribe();
         hub.seed_cursor(7);
-        let list = vec![("thr_a".to_string(), "Onboarding".to_string()), ("thr_b".to_string(), "Welcome email".to_string())];
+        let list = vec![
+            routes::PhoneThread { id: "thr_a".into(), title: "Onboarding".into(), company: Some("Harbor Analytics".into()) },
+            routes::PhoneThread { id: "call:b".into(), title: "Welcome email".into(), company: None },
+        ];
         hub.publish("threads", hub.cursor_now(), threads_frame(&list)).unwrap();
         let frame = rx.try_recv().unwrap();
         assert_eq!((frame.kind, frame.cursor), ("threads", 7));
         let data: serde_json::Value = serde_json::from_str(&frame.data).unwrap();
         assert_eq!(data, serde_json::json!({ "threads": [
-            { "id": "thr_a", "title": "Onboarding" }, { "id": "thr_b", "title": "Welcome email" }
+            { "id": "thr_a", "title": "Onboarding", "company": "Harbor Analytics" }, { "id": "call:b", "title": "Welcome email" }
         ] }));
         assert_eq!(hub.cursor_now(), 7, "a list is not a row and takes no cursor");
     }
