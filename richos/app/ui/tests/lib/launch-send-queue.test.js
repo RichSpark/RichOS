@@ -96,7 +96,7 @@ function makeShell() {
   `,
     c
   );
-  for (const name of ["nothingChosen", "draftAuthorshipKey", "authoredDraftCapture", "stashThreadViewState", "restoreThreadViewState", "loadTimeline", "send", "dispatchSend", "openThread"]) {
+  for (const name of ["showEntityView", "startLaunchChat", "nothingChosen", "draftAuthorshipKey", "authoredDraftCapture", "stashThreadViewState", "restoreThreadViewState", "loadTimeline", "send", "dispatchSend", "openThread"]) {
     vm.runInContext(source(name), c);
   }
   return { run: (code) => vm.runInContext(code, c) };
@@ -141,6 +141,31 @@ async function runCase(secondBeforeOpening) {
   assert.deepEqual(early.shownBeforeOpening.shown, [FIRST, SECOND], "the held messages were not both on screen at once, in order");
   assert.deepEqual(early.sent, [FIRST, SECOND], "both messages he sent before his thread opened must reach Rich, in his order");
   assert.equal(early.composer, "", "a sent message is still in the box");
+  // A company picked for an early Send can finish creating its chat after
+  // he switches elsewhere. Only the selection at the time of his answer
+  // may be replaced, even before activeContext has loaded.
+  const picker = makeShell();
+  picker.run(`
+    const navTree = {active: {binding_revision: 17}};
+    let companyQuestionWaits = false, entityPickerCancel = null, creatingChats = 0;
+    const entityOf = id => ({id}), provisionalTitle = text => text;
+    const cancelLaunchSends = noop, closeAnsweredThreadQuestion = noop, leaveRailPage = noop;
+    inputEl.value = "For Lumen";
+  `);
+  await picker.run("send()");
+  const create = picker.run(`
+    let requested;
+    Bridge.invoke = (cmd, args) => {
+      requested = {cmd, ...args};
+      return new Promise(() => {}); // defer native creation until after the next selection
+    };
+    showEntityView("lumen", "new");
+    navTree.active.binding_revision++;
+    requested;
+  `);
+  assert.equal(create.cmd, "create_thread_in");
+  assert.equal(create.entityId, "lumen");
+  assert.equal(create.activationRevision, 17, "a delayed picker creation can replace a later selection");
   console.log("PASS  every Send pressed before his thread opened reaches Rich, in his order");
 })().catch((e) => {
   console.log("FAIL  " + e.message);

@@ -1483,7 +1483,7 @@ function showEntityView(entityId, mode) {
   if (launchCreating) parkLaunchDraft();
   if (returningDraft) cancelLaunchSends();
   if (mode === "new" && launchSendsHeld.length) {
-    startLaunchChat(entityId);
+    startLaunchChat(entityId, activeContext?.binding_revision ?? navTree.active?.binding_revision ?? 0);
     return;
   }
   launchNeedsCompany = false;
