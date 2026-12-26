@@ -97,9 +97,19 @@ class Receipts(unittest.TestCase):
         walk.until.return_value = False
         walk.judged_view.side_effect = lambda *args: place.PlaceWalk.judged_view(walk, *args)
         walk.a.slack = 12
+        walk.a.release = False
         place.PlaceWalk.beta_(walk)
         self.assertEqual(walk.problems, [])
         walk.box.return_value = ''
+        place.PlaceWalk.beta_(walk)
+        self.assertEqual(len(walk.problems), 1)
+
+        # The release walk still requires the requested chat. The draft is a diagnostic.
+        walk.a.release = True
+        walk.problems.clear()
+        place.PlaceWalk.beta_(walk)
+        self.assertEqual(walk.problems, [])
+        walk.heading.return_value = 'B'
         place.PlaceWalk.beta_(walk)
         self.assertEqual(len(walk.problems), 1)
 

@@ -31,7 +31,8 @@ Leaving the long chat at its end for the first time, while the walk makes the ot
 
 The place is the words at the upper edge of the conversation and where they stand: after coming back the same words must
 stand within --slack (12) pixels of there, and the box must hold the same text; the new chat's box too.
-Nothing is written in the long chat meanwhile.
+Nothing is written in the long chat meanwhile. With --release, draft changes are recorded only.
+Send receipts, the selected conversation and the reading position still count.
 
 Evidence in --out: places.json, a picture before and after each step, the ledger and Claude's own records. Exit 0 only
 when every step passed. Added with the nightly 181 walk.
@@ -153,6 +154,10 @@ class PlaceWalk(first.FirstMessageWalk):
         row = {'step': name, 'place': after, 'moved': moved(self.before, after, self.a.slack), 'box': box, 'new_chat_box': new, 'files': tray}
         self.records.append(row)
         print('%s: place %s; box %r; new chat %r; files %s' % (name, row['moved'] or 'the same', box, new, tray), flush=True)
+        if self.a.release:
+            if row['moved']:
+                self.problems.append('%s: the place is lost: %s' % (name, row['moved']))
+            return
         for wrong, why in ((row['moved'], 'the place is lost: %s' % row['moved']), (box != HALF, 'the box holds %r' % box),
                            (new != NEW, "the new chat's box holds %r" % new), (files is not None and tray != files, 'the files are %s' % tray)):
             if wrong:
@@ -218,7 +223,7 @@ class PlaceWalk(first.FirstMessageWalk):
             why = moved(left, back, 200)
             self.records.append({'step': 'end', 'how': how, 'left': left, 'back': back, 'wrong': why, 'typed': typed, 'box': box})
             print('end, left by %s: %s; it shows %r; the box held %r and holds %r' % (how, why or 'the same words', back[:1], typed, box), flush=True)
-            if box != typed:
+            if not self.a.release and box != typed:
                 self.problems.append('end, left by %s: the half-typed text %r is now %r' % (how, typed, box))
             if why:
                 self.problems.append('end, left by %s: %s, it shows %r' % (how, why, back[:1]))
@@ -254,11 +259,12 @@ class PlaceWalk(first.FirstMessageWalk):
         """What is on screen now beside WANT: the chat's name, its place, its box and its files."""
         now = {'chat': self.heading(), 'place': self.place(), 'box': self.box(), 'files': self.tray()}
         self.shot(name + '.png')
-        wrong = [k + ' %r' % now[k] for k in ('chat', 'box', 'files') if k in want and now[k] != want[k]]
+        checked = ('chat',) if self.a.release else ('chat', 'box', 'files')
+        wrong = [k + ' %r' % now[k] for k in checked if k in want and now[k] != want[k]]
         if (why := moved(want['place'], now['place'], self.a.slack)):
             wrong.append('the place: ' + why)
         self.records.append({'step': name, 'want': want, 'now': now, 'wrong': wrong, **more})
-        print('%s: %s %s' % (name, '; '.join(wrong) or ('chat, place, text and files as left' if 'files' in want else 'chat, place and text as left'), json.dumps(more) if more else ''), flush=True)
+        print('%s: %s %s' % (name, '; '.join(wrong) or 'checked values match', json.dumps(more) if more else ''), flush=True)
         self.problems += ['%s: %s' % (name, w) for w in wrong]
 
     def view(self, title, text, file):
@@ -277,7 +283,7 @@ class PlaceWalk(first.FirstMessageWalk):
                 raise StepFailed('the file is not in the box: %s' % self.tray())
         time.sleep(1)
         want = {'chat': title, 'place': self.place(), 'box': self.box(), 'files': self.tray()}
-        if not want['place'] or want['box'] != text:
+        if not want['place'] or (not self.a.release and want['box'] != text):
             raise StepFailed('not ready: %s' % want)
         return want
 
@@ -446,6 +452,7 @@ def main():
     p.add_argument('--slack', type=int, default=12)
     p.add_argument('--within', type=float, default=300)
     p.add_argument('--dark', action='store_true')
+    p.add_argument('--release', action='store_true', help='record unsent draft changes without judging them')
     a = p.parse_args()
     steps = a.steps.split(',')
     if [s for s in steps if s not in STEPS]:
