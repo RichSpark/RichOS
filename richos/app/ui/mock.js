@@ -3339,7 +3339,7 @@
     releaseStop: () => bugRelease("stop"),
     /// An utterance recognized by the shell, as `rich://voice-transcript` carries it. The shell
     /// emits it whether or not it held the words back for a report (`bug_report_voice`).
-    say(text) { emit("rich://voice-transcript", { text, at: now() }); },
+    say(text) { emit("rich://voice-transcript", { owner: captureState.owner, text, at: now() }); },
     /// A retry that was already sending when the user pressed Cancel: it goes out, and says so.
     retryGoesOut() {
       bugMock.waiting.splice(0).forEach((w) => {
@@ -5412,7 +5412,10 @@
           if (!preset.bugVoice) return Promise.reject(`mock: no such command "${cmd}"`);
           bugMock.calls.push({ cmd, threadId: args.threadId });
           if (cmd === "stop_voice_capture" && preset.bugStopHold) await bugHold("stop");
-          captureState = { open: cmd === "start_voice_capture", threadId: args.threadId, revision: captureState.revision + 1 };
+          if (cmd === "stop_voice_capture" && (!captureState.open || captureState.owner !== args.owner)) return captureState;
+          captureState = { open: cmd === "start_voice_capture", owner: args.owner, threadId: args.threadId,
+            revision: captureState.revision + 1, stopFailed: false };
+          emit("rich://voice-capture", captureState);
           return captureState.open ? { capture: captureState } : captureState;
         case "bug_report_open_issue":
           bugMock.calls.push({ cmd, url: args.url, post: args.post });

@@ -4669,9 +4669,9 @@ if (window.RichBug) {
     },
     view: () => mainView,
     launchSend: () => launchSendStatus,
-    voiceOn: () => voiceMode,
+    voiceOn: () => voiceMode || !!voiceOpening,
     // Voice mode's own off path, the one the Talk to Rich button takes.
-    voiceOff: () => { if (voiceMode) exitVoiceMode(); },
+    voiceOff: () => exitVoiceMode(),
     announce,
     toast: (text) => window.RichSettings && window.RichSettings.toast(text),
   });
@@ -5089,7 +5089,7 @@ Bridge.listen("rich://question-upserted", ({payload}) => {
   const result=window.RichTimeline.onActivityUpserted(timelineModel,payload);
   if(!result.rejected) {
     scheduleRender();
-    if(voiceMode && !window.RichMeetingNotes?.recording?.() && !silentMeetingReplies.has(payload.turnId) && payload.question?.state==="open" && !spokenQuestionIds.has(payload.id)) {
+    if(voiceInThisChat() && !window.RichMeetingNotes?.recording?.() && !silentMeetingReplies.has(payload.turnId) && payload.question?.state==="open" && !spokenQuestionIds.has(payload.id)) {
       spokenQuestionIds.add(payload.id);
       Bridge.invoke("voice_speak_delta",{text:payload.text}).then(()=>Bridge.invoke("voice_speak_end")).catch(()=>{});
     }
@@ -6032,7 +6032,12 @@ async function enterVoiceMode() {
     if (sendBlockedReason || selected?.thread_id !== threadId ||
         selected.entity_id !== threadRow(threadId)?.entity_id) return voiceChatRefused();
     request.threadId = threadId;
-    request.capture = Bridge.invoke("start_voice_capture", { threadId });
+    const reportStop = window.RichBug?.stopVoice();
+    if (reportStop) {
+      await reportStop;
+      if (left() || activeThreadId !== threadId) return;
+    }
+    request.capture = Bridge.invoke("start_voice_capture", { owner: "chat", threadId });
     const opened = await request.capture;
     applyVoiceCapture(opened.capture);
     if (voiceOpening !== request) return;
@@ -6076,8 +6081,9 @@ function showVoicePanel(on) {
 const missingSpeech = "I missed the end. Nothing was sent. Please finish the message before sending.";
 
 function showVoiceDraftLine() {
-  if (voiceCapture.stopFailed || (beforeSpeech.has(draftAuthorshipKey()) && !sendBlockedReason)) {
-    composerBlockedEl.textContent = voiceCapture.stopFailed ? releaseFailed : missingSpeech;
+  const stopFailed = chatMicOpen() && voiceCapture.stopFailed;
+  if (stopFailed || (beforeSpeech.has(draftAuthorshipKey()) && !sendBlockedReason)) {
+    composerBlockedEl.textContent = stopFailed ? releaseFailed : missingSpeech;
     composerBlockedEl.hidden = false;
   }
 }
@@ -6114,8 +6120,12 @@ Bridge.listen("rich://voice-drafts", refreshVoiceDrafts).then(refreshVoiceDrafts
 
 const releaseFailed = "The microphone is still on. Press Stop talking again.";
 
+function chatMicOpen() {
+  return voiceCapture.open && voiceCapture.owner === "chat";
+}
+
 function voiceInThisChat() {
-  return voiceCapture.open && voiceCapture.threadId === activeThreadId && !voiceStopping;
+  return chatMicOpen() && voiceCapture.threadId === activeThreadId && !voiceStopping;
 }
 
 function showCapture(open) {
@@ -6132,10 +6142,12 @@ function showCapture(open) {
 
 function applyVoiceCapture(fact) {
   if (!fact || !(fact.revision > voiceCapture.revision)) return;
-  const wasOpen = voiceCapture.open;
+  if (fact.open && fact.owner !== "chat" && fact.owner !== "report") return;
+  const wasChat = chatMicOpen();
   voiceCapture = fact;
   // A speech model offer is a panel without a stream.
-  if (fact.open || wasOpen) showCapture(fact.open);
+  if (chatMicOpen() || wasChat) showCapture(chatMicOpen());
+  if (fact.owner === "report") window.RichBug?.captureChanged(fact);
   if (composerBlockedEl.textContent === releaseFailed) composerBlockedEl.hidden = true;
   showVoiceDraftLine();
 }
@@ -6152,7 +6164,7 @@ async function exitVoiceMode() {
     setTalkPressed(voiceMode);
     return voiceStopping;
   }
-  if (!voiceCapture.open && !opening?.capture) {
+  if (!chatMicOpen() && !opening?.capture) {
     showCapture(false);
     return true;
   }
@@ -6160,16 +6172,16 @@ async function exitVoiceMode() {
   const stop = async () => {
     if (opening?.capture) await opening.capture.catch(() => {});
     try {
-      const revision = voiceCapture.open ? voiceCapture.revision : null;
-      applyVoiceCapture(await Bridge.invoke("stop_voice_capture", { threadId, revision }));
-      return !voiceCapture.open;
+      const revision = chatMicOpen() ? voiceCapture.revision : null;
+      applyVoiceCapture(await Bridge.invoke("stop_voice_capture", { owner: "chat", threadId, revision }));
+      return !chatMicOpen();
     } catch {
       applyVoiceCapture(await invokeQuiet("voice_capture_state"));
-      if (voiceCapture.open) {
+      if (chatMicOpen()) {
         composerBlockedEl.textContent = releaseFailed;
         composerBlockedEl.hidden = false;
       }
-      return !voiceCapture.open;
+      return !chatMicOpen();
     }
   };
   const closing = voiceStopping = stop();
@@ -6324,17 +6336,15 @@ Bridge.listen("rich://voice-model", ({ payload }) => {
 });
 
 Bridge.listen("rich://voice-state", ({ payload }) => {
-  if (!voiceCapture.open || payload.state === "off" ||
+  if (!chatMicOpen() || payload.owner === "report" || payload.state === "off" ||
       (payload.threadId && payload.threadId !== activeThreadId)) return;
   renderVoiceState(payload.state, payload.noAudio);
   renderVoiceLevel(payload.level);
 });
 
 Bridge.listen("rich://voice-transcript", ({ payload }) => {
-  if (!voiceMode || (payload.threadId && payload.threadId !== activeThreadId)) return;
-  // Said while Rich waits for the words of a bug report: they are the report's, and the shell
-  // has already held them back from the conversation (`bug_report_voice`).
-  if (window.RichBug && payload && payload.text && window.RichBug.takeSpoken(payload.text)) return;
+  if (payload.owner === "report" || !voiceInThisChat() ||
+      (payload.threadId && payload.threadId !== activeThreadId)) return;
   // What the CEO said appears in the thread the moment it is recognized — voice and text are
   // one conversation, so this is an ordinary user turn, not a call artefact. The reconciled
   // ledger snapshot replaces it when the turn completes.
@@ -6362,6 +6372,7 @@ Bridge.listen("rich://voice-transcript", ({ payload }) => {
 /// offer is back on screen must not depend on that race. The cost is one `setup_status` call
 /// on an error path, and only on an error path.
 Bridge.listen("rich://voice-error", async ({ payload }) => {
+  if (payload.owner === "report") return;
   if (voiceMode && (!payload.threadId || payload.threadId === activeThreadId)) richVoiceSays(payload.message);
   const setupNow = await refreshSetup();
   if (setupNow && setupNow.ask && setupNow.ask.items.length) maybeAskAboutSetup();
@@ -6383,7 +6394,7 @@ Bridge.listen("rich://voice-error", async ({ payload }) => {
 /// the whole session — dropping it because a panel closed would lose the one thing this work
 /// exists to say out loud.
 Bridge.listen("rich://voice-notice", ({ payload }) => {
-  if (!payload?.message || (payload.threadId && payload.threadId !== activeThreadId)) return;
+  if (!payload?.message || payload.owner === "report" || (payload.threadId && payload.threadId !== activeThreadId)) return;
   richVoiceSays(payload.message);
 });
 

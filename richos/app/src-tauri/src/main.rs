@@ -5715,13 +5715,51 @@ use richos_voice::playback::{ReplyCutoff, ReplyId};
 use richos_core::voice_playback::{Observation, Pending, ReplyObservation};
 // (`Arc` is imported at the top of this file.)
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CaptureOwner {
+    Chat,
+    Report,
+}
+
 #[derive(Default, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CaptureState {
+    owner: Option<CaptureOwner>,
     open: bool,
     thread_id: Option<String>,
     revision: u64,
     stop_failed: bool,
+}
+
+impl CaptureState {
+    fn may_stop(&self, owner: CaptureOwner, thread: Option<&str>, revision: Option<u64>) -> bool {
+        self.owner == Some(owner)
+            && (owner == CaptureOwner::Report || self.thread_id.as_deref() == thread)
+            && revision.is_none_or(|r| self.revision == r)
+    }
+
+    fn can_play(&self, reply: Option<&ReplyId>) -> bool {
+        self.open && self.owner == Some(CaptureOwner::Chat)
+            && reply.is_none_or(|r| Some(r.thread_id.as_str()) == self.thread_id.as_deref())
+    }
+}
+
+#[test]
+fn report_capture_does_not_play_or_accept_a_chat_stop() {
+    let mut state = CaptureState {
+        owner: Some(CaptureOwner::Report), open: true, thread_id: Some("A".into()), revision: 1, stop_failed: false,
+    };
+    assert_eq!(serde_json::json!(&state)["owner"], "report");
+    assert!(!state.can_play(None));
+    assert!(!state.may_stop(CaptureOwner::Chat, Some("A"), Some(1)));
+    assert!(state.may_stop(CaptureOwner::Report, Some("B"), None));
+    state.owner = Some(CaptureOwner::Chat);
+    assert_eq!(serde_json::json!(&state)["owner"], "chat");
+    assert!(state.can_play(None));
+    assert!(!state.may_stop(CaptureOwner::Report, Some("A"), None));
+    assert!(!state.may_stop(CaptureOwner::Chat, Some("A"), Some(0)));
+    assert!(state.may_stop(CaptureOwner::Chat, Some("A"), Some(1)));
 }
 
 /// Keep unfinished speech only until a window takes it or the app quits.
@@ -5789,11 +5827,12 @@ impl VoiceHandle {
         self.capture.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    fn publish(&self, app: &AppHandle, open: bool, thread_id: Option<String>, stop_failed: bool) {
+    fn publish(&self, app: &AppHandle, mut fact: CaptureState) {
         let fact = {
             let mut state = self.capture.lock().unwrap_or_else(|p| p.into_inner());
-            *state = CaptureState { open, thread_id, revision: state.revision + 1, stop_failed };
-            state.clone()
+            fact.revision = state.revision + 1;
+            *state = fact.clone();
+            fact
         };
         if app.emit("rich://voice-capture", fact).is_err() {
             eprintln!("[richos] voice: could not notify the window of capture status");
@@ -5806,7 +5845,7 @@ impl VoiceHandle {
         if let Some(ctl) = slot.as_mut() {
             if let Err(error) = ctl.release_capture() {
                 eprintln!("[richos] voice: microphone release failed: {error}");
-                self.publish(app, true, self.snapshot().thread_id, true);
+                self.publish(app, CaptureState { stop_failed: true, ..self.snapshot() });
                 return Err("The microphone is still on. Press Stop talking again.".into());
             }
             let draining = slot.take();
@@ -5969,6 +6008,7 @@ const DICTATION_SETTINGS_CHANGED: &str = "dictation-settings-changed";
 /// Mark events at their source so a late transcript or Off event cannot
 /// affect a Talk session in another chat.
 struct TauriVoiceEmitter {
+    owner: CaptureOwner,
     app: AppHandle,
     thread_id: Option<String>,
     pending: Option<Pending>,
@@ -5990,11 +6030,14 @@ impl VoiceObserver for TauriVoiceEmitter {
     }
 
     fn capture_changed(&self, open: bool) {
-        self.app.state::<VoiceHandle>().publish(&self.app, open, self.thread_id.clone(), false);
+        self.app.state::<VoiceHandle>().publish(&self.app, CaptureState {
+            owner: Some(self.owner), open, thread_id: self.thread_id.clone(), ..CaptureState::default()
+        });
     }
 
     fn on_voice_event(&self, event: &VoiceEvent) {
         let mut payload = event.payload();
+        payload["owner"] = serde_json::json!(self.owner);
         if let Some(thread) = &self.thread_id {
             payload["threadId"] = thread.as_str().into();
         }
@@ -6195,7 +6238,7 @@ fn talk_binding(spine: &Spine, thread_id: &str) -> Option<richos_core::entity::T
 /// Enter voice mode: open the mic and start listening. Returns the resolved audio
 /// configuration for developer eyes; the CEO-facing UI only renders `rich://voice-state`.
 #[richos_command::command]
-fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serde_json::Value, String> {
+fn start_voice_capture(app: AppHandle, owner: CaptureOwner, thread_id: Option<String>) -> Result<serde_json::Value, String> {
     // REFUSE BEFORE THE MICROPHONE, NOT AFTER IT. `VoiceController::start` resolves the
     // recognizer first today and would raise the same sentence, but it does so eight lines
     // and one `EchoCanceller` into a function whose next act is `capture::start` — and the
@@ -6233,7 +6276,7 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
     }
     if slot.is_some() {
         let capture = handle.snapshot();
-        if capture.thread_id != thread_id {
+        if capture.owner != Some(owner) || capture.thread_id != thread_id {
             return Err("The microphone is still on. Press Stop talking again.".into());
         }
         return Ok(serde_json::json!({ "already": true, "capture": capture }));
@@ -6245,7 +6288,12 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
     let spine = take_the_spine_or_give_up(&state.spine)
         .ok_or("Quit RichOS and open it again to use Talk to Rich.")?;
     let binding = thread_id.as_deref().and_then(|id| talk_binding(&spine, id));
-    let report_only = bug_report::holding_voice(&app);
+    // The caller names its destination before preflight. The report's
+    // hold can cancel a delayed Start but can never retarget the words.
+    let report_only = owner == CaptureOwner::Report;
+    if report_only && !bug_report::holding_voice(&app) {
+        return Err(canceled.into());
+    }
     if binding.is_none() && !report_only {
         return Err("Open a conversation first.".into());
     }
@@ -6254,6 +6302,7 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
     #[cfg(target_os = "macos")]
     let gate = dictation_app::TurnGate::new();
     let observer: Arc<dyn VoiceObserver> = Arc::new(TauriVoiceEmitter {
+        owner,
         recovery: binding.as_ref().filter(|_| !report_only).map(|b| b.thread_id().to_owned()),
         #[cfg(target_os = "macos")]
         gate: Some(gate.clone()),
@@ -6419,12 +6468,12 @@ fn voice_capture_state(app: AppHandle) -> CaptureState {
 }
 
 #[richos_command::command]
-fn stop_voice_capture(app: AppHandle, thread_id: Option<String>, revision: Option<u64>) -> Result<CaptureState, String> {
+fn stop_voice_capture(app: AppHandle, owner: CaptureOwner, thread_id: Option<String>, revision: Option<u64>) -> Result<CaptureState, String> {
     ensure_voice_state(&app);
     let handle = app.state::<VoiceHandle>();
     let mut slot = handle.controller.lock().unwrap_or_else(|p| p.into_inner());
     let fact = handle.snapshot();
-    if fact.open && revision.is_some_and(|r| r != fact.revision || thread_id != fact.thread_id) {
+    if fact.open && !fact.may_stop(owner, thread_id.as_deref(), revision) {
         return Ok(fact);
     }
     handle.stop(&app, &mut slot)
@@ -6437,7 +6486,7 @@ fn voice_speak_delta(app: AppHandle, text: String, reply: Option<ReplyId>) {
     if meetings::capturing(&app) { return; }
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(reply.as_ref())) {
                 if let Some(reply) = &reply {
                     ctl.speak_reply_delta(reply, &text);
                 } else {
@@ -6455,7 +6504,7 @@ fn voice_speak_end(app: AppHandle, reply: Option<ReplyId>) {
     let audible = !meetings::capturing(&app);
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(reply.as_ref())) {
                 if let Some(reply) = &reply {
                     ctl.end_reply_speech(reply, audible);
                 } else if audible {
@@ -6473,7 +6522,7 @@ fn voice_speak_end(app: AppHandle, reply: Option<ReplyId>) {
 fn voice_turn_started(app: AppHandle, reply: Option<ReplyId>) {
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(reply.as_ref())) {
                 ctl.reply_started(reply.as_ref());
             }
         }
@@ -6485,7 +6534,7 @@ fn voice_turn_started(app: AppHandle, reply: Option<ReplyId>) {
 fn voice_turn_ended(app: AppHandle) {
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(None)) {
                 ctl.turn_ended();
             }
         }
@@ -6515,7 +6564,7 @@ fn voice_turn_cut_off(app: AppHandle, reason: Option<String>, reply: Option<Repl
     let silent = meetings::capturing(&app);
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(reply.as_ref())) {
                 if let Some(reply) = &reply {
                     ctl.end_reply_speech(reply, false);
                 }
@@ -6524,7 +6573,7 @@ fn voice_turn_cut_off(app: AppHandle, reason: Option<String>, reply: Option<Repl
                     return;
                 }
                 let observer = TauriVoiceEmitter {
-                    app: app.clone(), thread_id: None, pending: None, recovery: None,
+                    owner: CaptureOwner::Chat, app: app.clone(), thread_id: None, pending: None, recovery: None,
                     #[cfg(target_os = "macos")]
                     gate: None,
                 };
@@ -6541,7 +6590,7 @@ fn voice_turn_cut_off(app: AppHandle, reason: Option<String>, reply: Option<Repl
 fn voice_barge_in(app: AppHandle) -> serde_json::Value {
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
-            if let Some(ctl) = slot.as_ref() {
+            if let Some(ctl) = slot.as_ref().filter(|_| handle.snapshot().can_play(None)) {
                 let rate = ctl.diagnostics().output_rate.max(1) as f32;
                 let dropped = ctl.force_barge_in();
                 return serde_json::json!({

@@ -218,7 +218,7 @@ async function main() {
   }
 
   await run.check("A reopened window shows native capture and a failed stop stays on", async () => {
-    const page = await open(browser, { bugVoice: true, captureState: { open: true, threadId: "acme", revision: 5 } });
+    const page = await open(browser, { bugVoice: true, captureState: { open: true, owner: "chat", threadId: "acme", revision: 5 } });
     assert(await page.evaluate(() => voiceMode && !voicePanelEl.hidden), "missed open microphone at launch");
     await page.evaluate(async () => {
       const invoke = RichBridge.invoke;
@@ -231,7 +231,7 @@ async function main() {
     assert(await page.evaluate(() => voiceMode && !voicePanelEl.hidden && !composerBlockedEl.hidden &&
       composerBlockedEl.textContent.includes("microphone")), "stop failure hidden");
     assertEqual(await page.evaluate(() => {
-      const fact = (open, revision) => window.__RICHOS_MOCK__.emit("rich://voice-capture", { open, threadId: "acme", revision });
+      const fact = (open, revision) => window.__RICHOS_MOCK__.emit("rich://voice-capture", { open, owner: "chat", threadId: "acme", revision });
       fact(false, 6);
       fact(true, 5);
       const closed = !voiceMode;
@@ -245,7 +245,7 @@ async function main() {
     const page = await readyChat("acme");
     await page.evaluate(async () => {
       window.__RICHOS_MOCK__.emit("rich://voice-capture", {
-        open: true, threadId: "acme", revision: 5, stopFailed: true,
+        open: true, owner: "chat", threadId: "acme", revision: 5, stopFailed: true,
       });
       await openThread("acme", { reopen: true });
     });
@@ -282,6 +282,62 @@ async function main() {
     await talkControls(page).change("acme");
     assertEqual(await page.evaluate(() => [inputEl.value, composerBlockedEl.hidden,
       window.__cmds.includes("send_message")]), ["Check first", false, false], "lost or sent on reopen");
+    await page.close();
+  });
+
+  await run.check("Report capture leaves the chat draft, replies and navigation alone", async () => {
+    const page = await readyChat("acme", { bugWriteMs: 300 });
+    await page.fill("#input", "half-typed message to Rich");
+    await page.click("#set-btn");
+    await page.click("#bug-btn");
+    await page.waitForSelector("#bugdock:not([hidden]) #bugdock-msgs .bug-rich");
+    await page.click("#bugdock-talk");
+    await page.waitForSelector("#bugdock-voice:not([hidden])");
+    const during = await page.evaluate(() => {
+      window.__cmds.length = 0;
+      window.__RICHOS_MOCK__.emit("rich://chunk", {
+        threadId: activeThreadId, turnId: "reply", textDelta: "Here is the plan.", seq: 1,
+      });
+      return [voiceCapture.owner, voiceMode, voicePanelEl.hidden, sendBtn.hidden, inputEl.value,
+        getComputedStyle(inputEl).visibility, window.__cmds.filter(cmd => cmd.startsWith("voice_"))];
+    });
+    assertEqual(during, ["report", false, true, false, "half-typed message to Rich", "visible", []],
+      "report capture took over the chat or played its reply");
+    await page.evaluate(() => window.__RICHOS_MOCK_BUG__.say("The names on the left get cut off."));
+    await page.waitForSelector(".bugcard .bug-pill:has-text('Not sent yet')");
+    assertEqual(await page.locator("#bugdock .bug-user").count(), 1, "lost or duplicated report speech");
+    await page.click("#bugdock-talk");
+    await page.waitForFunction(() => voiceCapture.open && voiceCapture.owner === "report");
+    await page.evaluate(() => {
+      window.__cmds.length = 0;
+      document.getElementById("bugdock-x").focus();
+    });
+    await talkControls(page).change("partner");
+    assertEqual(await page.evaluate(() => [voiceCapture.open, voiceCapture.owner, voiceMode,
+      document.getElementById("bugdock-talk").getAttribute("aria-pressed"), window.__cmds.includes("stop_voice_capture")]),
+      [true, "report", false, "true", false], "panel focus or a chat switch stopped the report");
+    await page.click("#bugdock-talk");
+    await page.waitForFunction(() => !voiceCapture.open);
+    await page.close();
+  });
+
+  await run.check("Report capture yields to an explicit Talk press and late report speech stays out", async () => {
+    const page = await readyChat("acme");
+    await page.click("#set-btn");
+    await page.click("#bug-btn");
+    await page.waitForSelector("#bugdock:not([hidden]) #bugdock-msgs .bug-rich");
+    await page.click("#bugdock-talk");
+    await page.waitForFunction(() => voiceCapture.open && voiceCapture.owner === "report");
+    await page.click("#talk-toggle");
+    await page.waitForFunction(() => voiceMode && !voiceOpening);
+    const state = await page.evaluate(() => {
+      window.__RICHOS_MOCK__.emit("rich://voice-transcript", {
+        owner: "report", threadId: activeThreadId, text: "Old report", at: Date.now(),
+      });
+      return [voiceCapture.owner, document.getElementById("bugdock-talk").getAttribute("aria-pressed"),
+        [...timelineModel.items.values()].some(item => item.text === "Old report")];
+    });
+    assertEqual(state, ["chat", "false", false], "wrong microphone owner after an explicit handover");
     await page.close();
   });
 
