@@ -126,6 +126,7 @@
   // The Settings row can refresh independently of the editor.
   let editorBase = "";
   let conflict = false;
+  let saveFailed = false;
   const REVIEW = "The file changed elsewhere. Review both edits. Your next edit saves them.";
   let exists = false;
   let shown = "~/myrichos/" + FILE;
@@ -210,9 +211,8 @@
     $("#yi-done", sheet).addEventListener("click", close);
     // A click outside the panel closes it, as Done does.
     sheet.addEventListener("mousedown", (e) => { if (e.target === sheet) close(); });
-    $("#yi-ask-rich", sheet).addEventListener("click", () => {
-      close();
-      if (window.RichHaveRichAsk) window.RichHaveRichAsk("Have Rich ask me");
+    $("#yi-ask-rich", sheet).addEventListener("click", async () => {
+      if (await close() && window.RichHaveRichAsk) window.RichHaveRichAsk("Have Rich ask me");
     });
     $("#yi-open", sheet).addEventListener("click", () => openFile(false));
     $("#yi-reveal", sheet).addEventListener("click", () => openFile(true));
@@ -262,11 +262,12 @@
     const want = editor.value;
     chain = chain.then(async () => {
       if (conflict) return;
+      saveFailed = false;
       try {
         const newer = await invoke("your_instructions_save", { text: want, expected: editorBase });
         if (typeof newer === "string") {
           // Include typing since this save started. Stop queued saves until the
-          // user edits the combined draft, even if Done already closed the sheet.
+          // user edits the combined draft.
           clearTimeout(timer);
           timer = null;
           conflict = true;
@@ -286,6 +287,7 @@
         exists = true;
         if (editor.value === want && !timer) setSave(want.trim() ? "saved" : "empty");
       } catch (error) {
+        saveFailed = true;
         setSave("error", "That could not be saved: " + String(error));
       }
       paintRow();
@@ -340,15 +342,21 @@
     paintRow();
   }
 
-  function close() {
-    if (!sheet || sheet.hidden) return;
-    if (timer) flush();
+  async function close() {
+    if (!sheet || sheet.hidden || conflict) return false;
+    if (timer || saveFailed) flush();
+    // Done can beat the debounce or arrive during an autosave. Only close
+    // for the save we awaited, never over a conflict or a newer edit.
+    const pending = chain;
+    await pending;
+    if (sheet.hidden || conflict || saveFailed || timer || pending !== chain) return false;
     hideTips.forEach((put) => put());
     sheet.hidden = true;
     glowRules = null;
     paintGlow();
     paintRow();
     if (returnFocus && returnFocus.focus && document.contains(returnFocus)) returnFocus.focus();
+    return true;
   }
 
   // ------------------------------------------------------------------ Rich's card ----------
