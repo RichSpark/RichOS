@@ -658,7 +658,7 @@ module.exports = [
     why: "The company draft is back under New chat. restart-scope.js opens that menu and verifies the words and files.",
   },
   {
-    s: "Your message was not sent. It is saved in the new chat.",
+    s: "Your message was not sent. Open the new chat and press Send to try again.",
     c: "ACTIONABLE",
     control: ".nav-thread",
     fixture: null,

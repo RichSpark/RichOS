@@ -1578,7 +1578,10 @@ async function main() {
     return { disabled: shown.disabled, shown: shown.shown, focusable: focused, started: JSON.stringify(after) !== JSON.stringify(before) };
   }
   await run.check("while a report is open, Bust a bug in Settings is shown disabled and cannot be pressed (asked, Rich checking, the card, Change it, Rich changing it, sending); after Send, Cancel or closing the panel it works again", async () => {
-    const page = await open("dark", { bugWriteMs: 4000, bugChangeHold: true, bugSendCheckHold: true });
+    // Rich already checked the changed card, so Send can skip the privacy
+    // recheck. Hold Send itself or its confirmation can add paragraphs
+    // during pressBugAgain and look like a second report.
+    const page = await open("dark", { bugWriteMs: 4000, bugChangeHold: true, bugSendHold: true });
     const open_ = { disabled: true, shown: true, focusable: false, started: false };
     const seen = [];
     async function expectOpen(step) {
@@ -1610,7 +1613,7 @@ async function main() {
     await page.click("#bug-send");
     await page.waitForSelector(".bugcard.is-sending");
     await expectOpen("sending");
-    await page.evaluate(() => window.__RICHOS_MOCK_BUG__.releaseSendCheck());
+    await page.evaluate(() => window.__RICHOS_MOCK_BUG__.releaseSend());
     await page.waitForSelector(".bugcard.is-sent");
     // Sent: it works again, and a press is a new report.
     const reopen = async (after) => {

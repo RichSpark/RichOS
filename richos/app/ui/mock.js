@@ -3183,7 +3183,7 @@
     sent: [],
     calls: [],
     seq: 0,
-    held: { change: [], cancel: [], private: [], sendcheck: [], stop: [] },
+    held: { change: [], cancel: [], private: [], send: [], sendcheck: [], stop: [] },
     claude: preset.bugClaude || "up",
     unchecked: [],
     checks: {},
@@ -3395,6 +3395,7 @@
         emit("rich://bug-report", { checked: { id: u.id, report: u.id, draft, digest, here: u.screen.here || "", post: u.post || "bug", handEdited: hand } });
       });
     },
+    releaseSend: () => bugRelease("send"),
     releaseSendCheck: () => bugRelease("sendcheck"),
     /// Every sheet that actually went out to the (stand-in) GitHub.
     filed: () => bugMock.filed.slice(),
@@ -5325,6 +5326,7 @@
         }
         case "bug_report_send": {
           bugMock.calls.push({ cmd, report: args.report, sheet: args.sheet, screen: args.screen, post: args.post });
+          if (preset.bugSendHold) await bugHold("send");
           await new Promise((r) => setTimeout(r, 300));
           const report = args.report || "00000000-0000-4000-a000-" + String(++bugMock.seq).padStart(12, "0");
           const held = bugMock.checks[report];

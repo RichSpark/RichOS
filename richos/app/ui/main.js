@@ -3430,7 +3430,7 @@ async function dispatchSend(sentModel, sentThreadId, { text, capture, pressed, f
     }
     restoreUnsentText(text, sentThreadId, capture);
     if (timelineModel !== sentModel) {
-      if (queued) window.RichSettings.toast("Your message was not sent. It is saved in the new chat.");
+      if (queued) window.RichSettings.toast("Your message was not sent. Open the new chat and press Send to try again.");
       return;
     }
 
