@@ -2,6 +2,12 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.4.0-nightly.20261226.185
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.0-nightly.20261226.185)
+
+- Changed nothing you would notice: this build carries behind-the-scenes work only
+
 ## 1.3.17-nightly.20261226.184
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.17-nightly.20261226.184)
