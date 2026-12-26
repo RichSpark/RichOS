@@ -226,25 +226,23 @@ pub fn tools() -> Value {
 /// the app's data directory (`main.rs`: both from `data_dir`). No folder is set: a company with no
 /// folder is legal, and its notes live in the central folder like any other company's.
 fn add_company(record_path: &Path, name: &str) -> Result<Value, String> {
-    use crate::entity::{entity_registry_path, Entity, EntityRegistry};
+    use crate::entity::{entity_registry_path, Entity, EntityRegistry, RegistryEdit};
     let name = name.trim();
     if name.is_empty() {
         return Err("Give the company's name. Nothing was added.".into());
     }
     let dir = record_path.parent().ok_or("The app has not supplied a valid company scope. Nothing was added.")?;
     let path = entity_registry_path(dir);
-    let load = EntityRegistry::load(&path);
-    if load.is_unreadable() {
-        return Err("The app's list of companies could not be read, so nothing was added. The user can add the company from New chat or company.".into());
-    }
-    let mut registry = load.registry;
+    let edit = RegistryEdit::begin(&path, None)
+        .map_err(|e| format!("I couldn't open the company list ({e}). Nothing was added."))?;
+    let mut registry = edit.current().clone();
     if let Some(existing) = registry.entities().iter().find(|e| e.display_name.trim().eq_ignore_ascii_case(name)) {
         return Ok(json!({"status":"already_listed","entity_id":existing.id,"company_name":existing.display_name}));
     }
     let id = registry.id_for_name(name)?;
     let entity = Entity::try_new(id.as_str(), name, Vec::new()).map_err(|e| format!("That company could not be added: {e}. Nothing was added."))?;
     registry.register(entity).map_err(|e| format!("That company could not be added: {e}. Nothing was added."))?;
-    registry.save(&path).map_err(|e| format!("The list of companies could not be written ({e}). Nothing was added."))?;
+    edit.commit(registry).map_err(|e| format!("The list of companies could not be written ({e}). Nothing was added."))?;
     if !EntityRegistry::load(&path).registry.contains(&id) {
         return Err("The company was written but did not read back. Treat it as not added.".into());
     }

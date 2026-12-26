@@ -629,6 +629,52 @@ pub fn app_config_dir(home: &Path) -> PathBuf {
     }
 }
 
+/// Serialize the app and independent onboarding processes on a stable file.
+/// Locking entities.json itself would stop protecting it at the first rename.
+pub struct RegistryEdit {
+    _lock: std::fs::File,
+    path: PathBuf,
+    source: RegistrySource,
+    current: EntityRegistry,
+}
+
+impl RegistryEdit {
+    pub fn begin(path: &Path, cached: Option<&EntityRegistry>) -> std::io::Result<Self> {
+        use std::io::{Error, ErrorKind};
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        let lock = options.open(path.with_extension("json.lock"))?;
+        lock.lock()?;
+        let load = EntityRegistry::load(path);
+        if load.is_unreadable() {
+            return Err(Error::new(ErrorKind::InvalidData, "The company list could not be read. Check the file before trying again."));
+        }
+        // A tool can append a company before the app receives its end-of-turn
+        // notification. Never reinterpret a changed or missing grant in a live session.
+        if cached.is_some_and(|c| !load.registry.entities.starts_with(&c.entities)) {
+            return Err(Error::other("The company list changed. Reopen RichOS and check the list before trying again."));
+        }
+        Ok(Self { _lock: lock, path: path.to_owned(), source: load.source, current: load.registry })
+    }
+
+    pub fn current(&self) -> &EntityRegistry {
+        &self.current
+    }
+
+    pub fn commit(self, next: EntityRegistry) -> std::io::Result<EntityRegistry> {
+        if self.current.entities.iter().any(|row| !next.contains(&row.id)) {
+            return Err(std::io::Error::other("The company list changed. Reopen RichOS before trying again."));
+        }
+        next.write_atomic(&self.path)?;
+        Ok(next)
+    }
+}
+
 /// Where the registry in force came from. Three states, and the third is why this is an
 /// enum rather than a `bool`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -841,6 +887,27 @@ impl EntityRegistry {
         RegistryLoad { registry, source: RegistrySource::File, path: path.to_path_buf(), notes }
     }
 
+    /// Create a registry or append to an unchanged file. Edits to existing rows
+    /// use RegistryEdit from the initial read through the write.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let edit = RegistryEdit::begin(path, None)?;
+        if !self.entities.starts_with(&edit.current.entities) {
+            return Err(std::io::Error::other("The company list changed. Reload it before saving."));
+        }
+        edit.commit(self.clone()).map(drop)
+    }
+
+    /// Migration may seed an absent file only, even if a competing writer
+    /// created an intentionally empty file since startup.
+    pub fn seed_if_absent(&self, path: &Path) -> std::io::Result<bool> {
+        let edit = RegistryEdit::begin(path, None)?;
+        if edit.source != RegistrySource::Absent {
+            return Ok(false);
+        }
+        edit.commit(self.clone())?;
+        Ok(true)
+    }
+
     /// Write the registry to `path`, atomically.
     ///
     /// Temp file in the SAME directory, fsync, then rename — so a crash or a full disk
@@ -849,7 +916,7 @@ impl EntityRegistry {
     /// have.
     ///
     /// Mode `0600` on unix: it names the person's companies and the folders they live in.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+    fn write_atomic(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
