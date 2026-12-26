@@ -2949,10 +2949,10 @@ fn main() {
         .on_window_event(|window, event| {
             #[cfg(target_os = "macos")]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.app_handle().config().app.windows.first().is_some_and(|main| main.label == window.label()) {
+                chat_window_close(window.app_handle(), window.label(), || {
                     save_held_lease_choice(window.app_handle(), true);
                     lifecycle::hide_main_window(window, api);
-                }
+                });
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (window, event);
@@ -5827,7 +5827,7 @@ impl VoiceHandle {
         self.capture.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    fn publish(&self, app: &AppHandle, mut fact: CaptureState) {
+    fn publish<R: tauri::Runtime>(&self, app: &AppHandle<R>, mut fact: CaptureState) {
         let fact = {
             let mut state = self.capture.lock().unwrap_or_else(|p| p.into_inner());
             fact.revision = state.revision + 1;
@@ -5841,7 +5841,7 @@ impl VoiceHandle {
 
     // The caller holds the slot through device release. No worker join,
     // playback ledger write or recognition can delay the acknowledgment.
-    fn stop(&self, app: &AppHandle, slot: &mut Option<VoiceController>) -> Result<CaptureState, String> {
+    fn stop<R: tauri::Runtime>(&self, app: &AppHandle<R>, slot: &mut Option<VoiceController>) -> Result<CaptureState, String> {
         if let Some(ctl) = slot.as_mut() {
             if let Err(error) = ctl.release_capture() {
                 eprintln!("[richos] voice: microphone release failed: {error}");
@@ -5857,8 +5857,8 @@ impl VoiceHandle {
 
 /// Window lifecycle hook. Disarm even a Start waiting for permission.
 /// Only drain a canceled session, never a new one from a quick reopen.
-#[allow(dead_code)]
-fn close_window_voice(app: &AppHandle) {
+#[cfg(any(target_os = "macos", test))]
+fn close_window_voice<R: tauri::Runtime>(app: &AppHandle<R>) {
     let Some(handle) = app.try_state::<VoiceHandle>() else { return };
     handle.finish_page();
     let app = app.clone();
@@ -5871,17 +5871,54 @@ fn close_window_voice(app: &AppHandle) {
     }));
 }
 
+// Only the conversation window owns the microphone. Disarm it before
+// saving Settings or hiding the window, even if work keeps the app alive.
+#[cfg(any(target_os = "macos", test))]
+fn chat_window_close<R: tauri::Runtime>(app: &AppHandle<R>, label: &str, close: impl FnOnce()) {
+    if app.config().app.windows.first().is_some_and(|main| main.label == label) {
+        close_window_voice(app);
+        close();
+    }
+}
+
 #[cfg(test)]
-pub(crate) fn close_voice_for_test(handle: &VoiceHandle) {
-    handle.finish_page();
+fn voice_test_app() -> tauri::App<tauri::test::MockRuntime> {
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    let mut context = mock_context(noop_assets());
+    context.config_mut().app.windows = vec![tauri::utils::config::WindowConfig::default()];
+    mock_builder().manage(VoiceHandle::default()).build(context).unwrap()
+}
+
+#[test]
+fn chat_window_close_disarms_both_microphone_owners_while_work_keeps_the_app_alive() {
+    let app = voice_test_app();
+    let voice = app.state::<VoiceHandle>();
+    for owner in [CaptureOwner::Chat, CaptureOwner::Report] {
+        let signal = voice.capture_signal();
+        voice.publish(app.handle(), CaptureState { open: true, owner: Some(owner), ..CaptureState::default() });
+        chat_window_close(app.handle(), "meeting-panel", || panic!("wrong window"));
+        assert!(!signal.load(std::sync::atomic::Ordering::SeqCst));
+        let mut hidden = false;
+        chat_window_close(app.handle(), "main", || {
+            assert!(signal.load(std::sync::atomic::Ordering::SeqCst), "capture still armed at hide");
+            hidden = true;
+        });
+        assert!(hidden);
+        let exit = lifecycle::ExitRequest {
+            registered: lifecycle::Registered { running: 1, ..lifecycle::Registered::nothing() },
+            questions_pending: false, programmatic: false, confirmed: false, can_come_back: true,
+        };
+        assert_eq!(lifecycle::decide(&exit), lifecycle::ExitDecision::StayResident);
+    }
 }
 
 #[test]
 fn closing_the_page_disarms_capture_even_during_startup() {
-    let handle = VoiceHandle::default();
+    let app = voice_test_app();
+    let handle = app.state::<VoiceHandle>();
     let starting = handle.capture_signal();
     let _controller_busy = handle.controller.lock().unwrap();
-    close_voice_for_test(&handle);
+    chat_window_close(app.handle(), "main", || {});
     assert!(starting.load(std::sync::atomic::Ordering::SeqCst));
     let reopened = handle.capture_signal();
     assert!(!reopened.load(std::sync::atomic::Ordering::SeqCst));

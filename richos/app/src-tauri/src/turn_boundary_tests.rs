@@ -537,18 +537,24 @@ fn switch_close_and_reopen_while_the_last_sentence_is_being_recognized() {
         spine.set_turn_control(control.clone());
         let work = WorkHost::new(dir.path(), Box::new(RecordsWorkStarts(Arc::default())), Arc::new(SilentNotifier));
         let shared = Mutex::new(spine);
-        let voice = VoiceHandle::default();
+        let app = voice_test_app();
+        let voice = app.state::<VoiceHandle>();
         let session = voice.capture_signal();
         let finish = hold_recognition(&shared, &work, &original);
         let sentence = "Send the proposal only after approval";
-        let (release, recognition) = std::sync::mpsc::channel::<&str>();
         std::thread::scope(|scope| {
-            scope.spawn(move || finish(recognition.recv().unwrap()));
+            // Drop the sender before joining if a close assertion fails.
+            let (release, recognition) = std::sync::mpsc::channel::<&str>();
+            scope.spawn(move || {
+                if let Ok(words) = recognition.recv() {
+                    finish(words);
+                }
+            });
             switch_thread_in(&shared, &reader, &control, &destination, false).unwrap();
             assert_eq!(reader.snapshot().active_thread(), Some(destination.as_str()));
             let starting = voice.controller.lock().unwrap();
             assert!(!session.load(Ordering::SeqCst));
-            close_voice_for_test(&voice);
+            chat_window_close(app.handle(), "main", || {});
             assert!(session.load(Ordering::SeqCst), "closing waited for the controller");
             drop(starting);
             release.send(sentence).unwrap();
