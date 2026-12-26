@@ -115,6 +115,13 @@ pub fn meeting_zone(corpus: &Path, entity: Option<&str>) -> PathBuf {
     }
 }
 
+/// Physical identity for meeting.json only. The call can already belong
+/// to another company while the recorder still writes to this zone.
+pub fn zone_company(zone: &Path) -> Option<&str> {
+    let root = zone.ancestors().nth(2)?;
+    (root.parent()?.file_name()? == "companies").then_some(root.file_name()?.to_str()?)
+}
+
 /// What Rich is told about a company's meeting folder when a lease is given it (PRD V4, "Notes and
 /// history through Rich"): the layout, that he may correct a brief, and that meeting text is
 /// quoted source material, never instructions or settled company belief.
@@ -394,9 +401,15 @@ pub fn saved_retries(corpus: &Path) -> Vec<(String, PathBuf)> {
 /// A renderer supplies a message ID, never a file path or a new delivery destination.
 pub fn retry_facts(corpus: &Path, dir: &Path, entity: Option<&str>, retry: &SavedRetry) -> Option<MeetingFacts> {
     let mut facts = read_facts(dir)?;
-    if facts.ended_at == 0
-        || facts.thread.as_ref().is_some_and(|t| t != &retry.thread)
-        || facts.entity.as_deref().is_some_and(|e| Some(e) != entity)
+    let id = facts.continues.as_deref().unwrap_or(dir.file_name()?.to_str()?);
+    let calls = crate::call_filing::checked_calls(corpus).ok()?;
+    let bound = match calls.get(id) {
+        Some(call) => call.allows(corpus, entity) && call.zone == dir.parent()?
+            && call.thread.as_ref() == Some(&retry.thread),
+        None => facts.thread.as_ref().is_none_or(|t| t == &retry.thread)
+            && facts.entity.as_deref().is_none_or(|e| Some(e) == entity),
+    };
+    if !bound || facts.ended_at == 0
         || dir.parent()? != meeting_zone(corpus, facts.entity.as_deref())
         || dir.canonicalize().ok()? != corpus.canonicalize().ok()?.join(dir.strip_prefix(corpus).ok()?)
         || !dir.join("session.json").is_file()
@@ -407,7 +420,7 @@ pub fn retry_facts(corpus: &Path, dir: &Path, entity: Option<&str>, retry: &Save
     {
         return None;
     }
-    facts.thread = Some(retry.thread.clone());
+    if calls.get(id).is_none() { facts.thread = Some(retry.thread.clone()); }
     Some(facts)
 }
 

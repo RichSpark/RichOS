@@ -746,10 +746,16 @@ impl CallFiling {
         };
         match result {
             Ok(Some((first, next, home, rung))) => {
+                let calls = cf::read_calls(&corpus);
+                let saved = calls.get(id);
                 #[cfg(target_os = "macos")]
-                crate::meetings::call_moved(&self.app, &first, &next, home.company(), None, &rung);
+                crate::meetings::call_moved(&self.app, &first, &next, home.company(), saved.and_then(|c| c.thread.as_deref()), &rung);
                 eprintln!("[richos] call filing: the whole call moved ({})", rung.log());
                 self.changed(id);
+                #[cfg(target_os = "macos")]
+                if saved.is_some_and(|c| c.notes_ready) {
+                    crate::meetings::check_moved_call(&self.app, &next);
+                }
             }
             other => logged("moving saved call recordings", other),
         }
@@ -758,7 +764,7 @@ impl CallFiling {
     pub(crate) fn resume_folders(&self) {
         let corpus = self.corpus();
         for call in cf::read_calls(&corpus).calls {
-            if !completed(&call) && call.home().is_some_and(|h| call.zone == meeting_notes::meeting_zone(&corpus, h.company()))
+            if !notes_finished(&call) && call.home().is_some_and(|h| call.zone == meeting_notes::meeting_zone(&corpus, h.company()))
                 && call_id(&call.zone.join(&call.id)) == call.id {
                 let state = meeting_notes::read_state(&call.zone.join(&call.id));
                 if state.finished() {
@@ -790,7 +796,7 @@ impl CallFiling {
         let original = sessions.iter().map(|dir| meeting_notes::read_facts(dir).ok_or(HISTORY_ERROR))
             .collect::<Result<Vec<_>, _>>()?;
         let facts = &original[0];
-        if !completed(call) {
+        if !notes_finished(call) {
             let state = meeting_notes::read_state(&first);
             if state.finished() { Self::finish_notes(call, state.failure_said); }
         }
@@ -803,9 +809,10 @@ impl CallFiling {
         }
         let moved = cf::move_recordings(&sessions, &target)?;
         let old = std::mem::replace(&mut call.zone, target.clone());
+        let thread = call.thread.clone();
         let save = || -> std::io::Result<()> {
             for (dir, facts) in moved.iter().zip(&original) {
-                Self::write_home(dir, facts.clone(), &home, &rung)?;
+                Self::write_home(dir, facts.clone(), &home, &rung, thread.clone())?;
             }
             cf::write_calls(corpus, &calls)
         };
@@ -819,9 +826,9 @@ impl CallFiling {
         Ok(Some((first, target.join(id), home, rung)))
     }
 
-    fn write_home(dir: &Path, mut facts: MeetingFacts, to: &Home, rung: &Rung) -> std::io::Result<()> {
+    fn write_home(dir: &Path, mut facts: MeetingFacts, to: &Home, rung: &Rung, thread: Option<String>) -> std::io::Result<()> {
         facts.entity = to.company().map(str::to_string);
-        facts.thread = None;
+        facts.thread = thread;
         let filing = facts.filing.get_or_insert_with(Filing::default);
         filing.home = Some(to.clone());
         filing.rung = Some(rung.clone());
@@ -886,7 +893,7 @@ impl CallFiling {
         // Every recording knows where it is now (a relaunch finishes it there).
         for session in &moved {
             if let Some(facts) = meeting_notes::read_facts(session) {
-                logged("updating a moved recording", Self::write_home(session, facts, to, rung));
+                logged("updating a moved recording", Self::write_home(session, facts, to, rung, None));
             }
         }
         // What it teaches, and the line it says.
@@ -1001,13 +1008,13 @@ impl CallFiling {
             return refuse("No company of his has that name. Ask him which company he means.");
         };
         if request.tool == cf::FILE_CALL_TOOL {
-            let calls = cf::read_calls(&self.corpus());
+            let corpus = self.corpus();
+            let calls = cf::read_calls(&corpus);
             // Only a call of this conversation's company, or one filed nowhere yet: a call in
             // another company is never reached from here (a company is a privacy boundary).
-            let zone = meeting_notes::meeting_zone(&self.corpus(), Some(&request.entity_id));
-            let mut mine: Vec<&Call> = calls.calls.iter().filter(|c| completed(c)).filter(|c| match c.home() {
+            let mut mine: Vec<&Call> = calls.calls.iter().filter(|c| notes_finished(c)).filter(|c| match c.home() {
                 Some(Home::Company(id)) => id == &request.entity_id
-                    && c.zone == zone,
+                    && c.allows(&corpus, Some(id)),
                 _ => true,
             }).collect();
             mine.sort_by_key(|c| std::cmp::Reverse(c.starts_at));
@@ -1039,7 +1046,7 @@ impl CallFiling {
         let mut learned = cf::read_learned(&corpus);
         let calls = cf::read_calls(&corpus);
         let mut known: Vec<cf::Person> = learned.people.iter().map(|(email, t)| cf::Person::new(email, &t.name)).collect();
-        known.extend(calls.calls.iter().filter(|c| completed(c)).flat_map(|c| c.people.iter().cloned()));
+        known.extend(calls.calls.iter().filter(|c| notes_finished(c)).flat_map(|c| c.people.iter().cloned()));
         let matched: BTreeSet<String> = known.iter()
             .filter(|p| p.email == person || (!p.name.is_empty() && p.name.to_lowercase().contains(&person)) || p.email.split('@').next() == Some(person.as_str()))
             .map(|p| p.email.clone()).collect();
@@ -1103,6 +1110,7 @@ impl CallFiling {
                 || meeting_notes::meeting_zone(corpus, facts.entity.as_deref()) != call.zone
                 || (id.is_none() && (facts.manual || facts.event_id.as_deref() != Some(event?.0)))
             { return None; }
+            facts.entity = call.home().and_then(Home::company).map(str::to_owned);
             facts.filing = Some(recorded_filing(call, facts.filing.as_ref()));
             facts.thread.clone_from(&call.thread);
             Some((first, facts))
@@ -1155,7 +1163,7 @@ impl CallFiling {
         if facts.continues.is_some() { return Ok(()); }
         let mut calls = cf::read_calls(corpus);
         let id = call_id(dir);
-        if calls.get(&id).is_some_and(|c| !completed(c) && c.starts_at == facts.started_at && c.zone.join(&id) == dir) {
+        if calls.get(&id).is_some_and(|c| !notes_finished(c) && c.starts_at == facts.started_at && c.zone.join(&id) == dir) {
             calls.calls.retain(|c| c.id != id);
             cf::write_calls(corpus, &calls)?;
         }
@@ -1167,6 +1175,7 @@ impl CallFiling {
     pub(crate) fn for_notes(corpus: &Path, first: &Path, mut facts: MeetingFacts) -> MeetingFacts {
         let calls = cf::read_calls(corpus);
         if let Some(call) = calls.get(&call_id(first)).filter(|c| c.zone.join(&c.id) == first) {
+            facts.entity = call.home().and_then(Home::company).map(str::to_owned);
             facts.filing = Some(recorded_filing(call, facts.filing.as_ref()));
             facts.thread.clone_from(&call.thread);
         }
@@ -1181,9 +1190,9 @@ impl CallFiling {
             let original = meeting_notes::read_facts(first);
             Self::new_call(first, original.as_ref().unwrap_or(facts), &self.upcoming.lock().unwrap().mine)
         });
-        let initial = !completed(&call) && call.learned.is_none() && call.home().is_some()
+        let initial = !notes_finished(&call) && call.learned.is_none() && call.home().is_some()
             && call.home() == facts.filing.as_ref().and_then(|f| f.home.as_ref());
-        if !completed(&call) && call.title == "Call" {
+        if !notes_finished(&call) && call.title == "Call" {
             call.title = facts.title.clone().filter(|t| !t.trim().is_empty()).or_else(|| brief_title(first)).unwrap_or(call.title);
         }
         let unfiled = Self::finish_notes(&mut call, failed);
@@ -1247,15 +1256,14 @@ impl CallFiling {
         let corpus = self.corpus();
         let companies = self.companies();
         let mut history = History::read(&corpus, &companies).map_err(|_| HISTORY_ERROR)?;
-        let calls = cf::read_calls(&corpus);
+        let calls = cf::checked_calls(&corpus).map_err(|_| HISTORY_ERROR)?;
         let filed: BTreeMap<_, _> = calls.calls.iter().filter(|c| completed(c)).map(|c| (&c.id, c)).collect();
         let state = self.app.state::<AppState>();
         let view = state.reader.snapshot();
         let threads: BTreeMap<_, _> = view.ledger().threads().iter().filter(|t| !t.withdrawn)
             .map(|t| (&t.id, t.entity_id().map(|id| id.as_str()))).collect();
         let names = state.nav.lock().unwrap().state().renamed_threads.clone();
-        // Your calls shows the chosen company. Search and company tools
-        // still require a physical match in belongs_to.
+        // Project the recorded choice before computing any company labels or counts.
         let before = history.calls.len();
         history.calls.retain_mut(|row| filed.get(&row.id).is_none_or(|call| row.show_filing(call, &corpus)));
         history.unavailable += before - history.calls.len();
@@ -1358,7 +1366,7 @@ impl CallFiling {
             self.history_rows()?;
         }
         let history = self.history.lock().unwrap().clone().ok_or(HISTORY_ERROR)?;
-        let calls = cf::read_calls(&corpus);
+        let calls = cf::checked_calls(&corpus).map_err(|_| HISTORY_ERROR)?;
         let filed: BTreeMap<_, _> = calls.calls.iter().filter(|c| completed(c)).map(|c| (&c.id, c)).collect();
         let state = self.app.state::<AppState>();
         let view = state.reader.snapshot();
@@ -1417,10 +1425,10 @@ impl CallFiling {
         }
         let history = self.history.lock().unwrap().clone().ok_or(HISTORY_ERROR)?;
         let row = history.calls.iter().find(|r| r.id == id && r.company.as_deref() == company).ok_or(HISTORY_ERROR)?;
-        let calls = cf::read_calls(&corpus);
+        let calls = cf::checked_calls(&corpus).map_err(|_| HISTORY_ERROR)?;
         let value = read(row, &corpus, calls.get(id))?;
         if self.moving.lock().unwrap().contains_key(id)
-            || row.current_folder(&corpus, cf::read_calls(&corpus).get(id)).is_err()
+            || row.current_folder(&corpus, cf::checked_calls(&corpus).map_err(|_| HISTORY_ERROR)?.get(id)).is_err()
             || company.is_some_and(|id| !self.companies().iter().any(|c| c.id == id)) {
             return Err(HISTORY_ERROR.into());
         }
@@ -1431,9 +1439,9 @@ impl CallFiling {
         let corpus = self.corpus();
         let history = self.history.lock().unwrap().clone().ok_or(HISTORY_ERROR)?;
         let row = history.calls.iter().find(|r| r.id == id && r.company.as_deref() == company).ok_or(HISTORY_ERROR)?;
-        if let Some(call) = cf::read_calls(&corpus).get(id).filter(|c| !row.belongs_to(c, &corpus)) {
+        if let Some(call) = cf::checked_calls(&corpus).map_err(|_| HISTORY_ERROR)?.get(id).filter(|c| !row.belongs_to(c, &corpus)) {
             let notes = row.owner_brief(&corpus, call).map_err(|_| HISTORY_ERROR)?;
-            if cf::read_calls(&corpus).get(id) != Some(call) { return Err(HISTORY_ERROR.into()); }
+            if cf::checked_calls(&corpus).map_err(|_| HISTORY_ERROR)?.get(id) != Some(call) { return Err(HISTORY_ERROR.into()); }
             return Ok(notes);
         }
         self.with_history(id, company, |row, corpus, filed| {
@@ -1457,7 +1465,7 @@ impl CallFiling {
     fn filing_view(companies: &[Company], calls: &Calls, moving: &BTreeMap<String, Home>,
                    questions: &BTreeMap<String, questions::Question>) -> Value {
         let name = |id: &str| companies.iter().find(|c| c.id == id).map_or_else(|| id.to_string(), |c| c.name.clone());
-        let rows: Vec<Value> = calls.listed().into_iter().filter(|c| completed(c)).map(|c| {
+        let rows: Vec<Value> = calls.listed().into_iter().filter(|c| notes_finished(c)).map(|c| {
             let (state, company, reason, guess) = match &c.state {
                 CallState::Filed { home: Home::Company(id), rung } => ("filed", Some(json!({"id": id, "name": name(id)})), cf::reason(rung, &Home::Company(id.clone()), companies), rung.guess()),
                 CallState::Filed { home: Home::Personal, rung } => ("personal", None, match rung { Rung::Chose | Rung::Answered { .. } | Rung::Moved { .. } => "You said so".into(), r => cf::reason(r, &Home::Personal, companies) }, false),
@@ -1505,13 +1513,21 @@ impl CallFiling {
         })];
         let store = crate::question_host::store(&self.app.state::<AppState>());
         items.extend(store.list(questions::OWN_AREA, thread)?.iter().map(|q| q.item(0)));
+        if cf::read_calls(&self.corpus()).get(id) != Some(call) {
+            return Err("This call is not in RichBrief.".into());
+        }
         Ok(json!({ "threadId": thread, "title": call.title, "items": items }))
     }
 }
 
-// The early record is private to the recorder until the point at which
-// older versions created it. Keep completed records visible on a rejoin.
+// A filing decision is complete even while its notes are being written.
+// Saved receipts and history must already agree on (company, call).
 fn completed(call: &Call) -> bool {
+    call.home().is_some() || notes_finished(call)
+}
+
+// Questions and the filing inbox still wait for the notes.
+fn notes_finished(call: &Call) -> bool {
     call.notes_ready || call.failure_pending || call.question.is_some()
 }
 
@@ -1766,7 +1782,7 @@ fn history_labels<'a>(
     row: &'a richos_core::call_history::RecordedCall, record: Option<&'a Call>,
     threads: &BTreeMap<&String, Option<&str>>, names: &'a BTreeMap<String, String>, companies: &'a [Company],
 ) -> (&'a str, Option<&'a str>) {
-    let thread = record.and_then(|c| c.thread.as_ref()).or(row.facts.thread.as_ref())
+    let thread = record.map_or(row.facts.thread.as_ref(), |c| c.thread.as_ref())
         .filter(|t| row.company.is_some() && threads.get(*t) == Some(&row.company.as_deref()));
     let title = thread.and_then(|id| names.get(id))
         .or_else(|| record.map(|c| &c.title).filter(|s| !s.trim().is_empty())).unwrap_or(&row.title);
@@ -1788,14 +1804,9 @@ impl CallFiling {
         if company.is_some_and(|id| !self.companies().iter().any(|c| c.id == id)) {
             return Err(bc::Refused::NoMeeting);
         }
-        let zone = meeting_notes::meeting_zone(&self.corpus(), company);
-        let first = bc::first_recording(&zone, recording).ok_or(bc::Refused::NoMeeting)?;
-        let facts = meeting_notes::read_facts(&first).ok_or(bc::Refused::NoMeeting)?;
-        if facts.entity.as_deref() != company
-            || facts.filing.as_ref().is_some_and(|f| f.home.as_ref().and_then(Home::company) != company)
-        {
-            return Err(bc::Refused::NoMeeting);
-        }
+        let (dir, facts) = richos_core::call_history::recording(&self.corpus(), company, recording)
+            .ok_or(bc::Refused::NoMeeting)?;
+        let first = facts.continues.map_or_else(|| dir.clone(), |name| dir.with_file_name(name));
         if self.moving.lock().unwrap().contains_key(&call_id(&first)) {
             return Err(bc::Refused::Moving);
         }
@@ -2056,7 +2067,7 @@ mod tests {
         CallFiling::start_session_dir(corpus, &first, &facts, &BTreeSet::new()).unwrap();
         let saved = cf::read_calls(corpus);
         assert_eq!(saved.calls.len(), 1);
-        assert!(!completed(&saved.calls[0]) && saved.calls[0].question.is_none());
+        assert!(!notes_finished(&saved.calls[0]) && saved.calls[0].question.is_none());
         facts.continues = Some("first".into());
         CallFiling::start_session_dir(corpus, &second, &facts, &BTreeSet::new()).unwrap();
         CallFiling::forget_empty(corpus, &second, &facts).unwrap();
@@ -2121,7 +2132,7 @@ mod tests {
                     let Some(c) = CallFiling::call_to_move(corpus, "first", home, &rung, &BTreeMap::new()).unwrap() else { return false };
                     let (physical, moved) = CallFiling::place(corpus, &c, home, holds.contains_key("first")).unwrap();
                     for path in moved {
-                        CallFiling::write_home(&path, meeting_notes::read_facts(&path).unwrap(), home, &rung).unwrap();
+                        CallFiling::write_home(&path, meeting_notes::read_facts(&path).unwrap(), home, &rung, None).unwrap();
                     }
                     CallFiling::save_place(corpus, &c.id, physical, home, &rung, None, None).unwrap();
                     true
@@ -2139,6 +2150,25 @@ mod tests {
                 let target = meeting_notes::meeting_zone(corpus, expected.company());
                 let physical = if holds.is_empty() { &target } else { &zone };
                 assert_eq!(&call.zone, physical);
+                // Ask Rich and Open the call, including a cold read before
+                // finish_notes. A guess alone cannot grant cross-zone access.
+                let company = expected.company().unwrap();
+                let allowed = choice || physical == &target;
+                let recording = if second { "second" } else { "first" };
+                let access = |id| richos_core::call_history::recording(corpus, Some(id), recording);
+                assert_eq!(access(company).is_some(), allowed, "{moment} Ask Rich");
+                for other in ["acme", "lumen", "other"] {
+                    if other != company { assert!(access(other).is_none(), "{moment} leaked to {other}"); }
+                }
+                let companies = [Company { id: company.into(), name: company.into(), domains: Default::default() }];
+                let mut row = History::read(corpus, &companies).unwrap().calls.remove(0);
+                assert!(completed(call) && row.show_filing(call, corpus));
+                assert_eq!(row.company.as_deref(), Some(company), "{moment} saved receipt");
+                assert!(row.owner_brief(corpus, call).is_ok(), "{moment} Open the call");
+                assert_eq!(row.source_folder(corpus, Some(call), recording).is_ok(), allowed, "{moment} source");
+                if allowed {
+                    call.thread = Some("ask".into());
+                }
                 assert!(!CallFiling::finish_notes(call, false));
                 cf::write_calls(corpus, &calls).unwrap();
                 let resume = || CallFiling::continued_session(corpus, &cf::read_calls(corpus), None, Some(("meeting",1))).unwrap();
@@ -2148,7 +2178,9 @@ mod tests {
                 if !second {
                     let next = physical.join("second");
                     std::fs::create_dir_all(&next).unwrap();
-                    let facts = MeetingFacts { started_at:3, ended_at:4, continues:Some("first".into()), ..original };
+                    // A recorder persists the physical identity in meeting.json.
+                    let facts = MeetingFacts { started_at:3, ended_at:4, continues:Some("first".into()),
+                        ..meeting_notes::read_facts(&first).unwrap() };
                     CallFiling::start_session_dir(corpus, &next, &facts, &BTreeSet::new()).unwrap();
                     *holds.entry("first".into()).or_default() += 1;
                 }
@@ -2158,6 +2190,7 @@ mod tests {
                 let latest = meeting_notes::read_facts(&physical.join("second")).unwrap();
                 let notes = CallFiling::for_notes(corpus, &first, meeting_notes::joined_facts(std::slice::from_ref(&first), &latest, 0));
                 assert_eq!(notes.filing.unwrap().home, Some(expected.clone()), "{moment}");
+                assert_eq!(notes.entity.as_deref(), Some(company), "{moment} change check");
                 if holds["first"] == 2 {
                     assert!(!Rejoin::last(&mut holds, "first"));
                     assert!(first.is_dir());
@@ -2166,6 +2199,8 @@ mod tests {
                 CallFiling::reconcile(corpus, "first").unwrap();
                 assert!(CallFiling::reconcile(corpus, "first").unwrap().is_none());
                 assert_eq!(resume().0, target.join("first"));
+                let saved = richos_core::call_history::recording(corpus, Some(company), "second").unwrap().1;
+                assert_eq!(saved.thread.as_deref(), allowed.then_some("ask"), "{moment} after move");
                 assert_eq!(cf::read_calls(corpus).get("first").unwrap().zone, target);
                 let parts = meeting_notes::segments(&target.join("first"));
                 let (text, missing) = meeting_notes::joined_transcript(&parts);
@@ -2218,7 +2253,7 @@ mod tests {
             assert!(row.show_filing(call, corpus));
             assert_eq!(row.company.as_deref(), Some(id));
             if row.facts.entity != row.company {
-                assert!(row.brief(corpus, Some(call)).is_err(), "no company access before the move");
+                assert_eq!(row.brief(corpus, Some(call)).unwrap().as_deref(), Some("First notes"));
                 assert_eq!(row.owner_brief(corpus, call).unwrap().as_deref(), Some("First notes"));
             }
         };

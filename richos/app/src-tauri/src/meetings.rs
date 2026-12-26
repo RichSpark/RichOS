@@ -372,10 +372,18 @@ impl CaptureRun {
     }
 
     fn show_choice(&mut self, home: &Home, rung: &call_filing::Rung) {
+        self.entity = home.company().map(str::to_owned);
         self.filing.home = Some(home.clone());
         self.filing.rung = Some(rung.clone());
         self.filing.two = None;
         self.thread = None;
+    }
+
+    fn ask_allowed(&self, corpus: &Path, company: &str) -> bool {
+        if self.entity.as_deref() != Some(company) { return false; }
+        let Some(dir) = &self.dir else { return false };
+        richos_core::call_history::recording(corpus, Some(company), &call_id(dir))
+            .is_some_and(|(path, facts)| path == *dir && facts.thread == self.thread)
     }
 
     fn live_scope(&self, entity: &str, thread: &str, request_at: u64) -> Option<(PathBuf, PathBuf)> {
@@ -408,9 +416,10 @@ impl CaptureRun {
     fn facts(&self, ended_at: u64) -> MeetingFacts {
         // A session describes the actual on-disk zone. The current answer
         // lives on the call, even if warnings rewrite this file later.
+        let entity = meeting_notes::zone_company(&self.zone).map(str::to_owned);
         let mut filing = self.filing.clone();
-        if filing.home.as_ref().and_then(Home::company) != self.entity.as_deref() {
-            filing.home = self.entity.clone().map(Home::Company);
+        if filing.home.as_ref().and_then(Home::company) != entity.as_deref() {
+            filing.home = entity.clone().map(Home::Company);
             filing.rung = None;
         }
         MeetingFacts {
@@ -422,8 +431,8 @@ impl CaptureRun {
             // Finish meeting is the normal end of a meeting, never "stopped early" (PRD line 33).
             stopped_early: false,
             manual: self.manual,
-            entity: self.entity.clone(),
-            thread: self.thread.clone(),
+            thread: self.thread.clone().filter(|_| self.entity == entity),
+            entity,
             warnings: self.warnings.clone(),
             continues: self.continues.clone(),
             filing: Some(filing),
@@ -1610,6 +1619,7 @@ impl Meetings {
                         }
                         calls.start_session(dir, &run.facts(0)).map(|call| {
                             run.filing = recorded_filing(&call, Some(&run.filing));
+                            run.entity = call.home().and_then(Home::company).map(str::to_owned);
                             run.thread = call.thread;
                         })
                     } else {
@@ -1805,7 +1815,7 @@ impl Meetings {
             "[richos] meeting notes: recorded {} ({}, company {}, partial: {}) into {}",
             facts.title.as_deref().unwrap_or("a call"),
             if facts.manual { "manual" } else { "prompted" },
-            facts.entity.as_deref().unwrap_or("none"),
+            run.entity.as_deref().unwrap_or("none"),
             if facts.warnings.is_empty() { "no".to_string() } else { facts.warnings.join(" / ") },
             dir.display()
         );
@@ -2119,9 +2129,11 @@ impl Meetings {
     }
 
     fn live_context(&self, binding: &richos_core::entity::ThreadBinding, request_at: u64) -> Option<meeting_notes::LiveMeetingSource> {
+        let corpus = self.corpus_root();
         let (dir, zone, rejoin) = {
             let inner = self.inner.lock().ok()?;
             let run = inner.capture.as_ref()?;
+            if !run.ask_allowed(&corpus, binding.entity_id().as_str()) { return None; }
             let (dir, zone) = run.live_scope(binding.entity_id().as_str(), binding.thread_id(), request_at)?;
             let rejoin = run.continues.as_ref().zip(run.event_id.as_ref()).map(|(first, event)| meeting_notes::LiveRejoin {
                 first: first.clone(), event: event.clone(), entity: binding.entity_id().as_str().to_owned(),
@@ -2130,7 +2142,7 @@ impl Meetings {
             (dir, zone, rejoin)
         };
         Some(meeting_notes::LiveMeetingSource {
-            rejoin, dir, zone, request_at, corpus: self.corpus_root(),
+            rejoin, dir, zone, request_at, corpus,
             runtime_bin: richos_voice::stt::delivered_runtime_bin_dir(),
         })
     }
@@ -2177,7 +2189,9 @@ impl Meetings {
         }) {
             command.arg("--live-checkpoints");
         }
-        match &facts.entity {
+        let first = facts.continues.as_ref().map(|id| zone.join(id));
+        let current = CallFiling::for_notes(&self.corpus_root(), first.as_deref().unwrap_or(dir), facts.clone());
+        match &current.entity {
             Some(e) => command.env("RICHOS_ACTIVE_COMPANY", e),
             None => command.env_remove("RICHOS_ACTIVE_COMPANY"),
         };
@@ -2265,7 +2279,9 @@ impl Meetings {
                 calls.held_notes_ready(first, facts, failed, self.notes_jobs.clone());
             } else {
                 calls.filed(first, facts, failed);
-                if !failed && facts.filing.as_ref().and_then(|f| f.home.as_ref()?.company()) == facts.entity.as_deref() {
+                // A delayed move invalidates history. Run that comparison
+                // after the last writer releases the folder instead.
+                if !failed && first.parent() == Some(meeting_zone(&self.corpus_root(), facts.entity.as_deref()).as_path()) {
                     self.check_change(first, facts);
                 }
             }
@@ -2394,6 +2410,29 @@ fn transcription_command(action: &str, dir: &Path, zone: &Path, model: &Path, co
     Ok(command)
 }
 
+// The call record can supersede both the company and the chat in
+// meeting.json. Name only siblings verified against that same call.
+fn rejoin_recordings(source: &meeting_notes::LiveMeetingSource, link: &meeting_notes::LiveRejoin) -> Option<Vec<String>> {
+    let calls = call_filing::checked_calls(&source.corpus).ok()?;
+    let call = calls.get(&link.first)?;
+    if !call.allows(&source.corpus, Some(&link.entity)) || call.zone != source.zone
+        || call.thread.as_ref() != Some(&link.thread) || call_id(&source.zone.join(&link.first)) != link.first {
+        return Some(Vec::new());
+    }
+    let first = source.zone.join(&link.first);
+    let original = meeting_notes::read_facts(&first)?;
+    Some(meeting_notes::segments(&first).into_iter().filter_map(|dir| {
+        let name = call_id(&dir);
+        let saved = meeting_notes::read_facts(&dir)?;
+        if saved.thread.is_some() && saved.thread != original.thread && saved.thread != call.thread {
+            return None;
+        }
+        let (path, facts) = richos_core::call_history::recording(&source.corpus, Some(&link.entity), &name)?;
+        (dir == path && facts.event_id.as_ref() == Some(&link.event)
+            && facts.thread.as_ref() == Some(&link.thread)).then_some(name)
+    }).collect())
+}
+
 /// Runs in the status MCP process only when Rich asks for current-call evidence.
 pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource, seconds: u32) -> serde_json::Value {
     use std::os::unix::fs::DirBuilderExt;
@@ -2406,7 +2445,11 @@ pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource, seconds: u32
         let scratch = std::env::temp_dir().join(format!("richbrief-live-tool-{}-{now}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&scratch).ok()?;
         if let Some(rejoin) = &source.rejoin {
-            command.arg("--rejoin").arg(serde_json::to_string(rejoin).ok()?);
+            let mut grant = serde_json::to_value(rejoin).ok()?;
+            if let Some(names) = rejoin_recordings(source, rejoin) {
+                grant["recordings"] = serde_json::json!(names);
+            }
+            command.arg("--rejoin").arg(grant.to_string());
         }
         command.arg("--at").arg(source.request_at.to_string())
             .arg("--seconds").arg(seconds.to_string()).arg("--save-partial").env("TMPDIR", &scratch)
@@ -2689,11 +2732,12 @@ impl Meetings {
     /// Ask Rich during a filed call whose meeting has no conversation yet: it is made now, so
     /// he asks where the notes will go. A held call has no company to ask in yet.
     fn ensure_conversation(&self, start: u64, company: Option<&str>) -> Result<(), String> {
+        let corpus = self.corpus_root();
         let (entity, title, series) = {
             let inner = self.inner.lock().unwrap();
             let run = inner.capture.as_ref().filter(|run| run.recording && run.started_at == start
                 && company.is_none_or(|c| run.entity.as_deref() == Some(c))).ok_or("That call has changed.")?;
-            if run.filing.home.as_ref().and_then(Home::company) != run.entity.as_deref() {
+            if run.entity.as_deref().is_some_and(|id| !run.ask_allowed(&corpus, id)) {
                 return Err("That call has changed.".into());
             }
             if run.thread.is_some() {
@@ -2800,23 +2844,44 @@ pub fn meeting_call_company(app: AppHandle, choice: String) -> Result<(), String
     Ok(())
 }
 
-// Update the label, never the active recorder's path or live chat grant.
+// The choice replaces the conversation but never redirects an active writer.
 pub(super) fn show_recorded_choice(app: &AppHandle, id: &str, calls: &crate::call_filing_host::CallFiling,
                                     home: &Home, rung: &call_filing::Rung) {
     let Ok(m) = meetings(app) else { return };
+    m.forget_drafts(id, home.company());
     let mut inner = m.inner.lock().unwrap();
-    if let PanelView::Saved { call, company, .. } | PanelView::Retained { call, company, .. } = &mut inner.view {
+    let receipt = match &mut inner.view {
+        PanelView::Comparison { receipt: Some(saved) } => saved.as_mut(),
+        view => view,
+    };
+    if let PanelView::Saved { call, company, .. } | PanelView::Retained { call, company, .. } = receipt {
         if call == id { *company = home.company().map(str::to_owned); }
     }
-    let Some(run) = inner.capture.as_mut() else { return };
-    if run.call_id() != Some(id) { return; }
-    run.show_choice(home, rung);
-    let line = calls.recording_line(&run.filing);
-    let PanelView::Recording { filing, note, .. } = &mut inner.view else { return };
-    *filing = line;
-    *note = None;
+    if let Some(previous) = inner.retry_capture.as_mut().and_then(|r| r.previous.as_mut())
+        .filter(|p| call_id(&p.first) == id) {
+        previous.entity = home.company().map(str::to_owned);
+        previous.thread = None;
+        previous.filing.home = Some(home.clone());
+        previous.filing.rung = Some(rung.clone());
+    }
+    if let Some(run) = inner.capture.as_mut().filter(|r| r.call_id() == Some(id)) {
+        run.show_choice(home, rung);
+        let line = calls.recording_line(&run.filing);
+        if let PanelView::Recording { filing, note, .. } = &mut inner.view {
+            *filing = line;
+            *note = None;
+        }
+    }
     drop(inner);
-    logged("the panel event", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
+    m.publish_state();
+    m.publish_checks();
+}
+
+pub(super) fn check_moved_call(app: &AppHandle, first: &Path) {
+    let Ok(m) = meetings(app) else { return };
+    let sessions = meeting_notes::segments(first);
+    let Some(latest) = sessions.last().and_then(|dir| meeting_notes::read_facts(dir)) else { return };
+    m.check_change(first, &latest);
 }
 
 /// A call was moved (call_filing_host.rs): a rejoin of its meeting later in this launch continues
@@ -2879,6 +2944,7 @@ pub(super) fn agenda(app: &AppHandle) -> (Vec<CalendarMeeting>, Option<MeetingFa
     };
     (events, active.map(|run| {
         let mut live = run.facts(0);
+        live.entity.clone_from(&run.entity);
         live.filing = Some(run.filing.clone());
         live
     }), writing)
@@ -3474,6 +3540,49 @@ mod tests {
     }
 
     #[test]
+    fn filing_moments_ask_follows_the_choice_and_revokes_the_old_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let corpus = root.path();
+        let zone = meeting_zone(corpus, Some("old"));
+        let mut capture = run(1);
+        capture.zone = zone.clone();
+        capture.entity = Some("old".into());
+        capture.thread = Some("original".into());
+        capture.event_id = Some("event".into());
+        capture.filing.home = Some(Home::Company("old".into()));
+        for name in ["first", "second"] {
+            let dir = zone.join(name);
+            capture.dir = Some(dir.clone());
+            capture.continues = (name == "second").then(|| "first".into());
+            std::fs::create_dir_all(&dir).unwrap();
+            meeting_notes::write_facts(&dir, &capture.facts(0)).unwrap();
+        }
+        let calls = serde_json::from_value(serde_json::json!({"calls":[{
+            "id":"first","starts_at":0,"zone":zone,"title":"Meeting","thread":"new","notes_ready":false,
+            "state":{"state":"filed","home":Home::Company("new".into()),"rung":call_filing::Rung::Chose}
+        }]})).unwrap();
+        call_filing::write_calls(corpus, &calls).unwrap();
+        assert!(!capture.ask_allowed(corpus, "old"));
+        capture.show_choice(&Home::Company("new".into()), &call_filing::Rung::Chose);
+        capture.thread = Some("new".into());
+        assert!(capture.ask_allowed(corpus, "new"));
+        let foreign = zone.join("foreign");
+        std::fs::create_dir_all(&foreign).unwrap();
+        meeting_notes::write_facts(&foreign, &MeetingFacts {
+            thread: Some("unrelated".into()), ..capture.facts(0)
+        }).unwrap();
+        let source = meeting_notes::LiveMeetingSource {
+            dir: zone.join("second"), zone, corpus: corpus.to_owned(), runtime_bin: None, request_at: 10, rejoin: None,
+        };
+        let mut link = meeting_notes::LiveRejoin {
+            first: "first".into(), entity: "new".into(), thread: "new".into(), event: "event".into(),
+        };
+        assert_eq!(rejoin_recordings(&source, &link).unwrap(), ["first", "second"]);
+        link.entity = "old".into();
+        assert!(rejoin_recordings(&source, &link).unwrap().is_empty());
+    }
+
+    #[test]
     fn filing_moments_rejoin_uses_the_record_after_a_live_choice() {
         let root = tempfile::tempdir().unwrap();
         let corpus = root.path();
@@ -3490,6 +3599,11 @@ mod tests {
             assert_eq!(capture.call_id(), Some("first"));
             capture.show_choice(&Home::Company("acme".into()), &call_filing::Rung::Chose);
             assert_eq!(capture.filing.home.as_ref().and_then(Home::company), Some("acme"));
+            assert_eq!(capture.entity.as_deref(), Some("acme"));
+            capture.thread = Some("ask".into());
+            assert!(capture.live_scope("acme", "ask", 12).is_some());
+            capture.show_choice(&Home::Company("lumen".into()), &call_filing::Rung::Chose);
+            assert!(capture.live_scope("acme", "ask", 12).is_none());
             let closed = ended_facts(&capture, 12);
             assert!(closed.entity.is_none() && closed.filing.unwrap().home.is_none());
         }

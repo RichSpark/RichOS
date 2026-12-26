@@ -137,18 +137,13 @@ pub fn meeting_coverage(
 ) -> Result<Value, String> {
     let why = "The original coverage is unavailable.";
     let m = meetings(&app)?;
-    let (entity, zone) = bound(&m, &thread)?;
+    let (entity, _) = bound(&m, &thread)?;
     if !valid_name(&session) || id.len() != 20 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(why.into());
     }
-    let dir = zone.join(&session);
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-        return Err(why.into());
-    }
-    let facts = meeting_notes::read_facts(&dir).ok_or(why)?;
-    if facts.entity.as_ref() != Some(&entity) || facts.thread.as_ref() != Some(&thread) {
-        return Err(why.into());
-    }
+    let current = || richos_core::call_history::recording(&m.corpus_root(), Some(&entity), &session)
+        .filter(|(_, facts)| facts.thread.as_ref() == Some(&thread)).ok_or(why);
+    let (dir, facts) = current()?;
     let path = dir.join(format!("coverage-{id}.json"));
     if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 512 * 1024) {
         return Err(why.into());
@@ -182,6 +177,7 @@ pub fn meeting_coverage(
         facts.date_line
     ));
     value["rejoined"] = json!(facts.continues.is_some());
+    if current()?.0 != dir { return Err(why.into()); }
     Ok(value)
 }
 
@@ -206,8 +202,8 @@ pub fn meeting_passage(
     play: bool,
 ) -> Result<Value, String> {
     let m = meetings(&app)?;
-    let (entity, zone) = bound(&m, &thread)?;
-    let mut value = verified(&app, &entity, &zone, &session, line, &stamp)?;
+    let (entity, _) = bound(&m, &thread)?;
+    let (mut value, dir) = verified(&app, &entity, &m.corpus_root(), &session, line, &stamp)?;
     if !play && value["partial"] == false {
         if let Some(action) = crate::call_filing_host::get(&app).and_then(|calls| {
             calls.sourced_action(&entity, value["call"].as_str()?,
@@ -218,9 +214,11 @@ pub fn meeting_passage(
     }
     bound(&m, &thread)?;
     if play {
-        let (path, version) = FileVersion::capture_recording(&meeting_notes::recording_file(&zone.join(&session)))
+        let (path, version) = FileVersion::capture_recording(&meeting_notes::recording_file(&dir))
             .ok().ok_or("Recording unavailable. The quote is still here.")?;
         bound(&m, &thread)?;
+        if richos_core::call_history::recording(&m.corpus_root(), Some(&entity), &session)
+            .is_none_or(|(path, _)| path != dir) { return Err("Recording unavailable.".into()); }
         let inner = m.inner.lock().unwrap();
         if inner.audio_busy() {
             return Err("Playback available after recording.".into());
@@ -234,18 +232,13 @@ pub fn meeting_passage(
 
 // Caller verifies the conversation before and after reading. A live question
 // is scoped to the recording even when a different document stays in front.
-pub(super) fn verified(app: &AppHandle, entity: &str, zone: &Path, session: &str, line: usize, stamp: &str) -> Result<Value, String> {
+pub(super) fn verified(app: &AppHandle, entity: &str, corpus: &Path, session: &str, line: usize, stamp: &str) -> Result<(Value, PathBuf), String> {
     let missing = "The source is unavailable. Check the original meeting record.";
     if !valid_name(session) {
         return Err(missing.into());
     }
-    let dir = zone.join(session);
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-        return Err(missing.into());
-    }
-    let facts = meeting_notes::read_facts(&dir)
-        .filter(|f| f.entity.as_deref() == Some(entity))
-        .ok_or(missing)?;
+    let current = || richos_core::call_history::recording(corpus, Some(entity), session).ok_or(missing);
+    let (dir, facts) = current()?;
     let text = transcript(&dir).map_err(|_| missing)?;
     let (speaker, words, second) = passage(&text, line, stamp).ok_or(missing)?;
     let measured = measured_clip(&dir, &text, line, second);
@@ -257,7 +250,8 @@ pub(super) fn verified(app: &AppHandle, entity: &str, zone: &Path, session: &str
         "call":facts.continues.as_deref().unwrap_or(session),"companyId":entity,"startsAt":facts.started_at,
         "speaker":speaker,"words":words,"startMs":start,"endMs":end,"approximate":measured.is_none(),"partial":!facts.warnings.is_empty(),
         "available":audio.is_some(),"recording":capturing(app)});
-    Ok(value)
+    if current()?.0 != dir { return Err(missing.into()); }
+    Ok((value, dir))
 }
 
 const SOURCE_MISSING: &str = "This passage is no longer available. Reopen the call.";

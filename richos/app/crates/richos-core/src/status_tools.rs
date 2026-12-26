@@ -81,7 +81,11 @@ fn live_meeting_call(status: &Path, arguments: Value, read: LiveMeetingRead) -> 
     if bytes.len() as u64 > MAX_SCOPE_BYTES { return Ok(unavailable()); }
     let Ok(grant) = serde_json::from_slice::<LiveMeetingGrant>(&bytes) else { return Ok(unavailable()); };
     let allowed = || {
-        grant.binding.entity_id == status_scope.entity_id && grant.binding.thread_id == status_scope.thread_id
+        let source = &grant.source;
+        let current = source.dir.file_name().and_then(|n| n.to_str())
+            .and_then(|name| crate::call_history::recording(&source.corpus, Some(&grant.binding.entity_id), name));
+        current.is_some_and(|(dir, facts)| dir == source.dir && facts.thread.as_ref() == Some(&grant.binding.thread_id))
+            && grant.binding.entity_id == status_scope.entity_id && grant.binding.thread_id == status_scope.thread_id
             && std::fs::read(status.with_extension("session.json")).ok()
                 .and_then(|bytes| serde_json::from_slice::<crate::session_tools::Session>(&bytes).ok())
                 .is_some_and(|session| session.role == "rich" && session.session_id == grant.binding.session_id
@@ -493,9 +497,15 @@ mod tests {
         let app_scope = root.join("app.json");
         let binding = crate::ecs::Binding { entity_id:"depot".into(), thread_id:"thread-one".into(),
             session_id:"rich-session".into(), turn_id:"turn-one".into(), audience:"ceo".into(), revision:1 };
+        let zone = crate::meeting_notes::meeting_zone(&root, Some("depot"));
+        let dir = zone.join("call");
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::meeting_notes::write_facts(&dir, &crate::meeting_notes::MeetingFacts {
+            entity: Some("depot".into()), thread: Some(binding.thread_id.clone()), ..Default::default()
+        }).unwrap();
         let source = crate::meeting_notes::LiveMeetingSource {
             rejoin: None,
-            dir: root.join("meetings/call"), zone: root.join("meetings"), corpus: root.clone(),
+            dir, zone: zone.clone(), corpus: root.clone(),
             runtime_bin: None, request_at: 42,
         };
         write_live_meeting(&status, &app_scope, &binding, source).unwrap();
@@ -516,6 +526,13 @@ mod tests {
         assert_eq!(live_meeting_call(&status, json!({"seconds":1200}), read).unwrap()["seconds"], 1200);
         assert!(live_meeting_call(&status, json!({"seconds":0}), refused).is_err());
         assert_eq!(live_meeting_call(&status, json!({}), read).unwrap(), json!({"status":"available","through":42,"seconds":60}));
+        let changed = serde_json::from_value(json!({"calls":[{
+            "id":"call", "title":"Meeting", "starts_at":0, "zone":zone, "notes_ready":false,
+            "state":{"state":"filed","home":crate::call_filing::Home::Company("other".into()),"rung":crate::call_filing::Rung::Chose}
+        }]})).unwrap();
+        crate::call_filing::write_calls(&root, &changed).unwrap();
+        assert_eq!(live_meeting_call(&status, json!({}), refused).unwrap(), unavailable);
+        crate::call_filing::write_calls(&root, &Default::default()).unwrap();
         scope.binding.turn_id = "later-turn".into();
         crate::ecs::write_scope(&app_scope, &scope).unwrap();
         assert_eq!(live_meeting_call(&status, json!({}), refused).unwrap(), unavailable);

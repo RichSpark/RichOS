@@ -81,6 +81,40 @@ fn facts_in(dir: &Path, company: Option<&str>) -> Option<MeetingFacts> {
     saved_facts(dir).filter(|facts| matches_home(facts, company))
 }
 
+/// A live recording need not have a history row yet. Resolve a citation or
+/// grant by session name, checking both the recording and its first part.
+/// Never follow a path from calls.json outside an actual recording zone.
+pub fn recording(
+    corpus: &Path, company: Option<&str>, session: &str,
+) -> Option<(PathBuf, MeetingFacts)> {
+    let calls = crate::call_filing::checked_calls(corpus).ok()?;
+    let local = notes::meeting_zone(corpus, company);
+    let mut zones = BTreeSet::from([&local]);
+    for call in &calls.calls {
+        if call.allows(corpus, company) { zones.insert(&call.zone); }
+    }
+    zones.iter().copied().find_map(|dir| {
+        let physical = notes::zone_company(dir);
+        if zone(corpus, physical).ok()? != *dir { return None; }
+        let first = crate::brief_changes::first_recording(dir, session)?;
+        let path = dir.join(session);
+        let mut facts = facts_in(&path, physical)?;
+        let original = facts_in(&first, physical)?;
+        if original.continues.is_some() { return None; }
+        if let Some(call) = calls.get(first.file_name()?.to_str()?) {
+            if !call.allows(corpus, company) || call.zone != *dir || original.started_at != call.starts_at
+                || (dir != &local && original.filing.is_none()) {
+                return None;
+            }
+            facts.thread.clone_from(&call.thread);
+            facts.entity = company.map(str::to_owned);
+        } else if dir != &local {
+            return None;
+        }
+        Some((path, facts))
+    })
+}
+
 // The recording panel writes a choice immediately. The recorder keeps
 // writing in its original folder until it closes. Do not expose the old
 // path to either company or suggest a retry during that handoff.
@@ -402,7 +436,7 @@ impl RecordedCall {
             && self.facts.filing.is_some()
     }
 
-    /// Only the owner's notes view can read across a pending folder move.
+    /// The owner can also open a proposed filing before the folder moves.
     pub fn owner_brief(&self, corpus: &Path, call: &Call) -> io::Result<Option<String>> {
         if !self.can_show_filing(call, corpus)
             || self.company.as_deref() != call.home().and_then(Home::company)
@@ -416,22 +450,22 @@ impl RecordedCall {
 
     /// Only attach conversation, invitation and filing data from this same home.
     pub fn belongs_to(&self, call: &Call, corpus: &Path) -> bool {
-        self.id == call.id
-            && self.company.as_deref() == call.home().and_then(Home::company)
-            && call.zone == notes::meeting_zone(corpus, self.company.as_deref())
-            && self
-                .facts
-                .filing
-                .as_ref()
-                .is_none_or(|f| f.home.as_ref() == call.home())
+        call.allows(corpus, self.company.as_deref())
+            && self.id == call.id
+            && if self.company == self.facts.entity {
+                call.zone == notes::meeting_zone(corpus, self.company.as_deref())
+                    && self.facts.filing.as_ref().is_none_or(|f| f.home.as_ref() == call.home())
+            } else {
+                self.can_show_filing(call, corpus)
+            }
     }
 
     /// The caller looks up this row in the app's current list, checks the active
     /// companies and supplies the current filing record. No paths come from the window.
     pub fn current_folder(&self, corpus: &Path, filed: Option<&Call>) -> io::Result<PathBuf> {
-        let company = self.company.as_deref();
+        let company = self.facts.entity.as_deref();
         let dir = zone(corpus, company)?;
-        if self.company != self.facts.entity
+        if (self.company != self.facts.entity && filed.is_none())
             || Path::new(&self.id).file_name().and_then(|n| n.to_str()) != Some(&self.id)
             || filed.is_some_and(|call| !self.belongs_to(call, corpus))
         {
@@ -471,7 +505,7 @@ impl RecordedCall {
         let folder = first.with_file_name(name);
         checked_folder(corpus, &folder)?;
         let current =
-            facts_in(&folder, self.company.as_deref()).ok_or(io::ErrorKind::InvalidData)?;
+            facts_in(&folder, self.facts.entity.as_deref()).ok_or(io::ErrorKind::InvalidData)?;
         if current.continues.as_ref() != Some(&self.id) {
             return Err(io::ErrorKind::InvalidData.into());
         }

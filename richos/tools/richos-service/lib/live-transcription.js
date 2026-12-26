@@ -608,16 +608,18 @@ function earlierSegments(dir, grant, start, from, options, toolchain) {
   if (from >= start || ![grant?.entity, grant?.thread, grant?.event, grant?.first]
     .every(value => typeof value === 'string' && value.length)) return [];
   const zone = path.dirname(dir);
-  const linked = facts => facts?.entity === grant.entity && facts.thread === grant.thread && facts.eventId === grant.event;
+  const linked = (facts, name) => facts?.eventId === grant.event && (Array.isArray(grant.recordings)
+    ? grant.recordings.includes(name)
+    : facts.entity === grant.entity && facts.thread === grant.thread);
   const active = storedJson(dir, 'meeting.json');
-  if (!linked(active) || active.continues !== grant.first) return [];
+  if (!linked(active, path.basename(dir)) || active.continues !== grant.first) return [];
   const parts = [];
   let preceding;
   for (const entry of fs.readdirSync(zone, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name === path.basename(dir)) continue;
     const folder = path.join(zone, entry.name);
     const facts = storedJson(folder, 'meeting.json');
-    if (!linked(facts) || (entry.name === grant.first ? facts.continues != null : facts.continues !== grant.first)) continue;
+    if (!linked(facts, entry.name) || (entry.name === grant.first ? facts.continues != null : facts.continues !== grant.first)) continue;
     const record = storedJson(folder, 'session.json');
     if (record?.status !== 'closed') continue;
     const { startedAt, endedAt } = record;
