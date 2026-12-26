@@ -25,7 +25,7 @@
 //
 //   * a click, a drag or a scroll lands on the curtain and does nothing (`splash.css`), and
 //     nothing under it is pressed;
-//   * a key does nothing either (`quiet()` below). Until this round the first click or key sent
+//   * a launch key can enter Home underneath the movie (`quiet()` below). Previously a key sent
 //     the screen away and the space key held it (CEO §62); both are gone, and with the hold the
 //     settings button and the line it showed. A key with ⌘ or ⌃ keeps what the Mac does with
 //     it (quit, reload); the app's own shortcuts wait until the splash has played;
@@ -1269,18 +1269,40 @@
   // any other key, and any click, sent the screen away at once. All of that is removed: there
   // is no held state, no way to leave early, and so no settings button on this screen at all.
   //
-  // WHAT IS HERE INSTEAD, and it is small. The pointer is the curtain's own for as long as it
-  // is up (`splash.css`), so a click lands on it and presses nothing under it; and while it is
-  // up no press, scroll or key travels any further than this function, because the app under
-  // the curtain would otherwise act on it for somebody who cannot see it (Space and Enter open
-  // Talk to Rich on the home screen, ⌘K opens the search). A key with ⌘ or ⌃ keeps what the Mac
-  // itself does with it, quitting and reloading included: only the app's own listeners are
-  // kept from it.
+  // A launch key belongs only to the first visit to Home. The movie still
+  // runs to its end. Never replay a key on a later focused control.
+  var waitingForHome = false;
+  function requestHome() {
+    if (replaying || waitingForHome || state.enteredHome) return;
+    if (document.readyState === "loading") {
+      waitingForHome = true;
+      document.addEventListener("DOMContentLoaded", function () {
+        waitingForHome = false;
+        requestHome();
+      }, { once: true });
+      return;
+    }
+    if (window.RichHome && window.RichHome.enterFromSplash()) state.enteredHome = true;
+  }
+
   var QUIET = ["keydown", "keyup", "keypress", "pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu", "wheel"];
   function quiet(e) {
     if (!node || yielded) return;
-    e.stopImmediatePropagation();
     var key = e.type.indexOf("key") === 0;
+    // Keep typing in the actual composer, including spaces. The launch
+    // press itself must never submit a message or answer a question.
+    if (key && !replaying && state.enteredHome && e.target.id === "input" &&
+        !e.metaKey && !e.ctrlKey && (e.key.length === 1 || e.isComposing || e.key === "Dead" || e.key === "Backspace") &&
+        !(e.repeat && e.key === " ")) return;
+    e.stopImmediatePropagation();
+    if (!replaying && e.type === "keydown" && !e.defaultPrevented && !e.repeat && !e.isComposing &&
+        !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+        (e.key === "Enter" || e.key === " " || e.key === "Spacebar") &&
+        (e.target === document.body || e.target.id === "home-enter")) {
+      e.preventDefault();
+      requestHome();
+      return;
+    }
     if (key && !e.metaKey && !e.ctrlKey) e.preventDefault();
     if ((e.type === "keydown" && !e.repeat) || e.type === "pointerdown") state.ignored++;
   }
@@ -1613,6 +1635,11 @@
     if (window.RichTheme) window.RichTheme.forceDark(true);
     listen(true);
     if (state.native) {
+      // The native cover can precede this script. Take over only after
+      // installing our listener, without waiting to start the movie.
+      Promise.resolve(window.__TAURI_INTERNALS__.invoke("splash_take_home_key")).then(function (pressed) {
+        if (pressed === true) requestHome();
+      }).catch(function () {});
       holdAt(0);
       playNative(entry);
     } else {

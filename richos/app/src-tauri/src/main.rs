@@ -4609,6 +4609,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             first_frame_painted,
+            splash_take_home_key,
             splash_native_finished,
             splash_native_dismiss,
             splash_did_finish,
@@ -5325,6 +5326,14 @@ enum SplashPlayback {
         #[serde(rename = "startedAtMs")]
         started_at_ms: Option<u64>,
     },
+}
+
+#[richos_command::command]
+async fn splash_take_home_key(window: tauri::WebviewWindow) -> bool {
+    #[cfg(target_os = "macos")]
+    { splash_player::take_home_key(window).await }
+    #[cfg(not(target_os = "macos"))]
+    { drop(window); false }
 }
 
 #[richos_command::command]
@@ -11713,8 +11722,13 @@ fn start_native_window(
                     .initialization_script_for_all_frames(webview_menu::EVERY_FRAME)
                     .background_color(background)
                     .auto_resize();
-                window.add_child(webview, tauri::LogicalPosition::new(0.0, 0.0), window.inner_size()?)?;
+                let child = window.add_child(webview, tauri::LogicalPosition::new(0.0, 0.0), window.inner_size()?)?;
                 splash_player::raise_cover();
+                // Wry adds a child view without making it first responder.
+                // Give it keys within this window, without activating the app.
+                if let Err(error) = child.set_focus() {
+                    eprintln!("[richos] native splash: could not focus the Home page ({error})");
+                }
                 let page = main.get_webview_window(window.label()).ok_or(tauri::Error::WindowNotFound)?;
                 remember_window_geometry(&page, geometry_path);
                 mac_attachments::listen_for_drops(&page);
