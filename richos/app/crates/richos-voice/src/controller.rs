@@ -3109,7 +3109,6 @@ const LAST_WORDS_WAIT: Duration = Duration::from_secs(30);
 impl Drop for TurnDesk {
     fn drop(&mut self) {
         let mut starts_a_turn = self.collect();
-        let mut incomplete = self.floor.missing_end.load(Ordering::SeqCst);
         // An explicit None is a complete answer. A disconnected recognizer
         // or an expired wait leaves an admitted piece unaccounted for.
         while self.assembler.awaiting_recognition() > 0 {
@@ -3118,7 +3117,6 @@ impl Drop for TurnDesk {
                     starts_a_turn |= self.assembler.recognized(words);
                 }
                 Err(_) => {
-                    incomplete = true;
                     eprintln!(
                         "[richos-voice] {} fragment(s) did not come back from the recognizer within {:.0} s of voice going off; holding the turn for review",
                         self.assembler.awaiting_recognition(),
@@ -3128,6 +3126,11 @@ impl Drop for TurnDesk {
                 }
             }
         }
+        // An unplugged headset can miss the callback even during silence.
+        // After recognition drains, only his open recording or new words
+        // still hold the floor. An earlier submitted request never does.
+        let incomplete = self.assembler.awaiting_recognition() > 0
+            || (self.floor.missing_end.load(Ordering::SeqCst) && self.assembler.has_floor());
         // **AND A CONTINUATION IS STILL ONE THOUGHT** (review rv-20261013T202747Z, finding 1). If
         // these last words go on from a turn Rich had not yet begun to answer aloud, that turn is
         // carried into this one and withdrawn, exactly as the supervisor does while voice is on.
@@ -6732,6 +6735,50 @@ mod tests {
         }
     }
 
+
+    // Stop on a microphone that no longer delivers frames (headphones put away, a stream that has
+    // not delivered its first frame): the user said nothing after a request Rich is already working on.
+    #[test]
+    fn stop_with_nothing_being_said_leaves_a_running_request_alone() {
+        #[derive(Default)]
+        struct Drafts(Mutex<Vec<String>>);
+        impl VoiceObserver for Drafts {
+            fn on_voice_event(&self, _: &VoiceEvent) {}
+            fn unsent_words(&self, words: &str) { self.0.lock().unwrap().push(words.into()); }
+        }
+        for (device_delivers, spoke_before) in [(true, true), (false, true), (true, false), (false, false)] {
+            let drafts = Arc::new(Drafts::default());
+            let shared = test_shared();
+            let (words_tx, words_rx) = channel();
+            let (submit_tx, submit_rx) = channel();
+            let stops = Arc::new(AtomicU32::new(0));
+            let counted = stops.clone();
+            let stop: WithdrawHook = Arc::new(Mutex::new(Some(Arc::new(move |_| { counted.fetch_add(1, Ordering::SeqCst); }))));
+            let mut desk = TurnDesk {
+                assembler: TurnAssembler::new(), words_rx, submit_tx, observer: drafts.clone(),
+                last_end: None, sent: 0, unanswered: None, withdrawn: Default::default(),
+                turns_started: Default::default(), submits_done: Default::default(), stop,
+                floor: shared.floor_hold.clone(),
+            };
+            if spoke_before {
+                desk.assembler.his_utterance_started();
+                desk.assembler.utterance_admitted(1500);
+                words_tx.send(Some(("Prepare the board report".into(), false))).unwrap();
+                desk.collect();
+                desk.assembler.quiet();
+                desk.release();
+                assert_eq!(submit_rx.try_recv().unwrap().0, "Prepare the board report");
+                desk.turns_started.fetch_add(1, Ordering::SeqCst); // Rich is working on it, silently
+            }
+            if device_delivers { shared.drained_after_finish.store(true, Ordering::SeqCst); }
+            release_capture(&shared, &mut Some(()), |_| Ok(())).unwrap();
+            drop(words_tx);
+            drop(desk);
+            assert_eq!(stops.load(Ordering::SeqCst), 0, "device={device_delivers}, request={spoke_before}");
+            assert!(drafts.0.lock().unwrap().is_empty(), "nothing was being said");
+            assert!(submit_rx.try_recv().is_err(), "an earlier request was sent again");
+        }
+    }
 
     #[test]
     fn missing_capture_or_recognition_holds_the_whole_continuation_for_review() {
