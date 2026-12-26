@@ -22,11 +22,11 @@ as early as a quick person could.
          ended, quitting may ask nothing
   file   a sum with a file dragged from the Desktop into the message box first
 With two companies (a second one, Beta, is added before the first of these) nothing says where a first message belongs,
-so RichOS must ask "Which company is this work in?" and typing must neither answer it nor lose a word:
+so RichOS must ask "Which company is this work in?" only on Send. Typing must neither answer it nor lose a word:
   ask-now    a message typed and sent at once, 0.6 s after the home screen is left: require a choice and one exact delivery in Beta. Repeat six times to cover click, Tab and arrow twice
-  ask-look   the question is waited for and then a few words are typed: it must stay, and the words must be in the box
-  ask-plain  the question is answered with the arrow down, which selects the first company, once more and Return before anything is typed; the message then typed must
-             go to Beta. Started again, a real click on Beta must do the same, and Escape must close the question
+  ask-look   typing into a new chat leaves the words in the box without asking for a company
+  ask-plain  Send asks for the company. Picking Beta with arrows or a click delivers the message once. Escape
+             closes the question and returns the words to the box
   ask-click  a message sent before the start is over: the home screen is left with Return, blindly, a little earlier or
              later at each try (at most 12) until the question comes with the message waiting. More is typed, then a real
              click on Beta answers it
@@ -350,12 +350,17 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
             guest(self.vm, HID + code + ' >/dev/null')
             time.sleep(0.4)
 
+    def before_company_send(self):
+        opened = self.at_home()
+        self.leave_home()
+        if not self.until(lambda: self.nodes('--id', 'input'), 30):
+            raise StepFailed('the message box did not appear')
+        if self.question_up():
+            raise StepFailed('RichOS asked for a company before Send')
+        return opened
+
     def asked_look(self, name):
-        self.at_home()
-        guest(self.vm, HID + '36 --char 0d >/dev/null')
-        if not self.until(self.question_up, 30):
-            raise StepFailed('RichOS did not ask which company the work is in')
-        self.shot(name + '-asked.png')
+        self.before_company_send()
         words = 'Order more hinges for the gate'
         self.keys(words, enter=False)
         time.sleep(1.5)
@@ -363,35 +368,33 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
         row = {'start': name, 'typed': words, 'question_open': self.question_up(), 'box': self.box(), 'header': self.heading()}
         self.records.append(row)
         print('%s: %s' % (name, json.dumps(row)), flush=True)
-        if not row['question_open'] or row['box'] != words:
-            self.problems.append('%s: typing answered the question or lost words: %s' % (name, row))
+        if row['question_open'] or row['box'] != words:
+            self.problems.append('%s: typing raised the question or lost words: %s' % (name, row))
 
     def asked_plain(self, name):
         for how in ('keys', 'click', 'escape'):
-            opened = self.at_home()
-            guest(self.vm, HID + '36 --char 0d >/dev/null')
-            if not self.until(self.question_up, 30):
-                raise StepFailed('RichOS did not ask which company the work is in')
-            if how == 'click':
-                self.pressed(self.arm([self.option_beta()], 'now'))
-            else:
-                for n, key in enumerate(('125', '125', '36 --char 0d') if how == 'keys' else ('53 --char 1b',), 1):
-                    guest(self.vm, HID + key + ' >/dev/null')
-                    time.sleep(0.4)
-                    if key == '125':  # which company wears the selection now
-                        self.shot('%s-down-%d.png' % (name, n))
-            time.sleep(1.5)
-            self.shot('%s-%s.png' % (name, how))
+            opened = self.before_company_send()
             text = self.sum()
             self.keys(text)
-            time.sleep(8 if how == 'escape' else 2)
-            self.shot('%s-%s-sent.png' % (name, how))
+            if not self.until(self.question_up, 30):
+                raise StepFailed('RichOS did not ask which company the message was for')
+            if self.since(opened):
+                raise StepFailed('RichOS delivered the message before a company was chosen')
+            self.shot('%s-%s-asked.png' % (name, how))
+            if how == 'escape':
+                self.ax_key_escape()
+                time.sleep(8)
+            else:
+                self.choose_beta('click' if how == 'click' else 'arrow')
+                self.received(text, opened)
+                self.wait_idle(self.a.within)
+            self.shot('%s-%s.png' % (name, how))
             row = {'start': name, 'how': how, 'sent': text, 'question_open': self.question_up(), 'received': self.since(opened), 'box': self.box()}
             self.records.append(row)
             print('%s: %s' % (name, json.dumps(row)), flush=True)
-            if how != 'escape' and row['received'] != [(text, self.beta)] or how == 'escape' and not row['received'] and row['box'] != text and not row['question_open']:
+            expected = ([], text) if how == 'escape' else ([(text, self.beta)], '')
+            if row['question_open'] or (row['received'], row['box']) != expected:
                 self.problems.append('%s, %s: %s' % (name, how, row))
-            self.wait_idle(self.a.within)
 
     def asked_where(self, name, kind):
         for n in range(12):
@@ -502,7 +505,7 @@ class FirstMessageWalk(one.OneAnswerWalk, drop.Walk):
 
 
 def expects_sums(starts, slow):
-    # Command checks send no sum. Looking at a question or closing it sends none either.
+    # Command checks send no sum. Typing without Send or closing the question sends none either.
     return bool(slow) or any(kind not in ('quit', 'busy', 'ask-look', 'ask-close') for kind in starts)
 
 
