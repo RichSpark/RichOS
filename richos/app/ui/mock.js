@@ -4464,7 +4464,7 @@
             chosenEntitySource = "saved-choice";
             activateCompanyIfNeeded(id);
           }
-          return entityChoiceOf();
+          return { ...entityChoiceOf(), addedEntityId: id };
         }
         case "choose_entity": {
           const entityId = args.entityId ?? args.entity_id;

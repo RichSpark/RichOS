@@ -7205,6 +7205,10 @@ struct EntityOption {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EntityChoiceView {
+    /// Only a successful register_entity returns the exact ID it just committed.
+    /// The chosen company and other additions in the refreshed list can both differ.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added_entity_id: Option<String>,
     /// The entity in force right now, or `None` — which is the state that makes the app ask.
     chosen: Option<String>,
     /// Where `chosen` came from: `environment` | `saved-choice` | `working-directory`.
@@ -7276,6 +7280,7 @@ fn entity_choice_view(state: &State<AppState>) -> EntityChoiceView {
         })
         .collect();
     EntityChoiceView {
+        added_entity_id: None,
         chosen: chosen.map(|e| e.to_string()),
         source: state.entity_source.lock().unwrap().map(|s| s.as_str().to_string()),
         pinned_by_environment: state.entity_pinned_by_env,
@@ -8315,7 +8320,7 @@ fn register_entity(
         state.registry_path.display()
     );
     ready_selected_front_desk(&app);
-    Ok(entity_choice_view(&state))
+    Ok(EntityChoiceView { added_entity_id: Some(id.to_string()), ..entity_choice_view(&state) })
 }
 
 // ---- search (§3.4) --------------------------------------------------------------------

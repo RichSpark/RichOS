@@ -8078,7 +8078,6 @@ async function addCompany() {
   // Added from "+ New chat or company" (round 32): it arrives in the rail as its own section,
   // and a new chat in it is already open, because that is what he is about to do next.
   const fromMenu = formInMenu();
-  const known = new Set(((navTree && navTree.groups) || []).map((g) => g.entity.id));
   entityAddErrorEl.hidden = true;
   entityAddGoEl.disabled = true;
   let next;
@@ -8103,11 +8102,12 @@ async function addCompany() {
   if (next && next.chosen) clearCompanyBlock();
   refreshCompanySetting();
   await refreshNavigation();
-  const added = fromMenu ? navTree.groups.find((g) => !known.has(g.entity.id)) : null;
+  // Rich can add a different company during this refresh. Use the ID returned by this add.
+  const addedId = fromMenu ? next.addedEntityId : null;
   const activeId = next && next.active ? next.active.thread_id : null;
-  if (added) {
-    arrivedCompany = { id: added.entity.id, at: Date.now() };
-    startNewChatIn(added.entity.id);
+  if (addedId) {
+    arrivedCompany = { id: addedId, at: Date.now() };
+    startNewChatIn(addedId);
   } else if (activeId && threadRow(activeId)) await openThread(activeId);
   // The first company a first-run user adds is the one this notice exists for, and it is
   // added AFTER boot — so the boot-time read found no binding and said nothing.

@@ -434,6 +434,28 @@ async function main() {
     return "refused with \"" + refusal.slice(0, 60) + "…\"; then " + s.scope;
   });
 
+  await run.check("a company added during a reply cannot take the new chat intended for my company", async () => {
+    const page = await openApp(browser, { keep: ONE });
+    try {
+      await page.click("#rail-new-thread");
+      await page.click("#new-chat-menu .m-item[data-new-company]");
+      // The tool's addition is on disk first. Both reach the rail on the same refresh.
+      await page.evaluate(async () => {
+        await RichBridge.invoke("register_entity", { displayName: "Hillside", folder: null });
+      });
+      await page.fill("#entity-add-name", "Orchard Bay");
+      await page.press("#entity-add-name", "Enter");
+      await page.waitForSelector('#nav-label-orchard-bay');
+      await page.waitForSelector('#nav-label-hillside');
+      const view = await newChatScreen(page);
+      assertEqual(view.draftCompany, "Orchard Bay", "the draft belongs to the company added from the menu");
+      assertEqual(view.scope, "New chat in Orchard Bay", "the destination above the composer");
+      assertEqual(page.__errors, [], "page errors");
+    } finally {
+      await page.close();
+    }
+  });
+
   await run.check("a company is a section heading: an open folder before its name, full ink at 16px, its chats hanging underneath", async () => {
     const page = await openApp(browser);
     const h = await page.evaluate(() => {
