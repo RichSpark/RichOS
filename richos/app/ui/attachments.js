@@ -54,6 +54,7 @@
   let dragging = false;
   let nextSeq = 0;
   const trays = new Map();
+  const pendingPicks = new Set();
   let noteLines = [];
 
   const el = (id) => document.getElementById(id);
@@ -368,16 +369,19 @@
   /// open it at all comes back as the shell's sentence, on the tray's line.
   async function addPicked() {
     // The active chat can change after the sheet closes and before its answer arrives.
-    const key = composerKey();
-    if (!key) return;
+    const pick = { key: composerKey() };
+    if (!pick.key) return;
+    pendingPicks.add(pick);
     let view = null;
     try {
       view = await bridge.invoke("attach_pick_files");
     } catch (e) {
       note(String(e));
       return;
+    } finally {
+      pendingPicks.delete(pick);
     }
-    if (view && Array.isArray(view.files) && view.files.length) await addDropped(view, key);
+    if (view && Array.isArray(view.files) && view.files.length) await addDropped(view, pick.key);
   }
 
   // ---- a file the thread produced (Add to chat, Output side panel PRD §12.7) --------------
@@ -481,6 +485,8 @@
     // next drop must get a fresh folder (committing a draft removes that folder).
     // On cancellation, put those items back alongside any newer files, in drop order.
     move(from, to) {
+      // A temporary composer key can be reused before a picker has created any tray.
+      for (const pick of pendingPicks) if (pick.key === from) pick.key = to;
       const tray = trays.get(from);
       if (!tray || from === to) return;
       trays.delete(from);
