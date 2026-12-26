@@ -1230,6 +1230,18 @@ const FIXTURES = {
     return page;
   },
 
+  async "voice-create-refused"(browser) {
+    const page = await openApp(browser);
+    await page.click(".nav-group-label.is-selectable");
+    await page.waitForSelector("#entity-view:not([hidden])");
+    await page.evaluate(() => {
+      window.__overrides.create_thread_in = { reject: true, value: "refused" };
+    });
+    await page.click("#talk-toggle");
+    await page.waitForSelector("#composer-blocked:not([hidden])");
+    return page;
+  },
+
   /// The mic is open and healthy and delivering nothing. `start_voice_capture` is unwired
   /// in the mock, so it is overridden to resolve — and then the panel's state comes from
   /// the SHIPPING `rich://voice-state` handler, replayed with the payload shape main.js's
@@ -1780,6 +1792,7 @@ const TEXT_RENDERING_FIXTURES = new Set([
   "search-folders-chosen",
   "entity-view",
   "thread-create-refused",
+  "voice-create-refused",
   // The first-run memory dialog renders its own words out of `main.js` constants, with no
   // hardware behind either state — so the sentence itself is asserted present rather than
   // only the button beneath it.

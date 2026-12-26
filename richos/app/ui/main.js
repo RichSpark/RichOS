@@ -497,6 +497,8 @@ let sendWaitingForAcceptance = null;
 /// The initial lookup is done. A picker or thread creation can still be outstanding.
 let launchLanded = false;
 let voiceMode = false;
+let voiceOpening = null;
+let voiceStopping = null;
 /// **CAN THIS MACHINE TURN SPEECH INTO WORDS?** Read once at launch from `voice_readiness`.
 ///
 /// FALSE UNTIL PROVEN, and the direction is the whole point. A command that is missing, a
@@ -1486,6 +1488,9 @@ function showEntityView(entityId, mode) {
     startLaunchChat(entityId, activeContext?.binding_revision ?? navTree.active?.binding_revision ?? 0);
     return;
   }
+  // A company draft has no active thread. Stop exactly as on Stop talking
+  // before displaying it. Ordinary conversation switches keep listening.
+  if (voiceMode || voiceOpening) exitVoiceMode();
   launchNeedsCompany = false;
   stashThreadViewState(ENTITY_DRAFT_PREFIX + entityId);
   // The old chat no longer owns the composer. Its ID must not reach the
@@ -1773,6 +1778,16 @@ async function openThread(threadId, opts) {
   const cached = threadViews.get(threadViewKey(row.entity_id, threadId));
   const previousModel = openingThread ? openingThread.previousModel : timelineModel;
   stashThreadViewState(threadId);
+  if (opts.voiceDraft) {
+    // Talk created this thread for that composer. Nothing typed or attached
+    // has been submitted. The new chat owns the draft from this point on.
+    const key = ENTITY_DRAFT_PREFIX + opts.voiceDraft;
+    drafts.set(threadId, drafts.get(key) || "");
+    drafts.delete(key);
+    if (authoredDrafts.has(key)) authoredDrafts.set(threadId, authoredDrafts.get(key));
+    authoredDrafts.delete(key);
+    window.RichAttachments?.move(key, threadId);
+  }
   if (liveStatus.get(threadId) === "unseen") liveStatus.delete(threadId);
   window.RichChatList.open(row, !pendingSearchAnchor);
   activeThreadId = threadId;
@@ -1844,6 +1859,7 @@ async function openThread(threadId, opts) {
   composerBlockedEl.hidden = true;
   composerScopeEl.hidden = true;
   setMainView("opening");
+  if (opts.voiceDraft) parkViewStateNow();
   renderScopeHeader();
   syncComposerMode();
   renderRail();
@@ -3054,20 +3070,13 @@ function visiblePendingSend() {
     || launchSendsHeld[0];
 }
 
-// Only the company the picker returned (including its sole-company shortcut) or
-// an explicit New chat action can start this chat. Keep the launch composer
-// alive throughout creation so another Return joins the same ordered queue.
-async function startLaunchChat(entityId, activationRevision) {
-  const first = launchSendsHeld[0];
-  const creation = { entityId, held: launchSendsHeld };
-  launchCreating = creation;
-  launchSendStatus = "creating chat";
+async function createComposerChat(entityId, title, activationRevision) {
   let id;
   try {
     creatingChats++;
     id = await Bridge.invoke("create_thread_in", {
       entityId,
-      title: provisionalTitle(first.text || first.files.names[0]),
+      title,
       // A later switch must win even if create acquires the native lock last.
       activationRevision,
     });
@@ -3078,11 +3087,23 @@ async function startLaunchChat(entityId, activationRevision) {
   }
   if (id) await refreshNavigation();
   const row = id && threadRow(id);
-  const verified = row?.entity_id === entityId;
+  return row?.entity_id === entityId ? row : null;
+}
+
+// Only the company the picker returned (including its sole-company shortcut) or
+// an explicit New chat action can start this chat. Keep the launch composer
+// alive throughout creation so another Return joins the same ordered queue.
+async function startLaunchChat(entityId, activationRevision) {
+  const first = launchSendsHeld[0];
+  const creation = { entityId, held: launchSendsHeld };
+  launchCreating = creation;
+  launchSendStatus = "creating chat";
+  const row = await createComposerChat(entityId, provisionalTitle(first.text || first.files.names[0]), activationRevision);
+  const id = row?.id;
   if (creation !== launchCreating) {
     // The company was chosen before the user left. Only the verified new
     // thread may receive this batch, independent of the current composer.
-    if (!verified) {
+    if (!row) {
       const key = ENTITY_DRAFT_PREFIX + entityId;
       for (const held of creation.held.slice().reverse()) {
         if (held.files) window.RichAttachments.move(held.files.key, key);
@@ -3105,7 +3126,7 @@ async function startLaunchChat(entityId, activationRevision) {
     return results[0];
   }
   launchCreating = null;
-  if (verified) {
+  if (row) {
     if (toolsNote && !toolsNote.thread && toolsNote.entity === entityId) toolsNote.thread = id;
     if (toolsNoteWaitsForVoice && !toolsNoteWaitsForVoice.thread && toolsNoteWaitsForVoice.entity === entityId) toolsNoteWaitsForVoice.thread = id;
     await openThread(id);
@@ -5923,7 +5944,13 @@ function setTalkPressed(pressed) {
   window.RichProfile.syncTalk();
 }
 
+function voiceChatRefused() {
+  composerBlockedEl.textContent = sendBlockedReason || "I couldn't start that thread just now. Press Talk to Rich to try again.";
+  composerBlockedEl.hidden = false;
+}
+
 async function enterVoiceMode() {
+  if (voiceOpening) return;
   // THE OFFER PATH OPENS NO DEVICE. `start_voice_capture` is not called at all here, so there
   // is no permission dialog, no orange recording indicator and no "listening…" row on a machine
   // that cannot yet transcribe — the same hot-mic invariant the 2026-09-04 fix established,
@@ -5936,9 +5963,49 @@ async function enterVoiceMode() {
     renderVoiceModelState(voiceModelBusy ? "progress" : "offer");
     return;
   }
+  if (!activeThreadId && !draftEntityId) {
+    if (launchCreating) return voiceChatRefused();
+    if (entityChoice && !entityChoice.chosen) return requireCompanyChoice();
+    if (launchSendsHeld.length) return startNewThreadFlow();
+    openEntityPicker(id => {
+      showEntityView(id, "new");
+      if (draftEntityId === id) enterVoiceMode();
+    }, { keepComposer: true });
+    return;
+  }
+  if (sendBlockedReason) return voiceChatRefused();
+  const request = {};
+  voiceOpening = request;
+  // Home and rail pages cover the conversation without changing navTicket.
+  const left = () => voiceOpening !== request || homeIsUp() || (window.RichNavRail && window.RichNavRail.page !== "chats");
   try {
-    await Bridge.invoke("start_voice_capture", { threadId: activeThreadId });
+    // Let the old session drain on its original binding before creating
+    // a chat, since creation itself can change the native selection.
+    const ticket = navTicket;
+    if (voiceStopping) await voiceStopping;
+    if (left() || ticket !== navTicket) return;
+    let threadId = activeThreadId;
+    if (draftEntityId) {
+      const company = draftEntityId;
+      const row = await createComposerChat(company, provisionalTitle(""), draftActivationRevision);
+      if (left() || ticket !== navTicket || company !== draftEntityId) return;
+      if (!row) return voiceChatRefused();
+      threadId = row.id;
+      await openThread(threadId, { voiceDraft: company });
+    }
+    // Speech is submitted to the native active thread. A failed switch or a
+    // late reply to a previous selection must never open the microphone.
+    await switchChain;
+    const selected = await invokeQuiet("active_context");
+    if (left() || activeThreadId !== threadId) return;
+    if (sendBlockedReason || selected?.thread_id !== threadId ||
+        selected.entity_id !== threadRow(threadId)?.entity_id) return voiceChatRefused();
+    request.capture = Bridge.invoke("start_voice_capture", { threadId });
+    await request.capture;
+    if (voiceOpening !== request) return;
+    if (left()) return exitVoiceMode();
   } catch (e) {
+    if (voiceOpening !== request) return;
     // The mic did not open. Do NOT show a listening state — that would be a lie about a hot
     // mic. Stay in text and let Rich explain in one calm line.
     richVoiceSays(
@@ -5947,6 +6014,8 @@ async function enterVoiceMode() {
         : String(e)
     );
     return;
+  } finally {
+    if (voiceOpening === request) voiceOpening = null;
   }
   voiceMode = true;
   setTalkPressed(true);
@@ -5975,15 +6044,21 @@ function showVoicePanel(on) {
 }
 
 async function exitVoiceMode() {
+  const opening = voiceOpening;
+  voiceOpening = null;
   voiceMode = false;
   setTalkPressed(false);
   showVoicePanel(false);
   inputEl.focus();
-  try {
-    await Bridge.invoke("stop_voice_capture", { threadId: activeThreadId });
-  } catch (_e) {
-    /* already down */
-  }
+  if (opening && !opening.capture) return;
+  const threadId = activeThreadId;
+  const stop = () => invokeQuiet("stop_voice_capture", { threadId });
+  // A pending permission dialog can outlive the draft. Finish closing
+  // that device before a new Talk press can open it again.
+  const closing = opening ? opening.capture.then(stop, stop) : stop();
+  voiceStopping = closing;
+  await closing;
+  if (voiceStopping === closing) voiceStopping = null;
 }
 
 talkToggleBtn.addEventListener("click", () => {
@@ -6019,7 +6094,15 @@ voiceRetryBtn.addEventListener("click", async () => {
     } catch (_e) {
       /* already down — the restart below is what matters */
     }
-    await Bridge.invoke("start_voice_capture", { threadId: activeThreadId });
+    if (!voiceMode || !activeThreadId) return;
+    const retry = { capture: Bridge.invoke("start_voice_capture", { threadId: activeThreadId }) };
+    voiceOpening = retry;
+    try {
+      await retry.capture;
+      if (voiceOpening !== retry) return;
+    } finally {
+      if (voiceOpening === retry) voiceOpening = null;
+    }
     renderVoiceState("listening", false);
     renderVoiceLevel(0);
   } catch (e) {
@@ -6079,9 +6162,10 @@ voiceModelListenBtn.addEventListener("click", async () => {
   // He has a model now. This is the first moment the microphone may open, and it opens because
   // he pressed a button whose label says so.
   renderVoiceModelState(null);
+  const ticket = navTicket;
   await exitVoiceMode();
   await refreshVoiceReadiness();
-  if (voiceAvailable) await enterVoiceMode();
+  if (voiceAvailable && navTicket === ticket) await enterVoiceMode();
 });
 
 /// Progress, verification and outcome of a model download.

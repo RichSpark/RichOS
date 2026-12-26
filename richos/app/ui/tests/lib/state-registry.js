@@ -672,6 +672,13 @@ module.exports = [
     why: "Return to the destination row to edit or resend its draft. The notice names that row when its title is available.",
   },
   {
+    s: "I couldn't start that thread just now. Press Talk to Rich to try again.",
+    c: "ACTIONABLE",
+    control: "#talk-toggle",
+    fixture: "voice-create-refused",
+    why: "A new conversation could not be verified. The mic stayed closed and Talk is still available.",
+  },
+  {
     s: "I couldn't start that thread just now. Your words are still in the box below. Press Send to try again.",
     c: "ACTIONABLE",
     control: "#send",

@@ -420,3 +420,36 @@ fn background_reply_cannot_take_a_spoken_turn_from_another_company() {
     assert_eq!(texts(&shown), ["For Alpha", "Alpha reply"]);
     assert_eq!(spine.active_thread(), Some(shown.as_str()));
 }
+
+#[test]
+fn the_first_spoken_turn_goes_once_to_the_newly_opened_company_chat() {
+    use richos_core::cognition::MockCognition;
+    let dir = tempfile::tempdir().unwrap();
+    let mut spine = Spine::new(Ledger::open(dir.path().join("ledger.jsonl")).unwrap());
+    spine.set_entity_registry(EntityRegistry::new(vec![
+        Entity::new("alpha", "Alpha", &["/fixture/alpha"]).unwrap(),
+        Entity::new("beta", "Beta", &["/fixture/beta"]).unwrap(),
+    ]).unwrap());
+    let mut previous = spine.create_thread("Initial", &EntityId::parse("alpha").unwrap()).unwrap();
+    let reader = spine.reader();
+    let control = TurnControl::open(dir.path().join("intake.jsonl")).unwrap();
+    let shared = Mutex::new(spine);
+    for company in ["beta", "alpha"] {
+        let mut spine = shared.lock().unwrap();
+        let before = spine.messages(&previous).unwrap().len();
+        let revision = spine.active_binding().unwrap().binding_revision();
+        let entity = EntityId::parse(company).unwrap();
+        let id = create_for_composer(&mut spine, "New thread", &entity, Some(revision)).unwrap();
+        drop(spine);
+        switch_thread_in(&shared, &reader, &control, &id, false).unwrap();
+        let mut spine = shared.lock().unwrap();
+        assert_eq!(spine.active_binding().unwrap().entity_id(), &entity);
+        spine.attach_lease(Box::new(MockCognition::new(company, vec!["Reply"])));
+        let spoken = spine.submit_prompt_spoken("My first sentence", Source::Jam, false).unwrap();
+        assert_eq!(spine.ledger().turn(&spoken).unwrap().thread_id, id);
+        assert_eq!(spine.messages(&previous).unwrap().len(), before);
+        let texts = spine.messages(&id).unwrap().into_iter().map(|m| m.text).collect::<Vec<_>>();
+        assert_eq!(texts, ["My first sentence", "Reply"]);
+        previous = id;
+    }
+}
