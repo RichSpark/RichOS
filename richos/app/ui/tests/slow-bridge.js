@@ -1126,6 +1126,9 @@ async function main() {
           await page.evaluate(() => window.finishBoot());
           await page.waitForFunction(() => launchLanded);
           await page.keyboard.press("Enter");
+          // The composer has a box even behind Home. Click once when Home has left,
+          // without waiting for a company picker or dismissing one.
+          await page.waitForFunction(() => document.getElementById("home").hidden);
           await page.waitForSelector("#input");
           const existing = scenario === "chat click";
           const button = page.locator(existing ? '.nav-thread[data-thread-id="acme"]' : '.nav-group-add[aria-label="New chat in Northwind Traders"]');
