@@ -56,16 +56,20 @@ async function main() {
     await page.close();
   });
 
-  for (const sending of [false, true]) await run.check(
-    "manual recording follows New chat " + (sending ? "while waiting for its ID" : "in a different company"), async () => {
+  for (const place of ["company overview", "New chat", "New chat while waiting for its ID"]) await run.check(
+    "manual recording follows " + place, async () => {
     const page = await open("dark", {});
     try {
       const previous = await page.evaluate(() => RichBridge.invoke("active_context"));
       assertEqual([previous.entity_id, previous.thread_id], ["northwind", "acme"]);
-      await page.click("#rail-new-thread");
-      await page.click('#new-chat-menu [data-company="lumen"]');
+      if (place === "company overview") {
+        await page.click("#nav-label-lumen");
+      } else {
+        await page.click("#rail-new-thread");
+        await page.click('#new-chat-menu [data-company="lumen"]');
+      }
       await page.waitForFunction(() => draftEntityId === "lumen" && !activeThreadId);
-      if (sending) {
+      if (place === "New chat while waiting for its ID") {
         await page.evaluate(() => {
           const invoke = RichBridge.invoke.bind(RichBridge);
           RichBridge.invoke = (cmd, args) => cmd === "create_thread_in" ? new Promise(() => {}) : invoke(cmd, args);

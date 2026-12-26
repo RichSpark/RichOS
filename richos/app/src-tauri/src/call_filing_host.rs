@@ -42,7 +42,7 @@ const GUESS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3 * 6
 /// The key of the choice he made on a prompt that has no calendar event.
 const UNSCHEDULED: &str = "";
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct RecordingChat {
     company: String,
     thread: Option<String>,
