@@ -310,6 +310,11 @@ class PlaceWalk(first.FirstMessageWalk):
         self.with_beta()
         want = self.message(('Beta',), 'beta')
         self.reopen()
+        if self.until(self.question_up, 5):  # a click beside the question only closes it, so the chat's row needs a second one
+            self.shot('beta-restart-question.png')
+            self.pressed(self.arm([self.point(*self.row(self.far))], 'now'))
+            time.sleep(1)
+            print('beta: the company question was open; after a click on the row %r is open' % self.heading(), flush=True)
         self.return_to(self.far)
         self.judged_view('beta-restart', want)
 
