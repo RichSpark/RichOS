@@ -1498,6 +1498,7 @@ pub struct NativeClient {
 /// starting value is `NotYetReported` and a derived default would be whichever variant happens
 /// to be declared first.
 struct ReaderState {
+    sent_files: Option<Arc<dyn Fn() -> Vec<Value> + Send + Sync>>,
     agent_tasks: crate::agent_tasks::TaskBook,
     /// **Where a pause's hold records are** (`<engine state>/agent-hold/held`, the
     /// `RICHOS_AGENT_HOLD_DIR` [`crate::engine_profile::EngineProfile::configure`] gives the
@@ -1787,6 +1788,7 @@ impl ReaderState {
 impl Default for ReaderState {
     fn default() -> Self {
         ReaderState {
+            sent_files: None,
             agent_tasks: crate::agent_tasks::TaskBook::default(),
             hold_records: None,
             lead: None,
@@ -3028,7 +3030,18 @@ impl NativeClient {
             let contexts=preparations.into_iter().map(|prepare|prepare()).collect::<Result<Vec<_>,_>>();
             let body = match contexts {
                 Ok(contexts) => {
-                    let contexts:Vec<_>=contexts.into_iter().flatten().collect();
+                    let mut contexts:Vec<_>=contexts.into_iter().flatten().collect();
+                    // Live handoffs to a busy Stu skip enqueue_prompt but share this
+                    // callback. Read once per matched batch, outside the reader lock.
+                    if !commands.is_empty() && text != Some(crate::chat_cache::KEEP_ALIVE_TEXT) {
+                        let read = state.lock().unwrap().sent_files.clone();
+                        if let Some(read) = read {
+                            let folders = read();
+                            if !folders.is_empty() {
+                                contexts.push(json!({"sent_files":folders}).to_string());
+                            }
+                        }
+                    }
                     if contexts.is_empty() {json!({})} else {json!({"hookSpecificOutput":{
                         "hookEventName":"UserPromptSubmit","additionalContext":contexts.join("\n")
                     }})}
@@ -4834,6 +4847,10 @@ pub struct NativeCognition {
 }
 
 impl NativeCognition {
+    pub fn set_sent_files_reader(&self, read: impl Fn() -> Vec<Value> + Send + Sync + 'static) {
+        self.client.reader_state.lock().unwrap().sent_files = Some(Arc::new(read));
+    }
+
     /// Spawn `claude` with `cwd` = the engine repo (so it auto-loads the persona and hooks),
     /// run the handshake, and return a lease ready to be re-primed and handed turns.
     ///
