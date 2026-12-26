@@ -254,6 +254,82 @@ async function main() {
     await page.context().close();
   });
 
+  await run.check("Done waits for the save and keeps both edits visible on conflict", async () => {
+    const page = await openApp(browser, { preset: { yourInstructions: "- Original.\n" } });
+    await openSheet(page);
+    const outside = "- Original.\n- Added by Rich.\n";
+    await page.evaluate(words => {
+      window.__RICHOS_MOCK__.yourInstructionsEditedElsewhere(words);
+      const invoke = window.RichBridge.invoke.bind(window.RichBridge);
+      window.RichBridge.invoke = async (...args) => {
+        if (args[0] === "your_instructions_save" && !window.releaseSave) {
+          await new Promise(resolve => { window.releaseSave = resolve; });
+        }
+        return invoke(...args);
+      };
+    }, outside);
+    await page.keyboard.type("- From the sheet.");
+    await page.click("#yi-done");
+    await page.waitForFunction(() => !!window.releaseSave);
+    const stayedOpen = await sheetShown(page);
+    await page.evaluate(() => window.releaseSave());
+    await page.waitForFunction(() => document.getElementById("yi-save").dataset.s === "error");
+    assert(await page.isVisible("#yi-save"), "Done hid the conflict notice");
+    assert(stayedOpen, "Done closed the sheet while the save was pending");
+    const draft = await page.inputValue("#yi-editor");
+    assert(draft.includes("- From the sheet.") && draft.includes("- Added by Rich."), "both edits visible");
+    assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructions().text), outside);
+    await page.fill("#yi-editor", draft + "- Reviewed.");
+    await page.click("#yi-done");
+    await page.waitForSelector("#your-instructions", { state: "hidden" });
+    assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructions().text), draft + "- Reviewed.");
+    await page.context().close();
+  });
+
+  await run.check("a second Done accepts both edits without another keystroke", async () => {
+    const page = await openApp(browser, { preset: { yourInstructions: "- Original.\n" } });
+    await openSheet(page);
+    await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructionsEditedElsewhere("- Original.\n- Added by Rich.\n"));
+    await page.keyboard.type("- My edit.");
+    await page.click("#yi-done");
+    await page.waitForFunction(() => document.getElementById("yi-save").dataset.s === "error");
+    const draft = await page.inputValue("#yi-editor");
+    assert(await sheetShown(page) && draft.includes("- My edit.") && draft.includes("- Added by Rich."), "first Done shows both edits");
+    await page.click("#yi-done");
+    assert(!(await sheetShown(page)), "second Done did not accept the combined draft");
+    const file = await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructions());
+    assertEqual(file.text, draft, "saved the exact text on screen");
+    assertEqual(file.saves, [draft], "saved once");
+    await page.context().close();
+  });
+
+  for (const action of ["Escape", "Close", "outside click"]) {
+    await run.check(action + " dismisses a persistent write failure without claiming Saved", async () => {
+      const page = await openApp(browser, { preset: { yourInstructions: "- Original.\n" } });
+      await openSheet(page);
+      await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructionsFailSave("Disk full"));
+      await page.keyboard.type("- My edit.");
+      await page.click("#yi-done");
+      await page.waitForFunction(() => document.getElementById("yi-save").dataset.s === "error");
+      await page.click("#yi-done");
+      assert(await sheetShown(page), "the retry failed and should show why");
+      if (action === "Escape") await page.keyboard.press("Escape");
+      else if (action === "outside click") await page.mouse.click(60, 450);
+      else {
+        const close = page.locator("#your-instructions").getByRole("button", { name: "Close", exact: true });
+        assert(await close.isVisible(), "no Close button after the refusal");
+        await close.click();
+      }
+      assert(!(await sheetShown(page)), action + " left the sheet open");
+      assertEqual(await page.getAttribute("#yi-save", "data-s"), "error", "no false Saved");
+      assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructions().text), "- Original.\n");
+      await openSheet(page);
+      assertEqual(await page.inputValue("#yi-editor"), "- Original.\n- My edit.", "unsaved draft survives dismissal");
+      assertEqual(await page.getAttribute("#yi-save", "data-s"), "error", "reopening still explains the failure");
+      await page.context().close();
+    });
+  }
+
   for (const outside of ["- Original.\n- Added by Rich.\n", "- Replaced in an editor.\n"]) {
     await run.check("a change outside the open sheet is kept: " + outside.trim().split("\n").pop(), async () => {
       const page = await openApp(browser, { preset: { yourInstructions: "- Original.\n" } });
@@ -266,12 +342,20 @@ async function main() {
       assertEqual(await page.getAttribute("#yi-save", "data-s"), "error", "no false Saved");
       const words = await page.inputValue("#yi-editor");
       assert(words.includes(outside.trim().split("\n").pop()) && words.includes("- From the sheet."), "both edits available");
-      await page.click("#yi-done");
+      await page.keyboard.press("Escape");
+      assert(!(await sheetShown(page)), "Escape did not dismiss the conflict");
+      assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructions().text), outside, "Escape accepted the conflict");
       await openSheet(page);
-      assertEqual(await page.inputValue("#yi-editor"), words, "closing did not discard the unresolved edit");
-      await page.fill("#yi-editor", outside + "- Reviewed.");
+      assertEqual(await page.inputValue("#yi-editor"), words, "dismissal lost the unresolved edit");
+      const latest = outside + "- Added during review.\n";
+      await page.evaluate(value => window.__RICHOS_MOCK__.yourInstructionsEditedElsewhere(value), latest);
+      await page.click("#yi-done");
+      assert(await sheetShown(page), "Done ignored another change during review");
+      assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructions().text), latest, "Done overwrote another change");
+      assert((await page.inputValue("#yi-editor")).includes("- Added during review."), "the new change is visible too");
+      await page.fill("#yi-editor", latest + "- Reviewed.");
       await page.waitForFunction(() => document.getElementById("yi-save").dataset.s === "saved");
-      assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructions().text), outside + "- Reviewed.", "reviewed changes saved");
+      assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructions().text), latest + "- Reviewed.", "reviewed changes saved");
       await page.context().close();
     });
   }
@@ -286,6 +370,12 @@ async function main() {
       await page.textContent("#yi-save"),
       "That could not be saved: Your instructions could not be saved: the disk is full"
     );
+    await page.click("#yi-done");
+    assert(await sheetShown(page), "Done hid a failed save");
+    await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructionsFailSave(null));
+    await page.click("#yi-done");
+    await page.waitForSelector("#your-instructions", { state: "hidden" });
+    assertEqual(await page.evaluate(() => window.__RICHOS_MOCK__.yourInstructions().text), await page.inputValue("#yi-editor"), "Done retried the save");
     await page.context().close();
   });
 

@@ -126,7 +126,8 @@
   // The Settings row can refresh independently of the editor.
   let editorBase = "";
   let conflict = false;
-  const REVIEW = "The file changed elsewhere. Review both edits. Your next edit saves them.";
+  let saveFailed = false;
+  const REVIEW = "The file changed elsewhere. Review both edits. Press Done to save them.";
   let exists = false;
   let shown = "~/myrichos/" + FILE;
   let timer = null;
@@ -178,7 +179,7 @@
 
   function build() {
     sheet = h(
-      '<div class="overlay yi-overlay" id="your-instructions" hidden role="dialog" aria-labelledby="yi-title" data-dismiss="control:#yi-done">' +
+      '<div class="overlay yi-overlay" id="your-instructions" hidden role="dialog" aria-labelledby="yi-title" data-dismiss="control:#yi-close,#yi-done">' +
         '<div class="overlay-panel yi-sheet" data-empty="0">' +
           '<div class="yi-head"><h2 class="yi-title" id="yi-title">Your instructions</h2>' +
             '<span class="yi-everywhere">' + I.layers + "Every company</span></div>" +
@@ -187,7 +188,7 @@
           '<div class="yi-editor-wrap"><textarea class="yi-editor" id="yi-editor" spellcheck="true" aria-label="Your instructions" aria-describedby="yi-lede"></textarea><div class="yi-glow" aria-hidden="true"></div></div>' +
           '<div class="yi-ask"><p>Not sure what to write? Rich can ask you a few questions and write them down for you.</p><button class="desk-btn desk-btn--confirm" type="button" id="yi-ask-rich">Have Rich ask me</button></div>' +
           '<div class="yi-file"><span class="yi-file-place">Kept in your own file, <code id="yi-path"></code>' + info("yi-tech", "Info for technical people", TECHNICAL, " yi-tip-up") + '</span><button class="yi-link" type="button" id="yi-open">Open the file</button><button class="yi-link" type="button" id="yi-reveal">Show in Finder</button></div>' +
-          '<div class="yi-foot"><span class="yi-save" id="yi-save" role="status" aria-live="polite"></span><button class="desk-btn desk-btn--confirm" type="button" id="yi-done">Done</button></div>' +
+          '<div class="yi-foot"><span class="yi-save" id="yi-save" role="status" aria-live="polite"></span><button class="yi-link" type="button" id="yi-close" hidden>Close</button><button class="desk-btn desk-btn--confirm" type="button" id="yi-done">Done</button></div>' +
         "</div></div>"
     );
     document.body.appendChild(sheet);
@@ -207,12 +208,12 @@
       timer = setTimeout(flush, SAVE_AFTER_MS);
     });
     editor.addEventListener("scroll", () => { glow.scrollTop = editor.scrollTop; });
-    $("#yi-done", sheet).addEventListener("click", close);
-    // A click outside the panel closes it, as Done does.
+    $("#yi-done", sheet).addEventListener("click", done);
+    $("#yi-close", sheet).addEventListener("click", close);
+    // Like Escape, clicking outside never confirms a conflict.
     sheet.addEventListener("mousedown", (e) => { if (e.target === sheet) close(); });
-    $("#yi-ask-rich", sheet).addEventListener("click", () => {
-      close();
-      if (window.RichHaveRichAsk) window.RichHaveRichAsk("Have Rich ask me");
+    $("#yi-ask-rich", sheet).addEventListener("click", async () => {
+      if (await close() && window.RichHaveRichAsk) window.RichHaveRichAsk("Have Rich ask me");
     });
     $("#yi-open", sheet).addEventListener("click", () => openFile(false));
     $("#yi-reveal", sheet).addEventListener("click", () => openFile(true));
@@ -225,6 +226,7 @@
   }
 
   function setSave(state, why) {
+    $("#yi-close", sheet).hidden = state !== "error" || !(conflict || saveFailed);
     saveEl.dataset.s = state;
     if (state === "saved") saveEl.innerHTML = I.check + "<span></span>";
     else if (state === "saving") saveEl.innerHTML = I.spin + "<span></span>";
@@ -262,11 +264,12 @@
     const want = editor.value;
     chain = chain.then(async () => {
       if (conflict) return;
+      saveFailed = false;
       try {
         const newer = await invoke("your_instructions_save", { text: want, expected: editorBase });
         if (typeof newer === "string") {
           // Include typing since this save started. Stop queued saves until the
-          // user edits the combined draft, even if Done already closed the sheet.
+          // user edits the combined draft or explicitly accepts it with Done.
           clearTimeout(timer);
           timer = null;
           conflict = true;
@@ -286,6 +289,7 @@
         exists = true;
         if (editor.value === want && !timer) setSave(want.trim() ? "saved" : "empty");
       } catch (error) {
+        saveFailed = true;
         setSave("error", "That could not be saved: " + String(error));
       }
       paintRow();
@@ -312,9 +316,9 @@
     sheet.hidden = false;
     editor.readOnly = true;
     await chain;
-    if (conflict) {
+    if (conflict || saveFailed) {
+      // Dismissal leaves the unsaved draft and its explanation in the sheet.
       editor.readOnly = false;
-      setSave("error", REVIEW);
       if (!opts.noFocus) editor.focus();
       return;
     }
@@ -340,15 +344,36 @@
     paintRow();
   }
 
+  async function done() {
+    if (!sheet || sheet.hidden) return false;
+    if (timer || conflict || saveFailed) {
+      // Accept exactly what is shown. The usual save checks the file again.
+      conflict = false;
+      setSave("saving");
+      flush();
+    }
+    // Done can beat the debounce or arrive during an autosave. Only close
+    // for the save we awaited, never over a conflict or a newer edit.
+    const pending = chain;
+    await pending;
+    if (sheet.hidden || conflict || saveFailed || timer || pending !== chain) return false;
+    return hide();
+  }
+
   function close() {
-    if (!sheet || sheet.hidden) return;
-    if (timer) flush();
+    if (!sheet || sheet.hidden) return false;
+    if (!timer && (conflict || saveFailed)) return hide();
+    return done();
+  }
+
+  function hide() {
     hideTips.forEach((put) => put());
     sheet.hidden = true;
     glowRules = null;
     paintGlow();
     paintRow();
     if (returnFocus && returnFocus.focus && document.contains(returnFocus)) returnFocus.focus();
+    return true;
   }
 
   // ------------------------------------------------------------------ Rich's card ----------
