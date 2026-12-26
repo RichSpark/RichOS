@@ -410,27 +410,110 @@ class ReapDescendants(unittest.TestCase):
                 self.assertFalse(kwargs.get("start_new_session", False))
 
 
-    def test_R16_lease_state_exempts_only_verified_git_helper_groups(self):
+    def monitor_group(self):
+        """Claude Code 2.1.356, captured on macOS. Relocate only the runtime paths.
+        The two sh processes have the same argv. macOS hides their environments."""
+        import ctypes
         import importlib.util
         from unittest.mock import patch
         spec = importlib.util.spec_from_file_location("provider_supervisor", str(SUPERVISOR))
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-        with tempfile.TemporaryDirectory(prefix="group evidence ") as folder:
-            state = Path(folder) / "lease.json"
-            mod.SETTINGS.state = str(state)
-            rec = mod.Record(provider=100, own_group=100)
-            table = {100: (1, 100, 10), 201: (100, 200, 20), 202: (100, 200, 21),
-                     301: (100, 300, 30), 401: (100, 400, 40)}
-            rec.snapshot(table)
-            with patch.object(mod, "_git_housekeeping", create=True,
-                              side_effect=lambda pid, tag: pid in (201, 301) and tag == rec.tag):
-                mod._write_state(rec, table, 90)
-            data = json.loads(state.read_text())
-            self.assertEqual(data.get("git_helper_groups"), [300])
-            self.assertEqual(data["outside_provider_groups"], [200, 300, 400])
-            self.assertEqual(rec.live_groups(table), {200, 300, 400}, "the reap still owns its whole tree")
+        folder = tempfile.TemporaryDirectory(prefix="monitor group ")
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        state = root / "lease.json"
+        mod.SETTINGS.state = str(state)
+        git = root / "git/bin/git"
+        launcher = root / "bin/git"
+        for path in (git, launcher):
+            path.parent.mkdir(parents=True)
+            path.touch(mode=0o755)
+        hooks = b"""applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit
+            prepare-commit-msg commit-msg post-commit pre-rebase post-checkout post-merge pre-push
+            pre-receive update proc-receive post-receive post-update reference-transaction
+            push-to-checkout pre-auto-gc post-rewrite sendemail-validate fsmonitor-watchman
+            p4-changelist p4-prepare-changelist p4-post-changelist p4-pre-submit post-index-change""".split()
+        options = [
+            b"protocol.ext.allow=never",
+            b"""core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref --format='%(objectname)'; }; f""",
+            b"submodule.recurse=false", b"log.showSignature=false", b"format.pretty=medium",
+            b"mailmap.blob=", b"gc.auto=0", b"maintenance.auto=false", b"diff.autoRefreshIndex=false",
+        ] + [b"hook." + hook + b".enabled=false" for hook in hooks]
+        args = [word for option in options for word in (b"-c", option)] + [
+            b"--literal-pathspecs", b"-c", b"core.hooksPath=/dev/null", b"-c", b"core.fsmonitor=",
+            b"-c", b"core.askPass=", b"-c", b"core.quotePath=false", b"-c", b"core.safecrlf=false",
+            b"fsmonitor--daemon", b"run"]
+        wrapper = [b"/bin/sh", b"-c",
+                   b'exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper',
+                   b"sh", os.fsencode(launcher)] + args
+        table = {4703: (4700, 4700, 1), 5296: (4703, 5296, 2), 5297: (5296, 5296, 3), 5299: (5296, 5296, 4)}
+        processes = {
+            5296: [b"/bin/bash", wrapper, []],
+            5297: [os.fsencode(git), [os.fsencode(git)] + args, [b"RICHOS_SESSION_PID=4703"]],
+            5299: [b"/bin/bash", wrapper.copy(), []],
+        }
 
-    def test_R17_git_identity_origin_and_exact_service_mode_are_all_required(self):
+        class Proc:
+            @staticmethod
+            def proc_pidpath(pid, buf, size):
+                buf.value = processes[pid][0]
+                return len(buf.value)
+
+        def snapshot():
+            rec = mod.Record(provider=4703, own_group=4700)
+            rec.snapshot(table)
+            with patch.object(sys, "platform", "darwin"), patch.dict(os.environ, {"PATH": str(launcher.parent)}), \
+                 patch.object(mod, "_darwin_libproc", return_value=(ctypes, Proc, None)), \
+                 patch.object(mod, "_darwin_arguments", side_effect=lambda pid: processes[pid][1:]):
+                mod._write_state(rec, table, 4544)
+            data = json.loads(state.read_text())
+            self.assertEqual(rec.live_groups(table), set(data["outside_provider_groups"]))
+            return data
+        return table, processes, snapshot
+
+    def test_R16_monitor_stays_owned_but_only_a_running_command_counts(self):
+        table, processes, snapshot = self.monitor_group()
+        table[6000] = (4703, 6000, 5)
+        processes[6000] = [b"/bin/sleep", [b"sleep", b"20"], []]
+        data = snapshot()
+        self.assertEqual(data["outside_provider_groups"], [5296, 6000])
+        self.assertEqual(data["git_helper_groups"], [5296])
+        del table[6000]
+        data = snapshot()
+        self.assertEqual(data["outside_provider_group"], [5296, 5297, 5299])
+        self.assertEqual(data["outside_provider_groups"], data["git_helper_groups"])
+        table[6000] = (5296, 5296, 5)
+        self.assertEqual(snapshot()["git_helper_groups"], [])
+
+    def test_R17_monitor_requires_the_provider_wrapper_its_children_and_git_command(self):
+        table, processes, snapshot = self.monitor_group()
+        for pid, field, replacement in (
+            (5296, 0, b"/bin/zsh"), (5299, 0, b"/bin/sleep"), (5299, 1, []),
+            (5297, 0, processes[5296][1][4]), (5297, 2, [b"RICHOS_SESSION_PID=47030"]),
+            (5297, 2, None), (5297, 1, []), (5297, 1, processes[5297][1][:-1]),
+        ):
+            with self.subTest(pid=pid, field=field):
+                previous = processes[pid][field]
+                processes[pid][field] = replacement
+                self.assertEqual(snapshot()["git_helper_groups"], [])
+                processes[pid][field] = previous
+        for pid, parent in ((5296, 4701), (5299, 4703), (5297, 4703)):
+            table[4701] = (4703, 4700, 6)
+            previous = table[pid]
+            table[pid] = (parent, *previous[1:])
+            self.assertEqual(snapshot()["git_helper_groups"], [])
+            table[pid] = previous
+        for pid, prefix in ((5296, 5), (5297, 1), (5299, 5)):
+            processes[pid][1][prefix:] = [b"log", b"--", b"fsmonitor--daemon", b"run"]
+        self.assertEqual(snapshot()["git_helper_groups"], [])
+        for pid, prefix in ((5296, 5), (5297, 1), (5299, 5)):
+            processes[pid][1][prefix:] = [b"-c", b"gc.auto=0", b"fsmonitor--daemon", b"run"]
+        self.assertEqual(snapshot()["git_helper_groups"], [5296])
+        for pid in (5296, 5299):
+            processes[pid][1][2] = b'"$@" & sleep 3600'
+        self.assertEqual(snapshot()["git_helper_groups"], [])
+
+    def test_R18_git_identity_origin_and_exact_service_mode_are_all_required(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("provider_supervisor", str(SUPERVISOR))
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
