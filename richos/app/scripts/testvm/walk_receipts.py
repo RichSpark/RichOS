@@ -1,6 +1,8 @@
 """Acceptance checks shared by the signed-guest walks. No UI or VM calls here."""
 import datetime
 import json
+import re
+import shlex
 from pathlib import Path
 
 
@@ -31,6 +33,20 @@ def overlapping(rows, question, followup):
     ends = times('TurnCompleted', question)
     sends = times('PromptReceived', followup)
     return bool(starts and len(ends) == len(sends) == 1 and min(starts) < sends[0] < ends[0])
+
+
+def date_command(command):
+    """Only a standalone date query. Never run a recorded command."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if not words or words[0] not in ('date', '/bin/date'):
+        return False
+    args = words[1:]
+    if args[:1] == ['-u']:
+        args = args[1:]
+    return not args or (len(args) == 1 and args[0] in ('+%Y', '+%F', '+%Y-%m-%d'))
 
 
 def date_receipt(rows, turn, projects):
@@ -66,10 +82,15 @@ def date_receipt(rows, turn, projects):
                 continue
             if role == 'assistant' and kind == 'tool_use' and part.get('name') == 'Bash':
                 args = part.get('input', {})
-                if args.get('command', '').strip() in ('date', '/bin/date') and not args.get('run_in_background') and part.get('id'):
+                if date_command(args.get('command') or '') and not args.get('run_in_background') and part.get('id'):
                     calls.add(part['id'])
             if role == 'user' and kind == 'tool_result' and part.get('tool_use_id') in calls:
-                if part.get('is_error') is False and str(part.get('content') or '').strip():
+                output = str(part.get('content') or '').strip()
+                # Some native records omit is_error on success. The walk asks for the year.
+                success = part.get('is_error') is False or (
+                    'is_error' not in part and re.search(r'\b[12]\d{3}\b', output)
+                    and not re.search(r'error|failed|denied|exit code', output, re.I))
+                if success and output:
                     return {'turn': turn, 'session': session, 'tool': part['tool_use_id'], 'result_ms': at}
                 calls.remove(part['tool_use_id'])
     return None

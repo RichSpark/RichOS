@@ -55,6 +55,15 @@ class Receipts(unittest.TestCase):
                 path.write_text(''.join(json.dumps(m) + '\n' for m in messages))
                 self.assertEqual(bool(proof.date_receipt(rows, 't', root)), ok)
 
+            for cmd in ('date +%Y', 'date "+%Y"', "/bin/date -u '+%Y'", 'date +%Y-%m-%d'):
+                call = event('assistant', 3, type='tool_use', name='Bash', id='c', input={'command': cmd})
+                for output, ok in [('2026', True), ('exit code 1', False), ('error 2026', False), ('', False)]:
+                    receipt = event('user', 4, type='tool_result', tool_use_id='c', content=output)
+                    path.write_text(''.join(json.dumps(m) + '\n' for m in [user, call, receipt]))
+                    self.assertEqual(bool(proof.date_receipt(rows, 't', root)), ok)
+        for cmd in ('echo date', 'date; true', 'date +%Y && true', 'date -s 1234', 'date "', 'date +%Y|cat'):
+            self.assertFalse(proof.date_command(cmd))
+
     def test_switch_checks_the_selected_beta_thread_and_the_actual_overlap(self):
         spec = importlib.util.spec_from_file_location('place', HERE / 'place-and-text-walk.py')
         place = importlib.util.module_from_spec(spec)
