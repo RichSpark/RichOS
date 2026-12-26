@@ -279,18 +279,15 @@ impl TurnObserver for TauriEmitter {
 /// The window redraws its company list on this (`main.js`).
 const EVENT_COMPANIES_CHANGED: &str = "rich://companies-changed";
 
-/// A COMPANY RICH ADDED DURING A TURN (`onboarding_tools.rs` `add_company`) is in the registry
-/// file but not in the spine: his tool cannot take the spine the turn holds. When the turn has
-/// let go of it, the app adopts the file's list if it has a company the spine lacks, and tells
-/// the window. Every app write saves the file first (`register_entity`, PROPERTY 1), so the file
-/// is never behind the spine; a list that adds nothing is left alone.
+/// A tool may commit while the window is open. Read after taking the
+/// spine so an old snapshot cannot undo a newer repository connection.
 fn adopt_companies_added_during_the_turn(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else { return };
+    let mut spine = take_the_spine(&state.spine);
     let load = EntityRegistry::load(&state.registry_path);
     if load.is_unreadable() {
         return;
     }
-    let mut spine = take_the_spine(&state.spine);
     let current = spine.entity_registry();
     if !adopts_disk_registry(current, &load.registry) {
         return;
@@ -305,9 +302,9 @@ fn adopt_companies_added_during_the_turn(app: &AppHandle) {
     app.emit(EVENT_COMPANIES_CHANGED, ()).ok();
 }
 
-/// True when the file's list adds a company the spine lacks and drops none it has.
+/// Only accept additions that leave every existing grant intact.
 fn adopts_disk_registry(current: &EntityRegistry, disk: &EntityRegistry) -> bool {
-    disk.entities().iter().any(|e| !current.contains(&e.id)) && current.entities().iter().all(|e| disk.contains(&e.id))
+    disk.len() > current.len() && disk.entities().starts_with(current.entities())
 }
 
 /// **WHAT ONBOARDING SAVED, INTO THE USER'S LORO** (CEO 2026-11-14, `richos_core::onboarding_loro`):
@@ -3588,8 +3585,9 @@ fn main() {
                     let existing = entity_ids_already_in_the_ledger(&spine);
                     if !existing.is_empty() {
                         let migrated = EntityRegistry::from_existing_ids(&existing);
-                        match migrated.save(&registry_path) {
-                            Ok(()) => {
+                        match migrated.seed_if_absent(&registry_path) {
+                            Ok(false) => registry_load = EntityRegistry::load(&registry_path),
+                            Ok(true) => {
                                 eprintln!(
                                     "[richos] company registry: this install already had threads under \
                                      {} compan(ies) ({}). They have been written to {} so they keep \
@@ -7743,16 +7741,25 @@ async fn pick_folder(app: tauri::AppHandle, window: tauri::WebviewWindow, title:
 }
 
 #[richos_command::command]
-fn connect_repository(state: State<AppState>, entity_id: String, folder: String) -> Result<serde_json::Value, String> {
+fn connect_repository(app: AppHandle, state: State<AppState>, entity_id: String, folder: String) -> Result<serde_json::Value, String> {
     let id = EntityId::parse(&entity_id).map_err(|e|e.to_string())?;
     let engine = state.engine_dir.lock().unwrap().clone();
     let runtime = richos_core::runtime::verify_engine(&engine).map_err(|e|e.to_string())?;
-    // Hold the idle spine while the company list changes: its copy is the only one.
+    // Always take the spine before the shared registry lock.
     let mut spine = state.spine.try_lock().map_err(|_| "Wait for the current turn to stop before connecting a repository.".to_string())?;
-    let (next, repository) = richos_core::repositories::connect_folder(spine.entity_registry(), &id,
+    let edit = richos_core::entity::RegistryEdit::begin(&state.registry_path, Some(spine.entity_registry()))
+        .map_err(|e| format!("I couldn't open the company list: {e}"))?;
+    let (next, repository) = richos_core::repositories::connect_folder(edit.current(), &id,
         Path::new(folder.trim()), &runtime, &[&engine, &state.data_dir])?;
-    next.save(&state.registry_path).map_err(|e| format!("The repository was verified but its connection could not be saved: {e}"))?;
+    let next = edit.commit(next).map_err(|e| format!("The repository was verified but its connection could not be saved: {e}"))?;
+    let adopted = next.len() > spine.entity_registry().len();
     spine.set_entity_registry(next);
+    drop(spine);
+    if adopted {
+        #[cfg(target_os = "macos")]
+        if let Some(host) = app.try_state::<Arc<dictation_app::Host>>() { host.publish_vocabulary(); }
+        app.emit(EVENT_COMPANIES_CHANGED, ()).ok();
+    }
     Ok(serde_json::json!({"entity_id":id,"repository":repository}))
 }
 
@@ -7941,8 +7948,7 @@ fn resolve_company_folder(raw: &str) -> Result<PathBuf, String> {
 ///      outside the window; registering a company does not override it, and the sentence
 ///      says who owns that.
 ///
-/// `(async)` for the reason `choose_entity` is: it takes the spine's mutex, which
-/// `send_message` holds for the whole of a turn.
+/// The onboarding tool can update the file independently during a reply.
 #[richos_command::command]
 fn register_entity(
     app: AppHandle,
@@ -7967,11 +7973,12 @@ fn register_entity(
     let runtime = if roots.is_empty() { None } else {
         Some(richos_core::runtime::verify_engine(&engine).map_err(|e| e.to_string())?)
     };
-    // Lock order everywhere in this file: config, then entity, then spine. The idle spine is
-    // held while the company list changes: its copy is the only one.
+    // As in connect_repository, take the spine before the shared registry lock.
     let mut registry_spine = state.spine.try_lock().map_err(|_| "Wait for the current turn to stop before adding a company.".to_string())?;
+    let edit = richos_core::entity::RegistryEdit::begin(&state.registry_path, Some(registry_spine.entity_registry()))
+        .map_err(|e| format!("I couldn't open the company list: {e}"))?;
     let (id, mut next) = {
-        let current = registry_spine.entity_registry();
+        let current = edit.current();
         let id = entity_id_from_name(&name, current)?;
         let mut next = current.clone();
         next.register(Entity::try_new(id.as_str(), &name, roots.clone()).map_err(|e| {
@@ -8001,7 +8008,7 @@ fn register_entity(
             &[&engine, &state.data_dir])?.0;
     }
     // PROPERTY 1: durable first. Nothing in memory has moved yet.
-    next.save(&state.registry_path).map_err(|e| {
+    let next = edit.commit(next).map_err(|e| {
         format!(
             "I couldn't write that down, so I haven't taken it as your answer. \
              (Writing {} failed: {e})",

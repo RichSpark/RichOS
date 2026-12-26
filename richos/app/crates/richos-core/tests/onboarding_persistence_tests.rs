@@ -557,3 +557,77 @@ fn accepted_request_is_delivered_once_and_never_injected_into_hidden_priming() {
     assert_eq!(prompts.lock().unwrap().as_slice(), [first, second]);
 
 }
+
+#[test]
+fn window_write_preserves_the_company_just_added_during_a_turn() {
+    for connect in [false, true] {
+        let f = Fixture::new();
+        let path = richos_core::entity::entity_registry_path(f.record.parent().unwrap());
+        let current = EntityRegistry::from_existing_ids(std::slice::from_ref(&f.a));
+        current.save(&path).unwrap();
+        // The window still has its original snapshot until the turn finishes.
+        let added = onboarding_tools::call(&f.scope, onboarding_tools::ADD_COMPANY_TOOL_NAME,
+            json!({"name":"Hillside"})).unwrap();
+        assert_eq!(added["status"], "added");
+        let edit = richos_core::entity::RegistryEdit::begin(&path, Some(&current)).unwrap();
+        let mut next = edit.current().clone();
+        if connect {
+            next.connect_repository(&f.a, f.root.join("project")).unwrap();
+        } else {
+            next.register(Entity::new("beta", "Beta", &[] as &[&str]).unwrap()).unwrap();
+        }
+        let next = edit.commit(next).unwrap();
+        let back = EntityRegistry::load(&path).registry;
+        assert!(back.contains(&EntityId::parse("hillside").unwrap()), "lost the tool's acknowledged edit");
+        assert_eq!(next, back);
+        if connect {
+            assert_eq!(back.get(&f.a).unwrap().connected_repositories, [f.root.join("project")]);
+        } else {
+            assert!(back.contains(&f.b));
+        }
+    }
+}
+
+#[test]
+fn concurrent_company_writers_keep_each_acknowledged_addition() {
+    let f = Fixture::new();
+    let path = richos_core::entity::entity_registry_path(f.record.parent().unwrap());
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for name in ["One", "Two", "Three", "Four"] {
+            let (start, f) = (&start, &f);
+            scope.spawn(move || {
+                start.wait();
+                let answer = onboarding_tools::call(&f.scope, onboarding_tools::ADD_COMPANY_TOOL_NAME,
+                    json!({"name":name})).unwrap();
+                assert_eq!(answer["status"], "added");
+            });
+        }
+    });
+    let back = EntityRegistry::load(&path).registry;
+    let mut names: Vec<_> = back.entities().iter().map(|e| e.display_name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Four", "One", "Three", "Two"]);
+}
+
+#[test]
+fn registry_changes_fail_closed_on_removed_grants_invalid_files_and_migration_races() {
+    use richos_core::entity::{entity_registry_path, RegistryEdit};
+    let f = Fixture::new();
+    let path = entity_registry_path(f.record.parent().unwrap());
+    let old = EntityRegistry::from_existing_ids(std::slice::from_ref(&f.a));
+    let empty = EntityRegistry::empty();
+    empty.save(&path).unwrap();
+    assert!(!old.seed_if_absent(&path).unwrap());
+    assert!(RegistryEdit::begin(&path, Some(&old)).is_err());
+    assert_eq!(EntityRegistry::load(&path).registry, empty);
+    fs::remove_file(&path).unwrap();
+    assert!(old.seed_if_absent(&path).unwrap());
+    assert!(empty.save(&path).is_err());
+    assert_eq!(EntityRegistry::load(&path).registry, old);
+    fs::write(&path, b"{").unwrap();
+    assert!(RegistryEdit::begin(&path, Some(&empty)).is_err());
+    assert!(onboarding_tools::call(&f.scope, onboarding_tools::ADD_COMPANY_TOOL_NAME,
+        json!({"name":"Never"})).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"{");
+}
