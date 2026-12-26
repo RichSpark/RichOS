@@ -721,6 +721,13 @@ module.exports = [
     why: "Every PlayoutError variant is a missing or unusable output device. Plugging one in is his.",
   },
   {
+    s: "I missed the end. Nothing was sent. Please finish the message before sending.",
+    c: "ACTIONABLE",
+    control: "#input",
+    fixture: "shell",
+    why: "The recognized words are an editable draft in the chat where Talk began.",
+  },
+  {
     s: "The microphone is still on. Press Stop talking again.",
     c: "ACTIONABLE",
     control: "#talk-toggle",

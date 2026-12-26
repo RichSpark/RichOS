@@ -5403,6 +5403,8 @@
         // says with `__RICHOS_MOCK_BUG__.say` and reads the hold off `bug_report_voice`'s calls.
         // `preset.bugStopHold` keeps each stop unanswered until `releaseStop()`, as a microphone
         // that takes a moment to close does (review rv-20261010T183313Z-fe4cd6b1-1e66 finding 2).
+        case "take_voice_drafts":
+          return (preset.pendingSpeech || []).splice(0);
         case "voice_capture_state":
           return captureState;
         case "start_voice_capture":

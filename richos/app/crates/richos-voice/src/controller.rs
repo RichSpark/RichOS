@@ -1220,6 +1220,7 @@ struct Shared {
     /// The supervisor has drained everything the capture callback sent before it finished, so
     /// his last utterance is with the recognizer and counted in the turn.
     drained_after_finish: AtomicBool,
+    floor_hold: FloorHold,
     running: AtomicBool,
 }
 
@@ -1987,6 +1988,7 @@ impl VoiceController {
             finish_capture,
             capture_finished: AtomicBool::new(false),
             drained_after_finish: AtomicBool::new(false),
+            floor_hold: Default::default(),
             pending_speech: AtomicUsize::new(0),
             pending_answer: AtomicUsize::new(0),
             unheard: Mutex::new(Unheard::default()),
@@ -2017,7 +2019,7 @@ impl VoiceController {
         // Finding 4: turns withdrawn before the submit thread reached them, the count of turns
         // started, and the shell's way to stop the one that is running.
         let withdrawn: Arc<Mutex<HashSet<u64>>> = Arc::new(Mutex::new(HashSet::new()));
-        let his_floor_hold: FloorHold = Default::default();
+        let his_floor_hold = shared.floor_hold.clone();
         let submits_done = Arc::new(AtomicU64::new(0));
         let turns_started = Arc::new(AtomicU64::new(0));
         let withdraw: WithdrawHook = Arc::new(Mutex::new(None));
@@ -2127,7 +2129,6 @@ impl VoiceController {
             let observer = observer.clone();
             let notices = notices.clone();
             let scratch = opts.scratch_dir.clone();
-            let submit_tx = submit_tx.clone();
             threads.push(std::thread::spawn(move || {
                 // THE WHOLE DECISION LIVES IN `RecognizerDesk`, deliberately.
                 //
@@ -2145,16 +2146,10 @@ impl VoiceController {
                         |samples| recognizer.transcribe(samples, &scratch),
                         |text, rich_audible| words = Some((text, rich_audible)),
                     );
-                    // To the supervisor, which holds it until his turn is over. If the supervisor
-                    // is already gone, voice was switched off while this fragment was at the
-                    // recognizer, and words he said before the toggle have always still reached
-                    // the conversation: they go straight to the submit thread, as they did before
-                    // turns were assembled.
+                    // A reply later than the final drain is never a standalone command.
                     if let Err(unsent) = words_tx.send(words) {
-                        if let Some(fragment) = unsent.0 {
-                            if submit_tx.send(fragment).is_err() {
-                                eprintln!("[richos-voice] a fragment recognized after voice went off could not be handed over: the submit thread has ended");
-                            }
+                        if let Some((text, _)) = unsent.0 {
+                            observer.unsent_words(&text);
                         }
                     }
                 }
@@ -2625,6 +2620,9 @@ fn release_capture<T>(
     let asked = Instant::now();
     while !shared.drained_after_finish.load(Ordering::SeqCst) && asked.elapsed() < FINISH_WAIT {
         std::thread::sleep(Duration::from_millis(5));
+    }
+    if !shared.drained_after_finish.load(Ordering::SeqCst) {
+        shared.floor_hold.missing_end.store(true, Ordering::SeqCst);
     }
     pause(stream)?;
     drop(capture.take());
@@ -3111,21 +3109,18 @@ const LAST_WORDS_WAIT: Duration = Duration::from_secs(30);
 impl Drop for TurnDesk {
     fn drop(&mut self) {
         let mut starts_a_turn = self.collect();
-        // **HIS LAST WORDS ARE PART OF THE TURN, even when he switches voice off before they are
-        // recognized** (review rv-20261013T163358Z, finding 1). Without this wait the words already
-        // recognized went out as one turn and the fragment still at the recognizer went out after
-        // it as another — the instruction without its condition. The recognizer is still running
-        // here (`supervise` still holds `utt_tx`; parameters outlive this local), so every
-        // admitted fragment comes back, and the turn goes out once, whole. The shutdown join
-        // already waits on recognition, so this adds no new wait to switching voice off.
+        let mut incomplete = self.floor.missing_end.load(Ordering::SeqCst);
+        // An explicit None is a complete answer. A disconnected recognizer
+        // or an expired wait leaves an admitted piece unaccounted for.
         while self.assembler.awaiting_recognition() > 0 {
             match self.words_rx.recv_timeout(LAST_WORDS_WAIT) {
                 Ok(words) => {
                     starts_a_turn |= self.assembler.recognized(words);
                 }
                 Err(_) => {
+                    incomplete = true;
                     eprintln!(
-                        "[richos-voice] {} fragment(s) did not come back from the recognizer within {:.0} s of voice going off; the turn goes out without them",
+                        "[richos-voice] {} fragment(s) did not come back from the recognizer within {:.0} s of voice going off; holding the turn for review",
                         self.assembler.awaiting_recognition(),
                         LAST_WORDS_WAIT.as_secs_f32()
                     );
@@ -3139,7 +3134,7 @@ impl Drop for TurnDesk {
         // `turn_active` is passed as true because voice-off has already reset the state machine;
         // the stop is asked only when that partial turn is the last one started, and a turn that
         // already finished answers it with "nothing running".
-        if starts_a_turn {
+        if starts_a_turn || incomplete {
             if let Some(stop_it) = self.withdraw_unanswered(true) {
                 eprintln!(
                     "[richos-voice] {} voice is going off; his earlier turn joins his last words",
@@ -3152,7 +3147,10 @@ impl Drop for TurnDesk {
                 }
             }
         }
-        if let Some(turn) = self.assembler.flush() {
+        let held = self.assembler.flush();
+        if incomplete {
+            self.observer.unsent_words(held.as_ref().map_or("", |turn| turn.text.as_str()));
+        } else if let Some(turn) = held {
             self.send(turn, "voice is going off");
         }
         // Voice is off: nothing is his floor any more, and a turn waiting on it goes ahead.
@@ -3173,6 +3171,9 @@ type Submitting = std::cell::RefCell<Option<(u64, WithdrawnTurns, FloorHold)>>;
 /// when the desk is dropped, so nothing waiting on it outlives voice.
 #[derive(Default)]
 struct HisFloor {
+    /// At shutdown the callback missed its handover deadline. The turn
+    /// holding this floor may be recovered but cannot be submitted.
+    missing_end: AtomicBool,
     /// He has the floor, and how many spoken turns are waiting for it.
     held: Mutex<(bool, usize)>,
     changed: std::sync::Condvar,
@@ -3720,7 +3721,11 @@ fn supervise(
                 }
             }
         }
-        turns.release();
+        // Once asked to finish, only the final drain can establish
+        // completeness, including a missed capture handover.
+        if !shared.finish_capture.load(Ordering::SeqCst) {
+            turns.release();
+        }
         // 1c. The floor. While he has it Rich's sentences wait; when he gives it back they go to
         //     the speaker in order (unless the answer was superseded, which dropped them).
         let his_floor = turns.publish_floor();
@@ -4640,6 +4645,7 @@ mod tests {
             finish_capture: Arc::default(),
             capture_finished: AtomicBool::new(false),
             drained_after_finish: AtomicBool::new(false),
+            floor_hold: Default::default(),
             pending_speech: AtomicUsize::new(0),
             pending_answer: AtomicUsize::new(0),
             unheard: Mutex::new(Unheard::default()),
@@ -6682,6 +6688,131 @@ mod tests {
         );
         drop(ctl2);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn close_must_not_submit_an_instruction_missing_its_condition() {
+        for complete in [true, false] {
+            let rec = Arc::new(Recorder::default());
+            let (words_tx, words_rx) = channel();
+            let (submit_tx, submit_rx) = channel();
+            let mut desk = TurnDesk {
+                assembler: TurnAssembler::new(),
+                words_rx,
+                submit_tx,
+                observer: rec.clone(),
+                last_end: None,
+                sent: 0,
+                unanswered: None,
+                withdrawn: Default::default(),
+                turns_started: Default::default(),
+                submits_done: Default::default(),
+                stop: Default::default(),
+                floor: Default::default(),
+            };
+            for _ in 0..2 {
+                desk.assembler.his_utterance_started();
+                desk.assembler.utterance_admitted(1200);
+            }
+            words_tx.send(Some(("Send the proposal".to_string(), false))).unwrap();
+            if complete {
+                words_tx.send(Some(("only after approval".to_string(), false))).unwrap();
+            }
+            drop(words_tx); // Recognizer gone. No wall-clock wait.
+            drop(desk);
+            let delivered = submit_rx.try_iter().collect::<Vec<_>>();
+            if complete {
+                assert_eq!(delivered, [("Send the proposal only after approval".to_string(), false)]);
+            } else {
+                assert!(delivered.is_empty(), "executed an incomplete instruction: {delivered:?}");
+                assert!(rec.events.lock().unwrap().iter().any(|e|
+                    matches!(e, VoiceEvent::Error { .. } | VoiceEvent::Notice { .. })),
+                    "no recovery notice");
+            }
+        }
+    }
+
+
+    #[test]
+    fn missing_capture_or_recognition_holds_the_whole_continuation_for_review() {
+        #[derive(Default)]
+        struct Drafts(Mutex<Vec<String>>);
+        impl VoiceObserver for Drafts {
+            fn on_voice_event(&self, _: &VoiceEvent) {}
+            fn unsent_words(&self, words: &str) {
+                self.0.lock().unwrap().push(words.into());
+            }
+        }
+        for missed_callback in [true, false] {
+            let drafts = Arc::new(Drafts::default());
+            let shared = test_shared();
+            let (words_tx, words_rx) = channel();
+            let (submit_tx, submit_rx) = channel();
+            let withdrawn: Arc<Mutex<HashSet<u64>>> = Default::default();
+            let stops = Arc::new(AtomicU32::new(0));
+            let counted = stops.clone();
+            let stop: WithdrawHook = Arc::new(Mutex::new(Some(Arc::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }))));
+            let mut desk = TurnDesk {
+                assembler: TurnAssembler::new(),
+                words_rx,
+                submit_tx,
+                observer: drafts.clone(),
+                last_end: None,
+                sent: 0,
+                unanswered: None,
+                withdrawn: withdrawn.clone(),
+                turns_started: Default::default(),
+                submits_done: Default::default(),
+                stop,
+                floor: shared.floor_hold.clone(),
+            };
+            desk.assembler.his_utterance_started();
+            desk.assembler.utterance_admitted(900);
+            words_tx.send(Some(("Send".into(), false))).unwrap();
+            desk.collect();
+            desk.assembler.quiet();
+            desk.release();
+            assert_eq!(submit_rx.try_recv().unwrap().0, "Send");
+            desk.turns_started.fetch_add(1, Ordering::SeqCst);
+            desk.assembler.his_utterance_started();
+            desk.assembler.utterance_admitted(800);
+            words_tx.send(Some(("the proposal".into(), false))).unwrap();
+            desk.assembler.his_utterance_started();
+            if missed_callback {
+                // The stream never answers. Exercise the actual FINISH_WAIT
+                // path and judge only the disposition, never elapsed time.
+                release_capture(&shared, &mut Some(()), |_| Ok(())).unwrap();
+            } else {
+                desk.assembler.utterance_admitted(1200);
+            }
+            drop(words_tx);
+            drop(desk);
+            assert!(submit_rx.try_recv().is_err());
+            assert_eq!(*drafts.0.lock().unwrap(), ["Send the proposal"]);
+            assert!(withdrawn.lock().unwrap().contains(&1));
+            assert_eq!(stops.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn a_recognized_piece_without_words_is_complete() {
+        let (words, words_rx) = channel();
+        let (submit_tx, sent) = channel();
+        let mut desk = TurnDesk {
+            assembler: TurnAssembler::new(), words_rx, submit_tx, observer: Arc::new(Recorder::default()),
+            last_end: None, sent: 0, unanswered: None, withdrawn: Default::default(),
+            turns_started: Default::default(), submits_done: Default::default(),
+            stop: Default::default(), floor: Default::default(),
+        };
+        for piece in [Some(("Please check".to_string(), false)), None] {
+            desk.assembler.his_utterance_started();
+            desk.assembler.utterance_admitted(800);
+            words.send(piece).unwrap();
+        }
+        drop(desk);
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [("Please check".to_string(), false)]);
     }
 
     #[test]

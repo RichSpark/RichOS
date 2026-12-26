@@ -4684,6 +4684,7 @@ fn main() {
             loro_unsuppress_record,
             // --- voice mode (2026-08-24) — appended, never reordered ---
             voice_readiness,
+            take_voice_drafts,
             voice_capture_state,
             start_voice_capture,
             stop_voice_capture,
@@ -5723,8 +5724,37 @@ struct CaptureState {
     stop_failed: bool,
 }
 
+/// Keep unfinished speech only until a window takes it or the app quits.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceDraft {
+    thread_id: String,
+    text: String,
+}
+
+#[richos_command::command]
+fn take_voice_drafts(app: AppHandle) -> Vec<VoiceDraft> {
+    ensure_voice_state(&app);
+    app.state::<VoiceHandle>().take_drafts()
+}
+
+#[test]
+fn speech_waiting_for_a_window_is_taken_once_and_does_not_survive_quit() {
+    let voice = VoiceHandle::default();
+    for chat in ["alpha", "beta"] {
+        voice.drafts.lock().unwrap().push(VoiceDraft { thread_id: chat.into(), text: "Check first".into() });
+    }
+    let taken = voice.take_drafts();
+    assert_eq!(taken.iter().map(|d| d.thread_id.as_str()).collect::<Vec<_>>(), ["alpha", "beta"]);
+    assert!(voice.take_drafts().is_empty());
+    voice.drafts.lock().unwrap().extend(taken);
+    drop(voice);
+    assert!(VoiceHandle::default().take_drafts().is_empty());
+}
+
 #[derive(Default)]
 struct VoiceHandle {
+    drafts: Mutex<Vec<VoiceDraft>>,
     capture: Mutex<CaptureState>,
     // Separate from the controller lock: opening the device and joining
     // recognizer threads must never block a close on the event loop.
@@ -5751,6 +5781,10 @@ impl VoiceHandle {
 }
 
 impl VoiceHandle {
+    fn take_drafts(&self) -> Vec<VoiceDraft> {
+        std::mem::take(&mut *self.drafts.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
     fn snapshot(&self) -> CaptureState {
         self.capture.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -5938,9 +5972,23 @@ struct TauriVoiceEmitter {
     app: AppHandle,
     thread_id: Option<String>,
     pending: Option<Pending>,
+    recovery: Option<String>,
+    #[cfg(target_os = "macos")]
+    gate: Option<dictation_app::TurnGate>,
 }
 
 impl VoiceObserver for TauriVoiceEmitter {
+    fn unsent_words(&self, text: &str) {
+        let Some(thread_id) = self.recovery.clone() else { return };
+        #[cfg(target_os = "macos")]
+        if self.gate.as_ref().is_some_and(dictation_app::TurnGate::closed) {
+            return;
+        }
+        let handle = self.app.state::<VoiceHandle>();
+        handle.drafts.lock().unwrap_or_else(|p| p.into_inner()).push(VoiceDraft { thread_id, text: text.into() });
+        drop(self.app.emit("rich://voice-drafts", ()));
+    }
+
     fn capture_changed(&self, open: bool) {
         self.app.state::<VoiceHandle>().publish(&self.app, open, self.thread_id.clone(), false);
     }
@@ -6203,7 +6251,12 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
     }
     let pending = spine.pending_voice_playback();
     drop(spine);
+    #[cfg(target_os = "macos")]
+    let gate = dictation_app::TurnGate::new();
     let observer: Arc<dyn VoiceObserver> = Arc::new(TauriVoiceEmitter {
+        recovery: binding.as_ref().filter(|_| !report_only).map(|b| b.thread_id().to_owned()),
+        #[cfg(target_os = "macos")]
+        gate: Some(gate.clone()),
         app: app.clone(), thread_id, pending: Some(pending.clone()),
     });
 
@@ -6295,7 +6348,6 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
     // Behind this session's gate, which dictation closes when it takes the microphone.
     #[cfg(target_os = "macos")]
     let submit = {
-        let gate = dictation_app::TurnGate::new();
         *handle.gate.lock().map_err(|_| "voice state poisoned")? = Some(gate.clone());
         dictation_app::gated_submit(gate, submit)
     };
@@ -6471,7 +6523,11 @@ fn voice_turn_cut_off(app: AppHandle, reason: Option<String>, reply: Option<Repl
                     ctl.turn_ended();
                     return;
                 }
-                let observer = TauriVoiceEmitter { app: app.clone(), thread_id: None, pending: None };
+                let observer = TauriVoiceEmitter {
+                    app: app.clone(), thread_id: None, pending: None, recovery: None,
+                    #[cfg(target_os = "macos")]
+                    gate: None,
+                };
                 ctl.turn_cut_off(reason.as_deref(), &observer);
             }
         }

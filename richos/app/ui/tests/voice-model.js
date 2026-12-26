@@ -241,6 +241,37 @@ async function main() {
     await page.close();
   });
 
+  await run.check("Unsent speech waits for its own chat, appends once and stays out of storage", async () => {
+    const page = await readyChat("acme", { pendingSpeech: [] });
+    await page.fill("#input", "Keep this");
+    const talk = talkControls(page);
+    await talk.change("partner");
+    await page.fill("#input", "Other company");
+    const first = await page.evaluate(async () => {
+      window.__RICHOS_MOCK_PRESET__.pendingSpeech.push({ threadId: "acme", text: "Send after" });
+      window.__RICHOS_MOCK__.emit("rich://voice-drafts", {});
+      window.__RICHOS_MOCK__.emit("rich://voice-drafts", {});
+      if (typeof voiceCollection !== "undefined") await voiceCollection;
+      return [inputEl.value, drafts.get("acme"), JSON.parse(localStorage.getItem(KEY_DRAFTS)).acme];
+    });
+    assertEqual(first, ["Other company", "Keep this\n\nSend after", "Keep this"], "other chat, duplication or persisted speech");
+    await talk.change("acme");
+    assertEqual(await page.evaluate(() => [inputEl.value, composerBlockedEl.hidden,
+      composerBlockedEl.textContent.includes("missed the end"), window.__cmds.includes("send_message")]),
+      ["Keep this\n\nSend after", false, true, false], "missing warning, overwrite or premature send");
+    await page.fill("#input", "Ready");
+    assert(await page.isHidden("#composer-blocked"), "stale missing speech notice");
+    await page.close();
+  });
+
+  await run.check("Unsent speech from a closed window is collected at startup", async () => {
+    const page = await readyChat("partner", { pendingSpeech: [{ threadId: "acme", text: "Check first" }] });
+    await talkControls(page).change("acme");
+    assertEqual(await page.evaluate(() => [inputEl.value, composerBlockedEl.hidden,
+      window.__cmds.includes("send_message")]), ["Check first", false, false], "lost or sent on reopen");
+    await page.close();
+  });
+
   await run.check("Changing chat cancels a pending Talk start", async () => {
     const page = await readyChat("acme");
     const talk = talkControls(page);

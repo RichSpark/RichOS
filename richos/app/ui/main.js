@@ -316,6 +316,9 @@ let idlePlaceholder = "Talk to Rich…";
 const drafts = new Map(); // threadId -> unsent composer text (§3.1)
 // The existing draft text plus numeric authorship around generated attachment context.
 const authoredDrafts = new Map();
+// Unfinished speech lives only in this app session. Until the first
+// edit, park just the draft that was in the box before it arrived.
+const beforeSpeech = new Map();
 const utf8Length = (text) => window.RichAuthored.length(text);
 let draftBeforeInput = null;
 function draftAuthorshipKey() {
@@ -437,6 +440,7 @@ function parkViewStateNow() {
   const out = {};
   let budget = PARKED_DRAFT_MAX_CHARS;
   const put = (key, text) => {
+    if (beforeSpeech.has(key)) text = beforeSpeech.get(key).text;
     if (!key || typeof text !== "string" || !text) return;
     if (text.length > budget) return;
     budget -= text.length;
@@ -447,6 +451,9 @@ function parkViewStateNow() {
   for (const [key, text] of drafts) if (!(key in out)) put(key, text);
   const authoredRanges = {};
   for (const [key, saved] of authoredDrafts) if (out[key] === saved.text) authoredRanges[key] = saved.ranges;
+  for (const [key, original] of beforeSpeech) {
+    if (original.saved && out[key] === original.saved.text) authoredRanges[key] = original.saved.ranges;
+  }
   if (Object.keys(authoredRanges).length) out.__authoredRanges = authoredRanges;
   writeJsonLocal(KEY_DRAFTS, out);
 
@@ -1431,6 +1438,7 @@ function showConversationView() {
   inputEl.placeholder = idlePlaceholder;
   sendBtn.disabled = false;
   setMainView("conversation");
+  showVoiceDraftLine();
   syncComposerMode();
   renderScopeHeader();
 }
@@ -1865,6 +1873,7 @@ async function openThread(threadId, opts) {
   composerBlockedEl.hidden = true;
   composerScopeEl.hidden = true;
   setMainView("opening");
+  showVoiceDraftLine();
   if (opts.voiceDraft) parkViewStateNow();
   renderScopeHeader();
   syncComposerMode();
@@ -3345,7 +3354,10 @@ async function send(explicitText, opts) {
   // THE SENT WORDS STOP BEING A DRAFT, on disk as well as in the box. Without this the
   // parked copy outlives the send and a crash would put a sentence he has already sent back
   // into his composer — the one restore that would be worse than no restore at all.
-  if (activeThreadId && !preserveDraft) drafts.delete(activeThreadId);
+  if (activeThreadId && !preserveDraft) {
+    drafts.delete(activeThreadId);
+    clearVoiceDraftLine();
+  }
   parkViewStateNow();
 
   return dispatchSend(timelineModel, activeThreadId, { text, capture, pressed, files }, false);
@@ -4585,6 +4597,7 @@ function syncComposerShell(glide) {
 }
 
 inputEl.addEventListener("input", () => {
+  clearVoiceDraftLine();
   syncDraftSpare();
   editDraftAuthorship();
   placeTalk(true);
@@ -6058,6 +6071,45 @@ function showVoicePanel(on) {
   voicePanelEl.hidden = !on;
   syncComposerMode();
 }
+
+const missingSpeech = "I missed the end. Nothing was sent. Please finish the message before sending.";
+
+function showVoiceDraftLine() {
+  if (beforeSpeech.has(draftAuthorshipKey()) && !sendBlockedReason && !voiceCapture.stopFailed) {
+    composerBlockedEl.textContent = missingSpeech;
+    composerBlockedEl.hidden = false;
+  }
+}
+
+function clearVoiceDraftLine() {
+  beforeSpeech.delete(draftAuthorshipKey());
+  if (composerBlockedEl.textContent === missingSpeech) composerBlockedEl.hidden = true;
+}
+
+async function collectVoiceDrafts() {
+  const pending = await invokeQuiet("take_voice_drafts");
+  if (!Array.isArray(pending)) return;
+  for (const { threadId, text } of pending) {
+    const here = threadId === draftAuthorshipKey();
+    if (!beforeSpeech.has(threadId)) {
+      beforeSpeech.set(threadId, {
+        text: here ? inputEl.value : drafts.get(threadId) || "",
+        saved: authoredDrafts.get(threadId),
+      });
+    }
+    if (text) restoreUnsentText(text, threadId, null, true);
+    if (here) showVoiceDraftLine();
+  }
+}
+
+// The event only wakes the reader. A window that was closed takes
+// everything still waiting at startup, in recognition order.
+let voiceCollection = Promise.resolve();
+function refreshVoiceDrafts() {
+  voiceCollection = voiceCollection.then(collectVoiceDrafts, collectVoiceDrafts);
+  return voiceCollection;
+}
+Bridge.listen("rich://voice-drafts", refreshVoiceDrafts).then(refreshVoiceDrafts);
 
 const releaseFailed = "The microphone is still on. Press Stop talking again.";
 

@@ -103,6 +103,15 @@ pub trait VoiceObserver: Send + Sync {
     /// A device was opened or actually released. Independent of speech state.
     fn capture_changed(&self, _open: bool) {}
 
+    /// A fragment never arrived. Shell observers retain the words for
+    /// review instead of treating them as a transcript to send.
+    fn unsent_words(&self, _text: &str) {
+        self.on_voice_event(&VoiceEvent::Notice {
+            message: "I missed the end. Nothing was sent. Please finish the message before sending.".into(),
+            at: crate::controller::now_millis(),
+        });
+    }
+
     /// On a controller thread. Run the cut while excluding native request
     /// preparation, then record its results. The audio callback never calls this.
     fn record_reply_cut(&self, cut: &mut dyn FnMut() -> Vec<crate::playback::ReplyCutoff>) {
