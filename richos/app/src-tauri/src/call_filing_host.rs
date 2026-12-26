@@ -42,6 +42,31 @@ const GUESS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3 * 6
 /// The key of the choice he made on a prompt that has no calendar event.
 const UNSCHEDULED: &str = "";
 
+#[derive(serde::Deserialize)]
+pub struct RecordingChat {
+    company: String,
+    thread: Option<String>,
+}
+
+impl RecordingChat {
+    pub fn filing(&self, view: &impl SpineView) -> (Filing, Option<String>) {
+        let active = view.entity_registry().entities().iter()
+            .filter(|e| e.status == richos_core::entity::EntityStatus::Active);
+        let valid = active.clone().any(|e| e.id.as_str() == self.company)
+            && self.thread.as_ref().is_none_or(|id| view.ledger().threads().iter().any(|t|
+                !t.withdrawn && t.id == *id && t.entity_id().is_some_and(|e| e.as_str() == self.company)));
+        // StartedHere without a home means the named chat disappeared. Keep that
+        // reason in meeting.json so even after a restart we ask instead of guessing.
+        let rung = if valid && active.count() == 1 { Rung::OneCompany } else { Rung::StartedHere };
+        let home = valid.then(|| Home::Company(self.company.clone()));
+        (Filing { home, rung: Some(rung), ..Default::default() }, self.thread.clone().filter(|_| valid))
+    }
+}
+
+fn may_guess(filing: &Filing, failed: bool) -> bool {
+    !failed && filing.two.is_none() && filing.rung != Some(Rung::StartedHere)
+}
+
 pub struct CallFiling {
     app: AppHandle,
     /// One writer of `calls.json` and `facts.json` at a time.
@@ -491,11 +516,10 @@ impl CallFiling {
         }
         self.changed(&call_id(first));
         let me = self.clone();
-        let (id, two) = (call_id(first), filing.two.is_some());
+        let id = call_id(first);
         let brief = first.join(meeting_notes::BRIEF_FILE);
         file_in_background(job, move || {
-            // Rung 7: only when the invitation did not name two companies, and there are notes.
-            let guess = if two || failed { None } else { me.read_what_was_said(&brief) };
+            let guess = if may_guess(&filing, failed) { me.read_what_was_said(&brief) } else { None };
             match guess {
                 Some((company, clause)) => {
                     eprintln!("[richos] call filing: filed from what was said (said)");
@@ -1639,6 +1663,38 @@ mod tests {
         let rows = up.agenda_rows(&events, &both, &recorded, None);
         assert!(rows[0]["companyId"].is_null());
         assert_eq!(rows[0]["invited"], "");
+    }
+
+    #[test]
+    fn manual_recording_uses_the_pressed_chat_or_asks_if_it_disappeared() {
+        use richos_core::{entity::{EntityId, EntityRegistry}, ledger::Ledger, spine::Spine};
+        let dir = tempfile::tempdir().unwrap();
+        let mut spine = Spine::new(Ledger::open(dir.path().join("events")).unwrap());
+        let ids = ["northwind", "lumen"].map(|id| EntityId::parse(id).unwrap());
+        spine.set_entity_registry(EntityRegistry::from_existing_ids(&ids));
+        let lumen = spine.create_thread("Other", &ids[1]).unwrap();
+        let old = spine.create_thread("Previous", &ids[0]).unwrap();
+        spine.switch_thread(&old).unwrap();
+        assert_eq!(spine.active_thread(), Some(old.as_str()));
+        let press = |thread: Option<String>| serde_json::from_value::<RecordingChat>(
+            json!({"company": "lumen", "thread": thread})).unwrap();
+        for thread in [None, Some(lumen.clone())] {
+            let (filing, here) = press(thread.clone()).filing(&spine);
+            assert_eq!(filing.home, Some(Home::Company("lumen".into())));
+            assert_eq!(here, thread);
+        }
+        let ask = |(filing, here): (Filing, Option<String>)| {
+            assert_eq!((filing.home.as_ref(), here), (None, None));
+            let facts = MeetingFacts { filing: Some(filing), ..Default::default() };
+            meeting_notes::write_facts(dir.path(), &facts).unwrap();
+            let saved = meeting_notes::read_facts(dir.path()).unwrap().filing.unwrap();
+            assert!(!may_guess(&saved, false));
+        };
+        ask(press(Some(old)).filing(&spine));
+        ask(press(Some("missing".into())).filing(&spine));
+        spine.set_entity_registry(EntityRegistry::from_existing_ids(&ids[..1]));
+        ask(press(None).filing(&spine));
+        assert!(may_guess(&Filing::held(None, None), false));
     }
 
     #[test]

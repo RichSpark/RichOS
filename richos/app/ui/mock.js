@@ -4222,7 +4222,7 @@
           return null;
         case "meeting_start_or_stop":
           // As meetings.rs `start_or_finish`: a press that no longer fits changes nothing.
-          meetingCalls.push({ cmd, intent: args.intent || null });
+          meetingCalls.push({ cmd, intent: args.intent || null, ...(args.chat && { chat: args.chat }) });
           if (meetingNotes.recording && args.intent !== "start") Object.assign(meetingNotes, { recording: false, startedAt: null });
           else if (!meetingNotes.recording && args.intent !== "finish") Object.assign(meetingNotes, { recording: true, startedAt: Date.now() });
           emit("meeting-state", structuredClone(meetingNotes));
