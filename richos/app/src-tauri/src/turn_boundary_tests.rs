@@ -154,7 +154,8 @@ const HIS_TASK: &str = "land the three branches";
 #[test]
 fn work_he_gives_aloud_starts_without_a_typed_message() {
     let mac = a_mac("spoken");
-    run_the_spoken_turn(&mac.spine, &mac.work, HIS_TASK, false);
+    let binding = mac.spine.lock().unwrap().active_binding().unwrap().clone();
+    run_the_spoken_turn(&mac.spine, &mac.work, &binding, HIS_TASK, false);
     assert_eq!(mac.states(&mac.shown).len(), 1, "positive control: the spoken turn wrote the task down");
     assert!(
         mac.work_started_on(&mac.shown, Duration::from_secs(10)),
@@ -204,12 +205,13 @@ fn the_boundary_wakes_peer_input_without_dispatching_the_record() {
 
 /// The calls that run one of his turns. A shell line that makes one must be followed by a
 /// boundary door before the next function begins.
-const RUNS_HIS_TURNS: [&str; 10] = [
+const RUNS_HIS_TURNS: [&str; 11] = [
     ".submit_prompt(",
     ".submit_prompt_to(",
     ".submit_prompt_to_provenance(",
     ".submit_background_prompt(",
     ".submit_prompt_spoken(",
+    ".submit_spoken_to(",
     ".poll_intake(",
     ".reconcile_intake(",
     ".recover_after_restart(",
@@ -453,3 +455,54 @@ fn the_first_spoken_turn_goes_once_to_the_newly_opened_company_chat() {
         previous = id;
     }
 }
+
+/// Capture the session now and let another test choose when recognition ends.
+pub(crate) fn hold_recognition<'a>(
+    spine: &'a Mutex<Spine>, work: &'a Arc<WorkHost>, thread_id: &str,
+) -> impl FnOnce(&str) + Send + 'a {
+    let binding = talk_binding(&spine.lock().unwrap(), thread_id).expect("Talk must start in its own chat");
+    move |words| run_the_spoken_turn(spine, work, &binding, words, false)
+}
+
+/// Stand in for the recognizer with a channel. Only release the whole sentence
+/// after both the spine and its published selection have switched companies.
+fn finish_speaking_after_switch(from: &str, to: &str) {
+    use richos_core::cognition::MockCognition;
+    let dir = tempfile::tempdir().unwrap();
+    let mut spine = Spine::new(Ledger::open(dir.path().join("ledger.jsonl")).unwrap());
+    spine.set_entity_registry(EntityRegistry::new(vec![
+        Entity::new("alpha", "Alpha", &["/fixture/alpha"]).unwrap(),
+        Entity::new("beta", "Beta", &["/fixture/beta"]).unwrap(),
+    ]).unwrap());
+    let mut chat = |company: &str| {
+        let id = spine.create_thread(company, &EntityId::parse(company).unwrap()).unwrap();
+        spine.switch_thread(&id).unwrap();
+        spine.attach_lease(Box::new(MockCognition::new(company, vec!["Reply"])));
+        id
+    };
+    let next = chat(to);
+    let original = chat(from);
+    let reader = spine.reader();
+    let control = TurnControl::open(dir.path().join("intake.jsonl")).unwrap();
+    let shared = Mutex::new(spine);
+    let work = WorkHost::new(dir.path(), Box::new(RecordsWorkStarts(Arc::default())), Arc::new(SilentNotifier));
+    let finish = hold_recognition(&shared, &work, &original);
+    let sentence = "Send the letter only after I approve it";
+    let (release, recognition) = std::sync::mpsc::channel::<&str>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || finish(recognition.recv().unwrap()));
+        switch_thread_in(&shared, &reader, &control, &next, false).unwrap();
+        assert_eq!(reader.snapshot().active_thread(), Some(next.as_str()));
+        release.send(sentence).unwrap();
+    });
+    let spine = shared.lock().unwrap();
+    let texts = |id| spine.messages(id).unwrap().into_iter().map(|m| m.text).collect::<Vec<_>>();
+    assert_eq!(spine.active_thread(), Some(next.as_str()), "speech stole the new selection");
+    assert_eq!((texts(&original), texts(&next)), (vec![sentence.to_owned(), "Reply".into()], vec![]));
+}
+
+#[test]
+fn late_speech_from_alpha_stays_in_alpha() { finish_speaking_after_switch("alpha", "beta"); }
+
+#[test]
+fn late_speech_from_beta_stays_in_beta() { finish_speaking_after_switch("beta", "alpha"); }

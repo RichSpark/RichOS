@@ -2267,11 +2267,12 @@ where
 fn run_the_spoken_turn(
     shared: &Mutex<Spine>,
     work: &Arc<richos_core::work_host::WorkHost>,
+    binding: &richos_core::entity::ThreadBinding,
     text: &str,
     rich_audible: bool,
 ) {
     let mut spine=shared.lock().unwrap();
-    if let Err(e) = spine.submit_prompt_spoken(text, Source::Jam, rich_audible) {
+    if let Err(e) = spine.submit_spoken_to(binding, text, rich_audible) {
         eprintln!("[richos] voice turn failed: {e}");
     }
     drop(spine);
@@ -5851,16 +5852,21 @@ mod dictation_sheet_request_tests {
 #[cfg(target_os = "macos")]
 const DICTATION_SETTINGS_CHANGED: &str = "dictation-settings-changed";
 
-/// Forwards voice events to the webview. Same shape as `TauriEmitter` above — the voice
-/// crate is UI-agnostic and names its own events; this just relays them verbatim.
+/// Mark events at their source so a late transcript or Off event cannot
+/// affect a Talk session in another chat.
 struct TauriVoiceEmitter {
     app: AppHandle,
+    thread_id: Option<String>,
     pending: Option<Pending>,
 }
 
 impl VoiceObserver for TauriVoiceEmitter {
     fn on_voice_event(&self, event: &VoiceEvent) {
-        let _ = self.app.emit(event.event_name(), event.payload());
+        let mut payload = event.payload();
+        if let Some(thread) = &self.thread_id {
+            payload["threadId"] = thread.as_str().into();
+        }
+        let _ = self.app.emit(event.event_name(), payload);
     }
 
     fn record_reply_cut(&self, cut: &mut dyn FnMut() -> Vec<ReplyCutoff>) {
@@ -6050,11 +6056,14 @@ fn cancel_speech_model_download(app: AppHandle) -> serde_json::Value {
     serde_json::json!({ "stopping": was_running })
 }
 
+fn talk_binding(spine: &Spine, thread_id: &str) -> Option<richos_core::entity::ThreadBinding> {
+    spine.active_binding().filter(|b| b.thread_id() == thread_id).cloned()
+}
+
 /// Enter voice mode: open the mic and start listening. Returns the resolved audio
 /// configuration for developer eyes; the CEO-facing UI only renders `rich://voice-state`.
 #[richos_command::command]
 fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serde_json::Value, String> {
-    let _ = thread_id; // voice rides the ACTIVE thread — there is no per-thread voice.
     // REFUSE BEFORE THE MICROPHONE, NOT AFTER IT. `VoiceController::start` resolves the
     // recognizer first today and would raise the same sentence, but it does so eight lines
     // and one `EchoCanceller` into a function whose next act is `capture::start` — and the
@@ -6084,11 +6093,18 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
     }
 
     let state = app.state::<AppState>();
-    let pending = take_the_spine_or_give_up(&state.spine)
-        .ok_or("Quit RichOS and open it again to use Talk to Rich.")?
-        .pending_voice_playback();
+    // Resolve the named chat once. A report can record without a chat,
+    // but must never fall back to whichever conversation is open later.
+    let spine = take_the_spine_or_give_up(&state.spine)
+        .ok_or("Quit RichOS and open it again to use Talk to Rich.")?;
+    let binding = thread_id.as_deref().and_then(|id| talk_binding(&spine, id));
+    if binding.is_none() && !bug_report::holding_voice(&app) {
+        return Err("Open a conversation first.".into());
+    }
+    let pending = spine.pending_voice_playback();
+    drop(spine);
     let observer: Arc<dyn VoiceObserver> = Arc::new(TauriVoiceEmitter {
-        app: app.clone(), pending: Some(pending.clone()),
+        app: app.clone(), thread_id, pending: Some(pending.clone()),
     });
 
     // The submit callback: a recognized utterance takes the SAME path typed text takes.
@@ -6107,6 +6123,7 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
                 eprintln!("[richos] a spoken answer went to the bug report, not to the conversation");
                 return;
             }
+            let Some(binding) = binding.as_ref() else { return };
             let state = submit_app.state::<AppState>();
             let Some(spine) = take_the_spine_or_give_up(&state.spine) else { return };
             // HIS WHOLE THOUGHT IS ONE REQUEST, even after a wait here: earlier work held the
@@ -6173,7 +6190,7 @@ fn start_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<serd
             // The turn, and then its boundary: work he gave aloud starts the way typed work
             // does (`adopt_at_the_turn_boundary`, CEO ruling §88).
             drop(spine);
-            run_the_spoken_turn(&state.spine, &state.work, &text, rich_audible);
+            run_the_spoken_turn(&state.spine, &state.work, binding, &text, rich_audible);
         });
     // Behind this session's gate, which dictation closes when it takes the microphone.
     #[cfg(target_os = "macos")]
@@ -6343,7 +6360,7 @@ fn voice_turn_cut_off(app: AppHandle, reason: Option<String>, reply: Option<Repl
                     ctl.turn_ended();
                     return;
                 }
-                let observer = TauriVoiceEmitter { app: app.clone(), pending: None };
+                let observer = TauriVoiceEmitter { app: app.clone(), thread_id: None, pending: None };
                 ctl.turn_cut_off(reason.as_deref(), &observer);
             }
         }

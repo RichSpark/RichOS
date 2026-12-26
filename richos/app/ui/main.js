@@ -154,6 +154,7 @@ inputEl.focus = (function (focus) {
 const sendBtn = el("send");
 const stopBtn = el("stop");
 const talkToggleBtn = el("talk-toggle");
+const talkIcon = talkToggleBtn.querySelector(".talk-icon");
 /// Why voice is off, when RichOS knows why (nightly D3). Lives beside the composer rather
 /// than in `#voice-panel`, because the panel only opens once he is IN voice mode and the
 /// whole point of this line is the case where he cannot get there.
@@ -1489,7 +1490,7 @@ function showEntityView(entityId, mode) {
     return;
   }
   // A company draft has no active thread. Stop exactly as on Stop talking
-  // before displaying it. Ordinary conversation switches keep listening.
+  // before displaying it, just as when switching to an existing chat.
   if (voiceMode || voiceOpening) exitVoiceMode();
   launchNeedsCompany = false;
   stashThreadViewState(ENTITY_DRAFT_PREFIX + entityId);
@@ -1754,6 +1755,10 @@ async function openThread(threadId, opts) {
   // so that a future second caller of the restore path inherits the rule rather than having to
   // remember it.
   if (opts.restore && !nothingChosen()) return;
+  // Stop against the old chat before replacing the composer. Opening the
+  // thread Talk just created is part of that same press.
+  if ((activeThreadId || draftEntityId) && threadId !== activeThreadId && !opts.voiceDraft &&
+      (voiceMode || voiceOpening)) exitVoiceMode();
   if (launchCreating) parkLaunchDraft();
   if (!row.entity_id && launchSendsHeld.length) cancelLaunchSends();
   launchNeedsCompany = false;
@@ -5935,10 +5940,22 @@ function provisionNeedLabel(offer) {
 /// `aria-pressed` already reports what it IS. "Stop talking" is the action; the state is
 /// carried by `aria-pressed="true"` beside it, so nothing is said twice.
 function setTalkPressed(pressed) {
+  const starting = !pressed && !!voiceOpening;
+  const label = starting ? "Starting…" : pressed ? "Stop talking" : "Talk to Rich";
+  // Keep a visible wait indicator even when the pointer leaves the tooltip.
+  if (starting) {
+    talkToggleBtn.setAttribute("aria-busy", "true");
+    talkToggleBtn.replaceChildren("…");
+  } else if (talkToggleBtn.hasAttribute("aria-busy")) {
+    talkToggleBtn.removeAttribute("aria-busy");
+    talkToggleBtn.replaceChildren(talkIcon);
+  }
   talkToggleBtn.setAttribute("aria-pressed", pressed ? "true" : "false");
-  talkToggleBtn.setAttribute("aria-label", pressed ? "Stop talking" : "Talk to Rich");
+  talkToggleBtn.setAttribute("aria-label", label);
   // Round 51's tooltip (`#composer-tip`), never `title`: the system's would sit on top of it.
-  talkToggleBtn.dataset.tip = pressed ? "Stop talking" : "Talk to Rich";
+  talkToggleBtn.dataset.tip = label;
+  if (starting) showComposerTip(talkToggleBtn);
+  else if (composerTipFor === talkToggleBtn) hideComposerTip();
   // D21: the inline copies of the icon (greeting, voice row) say what the button says.
   document.querySelectorAll("svg.talk-icon-inline").forEach((i) => i.setAttribute("aria-label", pressed ? "Stop talking" : "Talk to Rich"));
   window.RichProfile.syncTalk();
@@ -5976,11 +5993,11 @@ async function enterVoiceMode() {
   if (sendBlockedReason) return voiceChatRefused();
   const request = {};
   voiceOpening = request;
+  setTalkPressed(false);
   // Home and rail pages cover the conversation without changing navTicket.
   const left = () => voiceOpening !== request || homeIsUp() || (window.RichNavRail && window.RichNavRail.page !== "chats");
   try {
-    // Let the old session drain on its original binding before creating
-    // a chat, since creation itself can change the native selection.
+    // Wait for the previous controller to release the device before opening it again.
     const ticket = navTicket;
     if (voiceStopping) await voiceStopping;
     if (left() || ticket !== navTicket) return;
@@ -5993,8 +6010,7 @@ async function enterVoiceMode() {
       threadId = row.id;
       await openThread(threadId, { voiceDraft: company });
     }
-    // Speech is submitted to the native active thread. A failed switch or a
-    // late reply to a previous selection must never open the microphone.
+    // Verify the destination before giving this session its fixed binding.
     await switchChain;
     const selected = await invokeQuiet("active_context");
     if (left() || activeThreadId !== threadId) return;
@@ -6015,7 +6031,10 @@ async function enterVoiceMode() {
     );
     return;
   } finally {
-    if (voiceOpening === request) voiceOpening = null;
+    if (voiceOpening === request) {
+      voiceOpening = null;
+      setTalkPressed(false);
+    }
   }
   voiceMode = true;
   setTalkPressed(true);
@@ -6047,6 +6066,7 @@ async function exitVoiceMode() {
   const opening = voiceOpening;
   voiceOpening = null;
   voiceMode = false;
+  voiceBusy = false;
   setTalkPressed(false);
   showVoicePanel(false);
   inputEl.focus();
@@ -6062,7 +6082,7 @@ async function exitVoiceMode() {
 }
 
 talkToggleBtn.addEventListener("click", () => {
-  if (voiceMode) exitVoiceMode();
+  if (voiceMode || voiceOpening) exitVoiceMode();
   else enterVoiceMode();
 });
 
@@ -6225,7 +6245,7 @@ Bridge.listen("rich://voice-model", ({ payload }) => {
 });
 
 Bridge.listen("rich://voice-state", ({ payload }) => {
-  if (!voiceMode) return;
+  if (!voiceMode || (payload.threadId && payload.threadId !== activeThreadId)) return;
   if (payload.state === "off") {
     // The pipeline stopped on its own (device lost, mode torn down). Never leave a stale
     // "listening" on screen claiming a hot mic.
@@ -6237,7 +6257,7 @@ Bridge.listen("rich://voice-state", ({ payload }) => {
 });
 
 Bridge.listen("rich://voice-transcript", ({ payload }) => {
-  if (!voiceMode) return;
+  if (!voiceMode || (payload.threadId && payload.threadId !== activeThreadId)) return;
   // Said while Rich waits for the words of a bug report: they are the report's, and the shell
   // has already held them back from the conversation (`bug_report_voice`).
   if (window.RichBug && payload && payload.text && window.RichBug.takeSpoken(payload.text)) return;
@@ -6268,7 +6288,7 @@ Bridge.listen("rich://voice-transcript", ({ payload }) => {
 /// offer is back on screen must not depend on that race. The cost is one `setup_status` call
 /// on an error path, and only on an error path.
 Bridge.listen("rich://voice-error", async ({ payload }) => {
-  if (voiceMode) richVoiceSays(payload.message);
+  if (voiceMode && (!payload.threadId || payload.threadId === activeThreadId)) richVoiceSays(payload.message);
   const setupNow = await refreshSetup();
   if (setupNow && setupNow.ask && setupNow.ask.items.length) maybeAskAboutSetup();
 });
@@ -6289,7 +6309,7 @@ Bridge.listen("rich://voice-error", async ({ payload }) => {
 /// the whole session — dropping it because a panel closed would lose the one thing this work
 /// exists to say out loud.
 Bridge.listen("rich://voice-notice", ({ payload }) => {
-  if (!payload || !payload.message) return;
+  if (!payload?.message || (payload.threadId && payload.threadId !== activeThreadId)) return;
   richVoiceSays(payload.message);
 });
 
@@ -6318,14 +6338,14 @@ function voiceReply(payload) {
 }
 Bridge.listen("rich://turn-started", ({ payload }) => {
   if (window.RichMeetingNotes?.recording?.()) silentMeetingReplies.add(payload.turnId);
-  if (voiceMode) Bridge.invoke("voice_turn_started", { reply: voiceReply(payload) }).catch(() => {});
+  if (voiceMode && payload.threadId === activeThreadId) Bridge.invoke("voice_turn_started", { reply: voiceReply(payload) }).catch(() => {});
 });
 Bridge.listen("rich://chunk", ({ payload }) => {
-  if (voiceMode && !silentMeetingReplies.has(payload.turnId)) Bridge.invoke("voice_speak_delta", { text: payload.textDelta, reply: voiceReply(payload) }).catch(() => {});
+  if (voiceMode && payload.threadId === activeThreadId && !silentMeetingReplies.has(payload.turnId)) Bridge.invoke("voice_speak_delta", { text: payload.textDelta, reply: voiceReply(payload) }).catch(() => {});
 });
 Bridge.listen("rich://turn-completed", ({ payload }) => {
   silentMeetingReplies.delete(payload.turnId);
-  if (!voiceMode) return;
+  if (!voiceMode || payload.threadId !== activeThreadId) return;
   Bridge.invoke("voice_speak_end", { reply: voiceReply(payload) }).catch(() => {});
   Bridge.invoke("voice_turn_ended").catch(() => {});
 });
@@ -6349,7 +6369,7 @@ Bridge.listen("rich://turn-completed", ({ payload }) => {
 // Nothing here parses it — one classifier owns that decision and it is not this file.
 Bridge.listen("rich://turn-error", ({ payload }) => {
   const silent = silentMeetingReplies.delete(payload?.turnId);
-  if (!voiceMode) return;
+  if (!voiceMode || payload.threadId !== activeThreadId) return;
   if (silent) {
     Bridge.invoke("voice_turn_ended").catch(() => {});
     return;

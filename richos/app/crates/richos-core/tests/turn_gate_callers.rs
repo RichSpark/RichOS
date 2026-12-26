@@ -302,6 +302,7 @@ const UNASKED: &[(&str, &str)] = &[
     ("crates/richos-core/src/spine.rs::submit_bound_prompt",
         "HIS WORDS OR PRESS: records the current submission on its verified binding. Spine::deliver asks the rule"),
     ("crates/richos-core/src/spine.rs::submit_prompt_inner", "HIS WORDS: what he typed or said, now"),
+    ("crates/richos-core/src/spine.rs::submit_spoken_to", "HIS WORDS: the Talk session captured these words for its verified chat"),
     ("crates/richos-core/src/spine.rs::submit_prompt_spoken", "HIS WORDS: what he said, now"),
     ("crates/richos-core/src/spine.rs::submit_prompt_to", "HIS WORDS: what he typed, now"),
     ("crates/richos-core/src/spine.rs::submit_prompt_to_authored", "HIS WORDS: what he typed, now"),

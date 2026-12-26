@@ -95,14 +95,41 @@ function event(phase, extra) {
   }, extra || {});
 }
 
+// Test-only controls for the window/reopen walk. Keep the recognition result
+// outside the page so a test can deliver it even after replacing the window.
+function talkControls(page) {
+  return {
+    recognition: (threadId, text) => (target = page) => target.evaluate(payload =>
+      window.__RICHOS_MOCK__.emit("rich://voice-transcript", payload), { threadId, text }),
+    async holdStart() {
+      await page.evaluate(() => {
+        const invoke = RichBridge.invoke.bind(RichBridge);
+        RichBridge.invoke = async (cmd, ...args) => {
+          if (cmd === "start_voice_capture") {
+            RichBridge.invoke = invoke;
+            await new Promise(resolve => { window.releaseTalkStart = resolve; });
+          }
+          return invoke(cmd, ...args);
+        };
+      });
+    },
+    pendingStart: () => page.waitForFunction(() => !!window.releaseTalkStart),
+    releaseStart: () => page.evaluate(() => { window.releaseTalkStart(); delete window.releaseTalkStart; }),
+    async change(id) {
+      await page.click('.nav-thread[data-thread-id="' + id + '"]');
+      await page.waitForFunction(id => mainView === "conversation" && activeThreadId === id, id);
+    },
+  };
+}
+
 async function main() {
   const run = createRun("getting the speech model, in the shipping renderer");
   const browser = await loadPlaywright().webkit.launch();
 
   // The microphone follows the native selection. Inspect it at the instant
   // the shell requests capture, before even the first transcript can arrive.
-  async function readyChat(id) {
-    const page = await open(browser, { bugVoice: true });
+  async function readyChat(id, preset) {
+    const page = await open(browser, { bugVoice: true, ...preset });
     await page.click('.nav-thread[data-thread-id="' + id + '"]');
     await page.waitForFunction(id => mainView === "conversation" && activeThreadId === id, id);
     await page.evaluate(() => {
@@ -150,17 +177,56 @@ async function main() {
     });
   }
 
-  await run.check("Talk follows existing chats and stops at New chat", async () => {
+  for (const [from, to] of [["acme", "partner"], ["partner", "acme"]]) {
+    await run.check("Talk ends on switching from " + from + " to " + to, async () => {
+      const page = await readyChat(from, { bugStopHold: true });
+      await page.click("#talk-toggle");
+      await page.waitForFunction(() => voiceMode);
+      await page.evaluate(id => openThread(id), from);
+      assert(await page.evaluate(() => voiceMode), "reselecting the same row ended Talk");
+      const talk = talkControls(page);
+      const finishOld = talk.recognition(from, "Old company words");
+      await talk.change(to);
+      assertEqual(await page.evaluate(() => [voiceMode, talkToggleBtn.getAttribute("aria-pressed"),
+        voicePanelEl.hidden, window.__RICHOS_MOCK_BUG__.calls.filter(c => c.cmd === "stop_voice_capture").map(c => c.threadId)]),
+        [false, "false", true, [from]], "previous microphone left on or stopped against the new chat");
+      await page.click("#talk-toggle");
+      assertEqual(await page.evaluate(() => [voiceMode, talkToggleBtn.getAttribute("aria-busy"),
+        talkToggleBtn.getAttribute("aria-pressed"), talkToggleBtn.textContent, window.captures.length]), [false, "true", "false", "…", 1], "dead or prematurely listening");
+      assert(await page.isVisible("#composer-tip") && (await page.innerText("#composer-tip")).includes("Starting"), "no visible starting status");
+      await page.evaluate(() => window.__RICHOS_MOCK_BUG__.releaseStop());
+      await page.waitForFunction(() => voiceMode);
+      await finishOld();
+      await talk.recognition(to, "New company words")();
+      const seen = await page.evaluate(oldId => {
+        window.__RICHOS_MOCK__.emit("rich://voice-state", { threadId: oldId, state: "off" });
+        window.__RICHOS_MOCK__.emit("rich://chunk", { threadId: oldId, turnId: "old", textDelta: "Old reply" });
+        return [window.captures.map(([asked]) => asked), talkToggleBtn.getAttribute("aria-busy"),
+          [...timelineModel.items.values()].map(i => i.text).filter(t => t?.endsWith("company words")),
+          voiceMode, window.__cmds.includes("voice_speak_delta")];
+      }, from);
+      assertEqual(seen, [[from, to], null, ["New company words"], true, false], "late transcript crossed into the new session");
+      await page.click("#rail-new-thread");
+      await page.click('#new-chat-menu [data-company="northwind"]');
+      assertEqual(await page.getAttribute("#talk-toggle", "aria-pressed"), "false", "still listening on a company draft");
+      assertEqual((await cmds(page)).filter(c => c.endsWith("_voice_capture")),
+        ["start_voice_capture", "stop_voice_capture", "start_voice_capture", "stop_voice_capture"], "microphone lifetime");
+      await page.close();
+    });
+  }
+
+  await run.check("Changing chat cancels a pending Talk start", async () => {
     const page = await readyChat("acme");
+    const talk = talkControls(page);
+    await talk.holdStart();
     await page.click("#talk-toggle");
-    await page.waitForFunction(() => voiceMode);
-    await page.click('.nav-thread[data-thread-id="partner"]');
-    await page.waitForFunction(() => mainView === "conversation" && activeThreadId === "partner");
-    assertEqual(await page.evaluate(async () => [voiceMode, (await RichBridge.invoke("active_context")).thread_id]), [true, "partner"], "existing selection");
-    await page.click("#rail-new-thread");
-    await page.click('#new-chat-menu [data-company="northwind"]');
-    assertEqual(await page.getAttribute("#talk-toggle", "aria-pressed"), "false", "still listening on a company draft");
-    assertEqual((await cmds(page)).filter(c => c.endsWith("_voice_capture")), ["start_voice_capture", "stop_voice_capture"], "microphone lifetime");
+    await talk.pendingStart();
+    await talk.change("partner");
+    await talk.releaseStart();
+    await page.evaluate(() => voiceStopping);
+    assertEqual(await page.evaluate(() => [voiceMode, talkToggleBtn.getAttribute("aria-busy"),
+      window.__RICHOS_MOCK_BUG__.calls.filter(c => c.cmd.endsWith("_voice_capture")).map(c => [c.cmd, c.threadId])]),
+      [false, null, [["start_voice_capture", "acme"], ["stop_voice_capture", "acme"]]], "late Start survived navigation");
     await page.close();
   });
 
@@ -622,4 +688,5 @@ async function main() {
   process.exitCode = run.report() ? 1 : 0;
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+module.exports = { talkControls };
+if (require.main === module) main().catch((e) => { console.error(e); process.exit(1); });

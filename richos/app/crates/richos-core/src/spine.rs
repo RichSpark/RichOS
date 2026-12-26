@@ -2314,6 +2314,15 @@ impl Spine {
         self.submit_prompt_inner(text, source, Some(rich_audible), false, None)
     }
 
+    /// Talk may finish recognition after navigation. Verify the original home
+    /// without activating it or borrowing a different conversation's selection.
+    pub fn submit_spoken_to(
+        &mut self, binding: &ThreadBinding, text: &str, rich_audible: bool,
+    ) -> Result<String, SpineError> {
+        self.ledger.verify_binding(binding)?;
+        self.submit_bound_prompt(binding.clone(), text, Source::Jam, Some(rich_audible), false, None)
+    }
+
     fn submit_prompt_inner(
         &mut self,
         text: &str,
