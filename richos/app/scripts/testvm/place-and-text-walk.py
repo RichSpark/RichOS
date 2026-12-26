@@ -347,9 +347,11 @@ class PlaceWalk(first.FirstMessageWalk):
 
     def leave_at_once(self, text, to, delay, more=''):
         """TEXT typed, sent and the row at TO clicked DELAY seconds after Return, in one guest command; pictures are kept in the guest."""
+        if to[1] > 900:  # half hidden at the window's lower edge: a press there says nothing about the message
+            raise StepFailed('NOT TESTED: the row to click stands at the lower edge of the list, at %s' % (to,))
         self.number += 1
         out = '/Users/admin/press-%03d' % self.number
-        said = guest(self.vm, 'osascript -e %s; %s; %s36 --char 0d >/dev/null; /usr/bin/python3 -B %s %s %d,%d --on now --delay %s%s' % (
+        said = guest(self.vm, 'osascript -e %s; sleep 0.3; %s; %s36 --char 0d >/dev/null; /usr/bin/python3 -B %s %s %d,%d --on now --delay %s%s' % (
             shlex.quote(first_send.keystrokes(text)), first.NOW, first.HID, self.tool, shlex.quote(self.ledger), *to, delay, more or ' --frames %s.frames --after 2' % out), 120)
         sent = next(int(s) for s in said.splitlines() if s.strip().isdigit())
         press = next(json.loads(s) for s in said.splitlines() if '"down_ms"' in s)
@@ -387,7 +389,7 @@ class PlaceWalk(first.FirstMessageWalk):
         for n, pause in enumerate((1.0, 0.5, 0.3), 1):
             name = 'reply-%d' % n
             self.new_in(self.a.company)
-            question, text, began = self.long('how a brass hook is polished'), self.sum(), self.clock()
+            question, text, began = 'Explain in about 300 words how a brass hook is polished, way %d. No file.' % n, self.sum(), self.clock()
             _, _, after = self.leave_at_once(question, self.point(*self.row(short)), 0, ' ; sleep %s; osascript -e %s; %s36 --char 0d >/dev/null' % (
                 pause, shlex.quote(first_send.keystrokes(text)), first.HID))
             self.shot(name + '-sent.png')
