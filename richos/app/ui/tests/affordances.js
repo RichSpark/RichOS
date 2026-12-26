@@ -2440,8 +2440,8 @@ async function main() {
 
   // ---- the company question over work he chose (2026-12-14 guests) ----------------------
   //
-  // Leaving the home screen asks which company the work is in (`pickerAfterHome`). On the signed
-  // guests that question stayed over 20 answers, its counts painted once at opening ("0 threads"
+  // On the signed guests the company question stayed over 20 answers, its counts
+  // painted once at opening ("0 threads"
   // beside a company row of 20). Two halves: a conversation created behind it (background work
   // does this) brings the dialog's count with the rail's, and his own press of a company's new
   // chat is his answer, so the dialog goes.
@@ -2513,11 +2513,7 @@ async function main() {
     return "showing RichBrief's page closed the open company question";
   });
 
-  // After a relaunch with no conversation to restore, leaving the home screen for a rail page
-  // (RichBrief, from a call prompt's "Earlier calls") must not cover that page with the company
-  // question, and must not drop it either: back in the chats with nothing chosen, the composer
-  // would have nowhere to send (review rv-20261214T123015Z-47b7fde4-ad4a).
-  await run.check("after a relaunch the company question waits out a rail page and is asked back in the chats", async () => {
+  await run.check("returning from a rail page asks for a company only on Send", async () => {
     const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
@@ -2557,16 +2553,15 @@ async function main() {
     // The home screen's leaving is observed in a microtask, which has run by the next evaluate.
     const overPage = await page.evaluate(() => !document.getElementById("entity-picker").hidden);
     assertEqual(overPage, false, "the company question covered the RichBrief page he went to");
-    const back = await page.evaluate(() => {
-      window.RichNavRail.showPage("chats");
-      return { picker: !document.getElementById("entity-picker").hidden,
-        title: document.getElementById("entity-picker-title").textContent.trim() };
-    });
-    assertEqual(back.picker, true, "back in the chats with no conversation or company chosen, nothing asked where the work goes");
-    assertEqual(back.title, "Which company is this work in?", "the wrong question came back");
+    await page.evaluate(() => window.RichNavRail.showPage("chats"));
+    assert(!await page.isVisible("#entity-picker"), "the question blocked the chat list on return");
+    await page.fill("#input", "Where should this go?");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#entity-picker");
+    assertEqual(await page.innerText("#entity-picker-title"), "Which company is this work in?", "the wrong question came back");
     assertEqual(errors, [], "the shell logged errors on this path");
     await page.close();
-    return "held over RichBrief, asked on the way back to the chats";
+    return "no question over RichBrief or Chats until Send";
   });
 
   // ---- the company setting, which the string inventory cannot see ------------------------

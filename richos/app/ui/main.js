@@ -1996,9 +1996,13 @@ async function openThread(threadId, opts) {
   // `startedAt` rather than restarting or reading `Status unavailable`.
 }
 
-/// §3.3 global entry point. The picker ALWAYS opens, even when an entity is already in
-/// view: §21 says "Never default to the last entity", and one keystroke is a cheap price
-/// for never filing the CEO's first sentence somewhere he did not choose.
+// With one company, launch can open its draft immediately. With several,
+// leave the sidebar and composer available until a Send needs a destination.
+function needsLaunchChat() {
+  return !!theOnlyCompany() || launchSendsHeld.length > 0;
+}
+
+/// §3.3: choose a company for this chat without defaulting to the last one.
 function startNewThreadFlow() {
   if (!activeThreadId && !draftEntityId) launchNeedsCompany = true;
   if (launchSendsHeld.length) launchSendStatus = "waiting for company";
@@ -2021,7 +2025,7 @@ function startNewThreadFlow() {
 // with more it opens this menu on the first company. Arrow keys move, Enter picks, Escape closes
 // (`POPUP_CLOSERS`).
 //
-// The boot-time question and the §21 unbound screen's button keep `startNewThreadFlow`: they
+// An unaddressed Send and the §21 unbound screen's button keep `startNewThreadFlow`: they
 // ask on the app's behalf, and the round changed only the doors he opens himself.
 // ---------------------------------------------------------------------------------------
 
@@ -2278,10 +2282,8 @@ railNavEl.addEventListener("scroll", hideRailTip, { passive: true });
 /// **A QUESTION WITH ONE ANSWER IS NOT A QUESTION** — Ray's candidate-.11 defect 3.5:
 /// *"the dialog is shown when there is exactly one choice."*
 ///
-/// **This is narrower than it looks, and the narrowness is the point.** §21's rule is "Never
-/// default to the LAST entity", and the comment on [`startNewThreadFlow`] reads *"one keystroke
-/// is a cheap price for never filing the CEO's first sentence somewhere he did not choose."*
-/// Both are about CHOOSING between companies he has. With exactly one company on the install
+/// §21's rule against defaulting to the last company applies when there is a choice.
+/// With exactly one company on the install
 /// there is nothing to choose between: filing the thread there is not a default, a guess or a
 /// memory of what he did last — it is the only place the thread can go, and the picker's own
 /// list has one row whose only effect is to close the dialog.
@@ -7874,19 +7876,11 @@ function paintEntityPickerCounts() {
   }
 }
 
-/// **A COMPANY CHOSEN ANOTHER WAY ANSWERS THE THREAD QUESTION.** The launch asks which company
-/// the work is in when he leaves the home screen (`pickerAfterHome`); when he opens a company's
-/// new chat or a conversation himself instead, that is his answer, and the question no longer
-/// stays over the work he chose (seen on the 2026-12-14 guests, over 20 answers). The first-run
-/// question about this copy of Rich is not answered by a navigation and stays.
+/// A chat or company opened by hand dismisses the thread question.
+/// The separate first-run question about this copy of Rich stays open.
 function closeAnsweredThreadQuestion() {
   if (!entityPickerEl.hidden && entityPickerAsksThread) closeEntityPicker();
 }
-/// **THE LAUNCH'S QUESTION WAITS WHILE HE IS ON ANOTHER PAGE.** A rail page he goes to (RichBrief
-/// from a call prompt's "Earlier calls", RichFiles, RichPass) keeps the question off that page,
-/// but it is not an answer: back in the chats with no conversation and no company chosen, the
-/// composer would have nowhere to send, so the question is asked then (review
-/// rv-20261214T123015Z-47b7fde4-ad4a). A conversation or a company he opens clears it.
 function nothingChosen() {
   return handNavigations === 0 && mainView !== "entity" && !launchCreating;
 }
@@ -7895,11 +7889,11 @@ window.addEventListener("richos:rail-page", (e) => {
   if (e.detail !== "chats") {
     if (!entityPickerEl.hidden && entityPickerAsksThread) {
       closeEntityPicker();
-      if (nothingChosen()) companyQuestionWaits = true;
+      if (nothingChosen() && needsLaunchChat()) companyQuestionWaits = true;
     }
   } else if (companyQuestionWaits) {
     companyQuestionWaits = false;
-    if (nothingChosen()) startNewThreadFlow();
+    if (nothingChosen() && needsLaunchChat()) startNewThreadFlow();
   }
 });
 
@@ -9434,14 +9428,9 @@ function askStartupQuestionsOffHome() {
       requireCompanyChoice();
     } else if (pickerAfterHome) {
       pickerAfterHome = false;
-      // Asked only when he comes in to nothing: a conversation or a company he opened already
-      // answers where the work is (`mainView` starts as "conversation" with no conversation
-      // open, so only "entity", which a company's new chat or overview sets, says he chose). A
-      // rail page he went to on his way off the home screen holds it until he is back in the
-      // chats (`companyQuestionWaits`).
-      if (!nothingChosen()) {
-        // answered
-      } else if (window.RichNavRail && window.RichNavRail.page !== "chats") {
+      // A chat opened by hand wins. If he went to another page, wait for Chats.
+      if (!nothingChosen() || !needsLaunchChat()) return;
+      if (window.RichNavRail && window.RichNavRail.page !== "chats") {
         companyQuestionWaits = true;
       } else {
         startNewThreadFlow();
@@ -13366,23 +13355,9 @@ async function init() {
     // a time.
     if (startupWaits || setupAsked || memoryAsked) companyQuestionDeferred = true;
     else requireCompanyChoice();
-  } else if (startupWaits && !chose && navTree.groups.length) {
-    pickerAfterHome = true;
-  } else if (!chose && navTree.groups.length) {
-    // No active context — the launch could not resolve an entity (the shell fails closed
-    // rather than guessing one), or every thread on disk is unbound.
-    //
-    // `!chose`: this arm's whole premise is "there is nothing on screen, so ask". Once he has
-    // opened a thread himself the premise is false, and a picker over his own conversation is
-    // the same override as the wrong thread was.
-    //
-    // Opening the first entity's overview here was WRONG and is deliberately not what
-    // happens: that overview arms the composer for that entity, so the CEO's first
-    // sentence would have been filed under an entity he never chose — the exact silent
-    // default §21 forbids ("Never default to the last entity"). §3.3 already prescribes
-    // the right move: "opens an entity picker before the first message if no entity is
-    // selected". No entity is selected, so the picker opens.
-    startNewThreadFlow();
+  } else if (!chose && navTree.groups.length && needsLaunchChat()) {
+    if (startupWaits) pickerAfterHome = true;
+    else startNewThreadFlow();
   }
   if (startupWaits) askStartupQuestionsOffHome();
   // A pending company question owns the queue through its answer or
