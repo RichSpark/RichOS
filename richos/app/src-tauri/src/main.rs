@@ -12232,11 +12232,13 @@ fn registered_from(work_host: &richos_core::work_host::WorkHost, control: &TurnC
     finished: &dyn Fn(&richos_core::steering::IntakeRecord) -> bool) -> lifecycle::Registered {
     let work = work_host.background_work();
     lifecycle::Registered {
-        running: work.running + usize::from(control.has_active_turns())
-            + usize::from(work_host.peer_work_pending())
-            // An agent's message the one rule holds until the user is active in its chat is
-            // not work that runs (`WorkHost::intake_waits`).
-            + usize::from(control.pending_intake().iter().any(|record| !work_host.intake_waits(record) && !finished(record))),
+        // The host already counts the job Stu is processing. Conversation activity
+        // can keep the app alive on its own, but it is never an extra assignment.
+        running: work.running,
+        replies: control.active_turn_count(),
+        pending: work_host.peer_work_pending()
+            // An agent's message held until the user is active in its chat waits.
+            || control.pending_intake().iter().any(|record| !work_host.intake_waits(record) && !finished(record)),
         awaiting_you: work.awaiting_you,
         readable: work.readable,
         // Commands Rich started, on every live lease (reap gap C5): a few small files, no lock.

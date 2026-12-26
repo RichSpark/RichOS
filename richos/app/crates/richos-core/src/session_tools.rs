@@ -284,8 +284,10 @@ pub(crate) fn observe_fable_switch(scope: &StatusToolScope, facts: &Value) -> Re
 
 /// The reload after Stu's turn registered a changed team (`work_host.rs` run_message): one
 /// more turn for him, so the work he left for it goes on. A host observation, like the others.
-pub(crate) fn observe_team_reloaded(scope:&StatusToolScope)->Result<(),String> {
-    append(scope,"stu",&Message {bridge:None,handoff:false,from:"team-reload".into(),text:json!({"event":"team_reloaded"}).to_string(),instruction:None,work:None})
+pub(crate) fn observe_team_reloaded(scope: &StatusToolScope) -> Result<u64, String> {
+    let mut message = Message { bridge: None, handoff: false, from: "team-reload".into(),
+        text: json!({"event":"team_reloaded"}).to_string(), instruction: None, work: None };
+    append_record(scope, "stu", &mut message, false, None).map(|(through, _)| through)
 }
 
 pub(crate) fn observe_user_stop(scope:&StatusToolScope,assignment:&str,obligation:&str,at:u64)->Result<(),String> {
@@ -656,6 +658,25 @@ pub(crate) fn undelivered(scope:&StatusToolScope,role:&str)->Result<bool,String>
 /// [`undelivered`], counting only the rows `counts` (given each row's end) says count: the one
 /// rule's held input is not work that runs (`WorkHost::peer_work_pending`).
 pub(crate) fn undelivered_where(scope:&StatusToolScope,role:&str,counts:&dyn Fn(u64)->bool)->Result<bool,String> {
+    undelivered_matching(scope, role, &|end, _| counts(end))
+}
+
+/// The worker names at the heads of the session monitor's notices. A user or
+/// another peer quoting the same text cannot make an assignment look active.
+pub(crate) fn monitored_workers(message: &Message) -> impl Iterator<Item=&str> {
+    message.text.lines().filter(|_| message.from == "stall-watch").filter_map(|line| {
+        let mut words = line.split_whitespace();
+        words.next()?.strip_prefix('[')?.strip_suffix(']')?;
+        words.next()?.strip_suffix(':')
+    }).take(128)
+}
+
+pub(crate) fn notice_waiting(scope: &StatusToolScope, name: &str) -> bool {
+    undelivered_matching(scope, "stu", &|_, message|
+        monitored_workers(message).any(|worker| worker == name)).unwrap_or(false)
+}
+
+fn undelivered_matching(scope: &StatusToolScope, role: &str, counts: &dyn Fn(u64, &Message) -> bool) -> Result<bool,String> {
     let path=inbox(scope,role)?;let cursor=cursor_state(&path)?;
     let mut file=match read_inbox(&path){Ok(f)=>f,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(false),Err(e)=>return Err(e.to_string())};
     let mut through=cursor["through"].as_u64().unwrap();
@@ -668,7 +689,7 @@ pub(crate) fn undelivered_where(scope:&StatusToolScope,role:&str,counts:&dyn Fn(
         if count==0 || !line.ends_with('\n'){return deferred.map_or(Ok(false), Err)}through+=count as u64;
         if cursor["accepted"].get(through.to_string()).is_some(){continue}
         let message:Message=serde_json::from_str(&line).map_err(|e|e.to_string())?;
-        if !counts(through) {continue}
+        if !counts(through, &message) {continue}
         if role=="stu" {
             match inactive_codex_input(scope, &message) {
                 Ok(inactive) if inactive || (message.handoff && handoff_finished(scope,&message)?) => continue,

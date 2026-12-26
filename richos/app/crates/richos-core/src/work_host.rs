@@ -96,6 +96,10 @@ struct Inner {
     peer_active_through: Option<u64>,
     /// The assignment being worked in the current provider turn.
     assignment_turn: Option<AssignmentTurn>,
+    /// A team change continues the same work on a new inbox entry, keyed by its offset.
+    reloads: std::collections::HashMap<u64, Vec<AssignmentTurn>>,
+    /// Live inputs can finish before the turn that applies their change of team.
+    pending_reload: Vec<AssignmentTurn>,
     /// Each independently admitted live input lasts until its own native result.
     live_assignment_inputs: std::collections::HashMap<String, AssignmentTurn>,
     peer_stopper: Option<(String, Arc<dyn TurnCancel>)>,
@@ -156,7 +160,8 @@ struct Inner {
 }
 impl Inner {
     fn assignment_turns(&self) -> Vec<AssignmentTurn> {
-        self.assignment_turn.iter().chain(self.live_assignment_inputs.values()).cloned().collect()
+        self.assignment_turn.iter().chain(self.live_assignment_inputs.values())
+            .chain(self.reloads.values().flatten()).chain(self.pending_reload.iter()).cloned().collect()
     }
 
     /// What `session` was already given in this process, for [`WorkHost::next_for_stu`].
@@ -796,6 +801,9 @@ impl WorkHost {
             let Some(host) = host.upgrade() else { return };
             let Some(backend) = receiving.upgrade() else { return };
             let (input, session) = delivered;
+            if let InputReceipt::Peer(through) = &input {
+                host.finish_reload(&backend, &binding, *through);
+            }
             let input_id=input.input_id();
             let scope = host.message_scope(&binding);
             let succeeded=outcome.result.as_ref().is_ok_and(|reason| reason=="end_turn");
@@ -1381,7 +1389,7 @@ impl WorkHost {
                     self.begin_attempt(&scope, &input_id, session)?;
                     let completed=self.live_completion(&backend,binding,message.clone(),
                         (InputReceipt::Answer(answer.id.clone()),Some(session.to_string())),text.clone());
-                    match self.send_live_input(binding, input.as_ref(), &id, &text, assignment.map(|id| (session, id)), completed) {
+                    match self.send_live_input(binding, input.as_ref(), &id, &text, assignment.map(|id| (session, Cause::Input(id))), completed) {
                         Ok(true)=>{},
                         Ok(false)=>{crate::session_tools::complete_attempt(&scope,"stu",&input_id)?;return Ok(())},
                         Err(error)=>{
@@ -1419,7 +1427,7 @@ impl WorkHost {
             if Self::worker_continuation(&message) { return Ok(()); }
             let delivered = (|| -> Result<bool, String> {
             let input_id = format!("peer:{through}");
-            let assignment = self.first_handoff(&scope, &message, &input_id);
+            let assignment = self.message_cause(&scope, &message, &input_id);
             if message.handoff {
                 message.work = crate::session_tools::work_reference(&scope, &message)?;
             }
@@ -1505,7 +1513,7 @@ impl WorkHost {
     }
 
     fn send_live_input(self: &Arc<Self>, binding: &ThreadBinding, input: &dyn TurnCancel, id: &str, text: &str,
-        work: Option<(&str, String)>, completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>)
+        work: Option<(&str, Cause)>, completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>)
         -> Result<bool, String>
     {
         let Some(((session, assignment), backend)) = work.zip(self.backend(binding.thread_id())) else {
@@ -1522,16 +1530,22 @@ impl WorkHost {
                 let (Some(host), Some(backend)) = (host.upgrade(), backend.upgrade()) else { return };
                 let mut inner = backend.inner.lock().unwrap();
                 if inner.lease_session.as_deref() != Some(session.as_str()) { return; }
-                inner.live_assignment_inputs.insert(key, AssignmentTurn {
-                    session, started_at: crate::util::now_millis(), cause: Cause::Input(assignment),
-                });
+                let turn = AssignmentTurn {
+                    session, started_at: crate::util::now_millis(), cause: assignment,
+                };
+                inner.live_assignment_inputs.insert(key, turn);
                 host.publish_assignment_activity(&binding, &inner);
             })
         };
         input.send_observed_input(id, text, Some(started), Box::new(move |outcome| {
             if let (Some(host), Some(backend)) = (host.upgrade(), backend.upgrade()) {
+                let team = outcome.result.as_deref().is_ok_and(|reason| reason == "end_turn")
+                    .then(|| host.factory.team_digest()).flatten();
                 let mut inner = backend.inner.lock().unwrap();
-                if inner.live_assignment_inputs.remove(&key).is_some() {
+                if let Some(turn) = inner.live_assignment_inputs.remove(&key) {
+                    if team.is_some() && team != inner.lease_team {
+                        inner.pending_reload.push(turn);
+                    }
                     host.publish_assignment_activity(&binding, &inner);
                 }
             }
@@ -1567,12 +1581,29 @@ impl WorkHost {
     /// registered and he gets one turn per change, through his own inbox.
     fn reload_team_after_turn(&self, backend: &Arc<Backend>, binding: &ThreadBinding,
         lease: &mut dyn Cognition) -> Result<(), String> {
-        if self.refresh_peer_team(backend, lease)? {
-            if let Err(error) = crate::session_tools::observe_team_reloaded(&self.message_scope(binding)) {
-                eprintln!("[richos] the team reload could not be passed to Stu: {error}");
+        let refreshed = self.refresh_peer_team(backend, lease);
+        let mut inner = backend.inner.lock().unwrap();
+        let mut owners = std::mem::take(&mut inner.pending_reload);
+        let had_live = !owners.is_empty();
+        if matches!(refreshed, Ok(true)) {
+            owners.extend(inner.assignment_turn.iter().cloned());
+            owners.extend(inner.live_assignment_inputs.values().cloned());
+            match crate::session_tools::observe_team_reloaded(&self.message_scope(binding)) {
+                Ok(through) => { inner.reloads.insert(through, owners); }
+                Err(error) => eprintln!("[richos] the team reload could not be passed to Stu: {error}"),
             }
         }
-        Ok(())
+        if had_live {
+            self.publish_assignment_activity(binding, &inner);
+        }
+        refreshed.map(|_| ())
+    }
+
+    fn finish_reload(&self, backend: &Backend, binding: &ThreadBinding, through: u64) {
+        let mut inner = backend.inner.lock().unwrap();
+        if inner.reloads.remove(&through).is_some() {
+            self.publish_assignment_activity(binding, &inner);
+        }
     }
 
     fn handoff_stopped(
@@ -1624,6 +1655,17 @@ impl WorkHost {
         crate::session_tools::work_reference(scope, message).ok().flatten().map(|work| work.assignment_id)
     }
 
+    /// A hand-back can arrive on the monitor's next pass, after the worker's own turn
+    /// has ended. Only names on this monitor's report can own that input.
+    fn message_cause(&self, scope: &crate::status_tools::StatusToolScope,
+        message: &crate::session_tools::Message, turn: &str) -> Option<Cause> {
+        if message.from == "stall-watch" {
+            let names: Vec<_> = crate::session_tools::monitored_workers(message).map(str::to_owned).collect();
+            return (!names.is_empty()).then_some(Cause::Monitor(names));
+        }
+        self.first_handoff(scope, message, turn).map(Cause::Input)
+    }
+
     fn run_message(
         self: &Arc<Self>,
         backend: &Arc<Backend>,
@@ -1631,7 +1673,7 @@ impl WorkHost {
         message: &crate::session_tools::Message,
         turn: &str,
     ) -> Result<String, String> {
-        let assignment = self.first_handoff(&self.message_scope(binding), message, turn);
+        let assignment = self.message_cause(&self.message_scope(binding), message, turn);
         self.run_assignment_message(backend, binding, message, turn, assignment)
     }
 
@@ -1641,7 +1683,7 @@ impl WorkHost {
         binding: &ThreadBinding,
         message: &crate::session_tools::Message,
         turn: &str,
-        assignment: Option<String>,
+        assignment: Option<Cause>,
     ) -> Result<String, String> {
         // One delivery of `message` as a turn of Stu's. Called once, and a second time only
         // after a usage limit (below), so it is never a retry loop.
@@ -1702,11 +1744,11 @@ impl WorkHost {
             let result = loop {
                 let mut said = String::new();
                 let mut sent=lease.enqueue_prompt(&input,Box::new(||Ok(()))).and_then(|reply| {
-                    if let Some(id) = &assignment {
+                    if let Some(cause) = &assignment {
                         self.set_assignment_turn(binding, &mut backend.inner.lock().unwrap(), Some(AssignmentTurn {
                             session: session.clone(),
                             started_at: crate::util::now_millis(),
-                            cause: Cause::Input(id.clone()),
+                            cause: cause.clone(),
                         }));
                     }
                     if !published {
@@ -1719,12 +1761,14 @@ impl WorkHost {
                         }
                     })
                 });
-                if assignment.is_some() {
-                    self.set_assignment_turn(binding, &mut backend.inner.lock().unwrap(), None);
-                }
                 if let Some(failure) = crate::upstream::UpstreamFailure::classify_lines(&said)
                     .filter(|failure|failure.fault == crate::upstream::UpstreamFault::Overloaded) {
                     sent = Err(CognitionError::Protocol(failure.raw));
+                }
+                // Keep the owner through a successful turn's team refresh. If a new
+                // teammate was added, its continuation takes over before this turn clears.
+                if assignment.is_some() && !matches!(&sent, Ok(reason) if reason == "end_turn") {
+                    self.set_assignment_turn(binding, &mut backend.inner.lock().unwrap(), None);
                 }
                 let observed = sent.as_ref().map(Clone::clone).map_err(ToString::to_string);
                 let Some(wait) = self.overload_wait(backend, binding, &observed) else { break sent };
@@ -1762,7 +1806,11 @@ impl WorkHost {
             let lease = guard
                 .as_mut()
                 .ok_or("The operator connection closed during team reload")?;
-            self.reload_team_after_turn(backend, binding, lease.as_mut())?;
+            let refreshed = self.reload_team_after_turn(backend, binding, lease.as_mut());
+            if assignment.is_some() {
+                self.set_assignment_turn(binding, &mut backend.inner.lock().unwrap(), None);
+            }
+            refreshed?;
             Ok(session)
         }
         };
@@ -2011,6 +2059,8 @@ impl WorkHost {
             if let Some(backend) = self.backend(binding.thread_id()) {
                 let mut inner = backend.inner.lock().unwrap();
                 inner.live_assignment_inputs.clear();
+                inner.reloads.clear();
+                inner.pending_reload.clear();
                 inner.assignment_turn = None;
                 self.publish_assignment_activity(binding, &inner);
             }
@@ -2468,15 +2518,17 @@ impl WorkHost {
                     backend.wake.notify_all();
                     continue;
                 }
-                Next::Message(binding, message, through) => self
-                    .run_message(&backend, &binding, &message, &format!("peer:{through}"))
-                    .and_then(|_| {
+                Next::Message(binding, message, through) => {
+                    let ran = self.run_message(&backend, &binding, &message, &format!("peer:{through}"));
+                    self.finish_reload(&backend, &binding, through);
+                    ran.and_then(|_| {
                         crate::session_tools::acknowledge(
                             &self.message_scope(&binding),
                             "stu",
                             through,
                         )
-                    }),
+                    })
+                }
                 Next::Answer(binding, delivery) => self
                     .question_answer_input(&delivery)
                     .and_then(|(instruction, assignment)| {
@@ -2492,7 +2544,7 @@ impl WorkHost {
                             &binding,
                             &message,
                             &format!("answer:{}", delivery.id),
-                            assignment,
+                            assignment.map(Cause::Input),
                         )
                     })
                     .and_then(|session| {
@@ -2657,6 +2709,8 @@ impl WorkHost {
                 thread_id: thread.to_string(),
             };
             let launches = self.receipts.lock().unwrap().launches(&self.state, entity, thread);
+            let mut turns = self.backend(thread).map(|b| b.inner.lock().unwrap().assignment_turns()).unwrap_or_default();
+            turns.retain(|turn| hosted.contains(&turn.session));
             let mut session_live = |session: &str| {
                 // A receipt naming no session has no worker reading that could clear it.
                 *sessions.entry(session.to_string()).or_insert_with(|| {
@@ -2674,7 +2728,8 @@ impl WorkHost {
                 let Ok(receipts) = launches.as_ref() else { return true };
                 let launched = receipts.by_obligation.get(&record.obligation_id).cloned().unwrap_or_default();
                 // A damaged receipt of this job, or one that could be any job's: unknown is live.
-                if launched.damaged || receipts.unattributed_damage {
+                if assignment_activity::active_since(&scope, record, Some(&launched), &turns).is_some()
+                    || launched.damaged || receipts.unattributed_damage {
                     return true;
                 }
                 let instruction = crate::ecs::UserInstruction {
@@ -7941,6 +7996,240 @@ done
     }
 
     #[test]
+    fn a_job_stays_visible_when_stu_adds_a_teammate_and_carries_on() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct Team(Arc<AtomicUsize>, mpsc::Sender<mpsc::Sender<()>>);
+        impl LeaseFactory for Team {
+            fn spawn(&self) -> Result<Box<dyn Cognition>, CognitionError> { unreachable!() }
+            fn spawn_work(&self, _: &ThreadBinding) -> Result<Box<dyn Cognition>, CognitionError> {
+                Ok(Box::new(Team(self.0.clone(), self.1.clone())))
+            }
+            fn team_digest(&self) -> Option<String> { Some(self.0.load(Ordering::SeqCst).to_string()) }
+        }
+        impl Cognition for Team {
+            fn session_id(&self) -> &str { "work-session-one" }
+            fn refresh_team(&mut self) -> Result<bool, CognitionError> { Ok(true) }
+            fn prompt(&mut self, _: &str, _: &mut dyn FnMut(TurnItem)) -> Result<String, CognitionError> { unreachable!() }
+            fn enqueue_prompt(&mut self, prompt: &str, _: Box<dyn FnOnce() -> Result<(), String> + Send>)
+                -> Result<crate::cognition::PendingReply, CognitionError>
+            {
+                let digest = self.0.clone();
+                let entered = self.1.clone();
+                let reloaded = prompt.contains("team_reloaded");
+                Ok(crate::cognition::PendingReply::new(move |_| {
+                    if !reloaded { digest.store(1, Ordering::SeqCst); }
+                    let (release, wait) = mpsc::channel();
+                    entered.send(release).unwrap();
+                    // load-bound: the display is sampled before the test releases the turn.
+                    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                    Ok("end_turn".into())
+                }))
+            }
+        }
+
+        let h = harness(0);
+        let (job, scope, _) = handed_job(&h);
+        let (entered, turns) = mpsc::channel();
+        let host = WorkHost::new(&h.state, Box::new(Team(Arc::new(AtomicUsize::new(0)), entered)), Arc::new(SilentNotifier));
+        host.wake_messages(&h.binding);
+        let mut snapshots = Vec::new();
+        for _ in 0..2 {
+            // load-bound: hang guard for the first handoff and its continuation after reload.
+            let release = turns.recv_timeout(Duration::from_secs(30)).unwrap();
+            let rows = assignment::read_all(&h.state, "depot", "thread-one").unwrap();
+            let display = host.assignment_activity(&rows);
+            assert_eq!(display, assignment_activity::read(&scope, &rows));
+            snapshots.push((display[0], host.background_work().running));
+            release.send(()).unwrap();
+        }
+        assert!(host.wait_for_completed(2, Duration::from_secs(30)));
+        host.shutdown();
+        std::fs::remove_dir_all(&h.root).unwrap();
+        assert!(snapshots.iter().all(|(d, n)| d.state == Some(AssignmentState::Running)
+            && d.working_since.is_some() && *n == 1), "job {} during handoff and reload: {snapshots:?}", job.id);
+        assert_eq!(snapshots[0], snapshots[1], "the running time restarted on team reload");
+    }
+
+    #[test]
+    fn jobs_stay_visible_through_review_until_delivery_or_user_stop() {
+        use crate::app_cleanup::{process_start, ProcessStart};
+        use serde_json::json;
+        let h = harness(0);
+        let (first, scope) = screen_job(&h, "newsletter", "Prepare the January newsletter", false);
+        let (second, _) = screen_job(&h, "market", "Make a market plan", false);
+        h.host.wake_messages(&h.binding);
+        // load-bound: observe both completed handoffs before handing back the drafts.
+        assert!(h.host.wait_for_completed(2, std::time::Duration::from_secs(30)));
+        every_worker_observed_ending(&h);
+        let root = h.state.join("review-watch");
+        let locks = root.join("locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        let pid = std::process::id();
+        let ProcessStart::Running(start) = process_start(pid) else { panic!("no process identity") };
+        let session = "work-session-one";
+        let [writer, _] = [("writer", &first), ("planner", &second)].map(|(name, job)| {
+            assignment::advance(&h.state, "depot", "thread-one", &job.id, AssignmentState::Running, "Writing").unwrap();
+            let path = job_receipt(&h, name, &job.obligation_id, 1);
+            let mut row: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            row["name"] = name.into();
+            row["workspace_ref"] = format!("{session}--{name}").into();
+            row["end_observation"] = json!({"signal":"SubagentStop"});
+            std::fs::write(&path, row.to_string()).unwrap();
+            path
+        });
+        let check = |expected: &[&str]| {
+            let rows = assignment::read_all(&h.state, "depot", "thread-one").unwrap();
+            let display = h.host.assignment_activity(&rows);
+            let running: Vec<_> = rows.iter().zip(&display)
+                .filter(|(_, d)| d.state == Some(AssignmentState::Running) && d.working_since.is_some())
+                .map(|(job, _)| job.id.as_str()).collect();
+            assert_eq!((running.as_slice(), h.host.background_work().running), (expected, expected.len()));
+            assert_eq!(display, assignment_activity::read(&scope, &rows));
+        };
+        // The receipt alone and a stale review lock are both idle.
+        let lock = |name: &str, stamp: &str| {
+            std::fs::write(locks.join(format!("{name}.lock")), json!({
+                // A revision keeps the original work key but names the current writer.
+                "work":format!("teammate:{session}--original-{name}"), "session":session, "name":name,
+                "pid":pid, "pid_start":stamp
+            }).to_string()).unwrap();
+        };
+        lock("writer", "different process");
+        check(&[]);
+        lock("writer", &start);
+        // Renewing the account clears the prior provider's input. The independent
+        // review remains active in the app until the review process finishes.
+        h.host.note_back_end(&h.binding, None);
+        check(&[&first.id]);
+        lock("planner", &start);
+        check(&[&first.id, &second.id]);
+        assignment::record_user_stop(&h.state, "depot", "thread-one", &second.id).unwrap();
+        check(&[&first.id]);
+        std::fs::remove_file(locks.join("writer.lock")).unwrap();
+        check(&[]);
+
+        // The app's review monitor has collected the verdict. The worker's own monitor
+        // has not seen it yet, then Stu takes its notice and delivers the file.
+        let now = crate::util::now_millis() as f64 / 1000.0;
+        let monitor = h.state.join("stall-watch").join(session);
+        std::fs::create_dir_all(&monitor).unwrap();
+        std::fs::write(root.join("attempts.jsonl"), json!({"session":session,"name":"writer","work":"teammate:work-session-one--original",
+            "trigger":"handover","outcome":"verdict","ended_at":now}).to_string()).unwrap();
+        let looked = |at: f64| std::fs::write(monitor.join("monitor.json"),
+            json!({"session":session,"pid":pid,"last_look":at}).to_string()).unwrap();
+        looked(now - 1.0);
+        check(&[&first.id]);
+        let backend = h.host.backend("thread-one").unwrap();
+        let notice = crate::session_tools::Message { bridge:None, handoff:false, from:"stall-watch".into(),
+            text:"STALL-WATCH\n  [DUE] writer: automatic independent review passed".into(), instruction:None, work:None };
+        crate::session_tools::observe_stall(&scope, &notice.text).unwrap();
+        looked(now);
+        check(&[&first.id]);
+        let through = std::fs::metadata(crate::session_tools::inbox(&scope, "stu").unwrap()).unwrap().len();
+        let cause = h.host.message_cause(&scope, &notice, "peer:1").unwrap();
+        h.host.set_assignment_turn(&h.binding, &mut backend.inner.lock().unwrap(), Some(AssignmentTurn {
+            session:session.into(), started_at:crate::util::now_millis(), cause,
+        }));
+        crate::session_tools::acknowledge(&scope, "stu", through).unwrap();
+        check(&[&first.id]);
+        let mut landed: serde_json::Value = serde_json::from_slice(&std::fs::read(&writer).unwrap()).unwrap();
+        landed["status"] = "integrated".into();
+        landed["workspace_disposition"] = json!({"kind":"landed"});
+        landed["integration"] = json!({"verified":true});
+        std::fs::write(writer, landed.to_string()).unwrap();
+        check(&[&first.id]);
+        h.host.set_assignment_turn(&h.binding, &mut backend.inner.lock().unwrap(), None);
+        check(&[]);
+        assert_eq!(gate(&h), (crate::work_gate::Liveness::Clear, None));
+        assignment::advance(&h.state, "depot", "thread-one", &first.id, AssignmentState::Settled, "Saved").unwrap();
+        check(&[]);
+        h.host.shutdown();
+        std::fs::remove_dir_all(h.root).unwrap();
+    }
+
+
+    #[test]
+    fn the_owners_decision_leaves_the_job_idle_and_the_answer_reaches_stu_once() {
+        use crate::questions::{AnswerRequest, AskScope, OptionInput, QuestionInput, Store};
+        use serde_json::json;
+        let h = harness(0);
+        let (draft, scope) = screen_job(&h, "offer", "Prepare the weekend offer", false);
+        h.host.wake_messages(&h.binding);
+        // load-bound: only read the draft after Stu has received the handoff.
+        assert!(h.host.wait_for_completed(1, std::time::Duration::from_secs(30)));
+        every_worker_observed_ending(&h);
+        assignment::advance(&h.state, "depot", "thread-one", &draft.id, AssignmentState::Running, "Writing").unwrap();
+        let writer = job_receipt(&h, "writer", &draft.obligation_id, 1);
+        let mut row: serde_json::Value = serde_json::from_slice(&std::fs::read(&writer).unwrap()).unwrap();
+        let session = "work-session-one";
+        let key = "work-session-one--writer";
+        row["name"] = "writer".into();
+        row["workspace_ref"] = key.into();
+        std::fs::write(&writer, row.to_string()).unwrap();
+        let agents = h.state.join("workspaces").join(writer.parent().unwrap().file_name().unwrap()).join("agents");
+        let monitor = h.state.join("review-watch");
+        std::fs::create_dir_all(monitor.join("sessions/app")).unwrap();
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(monitor.join("host-child-app.json"), json!({"mode":"app","pid":std::process::id()}).to_string()).unwrap();
+        let handover = |at: f64, head: &str| {
+            std::fs::write(monitor.join("sessions/app/told.json"), json!({"last_look":at-1.0}).to_string()).unwrap();
+            std::fs::write(agents.join(format!("{key}.json")), json!({
+                "key":key, "session_id":session, "end":{"at":at,"signal":"SubagentStop"},
+                "workspaces":[{"kind":"cc","start":"base","proof_report":{"head":head}}]
+            }).to_string()).unwrap();
+        };
+        let visible = || {
+            let rows = [job(&h, &draft.id)];
+            let shown = h.host.assignment_activity(&rows);
+            assert_eq!(shown, assignment_activity::read(&scope, &rows));
+            assert_eq!(h.host.background_work().running, usize::from(shown[0].working_since.is_some()));
+            shown[0].working_since.is_some()
+        };
+        let now = crate::util::now_millis() as f64 / 1000.0;
+        handover(now, "base");
+        assert!(!visible(), "no draft to review");
+        // The earlier verdict belongs to a different writer of the same draft.
+        std::fs::write(monitor.join("attempts.jsonl"), json!({"session":session,"name":"original",
+            "work":"teammate:work-session-one--original","trigger":"handover","outcome":"verdict","ended_at":now-600.0
+        }).to_string()).unwrap();
+        handover(now, "new-draft");
+        assert!(visible(), "a draft is in transit to the first review scan");
+        let store = Store::new(&h.state);
+        let question = store.ask(&AskScope {
+            root:h.state.clone(), entity_id:scope.entity_id.clone(), thread_id:scope.thread_id.clone(),
+            session_id:session.into(), asker:"stu".into(), obligation_id:Some(draft.obligation_id.clone()),
+            turn_id:"offer".into(), engine:None, entity_root:None, app_run:None,
+        }, vec![QuestionInput {
+            text:"Which departure should the offer include?".into(),
+            options:vec![
+                OptionInput {label:"Saturday morning".into(), description:"More time for sightseeing.".into()},
+                OptionInput {label:"Friday evening".into(), description:"An extra night at the hotel.".into()},
+            ],
+            multiple:false, free_answer:true, recommended:Some(0),
+        }]).unwrap().remove(0);
+        assert!(!visible(), "a decision belongs to the owner");
+        // Advance the age of the same handover by ten minutes without a real sleep.
+        handover(now - 600.0, "new-draft");
+        assert!(!visible());
+        assert_eq!(gate(&h), (crate::work_gate::Liveness::Clear, None));
+        assert!(job(&h, &draft.id).user_stop_requested_at_ms.is_none());
+        store.answer("depot", "thread-one", AnswerRequest {
+            question_id:question.id, client_id:"departure".into(), option_ids:vec![question.options[0].id.clone()],
+            text:String::new(), expected_revision:None,
+        }, "click", "mac").unwrap();
+        assert!(!visible(), "a stale review scan cannot be revived by the answer");
+        h.host.deliver_team_answers(&|_| Some(h.binding.clone()));
+        // load-bound: check the saved answer on completion of its provider turn.
+        assert!(h.host.wait_for_completed(2, std::time::Duration::from_secs(30)));
+        assert_eq!(handed_over(&h, "Saturday morning"), 1);
+        assert!(!visible());
+        h.host.shutdown();
+        std::fs::remove_dir_all(h.root).unwrap();
+    }
+
+    #[test]
     fn answering_a_team_question_shows_only_its_assignment_while_stu_works() {
         use std::sync::mpsc::{self, Receiver, Sender};
         use std::time::Duration;
@@ -8510,5 +8799,96 @@ done
         assert_eq!(all[1]["previous_delivery_attempt"]["session_id"], "work-session-one",
             "a redelivery read as a fresh order: {:?}", all[1]);
         std::fs::remove_dir_all(&h.root).unwrap();
+    }
+
+    mod live_team_reload {
+        use super::*;
+        use crate::steering::InputOutcome;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        type Observation = (Box<dyn FnOnce() + Send>, Box<dyn FnOnce(InputOutcome) + Send>);
+        struct Live(mpsc::Sender<Observation>);
+        impl TurnCancel for Live {
+            fn cancel(&self) -> bool { false }
+            fn send_observed_input(&self, _: &str, _: &str, started: Option<Box<dyn FnOnce() + Send>>,
+                completed: Box<dyn FnOnce(InputOutcome) + Send>) -> Result<bool, String> {
+                self.0.send((started.expect("a fresh handoff is attributable"), completed)).unwrap();
+                Ok(true)
+            }
+        }
+        type Turns = mpsc::Sender<(String, mpsc::Sender<()>)>;
+        struct Team(Arc<AtomicUsize>, Turns, Arc<dyn TurnCancel>);
+        impl LeaseFactory for Team {
+            fn spawn(&self) -> Result<Box<dyn Cognition>, CognitionError> { unreachable!() }
+            fn spawn_work(&self, _: &ThreadBinding) -> Result<Box<dyn Cognition>, CognitionError> {
+                Ok(Box::new(Team(self.0.clone(), self.1.clone(), self.2.clone())))
+            }
+            fn team_digest(&self) -> Option<String> { Some(self.0.load(Ordering::SeqCst).to_string()) }
+        }
+        impl Cognition for Team {
+            fn session_id(&self) -> &str { "work-session-one" }
+            fn cancel_handle(&self) -> Option<Arc<dyn TurnCancel>> { Some(self.2.clone()) }
+            fn refresh_team(&mut self) -> Result<bool, CognitionError> { Ok(true) }
+            fn prompt(&mut self, _: &str, _: &mut dyn FnMut(TurnItem)) -> Result<String, CognitionError> { unreachable!() }
+            fn enqueue_prompt(&mut self, prompt: &str, _: Box<dyn FnOnce() -> Result<(), String> + Send>)
+                -> Result<crate::cognition::PendingReply, CognitionError> {
+                let (entered, prompt) = (self.1.clone(), prompt.to_owned());
+                Ok(crate::cognition::PendingReply::new(move |_| {
+                    let (release, wait) = mpsc::channel();
+                    entered.send((prompt, release)).unwrap();
+                    // load-bound: the test releases each actual provider turn after reading the display.
+                    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                    Ok("end_turn".into())
+                }))
+            }
+        }
+        /// Stu works on job A. The user's second job B reaches him live, he hires a teammate for B
+        /// and the team reloads. `folded`: B ran inside A's turn; otherwise as its own turn after it.
+        fn second_job_through_reload(folded: bool) {
+            let h = harness(0);
+            let digest = Arc::new(AtomicUsize::new(0));
+            let (entered, turns) = mpsc::channel();
+            let (sent, observed) = mpsc::channel();
+            let host = WorkHost::new(&h.state, Box::new(Team(digest.clone(), entered, Arc::new(Live(sent)))), Arc::new(SilentNotifier));
+            let (a, scope) = screen_job(&h, "tours", "Write up the summer tours", false);
+            host.wake_messages(&h.binding);
+            // load-bound: hang guards only. Every assertion reads the admitted turn or reload.
+            let (_, release_a) = turns.recv_timeout(Duration::from_secs(30)).unwrap();
+            let (b, _) = screen_job(&h, "plan", "Make a market plan", false);
+            host.wake_messages(&h.binding);
+            let (started, finished) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+            let sample = || {
+                let rows = [&a.id, &b.id].map(|id| assignment::read(&h.state, "depot", "thread-one", id).unwrap());
+                let shown = host.assignment_activity(&rows);
+                assert_eq!(shown, assignment_activity::read(&scope, &rows));
+                (shown[1], host.background_work().running)
+            };
+            let before;
+            if folded {
+                started();
+                before = sample();
+                digest.store(1, Ordering::SeqCst);
+                finished(InputOutcome { result: Ok("end_turn".into()), report_failure: false });
+                release_a.send(()).unwrap();
+            } else {
+                release_a.send(()).unwrap();
+                assert!(host.wait_for_completed(1, Duration::from_secs(30)));
+                started();
+                before = sample();
+                digest.store(1, Ordering::SeqCst);
+                finished(InputOutcome { result: Ok("end_turn".into()), report_failure: true });
+            }
+            let (prompt, release) = turns.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert!(prompt.contains("team_reloaded"), "{prompt}");
+            let during = sample();
+            release.send(()).unwrap();
+            host.shutdown();
+            std::fs::remove_dir_all(&h.root).unwrap();
+            assert_eq!(before.0.state, Some(AssignmentState::Running));
+            assert_eq!(before, during, "job B vanished during the reload");
+            assert_eq!(during.1, if folded { 2 } else { 1 });
+        }
+        #[test] fn second_job_folded_keeps_showing_through_its_team_reload() { second_job_through_reload(true); }
+        #[test] fn second_job_own_turn_keeps_showing_through_its_team_reload() { second_job_through_reload(false); }
     }
 }

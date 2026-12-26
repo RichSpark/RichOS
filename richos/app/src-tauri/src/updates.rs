@@ -2023,6 +2023,106 @@ mod tests {
         assert_eq!(asked, [local]);
     }
 
+    /// Quit while Stu is starting one job, then while a second chat has a job too.
+    /// Hold the provider at startup so the real host is processing the same work we count.
+    #[test]
+    fn quit_and_update_count_each_assignment_once_while_stu_works() {
+        use richos_core::assignment::{self, Registration};
+        use richos_core::cognition::{Cognition, CognitionError, LeaseFactory, MockLeaseFactory};
+        use richos_core::entity::{EntityId, ThreadBinding};
+        use richos_core::{session_tools, status_tools::StatusToolScope, work_host};
+        use richos_core::ledger::{Ledger, Source};
+        use sha2::Digest;
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        struct Starting(mpsc::Sender<mpsc::Sender<()>>);
+        impl LeaseFactory for Starting {
+            fn spawn(&self) -> Result<Box<dyn Cognition>, CognitionError> {
+                unreachable!()
+            }
+
+            fn spawn_work(&self, _: &ThreadBinding) -> Result<Box<dyn Cognition>, CognitionError> {
+                let (release, wait) = mpsc::channel();
+                self.0.send(release).unwrap();
+                // load-bound: hang guard only. The test releases the provider after reading both counts.
+                wait.recv_timeout(Duration::from_secs(30)).expect("test did not finish reading the gates");
+                MockLeaseFactory::new(vec!["Done"]).spawn()
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("engine-state");
+        std::fs::create_dir_all(&state).unwrap();
+        let (started, starting) = mpsc::channel();
+        let work = work_host::WorkHost::new(&state, Box::new(Starting(started)), Arc::new(work_host::SilentNotifier));
+        let control = richos_core::steering::TurnControl::detached();
+        let mut ledger = Ledger::open(root.path().join("conversation-ledger.jsonl")).unwrap();
+        let mut releases = Vec::new();
+        let mut readings = Vec::new();
+        for (n, title) in [(1, "Prepare the release notes"), (2, "Check the install guide")] {
+            let thread = ledger.create_thread(title, &EntityId::parse("depot").unwrap()).unwrap();
+            let binding = ledger.thread_binding(&thread).unwrap();
+            let turn = ledger.record_prompt_received(&binding, title, Source::Text).unwrap();
+            let scope = StatusToolScope { version: 1, state_root: state.clone(), entity_id: "depot".into(), thread_id: thread.clone() };
+            let job = Registration {
+                entity_id: scope.entity_id.clone(), thread_id: thread.clone(), obligation_id: format!("obligation-{n}"),
+                instruction_ledger_ref: format!("ledger:{thread}:{turn}"),
+                instruction_sha256: format!("{:x}", sha2::Sha256::digest(title.as_bytes())),
+                title: title.into(), repositories: vec![], needs_screen: false,
+            };
+            assignment::register(&state, &job).unwrap();
+            let path = state.join(&thread);
+            session_tools::bind(&path, &scope, "front-desk", "rich", Some(richos_core::ecs::UserInstruction {
+                ledger_ref: job.instruction_ledger_ref, sha256: job.instruction_sha256, text: Some(title.into()),
+            })).unwrap();
+            session_tools::delegate(&path, &scope, serde_json::json!({"text":title})).unwrap();
+            work.wake_messages(&binding);
+            // load-bound: hang guard only. The provider signals startup before we read either count.
+            releases.push(starting.recv_timeout(Duration::from_secs(10)).expect("Stu never took the job"));
+            assert!(work.peer_work_pending());
+            let update = verdict_from(&control, Liveness::Clear, &state, &work, None);
+            let quit = crate::registered_from(&work, &control, &|_| false);
+            assert!(update.busy && quit.anything());
+            assert_eq!(work.open_assignments().unwrap().len(), n);
+            readings.push((update.reason.unwrap(), quit.running, crate::lifecycle::quit_question(&quit)));
+        }
+        for release in releases { release.send(()).unwrap(); }
+        work.shutdown();
+        assert_eq!(readings[0].0, "1 assignment is still running in the background.");
+        assert_eq!(readings[1].0, "2 assignments are still running in the background.");
+        assert_eq!([readings[0].1, readings[1].1], [1, 2], "{readings:?}");
+        assert!(readings[0].2.starts_with("You have 1 assignment still running in the background"));
+        assert!(readings[1].2.starts_with("You have 2 assignments still running in the background"));
+    }
+
+    #[test]
+    fn quitting_during_a_reply_still_asks_without_inventing_an_assignment() {
+        let root = tempfile::tempdir().unwrap();
+        let work = richos_core::work_host::WorkHost::new(root.path(),
+            Box::new(richos_core::cognition::MockLeaseFactory::new(vec![])),
+            std::sync::Arc::new(richos_core::work_host::SilentNotifier));
+        let control = richos_core::steering::TurnControl::detached();
+        control.for_thread("trip").begin_turn(richos_core::steering::ActiveTurn {
+            thread_id: "trip".into(), turn_id: "turn-1".into(), entity_id: None, started_at: Some(1),
+        });
+        let quit = crate::registered_from(&work, &control, &|_| false);
+        assert!(quit.anything());
+        assert_eq!(quit.running, 0);
+        assert!(crate::lifecycle::quit_question(&quit).starts_with("You have a reply in progress."));
+        // While waiting for the file, the user asks a question in another chat.
+        richos_core::assignment::register(root.path(), &richos_core::assignment::Registration {
+            entity_id: "depot".into(), thread_id: "newsletter".into(), obligation_id: "obligation-1".into(),
+            instruction_ledger_ref: "ledger:newsletter:turn-1".into(), instruction_sha256: "1".repeat(64),
+            title: "Write the newsletter".into(), repositories: vec![], needs_screen: false,
+        }).unwrap();
+        let both = crate::registered_from(&work, &control, &|_| false);
+        assert_eq!(both.running, 1);
+        let question = crate::lifecycle::quit_question(&both);
+        assert!(question.starts_with("You have 1 assignment still running in the background, and a reply in progress."), "{question}");
+        work.shutdown();
+    }
+
     /// **The update gate and the quit question, end to end, over an idle open record** (Tom's
     /// review of P0, follow-up 3: the P0 tests call `background_work()` directly, and nothing
     /// drove the gate or `registered_work` through the shell's own composition). A real work host

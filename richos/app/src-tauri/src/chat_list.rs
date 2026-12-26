@@ -2,6 +2,7 @@
 use crate::{AppState, NavigationTree, ThreadRow};
 use richos_core::{
     assignment::{self, AssignmentState, NoticeKind},
+    git_name,
     ledger::{AttentionTier, GroupedThreadHistory, Source, Turn, TurnState},
     questions::{Question, State},
     quota::{self, holds::Hold},
@@ -74,6 +75,22 @@ fn earliest(slot: &mut Option<u64>, at: u64) {
 /// the `cut-off-by-app-end` interruption): nothing runs until he writes there.
 const CUT_OFF_DETAIL: &str = "Continues when you write";
 
+// The first save has one card for the whole app, stored outside the team question store.
+// Read it once per snapshot. The ask remains on disk after either answer.
+fn open_git_name(root: &std::path::Path) -> Option<git_name::Asked> {
+    git_name::asked(root).filter(|_| git_name::choice(root).is_none())
+}
+
+impl Facts {
+    fn include_first_save(&mut self, asked: Option<&git_name::Asked>, entity: &str, thread: &str) {
+        if let Some(card) = asked.filter(|a| a.entity_id == entity && a.thread_id == thread) {
+            self.question_count += 1;
+            earliest(&mut self.waiting_since, card.at_ms);
+            latest(&mut self.question_at, card.at_ms);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn facts(
     turns: &[&Turn],
@@ -82,6 +99,7 @@ fn facts(
     gate: &richos_core::turn_gate::TurnGate,
     row: &ThreadRow,
     questions: &[Question],
+    first_save: Option<&git_name::Asked>,
     holds: &[Hold],
     reset: Option<(u64, &'static str)>,
 ) -> Facts {
@@ -161,6 +179,7 @@ fn facts(
             latest(&mut result.input_at, answer.at);
         }
     }
+    result.include_first_save(first_save, entity, &row.id);
     if let Ok(scan) = assignment::scan_all(state_root, entity, &row.id) {
         let activities = work.assignment_activity(&scan.rows);
         for (job, activity) in scan.rows.into_iter().zip(activities) {
@@ -238,18 +257,17 @@ fn facts(
     result.detail = if cut_off {
         Some(CUT_OFF_DETAIL.to_owned())
     } else if result.waiting_since.is_some() {
-        questions
+        let front_desk = questions
             .iter()
             .find(|q| q.state == State::Open && &q.entity_id == entity)
-            .map(|q| {
-                if q.asker == "front_desk" {
-                    "Asked by Rich"
-                } else {
-                    "Asked by the team"
-                }
-                .to_owned()
-            })
-            .or_else(|| Some("Assignment blocked".into()))
+            .is_some_and(|q| q.asker == "front_desk");
+        Some(if front_desk {
+            "Asked by Rich"
+        } else if result.question_count > 0 {
+            "Asked by the team"
+        } else {
+            "Assignment blocked"
+        }.to_owned())
     } else if result.stopped_at.is_some() {
         stop_detail.filter(|s| !s.is_empty())
     } else if result.paused {
@@ -300,6 +318,7 @@ pub(crate) fn snapshot(state: &AppState, history: &GroupedThreadHistory<'_>, tre
     let now = now_millis();
     let state_root = state.data_dir.join("engine-state");
     let mut questions: HashMap<String, Vec<Question>> = HashMap::new();
+    let first_save = open_git_name(&state_root);
     let question_records = crate::question_host::store(state).all();
     let question_unavailable = question_records.is_err();
     if let Ok(all) = question_records {
@@ -329,6 +348,7 @@ pub(crate) fn snapshot(state: &AppState, history: &GroupedThreadHistory<'_>, tre
                 &state.turn_gate,
                 row,
                 questions.get(&row.id).map_or(&[], Vec::as_slice),
+                first_save.as_ref(),
                 holds.get(&row.id).map_or(&[], Vec::as_slice),
                 reset,
             )
@@ -569,6 +589,7 @@ pub(crate) fn watch(app: AppHandle) {
         "rich://work-notice",
         "rich://assignment-activity-changed",
         "rich://question-upserted",
+        "rich://git-name",
         "rich://chat-list-clock-changed",
         "rich://fable-quota-switch",
     ] {
@@ -680,6 +701,36 @@ pub(crate) fn recent_diagnostics() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_save_needs_the_owner_only_in_the_asking_chat_until_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let row = |entity: &str, thread: &str| {
+            let mut facts = Facts {
+                working_since: Some(100),
+                ..Facts::default()
+            };
+            facts.include_first_save(open_git_name(root).as_ref(), entity, thread);
+            facts
+        };
+        git_name::ask(root, &git_name::Asked {
+            entity_id: "travel".into(),
+            thread_id: "tours".into(),
+            folder: None,
+            at_ms: 200,
+        }).unwrap();
+        let waiting = row("travel", "tours");
+        assert_eq!(waiting.question_count, 1);
+        assert_eq!((waiting.waiting_since, waiting.question_at), (Some(200), Some(200)));
+        assert_eq!(row("travel", "guide").question_count, 0);
+        assert_eq!(row("other", "tours").question_count, 0);
+        git_name::use_richos(root).unwrap();
+        let answered = row("travel", "tours");
+        assert_eq!(answered.question_count, 0);
+        assert_eq!((answered.waiting_since, answered.question_at), (None, None));
+        assert_eq!(answered.working_since, Some(100));
+    }
 
     #[test]
     fn later_returns_once_at_its_time_and_background_completion_does_not_wake_it() {
