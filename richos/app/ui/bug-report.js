@@ -559,6 +559,7 @@ window.RichBug = (function () {
 
   /// **THE USER'S WORDS**: the answer to Rich's question, or a change to the report.
   function say(f, text, spoken) {
+    finalSpeechFor = null;
     if (f.step === "ask") {
       if (f.neverMind) { f.neverMind.remove(); f.neverMind = null; }
       userSays(f, text, spoken);
@@ -1621,6 +1622,7 @@ window.RichBug = (function () {
     return quiet;
   }
   function hideDock() {
+    finalSpeechFor = null;
     $("bugdock").hidden = true;
     document.body.classList.remove("bug-dock-open");
     setDockVoice(false);
@@ -1651,16 +1653,11 @@ window.RichBug = (function () {
   /// While a report waits on the user's words, what they SAY goes to it rather than to Rich's
   /// conversation. The shell holds the spoken words back from the spine while this is on.
   var voiceHeld = false;
-  /// **Whether what the user says now is the report's.** The ONE condition both the shell's hold
-  /// (`syncVoiceHold`) and the report's taking of a transcript (`takeSpoken`) follow: a report
-  /// waiting on words, with the panel's own talk button on. Conversation voice mode is Rich's
-  /// conversation's, never the report's (fourth review finding 3: two conditions drifted apart
-  /// once, and the shell dropped every spoken turn in another conversation).
+  // Stop closes the microphone before recognition necessarily finishes. Only the report
+  // that was waiting when the user pressed Stop may still take one final answer.
+  var finalSpeechFor = null;
   function waitsForWords(f) {
     return !!(f && TAKES_WORDS.indexOf(f.step) !== -1);
-  }
-  function takesSpeech(f) {
-    return waitsForWords(f) && dockVoice;
   }
   /// **THE PANEL'S MICROPHONE IS ON ONLY WHILE THE REPORT WAITS FOR THE USER'S WORDS** (reviews
   /// rv-20261010T180327Z-f29db708-24e0 finding 2, rv-20261010T180313Z-f29db708-733e finding 3): at
@@ -1674,8 +1671,10 @@ window.RichBug = (function () {
   var holdChange = null;
   function syncVoiceHold() {
     var f = liveFlow();
-    if (dockVoice && !waitsForWords(f)) return setDockVoice(false);
-    var want = takesSpeech(f) || !!micStopping;
+    var waiting = waitsForWords(f);
+    if (!waiting || f !== finalSpeechFor) finalSpeechFor = null;
+    if (dockVoice && !waiting) return setDockVoice(false);
+    var want = dockVoice || !!micStopping;
     if (want === voiceHeld || !bridge) return holdChange;
     voiceHeld = want;
     holdChange = bridge.invoke("bug_report_voice", { on: want }).catch(function () {});
@@ -1757,7 +1756,7 @@ window.RichBug = (function () {
   /// A recognized utterance. True when it was the bug report's.
   function takeSpoken(text) {
     var f = liveFlow();
-    if (!takesSpeech(f)) return false;
+    if ($("bugdock").hidden || !waitsForWords(f) || (!dockVoice && f !== finalSpeechFor)) return false;
     say(f, text, true);
     return true;
   }
@@ -1828,7 +1827,10 @@ window.RichBug = (function () {
     // off path (rv-20261010T161328Z-06066849-659f). The talk button also does it as it turns on
     // (`setDockVoice`), since WebKit does not focus a button that is clicked.
     $("bugdock").addEventListener("focusin", function (e) { quietOtherInputs(e.target); });
-    $("bugdock-talk").addEventListener("click", function () { setDockVoice(!dockVoice); });
+    $("bugdock-talk").addEventListener("click", function () {
+      finalSpeechFor = dockVoice ? liveFlow() : null;
+      setDockVoice(!dockVoice);
+    });
     document.addEventListener("mouseover", function (e) { var s = e.target.closest && e.target.closest(".bug-sub"); if (s) showSubTip(s); });
     document.addEventListener("mouseout", function (e) { if (e.target.closest && e.target.closest(".bug-sub")) hideSubTip(); });
     document.addEventListener("focusin", function (e) { if (e.target.classList && e.target.classList.contains("bug-sub")) showSubTip(e.target); });
