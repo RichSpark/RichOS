@@ -247,7 +247,10 @@ class PlaceWalk(first.FirstMessageWalk):
         if not self.until(self.new_open):
             raise StepFailed('no new chat in %s: %r is open' % (company, self.heading()))
         if self.box():
-            guest(self.vm, '{0}0 --cmd --char 61 >/dev/null; {0}51 --char 08 >/dev/null'.format(first.HID))
+            # A forced Unicode 'a' can type a letter instead of invoking Select All.
+            guest(self.vm, '{0}0 --cmd >/dev/null && {0}51 --char 08 >/dev/null'.format(first.HID))
+        if not self.until(lambda: self.box() == ''):
+            raise StepFailed('the new chat in %s did not show an empty message box' % company)
 
     def got(self, text, since):
         """The company and the chat TEXT was received in, each time it was received."""

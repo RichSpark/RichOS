@@ -5,6 +5,7 @@ import importlib.util
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
@@ -26,6 +27,24 @@ from PIL import Image  # noqa: E402
 import tempfile  # noqa: E402
 
 files, places, drags = load('attached-files-walk'), load('place-and-text-walk'), load('chat-drop-walk')
+# Exercise the actual new-chat precondition without posting keys or touching a VM.
+walk = Mock(vm='guest')
+walk.until.side_effect = lambda test: test()
+walk.box.side_effect = ['previous words', '']
+with patch.object(places, 'guest') as key:
+    places.PlaceWalk.new_in(walk, 'Acme')
+    command = key.call_args.args[1]
+    check('Select All uses the shortcut before Delete', '0 --cmd >/dev/null && ' in command and '51 --char 08' in command)
+for remaining in ('previous words', None):
+    walk.box.side_effect = ['previous words', remaining]
+    with patch.object(places, 'guest'):
+        try:
+            places.PlaceWalk.new_in(walk, 'Acme')
+        except places.StepFailed as exc:
+            refused = 'empty message box' in str(exc)
+        else:
+            refused = False
+        check('a fresh send stops when the box reads %r' % remaining, refused)
 check('a path and the block of files are found, a name and a size are not', files.leaks(['Brief.txt, 1 KB', 'see /Users/admin/Desktop/a.txt', '- x (text/plain, 12 bytes)']) ==
       ['- x (text/plain, 12 bytes)', 'see /Users/admin/Desktop/a.txt'])
 stayed = [('a', 0), ('b', 900), ('c', 890)]
