@@ -70,6 +70,10 @@ back after a command: when it is not offered within a minute, what RichOS says i
 with "Quit and stop the work" and opened again, and then the update must be offered and taken:
   cards     that old message shows its files as cards, without a path, and a click on the text file's card opens it
 
+--offer-only VERSION asks one thing: does a build hold its update back after a command? There is no newer build than the candidate, so
+--bundle, --from-sha and --from-sha256 are the candidate's own and its own archive is offered to it as VERSION, which must be a
+newer one. The walk ends with `ready`, as --files command does it: the update must be offered. Nothing is downloaded.
+
 --microphone runs one more step after `engine`. The guest gets a sound output that is also an input
 before the previous build is opened as a user has it, and its answers are forgotten each time:
   microphone  the candidate started by the update asks for no microphone by itself; RichScribe turned on:
@@ -107,6 +111,7 @@ from PIL import Image
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_model  # noqa: E402
+import walk_receipts  # noqa: E402
 import microphone_question  # noqa: E402
 import richmeet_end  # noqa: E402
 from relaunch import guest, quit_app, relaunch  # noqa: E402
@@ -191,7 +196,7 @@ def reply_to(rows, words, after_ms, thread=None, not_threads=()):
     where = conversation.thread_of(rows, tid)
     if not where or (thread and where != thread) or where in not_threads:
         raise StepFailed('%r went to conversation %s, not to %s' % (words, where, thread or 'a new one'))
-    return {**turn_record(rows, tid), 'thread': where, 'refs': ledger_refs(rows, tid)}
+    return {**turn_record(rows, tid), 'turn': tid, 'thread': where, 'refs': ledger_refs(rows, tid)}
 
 
 def ledger_refs(rows, tid):
@@ -333,7 +338,7 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
         if got['state'] != 'completed' or not got['reply'].strip():
             raise StepFailed('%r was not answered: %s' % (words, got['state']))
         self.thread, self.new = got['thread'], False
-        return {'asked': words, 'reply': got['reply'], 'conversation': got['thread'], 'sent_at_ms': sent,
+        return {'asked': words, 'turn': got['turn'], 'reply': got['reply'], 'conversation': got['thread'], 'sent_at_ms': sent,
                 'refs': sorted(got['refs'])}
 
     def processes(self, name):
@@ -360,7 +365,8 @@ done
         started = relaunch(self.vm, None, {'RICHOS_ENGINE_DIR': ''})  # its own installed engine, as in open_app
         self.r.facts.update({'log': started['log'], 'pid_before': started['pid']})
         self.go_in()
-        self.kept_thread = self.thread
+        # Before the first question the only conversation is the one RichOS made with the company.
+        self.kept_thread = self.thread or next(r['thread_id'] for r in self.ledger_rows() if r.get('event') == 'ThreadCreated')
         self.open_kept()
         self.title = None  # RichOS names it after the first answer
 
@@ -495,10 +501,14 @@ done
             return self.r.ready()
         self.new_conversation()
         row = self.ask('Run the command "date" in your shell and tell me the year it says. One short sentence.', 'command-answered')
+        self.pull_projects()
+        proof = walk_receipts.date_receipt(self.ledger_rows(), row['turn'], self.out / 'native-projects')
+        if not proof:
+            raise StepFailed('No successful date command recorded for the update check')
         time.sleep(20)
         left = guest(self.vm, 'ps -axww -o etime=,command= | grep "[f]smonitor--daemon run" | sed -E "s/ -c .*(fsmonitor--daemon run)/ ... \\1/" || true').splitlines()
         print('ready: Rich said %r; still there: %s' % (row['reply'], left), flush=True)
-        within, row = self.r.a.within, {'command': row['reply'], 'still_there': left}
+        within, row = self.r.a.within, {'command': row['reply'], 'date_receipt': proof, 'still_there': left}
         self.r.a.within = 240 if self.a.files == 'command' else 60
         try:
             return {**self.r.ready(), **row}
@@ -860,6 +870,7 @@ def main():
     p.add_argument('--call-now', metavar='GUEST', help='after a reopen, a call right now with GUEST in a new conversation, then canceled')
     p.add_argument('--call-kept', metavar='GUEST', help='a scheduled call with GUEST made in the previous build and renamed right after the update')
     p.add_argument('--files', choices=('read', 'command', 'way-out'), help='files sent in the previous build, looked at after the update, see above')
+    p.add_argument('--offer-only', metavar='VERSION', help="the candidate's own archive offered to itself as VERSION after a command, see above")
     p.add_argument('--microphone', action='store_true', help="macOS's microphone question before and after the update, see above")
     p.add_argument('--short', action='store_true',
                    help='leave out the video calls nobody named: RichMeet is then NOT CHECKED and a good run exits 3')
@@ -876,6 +887,10 @@ def main():
         p.error(str(exc))
     a.update_version, a.next_sha256 = a.built['version'], a.built['engine_sha256']
     a.from_sha256, a.expect_sha = a.from_sha256.lower(), a.from_sha
+    if a.offer_only:
+        if not a.built['build_commit'].startswith(a.from_sha):
+            p.error('--offer-only is for the candidate itself: --from-sha must be its build commit ' + a.built['build_commit'])
+        a.update_version, a.files, a.short = a.offer_only, 'command', True
     if a.from_sha256 == a.next_sha256:
         print('both builds carry the same engine: the engine step only shows that it is still the installed one', flush=True)
     ask_for_calls(a)
@@ -884,7 +899,7 @@ def main():
     ok = True
     richmeet_end.stoppable(a.vm)
     try:
-        for step in [s for s in STEPS if s not in ('microphone', 'call_now', 'call_kept', 'cards') or getattr(a, s if s != 'cards' else 'files')]:
+        for step in STEPS[:STEPS.index('ready') + 1] if a.offer_only else [s for s in STEPS if s not in ('microphone', 'call_now', 'call_kept', 'cards') or getattr(a, s if s != 'cards' else 'files')]:
             began, row = time.monotonic(), {'step': step}
             try:
                 if step == 'richmeet' and a.short:
@@ -916,7 +931,7 @@ def main():
                 (a.out / 'app.log').write_text(walk.current_log() + '\n')
             except ERRORS:
                 pass
-            if not (a.out / 'native-projects').exists():
+            if a.files in ('command', 'way-out') or not (a.out / 'native-projects').exists():
                 walk.pull_projects()
             if a.model:
                 found, why = app_model.problem(a.out / 'native-projects', a.model)

@@ -1071,7 +1071,8 @@ window.RichSettings = (function () {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () {
       t.classList.add("is-leaving");
-      setTimeout(function () {
+      // A drop can renew the drag notice while it is fading.
+      toastTimer = setTimeout(function () {
         t.hidden = true;
         t.classList.remove("is-leaving");
       }, 450);

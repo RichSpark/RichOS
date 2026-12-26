@@ -679,11 +679,18 @@ pub async fn meeting_pick_draft(
     Ok(json!({"token":token,"revision":revision,"path":path,"preview":text,"startedAt":started_at}))
 }
 
+fn draft_current(m: &Meetings, row: &Selection) -> bool {
+    let Target::Draft { dir, .. } = &row.target else { return true };
+    let Some(session) = dir.file_name().and_then(|n| n.to_str()) else { return false };
+    richos_core::call_history::recording(&m.corpus_root(), Some(&row.entity), session)
+        .is_some_and(|(_, facts)| facts.thread.as_ref() == Some(&row.thread))
+}
+
 fn still_bound(m: &Meetings, row: &Selection) -> bool {
     use richos_core::read_view::SpineView;
     let state = m.app.state::<crate::AppState>();
     let view = state.reader.snapshot();
-    view.threads()
+    draft_current(m, row) && view.threads()
         .iter()
         .any(|t| t.id == row.thread && t.entity_id.as_ref() == Some(&row.entity))
 }
@@ -895,6 +902,7 @@ pub fn meeting_check(
                 }
                 Ok(row.clone())
             })?;
+            if !draft_current(&m, &row) { return Err(CHANGED.into()); }
             let mut answer = row.finding.clone().ok_or(CHANGED)?;
             if let Target::Draft { path, revision, .. } = &row.target {
                 answer["path"] = json!(path);
@@ -1140,6 +1148,18 @@ impl Meetings {
         self.publish_checks();
     }
 
+    pub(super) fn forget_drafts(&self, id: &str, company: Option<&str>) {
+        logged("retiring a previous company's draft checks", self.update(|book| {
+            book.rows.retain(|_, row| match &row.target {
+                Target::Draft { dir, .. } if Some(row.entity.as_str()) != company =>
+                    meeting_notes::read_facts(dir).is_none_or(|f| f.continues.as_deref()
+                        .or_else(|| dir.file_name()?.to_str()) != Some(id)),
+                _ => true,
+            });
+            Ok(())
+        }));
+    }
+
     pub(super) fn finish_selection(self: &Arc<Self>, dir: &Path) {
         let armed = self.checks.lock().ok().is_some_and(|b| {
             b.as_ref().is_some_and(|b| {
@@ -1181,7 +1201,7 @@ impl Meetings {
             current.notified = true;
             Ok(send)
         });
-        if matches!(send, Ok(true)) {
+        if matches!(send, Ok(true)) && still_bound(self, row) {
             let facts = MeetingFacts {
                 entity: Some(row.entity.clone()),
                 thread: Some(row.thread.clone()),
@@ -1466,7 +1486,7 @@ impl Meetings {
     pub(super) fn finding(&self) -> Option<String> {
         let inner = self.inner.lock().ok()?;
         let paused = inner.monitor.paused();
-        let dir = inner.capture.as_ref().and_then(|r| r.dir.clone());
+        let live = inner.capture.as_ref().and_then(|r| Some((r.dir.clone()?, r.entity.clone()?, r.thread.clone()?)));
         drop(inner);
         let guard = self.checks.lock().ok()?;
         guard
@@ -1476,7 +1496,7 @@ impl Meetings {
             .find(|s| {
                 s.visible(paused, now_millis())
                     && match &s.target {
-                        Target::Draft { dir: d, .. } => Some(d) == dir.as_ref(),
+                        Target::Draft { dir, .. } => live.as_ref().is_some_and(|(d, e, t)| d == dir && e == &s.entity && t == &s.thread),
                         Target::Event { .. } => s.notified,
                     }
             })

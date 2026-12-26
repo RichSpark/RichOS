@@ -32,6 +32,7 @@ extern "C" {
         player: *mut c_void,
         restart: extern "C" fn(),
     ) -> bool;
+    fn richos_splash_take_home_key(player: *mut c_void, window: *mut c_void) -> bool;
     fn richos_splash_raise_cover(player: *mut c_void);
     fn richos_splash_window_visible(player: *mut c_void);
     fn richos_splash_remove(
@@ -239,6 +240,25 @@ pub fn show_on_window(window: &Window, worker: JoinHandle<Option<Prepared>>) -> 
     std::mem::forget(prepared);
     PLAYER.set(player);
     true
+}
+
+/// The launch page has installed its key listener. Retire the AppKit
+/// monitor and pick up any earlier request in the same main-thread turn.
+pub async fn take_home_key(window: tauri::WebviewWindow) -> bool {
+    let (send, done) = oneshot::channel();
+    let page = window.clone();
+    if window.run_on_main_thread(move || {
+        let player = PLAYER.get();
+        if !player.is_null() {
+            if let Ok(owner) = page.ns_window() {
+                // SAFETY: the main thread owns the player and the window.
+                let _sent = send.send(unsafe { richos_splash_take_home_key(player, owner) });
+            }
+        }
+    }).is_err() {
+        return false;
+    }
+    done.await.unwrap_or_default()
 }
 
 pub fn raise_cover() {

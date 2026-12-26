@@ -83,6 +83,7 @@ function makeShell() {
     const flushRender = noop, syncComposerMode = noop, renderRail = noop;
     const startOrStopWaitTimer = noop, announce = noop, autoGrow = noop, placeTalk = noop;
     const scheduleRender = noop, parkViewStateNow = noop, renderWaitBand = noop;
+    const showVoiceDraftLine = noop, clearVoiceDraftLine = noop;
     const refreshActiveContext = noop, refreshTechy = noop, updateJumpButton = noop;
     const resetWaitBandForThread = noop, pollWorkerStatus = noop;
     const renderFirstRunNotice = noop, drainWorkNotices = noop;
@@ -96,7 +97,7 @@ function makeShell() {
   `,
     c
   );
-  for (const name of ["showEntityView", "startLaunchChat", "nothingChosen", "draftAuthorshipKey", "authoredDraftCapture", "stashThreadViewState", "restoreThreadViewState", "loadTimeline", "send", "dispatchSend", "openThread"]) {
+  for (const name of ["showEntityView", "createComposerChat", "startLaunchChat", "nothingChosen", "draftAuthorshipKey", "authoredDraftCapture", "stashThreadViewState", "restoreThreadViewState", "loadTimeline", "send", "dispatchSend", "openThread"]) {
     vm.runInContext(source(name), c);
   }
   return { run: (code) => vm.runInContext(code, c) };

@@ -318,7 +318,8 @@ pub(crate) fn snapshot(state: &AppState, history: &GroupedThreadHistory<'_>, tre
             holds.entry(hold.thread_id.clone()).or_default().push(hold);
         }
     }
-    let reset = quota_reset(&state.quota.view());
+    let view = state.quota.view();
+    let reset = quota_reset(&view);
     let facts: Vec<_> = rows(tree)
         .map(|row| {
             facts(
@@ -335,6 +336,12 @@ pub(crate) fn snapshot(state: &AppState, history: &GroupedThreadHistory<'_>, tre
         .collect();
     let unconfirmed_assignments = facts.iter().any(|f| f.unconfirmed_assignments);
     let config = state.config.lock().unwrap();
+    let switch = &view.fable_switch;
+    let (models, _) = quota::fable::lease_choices(
+        switch.account.as_ref().is_some_and(|id| switch.active.contains_key(id)),
+        config.lease_models(),
+        config.effort_choices(),
+    );
     let mut nav = state.nav.lock().unwrap();
     let since = nav.state().chat_list_since.unwrap_or(now);
     let mut changes = Vec::new();
@@ -348,7 +355,7 @@ pub(crate) fn snapshot(state: &AppState, history: &GroupedThreadHistory<'_>, tre
         row.archived = nav.state().archived_threads.contains(&row.id);
         row.pinned = nav.state().pinned_threads.contains(&row.id);
         if facts.detail.as_deref() == Some("Rich") {
-            facts.detail = Some(format!("Rich · {}", model_name(config.rich_model())));
+            facts.detail = Some(format!("Rich · {}", model_name(models.rich)));
         } else if facts.team_working
             && !facts.paused
             && facts.waiting_since.is_none()
@@ -356,7 +363,7 @@ pub(crate) fn snapshot(state: &AppState, history: &GroupedThreadHistory<'_>, tre
         {
             facts.detail = facts
                 .detail
-                .map(|detail| format!("{detail} · {}", model_name(config.stu_model())));
+                .map(|detail| format!("{detail} · {}", model_name(models.stu)));
         }
         let before = nav
             .state()
@@ -563,6 +570,7 @@ pub(crate) fn watch(app: AppHandle) {
         "rich://assignment-activity-changed",
         "rich://question-upserted",
         "rich://chat-list-clock-changed",
+        "rich://fable-quota-switch",
     ] {
         let wake = wake.clone();
         app.listen(event, move |_| {

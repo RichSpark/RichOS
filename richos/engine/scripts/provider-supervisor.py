@@ -244,28 +244,91 @@ def _git_service(image, argv, env, tag):
         return False
 
 
-def _git_housekeeping(pid, tag):
-    """Read only a Git candidate's arguments. Missing evidence always leaves the group busy."""
+def _command(pid, *, watchdog=False):
+    """Inspect Git and its possible watchdogs only. Missing evidence always leaves the group busy."""
     try:
         if sys.platform == "darwin":
             ctypes, lib, _ = _darwin_libproc()
             buf = ctypes.create_string_buffer(4096)
             if lib.proc_pidpath(pid, buf, len(buf)) <= 0:
-                return False
+                return None, [], None
             image = buf.value
         else:
             image = os.readlink(b"/proc/%d/exe" % pid)
-        if os.path.basename(image) not in (b"git", b"git-credential-cache--daemon"):
-            return False
+        shell = watchdog and image in (b"/bin/sh", b"/bin/bash")
+        if not shell and os.path.basename(image) not in (b"git", b"git-credential-cache--daemon"):
+            return None, [], None
         if sys.platform == "darwin":
             argv, env = _darwin_arguments(pid)
         else:
             with open("/proc/%d/cmdline" % pid, "rb") as fh:
                 argv = fh.read().rstrip(b"\0").split(b"\0")
             env = _environment(pid)
-        return bool(env) and _git_service(image, argv, env, tag)
+        return image, argv, env
     except (OSError, ValueError, AttributeError):
+        return None, [], None
+
+
+# Claude launches Git in the foreground. One shell waits for it and a second
+# copy stops the group on EOF. Only this watchdog script is exempt: another
+# script could do user work alongside the same monitor.
+_WATCHDOG = [b"/bin/sh", b"-c",
+             b'exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper',
+             b"sh"]
+
+
+def _monitor_command(args):
+    """Skip recognized Git global options, never a subcommand or a pathspec."""
+    i = 0
+    while i < len(args):
+        if args[i] == b"-c" and i + 1 < len(args) and b"=" in args[i + 1]:
+            i += 2
+        elif args[i] == b"--literal-pathspecs":
+            i += 1
+        else:
+            break
+    return args[i:] == [b"fsmonitor--daemon", b"run"]
+
+
+def _provider_monitor(record, table, group, members):
+    """A direct provider child and exactly its two children, all in one group."""
+    if len(members) != 3 or group not in members or table[group][0] != record.provider:
         return False
+    children = [pid for pid in members if pid != group]
+    if any(table[pid][0] != group for pid in children):
+        return False
+    shell, wrapper, _ = _command(group, watchdog=True)
+    if shell not in (b"/bin/sh", b"/bin/bash") or wrapper[:4] != _WATCHDOG or len(wrapper) < 7:
+        return False
+    if not _monitor_command(wrapper[5:]):
+        return False
+    # macOS withholds /bin/sh's environment. Require the lease tag on Git
+    # and match both shells to the same invocation, including every argument.
+    child, other = (_command(pid, watchdog=True) for pid in children)
+    if child[:2] == (shell, wrapper):
+        child, other = other, child
+    image, argv, env = child
+    if other[:2] != (shell, wrapper) or not env or record.tag not in env:
+        return False
+    if not argv or not os.path.isabs(argv[0]) or argv[1:] != wrapper[5:]:
+        return False
+    # The app puts runtime/bin first on PATH. Its git launcher execs
+    # runtime/git/bin/git. A standalone Git may instead be the binary itself.
+    runtime_bin = os.fsencode(os.environ.get("PATH", "").partition(os.pathsep)[0])
+    launcher = os.path.join(runtime_bin, b"git")
+    if not os.path.isabs(launcher) or launcher != wrapper[4]:
+        return False
+    bundled = os.path.join(os.path.dirname(runtime_bin), b"git/bin/git")
+    try:
+        return os.path.samefile(image, argv[0]) and (
+            os.path.samefile(image, launcher) or os.path.samefile(image, bundled))
+    except OSError:
+        return False
+
+
+def _git_housekeeping(pid, tag):
+    image, argv, env = _command(pid)
+    return bool(env) and _git_service(image, argv, env, tag)
 
 
 class Record(object):
@@ -405,9 +468,13 @@ def _write_state(record, table, owner, ended=False):
         outside = record.outside_provider_group(table)
         # Preserve the full ownership record for teardown. Only a group in which
         # every live member is a verified helper may be discounted by the app.
-        groups = sorted({record.procs[pid][1] for pid in outside})
-        work = {record.procs[pid][1] for pid in outside if not _git_housekeeping(pid, record.tag)}
-        helpers = [group for group in groups if group not in work]
+        members = {}
+        for pid in outside:
+            members.setdefault(record.procs[pid][1], []).append(pid)
+        groups = sorted(members)
+        helpers = [group for group in groups
+                   if _provider_monitor(record, table, group, members[group])
+                   or all(_git_housekeeping(pid, record.tag) for pid in members[group])]
         tmp = "%s.%d.tmp" % (path, os.getpid())
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"provider": record.provider, "own_group": record.own_group, "owner": owner, "at": time.time(),

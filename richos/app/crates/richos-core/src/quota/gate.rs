@@ -398,7 +398,11 @@ fn dispatch_held(state: &Path, account: &str, admission: &Admission, now: u64) -
     };
     let view = read_json::<View>(&state.join("claude-quota.json")).ok();
     let why = if view.as_ref().and_then(|v| v.held_until).is_some_and(|t| t > now) {
-        "Every signed-in Claude account has reached its limit.".to_string()
+        if let Some(account) = view.as_ref().and_then(|v| v.unread_accounts().next()) {
+            format!("Usage is unknown for {}.", account.label)
+        } else {
+            "Every signed-in Claude account has reached its limit.".to_string()
+        }
     } else {
         let policy = state.parent()
             .and_then(|p| read_json::<Policy>(&p.join("claude-quota-policy.json")).ok())
@@ -1303,6 +1307,18 @@ mod tests {
     /// It is refused before any wait, saying which account is held, why and until when, and it
     /// leaves no pause record behind. With no budget the verdict is the text, never a clock: on
     /// main this call answered "Still waiting".
+    #[test]
+    fn unknown_alternative_is_named_at_the_dispatch_gate() {
+        let (_root, service, state, _) = setup();
+        service.accounts.add("Work").unwrap();
+        service.limit_reached("1", None);
+        let view = service.view();
+        assert!(view.held_until.is_some());
+        let said = dispatch_held(&state, "1", &view.admission, crate::util::now_millis());
+        assert!(said.contains("Usage is unknown for Work."), "{said}");
+        assert!(!said.contains("Every signed-in"), "{said}");
+    }
+
     #[test]
     fn a_dispatch_during_the_hold_is_refused_at_once_with_the_reason() {
         let (_root, service, state, scope) = setup();

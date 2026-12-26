@@ -998,6 +998,37 @@ window.RichHome = (function () {
     e.stopPropagation();
   }
 
+  // Focus changes on keydown. Auto-repeat can outlive both Home and the
+  // movie and would otherwise send the draft or insert spaces. A fresh
+  // press belongs to the new focus even if the splash swallowed keyup.
+  function finishHomePress(e) {
+    if (e.key !== "Enter" && e.key !== " " && e.key !== "Spacebar") return;
+    if (e.type === "keydown" && e.repeat) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    window.removeEventListener("keydown", finishHomePress, true);
+    window.removeEventListener("keyup", finishHomePress, true);
+  }
+
+  function guardHomePress() {
+    window.addEventListener("keydown", finishHomePress, true);
+    window.addEventListener("keyup", finishHomePress, true);
+  }
+
+  // Called only by the launch curtain. A late handoff from the native
+  // window must not follow the user into a sheet or a second visit.
+  function enterFromSplash() {
+    if (!state.open || state.lastLeaveReason || settingsMenuUp() || (prefsEl && !prefsEl.hidden) ||
+        document.body.matches(".spend-open, .openings-open") || deskSheets().some(function (s) { return !s.hidden; })) return false;
+    var target = document.activeElement;
+    if (!target || (target !== document.body && target.id !== "home-enter")) return false;
+    guardHomePress();
+    hide("switch");
+    return true;
+  }
+
   function onHomeKey(e) {
     if (!state.open || !e) return;
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -1014,9 +1045,7 @@ window.RichHome = (function () {
     // Your openings (round 74) covers this screen whole in the same way.
     if (document.body.classList.contains("openings-open")) return;
     var t = e.target;
-    // SPACE IS TYPED; ENTER IS NOT. A space in any field that takes text is that field's, wherever
-    // the field is, and a held Space (which repeats after the door has opened) opens nothing.
-    if (space && (e.repeat || (t && t.closest && t.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")))) return;
+    if (e.repeat || e.isComposing || (t && t.closest && t.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])"))) return;
     if (t && t.closest) {
       if (t.closest(".home-prefs")) return;
       // Enter in Bust a bug's panel sends the answer to Rich; it never goes through the door.
@@ -1026,9 +1055,11 @@ window.RichHome = (function () {
       // recorded (round 79, `video-anywhere.js`: the red Stop, its sheet's buttons and player, its
       // choices) is that piece's: it never goes through the door.
       if (t.closest(".rv-skip")) return;
+      if (t.id === "home-enter") guardHomePress();
       if (t.closest("#home button, #home a[href], #home input, #home textarea, #home select, #home [tabindex]")) return;
     }
     e.preventDefault();
+    guardHomePress();
     hide(space ? "space-key" : "enter-key");
   }
 
@@ -2695,6 +2726,7 @@ window.RichHome = (function () {
 
   return {
     show: show,
+    enterFromSplash: enterFromSplash,
     hide: hide,
     toggle: toggle,
     isOpen: isOpen,

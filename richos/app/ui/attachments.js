@@ -54,6 +54,7 @@
   let dragging = false;
   let nextSeq = 0;
   const trays = new Map();
+  const pendingPicks = new Set();
   let noteLines = [];
 
   const el = (id) => document.getElementById(id);
@@ -314,8 +315,8 @@
 
   // ---- drop ----------------------------------------------------------------------------
 
-  async function addDropped(payload) {
-    const tray = trayFor(composerKey(), true);
+  async function addDropped(payload, key = composerKey()) {
+    const tray = trayFor(key, true);
     if (!tray || !payload || !Array.isArray(payload.files)) return;
     clearNote();
     if (!payload.files.length) {
@@ -367,15 +368,20 @@
   /// The picker answers like a drop (`{ drop, files }`), or null when he cancels; a refusal to
   /// open it at all comes back as the shell's sentence, on the tray's line.
   async function addPicked() {
-    if (!composerKey()) return;
+    // The active chat can change after the sheet closes and before its answer arrives.
+    const pick = { key: composerKey() };
+    if (!pick.key) return;
+    pendingPicks.add(pick);
     let view = null;
     try {
       view = await bridge.invoke("attach_pick_files");
     } catch (e) {
       note(String(e));
       return;
+    } finally {
+      pendingPicks.delete(pick);
     }
-    if (view && Array.isArray(view.files) && view.files.length) await addDropped(view);
+    if (view && Array.isArray(view.files) && view.files.length) await addDropped(view, pick.key);
   }
 
   // ---- a file the thread produced (Add to chat, Output side panel PRD §12.7) --------------
@@ -458,11 +464,16 @@
       composerKey = opts.composerKey;
       onChange = opts.onChange || (() => {});
       window.addEventListener("richos:rail-page", () => setDragging(false));
-      bridge.listen("rich://file-drag", ({ payload }) => setDragging(payload?.phase === "enter" && !!dropTarget()));
+      const explainDrop = () => window.RichSettings?.toast("Open a conversation first.");
+      bridge.listen("rich://file-drag", ({ payload }) => {
+        if (payload?.phase !== "enter") return setDragging(false);
+        setDragging(!!dropTarget());
+        if (window.RichHome?.isOpen() || window.RichNavRail?.page === "richfiles") explainDrop();
+      });
       bridge.listen("rich://file-drop", ({ payload }) => {
         setDragging(false);
         if (dropTarget()) addDropped(payload);
-        else window.RichSettings?.toast("Open a conversation first.");
+        else explainDrop();
       });
       dirty = true;
       render();
@@ -479,6 +490,8 @@
     // next drop must get a fresh folder (committing a draft removes that folder).
     // On cancellation, put those items back alongside any newer files, in drop order.
     move(from, to) {
+      // A temporary composer key can be reused before a picker has created any tray.
+      for (const pick of pendingPicks) if (pick.key === from) pick.key = to;
       const tray = trays.get(from);
       if (!tray || from === to) return;
       trays.delete(from);

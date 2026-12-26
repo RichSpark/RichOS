@@ -691,7 +691,11 @@ window.RichMeetingPanel = (function () {
     var pick = e.target.closest("[data-pick]");
     if (pick) {
       var f = state.filing; picking = false;
-      if (!f || pick.dataset.pick === f.current) { redraw(); return; }   // a press on the current choice only closes it
+      if (!f) return;
+      if (pick.dataset.pick === f.current) {
+        redraw();
+        if (!f.companies.some(c => c.id === f.current)) return;
+      }
       invoke("meeting_call_company", { choice: pick.dataset.pick });
       return;
     }

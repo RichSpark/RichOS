@@ -2279,6 +2279,10 @@ t "write-checks-walk: a refused key write and a fixed British word pass; a teamm
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/write-checks-walk.test.py" >"$TMP/write-checks-walk.log" 2>&1; ok $? "$(cat "$TMP/write-checks-walk.log")"
 t_done
 
+t "walk-receipts: a send has one destination, overlap is observed and a successful tool call belongs to the requested turn"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/walk-receipts.test.py" >"$TMP/walk-receipts.log" 2>&1; ok $? "$(cat "$TMP/walk-receipts.log")"
+t_done
+
 t "first-send-walk: a first send after a relaunch that the ledger received passes; an emptied composer with no PromptReceived row is named swallowed"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/first-send-walk.test.py" >"$TMP/first-send-walk.log" 2>&1; ok $? "$(cat "$TMP/first-send-walk.log")"
 t_done

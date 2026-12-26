@@ -234,6 +234,23 @@ async function main() {
   const browser = await webkit.launch();
   const run = createRun("Rich's model in Settings (§119, round 27): held while open, saved and applied on close");
 
+  await run.check("Rich’s profile follows the automatic switch without changing the saved model", async () => {
+    const page = await openApp(browser, { models: { rich: "fable" }, reducedMotion: "reduce" });
+    const since = Date.now();
+    const active = { "1": { since, resetsAt: since + 3600000 } };
+    await page.evaluate(active => window.RichMockFableQuota({ enabled: true, account: "1", active, changes: [] }), active);
+    await page.waitForSelector("#fable-composer-status:not([hidden])");
+    await page.locator(".tl-rich-meta .tl-avatar").first().click();
+    const model = page.locator("#rich-profile [data-model]");
+    await model.waitFor({ state: "visible" });
+    assertEqual(await model.innerText(), "Opus", "profile during fallback");
+    assertEqual((await stored(page)).rich, "fable");
+    await page.evaluate(() => window.RichMockFableQuota({ enabled: true, account: "1", active: {}, changes: [] }));
+    await page.waitForSelector("#fable-composer-status", { state: "hidden" });
+    assertEqual(await model.innerText(), "Fable");
+    await page.close();
+  });
+
   // ---- 1. the rows show the stored choice ------------------------------------------------
   await run.check("1. the rows show the stored choice, first under Working with Rich, away from the first column", async () => {
     // A fresh install: both on Fable, both marked default (CEO 2026-11-17).

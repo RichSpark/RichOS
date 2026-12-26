@@ -794,6 +794,15 @@
     p.state = "interrupted";
     p.endedAt = null;
   }
+  const runningTurns = (preset.runningChats || []).map(threadId => {
+    const turnId = "running-" + threadId;
+    seedTurn(threadId, turnId, "Still answering in " + threadId, "", now() - 5000, 0);
+    const turn = turnsById.get(turnId);
+    turn.state = "working";
+    turn.endedAt = null;
+    return { threadId, turnId, startedAt: turn.startedAt, entityId: turn.entityId };
+  });
+
   // Real semantic activity on the Acme turn, so §5.3's rollup and §6.4's collapse have
   // something to act on. Ids are machinery ids, as `activity_item` derives them.
   //
@@ -3192,6 +3201,7 @@
     changing: new Set(),
   };
   // A release lets through what is held now and anything that arrives after it.
+  let captureState = preset.captureState || { open: false, threadId: null, revision: 0 };
   const bugHold = (kind) => (bugMock.held[kind] === "released" ? Promise.resolve() : new Promise((r) => bugMock.held[kind].push(r)));
   const bugRelease = (kind) => {
     const waiting = bugMock.held[kind];
@@ -3338,7 +3348,7 @@
     releaseStop: () => bugRelease("stop"),
     /// An utterance recognized by the shell, as `rich://voice-transcript` carries it. The shell
     /// emits it whether or not it held the words back for a report (`bug_report_voice`).
-    say(text) { emit("rich://voice-transcript", { text, at: now() }); },
+    say(text) { emit("rich://voice-transcript", { owner: captureState.owner, text, at: now() }); },
     /// A retry that was already sending when the user pressed Cancel: it goes out, and says so.
     retryGoesOut() {
       bugMock.waiting.splice(0).forEach((w) => {
@@ -3684,6 +3694,8 @@
               "which entity this work belongs to. An operator must bind it explicitly.",
           };
         }
+        case "running_turn":
+          return runningTurns;
         case "get_timeline": {
           const id = args.threadId ?? args.thread_id;
           const t = threads.find((x) => x.id === id);
@@ -4221,7 +4233,7 @@
           return null;
         case "meeting_start_or_stop":
           // As meetings.rs `start_or_finish`: a press that no longer fits changes nothing.
-          meetingCalls.push({ cmd, intent: args.intent || null });
+          meetingCalls.push({ cmd, intent: args.intent || null, ...(args.chat && { chat: args.chat }) });
           if (meetingNotes.recording && args.intent !== "start") Object.assign(meetingNotes, { recording: false, startedAt: null });
           else if (!meetingNotes.recording && args.intent !== "finish") Object.assign(meetingNotes, { recording: true, startedAt: Date.now() });
           emit("meeting-state", structuredClone(meetingNotes));
@@ -4452,7 +4464,7 @@
             chosenEntitySource = "saved-choice";
             activateCompanyIfNeeded(id);
           }
-          return entityChoiceOf();
+          return { ...entityChoiceOf(), addedEntityId: id };
         }
         case "choose_entity": {
           const entityId = args.entityId ?? args.entity_id;
@@ -4711,6 +4723,7 @@
             exists: yourInstructions.exists, text: yourInstructions.text };
         case "your_instructions_save":
           if (yourInstructions.failSave) return Promise.reject(yourInstructions.failSave);
+          if (args.expected !== yourInstructions.text && args.text !== yourInstructions.text) return yourInstructions.text;
           yourInstructions.text = String(args.text);
           yourInstructions.exists = true;
           yourInstructions.saves.push(String(args.text));
@@ -5402,12 +5415,20 @@
         // says with `__RICHOS_MOCK_BUG__.say` and reads the hold off `bug_report_voice`'s calls.
         // `preset.bugStopHold` keeps each stop unanswered until `releaseStop()`, as a microphone
         // that takes a moment to close does (review rv-20261010T183313Z-fe4cd6b1-1e66 finding 2).
+        case "take_voice_drafts":
+          return (preset.pendingSpeech || []).splice(0);
+        case "voice_capture_state":
+          return captureState;
         case "start_voice_capture":
         case "stop_voice_capture":
           if (!preset.bugVoice) return Promise.reject(`mock: no such command "${cmd}"`);
           bugMock.calls.push({ cmd, threadId: args.threadId });
           if (cmd === "stop_voice_capture" && preset.bugStopHold) await bugHold("stop");
-          return { started: cmd === "start_voice_capture" };
+          if (cmd === "stop_voice_capture" && (!captureState.open || captureState.owner !== args.owner)) return captureState;
+          captureState = { open: cmd === "start_voice_capture", owner: args.owner, threadId: args.threadId,
+            revision: captureState.revision + 1, stopFailed: false };
+          emit("rich://voice-capture", captureState);
+          return captureState.open ? { capture: captureState } : captureState;
         case "bug_report_open_issue":
           bugMock.calls.push({ cmd, url: args.url, post: args.post });
           return null;

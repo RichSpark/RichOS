@@ -140,7 +140,8 @@
 [richos] voice: ready on this machine ({}) — {}
 [richos] voice: speech decoder initialization failed: {}
 [richos] voice: the partial turn could not be stopped: {}
-[richos] voice: the window could not be told voice mode ended: {}
+[richos] voice: could not notify the window of capture status
+[richos] voice: microphone release failed: {}
 [richos] window closed with pending questions: the phone service stays available. Quit ends it; the questions are saved.
 [richos] window closed with work registered: RichOS stays running with no window. The Dock icon brings it back.
 [richos] window did not come to the front: {}
@@ -628,6 +629,7 @@
 [richos] launch engine check: review and Codex watchers await a verified engine ({})
 [richos] launch engine check: the engine update could not reach the app ({})
 [richos] launch engine check: watchers could not reach the app ({})
+[richos] native splash: could not focus the Home page ({})
 [richos] native splash: could not attach the Home page ({})
 [richos] native splash: Home attachment could not reach the main thread ({})
 [richos] RichGlance draft handoff unavailable ({})
@@ -671,8 +673,6 @@
 [richos] call filing: the move did not finish, the call is where it was: {}
 [richos] call filing: the whole call moved ({})
 [richos] call filing: {} failed: {}
-[richos] meeting notes: the recording stays where it started: {}
-[richos] meeting notes: the recording went to the company he chose during the call
 [richos] call filing: taking up a held call a previous launch left unfiled
 #
 # Storing a processed call's audio (audio-storage.js, store_audio in meetings.rs): the service
@@ -697,3 +697,6 @@
 [richos] ECS reply already given: prior delivery recorded
 # Only after Send when the private original-location record cannot be saved.
 [richos] attachment origins unavailable, using saved copies
+# A running turn reached a provider limit and checked another account.
+[richos] quota check notice: {}
+[richos] quota limit check: account={} received={} unread={}

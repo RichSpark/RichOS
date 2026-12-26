@@ -658,11 +658,25 @@ module.exports = [
     why: "The company draft is back under New chat. restart-scope.js opens that menu and verifies the words and files.",
   },
   {
-    s: "Your message was not sent. Open the new chat and press Send to try again.",
+    s: "Your message was not sent. Return to “” and press Send to try again.",
     c: "ACTIONABLE",
     control: ".nav-thread",
     fixture: null,
-    why: "Open the new chat from the rail to edit or resend its saved draft.",
+    why: "The interpolated title identifies the destination row. restart-scope.js checks both new and restored chats.",
+  },
+  {
+    s: "Your message was not sent. Return to that chat and press Send to try again.",
+    c: "ACTIONABLE",
+    control: ".nav-thread",
+    fixture: null,
+    why: "Return to the destination row to edit or resend its draft. The notice names that row when its title is available.",
+  },
+  {
+    s: "I couldn't start that thread just now. Press Talk to Rich to try again.",
+    c: "ACTIONABLE",
+    control: "#talk-toggle",
+    fixture: "voice-create-refused",
+    why: "A new conversation could not be verified. The mic stayed closed and Talk is still available.",
   },
   {
     s: "I couldn't start that thread just now. Your words are still in the box below. Press Send to try again.",
@@ -707,11 +721,25 @@ module.exports = [
     why: "Every PlayoutError variant is a missing or unusable output device. Plugging one in is his.",
   },
   {
-    s: "The mic still won't open. I've switched us back to typing. Tap ◉ when you want to try voice again.",
+    s: "I missed the end. Nothing was sent. Please finish the message before sending.",
+    c: "ACTIONABLE",
+    control: "#input",
+    fixture: "shell",
+    why: "The recognized words are an editable draft in the chat where Talk began.",
+  },
+  {
+    s: "The microphone is still on. Press Stop talking again.",
     c: "ACTIONABLE",
     control: "#talk-toggle",
     fixture: "shell",
-    why: "Said after #voice-retry fails and voice mode is torn down. ◉ is the way back in.",
+    why: "Stop retains the open stream on failure. The Talk button retries release.",
+  },
+  {
+    s: "The conversation window closed. Press Talk to Rich to start again.",
+    c: "ACTIONABLE",
+    control: "#talk-toggle",
+    fixture: "shell",
+    why: "A canceled start needs a fresh press in the reopened window.",
   },
   {
     s: "I didn't catch that. Say it again?",
@@ -1904,7 +1932,7 @@ module.exports = [
       "below; the path between the halves is a fact about one machine, not a string.",
   },
   {
-    s: "and I couldn't read it just now, so I'm not showing any, rather than showing you a wrong list. That file is fixed by whoever set RichOS up. You can also add a company here in the meantime.",
+    s: "and I couldn't read it just now, so I'm not showing any, rather than showing you a wrong list. That file is fixed by whoever set RichOS up.",
     c: "NEEDS-SOMEONE-ELSE",
     fixture: "company-registry-unreadable",
     why:
@@ -1912,8 +1940,7 @@ module.exports = [
       "will not parse is fixed by whoever set RichOS up, and it names that party. It is " +
       "NOT the empty-list sentence and must never be collapsed into it — telling him he has " +
       "not named a company, when he has and it is one typo from working, would invite him " +
-      "to enter it twice. The last clause carries the thing he CAN do, which is add one " +
-      "here without waiting.",
+      "to enter it twice. Adding a company waits for the list to be readable.",
   },
   // ---- and the Rust refusals the shell relays verbatim ---------------------------------
   {
@@ -5503,6 +5530,9 @@ module.exports = [
   {"s":"Automatic pause or switch at the line","c":"CONTROL","why":"Round 16 (richos-hq design/mockups/rounds/round-16/, the CEO's chosen design): the accessible name of the one switch with two or more accounts."},
   {"s":"Automatically pause Rich’s agents","c":"CONTROL","why":"Round 16 (richos-hq design/mockups/rounds/round-16/, the CEO's chosen design): the accessible name of the one switch with one account (round 14's)."},
   {"s":"Claude Code opened its sign-in page in your browser. Finish there; the reading arrives here.","c":"ACTIONABLE","control":"#quota-refresh","fixture":null,"why":"Round 16 (richos-hq design/mockups/rounds/round-16/, the CEO's chosen design): Add account started the stock browser sign-in for the new folder; Refresh in the same panel reads it once it is done (the panel also re-reads when the sign-in ends). tests/quota.js renders it in both themes with contrast computed."},
+  {"s":"Usage unknown for .","c":"ACTIONABLE","control":"#quota-hold-refresh","fixture":null,"why":"A limit held the team while an alternative has no reading. The quota sheet offers Refresh now. tests/quota.js checks the button beside this heading."},
+  {"s":"Work is on hold until a Claude account has room.","c":"INFORMATIONAL","why":"The hold continues while an account has no reading. The heading names the account and offers a refresh."},
+  {"s":"Checking usage for .","c":"INFORMATIONAL","why":"The current conversation’s quota status while RichOS checks an unread alternative after a usage limit. It clears when the check ends."},
   {"s":"Every account is used up.","c":"ACTIONABLE","control":"#quota-account-start","fixture":null,"why":"Round 16 (richos-hq design/mockups/rounds/round-16/, the CEO's chosen design): the hold until the soonest reset; adding an account is the way out (round 16 NOTES.md), and + Add account is in the same panel. tests/quota.js renders it in both themes with contrast computed."},
   {"s":"In use: , since .","c":"INFORMATIONAL","why":"Round 16 (richos-hq design/mockups/rounds/round-16/, the CEO's chosen design): the card after a switch: which account is in use and since when. tests/quota.js renders it in both themes with contrast computed."},
   {"s":"No other account has room right now, so Rich would pause instead.","c":"INFORMATIONAL","why":"Round 16 (richos-hq design/mockups/rounds/round-16/, the CEO's chosen design): Switch chosen with no account to switch to; states what happens. tests/quota.js renders it in both themes with contrast computed."},
@@ -6385,7 +6415,7 @@ module.exports = [
   {"s":"-wrap\"><button class=\"cx-info\" id=\"","c":"FRAGMENT","why":"Markup of the user's instructions sheet, its two ⓘ and Rich's Saved card (ui/your-instructions.js, built as drawn from round 36 screen 1 with the CEO's ⓘ of docs/ceo-input/2026-10-21_1); parsed as markup, never rendered as one sentence. Its words and controls are exercised by ui/tests/your-instructions.js in both themes."},
   {"s":"</button><div class=\"cx-tip yi-tip","c":"FRAGMENT","why":"Markup of the user's instructions sheet, its two ⓘ and Rich's Saved card (ui/your-instructions.js, built as drawn from round 36 screen 1 with the CEO's ⓘ of docs/ceo-input/2026-10-21_1); parsed as markup, never rendered as one sentence. Its words and controls are exercised by ui/tests/your-instructions.js in both themes."},
   {"s":"</div><div class=\"yi-editor-wrap\"><textarea class=\"yi-editor\" id=\"yi-editor\" spellcheck=\"true\" aria-label=\"Your instructions\" aria-describedby=\"yi-lede\"></textarea><div class=\"yi-glow\" aria-hidden=\"true\"></div></div><div class=\"yi-ask\"><p>Not sure what to write? Rich can ask you a few questions and write them down for you.</p><button class=\"desk-btn desk-btn--confirm\" type=\"button\" id=\"yi-ask-rich\">Have Rich ask me</button></div><div class=\"yi-file\"><span class=\"yi-file-place\">Kept in your own file, <code id=\"yi-path\"></code>","c":"FRAGMENT","why":"Markup of the user's instructions sheet, its two ⓘ and Rich's Saved card (ui/your-instructions.js, built as drawn from round 36 screen 1 with the CEO's ⓘ of docs/ceo-input/2026-10-21_1); parsed as markup, never rendered as one sentence. Its words and controls are exercised by ui/tests/your-instructions.js in both themes."},
-  {"s":"</span><button class=\"yi-link\" type=\"button\" id=\"yi-open\">Open the file</button><button class=\"yi-link\" type=\"button\" id=\"yi-reveal\">Show in Finder</button></div><div class=\"yi-foot\"><span class=\"yi-save\" id=\"yi-save\" role=\"status\" aria-live=\"polite\"></span><button class=\"desk-btn desk-btn--confirm\" type=\"button\" id=\"yi-done\">Done</button></div></div></div>","c":"FRAGMENT","why":"Markup of the user's instructions sheet, its two ⓘ and Rich's Saved card (ui/your-instructions.js, built as drawn from round 36 screen 1 with the CEO's ⓘ of docs/ceo-input/2026-10-21_1); parsed as markup, never rendered as one sentence. Its words and controls are exercised by ui/tests/your-instructions.js in both themes."},
+  {"s":"</span><button class=\"yi-link\" type=\"button\" id=\"yi-open\">Open the file</button><button class=\"yi-link\" type=\"button\" id=\"yi-reveal\">Show in Finder</button></div><div class=\"yi-foot\"><span class=\"yi-save\" id=\"yi-save\" role=\"status\" aria-live=\"polite\"></span><button class=\"yi-link\" type=\"button\" id=\"yi-close\" hidden>Close</button><button class=\"desk-btn desk-btn--confirm\" type=\"button\" id=\"yi-done\">Done</button></div></div></div>","c":"FRAGMENT","why":"Markup of the user's instructions sheet, its two ⓘ and Rich's Saved card (ui/your-instructions.js, built as drawn from round 36 screen 1 with the CEO's ⓘ of docs/ceo-input/2026-10-21_1); parsed as markup, never rendered as one sentence. Its words and controls are exercised by ui/tests/your-instructions.js in both themes."},
   {"s":"<p class=\"cx-p yi-tip-head\">Info for technical people</p><ul class=\"yi-tip-list\"><li>At the start of each Rich or Stu session, the RichOS app makes a fresh copy of your <code>rich.md</code> and <code>stu.md</code> for that session. (Stu is Rich’s twin brother who works behind the scenes as the orchestrator of your AI team. Rich talks to you and makes sure the work gets done to spec.)</li><li><code>rich.md</code> and <code>stu.md</code> each work like a <code>CLAUDE.md</code> or <code>AGENTS.md</code> for one agent. Each file is that agent’s own standing instructions.</li><li><code>instructions.md</code> contains your shared extra rules for both. You write a rule once and Rich and Stu both follow it from their next session. So, <code>rich.md</code> and <code>stu.md</code> contain rules that are different for each at the top. And the contents of <code>instructions.md</code> are added to each of those files at the bottom under the heading “The user’s own instructions”.</li></ul>","c":"FRAGMENT","why":"Markup of the user's instructions sheet, its two ⓘ and Rich's Saved card (ui/your-instructions.js, built as drawn from round 36 screen 1 with the CEO's ⓘ of docs/ceo-input/2026-10-21_1); parsed as markup, never rendered as one sentence. Its words and controls are exercised by ui/tests/your-instructions.js in both themes."},
   {"s":"<p class=\"cx-p\">“Every time” is an ambition because it cannot be guaranteed. That has to do with fundamental limitations of modern-day AI.</p><p class=\"cx-p\">So, in practice, <strong>you have to expect that sometimes one of those rules will be ignored</strong>.</p><p class=\"cx-p\">RichOS is constantly developing new ways and updating the app to prevent that from happening as much as technically possible.</p>","c":"FRAGMENT","why":"Markup of the user's instructions sheet, its two ⓘ and Rich's Saved card (ui/your-instructions.js, built as drawn from round 36 screen 1 with the CEO's ⓘ of docs/ceo-input/2026-10-21_1); parsed as markup, never rendered as one sentence. Its words and controls are exercised by ui/tests/your-instructions.js in both themes."},
   {"s":"<span class=\"cx-info-wrap yi-info-wrap\" id=\"","c":"FRAGMENT","why":"Markup of the user's instructions sheet, its two ⓘ and Rich's Saved card (ui/your-instructions.js, built as drawn from round 36 screen 1 with the CEO's ⓘ of docs/ceo-input/2026-10-21_1); parsed as markup, never rendered as one sentence. Its words and controls are exercised by ui/tests/your-instructions.js in both themes."},
@@ -6399,6 +6429,7 @@ module.exports = [
   {"s":"Nothing written yet.","c":"ACTIONABLE","control":"#yi-editor","fixture":null,"why":"The sheet's saved line while the user's instructions file is empty; the editor it sits under is where they write, and Have Rich ask me is beside it. ui/tests/your-instructions.js renders it on a new user's empty file."},
   {"s":"Saved. Rich follows the change from your next new conversation.","c":"INFORMATIONAL","why":"The sheet's saved line once the user's instructions are on disk (your_instructions_save). Nothing to do; it says when Rich follows the change: from the user's next new conversation, the CEO's OK of 2026-10-21 12:17:30Z."},
   {"s":"Saved</span></div><ul class=\"yi-card-rules\" aria-label=\"Your instructions, as saved\"></ul><div class=\"yi-card-foot\"><p>Followed in every company.</p><button class=\"desk-btn yi-card-open\" type=\"button\">See your instructions</button></div></div>","c":"FRAGMENT","why":"Markup of the user's instructions sheet, its two ⓘ and Rich's Saved card (ui/your-instructions.js, built as drawn from round 36 screen 1 with the CEO's ⓘ of docs/ceo-input/2026-10-21_1); parsed as markup, never rendered as one sentence. Its words and controls are exercised by ui/tests/your-instructions.js in both themes."},
+  {"s":"The file changed elsewhere. Review both edits. Press Done to save them.","c":"ACTIONABLE","control":"#yi-done","fixture":null,"why":"The instructions sheet keeps both edits in its text box. Done saves the reviewed draft (your-instructions.js)."},
   {"s":"That could not be saved:","c":"FRAGMENT","why":"The prefix of a refused save on the instructions sheet, with the shell's own reason appended (your_instructions::save). The editor stays as typed, so the next keystroke tries again."},
   // ---- The live Mac resources square (round 47, the CEO's pick: Ink, Readout by right-click; `resources.js`) ----
   {"s": "<div class=\"res-card-head\"><span class=\"res-card-title\">This Mac</span><span class=\"res-chip\" data-k=\"chip\"></span></div><div class=\"res-graph-wrap\"><canvas class=\"res-graph\" aria-hidden=\"true\"></canvas></div><div class=\"res-axis\" aria-hidden=\"true\"><span>60 seconds ago</span><span>Now</span></div><dl class=\"res-rows\" data-k=\"rows\"></dl><p class=\"res-note\" data-k=\"note\" hidden></p><p class=\"res-view-hint\"></p><div class=\"res-foot\"><span data-k=\"age\"></span><span>Agents read this too</span></div>", "c": "FRAGMENT", "why": "Markup of the Mac resources card (round 47, ui/resources.js), assigned to innerHTML and never shown as one string. Its words are classified one by one, and ui/tests/resources.js walks the rendered card in every state and both themes."},

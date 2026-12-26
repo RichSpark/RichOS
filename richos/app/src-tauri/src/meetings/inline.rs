@@ -22,10 +22,11 @@ pub(super) fn check(m: &Meetings, at: u64, company: &str, thread: &str) -> Resul
         .ledger()
         .thread_binding(thread)
         .map_err(|_| CHANGED)?;
+    let corpus = m.corpus_root();
     let inner = m.inner.lock().unwrap();
     let run = live(&inner, at)?;
     if company != binding.entity_id().as_str()
-        || run.entity.as_deref() != Some(company)
+        || !run.ask_allowed(&corpus, company)
         || run.thread.as_deref() != Some(thread)
     {
         return Err(CHANGED.into());
@@ -257,8 +258,7 @@ pub fn meeting_question_passage(
         line,
         stamp,
     } = citation;
-    let zone = meeting_zone(&m.corpus_root(), Some(&company));
-    let value = source::verified(&app, &company, &zone, &session, line, &stamp)?;
+    let (value, _) = source::verified(&app, &company, &m.corpus_root(), &session, line, &stamp)?;
     current()?;
     if open {
         open_call_window(

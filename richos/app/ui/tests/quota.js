@@ -845,6 +845,19 @@ async function main() {
     assertEqual(await page.locator(".quota-lane-tag.is-gone").count(), 1, "the account not in use reads used up");
     await page.close();
   });
+  await run.check("a limit with an unread alternative holds without saying every account is used up", async () => {
+    const unknown = twoAccounts({ heldUntil: now + 3600000 });
+    unknown.accounts[0].exhaustedUntil = unknown.heldUntil;
+    Object.assign(unknown.accounts[1], { windows: [], checkedAt: null });
+    const page = await open("dark", unknown, 100, null, true);
+    await enableTechnical(page);
+    await page.click("#set-quota-open");
+    await page.waitForSelector(".quota-lane");
+    assertEqual(await page.locator("#quota-hold-status").innerText(), "Usage unknown for Work.");
+    assertEqual(await page.locator("#set-quota-state").innerText(), "Work usage unknown");
+    assert(await page.locator("#quota-hold-refresh").isVisible());
+    await page.close();
+  });
   // ---- Feedback item 8 (the CEO 2026-10-06): he picks which account drains first ---------
   await run.check("item 8: in use now and next are said plainly, and Use this one now puts another account in use", async () => {
     // His case: Home in use at 32% of its week, Work at 97% with room, Spare not signed in.
@@ -961,6 +974,14 @@ async function main() {
     await page.click("#set-btn");
     // The preview's worker status has one agent active (mock.js get_worker_status).
     await page.waitForFunction(() => !document.getElementById("quota-work-status").hidden);
+    assertEqual(await page.locator("#quota-work-status").innerText(), "1 agent working on Home");
+    const check = (label, elsewhere = false) => page.evaluate(({ label, elsewhere }) =>
+      window.__RICHOS_MOCK__.emit("rich://quota-check", { threadId: elsewhere ? "elsewhere" : activeThreadId, label }), { label, elsewhere });
+    await check("Work", true);
+    assertEqual(await page.locator("#quota-work-status").innerText(), "1 agent working on Home");
+    await check("Work");
+    assertEqual(await page.locator("#quota-work-status").innerText(), "Checking usage for Work.");
+    await check(null);
     assertEqual(await page.locator("#quota-work-status").innerText(), "1 agent working on Home");
     // Round 16's gold dot before the row. Since round 51 (CEO, 2026-11-01) the row is part of the
     // status line in the input box's own row (`.composer-status`), on the plus's center line,

@@ -123,7 +123,7 @@ impl CallFiling {
         }
         let history = self.history.lock().unwrap().clone().ok_or(HISTORY_ERROR)?;
         let corpus = self.corpus();
-        let calls = cf::read_calls(&corpus);
+        let calls = cf::checked_calls(&corpus).map_err(|_| HISTORY_ERROR)?;
         let linked = target.read_linked(&history, &corpus, &calls)?;
         if scope() != *target
             || self
@@ -177,7 +177,7 @@ impl CallFiling {
             reason: None,
         };
         let corpus = self.corpus();
-        let filing = cf::read_calls(&corpus);
+        let filing = cf::checked_calls(&corpus).ok()?;
         let linked = target.read_linked(&history, &corpus, &filing).ok()?;
         // Use only complete, current evidence. No truncated or reordered history.
         if linked.notes.len() < 2

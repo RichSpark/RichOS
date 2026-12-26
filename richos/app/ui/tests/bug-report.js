@@ -634,8 +634,7 @@ async function main() {
   await run.check("the shell holds speech back only while the panel's talk button is on: Talk to Rich turned on again is Rich's conversation", async () => {
     // Finding 3, fixture `voice-routing.js`: on the tip the shell's hold (`bug_report_voice`)
     // stayed on while what was said was meant for Rich, so the shell dropped every spoken turn
-    // while the window drew it as sent. The hold and the report's taking of a transcript follow
-    // ONE condition (`takesSpeech`): a report waiting on words with the panel's talk button on.
+    // while the window drew it as sent. Only the panel's own microphone needs the hold.
     const page = await open("dark", { bugVoice: true });
     const lastHold = () => page.evaluate(() => {
       const v = window.__RICHOS_MOCK_BUG__.calls.filter((c) => c.cmd === "bug_report_voice");
@@ -1472,6 +1471,48 @@ async function main() {
   const heldNow = (page) => page.evaluate(() => {
     const v = window.__RICHOS_MOCK_BUG__.calls.filter((c) => c.cmd === "bug_report_voice");
     return v.length ? v[v.length - 1].on : null;
+  });
+
+  await run.check("a final report answer after Talk stops belongs once to the still-open report", async () => {
+    const page = await open("dark", { bugVoice: true });
+    await bustABug(page);
+    await page.waitForSelector("#bugdock:not([hidden]) #bugdock-msgs .bug-rich");
+    const before = await page.locator("#messages .tl-user").count();
+    const stopAfterSpeaking = async () => {
+      const from = await callCount(page);
+      await page.click("#bugdock-talk");
+      await page.waitForFunction((n) => window.__RICHOS_MOCK_BUG__.calls.slice(n).some((c) => c.cmd === "start_voice_capture"), from);
+      await page.click("#bugdock-talk");
+      await page.waitForFunction((n) => window.__RICHOS_MOCK_BUG__.calls.slice(n).some((c) => c.cmd === "bug_report_voice" && !c.on), from);
+      assertEqual(await voiceOrder(page, from), ["hold on", "start", "stop", "hold off"], "the microphone closed before recognition finished");
+    };
+    const finish = (owner) => page.evaluate((owner) => {
+      window.__RICHOS_MOCK__.emit("rich://voice-transcript", { owner, threadId: "acme", text: "The names get cut off", at: Date.now() });
+    }, owner);
+
+    await stopAfterSpeaking();
+    await finish("chat");
+    assertEqual((await calls(page, "bug_report_write")).length, 0, "the report took a chat transcript");
+    await finish("report");
+    assertEqual((await calls(page, "bug_report_write")).map((c) => c.answer), ["The names get cut off"], "the final answer after Stop");
+    await page.waitForSelector(".bugcard .bug-pill:has-text('Not sent yet')");
+    await finish("report");
+    assertEqual((await calls(page, "bug_report_change")).length, 0, "the same answer became a change");
+
+    await stopAfterSpeaking();
+    await page.click("#bugdock-x");
+    await bustABug(page);
+    await page.waitForSelector("#bugdock:not([hidden]) .bugcard");
+    await finish("report");
+    assertEqual((await calls(page, "bug_report_change")).length, 0, "the reopened draft took words from before Close");
+
+    await stopAfterSpeaking();
+    await page.click("#bug-send");
+    await page.waitForSelector(".bugcard.is-sent");
+    await finish("report");
+    assertEqual(await page.locator("#bugdock .bug-user").count(), 1, "extra words reached the report");
+    assertEqual(await page.locator("#messages .tl-user").count(), before, "a report answer reached the chat");
+    await page.close();
   });
 
   await run.check("the panel's microphone is on only while the report waits for the user's words: while Rich checks, it is stopped first, then the hold is released, and nothing said goes anywhere", async () => {

@@ -56,11 +56,44 @@ async function main() {
     await page.close();
   });
 
+  for (const place of ["company overview", "New chat", "New chat while waiting for its ID"]) await run.check(
+    "manual recording follows " + place, async () => {
+    const page = await open("dark", {});
+    try {
+      const previous = await page.evaluate(() => RichBridge.invoke("active_context"));
+      assertEqual([previous.entity_id, previous.thread_id], ["northwind", "acme"]);
+      if (place === "company overview") {
+        await page.click("#nav-label-lumen");
+      } else {
+        await page.click("#rail-new-thread");
+        await page.click('#new-chat-menu [data-company="lumen"]');
+      }
+      await page.waitForFunction(() => draftEntityId === "lumen" && !activeThreadId);
+      if (place === "New chat while waiting for its ID") {
+        await page.evaluate(() => {
+          const invoke = RichBridge.invoke.bind(RichBridge);
+          RichBridge.invoke = (cmd, args) => cmd === "create_thread_in" ? new Promise(() => {}) : invoke(cmd, args);
+        });
+        await page.fill("#input", "First message");
+        await page.press("#input", "Enter");
+        await page.waitForFunction(() => launchCreating?.entityId === "lumen" && !activeThreadId);
+      }
+      await menu(page);
+      await page.click("#mn-start");
+      await page.waitForFunction(() => document.getElementById("mn-start").classList.contains("is-rec"));
+      const starts = (await calls(page)).filter(c => c.cmd === "meeting_start_or_stop");
+      assertEqual(starts.map(c => c.chat), [{ company: "lumen", thread: null }]);
+    } finally {
+      await page.close();
+    }
+  });
+
   await run.check("Start meeting notes starts a recording, and the row then reads Stop with its time", async () => {
     const page = await open("dark", {});
     await menu(page);
     await page.click("#mn-start");
-    assertEqual((await calls(page)).filter(c => c.cmd === "meeting_start_or_stop").length, 1);
+    assertEqual((await calls(page)).filter(c => c.cmd === "meeting_start_or_stop").map(c => c.chat),
+      [{ company: "northwind", thread: "acme" }]);
     await menu(page);
     await page.waitForFunction(() => document.getElementById("mn-start-name").textContent === "Stop meeting notes");
     assert(/^Recording · 0:0\d$/.test(await text(page, "#mn-start-state")), "the running time: " + await text(page, "#mn-start-state"));

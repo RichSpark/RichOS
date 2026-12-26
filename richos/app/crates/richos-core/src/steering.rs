@@ -1110,6 +1110,11 @@ impl TurnControl {
         Arc::new(move |summary: String| notice(&thread, &summary))
     }
 
+    /// One snapshot for a returning window, including conversations off screen.
+    pub fn active_turns(&self) -> Vec<ActiveTurn> {
+        self.inner.conversations.lock().unwrap().values().filter_map(|state| state.active.clone()).collect()
+    }
+
     pub fn active_turn_count(&self) -> usize {
         self.inner.conversations.lock().unwrap().values().filter(|state|state.active.is_some()).count()
     }
@@ -1678,6 +1683,9 @@ mod tests {
         b.set_cancel(Some(Arc::new(RecordingCancel(b_calls.clone(),true))));
         a.begin_turn(ActiveTurn{turn_id:"a".into(),thread_id:"A".into(),..active()});
         b.begin_turn(ActiveTurn{turn_id:"b".into(),thread_id:"B".into(),..active()});
+        let mut running = control.active_turns().into_iter().map(|t| (t.thread_id, t.turn_id)).collect::<Vec<_>>();
+        running.sort();
+        assert_eq!(running, [("A".into(), "a".into()), ("B".into(), "b".into())]);
         assert_eq!(a.request_stop_for("b").unwrap(),StopOutcome::NothingRunning);
         assert!(control.pending_intake().is_empty());
         a.request_stop().unwrap();
@@ -1688,6 +1696,7 @@ mod tests {
         assert_eq!(b.stop_claim().unwrap().turn_id,"b");
         b.end_turn("b");
         b.clear_stop_claim();
+        assert_eq!(control.active_turns().len(), 1);
         assert_eq!(a.active_turn().unwrap().turn_id,"a");
         assert_eq!(a.stop_claim().unwrap().turn_id,"a");
         assert!(b.active_turn().is_none());

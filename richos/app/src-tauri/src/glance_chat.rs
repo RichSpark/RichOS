@@ -84,6 +84,24 @@ pub fn start(app: AppHandle) {
     drop(app);
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn chat_list(view: &dyn SpineView, nav: &crate::nav::NavState) -> serde_json::Value {
+    use serde_json::json;
+    let active = view.active_thread();
+    let mut threads = view.threads();
+    threads.retain(|thread| thread.entity_id.is_some());
+    threads.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
+    let choices: Vec<_> = threads.iter().take(40).map(|thread| {
+        let title = nav.display_title(&thread.id, &thread.title);
+        json!({
+            "id": thread.id,
+            "title": title.chars().take(crate::nav::TITLE_MAX_LEN).collect::<String>(),
+            "current": active == Some(thread.id.as_str()),
+        })
+    }).collect();
+    json!({"chats": choices})
+}
+
 #[cfg(target_os = "macos")]
 mod native {
     use super::*;
@@ -227,15 +245,7 @@ mod native {
             Command::DesktopRestore { state, explicit } => Ok(crate::richdesktop::chat(app, Some(state), explicit)),
             Command::List => {
                 let view = state.reader.snapshot();
-                let active = view.active_thread();
-                let mut threads = view.threads();
-                threads.retain(|thread| thread.entity_id.is_some());
-                threads.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
-                let choices: Vec<_> = threads.iter().take(40).map(|thread| {
-                    json!({"id": thread.id, "title": thread.title.chars().take(160).collect::<String>(),
-                           "current": active == Some(thread.id.as_str())})
-                }).collect();
-                Ok(json!({"chats": choices}))
+                Ok(chat_list(&*view, state.nav.lock().unwrap().state()))
             }
             Command::Attach {
                 length,

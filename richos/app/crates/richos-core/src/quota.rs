@@ -367,8 +367,8 @@ pub struct View {
     /// One row per account; empty while there is only Account 1.
     #[serde(default)]
     pub accounts: Vec<crate::claude_accounts::AccountView>,
-    /// Every account is exhausted: work is held until this moment, the soonest reset among
-    /// them. The gate honors it (`gate.rs`). `None` with one account.
+    /// No confirmed room. Hold until a reading gives us room or the first known reset.
+    /// The gate honors it (`gate.rs`). `None` with one account.
     #[serde(default)]
     pub held_until: Option<u64>,
     /// The setting for the five-hour threshold: Pause (default) or Switch.
@@ -447,6 +447,13 @@ pub struct View {
     /// account the `accounts` row marked in use names. `None` only in a file an older app wrote.
     #[serde(default)]
     pub in_use: Option<InUse>,
+}
+
+impl View {
+    /// Only a possible alternative needs a reading. A refusal already establishes a limit.
+    pub(crate) fn unread_accounts(&self) -> impl Iterator<Item = &crate::claude_accounts::AccountView> {
+        self.accounts.iter().filter(|a| a.signed_in != Some(false) && a.checked_at.is_none() && a.exhausted_until.is_none())
+    }
 }
 
 /// [`View::in_use`]: the account the top-level figures describe, by its id and the user's own
@@ -1156,6 +1163,7 @@ pub struct Service {
     fable_switch: Mutex<fable::State>,
     source: Mutex<Box<dyn Source>>,
     snapshot: Mutex<Snapshot>,
+    limit_probe: Option<LimitProbe>,
     usage_root: PathBuf,
     usage_stores: Mutex<BTreeMap<String, (PathBuf, shared_usage::Store, u64)>>,
     policy: Mutex<Policy>,
@@ -1230,6 +1238,14 @@ const READINGS_MAX_BYTES: u64 = 8 << 20;
 /// finding 48: it used to be swapped out of the map for the read, and an overlapping
 /// refresh read that account with the placeholder, which is Account 1's reader).
 type AccountReader = (std::sync::Arc<Mutex<Box<dyn Source>>>, Snapshot);
+type LimitProgress = dyn Fn(&str, Option<&str>) + Send + Sync;
+
+/// Show progress only while waiting. A saved chat line could follow the replayed answer.
+struct LimitProbe {
+    bin: std::sync::Arc<Mutex<PathBuf>>,
+    progress: Box<LimitProgress>,
+}
+
 /// Windows a lease streamed, and when they were observed (epoch ms).
 pub type StreamedReading = (Vec<Window>, u64);
 
@@ -1240,6 +1256,15 @@ impl Service {
         let mut service = Self::open(data_dir)?;
         service.usage_root = terminal::data_dir().map_err(io::Error::other)?;
         Ok(service)
+    }
+
+    /// The same executable as the monitor, including a first-run installation.
+    pub fn with_limit_probe(
+        mut self, bin: std::sync::Arc<Mutex<PathBuf>>,
+        progress: impl Fn(&str, Option<&str>) + Send + Sync + 'static,
+    ) -> Self {
+        self.limit_probe = Some(LimitProbe { bin, progress: Box::new(progress) });
+        self
     }
 
     /// Production desktop entrypoint. Tests and simulations keep `open` isolated.
@@ -1296,6 +1321,7 @@ impl Service {
             fable_switch: Mutex::new(gate::read_json(&data_dir.join("claude-fable-switch.json")).unwrap_or_default()),
             source: Mutex::new(Box::new(probe::ClaudeSource::controlled(control.clone()))),
             snapshot: Mutex::new(Snapshot::default()),
+            limit_probe: None,
             usage_root: data_dir.to_path_buf(),
             usage_stores: Mutex::new(BTreeMap::new()),
             policy: Mutex::new(policy),
@@ -1509,7 +1535,7 @@ impl Service {
             view.last_switch = self.accounts.last_switch().filter(|_| !pending);
             if let Some(until) = view.held_until {
                 view.admission = Admission::Held { resets_at: until };
-                // Every account used up: nothing is released before the soonest reset.
+                // Keep work held until room is confirmed.
                 view.release = None;
             }
         }
@@ -1694,7 +1720,9 @@ impl Service {
     fn note_held(&self) {
         let pause = self.policy.lock().unwrap().line();
         let now = crate::util::now_millis();
-        let held = self.accounts.held(&self.readings(), pause, now)
+        let readings = self.readings();
+        let held = self.accounts.held(&readings, pause, now)
+            .filter(|_| self.view().unread_accounts().next().is_none())
             .filter(|_| !credits::is_api(&self.billing_account().id));
         let was = self.was_held.swap(held.is_some(), std::sync::atomic::Ordering::SeqCst);
         let Some((label, why, until)) = held else { return };
@@ -2065,6 +2093,51 @@ impl Service {
         } else { outcome }
     }
 
+    /// A refused turn can still move when another account has not reported yet.
+    /// Join its reader off the turn thread. Identity lookup, an in-flight request
+    /// and all alternatives share one deadline. A late answer still feeds the monitor.
+    pub(crate) fn recover_limit(
+        self: &std::sync::Arc<Self>, thread: &str, account: &str, resets_at: Option<u64>, mut say: impl FnMut(&str),
+    ) -> crate::claude_accounts::AfterLimit {
+        use crate::claude_accounts::{AfterLimit, ACCOUNT_ONE};
+        use std::time::Instant;
+        let outcome = self.limit_reached(account, resets_at);
+        if outcome == AfterLimit::Continue || credits::is_api(account) { return outcome; }
+        let Some(probe) = &self.limit_probe else { return outcome };
+        let deadline = Instant::now() + probe::DEADLINE;
+        let view = self.view();
+        // A monitor read may have completed since the refusal was recorded.
+        if view.held_until.is_none() && !view.accounts.is_empty() { self.decide(); }
+        for other in view.unread_accounts() {
+            if self.is_shutdown() || Instant::now() >= deadline || self.billing_account().id != account { break; }
+            if other.id == account { continue; }
+            (probe.progress)(thread, Some(&other.label));
+            let (done, wait) = std::sync::mpsc::channel();
+            let service = self.clone();
+            let id = other.id.clone();
+            let bin = probe.bin.clone();
+            std::thread::spawn(move || {
+                let bin = bin.lock().unwrap().clone();
+                // Retry an inconclusive sign-in lookup now. Only a verified identity
+                // can claim a slot, still subject to the shared provider backoff.
+                service.usage_stores.lock().unwrap().retain(|key, (_, store, _)| key != &id || store.verified());
+                if id == ACCOUNT_ONE {
+                    service.refresh_windows(&bin, true);
+                } else {
+                    service.read_added_accounts(&bin, true, Some(&id));
+                }
+                let _turn_still_waiting = done.send(());
+            });
+            let received = wait.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok();
+            (probe.progress)(thread, None);
+            self.decide();
+            let unread = self.view().unread_accounts().any(|a| a.id == other.id);
+            eprintln!("[richos] quota limit check: account={} received={received} unread={unread}", other.id);
+            if unread { say(&format!("RichOS couldn’t check usage for {}.", other.label)); }
+        }
+        if self.billing_account().id != account { AfterLimit::Continue } else { outcome }
+    }
+
     /// The folder a lease on the account in use runs under, and that account's id.
     pub fn lease_account(&self) -> crate::claude_accounts::Account {
         self.accounts.in_use()
@@ -2310,16 +2383,23 @@ impl Service {
     /// An idle added account uses the thirty-minute schedule. A move or a manual
     /// refresh can use its next normal slot without changing the read budget.
     fn refresh_accounts(&self, bin: &Path, force: bool) {
+        self.read_added_accounts(bin, force, None);
+    }
+
+    fn read_added_accounts(&self, bin: &Path, force: bool, target: Option<&str>) {
         let in_use = self.accounts.in_use().id;
         for account in self.accounts.list() {
             if account.id == crate::claude_accounts::ACCOUNT_ONE || self.is_shutdown() { continue; }
+            if target.is_some_and(|id| id != account.id) { continue; }
             let Some(folder) = account.folder.clone() else { continue };
             let reader = {
                 let mut extra = self.extra.lock().unwrap();
                 let (reader, _) = extra.entry(account.id.clone()).or_insert_with(|| self.reader(folder.clone()));
                 reader.clone()
             };
-            let Ok(mut source) = reader.try_lock() else { continue };
+            let source = if target.is_some() { reader.lock().ok() } else { reader.try_lock().ok() };
+            let Some(mut source) = source else { continue };
+            if self.connecting.load(std::sync::atomic::Ordering::SeqCst) || self.is_shutdown() { return; }
             // A move can be replaced before the monitor wakes. The selected account
             // still gets one check without waiting for the decision or skipping its slot.
             let requested = self.account_refreshes.lock().unwrap().remove(&account.id);
@@ -2329,20 +2409,20 @@ impl Service {
                 shared_usage::IDLE_INTERVAL_MS
             };
             let saved = self.read_shared_usage(bin, &account.id, Some(&folder), source.as_mut(), interval);
-            drop(source);
             let mut extra = self.extra.lock().unwrap();
             let Some((current, snapshot)) = extra.get_mut(&account.id) else { continue };
             if !std::sync::Arc::ptr_eq(current, &reader) { continue; }
             snapshot.apply_shared(saved, interval);
             let unknown = snapshot.signed_in.is_none();
             drop(extra);
+            drop(source);
             // **AN ADDED ACCOUNT'S VERDICT AFTER A RELAUNCH** (review
             // rv-20261022T055257Z-a2ab9fcf-8231, finding 1). Account 1's comes from the startup
             // check (`provider_auth_status`); an added account starts each launch with an empty
             // record, so when its read did not say, Claude Code's own `auth status` for its
             // folder is asked, here on the monitor's thread, never the window's, and only while
             // the verdict is unknown.
-            if unknown {
+            if unknown && target.is_none() {
                 if let Some(folder) = account.folder.as_deref() {
                     self.sign_in_known(&account.id, &crate::provider_auth::status_in(bin, Some(folder)).state);
                 }
@@ -2379,7 +2459,7 @@ impl Service {
                 eprintln!("[richos] claude accounts: the reset could not be recorded ({error})");
             }
         }
-        self.refresh_windows(bin);
+        self.refresh_windows(bin, false);
         if self.accounts.count() > 1 { self.refresh_accounts(bin, force); }
         // The monitor ticks every second; transcripts are read at most every `TOKEN_SCAN_MS`
         // here (every turn reads them anyway, `before_turn`).
@@ -2414,13 +2494,12 @@ impl Service {
         self.publish_reset_view();
         self.refresh(bin, false);
     }
-    fn refresh_windows(&self, bin: &Path) -> View {
+    fn refresh_windows(&self, bin: &Path, wait: bool) -> View {
         if self.is_shutdown() {
             return self.view();
         }
-        let Ok(mut source) = self.source.try_lock() else {
-            return self.view();
-        };
+        let source = if wait { self.source.lock().ok() } else { self.source.try_lock().ok() };
+        let Some(mut source) = source else { return self.view() };
         if self.connecting.load(std::sync::atomic::Ordering::SeqCst) {
             return self.view();
         }
@@ -4584,6 +4663,45 @@ added = bool(_folder) and os.path.realpath(_folder).startswith(_accounts)"#;
         let refused = service.use_account_first(&work.id).unwrap_err().to_string();
         assert_eq!(refused, "Work has no room right now, so Rich would switch away from it at once.");
         assert_eq!(service.accounts.in_use().id, "1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_alternative_can_be_account_one() {
+        let root = Scratch::new();
+        let bin = fake_claude(root.path());
+        let service = std::sync::Arc::new(Service::open(root.path()).unwrap()
+            .with_limit_probe(std::sync::Arc::new(Mutex::new(bin.clone())), |_, _| {}));
+        let mut notices = Vec::new();
+        usage(&root.path().join("usage-1.json"), 20., 30., "2099-01-05T00:00:00Z");
+        let work = service.accounts.add("Work").unwrap();
+        service.accounts.use_first(&work.id).unwrap();
+        let outcome = service.recover_limit("chat", &work.id, None, |msg| notices.push(msg.to_string()));
+        assert_eq!(outcome, crate::claude_accounts::AfterLimit::Continue);
+        assert!(notices.is_empty());
+        assert_eq!(service.accounts.in_use().id, "1");
+        assert_eq!(service.view().held_until, None);
+        assert!(service.take_notes().iter().all(|n| !n.contains("Every account")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_alternative_failed_check_names_the_account_without_claiming_exhaustion() {
+        let root = Scratch::new();
+        let bin = fake_claude(root.path());
+        let service = std::sync::Arc::new(Service::open(root.path()).unwrap()
+            .with_limit_probe(std::sync::Arc::new(Mutex::new(bin.clone())), |_, _| {}));
+        let mut notices = Vec::new();
+        usage(&root.path().join("usage-1.json"), 20., 30., "2099-01-05T00:00:00Z");
+        service.refresh(&bin, false);
+        service.accounts.add("Work").unwrap(); // no usage answer
+        let outcome = service.recover_limit("chat", "1", None, |msg| notices.push(msg.to_string()));
+        assert_eq!(outcome, crate::claude_accounts::AfterLimit::NoRoom);
+        service.note_held();
+        assert!(service.view().held_until.is_some());
+        let notes = service.take_notes();
+        assert!(notes.iter().all(|n| !n.contains("Every account")), "{notes:?}");
+        assert_eq!(notices, ["RichOS couldn’t check usage for Work."]);
     }
 
     /// **All accounts exhausted** (Frank's finding 2): held until the soonest reset among

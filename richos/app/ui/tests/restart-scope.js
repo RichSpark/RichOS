@@ -202,6 +202,42 @@ async function main() {
 
   const page = await openApp(browser);
 
+  await run.check("a reopened window restores Stop in every running chat without another event", async () => {
+    const reopened = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await reopened.addInitScript(() => {
+      window.__RICHOS_MOCK_PRESET__ = { runningChats: ["acme", "hiring"] };
+    });
+    await loadShell(reopened);
+    for (const id of ["acme", "hiring", "acme"]) {
+      await open(reopened, id);
+      await reopened.getByText("Still answering in " + id, { exact: true }).waitFor();
+      await settle(reopened);
+      assert(await reopened.locator(".tl-duration-label").filter({ hasText: /^Working/ }).first().isVisible(), id + " should say Working");
+      assert(await reopened.isVisible("#stop") && await reopened.isEnabled("#stop"), id + " must have Stop");
+    }
+    await open(reopened, "partner");
+    await settle(reopened);
+    assert(!await reopened.isVisible("#stop"), "a finished chat must not have Stop");
+    // A turn can end while the snapshot is on its way back to the page.
+    const live = await reopened.evaluate(async () => {
+      const invoke = RichBridge.invoke.bind(RichBridge);
+      RichBridge.invoke = async (cmd, ...args) => {
+        const result = await invoke(cmd, ...args);
+        if (cmd === "running_turn") {
+          const turn = result.find(t => t.threadId === "hiring");
+          window.__RICHOS_MOCK__.emit("rich://turn-status", {
+            ...turn, bindingRevision: 1, status: "completed", visibility: "ceo", at: Date.now(),
+          });
+        }
+        return result;
+      };
+      await hydrateRunningTurn();
+      return [...sessionLiveTurns.values()].map(t => t.threadId);
+    });
+    assertEqual(live, ["acme"], "a late snapshot revived a finished turn");
+    await reopened.close();
+  });
+
   await run.check("§25 a working thread stays visibly active while another thread is selected", async () => {
     await open(page, "acme");
     const before = await railMarks(page);
@@ -651,14 +687,19 @@ async function main() {
     await sc.close();
   });
 
-  for (const refused of [false, true]) {
-    await run.check("leaving during creation " + (refused ? "restores a refused draft to its company" : "delivers both messages in the background"), async () => {
+  for (const failure of ["", "creation", "send"]) {
+    const refused = failure === "creation";
+    await run.check("leaving during creation " + (failure === "send" ? "recovers both refused sends in order" : refused ? "restores a refused draft to its company" : "delivers both messages in the background"), async () => {
       const sc = await openApp(browser);
       await open(sc, "acme");
       await sc.click("#rail-new-thread");
       await sc.click('#new-chat-menu [data-company="lumen"]');
-      await sc.evaluate(refused => {
+      await sc.evaluate(failure => {
+        const refused = failure === "creation";
         const invoke = RichBridge.invoke.bind(RichBridge);
+        window.notices = [];
+        const toast = RichSettings.toast;
+        RichSettings.toast = text => { window.notices.push(text); toast(text); };
         window.deliveries = [];
         window.commits = [];
         window.answers = [];
@@ -676,13 +717,14 @@ async function main() {
           if (cmd === "send_message") {
             window.deliveries.push([args.threadId, args.text.split("\n")[0], args.authorship.authoredBytes]);
             if (!args.background) await invoke("switch_thread", {threadId:args.threadId});
+            if (failure === "send") throw Error("send refused");
             const answer = await invoke(cmd, args, ...rest);
             await new Promise(resolve => window.answers.push(resolve));
             return answer;
           }
           return invoke(cmd, args, ...rest);
         };
-      }, refused);
+      }, failure);
       for (const word of ["First", "Second"]) {
         await sc.evaluate(name => window.__RICHOS_MOCK__.dropFiles([{name, bytes:[65]}]), word + ".txt");
         await sc.waitForFunction(() => window.RichAttachments.forSend()?.busy === false);
@@ -695,7 +737,7 @@ async function main() {
       await sc.waitForFunction(() => mainView === "conversation" && activeThreadId === "acme");
       await sc.fill("#input", "Unrelated");
       await sc.evaluate(() => window.finishCreation());
-      if (!refused) {
+      if (!failure) {
         await sc.waitForFunction(() => window.answers.length === 2);
         const during = await sc.evaluate(async () => (await RichBridge.invoke("active_context")).thread_id);
         assertEqual(during, "acme", "speech would be delivered to the other company while its turn runs");
@@ -717,6 +759,20 @@ async function main() {
         assertEqual(result.sent, [[id, "First", 5], [id, "Second", 6]], "background delivery");
         assertEqual(result.files, [id, id], "file destinations");
         assertEqual(result.active, "acme", "creation took over the selected chat");
+        if (failure === "send") {
+          const {draft, notices} = await sc.evaluate(() => ({
+            draft: drafts.get(window.createdId), notices: window.notices.filter(line => line.includes("not sent"))
+          }));
+          assert(draft.startsWith("First\n") && draft.includes("\n\nSecond\n"), "refusals reversed or lost his words");
+          assert(draft.includes("/First.txt") && draft.includes("/Second.txt"), "refused files missing");
+          assertEqual(notices, ["Your message was not sent. Return to “First” and press Send to try again."], "one notice naming the saved draft");
+          assertEqual(await sc.evaluate(() => [
+            refusedSendNotice("partner"), refusedSendNotice("missing")
+          ]), [
+            "Your message was not sent. Return to “Partner book review” and press Send to try again.",
+            "Your message was not sent. Return to that chat and press Send to try again."
+          ], "a restored chat or missing row must not point to New chat");
+        }
       }
       await sc.click("#rail-new-thread");
       await sc.click('#new-chat-menu [data-company="lumen"]');

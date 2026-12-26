@@ -508,6 +508,7 @@ richos/app/
     tests/your_instructions_tool_tests.rs Rich saving the user's instructions (round 36 screen 1): rules added at the end of instructions.md only in a visible turn, extra arguments refused, and the card left for that conversation's turn.
     tests/failed_start_leaves_nothing_tests.rs a conversation lease that cannot start removes its scope files and starts no Haiku.
     tests/request_preparation_tests.rs regressions for cancellable preparation, independent replies and startup, rotation, provider retries and restart outcomes.
+    tests/application_state_tests.rs seeded switches across companies with delayed intake, competing deliveries and reopen checks against the provider and ledger.
     tests/restart_continuation_tests.rs restart tests for atomic continuation, uncertain native attempts, preserved control provenance and durable Stop across replay.
     tests/turn_gate_callers.rs every production send call that reaches a model, by file and function, with how the one rule for a turn the app starts by itself (`turn_gate`, CEO 2026-11-26) covers it; a new send call fails it until it is listed. It also pins the gate calls, their feeders, the gate's setting before anything can start a turn, and the review watcher's one start.
     tests/turn_gate_launch_tests.rs opening the app sends Rich nothing saved from before (a message an agent left waits for the user's words in that chat and then follows them), and a turn that was running when the app ended carries on.

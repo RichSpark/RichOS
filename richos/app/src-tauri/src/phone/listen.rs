@@ -993,7 +993,7 @@ mod tests {
             fn submit_text(&self, _: Option<&str>, _: &str, _client_id: &str) -> Result<Accepted, String> { Err("unused".into()) }
             fn snapshot(&self, _: Option<&str>) -> Result<serde_json::Value, String> { Ok(serde_json::json!({})) }
             fn current_thread(&self) -> Option<(String, String)> { None }
-            fn threads(&self) -> Vec<(String, String)> { vec![] }
+            fn threads(&self) -> Vec<crate::phone::routes::PhoneThread> { vec![] }
         }
         let dir = std::env::temp_dir().join(format!("f3-limits-{}-{}", std::process::id(), super::super::now_millis()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1095,7 +1095,7 @@ mod tests {
             }
             fn snapshot(&self, _: Option<&str>) -> Result<serde_json::Value, String> { Ok(serde_json::json!({})) }
             fn current_thread(&self) -> Option<(String, String)> { None }
-            fn threads(&self) -> Vec<(String, String)> { vec![] }
+            fn threads(&self) -> Vec<crate::phone::routes::PhoneThread> { vec![] }
         }
         let dir = std::env::temp_dir().join(format!("stop-held-{}-{}", std::process::id(), super::super::now_millis()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1280,7 +1280,7 @@ mod tests {
             fn submit_text(&self, _: Option<&str>, _: &str, _client_id: &str) -> Result<Accepted, String> { Err("unused".into()) }
             fn snapshot(&self, _: Option<&str>) -> Result<serde_json::Value, String> { Ok(serde_json::json!({})) }
             fn current_thread(&self) -> Option<(String, String)> { None }
-            fn threads(&self) -> Vec<(String, String)> { vec![] }
+            fn threads(&self) -> Vec<crate::phone::routes::PhoneThread> { vec![] }
         }
         let dir = std::env::temp_dir().join(format!("stop-spawn-race-{}-{}", std::process::id(), super::super::now_millis()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1347,7 +1347,7 @@ mod tests {
             fn submit_text(&self,_:Option<&str>,_:&str,_client_id:&str)->Result<Accepted,String>{Err("unused".into())}
             fn snapshot(&self,_:Option<&str>)->Result<serde_json::Value,String>{Ok(serde_json::json!({}))}
             fn current_thread(&self)->Option<(String,String)>{None}
-            fn threads(&self)->Vec<(String,String)>{vec![]}
+            fn threads(&self) -> Vec<crate::phone::routes::PhoneThread>{vec![]}
         }
         let dir=std::env::temp_dir().join(format!("stream-presence-{}-{}",std::process::id(),super::super::now_millis()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1382,7 +1382,7 @@ mod tests {
             fn submit_text(&self,_:Option<&str>,_:&str,_client_id:&str)->Result<Accepted,String>{Err("unused".into())}
             fn snapshot(&self,_:Option<&str>)->Result<serde_json::Value,String>{Ok(serde_json::json!({}))}
             fn current_thread(&self)->Option<(String,String)>{None}
-            fn threads(&self)->Vec<(String,String)>{vec![]}
+            fn threads(&self) -> Vec<crate::phone::routes::PhoneThread>{vec![]}
         }
         let dir=std::env::temp_dir().join(format!("stream-gap-{}-{}",std::process::id(),super::super::now_millis()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1746,8 +1746,8 @@ mod tests {
         fn current_thread(&self) -> Option<(String, String)> {
             Some((self.thread.clone(), "the proposal".into()))
         }
-        fn threads(&self) -> Vec<(String, String)> {
-            vec![(self.thread.clone(), "the proposal".into())]
+        fn threads(&self) -> Vec<crate::phone::routes::PhoneThread> {
+            vec![crate::phone::routes::PhoneThread { id: self.thread.clone(), title: "the proposal".into(), company: None }]
         }
     }
 
@@ -3170,7 +3170,7 @@ mod tests {
             fn current_thread(&self) -> Option<(String, String)> {
                 None
             }
-            fn threads(&self) -> Vec<(String, String)> {
+            fn threads(&self) -> Vec<crate::phone::routes::PhoneThread> {
                 Vec::new()
             }
         }
@@ -3463,7 +3463,7 @@ mod tests {
         fn current_thread(&self) -> Option<(String, String)> {
             None
         }
-        fn threads(&self) -> Vec<(String, String)> {
+        fn threads(&self) -> Vec<crate::phone::routes::PhoneThread> {
             Vec::new()
         }
     }
@@ -3750,7 +3750,7 @@ mod tests {
         fn current_thread(&self) -> Option<(String, String)> {
             None
         }
-        fn threads(&self) -> Vec<(String, String)> {
+        fn threads(&self) -> Vec<crate::phone::routes::PhoneThread> {
             Vec::new()
         }
     }

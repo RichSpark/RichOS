@@ -66,8 +66,8 @@ window.RichAuthored = (function () {
     if (inserted > 0) owned.push([start, start + inserted]);
     return { text, ranges: normalized(text, owned) };
   }
-  function join(text, leftCapture, draft, rightCapture) {
-    if (!draft.trim() || draft === text) return { text, ranges: ranges(text, leftCapture) };
+  function join(text, leftCapture, draft, rightCapture, distinct = false) {
+    if (!draft.trim() || (!distinct && draft === text)) return { text, ranges: ranges(text, leftCapture) };
     const combined = text + "\n\n" + draft, offset = length(text + "\n\n");
     const left = ranges(text, leftCapture), right = ranges(draft, rightCapture);
     return { text: combined, ranges: left && right ? normalized(combined, [...left, ...right.map(([a, b]) => [a + offset, b + offset])]) : null };

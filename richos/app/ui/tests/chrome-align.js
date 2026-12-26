@@ -454,7 +454,7 @@ const STATES = {
   /// Voice mode: the text area gives way to `#voice-panel` inside the same box (round 51).
   async voice(page) {
     await page.evaluate(() => {
-      window.__overrides.start_voice_capture = { value: {} };
+      window.__overrides.start_voice_capture = { value: { capture: { open: true, owner: "chat", threadId: activeThreadId, revision: 1 } } };
     });
     await page.click("#talk-toggle");
     await page.waitForSelector("#voice-panel:not([hidden])");

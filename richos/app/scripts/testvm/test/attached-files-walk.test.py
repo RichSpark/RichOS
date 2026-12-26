@@ -5,6 +5,7 @@ import importlib.util
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
@@ -26,6 +27,24 @@ from PIL import Image  # noqa: E402
 import tempfile  # noqa: E402
 
 files, places, drags = load('attached-files-walk'), load('place-and-text-walk'), load('chat-drop-walk')
+# Exercise the actual new-chat precondition without posting keys or touching a VM.
+walk = Mock(vm='guest')
+walk.until.side_effect = lambda test: test()
+walk.box.side_effect = ['previous words', '']
+with patch.object(places, 'guest') as key:
+    places.PlaceWalk.new_in(walk, 'Acme')
+    command = key.call_args.args[1]
+    check('Select All uses the shortcut before Delete', '0 --cmd >/dev/null && ' in command and '51 --char 08' in command)
+for remaining in ('previous words', None):
+    walk.box.side_effect = ['previous words', remaining]
+    with patch.object(places, 'guest'):
+        try:
+            places.PlaceWalk.new_in(walk, 'Acme')
+        except places.StepFailed as exc:
+            refused = 'empty message box' in str(exc)
+        else:
+            refused = False
+        check('a fresh send stops when the box reads %r' % remaining, refused)
 check('a path and the block of files are found, a name and a size are not', files.leaks(['Brief.txt, 1 KB', 'see /Users/admin/Desktop/a.txt', '- x (text/plain, 12 bytes)']) ==
       ['- x (text/plain, 12 bytes)', 'see /Users/admin/Desktop/a.txt'])
 stayed = [('a', 0), ('b', 900), ('c', 890)]
@@ -48,6 +67,10 @@ for file, args, word in (('attached-files-walk', ('--steps', 'nothing'), 'the st
     r = subprocess.run([sys.executable, '-B', str(ROOT / (file + '.py')), 'vm', '--out', '/nowhere', *args], capture_output=True, text=True)
     check(file + ' refuses what it does not know before a guest is touched', r.returncode == 2 and word in r.stderr, r)
 updates, first = load('nightly-update-walk'), load('first-message-walk')
+check('command checks do not require an arithmetic answer', not first.expects_sums(['quit', 'busy'], 0))
+check('an unanswered company question sends no sum', not first.expects_sums(['ask-look', 'ask-close'], 0))
+check('mixed and slow runs still require each arithmetic answer',
+      first.expects_sums(['busy', 'new'], 0) and first.expects_sums(['quit'], 10) and first.expects_sums(['ask-keys'], 0))
 block = '\n\nAttached on this Mac (1 file, saved by RichOS):\n- /x/attachments/t/d/Brief.txt (text/plain, 25 bytes)'
 check('a message sent with a file arrived only when it names that file', first.arrived('Sum?' + block, 'Sum?', 'Brief.txt') and not first.arrived('Sum?', 'Sum?', 'Brief.txt')
       and not first.arrived('Sum?' + block, 'Sum?', 'Plan.md') and not first.arrived('?' + block, 'Sum?', 'Brief.txt'))
