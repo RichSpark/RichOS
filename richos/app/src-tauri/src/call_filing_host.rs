@@ -61,6 +61,21 @@ impl RecordingChat {
         let home = valid.then(|| Home::Company(self.company.clone()));
         (Filing { home, rung: Some(rung), ..Default::default() }, self.thread.clone().filter(|_| valid))
     }
+
+    pub fn retry(original: &Filing, thread: Option<String>, view: &impl SpineView) -> (Filing, Option<String>) {
+        if let Some(Home::Company(company)) = &original.home {
+            let chat = Self { company: company.clone(), thread };
+            let (checked, here) = chat.filing(view);
+            if checked.home.is_none() { return (checked, None); }
+            return (original.clone(), here);
+        }
+        let mut filing = original.clone();
+        if filing.home.is_none() && filing.two.is_none() {
+            // No original destination. Ask, even if a chat is open by now.
+            filing.rung = Some(Rung::StartedHere);
+        }
+        (filing, None)
+    }
 }
 
 fn may_guess(filing: &Filing, failed: bool) -> bool {

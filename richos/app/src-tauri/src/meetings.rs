@@ -355,7 +355,6 @@ struct CaptureRun {
     recording: bool,
     live_unavailable: bool,
     retry_after: Option<(u64, u64)>,
-    pressed_chat: Option<RecordingChat>,
     stalled: bool,
     stop: Option<EndReason>,
     receipt: Option<u64>,
@@ -488,23 +487,32 @@ struct Interrupted {
     started: u64,
     stopped: u64,
     previous: Option<Continued>,
-    pressed_chat: Option<RecordingChat>,
+    filing: Filing,
+    thread: Option<String>,
 }
 
-fn recording_chat<'a>(retry: Option<&'a Interrupted>, press: Option<&'a RecordingChat>) -> Option<&'a RecordingChat> {
-    // Settings Start on the failed card is also a retry, even from another chat.
-    retry.map_or(press, |failure| failure.pressed_chat.as_ref())
+fn recording_start(
+    retry: Option<&Interrupted>, press: Option<&RecordingChat>, view: &impl richos_core::read_view::SpineView,
+    resolve: impl FnOnce() -> Option<(Filing, Option<String>)>,
+) -> Option<(Filing, Option<String>)> {
+    // A failed start may have come from the panel without a named chat. Even
+    // then the filing was decided once, before the user switched windows.
+    if let Some(failed) = retry {
+        return Some(RecordingChat::retry(&failed.filing, failed.thread.clone(), view));
+    }
+    press.map(|chat| chat.filing(view)).or_else(resolve)
 }
 
 impl Interrupted {
-    fn before_start(now: u64, pressed_chat: Option<RecordingChat>) -> Self {
-        Self { started: now, stopped: now, previous: None, pressed_chat }
+    fn before_start(now: u64, filing: Filing, thread: Option<String>) -> Self {
+        Self { started: now, stopped: now, previous: None, filing, thread }
     }
 }
 
 impl CaptureRun {
     fn interrupted(&self, saved: bool, started: u64, stopped: u64) -> Interrupted {
-        Interrupted { started, stopped, previous: self.resume_after_failure(saved), pressed_chat: self.pressed_chat.clone() }
+        Interrupted { started, stopped, previous: self.resume_after_failure(saved),
+            filing: self.filing.clone(), thread: self.thread.clone() }
     }
 
     fn resume_after_failure(&self, saved: bool) -> Option<Continued> {
@@ -1408,12 +1416,10 @@ impl Meetings {
             _ => None,
         };
         drop(holds);
-        let chat = recording_chat(retry.as_ref(), chat.filter(|_| manual || own_start));
-        let start = match (known.as_ref(), chat) {
-            (Some(_), _) => None,
-            (None, Some(chat)) => Some(chat.filing(&*self.app.state::<crate::AppState>().reader.snapshot())),
-            (None, None) => calls.map(|calls|
-                calls.start(event_id.as_deref(), manual || own_start, self.active_scope())),
+        let chat = chat.filter(|_| manual || own_start);
+        let start = if known.is_some() { None } else {
+            recording_start(retry.as_ref(), chat, &*self.app.state::<crate::AppState>().reader.snapshot(), ||
+                calls.map(|calls| calls.start(event_id.as_deref(), manual || own_start, self.active_scope())))
         };
         let (Scope { zone, entity, thread, continues }, filing) = match start {
             Some((filing, here)) => {
@@ -1428,7 +1434,7 @@ impl Meetings {
             }
         };
         if let Err(e) = std::fs::create_dir_all(&zone) {
-            self.start_failed(&e, chat.cloned(), retry);
+            self.start_failed(&e, filing, thread, retry);
             return;
         }
         self.show(PanelView::Starting);
@@ -1454,7 +1460,7 @@ impl Meetings {
         let mut child = match command.spawn() {
             Ok(c) => c,
             Err(e) => {
-                self.start_failed(&e, chat.cloned(), retry);
+                self.start_failed(&e, filing, thread, retry);
                 return;
             }
         };
@@ -1477,7 +1483,6 @@ impl Meetings {
                 dir: None,
                 recording: false,
                 live_unavailable: false,
-                pressed_chat: chat.cloned(),
                 retry_after: retry.as_ref().map(|failed| (failed.started,failed.stopped)),
                 stalled: false,
                 stop: None, receipt: None,
@@ -1691,12 +1696,12 @@ impl Meetings {
         self.emit_saved();
     }
 
-    fn start_failed(&self, error: &std::io::Error, pressed_chat: Option<RecordingChat>, retry: Option<Interrupted>) {
+    fn start_failed(&self, error: &std::io::Error, filing: Filing, thread: Option<String>, retry: Option<Interrupted>) {
         eprintln!("[richos] meeting notes: recorder could not start: {error}");
         let now = now_millis();
         self.inner.lock().unwrap().monitor.input(Input::CaptureEnded);
         if retry.is_none() { self.record_failure(now, now); }
-        self.warn_stopped(retry.unwrap_or_else(|| Interrupted::before_start(now, pressed_chat)), false);
+        self.warn_stopped(retry.unwrap_or_else(|| Interrupted::before_start(now, filing, thread)), false);
     }
 
     fn warn_stopped(&self, failed: Interrupted, saved: bool) {
@@ -3347,7 +3352,6 @@ mod tests {
             recording: true,
             live_unavailable: false,
             retry_after: None,
-            pressed_chat: None,
             stalled: false,
             stop: None, receipt: None,
             warnings: Vec::new(),
@@ -3389,16 +3393,55 @@ mod tests {
     }
 
     #[test]
+    fn retry_without_a_named_chat_uses_the_first_filing_or_asks() {
+        use richos_core::{entity::{EntityId, EntityRegistry}, ledger::Ledger, spine::Spine};
+        let dir = tempfile::tempdir().unwrap();
+        let mut spine = Spine::new(Ledger::open(dir.path().join("events")).unwrap());
+        let ids = ["northwind", "lumen"].map(|id| EntityId::parse(id).unwrap());
+        spine.set_entity_registry(EntityRegistry::from_existing_ids(&ids));
+        let first = spine.create_thread("First", &ids[0]).unwrap();
+        let later = spine.create_thread("Other", &ids[1]).unwrap();
+        spine.switch_thread(&later).unwrap();
+        let at = |index: usize| Filing {
+            home: Some(Home::Company(ids[index].to_string())), rung: Some(call_filing::Rung::StartedHere),
+            ..Default::default()
+        };
+        let mut capture = run(1);
+        capture.filing = at(0);
+        capture.thread = Some(first.clone());
+        let retry = |run: &CaptureRun| recording_start(Some(&run.interrupted(false, 1, 2)), None, &spine,
+            || Some((at(1), Some(later.clone())))).unwrap();
+        let failed = Interrupted::before_start(1, at(0), Some(first.clone()));
+        assert_eq!(recording_start(Some(&failed), None, &spine, || panic!()).unwrap(), (at(0), Some(first.clone())));
+        assert_eq!(retry(&capture), (at(0), Some(first)));
+        capture.thread = Some(later.clone());
+        let (stale, here) = retry(&capture);
+        assert!(stale.home.is_none() && here.is_none());
+        capture.filing = Filing::held(None, None);
+        capture.thread = None;
+        let (held, here) = retry(&capture);
+        assert!(held.home.is_none() && here.is_none());
+        assert_eq!(held.rung, Some(call_filing::Rung::StartedHere));
+    }
+
+    #[test]
     fn retry_without_audio_keeps_the_chat_that_started_the_recording() {
+        use richos_core::{entity::{EntityId, EntityRegistry}, ledger::Ledger, spine::Spine};
+        let dir = tempfile::tempdir().unwrap();
+        let mut spine = Spine::new(Ledger::open(dir.path().join("events")).unwrap());
+        let ids = ["northwind", "lumen"].map(|id| EntityId::parse(id).unwrap());
+        spine.set_entity_registry(EntityRegistry::from_existing_ids(&ids));
+        let lumen = spine.create_thread("First", &ids[1]).unwrap();
         let chat = |company: &str, thread: Option<&str>| serde_json::from_value::<RecordingChat>(
             serde_json::json!({"company": company, "thread": thread})).unwrap();
-        let other = chat("northwind", Some("acme"));
-        for original in [chat("lumen", None), chat("lumen", Some("partner"))] {
+        let other = chat("northwind", None);
+        for original in [chat("lumen", None), chat("lumen", Some(&lumen))] {
             let mut run = run(7);
-            let mut failure = Interrupted::before_start(1, recording_chat(None, Some(&original)).cloned());
+            let (filing, thread) = recording_start(None, Some(&original), &spine, || panic!()).unwrap();
+            let mut failure = Interrupted::before_start(1, filing, thread);
             for press in [None, Some(&other), None] {
-                run.pressed_chat = recording_chat(Some(&failure), press).cloned();
-                assert_eq!(run.pressed_chat.as_ref(), Some(&original));
+                (run.filing, run.thread) = recording_start(Some(&failure), press, &spine, || panic!()).unwrap();
+                assert_eq!((run.filing.clone(), run.thread.clone()), original.filing(&spine));
                 failure = run.interrupted(false, 1, 2);
             }
         }
