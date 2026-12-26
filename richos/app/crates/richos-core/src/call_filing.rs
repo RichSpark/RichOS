@@ -820,6 +820,10 @@ impl Call {
             CallState::Held { .. } => None,
         }
     }
+    /// The filed company owns the call even while its folder is still moving.
+    pub fn allows(&self, company: Option<&str>) -> bool {
+        self.home().and_then(Home::company) == company
+    }
     pub fn held(&self) -> bool {
         matches!(self.state, CallState::Held { .. })
     }
@@ -1023,7 +1027,16 @@ pub fn write_learned(corpus: &Path, learned: &Learned) -> std::io::Result<()> {
     write_json(&folder(corpus).join(FACTS_FILE), learned)
 }
 pub fn read_calls(corpus: &Path) -> Calls {
-    read_json(&folder(corpus).join(CALLS_FILE))
+    checked_calls(corpus).unwrap_or_default()
+}
+
+/// Access checks must distinguish legacy recordings from an unreadable filing record.
+pub fn checked_calls(corpus: &Path) -> std::io::Result<Calls> {
+    match std::fs::read(folder(corpus).join(CALLS_FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Calls::default()),
+        Err(e) => Err(e),
+    }
 }
 pub fn write_calls(corpus: &Path, calls: &Calls) -> std::io::Result<()> {
     write_json(&folder(corpus).join(CALLS_FILE), calls)

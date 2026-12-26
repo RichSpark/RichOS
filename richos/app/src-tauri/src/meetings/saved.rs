@@ -100,6 +100,8 @@ pub fn meeting_open_saved(app: AppHandle, call: String) -> Result<(), String> {
         }
         company
     };
+    let company = call_filing::read_calls(&m.corpus_root()).get(&call)
+        .map_or(company, |c| c.home().and_then(Home::company).map(str::to_owned));
     m.emit_saved();
     open_call_window(
         app,

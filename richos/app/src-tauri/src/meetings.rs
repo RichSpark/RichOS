@@ -41,7 +41,7 @@ pub mod checks;
 pub mod source;
 pub mod inline;
 
-use crate::call_filing_host::RecordingChat;
+use crate::call_filing_host::{call_id, recorded_filing, CallFiling, RecordingChat, Rejoin};
 use crate::dictation::appkit::{self, Win};
 use richos_core::meeting::{parse_watch_line, Action, EndReason, Input, MeetingMonitor, PromptKind, WatchLine};
 use richos_core::ledger::AttentionTier;
@@ -355,7 +355,6 @@ struct CaptureRun {
     recording: bool,
     live_unavailable: bool,
     retry_after: Option<(u64, u64)>,
-    pressed_chat: Option<RecordingChat>,
     stalled: bool,
     stop: Option<EndReason>,
     receipt: Option<u64>,
@@ -368,6 +367,25 @@ struct CaptureRun {
 }
 
 impl CaptureRun {
+    fn call_id(&self) -> Option<&str> {
+        self.continues.as_deref().or_else(|| self.dir.as_deref()?.file_name()?.to_str())
+    }
+
+    fn show_choice(&mut self, home: &Home, rung: &call_filing::Rung) {
+        self.entity = home.company().map(str::to_owned);
+        self.filing.home = Some(home.clone());
+        self.filing.rung = Some(rung.clone());
+        self.filing.two = None;
+        self.thread = None;
+    }
+
+    fn ask_allowed(&self, corpus: &Path, company: &str) -> bool {
+        if self.entity.as_deref() != Some(company) { return false; }
+        let Some(dir) = &self.dir else { return false };
+        richos_core::call_history::recording(corpus, Some(company), &call_id(dir))
+            .is_some_and(|(path, facts)| path == *dir && facts.thread == self.thread)
+    }
+
     fn live_scope(&self, entity: &str, thread: &str, request_at: u64) -> Option<(PathBuf, PathBuf)> {
         if self.recording && self.stop.is_none() && request_at >= self.started_at
             && self.entity.as_deref() == Some(entity) && self.thread.as_deref() == Some(thread)
@@ -396,6 +414,14 @@ impl CaptureRun {
     /// What the app knows about this recording, as `meeting.json` holds it. `ended_at` 0: the
     /// recording has not ended yet (written at its start, so a quit or crash leaves it findable).
     fn facts(&self, ended_at: u64) -> MeetingFacts {
+        // A session describes the actual on-disk zone. The current answer
+        // lives on the call, even if warnings rewrite this file later.
+        let entity = meeting_notes::zone_company(&self.zone).map(str::to_owned);
+        let mut filing = self.filing.clone();
+        if filing.home.as_ref().and_then(Home::company) != entity.as_deref() {
+            filing.home = entity.clone().map(Home::Company);
+            filing.rung = None;
+        }
         MeetingFacts {
             title: self.title.clone(),
             event_id: self.event_id.clone(),
@@ -405,11 +431,11 @@ impl CaptureRun {
             // Finish meeting is the normal end of a meeting, never "stopped early" (PRD line 33).
             stopped_early: false,
             manual: self.manual,
-            entity: self.entity.clone(),
-            thread: self.thread.clone(),
+            thread: self.thread.clone().filter(|_| self.entity == entity),
+            entity,
             warnings: self.warnings.clone(),
             continues: self.continues.clone(),
-            filing: Some(self.filing.clone()),
+            filing: Some(filing),
         }
     }
 
@@ -447,6 +473,20 @@ struct Continued {
     entity: Option<String>,
     thread: Option<String>,
     filing: Filing,
+}
+
+// The launch cache identifies the call, never its current location. After
+// restart require the exact calendar occurrence, not just a recurring ID.
+fn continuation(corpus: &Path, cached: Option<Continued>, event: Option<(&str, u64)>) -> Option<Continued> {
+    if cached.is_none() && event.is_none() { return None; }
+    let id = cached.as_ref().map(|k| call_id(&k.first));
+    let calls = call_filing::read_calls(corpus);
+    let known = CallFiling::continued_session(corpus, &calls, id.as_deref(), event)
+        .map(|(first, facts)| Continued {
+            zone: first.parent().unwrap_or(corpus).to_owned(), first,
+            entity: facts.entity, thread: facts.thread, filing: facts.filing.unwrap_or_default(),
+        });
+    known.or_else(|| cached.filter(|_| id.as_ref().is_some_and(|key| calls.get(key).is_none())))
 }
 
 /// Where a recording goes: its zone, company and conversation, and the first recording's folder
@@ -488,23 +528,32 @@ struct Interrupted {
     started: u64,
     stopped: u64,
     previous: Option<Continued>,
-    pressed_chat: Option<RecordingChat>,
+    filing: Filing,
+    thread: Option<String>,
 }
 
-fn recording_chat<'a>(retry: Option<&'a Interrupted>, press: Option<&'a RecordingChat>) -> Option<&'a RecordingChat> {
-    // Settings Start on the failed card is also a retry, even from another chat.
-    retry.map_or(press, |failure| failure.pressed_chat.as_ref())
+fn recording_start(
+    retry: Option<&Interrupted>, press: Option<&RecordingChat>, view: &impl richos_core::read_view::SpineView,
+    resolve: impl FnOnce() -> Option<(Filing, Option<String>)>,
+) -> Option<(Filing, Option<String>)> {
+    // A failed start may have come from the panel without a named chat. Even
+    // then the filing was decided once, before the user switched windows.
+    if let Some(failed) = retry {
+        return Some(RecordingChat::retry(&failed.filing, failed.thread.clone(), view));
+    }
+    press.map(|chat| chat.filing(view)).or_else(resolve)
 }
 
 impl Interrupted {
-    fn before_start(now: u64, pressed_chat: Option<RecordingChat>) -> Self {
-        Self { started: now, stopped: now, previous: None, pressed_chat }
+    fn before_start(now: u64, filing: Filing, thread: Option<String>) -> Self {
+        Self { started: now, stopped: now, previous: None, filing, thread }
     }
 }
 
 impl CaptureRun {
     fn interrupted(&self, saved: bool, started: u64, stopped: u64) -> Interrupted {
-        Interrupted { started, stopped, previous: self.resume_after_failure(saved), pressed_chat: self.pressed_chat.clone() }
+        Interrupted { started, stopped, previous: self.resume_after_failure(saved),
+            filing: self.filing.clone(), thread: self.thread.clone() }
     }
 
     fn resume_after_failure(&self, saved: bool) -> Option<Continued> {
@@ -695,6 +744,14 @@ pub fn start(app: &AppHandle) {
     // rv-20261211T014840Z-aec07559-0fae #2): found at the same moment, so a call the notes above
     // finish is filed by finishing them, never taken up twice.
     let unfiled = call_filing::unfinished_filing(&meetings.corpus_root());
+    // Protect every original session before the watcher can start a rejoin.
+    let recovering = crate::call_filing_host::get(app).map(|calls| {
+        let mut holds = calls.rejoins.lock().unwrap();
+        unfinished.iter().filter_map(|dir| {
+            let id = meeting_notes::read_facts(dir)?.continues.unwrap_or_else(|| call_id(dir));
+            Some(Rejoin::hold(&calls, &mut holds, id))
+        }).collect::<Vec<_>>()
+    });
     let jobs = (!unfinished.is_empty() || !unfiled.is_empty()).then(|| meetings.notes_jobs.clone());
     let resume = meetings.clone();
     std::thread::Builder::new().name("meeting-resume".into()).spawn(move || {
@@ -703,6 +760,13 @@ pub fn start(app: &AppHandle) {
         resume.publish_state();
         resume.resume_unfinished(unfinished);
         resume.resume_filing(unfiled);
+        // A previous recorder and any orphaned transcription have released
+        // their paths. Finish the moves before the audio storage scan.
+        if let Some(calls) = crate::call_filing_host::get(&resume.app) {
+            let _job = resume.notes_jobs.clone();
+            calls.resume_folders();
+        }
+        drop(recovering);
         drop(jobs);
         // Calls processed before this launch, or before RichOS kept one compressed copy of a
         // processed call's audio, still holding their WAV files.
@@ -1083,6 +1147,14 @@ impl Meetings {
                     let inner = &mut *guard;
                     if let Some(run) = inner.capture.as_mut() {
                         recognized(run, &mut inner.continued, &title, &event_id);
+                        if !run.manual && run.event_id.as_ref() == Some(&event_id) && run.filing.meeting.is_none() {
+                            if let Some(calls) = crate::call_filing_host::get(&self.app) {
+                                run.filing.meeting = calls.invitation(&event_id);
+                                if let Some(dir) = &run.dir {
+                                    logged("writing meeting.json", calls.start_session(dir, &run.facts(0)));
+                                }
+                            }
+                        }
                     }
                 }
                 Action::StopCapture(reason) => self.stop_capture(reason),
@@ -1389,14 +1461,29 @@ impl Meetings {
     // ---- the capture -------------------------------------------------------------------------
 
     fn start_capture(&self, title: Option<String>, event_id: Option<String>, manual: bool, own_start: bool, chat: Option<&RecordingChat>, retry: Option<Interrupted>) {
-        let known = retry.as_ref().and_then(|r| r.previous.clone()).or_else(||
-            event_id.as_ref().filter(|_| !manual).and_then(|e| self.inner.lock().unwrap().continued.get(e).cloned()));
-        let chat = recording_chat(retry.as_ref(), chat.filter(|_| manual || own_start));
-        let start = match (known.as_ref(), chat) {
-            (Some(_), _) => None,
-            (None, Some(chat)) => Some(chat.filing(&*self.app.state::<crate::AppState>().reader.snapshot())),
-            (None, None) => crate::call_filing_host::get(&self.app).map(|calls|
-                calls.start(event_id.as_deref(), manual || own_start, self.active_scope())),
+        let calls = crate::call_filing_host::get(&self.app);
+        let mut holds = calls.as_ref().map(|c| c.rejoins.lock().unwrap());
+        let previous = retry.as_ref().and_then(|r| r.previous.clone());
+        let event_id_ref = event_id.as_deref().filter(|_| !manual && retry.is_none());
+        let (cached, event) = {
+            let inner = self.inner.lock().unwrap();
+            let event = event_id_ref.and_then(|id| inner.calendar.iter().find(|item| item.event_id == id)
+                .map(|item| (id, item.starts_at)));
+            (event_id_ref.and_then(|id| inner.continued.get(id).cloned()), event)
+        };
+        let known = continuation(&self.corpus_root(), previous.or(cached), event);
+        let mut rejoin = match (&known, &calls, &mut holds) {
+            (Some(k), Some(calls), Some(holds)) => {
+                let id = crate::call_filing_host::call_id(&k.first);
+                Some(Rejoin::hold(calls, holds, id))
+            }
+            _ => None,
+        };
+        drop(holds);
+        let chat = chat.filter(|_| manual || own_start);
+        let start = if known.is_some() { None } else {
+            recording_start(retry.as_ref(), chat, &*self.app.state::<crate::AppState>().reader.snapshot(), ||
+                calls.map(|calls| calls.start(event_id.as_deref(), manual || own_start, self.active_scope())))
         };
         let (Scope { zone, entity, thread, continues }, filing) = match start {
             Some((filing, here)) => {
@@ -1411,7 +1498,7 @@ impl Meetings {
             }
         };
         if let Err(e) = std::fs::create_dir_all(&zone) {
-            self.start_failed(&e, chat.cloned(), retry);
+            self.start_failed(&e, filing, thread, retry);
             return;
         }
         self.show(PanelView::Starting);
@@ -1437,7 +1524,7 @@ impl Meetings {
         let mut child = match command.spawn() {
             Ok(c) => c,
             Err(e) => {
-                self.start_failed(&e, chat.cloned(), retry);
+                self.start_failed(&e, filing, thread, retry);
                 return;
             }
         };
@@ -1460,7 +1547,6 @@ impl Meetings {
                 dir: None,
                 recording: false,
                 live_unavailable: false,
-                pressed_chat: chat.cloned(),
                 retry_after: retry.as_ref().map(|failed| (failed.started,failed.stopped)),
                 stalled: false,
                 stop: None, receipt: None,
@@ -1477,7 +1563,7 @@ impl Meetings {
                 if let Some(out) = stdout {
                     for line in BufReader::new(out).lines() {
                         let Ok(line) = line else { break };
-                        if let Some((dir, zone)) = me.capture_line(pid, &line) {
+                        if let Some((dir, zone)) = me.capture_line(pid, &line, &mut rejoin) {
                             if live.is_none() {
                                 live = me.start_live_transcription(pid, &dir, &zone);
                                 if live.is_none() {
@@ -1488,14 +1574,18 @@ impl Meetings {
                     }
                 }
                 let status = child.wait();
-                me.capture_exited(pid, status.ok().and_then(|s| s.code()), live, now_millis());
+                me.capture_exited(pid, status.ok().and_then(|s| s.code()), live, now_millis(), rejoin);
             })
             .ok();
     }
 
-    fn capture_line(&self, pid: u32, line: &str) -> Option<(PathBuf, PathBuf)> {
+    fn capture_line(&self, pid: u32, line: &str, hold: &mut Option<Rejoin>) -> Option<(PathBuf, PathBuf)> {
         let v = serde_json::from_str::<serde_json::Value>(line).ok()?;
         let kind = v["type"].as_str().unwrap_or("");
+        // Same lock order as start_capture and move_call. A first session
+        // only learns its ID here, before its panel accepts a choice.
+        let filing = (kind == "started").then(|| crate::call_filing_host::get(&self.app)).flatten();
+        let mut holds = filing.as_ref().map(|c| c.rejoins.lock().unwrap());
         let mut inner = self.inner.lock().unwrap();
         let grant_known = inner.system_audio_seen;
         let current = inner.capture.as_ref().is_some_and(|c| c.pid == pid);
@@ -1522,7 +1612,19 @@ impl Meetings {
                 // Written now, not only when the recording closes: a quit, an update or a crash
                 // in the middle of the call still leaves a session the next launch finds.
                 if let Some(dir) = &run.dir {
-                    let written = meeting_notes::write_facts(dir, &run.facts(0));
+                    let written = if let (Some(calls), Some(holds)) = (&filing, &mut holds) {
+                        let id = run.continues.clone().unwrap_or_else(|| call_id(dir));
+                        if hold.is_none() {
+                            *hold = Some(Rejoin::hold(calls, holds, id));
+                        }
+                        calls.start_session(dir, &run.facts(0)).map(|call| {
+                            run.filing = recorded_filing(&call, Some(&run.filing));
+                            run.entity = call.home().and_then(Home::company).map(str::to_owned);
+                            run.thread = call.thread;
+                        })
+                    } else {
+                        meeting_notes::write_facts(dir, &run.facts(0))
+                    };
                     if written.is_ok() { replaced = run.retry_after; }
                     logged("writing meeting.json at the start", written);
                 }
@@ -1584,7 +1686,7 @@ impl Meetings {
 
     /// The capture process ended. After a stop this is the normal end; otherwise the recording
     /// ended by itself, and the monitor is told so the call does not prompt again.
-    fn capture_exited(&self, pid: u32, code: Option<i32>, live: Option<Child>, exited_at: u64) {
+    fn capture_exited(&self, pid: u32, code: Option<i32>, live: Option<Child>, exited_at: u64, rejoin: Option<crate::call_filing_host::Rejoin>) {
         // Take the hold before removing a recording from capture or draining.
         let job = self.notes_jobs.clone();
         let (finished, current) = {
@@ -1635,7 +1737,7 @@ impl Meetings {
         }
         if saved {
             let generation = finished.receipt.filter(|_| clean);
-            self.recording_closed(finished, live, job, generation, if clean { exited_at } else { stopped.unwrap_or(exited_at) });
+            self.recording_closed(finished, live, (rejoin, job), generation, if clean { exited_at } else { stopped.unwrap_or(exited_at) });
         } else {
             if finished.continues.is_none() {
                 let start = finished.retry_after.map_or(finished.started_at, |(start, _)| start);
@@ -1645,6 +1747,9 @@ impl Meetings {
             finish_live_transcription(live);
             if let Some(dir) = finished.dir.as_deref().filter(|_| finished.recording) {
                 if had_live_worker { clear_live_staging(dir, &finished.zone); }
+                if let Some(calls) = crate::call_filing_host::get(&self.app) {
+                    logged("saving the call", calls.discard_empty(dir, &finished.facts(0)));
+                }
                 // No readable WAV prefix. Leave the audio itself untouched.
                 logged("retiring the empty recording", std::fs::remove_file(dir.join(meeting_notes::MEETING_FILE)));
             }
@@ -1674,12 +1779,12 @@ impl Meetings {
         self.emit_saved();
     }
 
-    fn start_failed(&self, error: &std::io::Error, pressed_chat: Option<RecordingChat>, retry: Option<Interrupted>) {
+    fn start_failed(&self, error: &std::io::Error, filing: Filing, thread: Option<String>, retry: Option<Interrupted>) {
         eprintln!("[richos] meeting notes: recorder could not start: {error}");
         let now = now_millis();
         self.inner.lock().unwrap().monitor.input(Input::CaptureEnded);
         if retry.is_none() { self.record_failure(now, now); }
-        self.warn_stopped(retry.unwrap_or_else(|| Interrupted::before_start(now, pressed_chat)), false);
+        self.warn_stopped(retry.unwrap_or_else(|| Interrupted::before_start(now, filing, thread)), false);
     }
 
     fn warn_stopped(&self, failed: Interrupted, saved: bool) {
@@ -1698,7 +1803,8 @@ impl Meetings {
 
     /// A recording is closed on disk: write down what the app knows about it (`meeting.json`),
     /// then prepare the notes on that recording.
-    fn recording_closed(&self, run: CaptureRun, live: Option<Child>, job: Arc<()>, generation:Option<u64>, exited_at: u64) {
+    fn recording_closed(&self, run: CaptureRun, live: Option<Child>,
+        job: (Option<crate::call_filing_host::Rejoin>, Arc<()>), generation:Option<u64>, exited_at: u64) {
         let Some(dir) = run.dir.clone() else {
             finish_live_transcription(live);
             eprintln!("[richos] meeting notes: the recorder closed without naming its session");
@@ -1709,7 +1815,7 @@ impl Meetings {
             "[richos] meeting notes: recorded {} ({}, company {}, partial: {}) into {}",
             facts.title.as_deref().unwrap_or("a call"),
             if facts.manual { "manual" } else { "prompted" },
-            facts.entity.as_deref().unwrap_or("none"),
+            run.entity.as_deref().unwrap_or("none"),
             if facts.warnings.is_empty() { "no".to_string() } else { facts.warnings.join(" / ") },
             dir.display()
         );
@@ -1727,10 +1833,14 @@ impl Meetings {
             .spawn(move || {
                 let _job = job;
                 if let Some(number) = generation {
-                    me.show_saved(&dir,&facts,number);
+                    let mut receipt = facts.clone();
+                    let id = facts.continues.clone().unwrap_or_else(|| call_id(&dir));
+                    if let Some(call) = call_filing::read_calls(&me.corpus_root()).get(&id) {
+                        receipt.entity = call.home().and_then(Home::company).map(str::to_owned);
+                    }
+                    me.show_saved(&dir,&receipt,number);
                 }
                 finish_live_transcription(live);
-                let (dir, zone) = me.to_its_company(dir, zone, &facts);
                 me.prepare_notes(&dir, &zone, facts);
             })
             .ok();
@@ -1758,6 +1868,14 @@ impl Meetings {
                 logged("writing meeting.json", meeting_notes::write_facts(&dir, &facts));
             }
             wait_for_orphaned_transcription(&dir);
+            if !dir.join(meeting_notes::TRANSCRIPT_FILE).exists() && !dir.join(meeting_notes::STORED_RECORDING).exists()
+                && prefix::saved_ms(&dir).is_none() && meeting_notes::recorder_closed(&dir) {
+                if let Some(calls) = crate::call_filing_host::get(&self.app) {
+                    logged("saving the call", calls.discard_empty(&dir, &facts));
+                }
+                logged("retiring the empty recording", std::fs::remove_file(dir.join(meeting_notes::MEETING_FILE)));
+                continue;
+            }
             self.prepare_notes(&dir, &zone, facts);
         }
     }
@@ -1917,7 +2035,7 @@ impl Meetings {
         // A rejoin's recording: the meeting's notes, in its first recording's folder, are written
         // again from every recording so far, without starting another conversation.
         let first = facts.continues.as_ref().map(|name| zone.join(name))
-            .or_else(|| requested.then(|| dir.to_path_buf()));
+            .or_else(|| (requested || dir.join(meeting_notes::BRIEF_FILE).is_file()).then(|| dir.to_path_buf()));
         if let Some(first) = first {
             let parts = meeting_notes::brief_segments(&first, dir, requested);
             if parts.len() > 1 || facts.continues.is_some() {
@@ -1948,6 +2066,8 @@ impl Meetings {
     /// record. `joined`: a rejoin's recording, whose notes are the first recording's brief written
     /// again from every recording ([`meeting_notes::next_step_joined`]).
     fn notes_from(&self, session: &Path, brief_dir: &Path, facts: &MeetingFacts, transcript: &str, transcripts: &[PathBuf], joined: bool) {
+        let current = CallFiling::for_notes(&self.corpus_root(), brief_dir, facts.clone());
+        let facts = &current;
         let preparation = prepare_brief(
             session,
             joined,
@@ -2009,9 +2129,11 @@ impl Meetings {
     }
 
     fn live_context(&self, binding: &richos_core::entity::ThreadBinding, request_at: u64) -> Option<meeting_notes::LiveMeetingSource> {
+        let corpus = self.corpus_root();
         let (dir, zone, rejoin) = {
             let inner = self.inner.lock().ok()?;
             let run = inner.capture.as_ref()?;
+            if !run.ask_allowed(&corpus, binding.entity_id().as_str()) { return None; }
             let (dir, zone) = run.live_scope(binding.entity_id().as_str(), binding.thread_id(), request_at)?;
             let rejoin = run.continues.as_ref().zip(run.event_id.as_ref()).map(|(first, event)| meeting_notes::LiveRejoin {
                 first: first.clone(), event: event.clone(), entity: binding.entity_id().as_str().to_owned(),
@@ -2020,7 +2142,7 @@ impl Meetings {
             (dir, zone, rejoin)
         };
         Some(meeting_notes::LiveMeetingSource {
-            rejoin, dir, zone, request_at, corpus: self.corpus_root(),
+            rejoin, dir, zone, request_at, corpus,
             runtime_bin: richos_voice::stt::delivered_runtime_bin_dir(),
         })
     }
@@ -2067,7 +2189,9 @@ impl Meetings {
         }) {
             command.arg("--live-checkpoints");
         }
-        match &facts.entity {
+        let first = facts.continues.as_ref().map(|id| zone.join(id));
+        let current = CallFiling::for_notes(&self.corpus_root(), first.as_deref().unwrap_or(dir), facts.clone());
+        match &current.entity {
             Some(e) => command.env("RICHOS_ACTIVE_COMPANY", e),
             None => command.env_remove("RICHOS_ACTIVE_COMPANY"),
         };
@@ -2137,26 +2261,6 @@ impl Meetings {
         crate::call_filing_host::get(&self.app).and_then(|f| f.prompt_line(event_id))
     }
 
-    /// A recording he moved to another company during the call goes there before its notes are
-    /// made (the recorder wrote where the call started). A rejoin stays with its first recording.
-    fn to_its_company(&self, dir: PathBuf, zone: PathBuf, facts: &MeetingFacts) -> (PathBuf, PathBuf) {
-        let Some(filing) = facts.filing.as_ref().filter(|_| facts.continues.is_none()) else { return (dir, zone) };
-        let target = meeting_zone(&self.corpus_root(), filing.home.as_ref().and_then(Home::company));
-        if target == zone {
-            return (dir, zone);
-        }
-        match call_filing::move_recordings(std::slice::from_ref(&dir), &target) {
-            Ok(mut moved) => {
-                eprintln!("[richos] meeting notes: the recording went to the company he chose during the call");
-                (moved.remove(0), target)
-            }
-            Err(why) => {
-                eprintln!("[richos] meeting notes: the recording stays where it started: {why}");
-                (dir, zone)
-            }
-        }
-    }
-
     fn failed_job(&self, session: &Path, first: &Path, facts: &MeetingFacts) {
         let mut state = meeting_notes::read_state(session);
         state.failure_said = true;
@@ -2169,11 +2273,15 @@ impl Meetings {
 
     fn finish_job(&self, first:&Path, facts:&MeetingFacts, failed:bool) {
         if let Some(calls) = crate::call_filing_host::get(&self.app) {
+            let latest = CallFiling::for_notes(&self.corpus_root(), first, facts.clone());
+            let facts = &latest;
             if held(facts) {
                 calls.held_notes_ready(first, facts, failed, self.notes_jobs.clone());
             } else {
                 calls.filed(first, facts, failed);
-                if !failed {
+                // A delayed move invalidates history. Run that comparison
+                // after the last writer releases the folder instead.
+                if !failed && first.parent() == Some(meeting_zone(&self.corpus_root(), facts.entity.as_deref()).as_path()) {
                     self.check_change(first, facts);
                 }
             }
@@ -2302,6 +2410,29 @@ fn transcription_command(action: &str, dir: &Path, zone: &Path, model: &Path, co
     Ok(command)
 }
 
+// The call record can supersede both the company and the chat in
+// meeting.json. Name only siblings verified against that same call.
+fn rejoin_recordings(source: &meeting_notes::LiveMeetingSource, link: &meeting_notes::LiveRejoin) -> Option<Vec<String>> {
+    let calls = call_filing::checked_calls(&source.corpus).ok()?;
+    let call = calls.get(&link.first)?;
+    if !call.allows(Some(&link.entity)) || call.zone != source.zone
+        || call.thread.as_ref() != Some(&link.thread) || call_id(&source.zone.join(&link.first)) != link.first {
+        return Some(Vec::new());
+    }
+    let first = source.zone.join(&link.first);
+    let original = meeting_notes::read_facts(&first)?;
+    Some(meeting_notes::segments(&first).into_iter().filter_map(|dir| {
+        let name = call_id(&dir);
+        let saved = meeting_notes::read_facts(&dir)?;
+        if saved.thread.is_some() && saved.thread != original.thread && saved.thread != call.thread {
+            return None;
+        }
+        let (path, facts) = richos_core::call_history::recording(&source.corpus, Some(&link.entity), &name)?;
+        (dir == path && facts.event_id.as_ref() == Some(&link.event)
+            && facts.thread.as_ref() == Some(&link.thread)).then_some(name)
+    }).collect())
+}
+
 /// Runs in the status MCP process only when Rich asks for current-call evidence.
 pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource, seconds: u32) -> serde_json::Value {
     use std::os::unix::fs::DirBuilderExt;
@@ -2314,7 +2445,11 @@ pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource, seconds: u32
         let scratch = std::env::temp_dir().join(format!("richbrief-live-tool-{}-{now}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&scratch).ok()?;
         if let Some(rejoin) = &source.rejoin {
-            command.arg("--rejoin").arg(serde_json::to_string(rejoin).ok()?);
+            let mut grant = serde_json::to_value(rejoin).ok()?;
+            if let Some(names) = rejoin_recordings(source, rejoin) {
+                grant["recordings"] = serde_json::json!(names);
+            }
+            command.arg("--rejoin").arg(grant.to_string());
         }
         command.arg("--at").arg(source.request_at.to_string())
             .arg("--seconds").arg(seconds.to_string()).arg("--save-partial").env("TMPDIR", &scratch)
@@ -2597,10 +2732,14 @@ impl Meetings {
     /// Ask Rich during a filed call whose meeting has no conversation yet: it is made now, so
     /// he asks where the notes will go. A held call has no company to ask in yet.
     fn ensure_conversation(&self, start: u64, company: Option<&str>) -> Result<(), String> {
+        let corpus = self.corpus_root();
         let (entity, title, series) = {
             let inner = self.inner.lock().unwrap();
             let run = inner.capture.as_ref().filter(|run| run.recording && run.started_at == start
                 && company.is_none_or(|c| run.entity.as_deref() == Some(c))).ok_or("That call has changed.")?;
+            if run.entity.as_deref().is_some_and(|id| !run.ask_allowed(&corpus, id)) {
+                return Err("That call has changed.".into());
+            }
             if run.thread.is_some() {
                 return Ok(());
             }
@@ -2616,7 +2755,12 @@ impl Meetings {
         let calls = crate::call_filing_host::get(&self.app).ok_or("Call filing is not available in this build.")?;
         let thread = calls.meeting_thread(&entity, &title, series.as_deref())?;
         let mut inner = self.inner.lock().unwrap();
-        if let Some(run) = inner.capture.as_mut().filter(|r| r.started_at == start && r.thread.is_none() && r.entity.as_deref() == Some(entity.as_str())) {
+        if let Some(run) = inner.capture.as_mut().filter(|r| r.started_at == start && r.thread.is_none() && r.entity.as_deref() == Some(entity.as_str())
+            && r.filing.home.as_ref().and_then(Home::company) == Some(entity.as_str())) {
+            if let Some(dir) = run.dir.as_deref() {
+                let id = run.continues.clone().unwrap_or_else(|| call_id(dir));
+                calls.remember_thread(&id, &entity, &thread);
+            }
             run.thread = Some(thread);
             if let Some(dir) = run.dir.clone() {
                 logged("writing meeting.json", meeting_notes::write_facts(&dir, &run.facts(0)));
@@ -2675,29 +2819,69 @@ pub fn meeting_call_company(app: AppHandle, choice: String) -> Result<(), String
             m.show(PanelView::Prompt { title, sub, filing: calls.prompt_line(event.as_deref()) });
         }
         PanelView::Recording { started_at, .. } => {
-            let (note, line, facts) = {
-                let mut inner = m.inner.lock().unwrap();
-                let run = inner.capture.as_mut().ok_or("That recording has changed.")?;
+            let (id, filing, note) = {
+                let inner = m.inner.lock().unwrap();
+                let run = inner.capture.as_ref().filter(|r| r.started_at == started_at).ok_or("That recording has changed.")?;
+                let id = run.call_id().ok_or("That recording has changed.")?;
                 let (filing, note) = calls.choose_during(&run.filing, &choice)?;
-                let entity = filing.home.as_ref().and_then(Home::company).map(str::to_string);
-                if entity != run.entity {
-                    run.thread = None;
-                }
-                run.entity = entity;
-                run.filing = filing;
-                let line = calls.recording_line(&run.filing);
-                (note, line, run.dir.clone().map(|d| (d, run.facts(0))))
+                (id.to_owned(), filing, note)
             };
-            if let Some((dir, facts)) = facts {
-                logged("writing meeting.json", meeting_notes::write_facts(&dir, &facts));
+            // "Decide after the call" is only offered while still held.
+            if let Some(home) = filing.home {
+                calls.move_call(&id, home, call_filing::Rung::Chose)?;
             }
             eprintln!("[richos] call filing: chosen during the call (chose)");
-            m.show(PanelView::Recording { started_at, note: Some(note), filing: line });
+            let mut inner = m.inner.lock().unwrap();
+            if let PanelView::Recording { started_at: current, note: line, .. } = &mut inner.view {
+                if *current == started_at { *line = Some(note); }
+            }
+            drop(inner);
+            logged("the panel event", app.emit_to(PANEL, EVENT_PANEL, m.panel_view()));
         }
         _ => return Err("That call has changed.".into()),
     }
     drop(app.emit("meeting-agenda-changed", ()));
     Ok(())
+}
+
+// The choice replaces the conversation but never redirects an active writer.
+pub(super) fn show_recorded_choice(app: &AppHandle, id: &str, calls: &crate::call_filing_host::CallFiling,
+                                    home: &Home, rung: &call_filing::Rung) {
+    let Ok(m) = meetings(app) else { return };
+    m.forget_drafts(id, home.company());
+    let mut inner = m.inner.lock().unwrap();
+    let receipt = match &mut inner.view {
+        PanelView::Comparison { receipt: Some(saved) } => saved.as_mut(),
+        view => view,
+    };
+    if let PanelView::Saved { call, company, .. } | PanelView::Retained { call, company, .. } = receipt {
+        if call == id { *company = home.company().map(str::to_owned); }
+    }
+    if let Some(previous) = inner.retry_capture.as_mut().and_then(|r| r.previous.as_mut())
+        .filter(|p| call_id(&p.first) == id) {
+        previous.entity = home.company().map(str::to_owned);
+        previous.thread = None;
+        previous.filing.home = Some(home.clone());
+        previous.filing.rung = Some(rung.clone());
+    }
+    if let Some(run) = inner.capture.as_mut().filter(|r| r.call_id() == Some(id)) {
+        run.show_choice(home, rung);
+        let line = calls.recording_line(&run.filing);
+        if let PanelView::Recording { filing, note, .. } = &mut inner.view {
+            *filing = line;
+            *note = None;
+        }
+    }
+    drop(inner);
+    m.publish_state();
+    m.publish_checks();
+}
+
+pub(super) fn check_moved_call(app: &AppHandle, first: &Path) {
+    let Ok(m) = meetings(app) else { return };
+    let sessions = meeting_notes::segments(first);
+    let Some(latest) = sessions.last().and_then(|dir| meeting_notes::read_facts(dir)) else { return };
+    m.check_change(first, &latest);
 }
 
 /// A call was moved (call_filing_host.rs): a rejoin of its meeting later in this launch continues
@@ -2758,7 +2942,12 @@ pub(super) fn agenda(app: &AppHandle) -> (Vec<CalendarMeeting>, Option<MeetingFa
             _ => None,
         },
     };
-    (events, active.map(|run| run.facts(0)), writing)
+    (events, active.map(|run| {
+        let mut live = run.facts(0);
+        live.entity.clone_from(&run.entity);
+        live.filing = Some(run.filing.clone());
+        live
+    }), writing)
 }
 
 // Called on durable changes as well as invitation refresh. A slow older
@@ -3310,7 +3499,6 @@ mod tests {
             recording: true,
             live_unavailable: false,
             retry_after: None,
-            pressed_chat: None,
             stalled: false,
             stop: None, receipt: None,
             warnings: Vec::new(),
@@ -3352,16 +3540,143 @@ mod tests {
     }
 
     #[test]
+    fn filing_moments_ask_follows_the_choice_and_revokes_the_old_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let corpus = root.path();
+        let zone = meeting_zone(corpus, Some("old"));
+        let mut capture = run(1);
+        capture.zone = zone.clone();
+        capture.entity = Some("old".into());
+        capture.thread = Some("original".into());
+        capture.event_id = Some("event".into());
+        capture.filing.home = Some(Home::Company("old".into()));
+        for name in ["first", "second"] {
+            let dir = zone.join(name);
+            capture.dir = Some(dir.clone());
+            capture.continues = (name == "second").then(|| "first".into());
+            std::fs::create_dir_all(&dir).unwrap();
+            meeting_notes::write_facts(&dir, &capture.facts(0)).unwrap();
+        }
+        let calls = serde_json::from_value(serde_json::json!({"calls":[{
+            "id":"first","starts_at":0,"zone":zone,"title":"Meeting","thread":"new","notes_ready":false,
+            "state":{"state":"filed","home":Home::Company("new".into()),"rung":call_filing::Rung::Chose}
+        }]})).unwrap();
+        call_filing::write_calls(corpus, &calls).unwrap();
+        assert!(!capture.ask_allowed(corpus, "old"));
+        capture.show_choice(&Home::Company("new".into()), &call_filing::Rung::Chose);
+        capture.thread = Some("new".into());
+        assert!(capture.ask_allowed(corpus, "new"));
+        let foreign = zone.join("foreign");
+        std::fs::create_dir_all(&foreign).unwrap();
+        meeting_notes::write_facts(&foreign, &MeetingFacts {
+            thread: Some("unrelated".into()), ..capture.facts(0)
+        }).unwrap();
+        let source = meeting_notes::LiveMeetingSource {
+            dir: zone.join("second"), zone, corpus: corpus.to_owned(), runtime_bin: None, request_at: 10, rejoin: None,
+        };
+        let mut link = meeting_notes::LiveRejoin {
+            first: "first".into(), entity: "new".into(), thread: "new".into(), event: "event".into(),
+        };
+        assert_eq!(rejoin_recordings(&source, &link).unwrap(), ["first", "second"]);
+        link.entity = "old".into();
+        assert!(rejoin_recordings(&source, &link).unwrap().is_empty());
+    }
+
+    #[test]
+    fn filing_moments_rejoin_uses_the_record_after_a_live_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let corpus = root.path();
+        let zone = meeting_zone(corpus, Some("acme"));
+        let first = zone.join("first");
+        std::fs::create_dir_all(&first).unwrap();
+        let mut capture = run(1);
+        capture.zone = meeting_zone(corpus, None);
+        capture.dir = Some(capture.zone.join("first"));
+        let stale = capture.resume_at(&capture.zone.join("first"));
+        for part in ["first", "second"] {
+            capture.dir = Some(capture.zone.join(part));
+            capture.continues = (part == "second").then(|| "first".into());
+            assert_eq!(capture.call_id(), Some("first"));
+            capture.show_choice(&Home::Company("acme".into()), &call_filing::Rung::Chose);
+            assert_eq!(capture.filing.home.as_ref().and_then(Home::company), Some("acme"));
+            assert_eq!(capture.entity.as_deref(), Some("acme"));
+            capture.thread = Some("ask".into());
+            assert!(capture.live_scope("acme", "ask", 12).is_some());
+            capture.show_choice(&Home::Company("lumen".into()), &call_filing::Rung::Chose);
+            assert!(capture.live_scope("acme", "ask", 12).is_none());
+            let closed = ended_facts(&capture, 12);
+            assert!(closed.entity.is_none() && closed.filing.unwrap().home.is_none());
+        }
+        let meeting = call_filing::Meeting { starts_at: 10, ..Default::default() };
+        let calls = serde_json::from_value(serde_json::json!({"calls": [{
+            "id":"first","title":"Review","starts_at":11,"zone":zone,"meeting":meeting,
+            "state":{"state":"filed","home":Home::Company("acme".into()),"rung":call_filing::Rung::Chose},
+            "notes_ready":true
+        }]})).unwrap();
+        call_filing::write_calls(corpus, &calls).unwrap();
+        meeting_notes::write_facts(&first, &MeetingFacts { started_at:11, ended_at:12, event_id:Some("event".into()),
+            entity:Some("acme".into()), ..Default::default() }).unwrap();
+        assert!(continuation(corpus, Some(stale.clone()), Some(("event",20))).is_none());
+        for cached in [Some(stale), None] {
+            let known = continuation(corpus, cached, Some(("event",10))).unwrap();
+            assert_eq!(known.first, first);
+            assert_eq!(known.filing.home, Some(Home::Company("acme".into())));
+            assert_eq!(known.zone, zone);
+            assert_eq!(known.entity.as_deref(), Some("acme"));
+        }
+        assert!(continuation(corpus, None, Some(("event",20))).is_none(), "next occurrence");
+    }
+
+    #[test]
+    fn retry_without_a_named_chat_uses_the_first_filing_or_asks() {
+        use richos_core::{entity::{EntityId, EntityRegistry}, ledger::Ledger, spine::Spine};
+        let dir = tempfile::tempdir().unwrap();
+        let mut spine = Spine::new(Ledger::open(dir.path().join("events")).unwrap());
+        let ids = ["northwind", "lumen"].map(|id| EntityId::parse(id).unwrap());
+        spine.set_entity_registry(EntityRegistry::from_existing_ids(&ids));
+        let first = spine.create_thread("First", &ids[0]).unwrap();
+        let later = spine.create_thread("Other", &ids[1]).unwrap();
+        spine.switch_thread(&later).unwrap();
+        let at = |index: usize| Filing {
+            home: Some(Home::Company(ids[index].to_string())), rung: Some(call_filing::Rung::StartedHere),
+            ..Default::default()
+        };
+        let mut capture = run(1);
+        capture.filing = at(0);
+        capture.thread = Some(first.clone());
+        let retry = |run: &CaptureRun| recording_start(Some(&run.interrupted(false, 1, 2)), None, &spine,
+            || Some((at(1), Some(later.clone())))).unwrap();
+        let failed = Interrupted::before_start(1, at(0), Some(first.clone()));
+        assert_eq!(recording_start(Some(&failed), None, &spine, || panic!()).unwrap(), (at(0), Some(first.clone())));
+        assert_eq!(retry(&capture), (at(0), Some(first)));
+        capture.thread = Some(later.clone());
+        let (stale, here) = retry(&capture);
+        assert!(stale.home.is_none() && here.is_none());
+        capture.filing = Filing::held(None, None);
+        capture.thread = None;
+        let (held, here) = retry(&capture);
+        assert!(held.home.is_none() && here.is_none());
+        assert_eq!(held.rung, Some(call_filing::Rung::StartedHere));
+    }
+
+    #[test]
     fn retry_without_audio_keeps_the_chat_that_started_the_recording() {
+        use richos_core::{entity::{EntityId, EntityRegistry}, ledger::Ledger, spine::Spine};
+        let dir = tempfile::tempdir().unwrap();
+        let mut spine = Spine::new(Ledger::open(dir.path().join("events")).unwrap());
+        let ids = ["northwind", "lumen"].map(|id| EntityId::parse(id).unwrap());
+        spine.set_entity_registry(EntityRegistry::from_existing_ids(&ids));
+        let lumen = spine.create_thread("First", &ids[1]).unwrap();
         let chat = |company: &str, thread: Option<&str>| serde_json::from_value::<RecordingChat>(
             serde_json::json!({"company": company, "thread": thread})).unwrap();
-        let other = chat("northwind", Some("acme"));
-        for original in [chat("lumen", None), chat("lumen", Some("partner"))] {
+        let other = chat("northwind", None);
+        for original in [chat("lumen", None), chat("lumen", Some(&lumen))] {
             let mut run = run(7);
-            let mut failure = Interrupted::before_start(1, recording_chat(None, Some(&original)).cloned());
+            let (filing, thread) = recording_start(None, Some(&original), &spine, || panic!()).unwrap();
+            let mut failure = Interrupted::before_start(1, filing, thread);
             for press in [None, Some(&other), None] {
-                run.pressed_chat = recording_chat(Some(&failure), press).cloned();
-                assert_eq!(run.pressed_chat.as_ref(), Some(&original));
+                (run.filing, run.thread) = recording_start(Some(&failure), press, &spine, || panic!()).unwrap();
+                assert_eq!((run.filing.clone(), run.thread.clone()), original.filing(&spine));
                 failure = run.interrupted(false, 1, 2);
             }
         }

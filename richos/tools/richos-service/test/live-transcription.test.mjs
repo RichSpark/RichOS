@@ -561,6 +561,10 @@ test('a granted rejoin reads earlier checkpoints before notes, keeps local citat
   assert.deepEqual(read({...grant,thread:'different'}).passages,[]);
   assert.deepEqual(read(grant,10).passages,[]);
   const result = read(grant);
+  const picked = { ...grant, entity: 'acme', thread: 'new', recordings: ['first', 'active'] };
+  assert.deepEqual(read(picked).passages, result.passages);
+  assert.deepEqual(read({ ...picked, recordings: ['active'] }).passages, []);
+  assert.deepEqual(read({ ...picked, event: 'another' }).passages, []);
   assert.deepEqual(result.segments,[{recording:'first',offsetMs:0},{recording:'active',offsetMs:83000}]);
   assert.equal(result.fromMs,13000);
   assert.equal(result.throughMs,103000);
