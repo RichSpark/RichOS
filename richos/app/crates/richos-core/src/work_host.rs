@@ -1391,7 +1391,7 @@ impl WorkHost {
                     self.begin_attempt(&scope, &input_id, session)?;
                     let completed=self.live_completion(&backend,binding,message.clone(),
                         (InputReceipt::Answer(answer.id.clone()),Some(session.to_string())),text.clone());
-                    match self.send_live_input(binding, input.as_ref(), &id, &text, assignment.map(|id| (session, id)), completed) {
+                    match self.send_live_input(binding, input.as_ref(), &id, &text, assignment.map(|id| (session, Cause::Input(id))), completed) {
                         Ok(true)=>{},
                         Ok(false)=>{crate::session_tools::complete_attempt(&scope,"stu",&input_id)?;return Ok(())},
                         Err(error)=>{
@@ -1429,7 +1429,7 @@ impl WorkHost {
             if Self::worker_continuation(&message) { return Ok(()); }
             let delivered = (|| -> Result<bool, String> {
             let input_id = format!("peer:{through}");
-            let assignment = self.first_handoff(&scope, &message, &input_id);
+            let assignment = self.message_cause(&scope, &message, &input_id);
             if message.handoff {
                 message.work = crate::session_tools::work_reference(&scope, &message)?;
             }
@@ -1515,7 +1515,7 @@ impl WorkHost {
     }
 
     fn send_live_input(self: &Arc<Self>, binding: &ThreadBinding, input: &dyn TurnCancel, id: &str, text: &str,
-        work: Option<(&str, String)>, completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>)
+        work: Option<(&str, Cause)>, completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>)
         -> Result<bool, String>
     {
         let Some(((session, assignment), backend)) = work.zip(self.backend(binding.thread_id())) else {
@@ -1533,7 +1533,7 @@ impl WorkHost {
                 let mut inner = backend.inner.lock().unwrap();
                 if inner.lease_session.as_deref() != Some(session.as_str()) { return; }
                 let turn = AssignmentTurn {
-                    session, started_at: crate::util::now_millis(), cause: Cause::Input(assignment),
+                    session, started_at: crate::util::now_millis(), cause: assignment,
                 };
                 host.follow_job(&binding, &mut inner, &turn);
                 inner.live_assignment_inputs.insert(key, turn);
@@ -1658,6 +1658,17 @@ impl WorkHost {
         crate::session_tools::work_reference(scope, message).ok().flatten().map(|work| work.assignment_id)
     }
 
+    /// A hand-back can arrive on the monitor's next pass, after the worker's own turn
+    /// has ended. Only names on this monitor's report can own that input.
+    fn message_cause(&self, scope: &crate::status_tools::StatusToolScope,
+        message: &crate::session_tools::Message, turn: &str) -> Option<Cause> {
+        if message.from == "stall-watch" {
+            let names: Vec<_> = crate::session_tools::monitored_workers(message).map(str::to_owned).collect();
+            return (!names.is_empty()).then_some(Cause::Monitor(names));
+        }
+        self.first_handoff(scope, message, turn).map(Cause::Input)
+    }
+
     fn run_message(
         self: &Arc<Self>,
         backend: &Arc<Backend>,
@@ -1665,7 +1676,7 @@ impl WorkHost {
         message: &crate::session_tools::Message,
         turn: &str,
     ) -> Result<String, String> {
-        let assignment = self.first_handoff(&self.message_scope(binding), message, turn);
+        let assignment = self.message_cause(&self.message_scope(binding), message, turn);
         self.run_assignment_message(backend, binding, message, turn, assignment)
     }
 
@@ -1675,7 +1686,7 @@ impl WorkHost {
         binding: &ThreadBinding,
         message: &crate::session_tools::Message,
         turn: &str,
-        assignment: Option<String>,
+        assignment: Option<Cause>,
     ) -> Result<String, String> {
         // One delivery of `message` as a turn of Stu's. Called once, and a second time only
         // after a usage limit (below), so it is never a retry loop.
@@ -1736,11 +1747,11 @@ impl WorkHost {
             let result = loop {
                 let mut said = String::new();
                 let mut sent=lease.enqueue_prompt(&input,Box::new(||Ok(()))).and_then(|reply| {
-                    if let Some(id) = &assignment {
+                    if let Some(cause) = &assignment {
                         self.set_assignment_turn(binding, &mut backend.inner.lock().unwrap(), Some(AssignmentTurn {
                             session: session.clone(),
                             started_at: crate::util::now_millis(),
-                            cause: Cause::Input(id.clone()),
+                            cause: cause.clone(),
                         }));
                     }
                     if !published {
@@ -2537,7 +2548,7 @@ impl WorkHost {
                             &binding,
                             &message,
                             &format!("answer:{}", delivery.id),
-                            assignment,
+                            assignment.map(Cause::Input),
                         )
                     })
                     .and_then(|session| {
@@ -2736,7 +2747,7 @@ impl WorkHost {
                 let Ok(receipts) = launches.as_ref() else { return true };
                 let launched = receipts.by_obligation.get(&record.obligation_id).cloned().unwrap_or_default();
                 // A damaged receipt of this job, or one that could be any job's: unknown is live.
-                if assignment_activity::active_since(record, Some(&launched), &turns).is_some()
+                if assignment_activity::active_since(&scope, record, Some(&launched), &turns).is_some()
                     || launched.damaged || receipts.unattributed_damage {
                     return true;
                 }
@@ -8062,18 +8073,28 @@ done
 
     #[test]
     fn jobs_stay_visible_through_review_until_delivery_or_user_stop() {
+        use crate::app_cleanup::{process_start, ProcessStart};
+        use serde_json::json;
         let h = harness(0);
         let (first, scope) = screen_job(&h, "newsletter", "Prepare the January newsletter", false);
         let (second, _) = screen_job(&h, "market", "Make a market plan", false);
         h.host.wake_messages(&h.binding);
+        // load-bound: observe both completed handoffs before handing back the drafts.
         assert!(h.host.wait_for_completed(2, std::time::Duration::from_secs(30)));
+        every_worker_observed_ending(&h);
+        let root = h.state.join("review-watch");
+        let locks = root.join("locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        let pid = std::process::id();
+        let ProcessStart::Running(start) = process_start(pid) else { panic!("no process identity") };
+        let session = "work-session-one";
         let [writer, _] = [("writer", &first), ("planner", &second)].map(|(name, job)| {
             assignment::advance(&h.state, "depot", "thread-one", &job.id, AssignmentState::Running, "Writing").unwrap();
             let path = job_receipt(&h, name, &job.obligation_id, 1);
             let mut row: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             row["name"] = name.into();
-            row["workspace_ref"] = format!("work-session-one--{name}").into();
-            row["end_observation"] = serde_json::json!({"signal":"SubagentStop"});
+            row["workspace_ref"] = format!("{session}--{name}").into();
+            row["end_observation"] = json!({"signal":"SubagentStop"});
             std::fs::write(&path, row.to_string()).unwrap();
             path
         });
@@ -8086,18 +8107,134 @@ done
             assert_eq!((running.as_slice(), h.host.background_work().running), (expected, expected.len()));
             assert_eq!(display, assignment_activity::read(&scope, &rows));
         };
+        // The receipt alone and a stale review lock are both idle.
+        let lock = |name: &str, stamp: &str| {
+            std::fs::write(locks.join(format!("{name}.lock")), json!({
+                "work":format!("teammate:{session}--{name}"), "session":session, "name":name,
+                "pid":pid, "pid_start":stamp
+            }).to_string()).unwrap();
+        };
+        lock("writer", "different process");
+        check(&[]);
+        lock("writer", &start);
+        lock("planner", &start);
         check(&[&first.id, &second.id]);
         assignment::record_user_stop(&h.state, "depot", "thread-one", &second.id).unwrap();
         check(&[&first.id]);
-        // The file reaches the company folder before Stu checks it and reports completion.
+        std::fs::remove_file(locks.join("writer.lock")).unwrap();
+        check(&[]);
+
+        // The app's review monitor has collected the verdict. The worker's own monitor
+        // has not seen it yet, then Stu takes its notice and delivers the file.
+        let now = crate::util::now_millis() as f64 / 1000.0;
+        let monitor = h.state.join("stall-watch").join(session);
+        std::fs::create_dir_all(&monitor).unwrap();
+        std::fs::write(root.join("attempts.jsonl"), json!({"session":session,"work":"teammate:work-session-one--writer",
+            "trigger":"handover","outcome":"verdict","ended_at":now}).to_string()).unwrap();
+        let looked = |at: f64| std::fs::write(monitor.join("monitor.json"),
+            json!({"session":session,"pid":pid,"last_look":at}).to_string()).unwrap();
+        looked(now - 1.0);
+        check(&[&first.id]);
+        let backend = h.host.backend("thread-one").unwrap();
+        let notice = crate::session_tools::Message { bridge:None, handoff:false, from:"stall-watch".into(),
+            text:"STALL-WATCH\n  [DUE] writer: automatic independent review passed".into(), instruction:None, work:None };
+        crate::session_tools::observe_stall(&scope, &notice.text).unwrap();
+        looked(now);
+        check(&[&first.id]);
+        let through = std::fs::metadata(crate::session_tools::inbox(&scope, "stu").unwrap()).unwrap().len();
+        let cause = h.host.message_cause(&scope, &notice, "peer:1").unwrap();
+        h.host.set_assignment_turn(&h.binding, &mut backend.inner.lock().unwrap(), Some(AssignmentTurn {
+            session:session.into(), started_at:crate::util::now_millis(), cause,
+        }));
+        crate::session_tools::acknowledge(&scope, "stu", through).unwrap();
+        check(&[&first.id]);
         let mut landed: serde_json::Value = serde_json::from_slice(&std::fs::read(&writer).unwrap()).unwrap();
         landed["status"] = "integrated".into();
-        landed["workspace_disposition"] = serde_json::json!({"kind":"landed"});
-        landed["integration"] = serde_json::json!({"verified":true});
+        landed["workspace_disposition"] = json!({"kind":"landed"});
+        landed["integration"] = json!({"verified":true});
         std::fs::write(writer, landed.to_string()).unwrap();
         check(&[&first.id]);
+        h.host.set_assignment_turn(&h.binding, &mut backend.inner.lock().unwrap(), None);
+        check(&[]);
+        assert_eq!(gate(&h), (crate::work_gate::Liveness::Clear, None));
         assignment::advance(&h.state, "depot", "thread-one", &first.id, AssignmentState::Settled, "Saved").unwrap();
         check(&[]);
+        h.host.shutdown();
+        std::fs::remove_dir_all(h.root).unwrap();
+    }
+
+
+    #[test]
+    fn the_owners_decision_leaves_the_job_idle_and_the_answer_reaches_stu_once() {
+        use crate::questions::{AnswerRequest, AskScope, OptionInput, QuestionInput, Store};
+        use serde_json::json;
+        let h = harness(0);
+        let (draft, scope) = screen_job(&h, "offer", "Prepare the weekend offer", false);
+        h.host.wake_messages(&h.binding);
+        // load-bound: only read the draft after Stu has received the handoff.
+        assert!(h.host.wait_for_completed(1, std::time::Duration::from_secs(30)));
+        every_worker_observed_ending(&h);
+        assignment::advance(&h.state, "depot", "thread-one", &draft.id, AssignmentState::Running, "Writing").unwrap();
+        let writer = job_receipt(&h, "writer", &draft.obligation_id, 1);
+        let mut row: serde_json::Value = serde_json::from_slice(&std::fs::read(&writer).unwrap()).unwrap();
+        let session = "work-session-one";
+        let key = "work-session-one--writer";
+        row["name"] = "writer".into();
+        row["workspace_ref"] = key.into();
+        std::fs::write(&writer, row.to_string()).unwrap();
+        let agents = h.state.join("workspaces").join(writer.parent().unwrap().file_name().unwrap()).join("agents");
+        let monitor = h.state.join("review-watch");
+        std::fs::create_dir_all(monitor.join("sessions/app")).unwrap();
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(monitor.join("host-child-app.json"), json!({"mode":"app","pid":std::process::id()}).to_string()).unwrap();
+        let handover = |at: f64, head: &str| {
+            std::fs::write(monitor.join("sessions/app/told.json"), json!({"last_look":at-1.0}).to_string()).unwrap();
+            std::fs::write(agents.join(format!("{key}.json")), json!({
+                "key":key, "session_id":session, "end":{"at":at,"signal":"SubagentStop"},
+                "workspaces":[{"kind":"cc","start":"base","proof_report":{"head":head}}]
+            }).to_string()).unwrap();
+        };
+        let visible = || {
+            let rows = [job(&h, &draft.id)];
+            let shown = h.host.assignment_activity(&rows);
+            assert_eq!(shown, assignment_activity::read(&scope, &rows));
+            assert_eq!(h.host.background_work().running, usize::from(shown[0].working_since.is_some()));
+            shown[0].working_since.is_some()
+        };
+        let now = crate::util::now_millis() as f64 / 1000.0;
+        handover(now, "base");
+        assert!(!visible(), "no draft to review");
+        handover(now, "new-draft");
+        assert!(visible(), "a draft is in transit to the first review scan");
+        let store = Store::new(&h.state);
+        let question = store.ask(&AskScope {
+            root:h.state.clone(), entity_id:scope.entity_id.clone(), thread_id:scope.thread_id.clone(),
+            session_id:session.into(), asker:"stu".into(), obligation_id:Some(draft.obligation_id.clone()),
+            turn_id:"offer".into(), engine:None, entity_root:None, app_run:None,
+        }, vec![QuestionInput {
+            text:"Which departure should the offer include?".into(),
+            options:vec![
+                OptionInput {label:"Saturday morning".into(), description:"More time for sightseeing.".into()},
+                OptionInput {label:"Friday evening".into(), description:"An extra night at the hotel.".into()},
+            ],
+            multiple:false, free_answer:true, recommended:Some(0),
+        }]).unwrap().remove(0);
+        assert!(!visible(), "a decision belongs to the owner");
+        // Advance the age of the same handover by ten minutes without a real sleep.
+        handover(now - 600.0, "new-draft");
+        assert!(!visible());
+        assert_eq!(gate(&h), (crate::work_gate::Liveness::Clear, None));
+        assert!(job(&h, &draft.id).user_stop_requested_at_ms.is_none());
+        store.answer("depot", "thread-one", AnswerRequest {
+            question_id:question.id, client_id:"departure".into(), option_ids:vec![question.options[0].id.clone()],
+            text:String::new(), expected_revision:None,
+        }, "click", "mac").unwrap();
+        assert!(!visible(), "a stale review scan cannot be revived by the answer");
+        h.host.deliver_team_answers(&|_| Some(h.binding.clone()));
+        // load-bound: check the saved answer on completion of its provider turn.
+        assert!(h.host.wait_for_completed(2, std::time::Duration::from_secs(30)));
+        assert_eq!(handed_over(&h, "Saturday morning"), 1);
+        assert!(!visible());
         h.host.shutdown();
         std::fs::remove_dir_all(h.root).unwrap();
     }

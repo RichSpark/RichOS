@@ -557,8 +557,9 @@ pub struct Launches {
     /// no session is recorded as `""`, which no worker reading can clear. Keep the agent
     /// identity alongside it so the app can attribute a live worker to the right assignment.
     pub unresolved: std::collections::BTreeSet<(String, Option<String>)>,
-    /// Sessions whose implementation still needs review, integration or its final report.
-    pub(crate) pending_delivery: std::collections::BTreeSet<String>,
+    /// Session and worker name for matching a live review or its notice. Closed workspaces
+    /// can still identify the turn delivering the result, but cannot be awaiting review.
+    pub(crate) workers: std::collections::BTreeSet<(String, String, bool)>,
     /// Provider task identities kept after the helper hands its result back to Stu.
     pub tasks: std::collections::BTreeSet<(String, String)>,
     /// One of this assignment's receipts could not be read. What it says is unknown, so the
@@ -602,7 +603,7 @@ enum Seen {
         obligation: Option<String>,
         dispatched: bool,
         unresolved: Option<(String, Option<String>)>,
-        pending_delivery: Option<String>,
+        worker: Option<(String, String, bool)>,
         tasks: Vec<(String, String)>,
     },
     Damaged { obligation: Option<String> },
@@ -678,11 +679,11 @@ impl ReceiptIndex {
             match seen {
                 // A receipt naming no obligation belongs to no assignment, as in [`trail`].
                 Seen::Receipt { obligation: None, .. } => {}
-                Seen::Receipt { obligation: Some(obligation), dispatched, unresolved, pending_delivery, tasks } => {
+                Seen::Receipt { obligation: Some(obligation), dispatched, unresolved, worker, tasks } => {
                     let launched = out.by_obligation.entry(obligation).or_default();
                     launched.dispatched |= dispatched;
                     launched.unresolved.extend(unresolved);
-                    launched.pending_delivery.extend(pending_delivery);
+                    launched.workers.extend(worker);
                     launched.tasks.extend(tasks);
                 }
                 Seen::Damaged { obligation: Some(obligation) } => out.by_obligation.entry(obligation).or_default().damaged = true,
@@ -740,17 +741,11 @@ fn parse_launch(bytes: &[u8], entity: &str, thread: &str, earlier: Option<String
     Seen::Receipt {
         obligation,
         dispatched: !tasks.is_empty(),
-        // A worker handing its workspace back starts the automatic review. The job
-        // still belongs to Stu until he delivers it or the workspace is retired.
-        pending_delivery: (row["request"]["role"] == "worker" && !session.is_empty()
-            && !tasks.is_empty() && identity("workspace_ref").is_some()
-            && match row["status"].as_str() {
-                Some("dispatching" | "running" | "run-ended") => row["workspace_disposition"].is_null(),
-                // Stu checks the delivered file before completing the assignment.
-                Some("integrated") => row["integration"]["verified"] == true,
-                _ => false,
-            })
-            .then(|| session.to_owned()),
+        worker: identity("name").filter(|name| row["request"]["role"] == "worker"
+            && !session.is_empty() && !tasks.is_empty()
+            && row["workspace_ref"] == format!("{session}--{name}"))
+            .map(|name| (session.to_owned(), name.to_owned(), row["workspace_disposition"].is_null()
+                && matches!(row["status"].as_str(), Some("dispatching" | "running" | "run-ended")))),
         unresolved: matches!(row["status"].as_str(), Some("dispatching" | "running" | "unknown"))
             .then(|| (session.to_owned(), identity("agent_id").map(str::to_owned))),
         tasks,

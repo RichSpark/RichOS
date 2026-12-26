@@ -13,6 +13,7 @@ pub(crate) enum Cause {
     /// A handoff taken on this lease. Only its own pending workspace can keep it active.
     FollowThrough(String),
     WorkerResult(Vec<String>),
+    Monitor(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,13 +127,103 @@ pub(crate) fn read(scope: &StatusToolScope, rows: &[Assignment]) -> Vec<Display>
     project(scope, rows, receipts.as_ref(), &[], &turns, &HashSet::new())
 }
 
+/// The app and its reviewer use the same UTC process-start identity. Never trust
+/// a saved lock, a reused PID or a receipt for a different teammate.
+fn live_pid(record: &serde_json::Value, field: &str, start: Option<&str>) -> bool {
+    let Some(pid) = record[field].as_u64().and_then(|n| u32::try_from(n).ok()) else { return false };
+    matches!(process_start(pid), ProcessStart::Running(found) if start.is_none_or(|s| found == s))
+}
+
+fn last_handover(root: &Path, work: &str) -> Option<f64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = root.join("attempts.jsonl");
+    if !path.symlink_metadata().ok()?.is_file() { return None; }
+    let mut file = std::fs::File::open(path).ok()?;
+    let offset = file.metadata().ok()?.len().saturating_sub(64 * 1024);
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut tail = Vec::new();
+    file.take(64 * 1024).read_to_end(&mut tail).ok()?;
+    tail.split(|b| *b == b'\n').rev().find_map(|line| {
+        let row: serde_json::Value = serde_json::from_slice(line).ok()?;
+        (row["work"] == work && row["trigger"] == "handover" && row["outcome"] == "verdict")
+            .then(|| row["ended_at"].as_f64()).flatten()
+    })
+}
+
+/// The review and stall monitors each look once a minute. Bridge the transfer only
+/// until the receiving monitor has looked. Bound even a stuck monitor's snapshot.
+fn awaiting_look(sent: f64, looked: f64, now: f64) -> bool {
+    looked < sent && sent <= now && now - sent <= 120.0
+}
+
+fn review_active(scope: &StatusToolScope, row: &Assignment, session: &str, name: &str) -> bool {
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+    if !valid_session(session) || !valid_session(name) { return false; }
+    let state = &scope.state_root;
+    let root = crate::review_watch::state_dir(state);
+    let key = format!("{session}--{name}");
+    let work = format!("teammate:{key}");
+    let now = crate::util::now_millis() as f64 / 1000.0;
+    let watcher = || bounded_json::<Value>(&root.join("host-child-app.json"))
+        .filter(|owner| owner["mode"] == "app" && live_pid(owner, "pid", None));
+    let last_look = || bounded_json::<Value>(&root.join("sessions/app/told.json"))
+        .and_then(|r| r["last_look"].as_f64());
+    if let Ok(entries) = std::fs::read_dir(root.join("locks")) {
+        for file in entries.flatten().take(1024) {
+            if file.path().extension().is_none_or(|ext| ext != "lock") { continue; }
+            let Some(lock) = bounded_json::<Value>(&file.path()) else { continue };
+            if lock["work"] != work || lock["session"] != session || lock["name"] != name { continue; }
+            if lock["pid_start"].as_str().is_some_and(|start| live_pid(&lock, "pid", Some(start))) {
+                return true;
+            }
+            // A reviewer can exit between polls. Its live parent still owns the
+            // handover until the first poll that collects the verdict.
+            if watcher().is_some_and(|owner| owner["pid"] == lock["watcher"])
+                && last_look().is_some_and(|at| now >= at && now - at <= 120.0) {
+                return true;
+            }
+        }
+    }
+    let waiting = || crate::questions::Store::new(state).list(&scope.entity_id, &scope.thread_id)
+        .is_ok_and(|questions| questions.iter().any(|q| q.state == crate::questions::State::Open
+            && q.obligation_id.as_ref() == Some(&row.obligation_id)));
+    if crate::session_tools::notice_waiting(scope, name) {
+        return true;
+    }
+    if let Some(ended) = last_handover(&root, &work) {
+        let monitor = state.join("stall-watch").join(session).join("monitor.json");
+        return bounded_json::<Value>(&monitor).is_some_and(|m| m["session"] == session
+            && m["last_look"].as_f64().is_some_and(|at| awaiting_look(ended, at, now))
+            && live_pid(&m, "pid", None) && !waiting());
+    }
+    // Before the first scan the worker must have actually handed in a changed
+    // checkout. An empty run, discarded work or a request for the owner's decision
+    // cannot become an indefinite job just because a session is still connected.
+    let Ok(identity) = serde_json::to_vec(&[&scope.entity_id, &scope.thread_id]) else { return false };
+    let partition = format!("{:x}", Sha256::digest(identity));
+    let path = state.join("workspaces").join(partition).join("agents").join(format!("{key}.json"));
+    let Some(agent) = bounded_json::<Value>(&path) else { return false };
+    agent["key"] == key && agent["session_id"] == session && agent["disposition"].is_null()
+        && agent["end"]["signal"] == "SubagentStop"
+        && agent["end"]["at"].as_f64().zip(last_look()).is_some_and(|(end, at)| awaiting_look(end, at, now))
+        && agent["workspaces"].as_array().is_some_and(|spaces| spaces.iter().any(|w|
+            w["kind"] == "cc" && w["proof_report"]["head"].as_str().zip(w["start"].as_str())
+                .is_some_and(|(head, base)| !head.is_empty() && head != base)))
+        && watcher().is_some() && !waiting()
+}
+
 /// The job-specific evidence shared by the chat, status tool, Quit and updater.
-pub(crate) fn active_since(row: &Assignment, launches: Option<&work_status::Launches>, turns: &[Turn]) -> Option<u64> {
+pub(crate) fn active_since(scope: &StatusToolScope, row: &Assignment, launches: Option<&work_status::Launches>, turns: &[Turn]) -> Option<u64> {
     let state = row.reported_state();
     turns.iter().filter(|turn| match &turn.cause {
         Cause::Input(id) => id == &row.id,
         Cause::FollowThrough(id) => id == &row.id && state != Some(AssignmentState::Blocked)
-            && launches.is_some_and(|l| l.pending_delivery.contains(&turn.session)),
+            && launches.is_some_and(|l| l.workers.iter().any(|(session, name, open)|
+                *open && session == &turn.session && review_active(scope, row, session, name))),
+        Cause::Monitor(names) => state != Some(AssignmentState::Blocked)
+            && launches.is_some_and(|l| l.workers.iter().any(|(session, name, _)|
+                session == &turn.session && names.contains(name))),
         Cause::WorkerResult(tasks) => state != Some(AssignmentState::Blocked)
             && launches.is_some_and(|launches| launches.tasks.iter()
                 .any(|(session, id)| session == &turn.session && tasks.contains(id))),
@@ -158,7 +249,7 @@ pub(crate) fn project(
             return inactive;
         }
         let launches = receipts.and_then(|r| r.by_obligation.get(&row.obligation_id));
-        let turn_start = active_since(row, launches, turns);
+        let turn_start = active_since(scope, row, launches, turns);
         if state == Some(AssignmentState::Blocked) && turn_start.is_none() {
             return inactive;
         }
