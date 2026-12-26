@@ -10104,14 +10104,13 @@ struct RunningTurn {
 }
 
 #[richos_command::command]
-fn running_turn(state: State<AppState>) -> Option<RunningTurn> {
-    let view=state.reader.snapshot();
-    state.control.for_thread(view.active_thread()?).active_turn().map(|a| RunningTurn {
+fn running_turn(state: State<AppState>) -> Vec<RunningTurn> {
+    state.control.active_turns().into_iter().map(|a| RunningTurn {
         turn_id: a.turn_id,
         thread_id: a.thread_id,
         entity_id: a.entity_id.map(|e| e.as_str().to_string()),
         started_at: a.started_at,
-    })
+    }).collect()
 }
 
 // ---------------------------------------------------------------------------------------

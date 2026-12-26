@@ -2354,9 +2354,10 @@ let timerHandle = null;
 /// This is the only thing that distinguishes "a turn that is running right now" from "a
 /// turn that was `in_flight` on disk when RichOS last closed" — the durable record looks
 /// identical for both, and §14 forbids guessing ("Never infer that a turn completed because
-/// the app was closed"). Written ONLY from a positive `rich://turn-status` event; nothing
+/// the app was closed"). Written from the control snapshot and `rich://turn-status` events; nothing
 /// here is started, cleared or aged by a timer.
 const sessionLiveTurns = new Map(); // turnId -> { threadId, startedAt }
+let eventsDuringHydration = null;
 
 /// Re-apply this session's knowledge of what is running on top of a fresh snapshot.
 /// Without it, switching away from a working thread and back would show its live turn as
@@ -4841,6 +4842,10 @@ Bridge.listen("rich://turn-status", ({ payload }) => {
   if (payload.status === "queued" && !payload.supersedesTurnId && sendWaitingForAcceptance &&
       sendWaitingForAcceptance.threadId === payload.threadId) sendWaitingForAcceptance.leave();
   updateCachedThread("onTurnStatus", payload);
+  if (eventsDuringHydration) {
+    eventsDuringHydration.add(payload.turnId);
+    if (payload.supersedesTurnId) eventsDuringHydration.add(payload.supersedesTurnId);
+  }
   // Session-wide first, so a BACKGROUND thread's live turn is remembered and revived when
   // the CEO opens it (§2: "return to a running thread without losing its live state").
   if (payload.status === "queued" || payload.status === "working" || payload.status === "recovering") {
@@ -13215,19 +13220,22 @@ async function afterStartup() {
 }
 
 async function hydrateRunningTurn() {
-  const running = await invokeQuiet("running_turn");
-  if (!running || !running.turnId) return;
-  sessionLiveTurns.set(running.turnId, {
-    threadId: running.threadId,
-    startedAt: typeof running.startedAt === "number" ? running.startedAt : null,
-  });
-  if (running.threadId === activeThreadId) {
-    const t = timelineModel.turns.get(running.turnId);
-    if (t) {
-      t.live = true;
-      if (typeof running.startedAt === "number") t.startedAt = running.startedAt;
-      scheduleRender();
-    }
+  // A completion or supersession while the snapshot crosses the bridge wins.
+  const changed = new Set();
+  eventsDuringHydration = changed;
+  const turns = await invokeQuiet("running_turn");
+  eventsDuringHydration = null;
+  if (!Array.isArray(turns)) return;
+  for (const running of turns) {
+    if (changed.has(running.turnId)) continue;
+    sessionLiveTurns.set(running.turnId, {
+      threadId: running.threadId,
+      startedAt: typeof running.startedAt === "number" ? running.startedAt : null,
+    });
+  }
+  if (turns.some(turn => turn.threadId === timelineModel.threadId)) {
+    reviveLiveTurns();
+    scheduleRender();
   }
 }
 
