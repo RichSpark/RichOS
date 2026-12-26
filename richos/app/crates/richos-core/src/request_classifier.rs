@@ -232,7 +232,9 @@ impl RequestClassifier {
 
 impl Provider {
     pub(crate) fn new(bin:&Path, profile:&EngineProfile, instructions:&'static str, folder:&'static str)->Self {
-        Provider {bin:bin.to_path_buf(),profile:profile.clone(),instructions,folder,
+        let mut profile = profile.clone();
+        profile.other_attachments.clear();
+        Provider {bin:bin.to_path_buf(),profile,instructions,folder,
             model:HAIKU.into(),effort:"low",tools:"",private_text:false}
     }
 
@@ -442,7 +444,7 @@ print(json.dumps({"type":"result","api_error_status":429,"is_error":True}), flus
             runtime:crate::runtime::EngineRuntime {root:PathBuf::from("/usr"),python:PathBuf::from("/usr/bin/python3"),
                 node:PathBuf::from("/usr/bin/false"),git:PathBuf::from("/usr/bin/git"),versions:Default::default()},
             engine_archive_digest: None,
-            work_scope:None, search_binding:None, codex_root:root.join("codex-coordination"),
+            work_scope:None, other_attachments: Vec::new(), search_binding: None, codex_root:root.join("codex-coordination"),
             claude_account:None,billing:None,token_sink:None,chat_readings:None,speech_model:None,meetings_corpus:None,live_meeting_reader:None,
             lease_models:Default::default(),lease_efforts:Default::default(),machine_settings:Default::default(),
         };
