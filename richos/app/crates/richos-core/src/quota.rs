@@ -450,9 +450,9 @@ pub struct View {
 }
 
 impl View {
-    /// A provider refusal is evidence even before the first reading.
+    /// Only a possible alternative needs a reading. A refusal already establishes a limit.
     pub(crate) fn unread_accounts(&self) -> impl Iterator<Item = &crate::claude_accounts::AccountView> {
-        self.accounts.iter().filter(|a| a.checked_at.is_none() && a.exhausted_until.is_none())
+        self.accounts.iter().filter(|a| a.signed_in != Some(false) && a.checked_at.is_none() && a.exhausted_until.is_none())
     }
 }
 
@@ -1722,8 +1722,7 @@ impl Service {
         let now = crate::util::now_millis();
         let readings = self.readings();
         let held = self.accounts.held(&readings, pause, now)
-            .filter(|_| self.accounts.list().iter().all(|a| readings.contains_key(&a.id)
-                || self.accounts.limited_until(&a.id).is_some_and(|t| t > now)))
+            .filter(|_| self.view().unread_accounts().next().is_none())
             .filter(|_| !credits::is_api(&self.billing_account().id));
         let was = self.was_held.swap(held.is_some(), std::sync::atomic::Ordering::SeqCst);
         let Some((label, why, until)) = held else { return };
