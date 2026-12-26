@@ -14,6 +14,10 @@ a message is typed into a new chat too. Then the user goes away and comes back:
   search   to a message of another chat, by the search (Command-K) and a double click on its result
   restart  RichOS quit and opened again
   files    a file dragged into the box of the long chat, then two other chats
+  end      the long chat is left at its newest words instead, half a message in its box, three times: by the row of another chat, by New chat, and by New
+           chat and a message there. It must open at its newest words again, never at its beginning,
+           with the half message in its box
+Leaving the long chat at its end for the first time, while the walk makes the other chats, is judged the same way.
 
 The place is the words at the upper edge of the conversation and where they stand: after coming back the same words must
 stand within --slack (12) pixels of there, and the box must hold the same text; the new chat's box too.
@@ -47,7 +51,7 @@ drop = load('chat_drop_walk', 'chat-drop-walk.py')
 first_send = load('first_send_walk', 'first-send-walk.py')
 live, conversation, adopt_walk = one.live, one.conversation, one.adopt_walk
 StepFailed, ERRORS = one.StepFailed, (*one.ERRORS, drop.rail.StepFailed)
-STEPS = ['chats', 'search', 'restart', 'files']
+STEPS = ['chats', 'search', 'restart', 'files', 'end']
 HALF, NEW = 'Half a thought about the harbor lamps', 'A new chat begun and left'
 TARGET = 'Please note that the marzipan order goes out on Tuesday. Answer in one short sentence.'
 
@@ -87,19 +91,36 @@ class PlaceWalk(one.OneAnswerWalk, drop.Walk):
         self.far = self.chat(self.long('how a harbor lamp is made'))
         for about in ('how a harbor lamp is cleaned', 'how a harbor lamp is hung', 'how a harbor lamp is sold'):
             self.told(self.long(about))
+        time.sleep(2)
+        left = self.place()
+        self.shot('left-at-the-end.png')
         self.others = [self.chat(TARGET), self.chat('Name one reason to use elm for a shelf, in one sentence.')]
         self.open_new()
         self.type_keys(NEW)
         self.open_chat(self.far)
-        time.sleep(1)
+        time.sleep(3)
         end = self.place()
-        for _ in range(2):
-            adopt_walk.command([HERE / 'pointer-drag.sh', self.vm, '1000,500', '--scroll', '30'], 60)
-            time.sleep(1)
+        self.shot('back-at-the-end.png')
+        print('left at the end: %s; after two other chats: %s' % (left[:2], end[:2]), flush=True)
+        self.records.append({'left_at_the_end': left, 'after_two_chats': end})
+        why = moved(left, end, 200)
+        if why:
+            self.problems.append('the first return to a chat left at its end: %s, it shows %r' % (why, end[:1]))
+        if self.nodes('--title', 'Jump to latest', '--first'):
+            self.ax('click', '--title', 'Jump to latest', '--first')
+            time.sleep(2)
+            end = self.place()
+        for _ in range(12):  # far up, and neither at the end nor at the very top
+            adopt_walk.command([HERE / 'pointer-drag.sh', self.vm, '1000,500', '--scroll', '10'], 60)
+            time.sleep(0.7)
+            self.before = self.place()
+            if self.before and moved(end, self.before, 5000) and not any('part 1' in w for w, _ in self.before):
+                break
+        time.sleep(1)
         self.type_keys(HALF)
         self.before = self.place()
-        if not self.before or moved(end, self.before, 200) is None:
-            raise StepFailed('the long chat was not scrolled away from its end: %s' % self.before)
+        if not self.before or moved(end, self.before, 5000) is None or any('part 1' in w for w, _ in self.before):
+            raise StepFailed('the long chat stands at its end or at its top, not far up between them: %s' % self.before)
         self.shot('before.png')
         print('place: %s; box: %r; chats: %r, %r' % (self.before[0], self.box(), self.far, self.others), flush=True)
 
@@ -152,6 +173,39 @@ class PlaceWalk(one.OneAnswerWalk, drop.Walk):
         time.sleep(1)
         self.reopen()
         self.back('restart')
+
+    def to_the_end(self):
+        for _ in range(4):
+            adopt_walk.command([HERE / 'pointer-drag.sh', self.vm, '1000,500', '--scroll', '-50'], 60)
+            time.sleep(0.5)
+
+    def end(self):
+        for how in ('row', 'new', 'new-and-a-message'):
+            self.open_chat(self.far)
+            time.sleep(1)
+            if self.box() != HALF:
+                self.type_keys(HALF)
+            self.to_the_end()
+            left, typed = self.place(), self.box()
+            self.shot('end-%s-left.png' % how)
+            if how == 'row':
+                self.open_chat(self.others[0])
+            else:
+                self.pressed(self.arm([self.plus()], 'now'))
+                if how != 'new':
+                    self.told('Name one use for an old oar, version %s, in one sentence.' % how)
+            time.sleep(2)
+            self.pressed(self.arm([self.point(*self.row(self.far))], 'now'))
+            time.sleep(4)
+            back, box = self.place(), self.box()
+            self.shot('end-%s-back.png' % how)
+            why = moved(left, back, 200)
+            self.records.append({'step': 'end', 'how': how, 'left': left, 'back': back, 'wrong': why, 'typed': typed, 'box': box})
+            print('end, left by %s: %s; it shows %r; the box held %r and holds %r' % (how, why or 'the same words', back[:1], typed, box), flush=True)
+            if box != typed:
+                self.problems.append('end, left by %s: the half-typed text %r is now %r' % (how, typed, box))
+            if why:
+                self.problems.append('end, left by %s: %s, it shows %r' % (how, why, back[:1]))
 
     def files(self):
         guest(self.vm, 'cd ~/Desktop && touch Reset.txt && echo "Delivery date: March 14." > Brief.txt')

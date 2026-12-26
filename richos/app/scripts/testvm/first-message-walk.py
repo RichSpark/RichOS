@@ -456,6 +456,8 @@ def main():
                 walk.shot('stopped-slow.png')
     except ERRORS as exc:
         walk.problems.append('setup: ' + str(exc)[-900:])
+        print('what the app was doing: ' + walk.photograph_app(), flush=True)  # a home screen that stood still, 2026-12-26
+        (a.out / 'relaunch.log').write_text(guest(a.vm, 'cat "$(ls -t %s/relaunch-*.log | head -1)" 2>/dev/null || true' % shlex.quote(walk.payload), 60) + '\n')
     finally:
         walk.pull()
         ok = one.read_answers(a.out, a.model, True)
