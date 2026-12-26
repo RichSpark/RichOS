@@ -1860,14 +1860,14 @@ async function openThread(threadId, opts) {
   // rv-20261020T191206Z-fa2ee4a4-778c: a correction pressed second must never be dropped).
   // ISSUING THEM IN ORDER IS NOT ENOUGH: they go out in line, each after Rich has accepted the
   // one before (see `sendLine`), because two calls issued together reach him in either order
-  // (nightly 69, esc-20261020T225934Z-0d59dda7). Every `send()` is still called here, now, so
+  // (nightly 69, esc-20261020T225934Z-0d59dda7). Every send is still dispatched here, now, so
   // each bubble is on screen at once.
   // Exactly the words at each press; whatever he has typed since stays in the box.
   const heldSends = launchSendsHeld;
   if (heldSends.length) launchSendStatus = "opening chat";
   launchSendsHeld = [];
   for (const held of heldSends) {
-    held.result = send(held.text, { inLine: true, held, pressed: held.pressed });
+    held.result = dispatchSend(timelineModel, threadId, held, true);
   }
   // Paint once the held messages belong to this model. Painting the empty
   // destination first leaves a blank pane until the next scheduled render.
@@ -2287,7 +2287,8 @@ async function refreshNavigation() {
 function applyNavigationSnapshot(latest) {
   if (!latest || latest.sequence <= navTree.sequence) return;
   navTree = latest;
-  if (navTree.active && (!activeContext || navTree.active.binding_revision >= activeContext.binding_revision)) {
+  if (navTree.active && (!activeThreadId || navTree.active.thread_id === activeThreadId) &&
+      (!activeContext || navTree.active.binding_revision >= activeContext.binding_revision)) {
     activeContext = navTree.active;
   }
   renderRail();
@@ -2304,7 +2305,12 @@ async function refreshActiveContext() {
   let context = null;
   try { context = await Bridge.invoke("active_context"); } catch (_e) { /* fail closed */ }
   if (ticket !== navTicket) return;
-  activeContext = context;
+  // A background creation can briefly own the native context during a
+  // hand switch. Never bind the visible chat to that other company.
+  const row = threadRow(activeThreadId);
+  activeContext = context && row && context.thread_id !== row.id
+    ? { thread_id: row.id, entity_id: row.entity_id, binding_revision: row.binding_revision }
+    : context;
   renderScopeHeader();
 }
 
@@ -3051,7 +3057,8 @@ function visiblePendingSend() {
 // alive throughout creation so another Return joins the same ordered queue.
 async function startLaunchChat(entityId) {
   const first = launchSendsHeld[0];
-  launchCreating = { entityId, first };
+  const creation = { entityId, held: launchSendsHeld };
+  launchCreating = creation;
   launchSendStatus = "creating chat";
   let id;
   try {
@@ -3062,11 +3069,41 @@ async function startLaunchChat(entityId) {
   } catch (_) {
     // No verified destination. Never fall back to the active company.
   }
-  if (launchCreating?.first !== first) return;
   if (id) await refreshNavigation();
-  if (launchCreating?.first !== first) return;
+  const row = id && threadRow(id);
+  const verified = row?.entity_id === entityId;
+  if (creation !== launchCreating) {
+    // The company was chosen before the user left. Only the verified new
+    // thread may receive this batch, independent of the current composer.
+    if (!verified) {
+      const key = ENTITY_DRAFT_PREFIX + entityId;
+      for (const held of creation.held.slice().reverse()) {
+        if (held.files) window.RichAttachments.move(held.files.key, key);
+        if (!held.pressed && held.text) restoreUnsentText(held.text, key, held.capture);
+      }
+      launchSendStatus = "returned to composer";
+      const line = "Your messages were not sent. Open New chat in " + entityLabel(entityId) + " to try again.";
+      // Finishing a switch clears the composer's line.
+      if (mainView === "opening" || sendBlockedReason) window.RichSettings.toast(line);
+      else {
+        composerBlockedEl.textContent = line;
+        composerBlockedEl.hidden = false;
+      }
+      return false;
+    }
+    const model = window.RichTimeline.createModel();
+    window.RichTimeline.bind(model, entityId, id, row.binding_revision);
+    const results = await Promise.all(creation.held.map(held => dispatchSend(model, id, held, true)));
+    // Both creation and native submission can activate their destination.
+    // Keep the later hand selection for the next launch too.
+    if (activeThreadId && activeThreadId !== id && threadRow(activeThreadId)?.entity_id) {
+      try { await switchThreadInOrder(activeThreadId); }
+      catch (_) { window.RichSettings.toast("I couldn't save your chat selection."); }
+    }
+    return results[0];
+  }
   launchCreating = null;
-  if (id && threadRow(id)?.entity_id === entityId) {
+  if (verified) {
     if (toolsNote && !toolsNote.thread && toolsNote.entity === entityId) toolsNote.thread = id;
     if (toolsNoteWaitsForVoice && !toolsNoteWaitsForVoice.thread && toolsNoteWaitsForVoice.entity === entityId) toolsNoteWaitsForVoice.thread = id;
     await openThread(id);
@@ -3081,11 +3118,12 @@ async function startLaunchChat(entityId) {
   return false;
 }
 
-// A different navigation during creation must never inherit this company's
-// queue, even as a draft. Its eventual create reply is stale.
+// Leave the submitted batch with its creation. Park only the words and
+// files still in the box, then give the next composer an independent queue.
 function parkLaunchDraft() {
   const key = ENTITY_DRAFT_PREFIX + launchCreating.entityId;
-  cancelLaunchSends();
+  launchCreating = null;
+  launchSendsHeld = [];
   stashThreadViewState(key);
 }
 
@@ -3110,7 +3148,7 @@ function cancelLaunchSends() {
 }
 
 function restoreUnsentText(text, threadId, capture) {
-  const current = threadId === activeThreadId;
+  const current = threadId === draftAuthorshipKey();
   const draft = current ? inputEl.value : drafts.get(threadId) || "";
   const captured = window.RichAuthored.join(text, capture || { authoredBytes: utf8Length(text) }, draft, authoredDraftCapture(threadId, draft));
   const restored = captured.text;
@@ -3182,16 +3220,15 @@ async function send(explicitText, opts) {
   // durable inbox even while its saved timeline is loading.
   // One Send at a time while files are being filed into the conversation: a second Return in
   // that gap would otherwise send the same words twice, once with the files and once without.
-  const held = opts?.held;
-  if (foldingAttachments && !held) return;
+  if (foldingAttachments) return;
   // Start/Resume sends its own acceptance without silently submitting or deleting a draft.
   const preserveDraft = typeof explicitText === "string";
   let text = preserveDraft ? explicitText.trim() : inputEl.value.trim();
-  let capture = held ? held.capture : preserveDraft ? { authoredBytes: utf8Length(text) } : authoredDraftCapture(draftAuthorshipKey(), text);
+  let capture = preserveDraft ? { authoredBytes: utf8Length(text) } : authoredDraftCapture(draftAuthorshipKey(), text);
   // FILES HE DROPPED OR PASTED (CEO §86). Never on a Start/Resume send, which is not his
   // composer's content.
   const files = preserveDraft || !window.RichAttachments ? null : window.RichAttachments.forSend();
-  if (!text && !files && !held?.files) return;
+  if (!text && !files) return;
   if (files && files.busy) {
     window.RichAttachments.note(window.RichAttachments.STILL_ADDING);
     return;
@@ -3276,21 +3313,27 @@ async function send(explicitText, opts) {
   if (activeThreadId && !preserveDraft) drafts.delete(activeThreadId);
   parkViewStateNow();
 
+  return dispatchSend(timelineModel, activeThreadId, { text, capture, pressed, files }, false);
+}
+
+// Both the visible conversation and a creation left in the background
+// use the same file commit, acceptance order and rejection handling.
+async function dispatchSend(sentModel, sentThreadId, { text, capture, pressed, files }, queued) {
   // §25: "The submitted message renders immediately on the right in a quiet highlighted
   // surface." It carries a synthetic id until `rich://turn-status` names the turn, then it
   // is RE-KEYED onto `{turnId}:user` — the same id the ledger derives — so the CEO's one
   // sentence is never drawn twice.
-  const sentModel = timelineModel;
-  const sentThreadId = activeThreadId;
   const pendingId = pressed
     ? "pressed:" + Date.now()
-    : window.RichTimeline.addPendingUserMessage(sentModel, text, Date.now(), (held?.files || files)?.tray);
+    : window.RichTimeline.addPendingUserMessage(sentModel, text, Date.now(), files?.tray);
   const request = { model: sentModel, threadId: sentThreadId, turnId: null, startedAt: Date.now(), pressed: !!pressed };
   pendingSends.set(pendingId, request);
   startOrStopWaitTimer();
   renderWaitBand();
-  followBottom = true;
-  scheduleRender();
+  if (timelineModel === sentModel) {
+    followBottom = true;
+    scheduleRender();
+  }
   // A pressed button's turn that was accepted and then FAILED (an expired sign-in, say) has no
   // message of his, so its failure card offers no retry: `false` tells the button's owner to
   // offer the button again (handover review of 742df82c1). His box stays empty either way.
@@ -3302,7 +3345,7 @@ async function send(explicitText, opts) {
   // A HELD SEND, OR ANY SEND WHILE ONE IS STILL IN LINE, waits here for Rich to accept the one
   // ahead of it (see `sendLine`). Nothing else waits: with the line empty this is skipped.
   let leaveLine = null;
-  if ((opts && opts.inLine) || sendLine) {
+  if (queued || sendLine) {
     const ahead = sendLine;
     let release;
     const place = new Promise((resolve) => (release = resolve));
@@ -3318,13 +3361,13 @@ async function send(explicitText, opts) {
   try {
     // Reserve the position before committing files. A later text-only Send
     // must not overtake this one while the desk moves its files.
-    if (held?.files) {
-      const folded = await foldAttachments(text, sentThreadId, held.files, capture, true);
+    if (queued && files) {
+      const folded = await foldAttachments(text, sentThreadId, files, capture, true);
       if (!folded) {
         launchSendStatus = "file unavailable";
-        window.RichAttachments.move(held.files.key, sentThreadId);
+        window.RichAttachments.move(files.key, sentThreadId);
         window.RichTimeline.dropPendingUserMessage(sentModel, pendingId);
-        if (held.files.committed) ({ text, capture } = held.files.committed);
+        if (files.committed) ({ text, capture } = files.committed);
         if (text) restoreUnsentText(text, sentThreadId, capture);
         scheduleRender();
         return;
@@ -3333,20 +3376,20 @@ async function send(explicitText, opts) {
       const item = sentModel.items.get(pendingId);
       if (item) item.text = text;
     }
-    if (held) launchSendStatus = "sending";
+    if (queued) launchSendStatus = "sending";
     if (leaveLine) sendWaitingForAcceptance = { threadId: sentThreadId, leave: leaveLine };
     await Bridge.invoke(
       "send_message",
       pressed ? { text, threadId: sentThreadId, pressed: true } : { text, threadId: sentThreadId, authorship: capture }
     );
-    if (held) launchSendStatus = "sent";
+    if (queued) launchSendStatus = "sent";
     if (authoredDrafts.get(sentThreadId)?.text === text) authoredDrafts.delete(sentThreadId);
     if (pressedTurnFailed()) return false;
   } catch (e) {
     // A terminal event already explains this attempt. If the command rejected without
     // one, end only this invocation's local live state. A queued turn is not proof that
     // the operation survived its rejection, nor is another thread's live turn relevant.
-    if (held) launchSendStatus = request.turnId ? "accepted" : "send refused";
+    if (queued) launchSendStatus = request.turnId ? "accepted" : "send refused";
     if (request.turnId) {
       const turn = sentModel.turns.get(request.turnId);
       if (turn && !turn.live) return pressedTurnFailed() ? false : undefined;

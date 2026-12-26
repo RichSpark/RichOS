@@ -651,6 +651,64 @@ async function main() {
     await sc.close();
   });
 
+  for (const refused of [false, true]) {
+    await run.check("leaving during creation " + (refused ? "restores a refused draft to its company" : "delivers both messages in the background"), async () => {
+      const sc = await openApp(browser);
+      await open(sc, "acme");
+      await sc.click("#rail-new-thread");
+      await sc.click('#new-chat-menu [data-company="lumen"]');
+      await sc.evaluate(refused => {
+        const invoke = RichBridge.invoke.bind(RichBridge);
+        window.deliveries = [];
+        window.commits = [];
+        RichBridge.invoke = async (cmd, args, ...rest) => {
+          if (cmd === "create_thread_in") {
+            await new Promise(resolve => { window.finishCreation = resolve; });
+            if (refused) throw Error("creation refused");
+            return window.createdId = await invoke(cmd, args, ...rest);
+          }
+          if (cmd === "commit_attachments") window.commits.push(args.threadId);
+          if (cmd === "send_message") {
+            window.deliveries.push([args.threadId, args.text.split("\n")[0], args.authorship.authoredBytes]);
+          }
+          return invoke(cmd, args, ...rest);
+        };
+      }, refused);
+      for (const word of ["First", "Second"]) {
+        await sc.evaluate(name => window.__RICHOS_MOCK__.dropFiles([{name, bytes:[65]}]), word + ".txt");
+        await sc.waitForFunction(() => window.RichAttachments.forSend()?.busy === false);
+        await sc.fill("#input", word);
+        if (word === "First") await sc.evaluate(() => { window.sending = send(); });
+        else await sc.press("#input", "Enter");
+      }
+      await sc.fill("#input", "Later");
+      await open(sc, "acme");
+      await sc.waitForFunction(() => mainView === "conversation" && activeThreadId === "acme");
+      await sc.fill("#input", "Unrelated");
+      await sc.evaluate(async () => { window.finishCreation(); await window.sending; });
+      const result = await sc.evaluate(async () => ({
+        id: window.createdId, sent: window.deliveries, files: window.commits, shown: timelineModel.threadId, header: activeContext.thread_id,
+        active: (await RichBridge.invoke("active_context")).thread_id, leaked: RichAttachments.hasItems()
+      }));
+      assertEqual([result.shown, result.header, await sc.inputValue("#input"), result.leaked], ["acme", "acme", "Unrelated", false], "stole the visible chat");
+      if (refused) {
+        assertEqual([result.sent, result.files], [[], []], "delivery without creation");
+        assert(await sc.isVisible("#composer-blocked") && /not sent|couldn’t send|couldn't send/.test(await sc.innerText("#composer-blocked")), "silent cancellation");
+      } else {
+        const id = result.id;
+        assert(id && id !== "acme", "missing destination");
+        assertEqual(result.sent, [[id, "First", 5], [id, "Second", 6]], "background delivery");
+        assertEqual(result.files, [id, id], "file destinations");
+        assertEqual(result.active, "acme", "creation took over the selected chat");
+      }
+      await sc.click("#rail-new-thread");
+      await sc.click('#new-chat-menu [data-company="lumen"]');
+      assertEqual(await sc.inputValue("#input"), refused ? "First\n\nSecond\n\nLater" : "Later", "company draft");
+      assertEqual(await sc.evaluate(() => RichAttachments.forSend()?.names || []), refused ? ["First.txt", "Second.txt"] : [], "company files");
+      await sc.close();
+    });
+  }
+
   await run.check("§15 a rail page cannot park a hidden conversation at zero", async () => {
     const sc = await browser.newPage({ viewport: { width: 1200, height: 420 } });
     await sc.addInitScript(() => { window.__RICHOS_MOCK_PRESET__ = { richFiles: true }; });
