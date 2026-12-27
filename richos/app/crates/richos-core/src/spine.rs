@@ -2256,6 +2256,31 @@ impl Spine {
         &self.ledger
     }
 
+    /// A locally reviewed operation never joins a provider queue. Keep
+    /// this turn out of replay even when the app exits during a handoff.
+    pub fn begin_visual(&mut self, binding: &ThreadBinding, text: &str) -> Result<String, SpineError> {
+        self.verify_active_binding(binding)?;
+        if self.is_turn_in_progress() || text.trim().is_empty() {
+            return Err(CognitionError::Io("Finish the active request first.".into()).into());
+        }
+        let id = self.record_prompt(binding,text,Source::Text,(Some(false),None),None,"desktop")?;
+        self.ledger.mark_turn_started(&id,"richvision")?;
+        Ok(id)
+    }
+
+    pub fn finish_visual(&mut self, binding: &ThreadBinding, id: &str, answer: &str) -> Result<(),SpineError> {
+        let current = self.ledger.thread_turn_scoped(binding,id)?.is_some_and(|turn| {
+            turn.state == crate::ledger::TurnState::InFlight && turn.stop_requested_at.is_none()
+                && turn.superseded_by.is_none() && turn.session_id.as_deref()==Some("richvision")
+        });
+        if !current { return Err(CognitionError::Io("That visual request has ended.".into()).into()); }
+        self.ledger.append_assistant_delta(id,answer,1)?;
+        self.ledger.complete_turn(id,"end_turn")?;
+        self.emit_live(self.turn_status_event(binding,id,TurnStatus::Completed,None));
+        self.emit_live(self.thread_summary_event(binding,id,ThreadStatus::Idle));
+        Ok(())
+    }
+
     // ---- the turn flow -----------------------------------------------------
 
     /// Accept a CEO prompt. CRASH-SAFETY: the prompt is journaled + fsync'd `received`

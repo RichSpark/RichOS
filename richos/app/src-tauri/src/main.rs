@@ -163,6 +163,8 @@ mod phone;
 mod mac_attachments;
 mod your_files;
 mod glance_chat;
+#[cfg(target_os = "macos")]
+mod vision;
 
 /// THE FILES A THREAD PRODUCED, REACHED SAFELY (Output side panel PRD §5): the commands take
 /// an output id, never a path, and the `richos-output` scheme serves only what the active
@@ -4832,6 +4834,8 @@ fn main() {
             mac_attachments::attachment_thumbnail,
             mac_attachments::attach_pick_files,
             mac_attachments::attach_pasted_file,
+            #[cfg(target_os = "macos")]
+            vision::vision_chart,
             glance_chat::glance_stage_attachment, glance_chat::glance_cancel_attachment,
             mac_attachments::discard_attachment,
             mac_attachments::commit_attachments,
