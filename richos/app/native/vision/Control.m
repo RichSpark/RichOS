@@ -1,9 +1,11 @@
 #import "Control.h"
+#import "Escape.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <stdatomic.h>
 
-// One foreground owner. The tap consumes Escape while the operation is
-// active. Other physical input passes through and revokes foreground use.
+// RichVision admits one job and never queues input. It only posts a tagged
+// mouse move. No key or button is ever held, including during AX edits.
+// Revoke the owner before returning from the tap, even if a provider hangs.
 typedef enum { Waiting, Armed, Sent, Delivered, Released, Stopped } Phase;
 
 @implementation RVControl {
@@ -12,13 +14,20 @@ typedef enum { Waiting, Armed, Sent, Delivered, Released, Stopped } Phase;
     atomic_int _phase;
     int64_t _tag;
     _Atomic(double) _until;
-    BOOL _escapeDown;
+    RVEscape _escape;
+    BOOL _finishing;
+    atomic_bool _emergency;
 }
 static RVControl *owner;
 
 static double clockNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 
 - (void)stop { atomic_store(&_phase, Stopped); }
+- (void)stopAll {
+    atomic_store(&_emergency, true);
+    [self stop];
+}
+- (BOOL)emergency { return atomic_load(&_emergency); }
 - (void)revoke:(NSNotification *)note { (void)note; [self stop]; }
 
 static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
@@ -41,11 +50,13 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     int phase = atomic_load(&control->_phase);
     if ((type == kCGEventKeyDown || type == kCGEventKeyUp) &&
         CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) == 53) {
-        if (control->_escapeDown || (type == kCGEventKeyDown && phase != Stopped)) {
-            control->_escapeDown = type == kCGEventKeyDown;
-            [control stop];
-            return NULL;
-        }
+        RVEscapeAction action = rvEscape(&control->_escape, CGEventGetTimestamp(event),
+            type == kCGEventKeyDown, CGEventGetIntegerValueField(event,kCGKeyboardEventAutorepeat),
+            phase != Stopped);
+        if (action == Interrupt) [control stop];
+        if (action == Emergency) [control stopAll];
+        if (action == Swallow || action == Emergency) return NULL;
+        if (phase == Stopped || action == Interrupt) return event;
     }
     if (phase == Armed || phase == Sent || phase == Delivered) [control stop];
     return event;
@@ -57,6 +68,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
         if (owner) return nil;
         RVControl *value = [RVControl new];
         atomic_init(&value->_phase, Waiting);
+        atomic_init(&value->_emergency, false);
         do { arc4random_buf(&value->_tag, sizeof(value->_tag)); } while (!value->_tag);
         CGEventMask mask = 0;
         for (NSNumber *type in @[@(kCGEventKeyDown), @(kCGEventKeyUp), @(kCGEventFlagsChanged),
@@ -148,8 +160,18 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
             owner = nil;
         }
     };
-    if (NSThread.isMainThread) detach();
-    else dispatch_async(dispatch_get_main_queue(), detach);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_finishing) return;
+        self->_finishing = YES;
+        if (!self->_escape.first && !self->_escape.consume) { detach(); return; }
+        // Keep the listener after the first press retires a fast job. Never
+        // let that same gesture fall through to a newly approved operation.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (self->_escape.consume)
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), detach);
+            else detach();
+        });
+    });
 }
 - (void)dealloc {
     if (_source) CFRelease(_source);

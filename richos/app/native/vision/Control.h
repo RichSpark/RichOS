@@ -9,6 +9,8 @@
 - (BOOL)hover:(CGPoint)point inRegion:(CGRect)region;
 - (BOOL)releasePointer;
 - (void)stop;
+- (void)stopAll;
+- (BOOL)emergency;
 - (void)finish;
 @end
 
