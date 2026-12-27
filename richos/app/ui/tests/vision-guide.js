@@ -51,6 +51,14 @@ async function main() {
   });
   await run.check("each guide selector belongs to the panel that draws it", async () => {
     const catalog = require("../vision-controls.json");
+    const { offered } = fake.RichVisionGuide;
+    const sound = { kind: "activity", showControl: { id: "startup-splash-sound-switch" } };
+    const gallery = { kind: "activity", showControl: { id: "opening-animation-gallery" } };
+    assert.equal(catalog[sound.showControl.id][1], "#splash-sound");
+    assert.equal(catalog[gallery.showControl.id][1], "#openings-open");
+    assert.equal(offered([]), null);
+    assert.equal(offered([gallery, sound, { kind: "richMessage", showControl: {} }]), sound.showControl);
+    assert.equal(offered([gallery, gallery]), gallery.showControl);
     const sources = {
       settings: ["settings-button.js", "index.html", "chat-list.js", "spend.js", "codex-reviews.js", "meeting-notes.js"],
       richscribe: ["dictation.js"], richglance: ["glance-capture-settings.js"]

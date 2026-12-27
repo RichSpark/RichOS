@@ -33,8 +33,18 @@
     return { button };
   }
 
+  // A later, validated correction from Rich replaces the router's offer.
+  // Never put two different destinations behind identically named buttons.
+  function offered(stream) {
+    let current = null;
+    for (const item of stream) {
+      if (item.kind === "activity" && item.showControl) current = item.showControl;
+    }
+    return current;
+  }
+
   // Only called on a person's press. The host resolves the approved ID
-  // from a successful display tool result. No prose or model selector.
+  // from the router or a successful display tool result. No prose or model selector.
   async function reveal({ id, panel, selector }) {
     let sheet;
     if (panel === "settings") {
@@ -76,5 +86,5 @@
     return { target, eye: place(target, bounds, words) };
   }
 
-  window.RichVisionGuide = { find, position, place, reveal };
+  window.RichVisionGuide = { find, position, place, reveal, offered };
 })();
