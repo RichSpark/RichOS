@@ -80,7 +80,9 @@ static id blankArea(id window) {
     draft->_textEdit = target;
     AXUIElementRef app = AXUIElementCreateApplication(target.processIdentifier);
     if (!app) return nil;
-    AXUIElementSetMessagingTimeout(app, 0.35);
+    // TextEdit can synchronously create and lay out the window before
+    // returning from AXPress. A timeout is ambiguous and cannot be retried.
+    AXUIElementSetMessagingTimeout(app, 1.5);
     draft->_app = CFBridgingRelease(app);
     // Read the destination before any capture. AX can initially have no
     // menu while the app is starting. We never retry an input operation.
@@ -102,13 +104,20 @@ static id blankArea(id window) {
     if (_textEdit.terminated || ![newItem(_app) isEqual:_new]) return NO;
     NSArray *before = windows(_app);
     if (!before || _textEdit.terminated || !current()) return NO;
-    if (AXUIElementPerformAction((__bridge AXUIElementRef)_new, kAXPressAction) != kAXErrorSuccess) return NO;
+    AXError pressed = AXUIElementPerformAction((__bridge AXUIElementRef)_new, kAXPressAction);
+    if (pressed != kAXErrorSuccess) {
+        fprintf(stderr,"[richvision] TextEdit New unconfirmed (%d)\n",pressed);
+        return NO;
+    }
     double until = NSProcessInfo.processInfo.systemUptime + 3;
     id added = nil;
     do {
         if (_textEdit.terminated || !current()) return NO;
         NSArray *after = windows(_app);
-        if (!after || ![[NSSet setWithArray:before] isSubsetOfSet:[NSSet setWithArray:after]]) return NO;
+        if (!after || ![[NSSet setWithArray:before] isSubsetOfSet:[NSSet setWithArray:after]]) {
+            fprintf(stderr,"[richvision] TextEdit lost original window set\n");
+            return NO;
+        }
         NSMutableArray *extra = after.mutableCopy;
         [extra removeObjectsInArray:before];
         if (extra.count > 1 || (added && ![added isEqual:extra.firstObject])) return NO;
@@ -126,12 +135,13 @@ static id blankArea(id window) {
                     _created = added;
                     _area = field;
                     _verified = [contents copy];
-                }
+                } else fprintf(stderr,"[richvision] TextEdit value unconfirmed (%d)\n",set);
                 return verified;
             }
         }
         usleep(30000);
     } while (NSProcessInfo.processInfo.systemUptime < until);
+    fprintf(stderr,"[richvision] TextEdit no isolated blank field\n");
     return NO;
 }
 
