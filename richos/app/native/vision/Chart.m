@@ -77,16 +77,34 @@ static BOOL confirmed(CIImage *image, RVLine *line) {
     // Require a confident, identical read of the line in isolation. Do
     // not silently substitute the second result if even one digit differs.
     CGRect box = VNImageRectForNormalizedRect(line.boundingBox,image.extent.size.width,image.extent.size.height);
-    CGRect crop = CGRectIntersection(image.extent,CGRectIntegral(CGRectInset(box,-1,-1)));
-    if (CGRectIsEmpty(crop) || crop.size.width * crop.size.height > 150000) return NO;
-    CIImage *part = [[image imageByCroppingToRect:crop]
-        imageByApplyingTransform:CGAffineTransformMakeTranslation(-crop.origin.x,-crop.origin.y)];
-    NSArray<RVLine *> *check = lines(part,3);
-    return check.count == 1 && [check.firstObject topCandidates:1].firstObject.confidence >= 0.8 &&
-        [words(check.firstObject) isEqual:words(line)];
+    // Try a small border at the original magnification first. Tight
+    // crops can clip a glyph. A confident disagreement is terminal.
+    for (int pass = 0; pass < 3; pass++) {
+        int pad = pass == 2 ? 1 : pass + 2;
+        CGRect crop = CGRectIntersection(image.extent,CGRectIntegral(CGRectInset(box,-pad,-pad)));
+        if (CGRectIsEmpty(crop) || crop.size.width * crop.size.height > 150000) return NO;
+        CIImage *part = [[image imageByCroppingToRect:crop]
+            imageByApplyingTransform:CGAffineTransformMakeTranslation(-crop.origin.x,-crop.origin.y)];
+        NSArray<RVLine *> *check = lines(part,pass == 2 ? 3 : 2);
+        if (check.count == 1 && [check.firstObject topCandidates:1].firstObject.confidence >= 0.8)
+            return [words(check.firstObject) isEqual:words(line)];
+    }
+    return NO;
 }
 
-static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *> * __strong *baseline) {
+static NSData *labelPixels(NSBitmapImageRep *image, CGRect rect) {
+    if (!image) return nil;
+    rect.origin.y = 1 - CGRectGetMaxY(rect);
+    CGRect bounds = CGRectIntegral(VNImageRectForNormalizedRect(rect,image.pixelsWide,image.pixelsHigh));
+    CGImageRef part = CGImageCreateWithImageInRect(image.CGImage,bounds);
+    if (!part) return nil;
+    NSData *data = pixels([[NSBitmapImageRep alloc] initWithCGImage:part]);
+    CGImageRelease(part);
+    return data;
+}
+
+static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *> * __strong *baseline,
+                                       NSBitmapImageRep *original) {
     if (!bitmap) return nil;
     CIImage *image = [CIImage imageWithCGImage:bitmap.CGImage];
     NSArray<RVLine *> *found = lines(image,bitmap.pixelsWide * bitmap.pixelsHigh <= 1500000 ? 2 : 1);
@@ -106,16 +124,44 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *
     for (RVLine *old in *baseline) {
         NSUInteger index = [extra indexOfObjectPassingTest:^BOOL(RVLine *now, NSUInteger i, BOOL *stop) {
             (void)i; (void)stop;
-            return CGRectIntersectsRect(old.boundingBox,now.boundingBox) && [words(old) isEqual:words(now)];
+            if (!CGRectIntersectsRect(old.boundingBox,now.boundingBox)) return NO;
+            if ([words(old) isEqual:words(now)]) return YES;
+            // Changing context can change OCR on an unchanged axis. Only
+            // retain its prior spelling if the pixels prove it is identical.
+            CGRect both = CGRectUnion(old.boundingBox,now.boundingBox);
+            return [labelPixels(original,both) isEqual:labelPixels(bitmap,both)];
         }];
         if (index == NSNotFound) return nil;
         [result addObject:words(old)];
         [extra removeObjectAtIndex:index];
     }
     if (!extra.count || extra.count > 5) return nil;
-    for (RVLine *line in extra) {
-        if (!words(line).length || !confirmed(image,line)) return nil;
-        [result addObject:words(line)];
+    // Vision can list an entire column before the next. Join cells
+    // only on a common baseline, never by array position.
+    while (extra.count) {
+        RVLine *top = extra.firstObject;
+        for (RVLine *line in extra)
+            if (CGRectGetMidY(line.boundingBox)>CGRectGetMidY(top.boundingBox)) top = line;
+        CGRect row = top.boundingBox;
+        NSMutableArray<RVLine *> *cells = [NSMutableArray array];
+        for (RVLine *line in extra) {
+            CGRect rect = line.boundingBox;
+            CGFloat gap = fabs(CGRectGetMidY(rect)-CGRectGetMidY(row));
+            if (gap <= MIN(row.size.height,rect.size.height)/3) [cells addObject:line];
+            else if (gap < MAX(row.size.height,rect.size.height)*2/3) return nil;
+        }
+        [cells sortUsingComparator:^NSComparisonResult(RVLine *a, RVLine *b) {
+            return [@(a.boundingBox.origin.x) compare:@(b.boundingBox.origin.x)];
+        }];
+        NSMutableArray *parts = [NSMutableArray array];
+        CGFloat edge = 0;
+        for (RVLine *line in cells) {
+            if (line.boundingBox.origin.x < edge || !words(line).length || !confirmed(image,line)) return nil;
+            [parts addObject:words(line)];
+            edge = CGRectGetMaxX(line.boundingBox);
+        }
+        [result addObject:[parts componentsJoinedByString:@" "]];
+        [extra removeObjectsInArray:cells];
     }
     return result;
 }
@@ -182,7 +228,7 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *
 
 - (NSArray<NSString *> *)labels {
     if (!_current()) return nil;
-    if (!_labels) _labels = recognize(_selection,&_baseline);
+    if (!_labels) _labels = recognize(_selection,&_baseline,nil);
     return _labels;
 }
 
@@ -267,7 +313,7 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *
     // No overlay can enter the selected pixels or block the hit test.
     // The pointer is free already, even if recognition takes time.
     sampled(point);
-    NSArray *labels = recognize(tip,&_baseline);
+    NSArray *labels = recognize(tip,&_baseline,_selection);
     if (!labels) fprintf(stderr,"[richvision] tooltip recognition inconclusive\n");
     return control.live && _current() ? labels : nil;
 }
