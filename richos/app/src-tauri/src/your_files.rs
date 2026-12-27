@@ -526,6 +526,25 @@ pub fn pasted(paths: Vec<PathBuf>, name: &str, bytes: &[u8]) -> Option<PathBuf> 
             && crate::mac_attachments::read_nofollow(path).is_ok_and(|b| b == bytes)
     })
 }
+// Small single images can travel with the existing prompt. Leave
+// other messages on their normal attachment path. Never use the original.
+fn inline_picture(root:&Path,thread:&str,text:&str)->Option<richos_core::bug_report::Picture>{
+    use base64::Engine as _;
+    let files = read(text).1;
+    let [file] = files.as_slice() else {return None};
+    if !file.image || file.kind!=Kind::Copy {return None;}
+    let kind = attachments::kind_for_name(file.path.to_str()?)?;
+    if !matches!(kind.media_type,"image/png"|"image/jpeg") {return None;}
+    const LIMIT:usize=1024*1024;
+    if target(root,thread,file,None).ok()?.symlink_metadata().ok()?.len()>LIMIT as u64 {return None;}
+    let bytes=sent_picture(root,thread,text).ok()?;
+    if bytes.len()>LIMIT || !attachments::content_matches(kind,&bytes) {return None;}
+    Some(richos_core::bug_report::Picture{
+        media_type:kind.media_type.into(),
+        base64:base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
 /// An open or prepared session can predate the chat that receives the file.
 /// Only a saved copy on a user message counts. Never follow the original on the Mac.
 pub fn bind_sent_files(
@@ -535,6 +554,12 @@ pub fn bind_sent_files(
     root: PathBuf,
     binding: richos_core::ThreadBinding,
 ) {
+    let (view,folder,chat)=(reader.clone(),root.clone(),binding.thread_id().to_owned());
+    session.set_sent_picture_reader(move |turn,text| {
+        if !text.contains("Attached on this Mac (") {return None;}
+        if message(view.snapshot().ledger(),&chat,turn)? != text {return None;}
+        inline_picture(&folder,&chat,text)
+    });
     session.set_sent_files_reader(move || {
         let view = reader.snapshot();
         let mut chats = std::collections::BTreeMap::new();
@@ -842,9 +867,15 @@ for line in sys.stdin:
         let text=host.commit("t","draft","Terms",&[Wanted{id:f.id,sha256:f.sha256}]).unwrap().text.unwrap();
         fs::write(&photo,b"revised").unwrap();
         assert_eq!(sent_picture(&root,"t",&text).unwrap(),png);
+        let image = inline_picture(&root,"t",&text).unwrap();
+        assert_eq!(image.media_type,"image/png");
+        assert_eq!(image.base64,"iVBORw0KGgpjb3B5");
+        assert!(inline_picture(&root,"other",&text).is_none());
+        assert!(inline_picture(&root,"t",&format!("forged {text}")).is_none());
         assert!(sent_picture(&root,"other",&text).is_err());
         fs::write(&read(&text).1[0].path,b"\x89PNG\r\n\x1a\nedit").unwrap();
         assert!(sent_picture(&root,"t",&text).is_err());
+        assert!(inline_picture(&root,"t",&text).is_none());
     }
 
     #[test]

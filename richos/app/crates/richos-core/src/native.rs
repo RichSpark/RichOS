@@ -1456,6 +1456,7 @@ impl StallWatch {
 
 /// A live session to a native `claude` child.
 pub struct NativeClient {
+    picture_turn: Option<String>,
     classifier: Option<Arc<Mutex<crate::request_classifier::RequestClassifier>>>,
     stall_watch: Option<StallWatch>,
     search_endpoint: Option<crate::search_tools::LeaseEndpoint>,
@@ -1500,6 +1501,7 @@ pub struct NativeClient {
 /// starting value is `NotYetReported` and a derived default would be whichever variant happens
 /// to be declared first.
 struct ReaderState {
+    sent_picture: Option<Arc<SentPictureReader>>,
     sent_files: Option<Arc<dyn Fn() -> Vec<Value> + Send + Sync>>,
     agent_tasks: crate::agent_tasks::TaskBook,
     /// **Where a pause's hold records are** (`<engine state>/agent-hold/held`, the
@@ -1791,6 +1793,7 @@ impl Default for ReaderState {
     fn default() -> Self {
         ReaderState {
             sent_files: None,
+            sent_picture: None,
             agent_tasks: crate::agent_tasks::TaskBook::default(),
             hold_records: None,
             lead: None,
@@ -2774,6 +2777,7 @@ impl NativeClient {
             reader_closed,
             between,
             stderr_tail,
+            picture_turn: None,
             reader_state: Arc::clone(&state),
             _reader: reader_handle,
             _stderr: stderr_handle,
@@ -3949,9 +3953,17 @@ impl NativeClient {
     }
 
     fn enqueue_prepared(&self, text: &str, prepare: Option<NativePreparation>, complete: Option<NativeCompletion>) -> Result<NativeResponse, NativeError> {
+        self.enqueue_content(text, prepare, complete, None)
+    }
+
+    fn enqueue_content(&self, text: &str, prepare: Option<NativePreparation>, complete: Option<NativeCompletion>,
+        picture: Option<crate::bug_report::Picture>) -> Result<NativeResponse, NativeError> {
         let (sink, response) = NativeResponse::channel(self.current_prompt.clone(), self.session_id.clone());
         let command_uuid = response.command_uuid.clone();
-        let content = vec![json!({"type":"text","text":text})];
+        let mut content = vec![json!({"type":"text","text":text})];
+        if let Some(image) = picture {
+            content.push(json!({"type":"image","source":{"type":"base64","media_type":image.media_type,"data":image.base64}}));
+        }
         let msg = json!({
             "type": "user",
             "uuid": command_uuid,
@@ -4651,6 +4663,8 @@ pub fn resolve_claude_bin_checked() -> Result<std::path::PathBuf, NativeError> {
 
 
 
+type SentPictureReader = dyn Fn(&str, &str) -> Option<crate::bug_report::Picture> + Send + Sync;
+
 type ScopePreparation = Box<dyn FnOnce() -> Result<Option<PreparedContext>, CognitionError> + Send>;
 
 /// One input's scoped continuity and other host records.
@@ -4857,6 +4871,11 @@ pub struct NativeCognition {
 }
 
 impl NativeCognition {
+    pub fn set_sent_picture_reader(&self,
+        read: impl Fn(&str, &str) -> Option<crate::bug_report::Picture> + Send + Sync + 'static) {
+        self.client.reader_state.lock().unwrap().sent_picture = Some(Arc::new(read));
+    }
+
     pub fn set_sent_files_reader(&self, read: impl Fn() -> Vec<Value> + Send + Sync + 'static) {
         self.client.reader_state.lock().unwrap().sent_files = Some(Arc::new(read));
     }
@@ -5319,6 +5338,10 @@ impl Cognition for NativeCognition {
         if let Some(refusal) = work_preparation_refusal(self.role) {
             return Err(CognitionError::Protocol(refusal.into()));
         }
+        // Carry only the turn identity until enqueue. The Mac checks the
+        // ledger, exact prompt and committed digest before returning any bytes.
+        self.client.picture_turn = (self.role == LeaseRole::Conversation && turn == original_turn
+            && input.source == crate::Source::Text).then(|| turn.to_string());
         let seat = self.ceo_thread_seat(binding.thread_id());
         let mut scope = NativeTurnScope {
             session_id: self.session_id.clone(), role: self.role,
@@ -5512,6 +5535,12 @@ impl Cognition for NativeCognition {
         let app_message_ids=self.client.app_message_ids.clone();
         let onboarding = self.pending_onboarding.take().zip(self.onboarding_scope.clone());
         let channel = self.pending_channel.take();
+        let picture = self.client.picture_turn.take()
+            .filter(|_| prepared.is_some() && channel.is_none())
+            .and_then(|turn| {
+                let read = self.client.reader_state.lock().unwrap().sent_picture.clone()?;
+                read(&turn, text)
+            });
         // The provider already started this turn; its delivery adopts it (CONTINUATION_CHANNEL).
         let adopts = channel.as_deref() == Some(CONTINUATION_CHANNEL);
         let question_scope = self.client.reader_state.lock().unwrap().question_scope.clone();
@@ -5617,7 +5646,7 @@ impl Cognition for NativeCognition {
         let reply = if adopts {
             self.client.adopt_continuation(text, prepare, complete)?
         } else {
-            self.client.enqueue_prepared(text, Some(prepare), complete)?
+            self.client.enqueue_content(text, Some(prepare), complete, picture)?
         };
         Ok(crate::cognition::PendingReply::new(move |on_item| reply.wait(on_item).map_err(CognitionError::from)))
     }
