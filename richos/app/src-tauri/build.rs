@@ -63,6 +63,7 @@ fn main() {
         println!("cargo::rerun-if-changed=../native/vision/Mark.m");
         cc::Build::new().file("../native/vision/Mark.m").flag("-fobjc-arc").compile("richvision_mark");
         println!("cargo::rustc-link-lib=framework=Vision");
+        println!("cargo::rustc-link-lib=framework=CoreImage");
         println!("cargo::rerun-if-changed=../native/calendar/events.m");
         cc::Build::new()
             .file("../native/calendar/events.m")
