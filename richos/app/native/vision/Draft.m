@@ -49,7 +49,6 @@ static id draftArea(id window, NSString *contents) {
     BOOL _used;
     id _created;
     id _area;
-    NSString *_verified;
 }
 
 // A launch event (ascr/noop) starts TextEdit without the usual
@@ -159,7 +158,6 @@ static NSRunningApplication *startTextEdit(BOOL (^current)(void), double deadlin
                 !_textEdit.terminated && current() && NSProcessInfo.processInfo.systemUptime < until) {
                 _created = added;
                 _area = field;
-                _verified = [contents copy];
                 return YES;
             }
         }
@@ -171,10 +169,12 @@ static NSRunningApplication *startTextEdit(BOOL (^current)(void), double deadlin
 
 // The user's explicit Open draft press may raise this exact window. Never
 // substitute the front document, use a title search or restore lost input.
+// Once verified, the user owns the contents. An edit or save does not
+// invalidate the retained window and text-area identities.
 - (BOOL)reveal {
     if (!_created || _textEdit.terminated || ![windows(_app) containsObject:_created] ||
         ![readValue(_area,kAXWindowAttribute) isEqual:_created] ||
-        ![draftArea(_created,_verified) isEqual:_area]) {
+        ![readValue(_area,kAXRoleAttribute) isEqual:@"AXTextArea"]) {
         fprintf(stderr,"[richvision] original draft could not be verified\n");
         return NO;
     }
