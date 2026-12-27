@@ -3290,31 +3290,6 @@ async function send(explicitText, opts) {
   }
   // A new company chat and a cold launch both have a composer before
   // they have a thread. Use one queue until a verified ID takes ownership.
-  // Only an explicit request in the open composer can offer a live selection.
-  // The native review owns both Send and Allow once. Nothing is passed
-  // through the ordinary attachment/provider route on refusal.
-  if (activeThreadId && !files && !preserveDraft && !pressed &&
-      /\b(chart|graph|plot)\b/i.test(text) && /\btextedit\b/i.test(text) &&
-      /\b(draft|put|create|write|copy|transfer|move|add)\b/i.test(text)) {
-    const threadId = activeThreadId;
-    try {
-      const result = await Bridge.invoke("vision_chart", { threadId, text });
-      if (threadId !== activeThreadId) return;
-      if (inputEl.value.trim() === text) {
-        inputEl.value = "";
-        drafts.delete(threadId);
-        authoredDrafts.delete(threadId);
-        autoGrow();
-      }
-      await loadTimeline();
-      if (threadId === activeThreadId) announce(result);
-    } catch (error) {
-      if (threadId !== activeThreadId) return;
-      composerBlockedEl.textContent = String(error);
-      composerBlockedEl.hidden = false;
-    }
-    return;
-  }
   if (!activeThreadId) {
     if (!draftEntityId && (preserveDraft || mainView !== "conversation")) return false;
     const company = draftEntityId;

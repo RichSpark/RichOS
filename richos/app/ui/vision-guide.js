@@ -261,9 +261,46 @@
     if (note.isConnected) note.focus({ preventScroll: true });
   }
 
-  function offer(lane, stream) {
+  // The lane can be replaced on each word Rich writes. Keep the live
+  // status on the turn and only repaint its current, connected element.
+  const tasks = new Map();
+  function chart(lane, user) {
+    if (!user?.turnId || !user.threadId || user.pending) return;
+    const { threadId, turnId } = user;
+    const button = node(lane, "vision-show", "button", "Choose chart");
+    button.type = "button";
+    const result = node(lane, "vision-result", "div");
+    result.setAttribute("role", "status");
+    function paint() {
+      const task = tasks.get(turnId);
+      result.textContent = task?.status || "";
+      button.hidden = !!task?.complete;
+      button.disabled = !!task?.running;
+    }
+    const existing = tasks.get(turnId);
+    if (existing) existing.paint = paint;
+    paint();
+    button.onclick = async () => {
+      if (tasks.get(turnId)?.running) return;
+      const task = { running: true, paint };
+      tasks.set(turnId, task);
+      paint();
+      try {
+        task.status = await window.RichBridge.invoke("vision_chart", { threadId, turnId });
+        task.complete = true;
+      } catch (e) {
+        task.status = String(e);
+      } finally {
+        task.running = false;
+        task.paint();
+      }
+    };
+  }
+
+  function offer(lane, stream, user) {
     const spec = offered(stream);
     if (!spec) return;
+    if (spec.panel === "chart") return chart(lane, user);
     const show = node(lane, "vision-show", "button", "Show me");
     show.type = "button";
     show.onclick = async () => {

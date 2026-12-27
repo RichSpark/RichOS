@@ -86,7 +86,7 @@ impl Job {
                     && t.superseded_by.is_none()
                     && t.stop_requested_at.is_none()
                     && matches!(t.source, Source::Text | Source::Jam)
-                    && matches!(t.state, TurnState::Received | TurnState::InFlight)
+                    && matches!(t.state, TurnState::Received | TurnState::InFlight | TurnState::Completed)
             })
             .ok_or_else(|| Error(UNAVAILABLE.into()))?;
         let reference = format!("ledger:{thread}:{turn}");
@@ -245,6 +245,8 @@ mod tests {
             &turn
         )
         .is_err());
+        ledger.mark_turn_started(&turn, "conversation").unwrap();
+        ledger.complete_turn(&turn, "end_turn").unwrap();
         let job = Job::register(&state, &ledger, &b, &turn).unwrap();
         assert!(job.before_hover(&ledger).is_err());
         job.ready(&ledger).unwrap();

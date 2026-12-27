@@ -65,7 +65,7 @@ const STOPPED: &str =
 const PROVIDER: &str =
     "I couldn’t prepare Claude for that chart. Check your account and try again.";
 
-fn run(app: &AppHandle, thread: &str, task: &str) -> Result<String, String> {
+fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
     let state = app.state::<AppState>();
     let view = state.reader.snapshot();
     let binding = view
@@ -73,6 +73,22 @@ fn run(app: &AppHandle, thread: &str, task: &str) -> Result<String, String> {
         .filter(|b| b.thread_id() == thread)
         .ok_or(STOPPED)?
         .clone();
+    let original = view
+        .ledger()
+        .thread_turn_scoped(&binding, turn)
+        .ok()
+        .flatten()
+        .filter(|t| {
+            !t.pressed
+                && !t.voice_note
+                && !t.quarantined
+                && t.superseded_by.is_none()
+                && t.stop_requested_at.is_none()
+                && !t.user_text.trim().is_empty()
+                && t.user_text.len() <= 4096
+        })
+        .ok_or(STOPPED)?;
+    let task = original.user_text.as_str();
     let company = &view
         .entity_registry()
         .get(binding.entity_id())
@@ -91,28 +107,46 @@ fn run(app: &AppHandle, thread: &str, task: &str) -> Result<String, String> {
     let current=||unsafe {rv_live(native.0)}
         && state.reader.snapshot().active_binding()==Some(&binding)
         && state.quota.billing_account().id==account.id;
-    let runtime = verify_engine(&dir).map_err(|_| PROVIDER)?;
-    let mut profile =
-        EngineProfile::prepare(&dir, &state.data_dir, runtime).map_err(|_| PROVIDER)?;
-    profile
-        .scope_to_chat(&binding, view.ledger())
-        .map_err(|_| PROVIDER)?;
-    profile.claude_account = Some(account.clone());
-    profile.billing = Some(std::sync::Arc::downgrade(&state.quota));
-    profile.token_sink = Some(state.quota.token_sink());
-    let provider = Proposal::prepare(&bin, &profile).map_err(|_| PROVIDER)?;
+    // Warm an empty, tool-free process while the person chooses a region.
+    // A canceled selection drops the receiver immediately, including on a cold launch.
+    let (send, ready) = std::sync::mpsc::sync_channel(1);
+    let owner = app.clone();
+    let scope = binding.clone();
+    let billing = account.clone();
+    std::thread::spawn(move || {
+        let state = owner.state::<AppState>();
+        let prepare = || {
+            let runtime = verify_engine(&dir).map_err(|_| PROVIDER)?;
+            let mut profile =
+                EngineProfile::prepare(&dir, &state.data_dir, runtime).map_err(|_| PROVIDER)?;
+            profile
+                .scope_to_chat(&scope, state.reader.snapshot().ledger())
+                .map_err(|_| PROVIDER)?;
+            profile.claude_account = Some(billing);
+            profile.billing = Some(std::sync::Arc::downgrade(&state.quota));
+            profile.token_sink = Some(state.quota.token_sink());
+            Proposal::prepare(&bin, &profile).map_err(|_| PROVIDER)
+        };
+        drop(send.send(prepare()));
+    });
     let crop:Crop=checked(&current,|c,p|take(unsafe {rv_select(native.0,c,p)}))
         .ok_or("No chart shared. Bring a secure Safari or Chrome page forward and select just the chart and its labels.")?;
-    if !current() {
-        return Err(STOPPED.into());
-    }
     let root = state.data_dir.join("engine-state");
-    let turn = crate::take_the_spine(&state.spine)
-        .begin_visual(&binding, task)
-        .map_err(|_| STOPPED)?;
     let started = std::time::Instant::now();
+    let provider = loop {
+        if !current() {
+            return Err(STOPPED.into());
+        }
+        match ready.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(result) => break result?,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if started.elapsed().as_secs() < 20 => {
+                continue
+            }
+            _ => return Err(PROVIDER.into()),
+        }
+    };
     let work = || -> Result<String, String> {
-        let job = Job::register(&root, state.reader.snapshot().ledger(), &binding, &turn)
+        let job = Job::register(&root, state.reader.snapshot().ledger(), &binding, turn)
             .map_err(|e| e.0)?;
         let point = provider.locate(task, &crop.png, (crop.width, crop.height), || {
             !current() || !job.live(state.reader.snapshot().ledger())
@@ -169,15 +203,10 @@ fn run(app: &AppHandle, thread: &str, task: &str) -> Result<String, String> {
                     })
                 },
             )
-            .map(|value| format!("I verified one new, unsaved TextEdit draft.\n\n{value}"))
+            .map(|value| format!("Verified in one new, unsaved TextEdit draft.\n\n{value}"))
             .map_err(|e| e.0)
     };
-    let answer = work().unwrap_or_else(|message| message);
-    drop(native);
-    crate::take_the_spine(&state.spine)
-        .finish_visual(&binding, &turn, &answer)
-        .map_err(|_| "Check TextEdit before trying again. I couldn’t record the result.")?;
-    Ok(answer)
+    work()
 }
 
 #[richos_command::command]
@@ -185,12 +214,12 @@ pub fn vision_chart(
     app: AppHandle,
     window: tauri::WebviewWindow,
     thread_id: String,
-    text: String,
+    turn_id: String,
 ) -> Result<String, String> {
-    if window.label() != "main" || text.trim().is_empty() || text.len() > 4096 {
+    if window.label() != "main" || turn_id.is_empty() {
         return Err(STOPPED.into());
     }
-    run(&app, &thread_id, &text)
+    run(&app, &thread_id, &turn_id)
 }
 
 #[cfg(test)]
@@ -200,7 +229,7 @@ mod tests {
     #[test]
     fn native_callback_checks_the_owner_again_and_refuses_after_stop() {
         let live = std::cell::Cell::new(true);
-        checked(&||live.get(), |check, context| {
+        checked(&|| live.get(), |check, context| {
             assert!(check(context));
             live.set(false);
             assert!(!check(context));

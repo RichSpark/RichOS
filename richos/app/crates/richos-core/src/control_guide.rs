@@ -29,14 +29,17 @@ pub(crate) fn ids() -> Vec<&'static String> {
 }
 
 pub(crate) fn routed(choice: &str) -> Option<&str> {
+    if choice == "select_chart" { return Some("select-chart"); }
     choice.strip_prefix("show_control:").filter(|id| controls().contains_key(*id))
 }
 
 pub(crate) fn tool() -> Value {
+    let mut options = ids().into_iter().map(String::as_str).collect::<Vec<_>>();
+    options.push("select-chart");
     json!({
-        "name":TOOL, "description":"Offer a Show me button for one RichOS setting in this answer. Nothing opens or changes until the person chooses. No screen or setting values are read.",
+        "name":TOOL, "description":"Offer a Show me button for one RichOS setting or select-chart for a chart to TextEdit request. Nothing opens or changes until the person chooses. No screen or setting values are read.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["id"],
-            "properties":{"id":{"type":"string","enum":ids()}}},
+            "properties":{"id":{"type":"string","enum":options}}},
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
     })
 }
@@ -49,7 +52,7 @@ struct Offer {
 
 pub(crate) fn offer(arguments: Value) -> Result<Value, String> {
     let Offer { id } = serde_json::from_value(arguments).map_err(|_| "Supply one setting ID.")?;
-    if !controls().contains_key(&id) {
+    if lookup(&id).is_none() {
         return Err("Unknown setting.".into());
     }
     Ok(json!({"id":id}))
@@ -71,6 +74,9 @@ pub(crate) fn target(payload: &Value) -> Option<Target> {
 }
 
 pub(crate) fn lookup(id: &str) -> Option<Target> {
+    if id == "select-chart" {
+        return Some(Target { id:id.into(), panel:"chart".into(), selector:String::new() });
+    }
     let id = id.to_owned();
     let [panel, selector] = controls().get(&id)?.clone();
     Some(Target {
