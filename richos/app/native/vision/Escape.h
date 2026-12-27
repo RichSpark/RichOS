@@ -5,7 +5,9 @@
 // Measure from the handoff, never from the previous event. A slow
 // deliberate move still ends control. Do not filter the user's motion.
 static inline bool rvWithinSlop(double dx, double dy) {
-    return dx*dx + dy*dy <= 16;
+    // Freefall's assistive distance, with no event-count or time gate.
+    const double takeover = 48;
+    return dx*dx + dy*dy < takeover*takeover;
 }
 
 // CGEvent timestamps are monotonic nanoseconds. Pass the first press
