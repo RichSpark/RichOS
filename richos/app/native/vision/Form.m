@@ -69,6 +69,7 @@ static BOOL selected(id field, NSString *old) {
     RVSelection *_target;
     NSArray *_fields, *_bound, *_originals, *_frames;
     id _heading;
+    NSString *_headingText;
     NSUInteger _attempts;
 }
 
@@ -97,7 +98,7 @@ static BOOL selected(id field, NSString *old) {
             [attr(element,kAXSubroleAttribute) isEqual:@"AXSecureTextField"])
             return unavailable("sheet, frame or secure control");
         if ([role isEqual:@"AXHeading"] && inside(element,target.region)) {
-            if (heading || (record && !sameName(headingText(element),record))) return unavailable("record heading");
+            if (heading) return unavailable("multiple record headings");
             heading = element;
         }
         if ([role isEqual:@"AXTextField"] && inside(element,target.region)) {
@@ -109,14 +110,20 @@ static BOOL selected(id field, NSString *old) {
             return unavailable("incomplete tree");
         [stack addObjectsFromArray:children];
     }
-    if ((record && !heading) || !target.current || !live()) return unavailable("missing record or changed page");
+    if (!target.current || !live()) return unavailable("changed page");
     RVForm *form = [RVForm new];
     form->_target = target;
     form->_fields = fields;
     form->_heading = heading;
-    form->_record = [headingText(heading) copy];
-    if (record && !sameName(form.record,record)) return nil;
-    if (heading && (!form.record.length || form.record.length>160)) return unavailable("unreadable record");
+    form->_headingText = [headingText(heading) copy];
+    form->_recordRow = form->_headingText;
+    if (heading && (!form.recordRow.length || form.recordRow.length>160 ||
+        [form.recordRow rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound))
+        return unavailable("unreadable record");
+    // The area was chosen by the user. Show discrepancies locally, then
+    // bind every write to what appeared on the card, never to a guess.
+    if (heading && record && !sameName(form.recordRow,record))
+        form->_recordRow = [NSString stringWithFormat:@"%@\nYou said “%@”",form.recordRow,record];
     NSMutableArray *frames = [NSMutableArray new];
     NSMutableArray *bound = [NSMutableArray new], *originals = [NSMutableArray new], *rows = [NSMutableArray new];
     for (NSDictionary *field in fields) {
@@ -167,7 +174,7 @@ static BOOL selected(id field, NSString *old) {
 - (BOOL)verify:(NSUInteger)completed checking:(NSUInteger)count {
     if (!_target.current || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _target.pid)
         return NO;
-    if (_heading && (!inside(_heading,_target.region) || ![headingText(_heading) isEqual:_record])) return NO;
+    if (_heading && (!inside(_heading,_target.region) || ![headingText(_heading) isEqual:_headingText])) return NO;
     for (NSUInteger i=0;i<count;i++) {
         id element = _bound[i];
         NSString *expected = i < completed ? _fields[i][@"to"] : _originals[i];

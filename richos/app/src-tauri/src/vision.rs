@@ -204,7 +204,7 @@ fn run(
         if !checked(&selecting, |c, p| unsafe {
             rv_form_select(native.0, encoded.as_ptr(), c, p)
         }) {
-            return Err("Nothing entered. Select the labeled text fields and any heading you named. I can’t set menus or checkboxes yet.".into());
+            return Err("Nothing entered. Select the labeled text fields for one record. I can’t set menus or checkboxes yet.".into());
         }
         let mut job = Job::register_form(
             &root,

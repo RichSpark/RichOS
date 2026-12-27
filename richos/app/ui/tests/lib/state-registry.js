@@ -131,7 +131,7 @@ module.exports = [
   {"s": "I verified {index} of {total} changes. I stopped before editing “{}”.", "c": "INFORMATIONAL", "why": "Reports which field was left alone."},
   {"s": "I verified {} of {total} changes. A later field changed on the page, so I stopped.", "c": "INFORMATIONAL", "why": "Reports the verified count and the reason no more fields were edited."},
   {"s": "I stopped before editing. Check the record before trying again.", "c": "ACTIONABLE", "control": "#input", "fixture": null, "why": "After inspecting the original form, the person can request the remaining changes in this chat. The expired approval cannot be reused."},
-  { s: "Nothing entered. Select the labeled text fields and any heading you named. I can’t set menus or checkboxes yet.", c: "ACTIONABLE", control: ".vision-show", fixture: null, why: "The unchanged Choose record offer is still available after a missed selection." },
+  { s: "Nothing entered. Select the labeled text fields for one record. I can’t set menus or checkboxes yet.", c: "ACTIONABLE", control: ".vision-show", fixture: null, why: "The unchanged Choose record offer is still available after a missed selection." },
   { s: "Since you were last here", c: "INFORMATIONAL", why: "Marks the first unread activity in the conversation." },
   {"s": "Stopped before editing.", "c": "INFORMATIONAL", "why": "Reports what was attempted and which values to inspect in the original browser."},
   {"s": "Send the corrected request. I haven’t entered anything.", "c": "ACTIONABLE", "control": "#input", "fixture": null, "why": "The same conversation accepts a corrected instruction after reviewing the fields or permissions."},

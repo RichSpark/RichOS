@@ -7,7 +7,7 @@ typedef enum { RVUnconfirmed = -1, RVNotEntered = 0, RVEntered = 1, RVConflict =
 // actual accessibility objects. No substituted fields or fallback input.
 @interface RVForm : NSObject
 @property(nonatomic,readonly,copy) NSArray<NSArray<NSString *> *> *rows;
-@property(nonatomic,readonly,copy) NSString *record;
+@property(nonatomic,readonly,copy) NSString *recordRow;
 + (instancetype)bind:(RVSelection *)target proposal:(NSDictionary *)proposal
                panel:(RVPanel *)panel live:(BOOL (^)(void))live;
 - (BOOL)currentAfter:(NSUInteger)completed;

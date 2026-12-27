@@ -283,10 +283,8 @@ bool rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller) 
         NSDictionary *edit = [NSJSONSerialization JSONObjectWithData:
             [NSData dataWithBytes:proposal length:strlen(proposal)] options:0 error:nil];
         if (!edit) return false;
-        NSString *area = edit[@"record"] ? [NSString stringWithFormat:@"the fields and the heading “%@”",edit[@"record"]]
-                                        : @"the fields";
-        NSString *hint = [NSString stringWithFormat:@"Bring Safari or Chrome forward. Drag around %@. RichOS checks the fields on this Mac. No picture is taken.",area];
-        NSInteger response = [job.panel ask:@"Choose the record" text:hint
+        NSInteger response = [job.panel ask:@"Choose the record" text:
+            @"Bring Safari or Chrome forward. Drag around the fields and their heading if there is one. RichOS checks the fields on this Mac. No picture is taken."
             preview:nil buttons:@[@"Select area",@"Cancel"] while:check];
         if (response != 1 || ![job.panel selectArea:check]) return false;
         [job.panel progress:@"Checking the selected fields" text:@"Only on this Mac · Esc to interrupt"];
@@ -309,8 +307,10 @@ int rv_form_review(void *ctx, RVLive live, void *caller) {
         RVCard *card = job.panel.content;
         card.kicker = job.form.rows.count==1 ? @"will change one field" :
             [NSString stringWithFormat:@"will change %lu fields",job.form.rows.count];
-        card.rows = @[@[@"Company",card.company],@[@"Where",source(job)],
-            @[@"Record",job.form.record ?: @"Selected form"],@[@"Goes to",@"This website · no picture shared"]];
+        NSMutableArray *rows = [@[@[@"Company",card.company],@[@"Where",source(job)]] mutableCopy];
+        if (job.form.recordRow) [rows addObject:@[@"Record",job.form.recordRow]];
+        [rows addObject:@[@"Goes to",@"This website · no picture shared"]];
+        card.rows = rows;
         card.fields = job.form.rows;
         card.foot = @"For a draft only, choose Keep in RichOS. Esc interrupts. Press twice within one second to stop everything.";
         NSInteger choice = [job.panel ask:@"This page may save these changes immediately."
