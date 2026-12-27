@@ -297,14 +297,14 @@
       message.textContent = "I couldn’t confirm the exact words on the picture you sent.";
     };
     async function load() {
-      const { picture, boxes } = await window.RichBridge.invoke("capture_mark", {
+      const { picture, boxes, mime } = await window.RichBridge.invoke("capture_mark", {
         threadId: user.threadId, turnId: user.turnId, line: spec.line
       });
       if (!section.isConnected) return;
       const img = node(preview, "", "img");
       img.alt = "Your capture";
       const bytes = Uint8Array.from(atob(picture), c => c.charCodeAt(0));
-      const url = URL.createObjectURL(new Blob([bytes]));
+      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
       try {
         img.src = url;
         await img.decode();

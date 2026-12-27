@@ -483,8 +483,9 @@ pub fn capture_mark(
 ) -> Result<serde_json::Value,String> {
     use base64::Engine as _;
     if window.label()!="main" || line.len()>640 || line.trim().is_empty() {return Err(FILE_REFUSED.into())}
-    let text=authorized(&state,&thread_id,&turn_id)?;
-    let bytes=sent_picture(&state.data_dir,&thread_id,&text)?;
+    let text=authorized(&state,&thread_id,&turn_id).inspect_err(|_|eprintln!("[richvision] no current sent message"))?;
+    let bytes=sent_picture(&state.data_dir,&thread_id,&text).inspect_err(|_|eprintln!("[richvision] no verified copy"))?;
+    let mime = attachments::kind_for_name(read(&text).1[0].path.to_str().ok_or(FILE_REFUSED)?).filter(|k| attachments::content_matches(k,&bytes)).ok_or(FILE_REFUSED)?.media_type;
     let phrase=std::ffi::CString::new(line).map_err(|_|FILE_REFUSED)?;
     let mut boxes=[[0f64;4];2];
     extern "C" {
@@ -493,9 +494,10 @@ pub fn capture_mark(
     // Native function writes at most two rectangles and retains no bytes.
     let count=unsafe {rv_find_phrase(bytes.as_ptr(),bytes.len(),phrase.as_ptr(),boxes.as_mut_ptr().cast())};
     if !(1..=2).contains(&count) || authorized(&state,&thread_id,&turn_id)?!=text {
+        eprintln!("[richvision] no current phrase match");
         return Err(FILE_REFUSED.into());
     }
-    Ok(serde_json::json!({"boxes":&boxes[..count as usize],"picture":base64::engine::general_purpose::STANDARD.encode(bytes)}))
+    Ok(serde_json::json!({"mime":mime,"boxes":&boxes[..count as usize],"picture":base64::engine::general_purpose::STANDARD.encode(bytes)}))
 }
 
 // Some pastes are just image bytes. Only associate an actual Finder file
