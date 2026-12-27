@@ -1,6 +1,7 @@
 #import "Chart.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <Vision/Vision.h>
+#import <CoreImage/CoreImage.h>
 
 static BOOL waitForFrame(dispatch_semaphore_t ready) {
     return dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC)) == 0;
@@ -49,30 +50,81 @@ static NSData *pixels(NSBitmapImageRep *image) {
     return data;
 }
 
-static NSArray<NSString *> *recognize(NSBitmapImageRep *image, NSArray<NSString *> *baseline) {
-    if (!image) return nil;
+typedef VNRecognizedTextObservation RVLine;
+
+// Small default chart fonts are often unreadable at a point per pixel.
+// Magnify only the local OCR input. Review and pointer geometry never change.
+static NSArray<RVLine *> *lines(CIImage *image, CGFloat scale) {
     VNRecognizeTextRequest *read = [VNRecognizeTextRequest new];
     read.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
     read.usesLanguageCorrection = NO;
-    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image.CGImage options:@{}];
+    CIImage *input = [image imageByApplyingTransform:CGAffineTransformMakeScale(scale,scale)];
+    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCIImage:input options:@{}];
     if (![handler performRequests:@[read] error:nil]) return nil;
-    NSMutableArray *lines = [NSMutableArray array];
-    for (VNRecognizedTextObservation *observation in read.results) {
-        VNRecognizedText *candidate = [observation topCandidates:1].firstObject;
-        // The baseline may include faint, unrelated axis labels. All old
-        // lines must survive the comparison. Only a confident new line
-        // can supply the value. Never drop an observation silently.
-        if (!candidate.string.length || (baseline && candidate.confidence < 0.8 &&
-            ![baseline containsObject:candidate.string])) return nil;
-        [lines addObject:candidate.string];
+    return read.results;
+}
+
+static NSString *words(RVLine *line) {
+    NSString *value = [line topCandidates:1].firstObject.string;
+    // A colored legend key can appear as a leading bullet on one frame.
+    if ([value hasPrefix:@"•"] || [value hasPrefix:@"●"] || [value hasPrefix:@"▪"])
+        return [[value substringFromIndex:1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    return value;
+}
+
+static BOOL confirmed(CIImage *image, RVLine *line) {
+    if ([line topCandidates:1].firstObject.confidence >= 0.8) return YES;
+    // Require a confident, identical read of the line in isolation. Do
+    // not silently substitute the second result if even one digit differs.
+    CGRect box = VNImageRectForNormalizedRect(line.boundingBox,image.extent.size.width,image.extent.size.height);
+    CGRect crop = CGRectIntersection(image.extent,CGRectIntegral(CGRectInset(box,-1,-1)));
+    if (CGRectIsEmpty(crop) || crop.size.width * crop.size.height > 150000) return NO;
+    CIImage *part = [[image imageByCroppingToRect:crop]
+        imageByApplyingTransform:CGAffineTransformMakeTranslation(-crop.origin.x,-crop.origin.y)];
+    NSArray<RVLine *> *check = lines(part,3);
+    return check.count == 1 && [check.firstObject topCandidates:1].firstObject.confidence >= 0.8 &&
+        [words(check.firstObject) isEqual:words(line)];
+}
+
+static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *> * __strong *baseline) {
+    if (!bitmap) return nil;
+    CIImage *image = [CIImage imageWithCGImage:bitmap.CGImage];
+    NSArray<RVLine *> *found = lines(image,bitmap.pixelsWide * bitmap.pixelsHigh <= 1500000 ? 2 : 1);
+    if (!found.count || found.count > 512) return nil;
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    if (!*baseline) {
+        for (RVLine *line in found) {
+            if (!words(line).length) return nil;
+            [result addObject:words(line)];
+        }
+        *baseline = found;
+        return result;
     }
-    return lines.count ? lines : nil;
+    // Match the actual axis label to its old position. Otherwise we
+    // could remove the tooltip's copy of the period instead of the axis.
+    NSMutableArray<RVLine *> *extra = [found mutableCopy];
+    for (RVLine *old in *baseline) {
+        NSUInteger index = [extra indexOfObjectPassingTest:^BOOL(RVLine *now, NSUInteger i, BOOL *stop) {
+            (void)i; (void)stop;
+            return CGRectIntersectsRect(old.boundingBox,now.boundingBox) && [words(old) isEqual:words(now)];
+        }];
+        if (index == NSNotFound) return nil;
+        [result addObject:words(old)];
+        [extra removeObjectAtIndex:index];
+    }
+    if (!extra.count || extra.count > 5) return nil;
+    for (RVLine *line in extra) {
+        if (!words(line).length || !confirmed(image,line)) return nil;
+        [result addObject:words(line)];
+    }
+    return result;
 }
 
 @implementation RVChart {
     BOOL (^_current)(void);
     NSBitmapImageRep *_selection;
     NSArray<NSString *> *_labels;
+    NSArray<RVLine *> *_baseline;
     SCWindow *_source;
     SCDisplay *_display;
     CGRect _region;
@@ -130,7 +182,7 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *image, NSArray<NSString 
 
 - (NSArray<NSString *> *)labels {
     if (!_current()) return nil;
-    if (!_labels) _labels = recognize(_selection,nil);
+    if (!_labels) _labels = recognize(_selection,&_baseline);
     return _labels;
 }
 
@@ -197,7 +249,7 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *image, NSArray<NSString 
         // No overlay can enter the selected pixels or block the hit test.
         // The pointer is free already, even if recognition takes time.
         sampled(point);
-        NSArray *labels = recognize(tip,_labels);
+        NSArray *labels = recognize(tip,&_baseline);
         return control.live && _current() ? labels : nil;
     }
     return nil;
