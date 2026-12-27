@@ -65,3 +65,6 @@
 .vision-preview::backdrop { background:#0008; }
 .vision-preview img { display:block; max-height:76vh; max-width:89vw; object-fit:contain; }
 .vision-preview button { margin:.65rem .7rem 0 0; font:inherit; }
+
+.vision-result { white-space:pre-line; line-height:1.42; color:var(--ink); }
+.vision-result:empty,.vision-show[hidden] { display:none }

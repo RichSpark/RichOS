@@ -163,6 +163,8 @@ mod phone;
 mod mac_attachments;
 mod your_files;
 mod glance_chat;
+#[cfg(target_os = "macos")]
+mod vision;
 
 /// THE FILES A THREAD PRODUCED, REACHED SAFELY (Output side panel PRD §5): the commands take
 /// an output id, never a path, and the `richos-output` scheme serves only what the active
@@ -4834,6 +4836,10 @@ fn main() {
             mac_attachments::attach_pasted_file,
             #[cfg(target_os="macos")]
             your_files::capture_mark,
+            #[cfg(target_os = "macos")]
+            vision::vision_stop,
+            vision::vision_chart,
+            vision::vision_open_draft,
             glance_chat::glance_stage_attachment, glance_chat::glance_cancel_attachment,
             mac_attachments::discard_attachment,
             mac_attachments::commit_attachments,
@@ -5626,6 +5632,7 @@ fn get_assignments(state: State<AppState>, thread_id: String) -> Result<serde_js
                 // It is not an identifier he is ever shown — it never reaches a sentence,
                 // the same way `id` above never does.
                 "turnRef": row.instruction_ledger_ref,
+                "chartTurn": richos_core::assignment::chart::turn(row),
                 "state": status.unwrap_or(AssignmentState::Interrupted).as_str(),
                 "detail": current_detail.map(|_|row.detail.as_str()),
                 // **THE DETAIL TELLS HIM WHAT TO DO** (sign in, a helper he may stop, an answer

@@ -700,3 +700,4 @@
 # A running turn reached a provider limit and checked another account.
 [richos] quota check notice: {}
 [richos] quota limit check: account={} received={} unread={}
+[richos] Incomplete chart recovery. Some assignments could not be checked.

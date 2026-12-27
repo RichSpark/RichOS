@@ -1,0 +1,303 @@
+//! The only live handle stays on one blocking worker. The main window
+//! can request a selection, never supply a point, draft or approval.
+use crate::AppState;
+use richos_core::{
+    assignment::chart::Job,
+    engine_profile::EngineProfile,
+    read_view::SpineView,
+    runtime::verify_engine,
+    vision::{Proposal, Review},
+};
+use std::ffi::{c_char, c_void, CStr, CString};
+use tauri::{AppHandle, Manager};
+
+type Handle = *mut c_void;
+type Check = extern "C" fn(Handle) -> bool;
+extern "C" {
+    fn rv_begin(company: *const c_char, task: *const c_char) -> Handle;
+    fn rv_stop() -> bool;
+    fn rv_end(job: Handle);
+    fn rv_live(job: Handle) -> bool;
+    fn rv_destination(job: Handle) -> i32;
+    fn rv_select(job: Handle, check: Check, data: Handle) -> *mut c_char;
+    fn rv_labels(job: Handle) -> *mut c_char;
+    fn rv_review(job: Handle, subject: *const c_char, check: Check, data: Handle) -> i32;
+    fn rv_read(job: Handle, x: u32, y: u32, check: Check, data: Handle) -> *mut c_char;
+    fn rv_open_draft(turn: *const c_char) -> bool;
+    fn rv_create(
+        job: Handle,
+        turn: *const c_char,
+        text: *const c_char,
+        check: Check,
+        data: Handle,
+    ) -> bool;
+}
+
+struct Native(Handle);
+impl Drop for Native {
+    fn drop(&mut self) {
+        unsafe { rv_end(self.0) }
+    }
+}
+
+// Native calls are synchronous and never retain the borrowed predicate.
+// A panic cannot unwind across the C boundary.
+fn checked<T>(live: &dyn Fn() -> bool, call: impl FnOnce(Check, Handle) -> T) -> T {
+    extern "C" fn check(data: Handle) -> bool {
+        let current = unsafe { &*data.cast::<&dyn Fn() -> bool>() };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(current)).unwrap_or(false)
+    }
+    call(check, std::ptr::from_ref(&live).cast_mut().cast())
+}
+
+fn take<T: serde::de::DeserializeOwned>(p: *mut c_char) -> Option<T> {
+    if p.is_null() {
+        return None;
+    }
+    unsafe {
+        let result = serde_json::from_slice(CStr::from_ptr(p).to_bytes()).ok();
+        libc::free(p.cast());
+        result
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Crop {
+    png: String,
+    width: u32,
+    height: u32,
+    site: String,
+}
+
+const STOPPED: &str =
+    "I stopped before creating a draft. Select the chart again when you’re ready.";
+const PROVIDER: &str =
+    "I couldn’t prepare Claude for that chart. Check your account and try again.";
+
+fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let view = state.reader.snapshot();
+    let binding = view
+        .active_binding()
+        .filter(|b| b.thread_id() == thread)
+        .ok_or(STOPPED)?
+        .clone();
+    let original = view
+        .ledger()
+        .thread_turn_scoped(&binding, turn)
+        .ok()
+        .flatten()
+        .filter(|t| {
+            !t.pressed
+                && !t.voice_note
+                && !t.quarantined
+                && t.superseded_by.is_none()
+                && t.stop_requested_at.is_none()
+                && !t.user_text.trim().is_empty()
+                && t.user_text.len() <= 4096
+        })
+        .ok_or(STOPPED)?;
+    // Resolve the same last public offer as the visible lane. The webview
+    // supplies only the identity of the original Mac turn, never the tool
+    // parameters or a setting that could escalate into a live action.
+    use richos_core::timeline::{TimelineItem,ViewMode};
+    let timeline = view.timeline(thread).map_err(|_|STOPPED)?;
+    let visible = timeline.view(ViewMode::Ceo);
+    let offer = visible.items().iter().rev().find_map(|item| match item {
+        TimelineItem::Activity{show_control:Some(target),..} if item.turn_id()==turn => Some(target),
+        _ => None,
+    }).ok_or(STOPPED)?;
+    if offer.panel!="chart" {return Err(STOPPED.into());}
+    let task = original.user_text.as_str();
+    let company = &view
+        .entity_registry()
+        .get(binding.entity_id())
+        .ok_or(STOPPED)?
+        .display_name;
+    let name = CString::new(company.as_str()).map_err(|_| STOPPED)?;
+    let token = CString::new(turn).map_err(|_| STOPPED)?;
+    let text = CString::new(task).map_err(|_| STOPPED)?;
+    let handle = unsafe { rv_begin(name.as_ptr(), text.as_ptr()) };
+    if handle.is_null() {
+        return Err("No chart shared. Finish any other visual task and check the permissions for RichOS. Choose the chart again when you’re ready.".into());
+    }
+    let native = Native(handle);
+    match unsafe { rv_destination(native.0) } {
+        1 => {}
+        -1 => return Err("Canceled. No chart shared or draft started.".into()),
+        -2 => return Err("TextEdit Automation access is off. No chart shared or draft started.".into()),
+        _ => return Err("Open TextEdit and close any dialogs, then select the chart again. No draft was started.".into()),
+    }
+    let account = state.quota.billing_account();
+    let bin = state.claude_bin.lock().unwrap().clone();
+    let dir = state.engine_dir.lock().unwrap().clone();
+    let current=||unsafe {rv_live(native.0)}
+        && state.reader.snapshot().active_binding()==Some(&binding)
+        && state.quota.billing_account().id==account.id;
+    // Warm an empty, tool-free process while the person chooses a region.
+    // A canceled selection drops the receiver immediately, including on a cold launch.
+    let (send, ready) = std::sync::mpsc::sync_channel(1);
+    let owner = app.clone();
+    let scope = binding.clone();
+    let billing = account.clone();
+    std::thread::spawn(move || {
+        let state = owner.state::<AppState>();
+        let prepare = || {
+            let runtime = verify_engine(&dir).map_err(|_| PROVIDER)?;
+            let mut profile =
+                EngineProfile::prepare(&dir, &state.data_dir, runtime).map_err(|_| PROVIDER)?;
+            profile
+                .scope_to_chat(&scope, state.reader.snapshot().ledger())
+                .map_err(|_| PROVIDER)?;
+            profile.claude_account = Some(billing);
+            profile.billing = Some(std::sync::Arc::downgrade(&state.quota));
+            profile.token_sink = Some(state.quota.token_sink());
+            Proposal::prepare(&bin, &profile).map_err(|_| PROVIDER)
+        };
+        drop(send.send(prepare()));
+    });
+    let crop:Crop=checked(&current,|c,p|take(unsafe {rv_select(native.0,c,p)}))
+        .ok_or("No chart shared. Bring a secure Safari or Chrome page forward and select just the chart and its labels.")?;
+    let root = state.data_dir.join("engine-state");
+    let started = std::time::Instant::now();
+    let provider = loop {
+        if !current() {
+            return Err(STOPPED.into());
+        }
+        match ready.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(result) => break result?,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if started.elapsed().as_secs() < 20 => {
+                continue
+            }
+            _ => return Err(PROVIDER.into()),
+        }
+    };
+    let work = || -> Result<String, String> {
+        let job = Job::register(&root, state.reader.snapshot().ledger(), &binding, turn)
+            .map_err(|e| e.0)?;
+        let point = provider.locate(task, &crop.png, (crop.width, crop.height), || {
+            !current() || !job.live(state.reader.snapshot().ledger())
+        });
+        let labels: Option<Vec<String>> = if current() {
+            take(unsafe { rv_labels(native.0) })
+        } else {
+            None
+        };
+        let (point, labels) = match (point, labels) {
+            (Ok(p), Some(labels)) => (p, labels),
+            (r, _) => {
+                job.interrupted().map_err(|e| e.0)?;
+                return Err(r.err().unwrap_or(STOPPED).into());
+            }
+        };
+        let subject =
+            CString::new(format!("{} · {}", point.series, point.period)).map_err(|_| STOPPED)?;
+        let review = Review::new(
+            job,
+            state.reader.snapshot().ledger(),
+            point,
+            crop.site,
+            labels,
+            None,
+        )
+        .map_err(|e| e.0)?;
+        eprintln!(
+            "[richvision] chart proposal ready in {} ms",
+            started.elapsed().as_millis()
+        );
+        let choice = checked(
+            &|| current() && review.job().live(state.reader.snapshot().ledger()),
+            |c, p| unsafe { rv_review(native.0, subject.as_ptr(), c, p) },
+        );
+        if choice != 1 {
+            review.cancel().map_err(|e| e.0)?;
+            return Err(match choice {
+                -2=>"Open TextEdit and close any dialogs, then select the chart again. No draft was started.",
+                2=>"Change the request or select a different chart. No draft was started.",
+                _=>STOPPED
+            }.into());
+        }
+        review
+            .allow_once(
+                current,
+                &state.reader,
+                |x, y, live| checked(live, |c, p| take(unsafe { rv_read(native.0, x, y, c, p) })),
+                |s, live| {
+                    CString::new(s).is_ok_and(|text| {
+                        checked(live, |c, p| unsafe {
+                            rv_create(native.0, token.as_ptr(), text.as_ptr(), c, p)
+                        })
+                    })
+                },
+            )
+            .map(|value| format!("Verified in one new, unsaved TextEdit draft.\n\n{value}"))
+            .map_err(|e| e.0)
+    };
+    work()
+}
+
+// Revocation only. Stop never needs a live account, company or model.
+#[richos_command::command]
+pub fn vision_stop(window: tauri::WebviewWindow) -> bool {
+    window.label() == "main" && unsafe { rv_stop() }
+}
+
+#[richos_command::command]
+pub fn vision_chart(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    thread_id: String,
+    turn_id: String,
+) -> Result<String, String> {
+    if window.label() != "main" || turn_id.is_empty() {
+        return Err(STOPPED.into());
+    }
+    run(&app, &thread_id, &turn_id)
+}
+
+#[richos_command::command]
+pub fn vision_open_draft(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    thread_id: String,
+    turn_id: String,
+) -> bool {
+    let state = app.state::<AppState>();
+    let view = state.reader.snapshot();
+    if window.label() != "main"
+        || !view.active_binding().is_some_and(|binding| {
+            binding.thread_id() == thread_id
+                && view
+                    .ledger()
+                    .thread_turn_scoped(binding, &turn_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|t| !t.quarantined && t.superseded_by.is_none())
+        })
+    {
+        return false;
+    }
+    CString::new(turn_id).is_ok_and(|id| unsafe { rv_open_draft(id.as_ptr()) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_callback_checks_the_owner_again_and_refuses_after_stop() {
+        let live = std::cell::Cell::new(true);
+        checked(&|| live.get(), |check, context| {
+            assert!(check(context));
+            live.set(false);
+            assert!(!check(context));
+        });
+    }
+
+    #[test]
+    fn missing_or_malformed_selection_never_becomes_an_empty_crop() {
+        assert!(take::<Crop>(std::ptr::null_mut()).is_none());
+        let empty = CString::new("{}").unwrap();
+        assert!(take::<Crop>(unsafe { libc::strdup(empty.as_ptr()) }).is_none());
+    }
+}

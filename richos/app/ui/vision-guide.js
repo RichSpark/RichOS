@@ -99,7 +99,12 @@
     if (!target.width || !target.height || target.left < bounds.left ||
         target.top < bounds.top || target.bottom > bounds.bottom || target.right > bounds.right) return null;
     const doc = button.ownerDocument;
-    const hit = doc.elementFromPoint(target.left + target.width / 2, target.top + target.height / 2);
+    const x = target.left + target.width / 2, y = target.top + target.height / 2;
+    // The docked note still sits at its previous location during a scroll.
+    // Ignore only our overlay. Any other covering element invalidates the mark.
+    const hit = doc.elementsFromPoint
+      ? doc.elementsFromPoint(x, y).find(el => !el.closest(".vision-layer"))
+      : doc.elementFromPoint(x, y);
     if (!hit || !button.contains(hit) && hit.closest?.("label")?.control !== button) return null;
     const row = button.closest(".dict-body, #set-menu, #stage-header");
     if (!row) return null;
@@ -386,11 +391,87 @@
     };
   }
 
+  // The lane can be replaced on each word Rich writes. Keep the live
+  // status on the turn and only repaint its current, connected element.
+  const tasks = new Map();
+  function restore(thread, rows) {
+    for (const row of rows) {
+      if (!row.chartTurn || row.turnRef !== "ledger:" + thread + ":" + row.chartTurn) continue;
+      const key = row.turnRef;
+      const task = tasks.get(key) || {};
+      if (task.running || task.complete) continue;
+      task.status = row.detail;
+      task.complete = ["settled", "interrupted", "failed"].includes(row.state);
+      task.registered = true;
+      tasks.set(key, task);
+      task.paint?.deref()?.();
+    }
+  }
+  function chart(lane, user) {
+    if (!user?.turnId || !user.threadId || user.pending) return;
+    const { threadId, turnId } = user;
+    const key = "ledger:" + threadId + ":" + turnId;
+    const task = tasks.get(key) || {};
+    tasks.set(key,task);
+    const button = node(lane, "vision-show", "button", "Choose chart");
+    button.type = "button";
+    const result = node(lane, "vision-result", "div");
+    result.setAttribute("role", "status");
+    const open = node(lane, "vision-show", "button", "Open draft");
+    open.type = "button";
+    const stop = node(lane, "vision-show vision-stop", "button", "Stop");
+    stop.type = "button";
+    stop.onclick = async () => {
+      if (!task.running) return;
+      const ended = await window.RichBridge.invoke("vision_stop", {}).catch(() => false);
+      if (!ended && task.running) {
+        task.status = "Use the floating Stop button or press Esc.";
+        task.paint.deref()?.();
+      }
+    };
+    function paint() {
+      result.textContent = task.status || "";
+      stop.hidden = !task.running;
+      button.hidden = !!task.running || !!task.complete || !!task.registered;
+      button.disabled = !!task.running;
+      open.hidden = !task.verified;
+    }
+    task.paint = new WeakRef(paint);
+    paint();
+    open.onclick = async () => {
+      open.disabled = true;
+      const ok = await window.RichBridge.invoke("vision_open_draft", {threadId,turnId}).catch(() => false);
+      if (!ok) {
+        task.verified = false;
+        task.status += "\nI can’t identify the same draft now. Check TextEdit.";
+        task.paint.deref()?.();
+      } else open.disabled = false;
+    };
+    button.onclick = async () => {
+      if (task.running || task.complete || task.registered) return;
+      // A fresh selection supersedes a preflight refusal or cancellation.
+      // Never leave "No chart shared" visible after a subsequent Send.
+      task.status = "RichVision · Esc interrupts. Press twice within one second to stop all visual work.";
+      task.running = true;
+      paint();
+      try {
+        task.status = await window.RichBridge.invoke("vision_chart", { threadId, turnId });
+        task.complete = task.verified = true;
+      } catch (e) {
+        task.status = String(e);
+      } finally {
+        task.running = false;
+        task.paint.deref()?.();
+      }
+    };
+  }
+
   function offer(lane, stream, user) {
     const spec = offered(stream);
     if (!spec) return;
     if (spec.panel === "request") return requestCapture(lane);
     if (spec.panel === "capture") return capture(lane, spec, user);
+    if (spec.panel === "chart") return chart(lane, user);
     if (spec.panel === "settings") {
       // The menu itself stays closed until a press. Check the current
       // installation's mounted rows without opening or changing anything.
@@ -417,5 +498,5 @@
     };
   }
 
-  window.RichVisionGuide = { find, position, place, reveal, offered, offer, draw, controlName, visibleBottom };
+  window.RichVisionGuide = { find, position, place, reveal, offered, offer, draw, controlName, visibleBottom, restore };
 })();

@@ -5272,6 +5272,7 @@ async function pollWorkerStatus() {
       const view = await Bridge.invoke("get_assignments", {threadId: thread});
       if (!current()) return;
       assignments = {rows: view.assignments || []};
+      window.RichVisionGuide?.restore?.(thread, assignments.rows);
       // §58: a QUESTION of his that is still being answered puts a live "checking" or
       // "investigating" timer beside the reply he already got. The register is the only
       // thing that knows, and this read already runs every three seconds — so the timer

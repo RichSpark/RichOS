@@ -1,8 +1,11 @@
 //! The existing durable job record, partitioned by company and conversation.
-//! Registration records the request and never dispatches it. Stu's canonical inbox
+//! Registration records the request and never dispatches it. A chart job is host-owned.
+//! For delegated work, Stu's canonical inbox
 //! carries execution authority. Stu reports progress through the engine work tools;
 //! verified completion and the user's durable Stop are the other status sources.
 //! Process shutdown, restart and permission answers never infer a job outcome.
+
+pub mod chart;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -302,6 +305,7 @@ impl Assignment {
     /// User Stop has durable provenance. Old host-written interruptions are not current reports.
     pub fn reported_state(&self)->Option<AssignmentState> {
         if self.user_stop_requested_at_ms.is_some() {return Some(AssignmentState::Interrupted)}
+        if self.state == AssignmentState::Interrupted && chart::owns(self) {return Some(self.state)}
         match self.state {AssignmentState::Unknown|AssignmentState::Interrupted=>None,state=>Some(state)}
     }
 
@@ -556,6 +560,9 @@ pub fn register_kind(
     request: &Registration,
     kind: AssignmentKind,
 ) -> Result<Receipt, AssignmentError> {
+    if request.obligation_id.starts_with(chart::PREFIX) {
+        return Err(AssignmentError("That assignment identity is reserved for the Mac host.".into()));
+    }
     let _lock = lock_updates(state, &request.entity_id, &request.thread_id)?;
     register_locked(state, request, kind)
 }
@@ -612,7 +619,8 @@ fn register_locked(state: &Path, request: &Registration, kind: AssignmentKind) -
     // agrees with it rather than inventing a second rule.
     if read_all(state, &request.entity_id, &request.thread_id)?
         .iter()
-        .any(|row| row.obligation_id == request.obligation_id && row.state.is_open())
+        .any(|row| (row.obligation_id == request.obligation_id && row.state.is_open())
+            || (chart::owns(row) && row.instruction_ledger_ref == request.instruction_ledger_ref))
     {
         return Err(AssignmentError(
             "there is already an assignment running for that piece of work".into(),
@@ -787,6 +795,9 @@ fn lock_updates(_state: &Path, _entity: &str, _thread: &str) -> Result<std::sync
 
 /// Reuse the assignment attached to a ready obligation on every notice or restart.
 pub fn register_waiting(state: &Path, request: &Registration) -> Result<Receipt, AssignmentError> {
+    if request.obligation_id.starts_with(chart::PREFIX) {
+        return Err(AssignmentError("That assignment identity is reserved for the Mac host.".into()));
+    }
     let _lock = lock_updates(state, &request.entity_id, &request.thread_id)?;
     let saved = read_all(state, &request.entity_id, &request.thread_id)?;
     if let Some(row) = saved.into_iter().find(|row| row.obligation_id == request.obligation_id) {
@@ -819,9 +830,14 @@ fn update(
 /// the detail but cannot erase or override this Stop.
 pub fn record_user_stop(state: &Path, entity: &str, thread: &str, id: &str) -> Result<Assignment, AssignmentError> {
     update(state, entity, thread, id, |record| {
+        if chart::owns(record) && !record.state.is_open() {return;}
         let at=*record.user_stop_requested_at_ms.get_or_insert_with(crate::util::now_millis);
+        if chart::owns(record) {
+            record.detail=chart::interruption(record.state).into();
+        } else {
+            record.detail="Stop requested by the user.".into();
+        }
         record.state=AssignmentState::Interrupted;
-        record.detail="Stop requested by the user.".into();
         record.updated_at_ms=at;
         record.waiting_sentence=false;
     })

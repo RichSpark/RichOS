@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
 const fake = {};
-vm.runInNewContext(fs.readFileSync(require("node:path").join(__dirname,"../vision-guide.js"), "utf8"), { window: fake });
+vm.runInNewContext(fs.readFileSync(require("node:path").join(__dirname,"../vision-guide.js"), "utf8"), { window: fake, document: { createElement: () => ({setAttribute() {}}) } });
 const { place, find, position } = fake.RichVisionGuide;
 function box(left, top, width, height) {
   return { left, top, width, height, right: left + width, bottom: top + height };
@@ -12,6 +12,32 @@ function box(left, top, width, height) {
 async function main() {
   const { createRun } = require("./lib/harness");
   const run = createRun("Show me on a RichScribe switch");
+  await run.check("Stop survives a turn repaint and needs no live model response", async () => {
+    const calls = [];
+    let abort;
+    fake.RichBridge = { invoke(name) {
+      calls.push(name);
+      if (name === "vision_chart") return new Promise((resolve, reject) => { abort = reject; });
+      abort("Stopped");
+      return Promise.resolve(true);
+    }};
+    function render() {
+      const nodes = {};
+      fake.RichVisionGuide.offer({appendChild(node) { nodes[node.textContent] = node; }},
+        [{kind:"activity",showControl:{panel:"chart"}}], {threadId:"thread",turnId:"offer"});
+      return nodes;
+    }
+    const first = render();
+    assert.equal(first.Stop.hidden, true);
+    const pending = first["Choose chart"].onclick();
+    const next = render();
+    assert.equal(next.Stop.hidden, false);
+    await next.Stop.onclick();
+    await pending;
+    assert.deepEqual(calls, ["vision_chart","vision_stop"]);
+    assert.equal(next.Stop.hidden, true);
+    assert.equal(next["Open draft"].hidden, true);
+  });
   await run.check("the fixed foot clips scrolling controls but never clips itself", async () => {
     const pinned = {};
     const foot = { contains: target => target === pinned, getClientRects: () => [1], getBoundingClientRect: () => ({top:460}) };
@@ -65,6 +91,10 @@ async function main() {
       isConnected: true, getBoundingClientRect: () => control,
       ownerDocument: { elementFromPoint: () => ({}) }, contains: () => false
     };
+    assert.equal(position(button, bounds), null);
+    const note = {closest: selector => selector === ".vision-layer"};
+    const cover = {closest: () => null};
+    button.ownerDocument.elementsFromPoint = () => [note, cover, button];
     assert.equal(position(button, bounds), null);
     assert.equal(position(button, box(0, 0, 120, 90)), null);
     assert.equal(position({ isConnected: false }, bounds), null);
