@@ -15,6 +15,7 @@ typedef enum { Waiting, Armed, Sent, Delivered, Released, Stopped } Phase;
     int64_t _tag;
     _Atomic(double) _until;
     RVEscape _escape;
+    CGPoint _anchor; // Set on Allow and on our one delivered move. Both run on the main loop.
     BOOL _finishing, _screen;
     atomic_bool _emergency;
 }
@@ -68,6 +69,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
             [control stop];
             return NULL;
         }
+        control->_anchor = CGEventGetLocation(event);
         return event;
     }
     int phase = atomic_load(&control->_phase);
@@ -81,7 +83,13 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
         if (action == Swallow || action == Emergency) return NULL;
         if (phase == Stopped || action == Interrupt) return event;
     }
-    if (phase == Armed || phase == Sent || phase == Delivered) [control stop];
+    if (phase == Armed || phase == Sent || phase == Delivered) {
+        if (type == kCGEventMouseMoved) {
+            CGPoint p = CGEventGetLocation(event);
+            if (rvWithinSlop(p.x-control->_anchor.x,p.y-control->_anchor.y)) return event;
+        }
+        [control stop];
+    }
     return event;
 }
 
@@ -148,6 +156,10 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 - (BOOL)allowOnce {
     int expected = Waiting;
     double until = clockNow() + 2;
+    CGEventRef cursor = CGEventCreate(NULL);
+    if (!cursor) return NO;
+    _anchor = CGEventGetLocation(cursor);
+    CFRelease(cursor);
     if (![self live] || !atomic_compare_exchange_strong(&_phase, &expected, Armed)) return NO;
     _until = until;
     return YES;

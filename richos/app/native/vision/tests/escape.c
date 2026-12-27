@@ -2,6 +2,9 @@
 #include <assert.h>
 
 int main(void) {
+    assert(rvWithinSlop(1, 0) && rvWithinSlop(-2, 2));
+    assert(rvWithinSlop(4, 0) && !rvWithinSlop(3, 3));
+    assert(!rvWithinSlop(0, -5));
     RVEscape key = {0};
     assert(rvEscape(&key,1,true,false,true) == Interrupt);
     assert(rvEscape(&key,2,true,true,false) == Forward);
