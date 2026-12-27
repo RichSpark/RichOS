@@ -46,8 +46,15 @@ pub fn route(scope_path:&Path,scope:&StatusToolScope,active:&ToolScope,session:&
         }
     }
     let saved=session_tools::saved_handoff(scope,instruction)?;
-    Ok(Some(json!({"event":"execution_routing","owner":if saved.is_some(){"stu"}else{"rich"},
-        "classifier":choice,"handoff_saved":saved.is_some(),"instruction_ledger_ref":instruction.ledger_ref})))
+    let mut receipt=json!({"event":"execution_routing","owner":if saved.is_some(){"stu"}else{"rich"},
+        "classifier":choice,"handoff_saved":saved.is_some(),"instruction_ledger_ref":instruction.ledger_ref});
+    if saved.is_none() {
+        if let Some(id)=crate::control_guide::routed(&choice) {
+            receipt["classifier"]=json!("rich");
+            receipt["show_control"]=json!(id);
+        }
+    }
+    Ok(Some(receipt))
 }
 
 #[cfg(test)]

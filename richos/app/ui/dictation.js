@@ -246,9 +246,10 @@
   const arrow = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>';
   const plus = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
-  async function readVocabulary() {
+  async function readVocabulary(control) {
     if (sheet.hidden || vocabularyBusy || writingBusy) return;
     const epoch = ++vocabularyEpoch;
+    let known = false;
     try {
       const replies = await Promise.allSettled([bridge.invoke("dictation_vocabulary", {}), bridge.invoke("dictation_writing_allowed", {on:null}), bridge.invoke("dictation_automatic_cleanup", {on:null})]);
       if (epoch !== vocabularyEpoch) return;
@@ -258,6 +259,13 @@
       writingAllowed = replies[1].status === "fulfilled" && !!(replies[1].value && replies[1].value.allowed);
       spellingMemory = replies[2].status === "fulfilled" ? replies[2].value?.memory || null : null;
       automaticCleanup = replies[2].status === "fulfilled" && !!replies[2].value?.enabled;
+      switch (control) {
+        case "richscribe-learn-spelling":
+        case "richscribe-automatic-cleanup": known = typeof replies[2].value?.enabled === "boolean"; break;
+        case "richscribe-writing-assistance": known = typeof replies[1].value?.allowed === "boolean"; break;
+        case "richscribe-live-preview": known = next.previewAvailable === true && typeof next.previewEnabled === "boolean"; break;
+        default: known = true;
+      }
       vocabularyError = null;
       if (vocabularyForm && vocabularyForm.company !== next.selectedCompany) {
         vocabularyForm.error = "The selected company changed. Choose the company again before saving this spelling.";
@@ -266,6 +274,7 @@
       if (epoch === vocabularyEpoch) vocabularyError = "This vocabulary couldn't be read. Your words will be written without spelling changes.";
     }
     paint();
+    return known && epoch === vocabularyEpoch;
   }
 
   function spellingPreview(form) {
@@ -816,7 +825,9 @@
     }
   }, true);
 
-  function open() {
+  let opening = 0;
+  function showSheet() {
+    opening++;
     if (window.RichSettings && window.RichSettings.close) window.RichSettings.close();
     build();
     sheet.hidden = false;
@@ -824,13 +835,30 @@
     paint();
     if (!breathing) { breathing = true; requestAnimationFrame(breathe); }
     $("dict-close").focus();
+  }
+  function open() {
+    showSheet();
+    const id = opening;
     readVocabulary();
     read().then(() => {
       // On but never asked (a flow that ended with RichOS): it is on, so asking goes on.
-      if (view && view.on && !flow && (view.mic === "unknown" || (view.mic === "allowed" && view.ax === "unknown"))) proceed();
+      if (id === opening && !sheet.hidden && view && view.on && !flow && (view.mic === "unknown" || (view.mic === "allowed" && view.ax === "unknown"))) proceed();
     });
   }
+  // Guidance never resumes permission setup. Read this opening's switches
+  // once, then let the caller point at a visible, uniquely identified switch.
+  async function showControl(control) {
+    if (!sheet.hidden || flow || writingBusy || vocabularyBusy || !view?.ready) return null;
+    moreOptions = ["richscribe-live-preview", "richscribe-writing-assistance",
+      "richscribe-automatic-cleanup", "richscribe-learn-spelling"].includes(control);
+    showSheet();
+    const id = opening;
+    const known = await readVocabulary(control);
+    if (id !== opening || sheet.hidden) return;
+    return known ? sheet : null;
+  }
   function close() {
+    opening++;
     if (capture) stopCapture();
     sheet.hidden = true;
     vocabularyEpoch++; vocabularyPicker = false; writingNotice = false; paintNotice();
@@ -930,7 +958,7 @@
       /** Starts a dictation where the cursor is, as a tap of the key would. `true` when the tool was told. */
       listen: async () => (await call("dictation_listen")) === true,
     },
-    open,
+    open, showControl,
     /** Rich's offer (main.js): open the sheet and turn dictation on, in the drawn order.
      *  Answers `{on}` once the flow has settled: `true` when dictation is on and both
      *  permissions are allowed. */

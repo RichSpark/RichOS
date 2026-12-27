@@ -1,0 +1,105 @@
+//! A conversation may offer a known setting. The only possible tool result
+//! is its ID. The panel and selector always come from the current build.
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, sync::OnceLock};
+
+pub(crate) const TOOL: &str = "show_control";
+pub(crate) const QUALIFIED: &str = "mcp__richos_status__show_control";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub id: String,
+    pub panel: String,
+    pub selector: String,
+}
+
+fn controls() -> &'static BTreeMap<String, [String; 2]> {
+    static TABLE: OnceLock<BTreeMap<String, [String; 2]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../ui/vision-controls.json"))
+            .expect("shipped settings table")
+    })
+}
+
+pub(crate) const ROUTED: &str = "richos.setting_offer";
+
+pub(crate) fn ids() -> Vec<&'static String> {
+    controls().keys().collect()
+}
+
+pub(crate) fn routed(choice: &str) -> Option<&str> {
+    choice.strip_prefix("show_control:").filter(|id| controls().contains_key(*id))
+}
+
+pub(crate) fn tool() -> Value {
+    json!({
+        "name":TOOL, "description":"Offer a Show me button for one RichOS setting in this answer. Nothing opens or changes until the person chooses. No screen or setting values are read.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["id"],
+            "properties":{"id":{"type":"string","enum":ids()}}},
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offer {
+    id: String,
+}
+
+pub(crate) fn offer(arguments: Value) -> Result<Value, String> {
+    let Offer { id } = serde_json::from_value(arguments).map_err(|_| "Supply one setting ID.")?;
+    if !controls().contains_key(&id) {
+        return Err("Unknown setting.".into());
+    }
+    Ok(json!({"id":id}))
+}
+
+pub(crate) fn target(payload: &Value) -> Option<Target> {
+    let block = &payload["block"];
+    if block["type"] != "tool_result" || block["is_error"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let content = &block["content"];
+    let raw = match content.as_array().map(Vec::as_slice) {
+        Some([part]) if part["type"] == "text" => part["text"].as_str()?,
+        None => content.as_str()?,
+        _ => return None,
+    };
+    let Offer { id } = serde_json::from_str(raw).ok()?;
+    lookup(&id)
+}
+
+pub(crate) fn lookup(id: &str) -> Option<Target> {
+    let id = id.to_owned();
+    let [panel, selector] = controls().get(&id)?.clone();
+    Some(Target {
+        id,
+        panel,
+        selector,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_ids_only_and_no_action_parameters() {
+        let ids = &tool()["inputSchema"]["properties"]["id"]["enum"];
+        for id in ids.as_array().unwrap() {
+            let reply = offer(json!({"id":id})).unwrap();
+            let payload = json!({"block":{"type":"tool_result","content":[{"type":"text","text":reply.to_string()}]}});
+            assert_eq!(target(&payload).unwrap().id, id.as_str().unwrap());
+        }
+        for bad in [
+            json!({}),
+            json!({"id":"#dict-switch"}),
+            json!({"id":"theme","click":true}),
+            json!({"id":"theme","selector":"button"}),
+            json!({"id":"theme","thread_id":"other"}),
+        ] {
+            assert!(offer(bad).is_err());
+        }
+    }
+}

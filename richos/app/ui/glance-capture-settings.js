@@ -379,9 +379,16 @@
     sheetControls.reset();
     paint();
     sheet.querySelector(".dict-close").focus();
-    loadWorkflow(sheetControls);
-    refreshShortcut();
+    return Promise.all([loadWorkflow(sheetControls), refreshShortcut()]);
   }
+
+  window.RichGlanceSettings = {
+    async showControl() {
+      if (!view || shortcutBusy || workflowBusy || (sheet && !sheet.hidden)) return null;
+      await open();
+      return sheet.hidden ? null : sheet;
+    },
+  };
 
   function registerPage() {
     if (!page) return;

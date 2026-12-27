@@ -645,6 +645,8 @@ pub enum TimelineItem {
         #[serde(flatten)]
         base: TimelineBase,
         activity_type: ActivityType,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        show_control: Option<crate::control_guide::Target>,
         state: ActivityState,
         /// A CEO-safe semantic line built from the type alone — no command text, no
         /// vendor strings, no output (§5.3's "keep the CEO default semantic").
@@ -1933,7 +1935,18 @@ pub(crate) fn activity_item(
         .as_ref()
         .and_then(|id| tool_names.get(id))
         .is_some_and(|n| n == "Task" || n == "Agent");
-    let nameless = activity_type == ActivityType::Other && row.kind == MachineryKind::ToolCall && !delegation;
+    let show_control = if internal_turn || row.internal || row.parent_tool_use_id.is_some() {
+        None
+    } else if row.kind == MachineryKind::Unknown && row.title == crate::control_guide::ROUTED {
+        row.payload.as_ref().and_then(|p| p["setting"].as_str()).and_then(crate::control_guide::lookup)
+    } else if state == ActivityState::Completed
+        && row.kind == MachineryKind::ToolCall
+        && row.tool_call_id.as_ref().and_then(|id| tool_names.get(id)).map(String::as_str)
+            == Some(crate::control_guide::QUALIFIED) {
+        row.payload.as_ref().and_then(crate::control_guide::target)
+    } else { None };
+    let nameless = activity_type == ActivityType::Other && row.kind == MachineryKind::ToolCall
+        && !delegation && show_control.is_none();
     // And so its row says what Rich handed over and to whom, from the delegation call's own
     // arguments ([`delegation_summary`]), never the bare "Worked" finding 13 is about. Before
     // those arguments arrive (the streamed open carries `input: {}`) it still names the act.
@@ -1947,6 +1960,7 @@ pub(crate) fn activity_item(
         semantic_summary(activity_type, row)
     };
     let visibility = match machinery_visibility(row, internal_turn) {
+        _ if show_control.is_some() => Visibility::Ceo,
         Visibility::Ceo if nameless => Visibility::Technical,
         v => v,
     };
@@ -1973,6 +1987,7 @@ pub(crate) fn activity_item(
             visibility,
         },
         activity_type,
+        show_control,
         state,
         summary,
         detail_ref: Some(row.machinery_id.clone()),
@@ -2586,6 +2601,39 @@ mod tests {
             json!({"type":"user","message":{"role":"user","content":[
                     {"tool_use_id":id,"type":"tool_result","is_error":is_error,"content":content}]}}),
         )
+    }
+
+    #[test]
+    fn routed_setting_survives_redaction_only_for_visible_delivery() {
+        let offer = |id:&str, hidden:bool| {
+            let row = MachineryRecord::setting_offer(id.into(),"session",0);
+            let item = activity_item(&row,&entity(),"thr","turn_1",3,hidden,&HashMap::new(),
+                &HashMap::new(),&HashMap::new(),&HashMap::new());
+            let TimelineItem::Activity {base,show_control,..} = item.redacted() else {panic!("offer")};
+            if show_control.is_some() {assert_eq!(base.visibility,Visibility::Ceo);}
+            show_control
+        };
+        assert_eq!(offer("theme",false).unwrap().id,"theme");
+        assert!(offer("theme",true).is_none());
+        assert!(offer("unknown",false).is_none());
+    }
+
+    #[test]
+    fn show_control_only_from_a_completed_top_level_display_tool() {
+        let make = |name:&str, failed:bool, nested:bool, internal:bool| {
+            let mut row = tool_result(2,"guide",r#"{"id":"richscribe-automatic-cleanup"}"#,failed);
+            if nested { row.parent_tool_use_id = Some("agent".into()); }
+            let names = HashMap::from([("guide".to_string(),name.to_string())]);
+            let item = activity_item(&row,&entity(),"thr","turn_1",3,internal,&HashMap::new(),&names,&HashMap::new(),&HashMap::new());
+            let TimelineItem::Activity {show_control,..} = item.redacted() else { panic!("activity") };
+            show_control
+        };
+        let tool = crate::control_guide::QUALIFIED;
+        assert_eq!(make(tool,false,false,false).unwrap().panel,"richscribe");
+        assert!(make("Read",false,false,false).is_none());
+        assert!(make(tool,true,false,false).is_none());
+        assert!(make(tool,false,true,false).is_none());
+        assert!(make(tool,false,false,true).is_none());
     }
 
     fn turn() -> Turn {
