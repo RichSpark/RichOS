@@ -51,12 +51,17 @@
 .vision-copy { margin:1rem 0; max-width:40rem; color:var(--ink); font-size:1rem }
 .vision-copy figcaption { font-weight:600; margin-bottom:.7rem }
 .vision-copy-frame { position:relative; isolation:isolate }
+.vision-copy-frame[data-tip="left"] { margin-right:4.75rem }
+.vision-copy-frame[data-tip="right"] { margin-left:4.75rem }
 .vision-copy-frame img { display:block; width:100%; border-radius:.6rem }
 .vision-copy-target {
   position:absolute; outline:3px solid #78580d; outline-offset:2px; border-radius:.25rem;
   box-shadow:0 0 0 7px white; text-align:right; color:#fff; font-weight:bold; text-shadow:0 1px 3px black;
 }
-.vision-copy-frame .vision-tip,.vision-copy-frame .vision-line { pointer-events:none }
+.vision-copy-frame[data-tip] .vision-copy-target {
+  border-radius:0; outline:0; box-shadow:0 2px 0 white,0 5px 0 #78580d,0 6px 0 white;
+}
+.vision-copy-frame .vision-tip { pointer-events:none }
 .vision-copy p button { display:inline-block; margin:.4rem }
 
 #picture-sharing { margin:0 0 .5rem; line-height:1.35; max-width:72ch; color:var(--ink); }
