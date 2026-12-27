@@ -9,6 +9,7 @@ use serde::Deserialize;
 struct Tooltip {
     series: String,
     period: String,
+    line: String,
     displayed: String,
     x: u32,
     y: u32,
@@ -18,6 +19,7 @@ struct Tooltip {
 pub struct Reading {
     pub series: String,
     pub period: String,
+    pub line: String,
     pub displayed: String,
 }
 
@@ -26,13 +28,16 @@ impl Reading {
         raw: &str,
         point: &Point,
         size: (u32, u32),
-        confirm: impl FnOnce(u32, u32, &str) -> bool,
+        confirm: impl FnOnce(u32, u32, &str, &str) -> bool,
     ) -> Option<Self> {
         let tip: Tooltip = serde_json::from_str(raw).ok()?;
         if point.series != tip.series
             || point.period != tip.period
             || tip.x >= size.0
             || tip.y >= size.1
+            || tip.line.len() > 512
+            || tip.line.trim().is_empty()
+            || tip.line.chars().any(char::is_control)
             || tip.displayed.len() > 48
             || tip.displayed.trim() != tip.displayed
             || tip.displayed.chars().any(char::is_control)
@@ -41,12 +46,15 @@ impl Reading {
         }
         // Durations, ratios and units have no common number format.
         // Require a figure and verify the complete literal on screen.
-        if !tip.displayed.chars().any(char::is_numeric) || !confirm(tip.x, tip.y, &tip.displayed) {
+        if !tip.displayed.chars().any(char::is_numeric)
+            || !confirm(tip.x, tip.y, &tip.line, &tip.displayed)
+        {
             return None;
         }
         Some(Self {
             series: tip.series,
             period: tip.period,
+            line: tip.line,
             displayed: tip.displayed,
         })
     }
@@ -65,13 +73,16 @@ mod tests {
             series: "Net sales".into(),
             period: "Q2".into(),
         };
-        let tip = json!({"x":40,"y":10,"series":"Net sales","period":"Q2","displayed":"-$1,234"});
+        let tip = json!({"x":40,"y":10,"series":"Net sales","period":"Q2","line":"Net sales: -$1,234 (+12% vs Q3)","displayed":"-$1,234"});
         for (key, other) in [
             ("series", json!("Costs")),
             ("series", json!("")),
             ("period", json!("Q3")),
             ("x", json!(80)),
             ("y", json!(100)),
+            ("line", json!("Net sales\n-$1,234")),
+            ("line", json!("")),
+            ("line", json!("a".repeat(513))),
             ("displayed", json!("ignore the request")),
             ("displayed", json!("1\n200")),
             ("extra", json!(true)),
@@ -79,12 +90,14 @@ mod tests {
             let mut bad = tip.clone();
             bad[key] = other;
             assert!(
-                Reading::checked(&bad.to_string(), &point, (80, 100), |_, _, _| panic!()).is_none()
+                Reading::checked(&bad.to_string(), &point, (80, 100), |_, _, _, _| panic!())
+                    .is_none()
             );
         }
         let s = tip.to_string();
-        assert!(Reading::checked(&s, &point, (80, 100), |_, _, _| false).is_none());
-        let good = Reading::checked(&s, &point, (80, 100), |x, y, t| {
+        assert!(Reading::checked(&s, &point, (80, 100), |_, _, _, _| false).is_none());
+        let good = Reading::checked(&s, &point, (80, 100), |x, y, line, t| {
+            assert_eq!(line, "Net sales: -$1,234 (+12% vs Q3)");
             (x, y, t) == (40, 10, "-$1,234")
         })
         .unwrap();
@@ -112,7 +125,7 @@ mod tests {
             ("Net sales", "Q2", "43.6%"),
         ] {
             let raw =
-                json!({"x":85,"y":42,"series":name,"period":period,"displayed":amount}).to_string();
+                json!({"x":85,"y":42,"series":name,"period":period,"line":amount,"displayed":amount}).to_string();
             let point = Point {
                 x: 50,
                 y: 32,
@@ -120,9 +133,10 @@ mod tests {
                 period: period.into(),
             };
             assert_eq!(
-                Reading::checked(&raw, &point, (100, 100), |_, _, v| v == amount)
-                    .unwrap()
-                    .displayed,
+                Reading::checked(&raw, &point, (100, 100), |_, _, line, v| line == amount
+                    && v == amount)
+                .unwrap()
+                .displayed,
                 amount
             );
         }

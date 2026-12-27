@@ -185,6 +185,7 @@ mod tests {
                         Some(Reading {
                             series: if case == "label" { "East" } else { "West" }.into(),
                             period: "Q4".into(),
+                            line: "Sales: USD 4200".into(),
                             displayed: "USD 4200".into(),
                         })
                     },

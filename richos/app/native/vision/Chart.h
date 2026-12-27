@@ -12,5 +12,5 @@ API_AVAILABLE(macos(14.0))
 @property (readonly) NSData *png;
 - (BOOL)matchesPreview;
 - (NSData *)readAt:(CGPoint)pixel using:(RVControl *)control pointing:(CGWindowID (^)(CGPoint))pointing;
-- (BOOL)confirm:(NSString *)amount at:(CGPoint)point;
+- (BOOL)confirm:(NSString *)amount inLine:(NSString *)row at:(CGPoint)point;
 @end

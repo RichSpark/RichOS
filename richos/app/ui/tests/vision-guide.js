@@ -57,7 +57,7 @@ async function main() {
     let raised = false;
     fake.RichBridge = { async invoke(name) {
       calls.push(name);
-      return name === "vision_chart" ? {series:"North",period:"Q4",displayed:"USD 25",site:"sales.example.org"} : raised;
+      return name === "vision_chart" ? {series:"North",period:"Q4",line:"North: USD 25",displayed:"USD 25",site:"sales.example.org"} : raised;
     }};
     function render(turnId) {
       const nodes = {};
@@ -78,7 +78,7 @@ async function main() {
     assert.doesNotMatch(next[""].textContent, /bring that draft forward/);
     assert.deepEqual(calls, ["vision_chart","vision_open_draft","vision_open_draft"]);
     fake.RichBridge.invoke = async () => ({series:"Acquisitions by year",period:"2013",
-      displayed:"25",site:"sales.example.org"});
+      line:"25",displayed:"25",site:"sales.example.org"});
     const latest = render("draft2");
     await latest["Choose chart"].onclick();
     assert.equal(next["Open draft"].hidden, true);
@@ -89,11 +89,12 @@ async function main() {
       ["<5","<5"], ["~48,242","~48,242"], ["#3","#3"], ["XYZ 4","XYZ 4"],
       ["USD 25","25","USD"], ["-$1,234","-1,234","$"], ["(€123)","(123)","€"]
     ]) {
-      fake.RichBridge.invoke = async () => ({series:"West",period:"Q2",displayed,site:"sales.example.org"});
+      fake.RichBridge.invoke = async () => ({series:"West",period:"Q2",line:"West: " + displayed + " (+12% vs Q3)",displayed,site:"sales.example.org"});
       const receipt = render("value-" + displayed);
       await receipt["Choose chart"].onclick();
       const text = receipt[""].textContent;
       assert(text.includes("Amount" + amount), text);
+      assert(text.includes("The tooltip reads “West: " + displayed + " (+12% vs Q3)”. I read back the new draft."), text);
       if (currency) assert(text.includes("Currency" + currency), text);
       else assert.doesNotMatch(text, /Currency/);
     }

@@ -94,7 +94,7 @@ impl Proposal {
         png: &str,
         size: (u32, u32),
         canceled: impl Fn() -> bool,
-        confirm: impl FnOnce(u32, u32, &str) -> bool,
+        confirm: impl FnOnce(u32, u32, &str, &str) -> bool,
     ) -> Option<Reading> {
         let data = json!({"pointer":{"x":point.x,"y":point.y},"width":size.0,"height":size.1});
         let raw = self.image(png, size, data, &canceled).ok()?;
@@ -189,7 +189,7 @@ else:
     assert data=={'width':800,'height':440,'request':'read Q4'}
 print(json.dumps(dict(type='system',subtype='init',tools=TOOLS,mcp_servers=SERVERS)),flush=True)
 text=json.dumps(dict(x=405,y=125,series='Sales',period='Q4'))
-if 'pointer' in data: text=json.dumps(dict(x=380,y=115,series='Sales',period='Q4',displayed='1,437'))
+if 'pointer' in data: text=json.dumps(dict(x=380,y=115,series='Sales',period='Q4',line='Sales: 1,437',displayed='1,437'))
 print(json.dumps(dict(type='assistant',message=dict(model='ACTUAL',content=[dict(type='text',text=text)]))),flush=True)
 print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False,result=text)),flush=True)
 "#.replace("TOOLS", tools).replace("SERVERS", servers).replace("ACTUAL",actual);
@@ -212,7 +212,7 @@ print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False
                     &"a".repeat(80000),
                     (800, 440),
                     || false,
-                    |x, y, t| (x, y, t) == (380, 115, "1,437"),
+                    |x, y, line, t| (x, y, line, t) == (380, 115, "Sales: 1,437", "1,437"),
                 );
                 assert_eq!(read.unwrap().displayed, "1,437");
             }
