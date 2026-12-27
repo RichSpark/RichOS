@@ -220,11 +220,11 @@ char *rv_read(void *ctx, uint32_t x, uint32_t y, RVLive live, void *caller) {
     }
 }
 
-bool rv_confirm(void *ctx, uint32_t x, uint32_t y, const char *line, const char *amount) {
+bool rv_confirm(void *ctx, uint32_t x, uint32_t y, const char *line, const char *amount, bool *quote) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
         if (@available(macOS 14.0,*)) {
-            return job.control.live && [job.chart confirm:@(amount) inLine:@(line) at:CGPointMake(x,y)];
+            return job.control.live && [job.chart confirm:@(amount) inLine:@(line) at:CGPointMake(x,y) quote:quote];
         }
         return false;
     }

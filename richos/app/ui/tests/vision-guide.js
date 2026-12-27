@@ -78,13 +78,14 @@ async function main() {
     assert.doesNotMatch(next[""].textContent, /bring that draft forward/);
     assert.deepEqual(calls, ["vision_chart","vision_open_draft","vision_open_draft"]);
     fake.RichBridge.invoke = async () => ({series:"Acquisitions by year",period:"2013",
-      line:"25",displayed:"25",site:"sales.example.org"});
+      line:null,displayed:"25",site:"sales.example.org"});
     const latest = render("draft2");
     await latest["Choose chart"].onclick();
     assert.equal(next["Open draft"].hidden, true);
     assert.equal(latest["Open draft"].hidden, false);
     assert.match(latest[""].textContent, /Acquisitions by year for 2013: 25\./);
-    assert.doesNotMatch(latest[""].textContent, /Currency|Not shown/);
+    assert.doesNotMatch(latest[""].textContent, /Currency|Not shown|The tooltip reads/);
+    assert.match(latest[""].textContent, /I checked the figure on the tooltip and read back the new draft/);
     for (const [displayed, amount, currency] of [
       ["<5","<5"], ["~48,242","~48,242"], ["#3","#3"], ["XYZ 4","XYZ 4"],
       ["USD 25","25","USD"], ["-$1,234","-1,234","$"], ["(€123)","(123)","€"]

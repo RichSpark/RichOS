@@ -31,7 +31,14 @@ extern "C" {
     fn rv_live(job: Handle) -> bool;
     fn rv_destination(job: Handle) -> i32;
     fn rv_select(job: Handle, check: Check, data: Handle) -> *mut c_char;
-    fn rv_confirm(job: Handle, x: u32, y: u32, line: *const c_char, amount: *const c_char) -> bool;
+    fn rv_confirm(
+        job: Handle,
+        x: u32,
+        y: u32,
+        line: *const c_char,
+        amount: *const c_char,
+        quote: *mut bool,
+    ) -> bool;
     fn rv_unclear(job: Handle, png: *const c_char, check: Check, data: Handle);
     fn rv_review(job: Handle, subject: *const c_char, check: Check, data: Handle) -> i32;
     fn rv_read(job: Handle, x: u32, y: u32, check: Check, data: Handle) -> *mut c_char;
@@ -353,6 +360,7 @@ fn run(
             }.into());
         }
         let site = review.site().to_owned();
+        let mut quote = false;
         progress("pointer");
         review
             .allow_once(
@@ -375,7 +383,14 @@ fn run(
                             };
                             live()
                                 && unsafe {
-                                    rv_confirm(native.0, x, y, row.as_ptr(), text.as_ptr())
+                                    rv_confirm(
+                                        native.0,
+                                        x,
+                                        y,
+                                        row.as_ptr(),
+                                        text.as_ptr(),
+                                        &mut quote,
+                                    )
                                 }
                         },
                     );
@@ -399,7 +414,7 @@ fn run(
             .map(|(value, read)| {
                 json!({
                     "detail":value, "series":read.series, "period":read.period,
-                    "line":read.line, "displayed":read.displayed, "site":site
+                    "line":quote.then_some(read.line), "displayed":read.displayed, "site":site
                 })
             })
             .map_err(|e| e.0)

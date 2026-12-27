@@ -493,7 +493,9 @@
     const amount = currency ? prefix[1] + read.displayed.slice(prefix[0].length) : read.displayed;
     facts(box,[["Period",read.period],["Amount",amount],
       ...(currency ? [["Currency",currency]] : []),
-      ["Source",read.site + " · " + read.series],["Checked","The tooltip reads “" + read.line + "”. I read back the new draft."]]);
+      ["Source",read.site + " · " + read.series],["Checked",read.line
+        ? "The tooltip reads “" + read.line + "”. I read back the new draft."
+        : "I checked the figure on the tooltip and read back the new draft."]]);
     if (task === latestDraft) node(box, "rv-acts","p").appendChild(open);
     node(box,"rv-foot","p","I didn’t edit any other document. The draft is unsaved. Keeping it is up to you.");
     if (task.openNote) node(box,"rv-blocked","p",task.openNote);

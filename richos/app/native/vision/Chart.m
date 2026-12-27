@@ -65,34 +65,49 @@ static NSArray<RVLine *> *lines(CIImage *image, CGFloat scale) {
     return read.results;
 }
 
-// A model reading can identify a line. It cannot supply digits missing
-// from the pixels. Check the same new tooltip line at two magnifications.
-static CGRect amountLine(CIImage *image, CGPoint center, NSString *amount, NSString *expected, CGFloat scale) {
-    CGRect seen = CGRectZero;
-    for (RVLine *line in lines(image,scale)) {
+// OCR may put the category and the amount in separate boxes. Join
+// horizontally aligned text for the optional receipt quote only.
+static BOOL rowMatches(NSArray<RVLine *> *pieces, CGRect anchor, NSString *expected) {
+    NSArray *ordered = [pieces sortedArrayUsingComparator:^NSComparisonResult(RVLine *a, RVLine *b) {
+        return [@(CGRectGetMinX(a.boundingBox)) compare:@(CGRectGetMinX(b.boundingBox))];
+    }];
+    NSMutableString *row = [NSMutableString string];
+    for (RVLine *piece in ordered) {
+        CGRect box = piece.boundingBox;
+        if (CGRectGetMidY(anchor) < CGRectGetMinY(box) || CGRectGetMidY(anchor) > CGRectGetMaxY(box)) continue;
+        [row appendFormat:@" %@",[piece topCandidates:1].firstObject.string];
+    }
+    return expected.length && [figures(ocrText(row)) isEqual:expected];
+}
+
+// Never make an amount by concatenating neighboring pieces. Require
+// the complete literal in one box at the reader's point at both scales.
+static CGRect amountLine(CIImage *image, CGPoint center, NSString *amount, NSString *expected, CGFloat scale, bool *quote) {
+    NSArray<RVLine *> *pieces = lines(image,scale);
+    RVLine *match = nil;
+    for (RVLine *line in pieces) {
         CGRect rect = VNImageRectForNormalizedRect(line.boundingBox,image.extent.size.width,image.extent.size.height);
         if (!CGRectContainsPoint(CGRectInset(rect,-4,-2),center)) continue;
         VNRecognizedText *candidate = [line topCandidates:1].firstObject;
-        // Vision sometimes joins an axis tick to the row. Require the
-        // full sequence of figures, allowing unrelated text on either side.
-        NSString *text = ocrText(candidate.string);
-        if (candidate.confidence < .5 || !completeAmount(text,amount) ||
-            !completeAmount(figures(text),expected)) continue;
-        if (!CGRectIsEmpty(seen)) return CGRectZero;
-        seen = rect;
+        if (candidate.confidence < .5 || !completeAmount(ocrText(candidate.string),amount)) continue;
+        if (match) return CGRectZero;
+        match = line;
     }
-    return seen;
+    if (!match) return CGRectZero;
+    *quote = *quote && rowMatches(pieces,match.boundingBox,expected);
+    return VNImageRectForNormalizedRect(match.boundingBox,image.extent.size.width,image.extent.size.height);
 }
 
-static CGRect printedLine(NSBitmapImageRep *after, CGPoint at, NSString *amount, NSString *expected, CGRect area, CGFloat scale) {
+static CGRect printedLine(NSBitmapImageRep *after, CGPoint at, NSString *amount, NSString *expected, CGRect area, CGFloat scale, bool *quote) {
     CGImageRef part = CGImageCreateWithImageInRect(after.CGImage,area);
     if (!part) return CGRectZero;
     CIImage *image = [CIImage imageWithCGImage:part];
     CGImageRelease(part);
     CGPoint center = CGPointMake(at.x-area.origin.x,CGRectGetMaxY(area)-at.y);
-    CGRect a = amountLine(image,center,amount,expected,scale);
+    *quote = true;
+    CGRect a = amountLine(image,center,amount,expected,scale,quote);
     if (CGRectIsEmpty(a)) return CGRectZero;
-    CGRect b = amountLine(image,center,amount,expected,scale+1);
+    CGRect b = amountLine(image,center,amount,expected,scale+1,quote);
     CGRect matched = CGRectIntersection(a,b);
     if (CGRectIsEmpty(matched)) return CGRectZero;
     matched.origin.x += area.origin.x;
@@ -100,8 +115,8 @@ static CGRect printedLine(NSBitmapImageRep *after, CGPoint at, NSString *amount,
     return matched;
 }
 
-static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGPoint at, NSString *amount, NSString *row) {
-    if (!completeAmount(row,amount) || !before || !after || before.pixelsWide != after.pixelsWide ||
+static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGPoint at, NSString *amount, NSString *row, bool *quote) {
+    if (!amount.length || !before || !after || before.pixelsWide != after.pixelsWide ||
         before.pixelsHigh != after.pixelsHigh) return NO;
     // Read small text in a narrow strip first. A neighboring axis or
     // legend can be joined to the digits by OCR. If the line is unclear,
@@ -109,13 +124,13 @@ static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGP
     CGRect bounds = CGRectMake(0,0,after.pixelsWide,after.pixelsHigh);
     CGRect strip = CGRectIntersection(bounds,CGRectMake(at.x-400,at.y-64,800,128));
     amount = ocrText(amount);
-    NSString *expected = figures(ocrText(row));
-    CGRect matched = printedLine(after,at,amount,expected,strip,3);
+    NSString *expected = completeAmount(ocrText(row),amount) ? figures(ocrText(row)) : nil;
+    CGRect matched = printedLine(after,at,amount,expected,strip,3,quote);
     if (CGRectIsEmpty(matched)) {
         CGFloat x = MAX(0,MIN(at.x-400,after.pixelsWide-800));
         CGFloat y = MAX(0,MIN(at.y-240,after.pixelsHigh-480));
         CGRect chart = CGRectIntersection(bounds,CGRectMake(x,y,800,480));
-        matched = printedLine(after,at,amount,expected,chart,2);
+        matched = printedLine(after,at,amount,expected,chart,2,quote);
     }
     if (CGRectIsEmpty(matched)) return NO;
     // A label or axis tick that was already there isn't a tooltip.
@@ -284,7 +299,7 @@ static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGP
     return [_sample representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
-- (BOOL)confirm:(NSString *)amount inLine:(NSString *)row at:(CGPoint)point {
-    return _current() && confirmAmount(_selection,_sample,point,amount,row) && _current();
+- (BOOL)confirm:(NSString *)amount inLine:(NSString *)row at:(CGPoint)point quote:(bool *)quote {
+    return _current() && confirmAmount(_selection,_sample,point,amount,row,quote) && _current();
 }
 @end

@@ -9,6 +9,7 @@ use serde::Deserialize;
 struct Tooltip {
     series: String,
     period: String,
+    #[serde(default)]
     line: String,
     displayed: String,
     x: u32,
@@ -30,19 +31,20 @@ impl Reading {
         size: (u32, u32),
         confirm: impl FnOnce(u32, u32, &str, &str) -> bool,
     ) -> Option<Self> {
-        let tip: Tooltip = serde_json::from_str(raw).ok()?;
+        let mut tip: Tooltip = serde_json::from_str(raw).ok()?;
         if point.series != tip.series
             || point.period != tip.period
             || tip.x >= size.0
             || tip.y >= size.1
-            || tip.line.len() > 512
-            || tip.line.trim().is_empty()
-            || tip.line.chars().any(char::is_control)
             || tip.displayed.len() > 48
             || tip.displayed.trim() != tip.displayed
             || tip.displayed.chars().any(char::is_control)
         {
             return None;
+        }
+        // Only the quote depends on a usable transcription of the row.
+        if tip.line.len() > 512 || tip.line.chars().any(char::is_control) {
+            tip.line.clear();
         }
         // Durations, ratios and units have no common number format.
         // Require a figure and verify the complete literal on screen.
@@ -80,9 +82,6 @@ mod tests {
             ("period", json!("Q3")),
             ("x", json!(80)),
             ("y", json!(100)),
-            ("line", json!("Net sales\n-$1,234")),
-            ("line", json!("")),
-            ("line", json!("a".repeat(513))),
             ("displayed", json!("ignore the request")),
             ("displayed", json!("1\n200")),
             ("extra", json!(true)),
@@ -93,6 +92,18 @@ mod tests {
                 Reading::checked(&bad.to_string(), &point, (80, 100), |_, _, _, _| panic!())
                     .is_none()
             );
+        }
+        for invalid in ["".to_owned(), "bad\nrow".to_owned(), "a".repeat(513)] {
+            let mut no_quote = tip.clone();
+            no_quote["line"] = json!(invalid);
+            let read = Reading::checked(
+                &no_quote.to_string(),
+                &point,
+                (80, 100),
+                |_, _, line, amount| line.is_empty() && amount == "-$1,234",
+            )
+            .unwrap();
+            assert!(read.line.is_empty());
         }
         let s = tip.to_string();
         assert!(Reading::checked(&s, &point, (80, 100), |_, _, _, _| false).is_none());
