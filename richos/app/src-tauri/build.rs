@@ -62,7 +62,7 @@ fn main() {
             .compile("richos_chat_notifications");
         println!("cargo::rerun-if-changed=../native/vision");
         cc::Build::new()
-            .files(["../native/vision/Control.m", "../native/vision/Draft.m", "../native/vision/Chart.m", "../native/vision/Page.m", "../native/vision/Selection.m", "../native/vision/Panel.m", "../native/vision/Host.m"])
+            .files(["../native/vision/Control.m", "../native/vision/Draft.m", "../native/vision/Chart.m", "../native/vision/Page.m", "../native/vision/Selection.m", "../native/vision/Panel.m", "../native/vision/Host.m", "../native/vision/Form.m"])
             .flag("-fobjc-arc")
             .compile("richvision");
         println!("cargo::rerun-if-changed=../native/calendar/events.m");
