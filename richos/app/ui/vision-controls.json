@@ -1,4 +1,5 @@
 {
+  "keep-chat-alive": ["header", "#kca-box"],
   "theme": ["settings", ".theme-seg"],
   "text-size": ["settings", ".font-seg"],
   "oxford-comma": ["settings", "#set-oxford"],
