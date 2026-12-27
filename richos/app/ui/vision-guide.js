@@ -470,9 +470,10 @@
       task.running = true;
       paint();
       try {
+        const light = document.documentElement?.dataset.theme === "light";
         task.status = form
-          ? await window.RichBridge.invoke("vision_form", { threadId, turnId })
-          : await window.RichBridge.invoke("vision_chart", { threadId, turnId });
+          ? await window.RichBridge.invoke("vision_form", { threadId, turnId, light })
+          : await window.RichBridge.invoke("vision_chart", { threadId, turnId, light });
         task.complete = true;
         if (!form) {
           const old = latestDraft;

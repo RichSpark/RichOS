@@ -11,7 +11,7 @@ typedef bool (*RVLive)(void *);
 @property(nonatomic,strong) RVChart *chart API_AVAILABLE(macos(14.0));
 @property(nonatomic,strong) RVDraft *draft;
 @property(nonatomic,strong) RVForm *form;
-@property(nonatomic,copy) NSString *formSummary;
+@property(nonatomic,copy) NSDictionary *proposal;
 @property(nonatomic,copy) NSString *task;
 @end
 @implementation RVWork
@@ -65,13 +65,16 @@ static void explain(RVPanel *panel, BOOL screen) {
     });
 }
 
-void *rv_begin(const char *company, const char *task, bool screen) {
+void *rv_begin(const char *company, const char *task, bool screen, bool light, const uint8_t *icon, size_t len) {
     @autoreleasepool {
         if (NSThread.isMainThread || !company || !task) return NULL;
         RVWork *job = [RVWork new];
         job.task = [NSString stringWithUTF8String:task];
         job.panel = [RVPanel new];
-        job.panel.company = [NSString stringWithUTF8String:company];
+        job.panel.content = [RVCard new];
+        job.panel.content.light = light;
+        job.panel.content.icon = [NSData dataWithBytes:icon length:len];
+        job.panel.content.company = [NSString stringWithUTF8String:company];
         job.control = [RVControl beginWithScreen:screen];
         if (!job.control) {
             [RVControl explainIfIdle:^{ explain(job.panel,screen); }];
@@ -140,6 +143,15 @@ char *rv_select(void *ctx, RVLive live, void *caller) {
         if (@available(macOS 14.0,*)) {
             RVWork *job = (__bridge RVWork *)ctx;
             BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
+            // The selected chart always goes to the native Anthropic
+            // locator. A different recipient or terms must use a new key.
+            NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+            NSString *terms = @"RichVision.chart.Anthropic.v1";
+            BOOL first = ![prefs boolForKey:terms];
+            RVCard *card = job.panel.content;
+            card.kicker = @"needs a chart";
+            card.foot = first ? @"macOS may ask to bypass its private window picker. RichOS needs direct access to preview the area you choose and read its tooltip. You can decline and send a cropped picture instead." :
+                @"Only the selected chart goes to Anthropic after you press Send.";
             NSInteger response = [job.panel ask:@"Choose the chart" text:
                 @"Bring Safari or Chrome to the front. Choose Select area, then drag around the chart, including its labels and where the tooltip will appear. Leave private details out."
                 preview:nil buttons:@[@"Select area",@"Cancel"] while:check];
@@ -150,10 +162,16 @@ char *rv_select(void *ctx, RVLive live, void *caller) {
             job.chart = [job.target chart:job.control];
             NSData *data = job.chart.png;
             if (!data || data.length > 4500000 || !check()) return NULL;
-            NSString *message = [NSString stringWithFormat:@"%@\n%@\n\nOnly the selected chart and your request go to Anthropic. They and the result can remain in provider records and the Mac session transcript. The tooltip is read locally. Nothing moves until you allow it.",source(job),job.task];
+            card.kicker = @"ready to share";
+            card.rows = @[@[@"Company",card.company],@[@"Where",source(job)],@[@"Request",job.task],@[@"Goes to",@"Anthropic"]];
+            card.foot = @"The tooltip stays on this Mac. Nothing moves until you allow it.";
+            NSString *message = first ?
+                @"Only the selected chart and your request go to Anthropic. They and the result can remain in provider records and the Mac session transcript. No other windows or tabs are shared." :
+                @"Only this chart and your request go to Anthropic.";
             response = [job.panel ask:@"Share this chart?" text:message preview:data
                   buttons:@[@"Send",@"Cancel"] while:check];
             if (response != 1 || !check() || ![job.chart matchesPreview] || !check()) return NULL;
+            [prefs setBool:YES forKey:terms];
             [job.panel progress:@"Finding the point" text:[source(job) stringByAppendingString:@" · Anthropic · Esc to interrupt"]];
             return json(@{@"png":[data base64EncodedStringWithOptions:0],
                 @"site":job.target.site, @"width":@(job.panel.region.size.width),
@@ -177,9 +195,14 @@ int rv_review(void *ctx, const char *subject, RVLive live, void *caller) {
             if (!job.draft) return -2;
             BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
             if (!check() || !job.target.current) return -1;
-            NSString *summary = [NSString stringWithFormat:@"%@\n%@\n\nBring the chart to the front. I’ll use your pointer now to read the tooltip, then put the verified total and source in one new unsaved TextEdit document.\n\nChart shared with Anthropic. Move the mouse to take over. Esc interrupts. Press twice within a second to stop everything.",
-                source(job),[NSString stringWithUTF8String:subject]];
-            NSInteger decision = [job.panel ask:@"Review before Rich uses your pointer" text:summary
+            RVCard *card = job.panel.content;
+            card.kicker = @"needs your pointer";
+            NSString *chart = [NSString stringWithUTF8String:subject];
+            card.rows = @[@[@"Company",card.company],@[@"Where",source(job)],@[@"Chart",chart],
+                @[@"Can change",@"Only the selected chart when the tooltip appears"],
+                @[@"Goes to",@"Anthropic · chart only"],@[@"Result",@"One new, unsaved TextEdit document"]];
+            card.foot = @"One hover. No click or typing in the browser. Move the mouse to take it back. Esc interrupts. Press twice within one second to stop everything.";
+            NSInteger decision = [job.panel ask:@"I need your pointer now to read the tooltip and put the total and source in a new TextEdit draft." text:@""
                 preview:job.chart.png buttons:@[@"Allow once",@"Change",@"Cancel"] while:check];
             return (int)decision;
         }
@@ -191,7 +214,7 @@ char *rv_read(void *ctx, uint32_t x, uint32_t y, RVLive live, void *caller) {
     @autoreleasepool {
         if (@available(macOS 14.0,*)) {
             RVWork *job = (__bridge RVWork *)ctx;
-            [job.panel progress:@"Rich has the pointer" text:[source(job) stringByAppendingString:@" · Esc to interrupt"]];
+            [job.panel progress:@"Rich has your pointer" text:[source(job) stringByAppendingString:@" · Esc to interrupt"]];
             if (!live(caller) || !job.control.live) return NULL;
             NSArray *lines = [job.chart readAt:CGPointMake(x,y) using:job.control sampled:^(CGPoint point) {
                 [job.panel pointAt:CGRectMake(point.x-7,point.y-7,14,14)];
@@ -258,12 +281,7 @@ bool rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller) 
         }
         job.form = [RVForm bind:job.target proposal:edit];
         if (!job.form || !check()) return false;
-        NSMutableString *summary = [NSMutableString stringWithFormat:@"%@\n%@\n",source(job),edit[@"record"]];
-        for (NSDictionary *field in edit[@"fields"]) {
-            [summary appendFormat:@"\n%@  ·  %@ → %@",field[@"name"],field[@"from"],field[@"to"]];
-        }
-        [summary appendString:@"\n\nThis page may save these changes immediately. Allow once lets me select and replace both values, including immediate saving. I won’t press Save or Submit. For a draft only, choose Keep in RichOS. Esc interrupts. Press twice within one second to stop everything."];
-        job.formSummary = summary;
+        job.proposal = edit;
         return check();
     }
 }
@@ -272,8 +290,19 @@ int rv_form_review(void *ctx, RVLive live, void *caller) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
         BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
-        if (!job.formSummary || !job.form || !check()) return -1;
-        NSInteger choice = [job.panel ask:@"Review before Rich fills these fields" text:job.formSummary
+        if (!job.proposal || !job.form || !check()) return -1;
+        RVCard *card = job.panel.content;
+        card.kicker = @"will change two fields";
+        card.rows = @[@[@"Company",card.company],@[@"Where",source(job)],
+            @[@"Record",job.proposal[@"record"]],@[@"Goes to",@"This website · no picture shared"]];
+        NSMutableArray *fields = [NSMutableArray array];
+        for (NSDictionary *field in job.proposal[@"fields"])
+            [fields addObject:@[field[@"name"],field[@"from"],field[@"to"]]];
+        [fields addObjectsFromArray:job.form.untouched];
+        card.fields = fields;
+        card.foot = @"For a draft only, choose Keep in RichOS. Esc interrupts. Press twice within one second to stop everything.";
+        NSInteger choice = [job.panel ask:@"I’ll fill these two fields. This page may save these changes immediately."
+            text:@"Allow once lets me replace both values, including immediate saving. I won’t press Save or Submit."
             preview:nil buttons:@[@"Allow once",@"Keep in RichOS",@"Change",@"Cancel"] while:check];
         if (choice == 1 && job.control.readyForEntry && check()) {
             [job.panel progress:@"Filling two fields" text:@"Esc to interrupt"];

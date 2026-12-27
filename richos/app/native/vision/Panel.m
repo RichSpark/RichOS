@@ -126,14 +126,6 @@ static NSPanel *panel(void) {
     return p;
 }
 
-static NSTextField *label(NSString *text, CGFloat width, BOOL title) {
-    NSTextField *field = [NSTextField wrappingLabelWithString:text];
-    field.font = [NSFont systemFontOfSize:title ? 18 : 16 weight:title ? NSFontWeightSemibold : NSFontWeightRegular];
-    [field.widthAnchor constraintEqualToConstant:width].active = YES;
-    field.preferredMaxLayoutWidth = width;
-    return field;
-}
-
 @implementation RVPanel {
     NSPanel *_card, *_spot;
     NSTimer *_animation;
@@ -160,44 +152,10 @@ static NSTextField *label(NSString *text, CGFloat width, BOOL title) {
     [self clear];
     if (_control && !_control.live) return;
     atomic_store(&_choice,0);
-    NSStackView *stack = [NSStackView stackViewWithViews:@[]];
-    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
-    stack.alignment = NSLayoutAttributeLeading;
-    stack.spacing = 10;
     BOOL working = buttons.count == 1 && [buttons.firstObject isEqual:@"Stop"];
-    stack.edgeInsets = working ? NSEdgeInsetsMake(9,13,9,13) : NSEdgeInsetsMake(16,18,16,18);
-    CGFloat width = working ? 300 : 400;
-    NSStackView *copy = [NSStackView stackViewWithViews:@[]];
-    copy.orientation = NSUserInterfaceLayoutOrientationVertical;
-    copy.alignment = NSLayoutAttributeLeading;
-    copy.spacing = working ? 3 : 8;
-    [copy addArrangedSubview:label(title,width,YES)];
-    if (!working) [copy addArrangedSubview:label(_company,width,NO)];
-    if (image) {
-        NSImageView *preview = [NSImageView imageViewWithImage:[[NSImage alloc] initWithData:image]];
-        preview.imageScaling = NSImageScaleProportionallyUpOrDown;
-        [preview.widthAnchor constraintEqualToConstant:width].active = YES;
-        [preview.heightAnchor constraintEqualToConstant:148].active = YES;
-        [copy addArrangedSubview:preview];
-    }
-    [copy addArrangedSubview:label(text,width,NO)];
-    if (!working) [stack addArrangedSubview:copy];
-    NSStackView *row = [NSStackView stackViewWithViews:@[]];
-    if (working) [row addArrangedSubview:copy];
-    NSInteger index = 0;
-    for (NSString *name in buttons) {
-        NSButton *b = [NSButton buttonWithTitle:name target:self action:@selector(choose:)];
-        b.tag = ++index;
-        b.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
-        b.controlSize = NSControlSizeLarge;
-        if (working || index == 1) {
-            b.bezelColor = working ? [NSColor colorWithRed:.09 green:.11 blue:.16 alpha:1]
-                                   : [NSColor colorWithRed:.64 green:.49 blue:.16 alpha:1];
-            b.contentTintColor = working ? NSColor.whiteColor : NSColor.blackColor;
-        }
-        [row addArrangedSubview:b];
-    }
-    [stack addArrangedSubview:row];
+    CGFloat width = _content.rows.count ? 568 : 456;
+    NSStackView *stack = [_content body:title text:text preview:image buttons:buttons
+        target:self action:@selector(choose:) width:width];
     NSSize size = stack.fittingSize;
     NSRect screen = NSScreen.mainScreen.visibleFrame;
     for (NSScreen *candidate in NSScreen.screens) if (NSIntersectsRect(_screenArea,candidate.frame)) screen = candidate.visibleFrame;
@@ -205,16 +163,13 @@ static NSTextField *label(NSString *text, CGFloat width, BOOL title) {
     if (NSIntersectsRect(box,_screenArea)) box.origin.x = NSMinX(screen)+14;
     if (NSIntersectsRect(box,_screenArea)) box.origin.y = NSMinY(screen)+14;
     if (NSIntersectsRect(box,_screenArea)) box.origin.x = NSMaxX(screen)-size.width-14;
-    if (!NSContainsRect(screen,box) || (NSIntersectsRect(box,_screenArea) && buttons.count == 1)) {
+    if (!NSContainsRect(screen,box) || (NSIntersectsRect(box,_screenArea) && working)) {
         [self.control stopAll]; atomic_store(&_choice,-1); return;
     }
     _card = panel();
     _card.hasShadow = YES;
-    stack.wantsLayer = YES;
-    stack.layer.cornerRadius = 16;
-    stack.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
-    stack.layer.borderWidth = 2;
-    stack.layer.borderColor = [NSColor colorWithRed:.65 green:.49 blue:.15 alpha:1].CGColor;
+    _card.appearance = [NSAppearance appearanceNamed:_content.light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
+    _card.title = title;
     _card.contentView = stack;
     [_card setFrame:box display:YES];
     [_card orderFrontRegardless];

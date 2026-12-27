@@ -1,10 +1,11 @@
 #import "Selection.h"
+#import "Card.h"
 
 // Construct, paint and dismiss on the main thread. Only wait on the
 // worker. The review needs to leave the selected browser in front.
 @interface RVPanel : NSObject
 @property(nonatomic,strong) RVControl *control;
-@property(nonatomic,copy) NSString *company;
+@property(nonatomic,strong) RVCard *content;
 @property(nonatomic,readonly) CGRect region;
 @property(nonatomic,readonly) pid_t pid;
 - (NSInteger)ask:(NSString *)title text:(NSString *)text preview:(NSData *)image buttons:(NSArray<NSString *> *)buttons

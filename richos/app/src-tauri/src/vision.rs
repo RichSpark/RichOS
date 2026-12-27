@@ -14,7 +14,14 @@ use tauri::{AppHandle, Manager};
 type Handle = *mut c_void;
 type Check = extern "C" fn(Handle) -> bool;
 extern "C" {
-    fn rv_begin(company: *const c_char, task: *const c_char, screen: bool) -> Handle;
+    fn rv_begin(
+        company: *const c_char,
+        task: *const c_char,
+        screen: bool,
+        light: bool,
+        icon: *const u8,
+        len: usize,
+    ) -> Handle;
     fn rv_form_select(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> bool;
     fn rv_form_review(job: Handle, check: Check, data: Handle) -> i32;
     fn rv_enter_field(job: Handle, index: u32, check: Check, data: Handle) -> i32;
@@ -77,7 +84,13 @@ const STOPPED: &str =
 const PROVIDER: &str =
     "I couldn’t prepare Claude for that chart. Check your account and try again.";
 
-fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, String> {
+fn run(
+    app: &AppHandle,
+    thread: &str,
+    turn: &str,
+    form: bool,
+    light: bool,
+) -> Result<String, String> {
     let state = app.state::<AppState>();
     let view = state.reader.snapshot();
     let binding = view
@@ -130,7 +143,17 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
     let name = CString::new(company.as_str()).map_err(|_| STOPPED)?;
     let token = CString::new(turn).map_err(|_| STOPPED)?;
     let text = CString::new(task).map_err(|_| STOPPED)?;
-    let handle = unsafe { rv_begin(name.as_ptr(), text.as_ptr(), !form) };
+    let icon = include_bytes!("../../ui/assets/app-icons/richvision-128.png");
+    let handle = unsafe {
+        rv_begin(
+            name.as_ptr(),
+            text.as_ptr(),
+            !form,
+            light,
+            icon.as_ptr(),
+            icon.len(),
+        )
+    };
     if form && handle.is_null() {
         return Err("I couldn’t start the review. Finish other visual work and check Accessibility for RichOS.".into());
     }
@@ -148,8 +171,10 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
         let root = state.data_dir.join("engine-state");
         // A missed drag has no effect and spends no grant. Only register
         // the job once both controls have been identified, before review.
-        let selecting = || (unsafe { rv_live(native.0) })
-            && state.reader.snapshot().active_binding() == Some(&binding);
+        let selecting = || {
+            (unsafe { rv_live(native.0) })
+                && state.reader.snapshot().active_binding() == Some(&binding)
+        };
         if !checked(&selecting, |c, p| unsafe {
             rv_form_select(native.0, encoded.as_ptr(), c, p)
         }) {
@@ -166,16 +191,17 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
             };
             job.form_review(state.reader.snapshot().ledger())
                 .map_err(|e| e.0)?;
-            let choice = checked(&current, |c, p| unsafe {
-                rv_form_review(native.0, c, p)
-            });
-            if choice == 3 {return Ok(Some(proposal.draft()));}
+            let choice = checked(&current, |c, p| unsafe { rv_form_review(native.0, c, p) });
+            if choice == 3 {
+                return Ok(Some(proposal.draft()));
+            }
             if choice != 1 {
                 return Err(match choice {
                     2 => "Send the corrected request. I haven’t entered either value.",
                     0 => "I haven’t entered either value.",
-                    _ => "I haven’t entered either value."
-                }.into());
+                    _ => "I haven’t entered either value.",
+                }
+                .into());
             }
             for index in 0..2 {
                 if !current() {
@@ -205,7 +231,8 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
         };
         match apply() {
             Ok(Some(draft)) => {
-                job.keep_draft(state.reader.snapshot().ledger(), &draft).map_err(|e| e.0)?;
+                job.keep_draft(state.reader.snapshot().ledger(), &draft)
+                    .map_err(|e| e.0)?;
                 return Ok(draft);
             }
             Ok(None) => {}
@@ -345,11 +372,12 @@ pub fn vision_chart(
     window: tauri::WebviewWindow,
     thread_id: String,
     turn_id: String,
+    light: bool,
 ) -> Result<String, String> {
     if window.label() != "main" || turn_id.is_empty() {
         return Err(STOPPED.into());
     }
-    run(&app, &thread_id, &turn_id, false)
+    run(&app, &thread_id, &turn_id, false, light)
 }
 
 #[richos_command::command]
@@ -358,11 +386,12 @@ pub fn vision_form(
     window: tauri::WebviewWindow,
     thread_id: String,
     turn_id: String,
+    light: bool,
 ) -> Result<String, String> {
     if window.label() != "main" || turn_id.is_empty() {
         return Err(STOPPED.into());
     }
-    run(&app, &thread_id, &turn_id, true)
+    run(&app, &thread_id, &turn_id, true, light)
 }
 
 #[richos_command::command]

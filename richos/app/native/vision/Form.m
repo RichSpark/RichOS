@@ -39,6 +39,7 @@ static BOOL inside(id element, CGRect region) {
     NSMutableArray *stack = [NSMutableArray arrayWithObject:_target.web];
     NSMutableDictionary *matches = [NSMutableDictionary new];
     id heading = nil;
+    NSMutableArray *other = [NSMutableArray array];
     NSUInteger seen = 0;
     // Before approval a background browser can be waking up. The
     // independent two-second input deadline still applies after Allow.
@@ -65,6 +66,9 @@ static BOOL inside(id element, CGRect region) {
         if ([role isEqual:@"AXTextField"]) {
             NSString *label = attr(element,kAXTitleAttribute);
             if (!label.length) label = attr(element,kAXDescriptionAttribute);
+            if (!_bound && inside(element,_target.region) && label.length && label.length <= 64 &&
+                ![label isEqual:_fields[0][@"name"]] && ![label isEqual:_fields[1][@"name"]] && other.count < 3)
+                [other addObject:@[label,@"Unchanged",@"Left as it is"]];
             for (NSDictionary *field in _fields) {
                 if (![label isEqual:field[@"name"]]) continue;
                 Boolean writable = false;
@@ -88,6 +92,7 @@ static BOOL inside(id element, CGRect region) {
         if (result.count < count && ![attr(element,kAXValueAttribute) isEqual:expected]) return unavailable("unexpected field value");
         [result addObject:element];
     }
+    if (!_bound) _untouched = [other copy];
     [result addObject:heading];
     return result;
 }
