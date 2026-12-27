@@ -251,6 +251,7 @@ static BOOL selected(id field, NSString *old) {
             for (NSUInteger i=index+1;i<_bound.count;i++)
                 if (!editable(_bound[i],_fields[i][@"name"],_target) ||
                     ![attr(_bound[i],kAXValueAttribute) isEqual:_originals[i]]) return RVConflict;
+            if (index+1 < _bound.count && live()) [control verifiedField];
             return RVEntered;
         }
         if (![seen isEqual:old] || ![attr(field,kAXFocusedAttribute) isEqual:@YES]) break;
