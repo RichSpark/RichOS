@@ -51,6 +51,15 @@ bool rv_live(void *ctx) {
     @autoreleasepool { return [(__bridge RVWork *)ctx control].live; }
 }
 
+bool rv_destination(void *ctx) {
+    @autoreleasepool {
+        RVWork *job = (__bridge RVWork *)ctx;
+        if (!job.control.live) return false;
+        job.draft = [RVDraft prepare];
+        return job.draft && job.control.live;
+    }
+}
+
 char *rv_select(void *ctx, RVLive live, void *caller) {
     @autoreleasepool {
         if (@available(macOS 14.0,*)) {
@@ -90,7 +99,6 @@ int rv_review(void *ctx, const char *subject, RVLive live, void *caller) {
     @autoreleasepool {
         if (@available(macOS 14.0,*)) {
             RVWork *job = (__bridge RVWork *)ctx;
-            job.draft = [RVDraft prepare];
             if (!job.draft) return -2;
             BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
             if (!check() || !job.target.current) return -1;

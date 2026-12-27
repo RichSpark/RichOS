@@ -17,6 +17,7 @@ extern "C" {
     fn rv_begin(company: *const c_char, task: *const c_char) -> Handle;
     fn rv_end(job: Handle);
     fn rv_live(job: Handle) -> bool;
+    fn rv_destination(job: Handle) -> bool;
     fn rv_select(job: Handle, check: Check, data: Handle) -> *mut c_char;
     fn rv_labels(job: Handle) -> *mut c_char;
     fn rv_review(job: Handle, subject: *const c_char, check: Check, data: Handle) -> i32;
@@ -109,6 +110,9 @@ fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
         return Err("I couldn’t enable global Stop. Check Accessibility, Input Monitoring and Screen Recording for RichOS. Finish any other visual task first.".into());
     }
     let native = Native(handle);
+    if !unsafe { rv_destination(native.0) } {
+        return Err("Open TextEdit and close any dialogs, then select the chart again. No draft was started.".into());
+    }
     let account = state.quota.billing_account();
     let bin = state.claude_bin.lock().unwrap().clone();
     let dir = state.engine_dir.lock().unwrap().clone();

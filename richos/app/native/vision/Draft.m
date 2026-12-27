@@ -67,17 +67,30 @@ static id blankArea(id window) {
 
 + (instancetype)prepare {
     NSArray *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.TextEdit"];
-    if (apps.count != 1 || !AXIsProcessTrusted()) return nil;
+    if (apps.count != 1 || !AXIsProcessTrusted()) {
+        fprintf(stderr,"[richvision] TextEdit instance unavailable or no access\n");
+        return nil;
+    }
     NSRunningApplication *target = apps.firstObject;
-    if (![target.bundleURL.path isEqual:@"/System/Applications/TextEdit.app"] || target.terminated) return nil;
+    if (![target.bundleURL.path isEqual:@"/System/Applications/TextEdit.app"] || target.terminated) {
+        fprintf(stderr,"[richvision] TextEdit identity unavailable\n");
+        return nil;
+    }
     RVDraft *draft = [RVDraft new];
     draft->_textEdit = target;
     AXUIElementRef app = AXUIElementCreateApplication(target.processIdentifier);
     if (!app) return nil;
     AXUIElementSetMessagingTimeout(app, 0.35);
     draft->_app = CFBridgingRelease(app);
+    // Read the destination before any capture. AX can initially have no
+    // menu while the app is starting. We never retry an input operation.
+    NSArray *initial = windows(draft->_app);
     draft->_new = newItem(draft->_app);
-    return draft->_new && windows(draft->_app) ? draft : nil;
+    if (!initial || !draft->_new) {
+        fprintf(stderr,"[richvision] TextEdit windows=%d new=%d\n", initial!=nil, draft->_new!=nil);
+        return nil;
+    }
+    return draft;
 }
 
 - (BOOL)write:(NSString *)contents whileCurrent:(BOOL (^)(void))current {
