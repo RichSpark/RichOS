@@ -506,6 +506,14 @@
     }
     const show = node(lane, "vision-show", "button", "Show me");
     show.type = "button";
+    if (spec.id === "richscribe-learn-spelling") {
+      // RichScribe draws this switch only with automatic cleanup on.
+      // Ask for the same read-only state before offering the shortcut.
+      show.hidden = true;
+      window.RichBridge.invoke("dictation_automatic_cleanup", {on:null}).then(state => {
+        show.hidden = state?.enabled !== true;
+      }).catch(() => { show.hidden = true; });
+    }
     show.onclick = async () => {
       const serial = ++request;
       dismiss?.();

@@ -71,6 +71,22 @@ async function main() {
     assert.equal(next["Open draft"].hidden, true);
     assert.equal(latest["Open draft"].hidden, false);
   });
+  await run.check("only offer Learn spelling corrections when RichScribe draws it", async () => {
+    for (const enabled of [false,true]) {
+      const seen = [];
+      fake.RichBridge = {async invoke(command, args) {
+        assert.equal(command, "dictation_automatic_cleanup");
+        assert.equal(args.on, null);
+        return {enabled};
+      }};
+      fake.RichVisionGuide.offer({appendChild(n) {seen.push(n);}}, [
+        {kind:"activity", showControl:{panel:"richscribe",id:"richscribe-learn-spelling"}}
+      ]);
+      assert.equal(seen[0].hidden, true);
+      await Promise.resolve();
+      assert.equal(seen[0].hidden, !enabled);
+    }
+  });
   await run.check("the fixed foot clips scrolling controls but never clips itself", async () => {
     const pinned = {};
     const foot = { contains: target => target === pinned, getClientRects: () => [1], getBoundingClientRect: () => ({top:460}) };
