@@ -1,4 +1,6 @@
-//! One selected crop in, one untrusted chart point out. No Mac operations.
+//! A proposed chart point and an independent comparison of the local text.
+mod reading;
+pub use reading::Reading;
 use crate::{engine_profile::EngineProfile, request_classifier::Provider};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
