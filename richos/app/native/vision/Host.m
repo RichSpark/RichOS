@@ -41,7 +41,7 @@ static void explain(RVPanel *panel, BOOL screen) {
     } else return;
     NSInteger result = [panel ask:title text:[reason stringByAppendingString:
         @" You can also send a cropped RichGlance picture for help without giving control."]
-        preview:nil buttons:@[@"Open System Settings",@"Cancel"] while:^BOOL {return YES;}];
+        preview:nil buttons:@[@"Open System Settings",@"Cancel"] while:^BOOL {return RVControl.explaining;}];
     [panel close];
     if (result != 1) return;
     dispatch_async(dispatch_get_main_queue(), ^{

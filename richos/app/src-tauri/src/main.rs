@@ -4835,6 +4835,7 @@ fn main() {
             mac_attachments::attach_pick_files,
             mac_attachments::attach_pasted_file,
             #[cfg(target_os = "macos")]
+            vision::vision_stop,
             vision::vision_chart,
             vision::vision_open_draft,
             glance_chat::glance_stage_attachment, glance_chat::glance_cancel_attachment,

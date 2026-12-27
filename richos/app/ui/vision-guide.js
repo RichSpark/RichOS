@@ -313,9 +313,20 @@
     result.setAttribute("role", "status");
     const open = node(lane, "vision-show", "button", "Open draft");
     open.type = "button";
+    const stop = node(lane, "vision-show vision-stop", "button", "Stop");
+    stop.type = "button";
+    stop.onclick = async () => {
+      if (!task.running) return;
+      const ended = await window.RichBridge.invoke("vision_stop", {}).catch(() => false);
+      if (!ended && task.running) {
+        task.status = "Use the floating Stop button or press Esc.";
+        task.paint.deref()?.();
+      }
+    };
     function paint() {
       result.textContent = task.status || "";
-      button.hidden = !!task.complete || !!task.registered;
+      stop.hidden = !task.running;
+      button.hidden = !!task.running || !!task.complete || !!task.registered;
       button.disabled = !!task.running;
       open.hidden = !task.verified;
     }
@@ -334,7 +345,7 @@
       if (task.running || task.complete || task.registered) return;
       // A fresh selection supersedes a preflight refusal or cancellation.
       // Never leave "No chart shared" visible after a subsequent Send.
-      task.status = "";
+      task.status = "RichVision · Esc interrupts. Press twice within one second to stop all visual work.";
       task.running = true;
       paint();
       try {

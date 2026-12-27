@@ -92,6 +92,8 @@ module.exports = [
   { s: "Pick a time…", c: "CONTROL", why: "Discloses the custom date and time choices." },
   { s: "Play a sound for notifications and question answers", c: "INFORMATIONAL", why: "Describes which sounds the neighboring Settings switch controls." },
   {"s":"I can’t identify the same draft now. Check TextEdit.","c":"INFORMATIONAL","why":"Reports loss of exact document identity. The result stays in the chat and the app cannot safely bring another document forward."},
+  {"s": "RichVision \u00b7 Esc interrupts. Press twice within one second to stop all visual work.", "c": "ACTIONABLE", "why": "The live conversation can stop the current visual task locally.", "control": ".vision-stop", "fixture": null},
+  {"s": "Use the floating Stop button or press Esc.", "c": "ACTIONABLE", "why": "The live conversation can stop the current visual task locally.", "control": ".vision-stop", "fixture": null},
   { s: "Since you were last here", c: "INFORMATIONAL", why: "Marks the first unread activity in the conversation." },
   {"s": "Change the request or select a different chart. No draft was started.", "c": "ACTIONABLE", "control": "#input", "fixture": null, "why": "The original chat composer remains available to revise the request or retry after checking the named app."},
   {"s": "No chart shared. Finish any other visual task and check the permissions for RichOS. Choose the chart again when you’re ready.", "c": "ACTIONABLE", "control": "#input", "fixture": null, "why": "The original chat composer remains available to revise the request or retry after checking the named app."},

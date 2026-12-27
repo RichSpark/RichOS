@@ -20,6 +20,19 @@ typedef enum { Waiting, Armed, Sent, Delivered, Released, Stopped } Phase;
 }
 static RVControl *owner;
 static BOOL asking;
+static BOOL dismissed;
+
+bool rv_stop(void) {
+    @synchronized (RVControl.class) {
+        if (asking) dismissed = YES;
+        [owner stopAll];
+        return asking || owner != nil;
+    }
+}
+
++ (BOOL)explaining {
+    @synchronized (RVControl.class) { return asking && !dismissed; }
+}
 
 static double clockNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 
@@ -66,6 +79,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 + (void)explainIfIdle:(void (^)(void))show {
     @synchronized (RVControl.class) {
         if (owner || asking) return;
+        dismissed = NO;
         asking = YES;
     }
     show();

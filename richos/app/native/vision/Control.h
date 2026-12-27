@@ -4,6 +4,7 @@
 // The host checks the job and the exact browser target before every effect.
 @interface RVControl : NSObject
 + (instancetype)begin;
++ (BOOL)explaining;
 + (void)explainIfIdle:(void (^)(void))show;
 - (BOOL)live;
 - (BOOL)allowOnce;

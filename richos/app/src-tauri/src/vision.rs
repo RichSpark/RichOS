@@ -15,6 +15,7 @@ type Handle = *mut c_void;
 type Check = extern "C" fn(Handle) -> bool;
 extern "C" {
     fn rv_begin(company: *const c_char, task: *const c_char) -> Handle;
+    fn rv_stop() -> bool;
     fn rv_end(job: Handle);
     fn rv_live(job: Handle) -> bool;
     fn rv_destination(job: Handle) -> bool;
@@ -230,6 +231,12 @@ fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
             .map_err(|e| e.0)
     };
     work()
+}
+
+// Revocation only. Stop never needs a live account, company or model.
+#[richos_command::command]
+pub fn vision_stop(window: tauri::WebviewWindow) -> bool {
+    window.label() == "main" && unsafe { rv_stop() }
 }
 
 #[richos_command::command]
