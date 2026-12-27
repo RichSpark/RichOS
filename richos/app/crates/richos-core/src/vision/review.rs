@@ -86,7 +86,7 @@ impl Review {
         reader: &SpineReader,
         sample: impl FnOnce(u32, u32, &dyn Fn() -> bool) -> Option<Vec<String>>,
         create_and_verify: impl FnOnce(&str, &dyn Fn() -> bool) -> bool,
-    ) -> Result<String, AssignmentError> {
+    ) -> Result<(String, Reading), AssignmentError> {
         let stopped = || AssignmentError("The chart is no longer current.".into());
         let live = || current() && self.job.live(reader.snapshot().ledger());
         let result = (|| {
@@ -132,13 +132,13 @@ impl Review {
                     "Check TextEdit before trying again. A new document may already exist.".into(),
                 ));
             }
-            Ok(text)
+            Ok((text, r))
         })();
         match result {
-            Ok(text) => {
+            Ok((text, reading)) => {
                 self.job
                     .verified(reader.snapshot().ledger(), &text.replace('\n', " · "))?;
-                Ok(text)
+                Ok((text, reading))
             }
             Err(error) => {
                 self.job.interrupted()?;
@@ -226,6 +226,11 @@ mod tests {
                 )
             });
             assert_eq!(result.is_ok(), case == "ok", "{case}");
+            if let Ok((text, read)) = &result {
+                assert_eq!(read.displayed, "USD 4200");
+                assert_eq!(read.period, "Q4");
+                assert!(text.contains(&read.displayed));
+            }
             assert_eq!(
                 moved.get(),
                 i32::from(!matches!(case, "site" | "label" | "expired"))

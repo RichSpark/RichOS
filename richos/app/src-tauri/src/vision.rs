@@ -8,8 +8,9 @@ use richos_core::{
     runtime::verify_engine,
     vision::{Proposal, Review},
 };
+use serde_json::{json, Value};
 use std::ffi::{c_char, c_void, CStr, CString};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 type Handle = *mut c_void;
 type Check = extern "C" fn(Handle) -> bool;
@@ -90,7 +91,7 @@ fn run(
     turn: &str,
     form: bool,
     light: bool,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     let state = app.state::<AppState>();
     let view = state.reader.snapshot();
     let binding = view
@@ -161,6 +162,17 @@ fn run(
         return Err("No chart shared. Finish any other visual task and check the permissions for RichOS. Choose the chart again when you’re ready.".into());
     }
     let native = Native(handle);
+    // The conversation can report a grant, never supply one. Keep all
+    // page data and field values off the progress channel.
+    let progress = |phase: &str| {
+        drop(app.emit_to(
+            "main",
+            "rich://vision-progress",
+            json!({
+                "thread":thread, "turn":turn, "phase":phase,
+            }),
+        ));
+    };
     if form {
         let proposal =
             offer.form.as_ref().filter(|f| f.matches(task)).ok_or(
@@ -203,6 +215,7 @@ fn run(
                 }
                 .into());
             }
+            progress("filling");
             for index in 0..2 {
                 if !current() {
                     return Err(if index == 0 {
@@ -233,7 +246,7 @@ fn run(
             Ok(Some(draft)) => {
                 job.keep_draft(state.reader.snapshot().ledger(), &draft)
                     .map_err(|e| e.0)?;
-                return Ok(draft);
+                return Ok(json!({"form":proposal,"kept":true,"detail":draft}));
             }
             Ok(None) => {}
             Err(reason) => {
@@ -243,7 +256,7 @@ fn run(
         }
         return job
             .form_complete(state.reader.snapshot().ledger())
-            .map(str::to_owned)
+            .map(|detail| json!({"form":proposal,"kept":false,"detail":detail}))
             .map_err(|e| e.0);
     }
     match unsafe { rv_destination(native.0) } {
@@ -296,7 +309,7 @@ fn run(
             _ => return Err(PROVIDER.into()),
         }
     };
-    let work = || -> Result<String, String> {
+    let work = || -> Result<Value, String> {
         let job = Job::register(&root, state.reader.snapshot().ledger(), &binding, turn)
             .map_err(|e| e.0)?;
         let point = provider.locate(task, &crop.png, (crop.width, crop.height), || {
@@ -341,12 +354,15 @@ fn run(
                 _=>STOPPED
             }.into());
         }
+        let site = review.site().to_owned();
+        progress("pointer");
         review
             .allow_once(
                 current,
                 &state.reader,
                 |x, y, live| checked(live, |c, p| take(unsafe { rv_read(native.0, x, y, c, p) })),
                 |s, live| {
+                    progress("writing");
                     CString::new(s).is_ok_and(|text| {
                         checked(live, |c, p| unsafe {
                             rv_create(native.0, token.as_ptr(), text.as_ptr(), c, p)
@@ -354,7 +370,13 @@ fn run(
                     })
                 },
             )
-            .map(|value| format!("Verified in one new, unsaved TextEdit draft.\n\n{value}"))
+            .map(|(value, read)| {
+                json!({
+                    "detail":value, "series":read.series, "period":read.period,
+                    "amount":read.amount, "displayed":read.displayed,
+                    "currency":read.currency, "site":site
+                })
+            })
             .map_err(|e| e.0)
     };
     work()
@@ -373,7 +395,7 @@ pub fn vision_chart(
     thread_id: String,
     turn_id: String,
     light: bool,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     if window.label() != "main" || turn_id.is_empty() {
         return Err(STOPPED.into());
     }
@@ -387,7 +409,7 @@ pub fn vision_form(
     thread_id: String,
     turn_id: String,
     light: bool,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     if window.label() != "main" || turn_id.is_empty() {
         return Err(STOPPED.into());
     }

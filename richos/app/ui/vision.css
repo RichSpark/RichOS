@@ -73,3 +73,43 @@
 
 .vision-result { white-space:pre-line; line-height:1.42; color:var(--ink); }
 .vision-result:empty,.vision-show[hidden] { display:none }
+
+/* Round 170, inside the app. Every color is one of the app's own tokens, so both themes follow the
+   app. Readable text is 16px or larger; Rich's own sentences (the lead of a card) are 18px. */
+.rv-card { margin: .5rem 0 1rem; padding: 14px 16px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--card); font-size: 1rem; line-height: 1.5; color: var(--ink); max-width: 720px; overflow-wrap: anywhere; }
+.rv-card > :last-child { margin-bottom: 0; }
+.rv-card p { margin: 0 0 .6rem; }
+.rv-kicker { display: flex; align-items: center; gap: 8px; color: var(--ink-soft); }
+.rv-kicker b { color: var(--ink); font-weight: 650; }
+.rv-mark { width: 20px; height: 20px; border-radius: 5px; flex: none; }
+.rv-lead { font-size: 1.125rem; font-weight: 650; line-height: 1.5; }
+.rv-body { display: flex; gap: 16px; align-items: flex-start; margin: 0 0 .7rem; }
+.rv-rows { margin: 0; display: grid; gap: 3px 0; min-width: 0; flex: 1; }
+.rv-rows > div { display: grid; grid-template-columns: 6.2rem 1fr; gap: 0 12px; }
+.rv-rows dt { color: var(--ink-soft); }
+.rv-rows dd { margin: 0; }
+.rv-fields { border-collapse: collapse; margin: 0 0 .7rem; width: 100%; }
+.rv-fields th, .rv-fields td { text-align: left; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line-strong); font-weight: 400; vertical-align: top; }
+.rv-fields tr:first-child th { color: var(--ink-soft); }
+.rv-fields tr:not(:first-child) th { font-weight: 650; }
+.rv-note { color: var(--ink); }
+.rv-foot, .rv-blocked { color: var(--ink-soft); }
+.rv-blocked { color: var(--attention); font-weight: 600; }
+.rv-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: .2rem 0 .6rem !important; }
+.rv-card .desk-btn { color: var(--ink); white-space: nowrap; }
+.rv-card .desk-btn--primary, .rv-card .desk-btn--primary:hover { background: var(--gold); border-color: var(--gold); color: var(--on-gold); font-weight: 650; }
+.rv-card .desk-btn--primary:focus-visible { outline-color: var(--ink); }
+.rv-card .desk-btn:disabled { opacity: 1; color: var(--ink-soft); background: none; border-style: dashed; border-color: var(--line-control); cursor: not-allowed; font-weight: 400; }
+.rv-card.rv-quiet { background: none; border-style: dashed; }
+.rv-card.rv-done { border-left: 3px solid var(--gold); }
+.rv-card.rv-warn { border-left: 3px solid var(--attention); }
+
+.vision-result { white-space:normal; overflow-wrap:anywhere; width:100%; min-width:0 }
+.vision-result .rv-sentence { font-size:1.125rem; margin:.5rem 0 }
+.vision-result .rv-fields { table-layout:fixed }
+.vision-result .rv-fields td,.vision-result .rv-lead { white-space:pre-line }
+.vision-result .rv-acts button[hidden],.vision-stop[hidden],.vision-open-draft[hidden] { display:none }
+@media (max-width:600px) {
+  .rv-rows > div { grid-template-columns:1fr }
+  .rv-fields th,.rv-fields td { padding-right:5px }
+}

@@ -403,6 +403,94 @@
   // status on the turn and only repaint its current, connected element.
   const tasks = new Map();
   let latestDraft;
+  // Progress carries no approval or page content. A late event cannot
+  // reopen a receipt or put the Stop control in a different conversation.
+  window.RichBridge?.listen?.("rich://vision-progress", ({payload}) => {
+    const task = tasks.get("ledger:" + payload.thread + ":" + payload.turn);
+    if (!task?.running) return;
+    task.phase = payload.phase;
+    if (!task.allowed) task.allowed = new Date().toLocaleTimeString([], {hour:"numeric",minute:"2-digit"});
+    task.paint?.deref()?.();
+  });
+
+  function card(parent, tone, kicker) {
+    const box = node(parent, "rv-card " + tone);
+    if (kicker) {
+      const head = node(box, "rv-kicker", "p");
+      const mark = node(head, "rv-mark", "img");
+      mark.src = "assets/app-icons/richvision-128.png";
+      mark.alt = "";
+      node(head, "", "b", "RichVision");
+      node(head, "", "span", " · " + kicker);
+    }
+    return box;
+  }
+
+  function facts(parent, rows) {
+    const body = node(parent, "rv-body");
+    const dl = node(body, "rv-rows", "dl");
+    for (const [key, value] of rows) {
+      const row = node(dl, "");
+      node(row, "", "dt", key);
+      node(row, "", "dd", value);
+    }
+  }
+
+  function resultCard(result, task, form, open, stop) {
+    result.textContent = "";
+    const read = task.read;
+    if (task.running) {
+      const phase = {
+        pointer:["has your pointer","Reading the chart. Move the mouse to take it back."],
+        writing:["let go","Your pointer is yours again. I’m checking the new TextEdit draft."],
+        filling:["is filling two fields","I’ll check each value before going on."]
+      }[task.phase] || ["is preparing", form ? "Choose the record and review both fields." : "Choose the chart and review what goes to Anthropic."];
+      const box = card(result, "", phase[0]);
+      node(box, "rv-lead", "p", task.status || phase[1]);
+      node(box, "rv-acts", "p").appendChild(stop);
+      node(box, "rv-foot", "p", "Esc interrupts. Press twice within one second to stop all visual work.");
+      return;
+    }
+    if (task.allowed) {
+      const grant = card(result, "rv-quiet");
+      node(grant, "rv-note", "p", "✓ You allowed this once at " + task.allowed +
+        (form ? ". Two fields, no button press." : ". One hover, no click."));
+    }
+    if (!read) {
+      if (!task.status) return;
+      const box = card(result, task.refusal ? "rv-warn" : "rv-quiet", task.refusal ? "stopped" : "");
+      node(box, "rv-lead", "p", task.status);
+      if (task.refusal) node(box, "rv-foot", "p", "Nothing continues by itself.");
+      return;
+    }
+    if (form) {
+      const box = card(result, read.kept ? "rv-quiet" : "rv-done", read.kept ? "kept as a draft here" : "checked both fields");
+      node(box, "rv-lead", "p", read.kept ? "Kept here. Nothing was typed into the form." : "Both values are in the form.");
+      const table = node(box, "rv-fields", "table");
+      const tr = node(table, "", "tr");
+      for (const h of ["Field",read.kept ? "Now" : "Was",read.kept ? "Draft" : "Is now","State"]) node(tr,"","th",h);
+      for (const field of read.form.fields) {
+        const row = node(table, "", "tr");
+        node(row,"","th",field.name);
+        node(row,"","td",field.from);
+        node(row,"","td",field.to);
+        node(row,"","td",read.kept ? "Draft only" : "Read back from the form");
+      }
+      node(box, "rv-foot", "p", read.kept ? "Only in RichOS · " + read.form.record : read.detail);
+      return;
+    }
+    const sentence = node(result, "rv-sentence", "p");
+    node(sentence,"","span",read.series + " · " + read.period + " is ");
+    node(sentence,"","strong",read.displayed);
+    node(sentence,"","span",". It’s in a new TextEdit draft.");
+    const box = card(result,"rv-done");
+    facts(box,[["Period",read.period],["Amount",read.amount],["Currency",read.currency || "Not shown"],
+      ["Source",read.site + " · " + read.series],["Checked","I checked the figure on the tooltip and read back the new draft."]]);
+    if (task === latestDraft) node(box, "rv-acts","p").appendChild(open);
+    node(box,"rv-foot","p","I didn’t edit any other document. The draft is unsaved. Keeping it is up to you.");
+    if (task.openNote) node(box,"rv-blocked","p",task.openNote);
+  }
+
   function restore(thread, rows) {
     for (const row of rows) {
       if (!row.chartTurn || row.turnRef !== "ledger:" + thread + ":" + row.chartTurn) continue;
@@ -428,9 +516,9 @@
     button.type = "button";
     const result = node(lane, "vision-result", "div");
     result.setAttribute("role", "status");
-    const open = node(lane, "vision-show vision-open-draft", "button", "Open draft");
+    const open = node(lane, "desk-btn desk-btn--primary vision-open-draft", "button", "Open draft");
     open.type = "button";
-    const stop = node(lane, "vision-show vision-stop", "button", "Stop");
+    const stop = node(lane, "desk-btn vision-stop", "button", "Stop");
     stop.type = "button";
     stop.onclick = async () => {
       if (!task.running) return;
@@ -441,7 +529,7 @@
       }
     };
     function paint() {
-      result.textContent = (task.status || "") + (task.openNote || "");
+      resultCard(result, task, form, open, stop);
       stop.hidden = !task.running;
       button.hidden = !!task.running || !!task.complete || !!task.registered;
       button.disabled = !!task.running;
@@ -465,13 +553,13 @@
       if (task.running || task.complete || task.registered) return;
       // A fresh selection supersedes a preflight refusal or cancellation.
       // Never leave "No chart shared" visible after a subsequent Send.
-      task.status = "RichVision · Esc interrupts. Press twice within one second to stop all visual work.";
+      task.allowed = task.phase = task.read = task.status = null;
       task.refusal = false;
       task.running = true;
       paint();
       try {
         const light = document.documentElement?.dataset.theme === "light";
-        task.status = form
+        task.read = form
           ? await window.RichBridge.invoke("vision_form", { threadId, turnId, light })
           : await window.RichBridge.invoke("vision_chart", { threadId, turnId, light });
         task.complete = true;

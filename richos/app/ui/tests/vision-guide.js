@@ -3,7 +3,17 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
 const fake = {};
-vm.runInNewContext(fs.readFileSync(require("node:path").join(__dirname,"../vision-guide.js"), "utf8"), { window: fake, document: { createElement: () => ({setAttribute() {}}) } });
+function element() {
+  const children = [];
+  let text = "";
+  return {
+    setAttribute() {},
+    appendChild(n) { children.push(n); return n; },
+    set textContent(s) { children.length = 0; text = s; },
+    get textContent() { return text + children.map(n => n.textContent).join(""); }
+  };
+}
+vm.runInNewContext(fs.readFileSync(require("node:path").join(__dirname,"../vision-guide.js"), "utf8"), { window: fake, document: { createElement: element } });
 const { place, find, position } = fake.RichVisionGuide;
 function box(left, top, width, height) {
   return { left, top, width, height, right: left + width, bottom: top + height };
@@ -39,7 +49,7 @@ async function main() {
     assert.equal(next["Open draft"].hidden, true);
     fake.RichVisionGuide.restore("thread", [{ chartTurn:"offer", turnRef:"ledger:thread:offer",
       state:"interrupted", detail:"Generic recovery" }]);
-    assert.equal(next[""].textContent, "Stopped");
+    assert.match(next[""].textContent, /Stopped.*Nothing continues/);
     assert.equal(next["Choose chart"].hidden, true);
   });
   await run.check("a refused reveal keeps the receipt and retries only Open draft", async () => {
@@ -47,7 +57,7 @@ async function main() {
     let raised = false;
     fake.RichBridge = { async invoke(name) {
       calls.push(name);
-      return name === "vision_chart" ? "Verified" : raised;
+      return name === "vision_chart" ? {series:"North",period:"Q4",amount:"25",displayed:"USD 25",currency:"USD",site:"sales.example.org"} : raised;
     }};
     function render(turnId) {
       const nodes = {};
@@ -61,10 +71,11 @@ async function main() {
     const next = render("draft1");
     assert.equal(next["Open draft"].hidden, false);
     assert.equal(next["Open draft"].disabled, false);
-    assert.match(next[""].textContent, /^Verified.*bring that draft forward/s);
+    assert.match(next[""].textContent, /North.*USD 25.*bring that draft forward/s);
     raised = true;
     await next["Open draft"].onclick();
-    assert.equal(next[""].textContent, "Verified");
+    assert.match(next[""].textContent, /PeriodQ4Amount25CurrencyUSDSource.*sales.example.org/);
+    assert.doesNotMatch(next[""].textContent, /bring that draft forward/);
     assert.deepEqual(calls, ["vision_chart","vision_open_draft","vision_open_draft"]);
     const latest = render("draft2");
     await latest["Choose chart"].onclick();
