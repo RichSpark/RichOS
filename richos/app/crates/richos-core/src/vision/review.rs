@@ -106,9 +106,16 @@ impl Review {
             if !live() {
                 return Err(stopped());
             }
+            let value = if r.currency.is_empty() {
+                r.amount
+            } else if !r.currency.chars().all(char::is_alphabetic) {
+                format!("{}{}", r.currency, r.amount)
+            } else {
+                format!("{} {}", r.currency, r.amount)
+            };
             let text = format!(
-                "{} · {} · {} {}\nFrom {}",
-                r.series, r.period, r.currency, r.amount, self.site
+                "{} · {} · {}\nFrom {}",
+                r.series, r.period, value, self.site
             );
             // The assignment detail is capped at 160 characters. Never
             // write a value whose source would be lost from the receipt.

@@ -101,6 +101,11 @@ int rv_destination(void *ctx) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
         if (!job.control.live) return -1;
+        if (![NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.TextEdit"].count) {
+            [job.panel progress:@"Starting TextEdit in the background"
+                text:@"No document until you approve the chart. Esc to interrupt"];
+        }
+        if (!job.control.live) return -1;
         job.draft = [RVDraft prepare];
         if (!job.draft) return 0;
         BOOL (^live)(void) = ^BOOL { return job.control.live; };
