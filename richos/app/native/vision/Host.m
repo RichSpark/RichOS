@@ -238,7 +238,7 @@ int rv_form_review(void *ctx, const char *proposal, RVLive live, void *caller) {
     }
 }
 
-bool rv_enter_field(void *ctx, uint32_t index, RVLive live, void *caller) {
+int rv_enter_field(void *ctx, uint32_t index, RVLive live, void *caller) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
         return [job.form enter:index using:job.control point:^(CGRect rect) {

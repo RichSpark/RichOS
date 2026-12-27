@@ -16,7 +16,7 @@ type Check = extern "C" fn(Handle) -> bool;
 extern "C" {
     fn rv_begin(company: *const c_char, task: *const c_char, screen: bool) -> Handle;
     fn rv_form_review(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> i32;
-    fn rv_enter_field(job: Handle, index: u32, check: Check, data: Handle) -> bool;
+    fn rv_enter_field(job: Handle, index: u32, check: Check, data: Handle) -> i32;
     fn rv_stop() -> bool;
     fn rv_end(job: Handle);
     fn rv_live(job: Handle) -> bool;
@@ -181,9 +181,14 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
                 let verified = checked(&current, |c, p| unsafe {
                     rv_enter_field(native.0, index as u32, c, p)
                 });
-                if !verified {
-                    return Err(if index==0 {"Check the first field. I couldn’t verify its new value. I didn’t touch the second."}
-                        else {"I verified the first field. Check the second before continuing."}.into());
+                // RVEntry reports whether the paired insertion was dispatched.
+                match (verified, index) {
+                    (1, _) => {}
+                    (2, 0) => return Err("I verified the first change. The second field changed on the page, so I left it alone.".into()),
+                    (0, 0) => return Err("I stopped before entering either value. Check the record before trying again.".into()),
+                    (0, _) => return Err("I verified the first change and stopped before entering the second.".into()),
+                    (_, 0) => return Err("Check the first field. I couldn’t verify its new value. I didn’t touch the second.".into()),
+                    _ => return Err("I verified the first field. Check the second before continuing.".into()),
                 }
             }
             Ok(None)

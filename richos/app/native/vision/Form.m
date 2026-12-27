@@ -27,7 +27,7 @@ static BOOL inside(id element, CGRect region) {
     NSUInteger _attempts;
 }
 
-- (NSArray *)resolve:(NSUInteger)completed {
+- (NSArray *)resolve:(NSUInteger)completed checking:(NSUInteger)count {
     if (![self->_target current] ||
         NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _target.pid) return nil;
     NSMutableArray *stack = [NSMutableArray arrayWithObject:_target.web];
@@ -77,7 +77,7 @@ static BOOL inside(id element, CGRect region) {
     for (NSDictionary *field in _fields) {
         id element = matches[field[@"name"]];
         NSString *expected = field[result.count < completed ? @"to" : @"from"];
-        if (![attr(element,kAXValueAttribute) isEqual:expected]) return nil;
+        if (result.count < count && ![attr(element,kAXValueAttribute) isEqual:expected]) return nil;
         [result addObject:element];
     }
     [result addObject:heading];
@@ -92,22 +92,23 @@ static BOOL inside(id element, CGRect region) {
     if (!target || form->_fields.count != 2 || !form->_record.length) return nil;
     for (NSDictionary *field in form->_fields)
         if ([field[@"to"] length] > 20) return nil;
-    form->_bound = [form resolve:0];
+    form->_bound = [form resolve:0 checking:2];
     return form->_bound ? form : nil;
 }
 
 - (BOOL)currentAfter:(NSUInteger)completed {
-    return [_bound isEqual:[self resolve:completed]];
+    return [_bound isEqual:[self resolve:completed checking:2]];
 }
 
-- (BOOL)enter:(NSUInteger)index using:(RVControl *)control point:(void (^)(CGRect))point live:(BOOL (^)(void))live {
+- (RVEntry)enter:(NSUInteger)index using:(RVControl *)control point:(void (^)(CGRect))point live:(BOOL (^)(void))live {
     if (!live || index >= 2 || index != _attempts || !live()) {
         fprintf(stderr,"[richvision] field %lu inactive before check\n",index);
-        return NO;
+        return RVNotEntered;
     }
+    double started = NSProcessInfo.processInfo.systemUptime;
     if (![self currentAfter:index]) {
         fprintf(stderr,"[richvision] field %lu lost original controls\n",index);
-        return NO;
+        return RVNotEntered;
     }
     id field = _bound[index];
     AXUIElementRef element = (__bridge AXUIElementRef)field;
@@ -117,40 +118,51 @@ static BOOL inside(id element, CGRect region) {
     // editing it. On a focused input it can emit a save for an empty
     // field before inserting the new value. Replace the exact selection
     // once instead. Focus and selection can themselves run page scripts.
-    if (!live() || AXUIElementSetAttributeValue(element,kAXFocusedAttribute,kCFBooleanTrue)) return NO;
+    if (!live() || AXUIElementSetAttributeValue(element,kAXFocusedAttribute,kCFBooleanTrue)) return RVNotEntered;
     double until = NSProcessInfo.processInfo.systemUptime + .3;
     while (![attr(field,kAXFocusedAttribute) isEqual:@YES]) {
-        if (!live() || NSProcessInfo.processInfo.systemUptime > until) return NO;
+        if (!live() || NSProcessInfo.processInfo.systemUptime > until) return RVNotEntered;
         usleep(10000);
     }
     CFRange range = CFRangeMake(0,old.length);
     id selection = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType,&range));
     if (!selection || ![self currentAfter:index] || !live() ||
-        AXUIElementSetAttributeValue(element,kAXSelectedTextRangeAttribute,(__bridge CFTypeRef)selection)) return NO;
+        AXUIElementSetAttributeValue(element,kAXSelectedTextRangeAttribute,(__bridge CFTypeRef)selection)) return RVNotEntered;
     until = NSProcessInfo.processInfo.systemUptime + .3;
     while (![attr(field,kAXSelectedTextAttribute) isEqual:old]) {
-        if (!live() || NSProcessInfo.processInfo.systemUptime > until) return NO;
+        if (!live() || NSProcessInfo.processInfo.systemUptime > until) return RVNotEntered;
         usleep(10000);
     }
     CGRect rect = bounds(field);
-    if (!CGRectContainsRect(_target.region,rect) || CGRectIsEmpty(rect)) return NO;
+    if (!CGRectContainsRect(_target.region,rect) || CGRectIsEmpty(rect)) return RVNotEntered;
     point(rect);
     _attempts++;
     if (![control replaceSelection:value process:_target.pid verified:^BOOL {
-        return live() && [self currentAfter:index] && CGRectEqualToRect(bounds(field),rect) &&
+        return [self currentAfter:index] && live() && CGRectEqualToRect(bounds(field),rect) &&
             [attr(field,kAXFocusedAttribute) isEqual:@YES] &&
-            [attr(field,kAXSelectedTextAttribute) isEqual:old] && live();
-    }]) return NO;
+            [attr(field,kAXSelectedTextAttribute) isEqual:old];
+    }]) {
+        fprintf(stderr,"[richvision] field %lu stopped before insertion, armed=%d after %.3fs\n",
+            index,control.readyForEntry,NSProcessInfo.processInfo.systemUptime-started);
+        return RVNotEntered;
+    }
     // Wait only for the acknowledged change. A third value, focus loss,
     // rebinding or takeover ends the operation without trying the input again.
     until = NSProcessInfo.processInfo.systemUptime + .5;
     while (live() && NSProcessInfo.processInfo.systemUptime < until) {
         NSString *seen = attr(field,kAXValueAttribute);
-        if ([seen isEqual:value]) return [self currentAfter:index+1] && live();
+        if ([seen isEqual:value]) {
+            // The page may update a later field as soon as the first saves.
+            // Verify the edited value independently, then stop on conflict.
+            if (![_bound isEqual:[self resolve:index+1 checking:index+1]] || !live()) return RVUnconfirmed;
+            if (index == 0 && ![attr(_bound[1],kAXValueAttribute) isEqual:_fields[1][@"from"]])
+                return RVConflict;
+            return RVEntered;
+        }
         if (![seen isEqual:old] || ![attr(field,kAXFocusedAttribute) isEqual:@YES]) break;
         usleep(10000);
     }
     fprintf(stderr,"[richvision] field %lu unconfirmed after insertion\n",index);
-    return NO;
+    return RVUnconfirmed;
 }
 @end
