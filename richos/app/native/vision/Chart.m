@@ -209,7 +209,8 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *
 
 // Never OCR or share the composited sample. It exists only to reject
 // covering windows and system overlays before accepting the window crop.
-- (NSBitmapImageRep *)visible:(CGPoint)point control:(RVControl *)control {
+- (NSBitmapImageRep *)visible:(CGPoint)point control:(RVControl *)control
+                       after:(NSData *)before {
     if (!_current() || !control.live || ![self foreground:point]) return nil;
     SCShareableContent *list = sources();
     SCWindow *window = nil;
@@ -227,6 +228,23 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *
     CGRect rect = CGRectOffset(_region,-window.frame.origin.x,-window.frame.origin.y);
     NSBitmapImageRep *image = capture(filter,rect,YES);
     if (!image || !control.live || !_current()) return nil;
+    if (before) {
+        // A tooltip can fade in. Wait for two identical changed window
+        // frames before comparing the visible screen. Never move again.
+        NSData *last = pixels(image);
+        double deadline = NSProcessInfo.processInfo.systemUptime + 1.5;
+        for (;;) {
+            usleep(60000);
+            if (!last || !control.live || !_current() || ![self foreground:point] ||
+                NSProcessInfo.processInfo.systemUptime >= deadline) return nil;
+            image = capture(filter,rect,YES);
+            NSData *next = pixels(image);
+            if (!next || !control.live || !_current() ||
+                NSProcessInfo.processInfo.systemUptime >= deadline) return nil;
+            if ([last isEqual:next] && ![next isEqual:before]) break;
+            last = next;
+        }
+    }
     SCContentFilter *screen = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
     CGRect local = CGRectOffset(_region,-display.frame.origin.x,-display.frame.origin.y);
     NSData *shown = pixels(capture(screen,local,NO));
@@ -237,21 +255,20 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *
 - (NSArray<NSString *> *)readAt:(CGPoint)pixel using:(RVControl *)control sampled:(void (^)(CGPoint))sampled {
     CGPoint point = CGPointMake(_region.origin.x+pixel.x, _region.origin.y+pixel.y);
     if (!_labels || !CGRectContainsPoint(_region, point)) return nil;
-    NSBitmapImageRep *check = [self visible:point control:control];
-    if (!check || ![pixels(check) isEqual:pixels(_selection)] || !_current() ||
+    NSData *before = pixels([self visible:point control:control after:nil]);
+    if (!before || ![before isEqual:pixels(_selection)] || !_current() ||
         ![control hover:point inRegion:_region]) return nil;
-    for (int i = 0; i < 4; ++i) {
-        usleep(80000);
-        NSBitmapImageRep *tip = [self visible:point control:control];
-        if (!tip) return nil;
-        if ([pixels(check) isEqual:pixels(tip)]) continue;
-        if (![control releasePointer]) return nil;
-        // No overlay can enter the selected pixels or block the hit test.
-        // The pointer is free already, even if recognition takes time.
-        sampled(point);
-        NSArray *labels = recognize(tip,&_baseline);
-        return control.live && _current() ? labels : nil;
-    }
-    return nil;
+    double start = NSProcessInfo.processInfo.systemUptime;
+    NSBitmapImageRep *tip = [self visible:point control:control after:before];
+    BOOL released = tip && [control releasePointer];
+    fprintf(stderr,"[richvision] hover delivered once, sample %s after %.3fs\n",
+        released ? "ready" : "unavailable",NSProcessInfo.processInfo.systemUptime-start);
+    if (!released) return nil;
+    // No overlay can enter the selected pixels or block the hit test.
+    // The pointer is free already, even if recognition takes time.
+    sampled(point);
+    NSArray *labels = recognize(tip,&_baseline);
+    if (!labels) fprintf(stderr,"[richvision] tooltip recognition inconclusive\n");
+    return control.live && _current() ? labels : nil;
 }
 @end
