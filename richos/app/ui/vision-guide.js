@@ -481,11 +481,12 @@
       return;
     }
     const sentence = node(result, "rv-sentence", "p");
-    node(sentence,"","span",read.series + " · " + read.period + " is ");
+    node(sentence,"","span",read.series + " for " + read.period + ": ");
     node(sentence,"","strong",read.displayed);
     node(sentence,"","span",". It’s in a new TextEdit draft.");
     const box = card(result,"rv-done");
-    facts(box,[["Period",read.period],["Amount",read.amount],["Currency",read.currency || "Not shown"],
+    facts(box,[["Period",read.period],["Amount",read.amount],
+      ...(read.currency ? [["Currency",read.currency]] : []),
       ["Source",read.site + " · " + read.series],["Checked","I checked the figure on the tooltip and read back the new draft."]]);
     if (task === latestDraft) node(box, "rv-acts","p").appendChild(open);
     node(box,"rv-foot","p","I didn’t edit any other document. The draft is unsaved. Keeping it is up to you.");

@@ -77,10 +77,14 @@ async function main() {
     assert.match(next[""].textContent, /PeriodQ4Amount25CurrencyUSDSource.*sales.example.org/);
     assert.doesNotMatch(next[""].textContent, /bring that draft forward/);
     assert.deepEqual(calls, ["vision_chart","vision_open_draft","vision_open_draft"]);
+    fake.RichBridge.invoke = async () => ({series:"Acquisitions by year",period:"2013",
+      amount:"25",displayed:"25",currency:"",site:"sales.example.org"});
     const latest = render("draft2");
     await latest["Choose chart"].onclick();
     assert.equal(next["Open draft"].hidden, true);
     assert.equal(latest["Open draft"].hidden, false);
+    assert.match(latest[""].textContent, /Acquisitions by year for 2013: 25\./);
+    assert.doesNotMatch(latest[""].textContent, /Currency|Not shown/);
   });
   await run.check("only offer Learn spelling corrections when RichScribe draws it", async () => {
     for (const enabled of [false,true]) {

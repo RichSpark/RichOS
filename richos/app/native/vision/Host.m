@@ -166,7 +166,7 @@ char *rv_select(void *ctx, RVLive live, void *caller) {
             card.rows = @[@[@"Company",card.company],@[@"Where",source(job)],@[@"Request",job.task],@[@"Goes to",@"Anthropic"]];
             card.foot = @"Only if you choose Allow once, I’ll share the same area with its tooltip. Nothing else on the page goes to Anthropic.";
             NSString *message = first ?
-                @"Your request and the selected chart go to Anthropic. The pictures, text and result can remain in provider records and the Mac session transcript. No other windows or tabs are shared." :
+                @"Your message and this chart go to Anthropic. Anthropic can keep them in its records. Your message stays in this Mac’s session transcript. No other windows or tabs are shared." :
                 @"This chart and your request go to Anthropic.";
             response = [job.panel ask:@"Share this chart?" text:message preview:data
                   buttons:@[@"Send",@"Cancel"] while:check];

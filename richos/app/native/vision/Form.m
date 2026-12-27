@@ -67,8 +67,11 @@ static BOOL inside(id element, CGRect region) {
             NSString *label = attr(element,kAXTitleAttribute);
             if (!label.length) label = attr(element,kAXDescriptionAttribute);
             if (!_bound && inside(element,_target.region) && label.length && label.length <= 64 &&
-                ![label isEqual:_fields[0][@"name"]] && ![label isEqual:_fields[1][@"name"]] && other.count < 3)
-                [other addObject:@[label,@"Unchanged",@"Left as it is"]];
+                ![label isEqual:_fields[0][@"name"]] && ![label isEqual:_fields[1][@"name"]] && other.count < 3) {
+                NSString *value = attr(element,kAXValueAttribute);
+                if ([value isKindOfClass:NSString.class] && value.length && value.length <= 80)
+                    [other addObject:@[label,value,@"Left as it is"]];
+            }
             for (NSDictionary *field in _fields) {
                 if (![label isEqual:field[@"name"]]) continue;
                 Boolean writable = false;

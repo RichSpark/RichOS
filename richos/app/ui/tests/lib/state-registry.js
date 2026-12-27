@@ -97,7 +97,7 @@ module.exports = [
   {"s": "On this capture ·", "c": "INFORMATIONAL", "why": "Times the sent capture."},
   {"s": "RichGlance could not open.", "c": "ACTIONABLE", "why": "The same button can start RichGlance again.", "control": ".vision-copy button", "fixture": null},
   {"s": "Two places match. Which one did you mean?", "c": "ACTIONABLE", "why": "The numbered buttons resolve the ambiguity.", "control": ".vision-copy p button", "fixture": null},
-  {"s":"They and what Rich reads from them can stay in its records and this Mac’s session transcript. This gives no control of your Mac.","c":"INFORMATIONAL","why":"Describes retention before the person sends the selected picture."},
+  {"s":"Anthropic can keep them in its records. They also stay in this Mac’s session transcript. This gives no control of your Mac.","c":"INFORMATIONAL","why":"Describes retention before the person sends the selected picture."},
   {"s":"Send shares your message and pictures with","c":"ACTIONABLE","why":"The composer shows the recipient before Send beside each staged picture’s preview and removal actions.","control":".vision-inspect","fixture":null},
   {"s":"couldn’t be previewed. Remove it and attach a fresh picture.","c":"ACTIONABLE","why":"The picture remains on this draft, with a button to remove it.","control":".attach-remove","fixture":null},
   {"s":"Capture a window…","c":"CONTROL","why":"Opens the ordinary RichGlance picker after a press in the answer."},
