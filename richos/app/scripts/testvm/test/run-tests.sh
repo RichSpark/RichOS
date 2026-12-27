@@ -2131,6 +2131,10 @@ t "richfiles-sort-menu: the sort menu's six fields with Date created under Date 
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/richfiles-sort-menu.test.py" >"$TMP/richfiles-sort-menu.log" 2>&1; ok $? "$(cat "$TMP/richfiles-sort-menu.log")"
 t_done
 
+t "richfiles-list-scroll: a pane filled with the folder's files in order passes; an empty pane, a hole between columns, a missing file and an end without the last file fail"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/richfiles-list-scroll.test.py" >"$TMP/richfiles-list-scroll.log" 2>&1; ok $? "$(cat "$TMP/richfiles-list-scroll.log")"
+t_done
+
 t "richdesktop-walk: windows land on the canvas where RichDesktop draws them, a computed sweep touches exactly the two members it names, a wholly covered member is refused"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/richdesktop-walk.test.py" >"$TMP/richdesktop-walk.log" 2>&1; ok $? "$(cat "$TMP/richdesktop-walk.log")"
 t_done

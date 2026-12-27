@@ -1130,6 +1130,7 @@ struct BrowserView: View {
                                          scrolled: { quickInfo.hide() }))
         }
         .onPreferenceChange(ListOffsetKey.self) { offset in
+            guard let offset else { return }
             // Building a column never moves the stack, so this settles at once.
             let step = ListColumnLayout.step(scrolledBy: -offset)
             if listScrollStep != step { listScrollStep = step }
@@ -2506,9 +2507,12 @@ private struct FileColumnFrameKey: PreferenceKey {
 }
 
 /// The List view's stack, measured from the item pane's leading edge: minus how far it is scrolled.
+/// SwiftUI also combines it with the views around the stack (the scroll bar bridge behind it), which report
+/// nothing, so nothing is nil and never replaces the measured edge. As a 0 it did, and the List only ever
+/// drew the columns of an unscrolled one (2026-12-27).
 private struct ListOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+    static var defaultValue: CGFloat?
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
 }
 
 private struct RowFramesKey: PreferenceKey {

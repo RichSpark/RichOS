@@ -525,9 +525,13 @@ final class BrowserTabStripLayout: ObservableObject {
             cl = lo
             cr = min(hi, cr - (scroll - target))
         }
-        clipLeading = instant ? cl : step(clipLeading, cl, 60)
-        clipTrailing = instant ? cr : step(clipTrailing, cr, 60)
-        if !overflow { clipLeading = 0; clipTrailing = V + 400 }
+        if overflow {
+            clipLeading = instant ? cl : step(clipLeading, cl, 60)
+            clipTrailing = instant ? cr : step(clipTrailing, cr, 60)
+        } else {
+            // Nothing is cut while the tabs fit. Not eased: easing toward an end these replace never comes to rest.
+            clipLeading = 0; clipTrailing = V + 400
+        }
         visible = (lo, hi)
 
         // 3. Draw.
