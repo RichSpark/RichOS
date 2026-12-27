@@ -1,4 +1,4 @@
-//! One durable chart assignment per original user turn. No background worker,
+//! One durable visual assignment per original user turn. No background worker,
 //! replay of input or deserializable permission. Only the host keeps the Job.
 use super::{
     Assignment, AssignmentError as Error, AssignmentKind, AssignmentState as State, Registration,
@@ -10,7 +10,14 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-pub(super) const PREFIX: &str = "chart-draft-";
+const FORM: &str = "form-edit-";
+const FIRST: &str =
+    "The first field may have changed. Check it before continuing. I didn’t touch the second.";
+const SECOND: &str = "I verified the first change. Check the second field before continuing.";
+pub(super) fn reserved(id: &str) -> bool {
+    id.starts_with(PREFIX) || id.starts_with(FORM)
+}
+const PREFIX: &str = "chart-draft-";
 const UNAVAILABLE: &str = "This chart request is no longer current.";
 const MOVING: &str = "The pointer may have moved. No draft was started.";
 const CREATING: &str = "A new document may already exist. Check TextEdit before trying again.";
@@ -21,12 +28,14 @@ pub struct Job {
     turn: String,
     id: String,
     digest: String,
+    prefix: &'static str,
 }
 
 pub(crate) fn owns(record: &Assignment) -> bool {
     record
         .obligation_id
         .strip_prefix(PREFIX)
+        .or_else(|| record.obligation_id.strip_prefix(FORM))
         .is_some_and(|turn| {
             !turn.is_empty()
                 && record.instruction_ledger_ref == format!("ledger:{}:{}", record.thread_id, turn)
@@ -34,11 +43,24 @@ pub(crate) fn owns(record: &Assignment) -> bool {
 }
 
 pub fn turn(record: &Assignment) -> Option<&str> {
-    if !owns(record) { return None; }
-    record.obligation_id.strip_prefix(PREFIX)
+    if !owns(record) {
+        return None;
+    }
+    record
+        .obligation_id
+        .strip_prefix(PREFIX)
+        .or_else(|| record.obligation_id.strip_prefix(FORM))
 }
 
-pub(super) fn interruption(state: State) -> &'static str {
+pub(super) fn interruption(row: &Assignment) -> &'static str {
+    let state = row.state;
+    if row.obligation_id.starts_with(FORM) {
+        return match state {
+            State::Preparing => FIRST,
+            State::Running => SECOND,
+            _ => "Stopped before entering either value.",
+        };
+    }
     match state {
         State::Running => CREATING,
         State::Preparing => MOVING,
@@ -50,7 +72,7 @@ pub(super) fn interruption(state: State) -> &'static str {
 // that owner is gone. Preserve the last possible effect, never recreate it.
 fn close(row: &mut Assignment) {
     if owns(row) && row.state.is_open() {
-        row.detail = interruption(row.state).into();
+        row.detail = interruption(row).into();
         row.state = State::Interrupted;
         row.updated_at_ms = super::now_ms();
     }
@@ -78,6 +100,25 @@ impl Job {
         binding: &ThreadBinding,
         turn: &str,
     ) -> Result<Self, Error> {
+        Self::register_task(state, ledger, binding, turn, PREFIX)
+    }
+
+    pub fn register_form(
+        state: &Path,
+        ledger: &Ledger,
+        binding: &ThreadBinding,
+        turn: &str,
+    ) -> Result<Self, Error> {
+        Self::register_task(state, ledger, binding, turn, FORM)
+    }
+
+    fn register_task(
+        state: &Path,
+        ledger: &Ledger,
+        binding: &ThreadBinding,
+        turn: &str,
+        prefix: &'static str,
+    ) -> Result<Self, Error> {
         let entity = binding.entity_id().to_string();
         let thread = binding.thread_id();
         let original = ledger
@@ -91,7 +132,10 @@ impl Job {
                     && t.superseded_by.is_none()
                     && t.stop_requested_at.is_none()
                     && matches!(t.source, Source::Text | Source::Jam)
-                    && matches!(t.state, TurnState::Received | TurnState::InFlight | TurnState::Completed)
+                    && matches!(
+                        t.state,
+                        TurnState::Received | TurnState::InFlight | TurnState::Completed
+                    )
             })
             .ok_or_else(|| Error(UNAVAILABLE.into()))?;
         let reference = format!("ledger:{thread}:{turn}");
@@ -113,10 +157,15 @@ impl Job {
             &Registration {
                 entity_id: entity,
                 thread_id: thread.into(),
-                obligation_id: format!("{PREFIX}{turn}"),
+                obligation_id: format!("{prefix}{turn}"),
                 instruction_ledger_ref: reference,
                 instruction_sha256: digest.clone(),
-                title: "Read the selected chart into a new TextEdit draft".into(),
+                title: if prefix == FORM {
+                    "Update two address fields"
+                } else {
+                    "Read the selected chart into a new TextEdit draft"
+                }
+                .into(),
                 repositories: vec![],
                 needs_screen: true,
             },
@@ -128,6 +177,7 @@ impl Job {
             turn: turn.into(),
             id: receipt.id,
             digest,
+            prefix,
         })
     }
 
@@ -140,7 +190,7 @@ impl Job {
         record.id == self.id
             && record.entity_id == self.binding.entity_id().as_str()
             && record.thread_id == thread
-            && record.obligation_id == format!("{PREFIX}{}", self.turn)
+            && record.obligation_id == format!("{}{}", self.prefix, self.turn)
             && record.instruction_ledger_ref == format!("ledger:{thread}:{}", self.turn)
             && record.instruction_sha256 == self.digest
             && record.user_stop_requested_at_ms.is_none()
@@ -208,6 +258,44 @@ impl Job {
         )
         .map(|_| ())
     }
+    pub fn form_review(&self, ledger: &Ledger) -> Result<(), Error> {
+        if self.prefix != FORM {
+            return Err(Error(UNAVAILABLE.into()));
+        }
+        self.transition(
+            ledger,
+            State::Registered,
+            State::Blocked,
+            "Waiting for review of two address fields.",
+        )
+    }
+
+    pub fn before_field(&self, ledger: &Ledger, index: usize) -> Result<(), Error> {
+        match (self.prefix, index) {
+            (FORM, 0) => self.transition(ledger, State::Blocked, State::Preparing, FIRST),
+            (FORM, 1) => self.transition(ledger, State::Preparing, State::Running, SECOND),
+            _ => Err(Error(UNAVAILABLE.into())),
+        }
+    }
+
+    pub fn keep_draft(self, ledger:&Ledger, text:&str) -> Result<(), Error> {
+        if self.prefix != FORM {return Err(Error(UNAVAILABLE.into()));}
+        let detail = text.replace('\n', " · ");
+        let status = if detail.chars().count()<=160 { detail.as_str() } else {
+            "Draft in this conversation only. I didn’t enter either value."
+        };
+        self.transition(ledger,State::Blocked,State::Settled,status)
+    }
+
+    pub fn form_complete(self, ledger: &Ledger) -> Result<&'static str, Error> {
+        if self.prefix != FORM {
+            return Err(Error(UNAVAILABLE.into()));
+        }
+        let detail="I checked both new values on the page. I didn’t press Save or Submit. The site may have saved them automatically.";
+        self.verified(ledger, detail)?;
+        Ok(detail)
+    }
+
     pub(crate) fn ready(&self, ledger: &Ledger) -> Result<(), Error> {
         self.transition(
             ledger,
@@ -301,8 +389,24 @@ mod tests {
         let id = job.id().to_owned();
         job.interrupted().unwrap();
         let stopped = super::super::read(&state, "company", &thread, &id).unwrap();
-        assert_eq!(stopped.detail, interruption(State::Blocked));
+        assert_eq!(stopped.detail, interruption(&stopped));
         assert!(Job::register(&state, &ledger, &b, &third).is_err());
+        let edit = ledger
+            .record_prompt_received(&b, "Update both address fields", Source::Text)
+            .unwrap();
+        let job = Job::register_form(&state, &ledger, &b, &edit).unwrap();
+        assert!(Job::register(&state, &ledger, &b, &edit).is_err());
+        assert!(job.before_field(&ledger, 0).is_err());
+        job.form_review(&ledger).unwrap();
+        assert!(job.before_field(&ledger, 1).is_err());
+        job.before_field(&ledger, 0).unwrap();
+        assert!(job.before_field(&ledger, 0).is_err());
+        let id = job.id().to_owned();
+        job.interrupted().unwrap();
+        let partial = super::super::read(&state, "company", &thread, &id).unwrap();
+        assert_eq!(partial.detail, FIRST);
+        assert_eq!(super::turn(&partial), Some(edit.as_str()));
+        assert!(Job::register_form(&state, &ledger, &b, &edit).is_err());
         drop(ledger);
         std::fs::remove_dir_all(root).unwrap();
     }

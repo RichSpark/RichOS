@@ -560,7 +560,7 @@ pub fn register_kind(
     request: &Registration,
     kind: AssignmentKind,
 ) -> Result<Receipt, AssignmentError> {
-    if request.obligation_id.starts_with(chart::PREFIX) {
+    if chart::reserved(&request.obligation_id) {
         return Err(AssignmentError("That assignment identity is reserved for the Mac host.".into()));
     }
     let _lock = lock_updates(state, &request.entity_id, &request.thread_id)?;
@@ -795,7 +795,7 @@ fn lock_updates(_state: &Path, _entity: &str, _thread: &str) -> Result<std::sync
 
 /// Reuse the assignment attached to a ready obligation on every notice or restart.
 pub fn register_waiting(state: &Path, request: &Registration) -> Result<Receipt, AssignmentError> {
-    if request.obligation_id.starts_with(chart::PREFIX) {
+    if chart::reserved(&request.obligation_id) {
         return Err(AssignmentError("That assignment identity is reserved for the Mac host.".into()));
     }
     let _lock = lock_updates(state, &request.entity_id, &request.thread_id)?;
@@ -833,7 +833,7 @@ pub fn record_user_stop(state: &Path, entity: &str, thread: &str, id: &str) -> R
         if chart::owns(record) && !record.state.is_open() {return;}
         let at=*record.user_stop_requested_at_ms.get_or_insert_with(crate::util::now_millis);
         if chart::owns(record) {
-            record.detail=chart::interruption(record.state).into();
+            record.detail=chart::interruption(record).into();
         } else {
             record.detail="Stop requested by the user.".into();
         }

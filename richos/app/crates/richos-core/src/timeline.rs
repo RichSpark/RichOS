@@ -1944,6 +1944,7 @@ pub(crate) fn activity_item(
         match row.tool_call_id.as_ref().and_then(|id| tool_names.get(id)).map(String::as_str) {
             Some(crate::control_guide::QUALIFIED) => row.payload.as_ref().and_then(crate::control_guide::target),
             Some(crate::control_guide::MARK_QUALIFIED) => row.payload.as_ref().and_then(crate::control_guide::mark_target),
+            Some(crate::vision::form::QUALIFIED) => row.payload.as_ref().and_then(crate::control_guide::form_target),
             _ => None
         }
     } else { None };

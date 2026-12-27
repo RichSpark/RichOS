@@ -4839,6 +4839,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             vision::vision_stop,
             vision::vision_chart,
+            vision::vision_form,
             vision::vision_open_draft,
             glance_chat::glance_stage_attachment, glance_chat::glance_cancel_attachment,
             mac_attachments::discard_attachment,

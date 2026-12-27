@@ -6,6 +6,9 @@
 // Stop clears the controls even if another app is still answering.
 @property(atomic,copy) void (^onStop)(void);
 + (instancetype)begin;
++ (instancetype)beginWithScreen:(BOOL)screen;
+- (BOOL)readyForEntry;
+- (BOOL)replaceSelection:(NSString *)value process:(pid_t)pid verified:(BOOL (^)(void))verified;
 + (BOOL)explaining;
 + (void)explainIfIdle:(void (^)(void))show;
 - (BOOL)live;

@@ -15,6 +15,8 @@ pub struct Target {
     pub selector: String,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub line: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub form: Option<crate::vision::form::Form>,
 }
 
 fn controls() -> &'static BTreeMap<String, [String; 3]> {
@@ -87,14 +89,19 @@ pub(crate) fn mark(arguments: Value) -> Result<Value,String> {
 pub(crate) fn mark_target(payload:&Value)->Option<Target>{
     let m=mark(serde_json::from_str(result_text(payload)?).ok()?).ok()?;
     if m["request"]==true {
-        return Some(Target{id:"request-capture".into(),panel:"request".into(),selector:String::new(),line:None});
+        return Some(Target{id:"request-capture".into(),panel:"request".into(),selector:String::new(),line:None,form:None});
     }
     Some(Target{id:"capture".into(),panel:"capture".into(),selector:String::new(),
-        line:Some(m["line"].as_str()?.to_owned())})
+        form:None, line:Some(m["line"].as_str()?.to_owned())})
 }
 
-pub(crate) fn target(payload:&Value)->Option<Target>{
-    let raw = result_text(payload)?;
+pub(crate) fn form_target(payload:&Value)->Option<Target>{
+    let form=crate::vision::form::proposal(serde_json::from_str(result_text(payload)?).ok()?)?;
+    Some(Target{id:"review-form".into(),panel:"form".into(),selector:String::new(),line:None,form:Some(form)})
+}
+
+pub(crate) fn target(payload: &Value) -> Option<Target> {
+    let raw=result_text(payload)?;
     // Old receipts only have the ID. Never use a returned path for navigation.
     let mut reply:Value=serde_json::from_str(raw).ok()?;
     drop(reply.as_object_mut()?.remove("setting_path"));
@@ -122,7 +129,7 @@ pub(crate) fn location(id: &str) -> Option<&'static str> {
 
 pub(crate) fn lookup(id: &str) -> Option<Target> {
     if id == "select-chart" {
-        return Some(Target { id:id.into(), panel:"chart".into(), selector:String::new(), line:None });
+        return Some(Target { id:id.into(), panel:"chart".into(), selector:String::new(), line:None, form:None });
     }
     let id = id.to_owned();
     let [panel, selector, _] = controls().get(&id)?.clone();
@@ -131,6 +138,7 @@ pub(crate) fn lookup(id: &str) -> Option<Target> {
         panel,
         selector,
         line: None,
+        form: None,
     })
 }
 
