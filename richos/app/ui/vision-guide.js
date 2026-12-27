@@ -141,6 +141,7 @@
     const eye = node(layer, "vision-tip");
     const line = node(layer, "vision-line");
     const note = node(layer, "vision-note");
+    note.tabIndex = -1;
     const chip = node(note, "vision-chip");
     const label = node(note, "", "span");
     label.setAttribute("role", "status");
@@ -160,7 +161,10 @@
       dismiss = null;
     }
     dismiss = end;
-    done.onclick = end;
+    done.onclick = () => {
+      end();
+      find(sheet, spec.selector)?.button.focus({ preventScroll: true });
+    };
     ask.onclick = () => {
       end();
       if (spec.panel === "settings") window.RichSettings.close(false);
@@ -198,10 +202,14 @@
       line.hidden = !pos?.eye?.leader;
       ask.hidden = away;
       note.classList.toggle("docked", away);
-      const message = name.trim() + (away ? (up ? " is further up." : " is further down.") :
+      const message = (away ? (up ? " is further up." : " is further down.") :
         on == null ? " is here." : " is " + (on ? "on" : "off") +
-        (on === initial ? ". I haven’t touched it." : " now. You switched it."));
-      if (label.textContent !== message) label.textContent = message;
+        (on === initial ? (button.getAttribute("role") === "switch" ? ". I haven’t touched it. The switch is yours." : ". I haven’t touched it.") : " now. You switched it."));
+      if (label.textContent !== name.trim() + message) {
+        const title = document.createElement("strong");
+        title.textContent = name.trim();
+        label.replaceChildren(title, document.createTextNode(message));
+      }
       if (away) {
         draw(chip, { left: 0, top: 0, width: 56 * scale, tip: "neutral" }, null, motion.matches);
       } else {
@@ -221,9 +229,16 @@
         }
       }
       // Prefer the unused side of the sheet over the setting’s explanation.
-      const room = innerWidth - rect.right - 28;
-      note.style.maxWidth = !away && room >= 300 * scale ? Math.min(room, 440 * scale) + "px" : "";
+      const next = !away && pos.eye.tip === "left" && !pos.eye.leader
+        ? pos.eye.left + pos.eye.width + 14 : null;
+      const beside = next !== null && innerWidth - next >= 310 * scale;
+      const room = innerWidth - (beside ? next : rect.right + 14) - 14;
+      note.style.maxWidth = !away && room >= 300 * scale ? Math.min(room, 330 * scale) + "px" : "";
       const w = note.offsetWidth, h = note.offsetHeight;
+      if (beside) {
+        move(note, next, Math.max(8, Math.min(innerHeight - h - 8, pos.eye.top)));
+        return;
+      }
       const left = !away && room >= w ? rect.right + 14 : Math.min(innerWidth - w - 8, Math.max(8, rect.right - w));
       const below = away ? bounds.top + 6 : Math.max(rect.bottom, pos.eye.top + pos.eye.height) + 16;
       const above = away ? bounds.bottom - h - 6 : Math.min(rect.top, pos.eye.top) - h - 16;
@@ -243,6 +258,7 @@
       if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); end(); }
     }, events);
     paint();
+    if (note.isConnected) note.focus({ preventScroll: true });
   }
 
   function offer(lane, stream) {
