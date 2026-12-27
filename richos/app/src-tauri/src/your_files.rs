@@ -486,18 +486,33 @@ pub fn capture_mark(
     let text=authorized(&state,&thread_id,&turn_id).inspect_err(|_|eprintln!("[richvision] no current sent message"))?;
     let bytes=sent_picture(&state.data_dir,&thread_id,&text).inspect_err(|_|eprintln!("[richvision] no verified copy"))?;
     let mime = attachments::kind_for_name(read(&text).1[0].path.to_str().ok_or(FILE_REFUSED)?).filter(|k| attachments::content_matches(k,&bytes)).ok_or(FILE_REFUSED)?.media_type;
-    let phrase=std::ffi::CString::new(line).map_err(|_|FILE_REFUSED)?;
-    let mut boxes=[[0f64;4];2];
-    extern "C" {
-        fn rv_find_phrase(p:*const u8,n:usize,s:*const std::ffi::c_char,rects:*mut f64)->i32;
+    // Streaming replies can rebuild the same lane repeatedly. Serialize
+    // Vision and retain one geometry result, never a picture or transcript.
+    // Every request still checks the turn, file digest and format above.
+    struct Match {
+        image: Vec<u8>,
+        phrase: Vec<u8>,
+        bounds: Vec<[f64; 4]>,
     }
-    // Native function writes at most two rectangles and retains no bytes.
-    let count=unsafe {rv_find_phrase(bytes.as_ptr(),bytes.len(),phrase.as_ptr(),boxes.as_mut_ptr().cast())};
-    if !(1..=2).contains(&count) || authorized(&state,&thread_id,&turn_id)?!=text {
-        eprintln!("[richvision] no current phrase match");
-        return Err(FILE_REFUSED.into());
+    static LAST: Mutex<Option<Match>> = Mutex::new(None);
+    let image = sha256(&bytes);
+    let phrase = sha256(line.as_bytes());
+    let mut last = LAST.lock().map_err(|_|FILE_REFUSED)?;
+    if !last.as_ref().is_some_and(|hit|hit.image==image && hit.phrase==phrase) {
+        let words = std::ffi::CString::new(line).map_err(|_|FILE_REFUSED)?;
+        let mut boxes = [[0f64;4];2];
+        extern "C" {
+            fn rv_find_phrase(p:*const u8,n:usize,s:*const std::ffi::c_char,rects:*mut f64)->i32;
+        }
+        // Native function writes at most two rectangles and retains no bytes.
+        let count = unsafe {rv_find_phrase(bytes.as_ptr(),bytes.len(),words.as_ptr(),boxes.as_mut_ptr().cast())};
+        if !(1..=2).contains(&count) {return Err(FILE_REFUSED.into());}
+        *last = Some(Match{image,phrase,bounds:boxes[..count as usize].to_vec()});
     }
-    Ok(serde_json::json!({"mime":mime,"boxes":&boxes[..count as usize],"picture":base64::engine::general_purpose::STANDARD.encode(bytes)}))
+    let bounds = last.as_ref().ok_or(FILE_REFUSED)?.bounds.clone();
+    drop(last);
+    if authorized(&state,&thread_id,&turn_id)?!=text {return Err(FILE_REFUSED.into());}
+    Ok(serde_json::json!({"mime":mime,"boxes":bounds,"picture":base64::engine::general_purpose::STANDARD.encode(bytes)}))
 }
 
 // Some pastes are just image bytes. Only associate an actual Finder file
