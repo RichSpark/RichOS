@@ -47,3 +47,13 @@
 @media (prefers-reduced-motion:reduce) {
   .vision-tip.arrive::after { display:none }
 }
+.vision-copy { margin:1rem 0; max-width:40rem; color:var(--ink); font-size:1rem }
+.vision-copy figcaption { font-weight:600; margin-bottom:.7rem }
+.vision-copy-frame { position:relative; isolation:isolate }
+.vision-copy-frame img { display:block; width:100%; border-radius:.6rem }
+.vision-copy-target {
+  position:absolute; outline:3px solid #78580d; outline-offset:2px; border-radius:.25rem;
+  box-shadow:0 0 0 7px white; text-align:right; color:#fff; font-weight:bold; text-shadow:0 1px 3px black;
+}
+.vision-copy-frame .vision-tip,.vision-copy-frame .vision-line { pointer-events:none }
+.vision-copy p button { display:inline-block; margin:.4rem }

@@ -4832,6 +4832,8 @@ fn main() {
             mac_attachments::attachment_thumbnail,
             mac_attachments::attach_pick_files,
             mac_attachments::attach_pasted_file,
+            #[cfg(target_os="macos")]
+            your_files::capture_mark,
             glance_chat::glance_stage_attachment, glance_chat::glance_cancel_attachment,
             mac_attachments::discard_attachment,
             mac_attachments::commit_attachments,

@@ -261,9 +261,100 @@
     if (note.isConnected) note.focus({ preventScroll: true });
   }
 
-  function offer(lane, stream) {
+  function capture(lane, spec, user) {
+    if (!user || user.pending || !user.turnId || !user.threadId) return;
+    const section = node(lane, "vision-copy", "figure");
+    const heading = node(section, "", "figcaption", "On this capture · " +
+      new Date(user.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+    const preview = node(section, "vision-copy-frame");
+    const message = node(section, "", "p");
+    const next = node(section, "vision-show", "button", "Capture the next step…");
+    next.type = "button";
+    next.onclick = () => window.RichBridge.invoke("glance_capture_open", {}).catch(() => {
+      message.textContent = "RichGlance could not open.";
+    });
+    const failed = () => {
+      preview.replaceChildren();
+      message.textContent = "I couldn’t confirm the exact words on the picture you sent.";
+    };
+    async function load() {
+      const { picture, boxes } = await window.RichBridge.invoke("capture_mark", {
+        threadId: user.threadId, turnId: user.turnId, line: spec.line
+      });
+      if (!section.isConnected) return;
+      const img = node(preview, "", "img");
+      img.alt = "Your capture";
+      const bytes = Uint8Array.from(atob(picture), c => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes]));
+      try {
+        img.src = url;
+        await img.decode();
+      } finally { URL.revokeObjectURL(url); }
+      if (!section.isConnected) return;
+      const rings = boxes.map(([x,y,w,h]) => {
+        const ring = node(preview, "vision-copy-target");
+        Object.assign(ring.style, {left: x*100+"%",top:y*100+"%",width:w*100+"%",height:h*100+"%"});
+        return ring;
+      });
+      function point(index, origin) {
+        const target = rings[index];
+        for (const ring of rings) { ring.hidden = ring !== target; ring.textContent = ""; }
+        const eye = node(preview, "vision-tip");
+        const line = node(preview, "vision-line");
+        const motion = matchMedia("(prefers-reduced-motion: reduce)");
+        let from = origin;
+        function placeOnCopy() {
+          const box = preview.getBoundingClientRect(), t = target.getBoundingClientRect();
+          if (!t.width || !box.width) return;
+          const scale = parseFloat(getComputedStyle(document.documentElement).fontSize)/16;
+          const p = place(t,box,[],84*scale);
+          if (!p) return;
+          line.hidden = !p.leader;
+          if (p.leader) {
+            const { x,y } = p.leader;
+            const dx = p.left+(p.tip === "left" ? 0 : p.width)-x, dy = p.top+p.height/2-y;
+            move(line,x-box.left,y-box.top);
+            line.style.width = Math.hypot(dx,dy)+"px";
+            line.style.transform = "rotate("+Math.atan2(dy,dx)+"rad)";
+          }
+          draw(eye,p,from,motion.matches);
+          move(eye,p.left-box.left,p.top-box.top);
+          from = null;
+        }
+        const observe = new ResizeObserver(placeOnCopy);
+        const seen = new IntersectionObserver(entries => {
+          if (!entries.some(e => e.intersectionRatio >= .99)) return;
+          seen.disconnect();
+          placeOnCopy();
+          observe.observe(preview);
+        }, { threshold: .99 });
+        seen.observe(target);
+        message.textContent = "On the picture you sent. I can’t see changes in the other app.";
+      }
+      if (rings.length === 1) {
+        point(0,heading.getBoundingClientRect());
+      } else {
+        message.textContent = "Two places match. Which one did you mean?";
+        rings.forEach((ring,i) => {
+          ring.textContent = String(i+1);
+          const choose = node(message, "vision-show", "button", String(i+1));
+          choose.type = "button";
+          choose.onclick = () => point(i,choose.getBoundingClientRect());
+        });
+      }
+    }
+    const visible = new IntersectionObserver(entries => {
+      if (!entries.some(e => e.isIntersecting)) return;
+      visible.disconnect();
+      load().catch(failed);
+    });
+    visible.observe(section);
+  }
+
+  function offer(lane, stream, user) {
     const spec = offered(stream);
     if (!spec) return;
+    if (spec.panel === "capture") return capture(lane, spec, user);
     const show = node(lane, "vision-show", "button", "Show me");
     show.type = "button";
     show.onclick = async () => {

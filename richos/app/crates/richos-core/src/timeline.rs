@@ -1940,10 +1940,12 @@ pub(crate) fn activity_item(
     } else if row.kind == MachineryKind::Unknown && row.title == crate::control_guide::ROUTED {
         row.payload.as_ref().and_then(|p| p["setting"].as_str()).and_then(crate::control_guide::lookup)
     } else if state == ActivityState::Completed
-        && row.kind == MachineryKind::ToolCall
-        && row.tool_call_id.as_ref().and_then(|id| tool_names.get(id)).map(String::as_str)
-            == Some(crate::control_guide::QUALIFIED) {
-        row.payload.as_ref().and_then(crate::control_guide::target)
+        && row.kind == MachineryKind::ToolCall {
+        match row.tool_call_id.as_ref().and_then(|id| tool_names.get(id)).map(String::as_str) {
+            Some(crate::control_guide::QUALIFIED) => row.payload.as_ref().and_then(crate::control_guide::target),
+            Some(crate::control_guide::MARK_QUALIFIED) => row.payload.as_ref().and_then(crate::control_guide::mark_target),
+            _ => None
+        }
     } else { None };
     let nameless = activity_type == ActivityType::Other && row.kind == MachineryKind::ToolCall
         && !delegation && show_control.is_none();

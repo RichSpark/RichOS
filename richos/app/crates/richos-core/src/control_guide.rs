@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::OnceLock};
 
+pub(crate) const MARK: &str = "mark_capture";
+pub(crate) const MARK_QUALIFIED: &str = "mcp__richos_status__mark_capture";
 pub(crate) const TOOL: &str = "show_control";
 pub(crate) const QUALIFIED: &str = "mcp__richos_status__show_control";
 
@@ -12,6 +14,8 @@ pub struct Target {
     pub id: String,
     pub panel: String,
     pub selector: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub line: Option<String>,
 }
 
 fn controls() -> &'static BTreeMap<String, [String; 2]> {
@@ -55,7 +59,40 @@ pub(crate) fn offer(arguments: Value) -> Result<Value, String> {
     Ok(json!({"id":id}))
 }
 
-pub(crate) fn target(payload: &Value) -> Option<Target> {
+pub(crate) fn mark_tool() -> Value {
+    json!({
+        "name":MARK,
+        "description":"Point at an exact visible phrase in the one screenshot attached to this request. The Mac checks the words on the sent copy and marks matching lines. No screen access, input, opening or editing.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["line"],
+            "properties":{"line":{"type":"string","minLength":2,"maxLength":160}}},
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+    })
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Mark { line: String }
+
+pub(crate) fn mark(arguments: Value) -> Result<Value,String> {
+    let m:Mark = serde_json::from_value(arguments).map_err(|_|"Supply just the visible words.")?;
+    if m.line.trim()!=m.line || !(2..=160).contains(&m.line.chars().count()) || m.line.chars().any(char::is_control) {
+        return Err("Choose one short phrase visible on the capture.".into());
+    }
+    Ok(json!(m))
+}
+
+pub(crate) fn mark_target(payload:&Value)->Option<Target>{
+    let m=mark(serde_json::from_str(result_text(payload)?).ok()?).ok()?;
+    Some(Target{id:"capture".into(),panel:"capture".into(),selector:String::new(),
+        line:Some(m["line"].as_str()?.to_owned())})
+}
+
+pub(crate) fn target(payload:&Value)->Option<Target>{
+    let Offer {id}=serde_json::from_str(result_text(payload)?).ok()?;
+    lookup(&id)
+}
+
+fn result_text(payload: &Value) -> Option<&str> {
     let block = &payload["block"];
     if block["type"] != "tool_result" || block["is_error"].as_bool().unwrap_or(false) {
         return None;
@@ -66,8 +103,7 @@ pub(crate) fn target(payload: &Value) -> Option<Target> {
         None => content.as_str()?,
         _ => return None,
     };
-    let Offer { id } = serde_json::from_str(raw).ok()?;
-    lookup(&id)
+    Some(raw)
 }
 
 pub(crate) fn lookup(id: &str) -> Option<Target> {
@@ -77,6 +113,7 @@ pub(crate) fn lookup(id: &str) -> Option<Target> {
         id,
         panel,
         selector,
+        line: None,
     })
 }
 
@@ -101,5 +138,23 @@ mod tests {
         ] {
             assert!(offer(bad).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+    #[test]
+    fn mark_accepts_only_one_short_phrase_never_a_selector_or_input() {
+        for body in [json!({"line":"Terms","click":true}),json!({"selector":"#password"}),
+            json!({"line":"Terms\nPay"}),json!({"line":""}),json!({"line":" ".repeat(200)})] {
+            assert!(mark(body).is_err());
+        }
+        let result=mark(json!({"line":"Payment terms"})).unwrap();
+        let frame=json!({"block":{"type":"tool_result","content":result.to_string()}});
+        let answer=mark_target(&frame).unwrap();
+        assert_eq!(answer.line.as_deref(),Some("Payment terms"));
+        assert!(answer.selector.is_empty());
+        assert!(target(&frame).is_none());
     }
 }
