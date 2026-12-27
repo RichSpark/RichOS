@@ -66,6 +66,10 @@ async function main() {
       ownerDocument: { elementFromPoint: () => ({}) }, contains: () => false
     };
     assert.equal(position(button, bounds), null);
+    const note = {closest: selector => selector === ".vision-layer"};
+    const cover = {closest: () => null};
+    button.ownerDocument.elementsFromPoint = () => [note, cover, button];
+    assert.equal(position(button, bounds), null);
     assert.equal(position(button, box(0, 0, 120, 90)), null);
     assert.equal(position({ isConnected: false }, bounds), null);
   });
