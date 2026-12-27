@@ -8,6 +8,7 @@ pub struct Reading {
     pub period: String,
     pub currency: String,
     pub amount: String,
+    pub displayed: String,
 }
 
 fn words(line: &str) -> Vec<&str> {
@@ -26,7 +27,7 @@ impl Point {
     /// A locator can shorten a legend to its subject. Restore a longer
     /// label before review only when the person and chart both name it.
     /// A title containing other words is not the name of the series.
-    pub fn with_named_series(mut self, request: &str, chart: &[String]) -> Self {
+    pub fn requested_label(&self, request: &str, chart: &[String]) -> String {
         let request = [request.to_string()];
         let mut named = chart.iter().filter(|line| {
             line.len() <= 128
@@ -35,9 +36,10 @@ impl Point {
                 && has_label(&request, line)
         });
         if let (Some(label), None) = (named.next(), named.next()) {
-            self.series.clone_from(label);
+            label.clone()
+        } else {
+            self.series.clone()
         }
-        self
     }
 }
 
@@ -73,11 +75,15 @@ fn number(text: &str) -> bool {
     first.len() <= 3 && digits(first) && groups.all(|g| g.len() == 3 && digits(g))
 }
 
-fn value(text: &str) -> Option<(&str, &str)> {
+fn value(text: &str) -> Option<(&str, String)> {
     const UNITS: &[&str] = &[
         "USD", "EUR", "GBP", "CAD", "AUD", "CHF", "NZD", "JPY", "CNY", "HKD", "SGD", "INR", "US$",
         "C$", "A$", "HK$", "S$", "$", "€", "£", "¥", "₹", "₩", "₽",
     ];
+    let (sign, text) = match text.strip_prefix(['-', '−', '+']) {
+        Some(rest) => (&text[..text.len() - rest.len()], rest.trim_start()),
+        None => ("", text),
+    };
     let (unit, raw) = UNITS
         .iter()
         .find_map(|&u| {
@@ -94,7 +100,10 @@ fn value(text: &str) -> Option<(&str, &str)> {
     if (!unit.is_empty() && raw.ends_with('%')) || !number(numeric) {
         return None;
     }
-    Some((unit, raw))
+    if !sign.is_empty() && raw.starts_with(['-', '−', '+']) {
+        return None;
+    }
+    Some((unit, format!("{sign}{raw}")))
 }
 
 fn unlabel<'a>(text: &'a str, label: &str) -> Option<&'a str> {
@@ -106,6 +115,19 @@ fn unlabel<'a>(text: &'a str, label: &str) -> Option<&'a str> {
 }
 
 impl Reading {
+    pub(super) fn matches_year(&self, request: &str) -> bool {
+        let Some((_, year)) = self.period.rsplit_once(' ') else {
+            return true;
+        };
+        if year.len() != 4 || !year.bytes().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+        request
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| s.len() == 4)
+            .all(|s| s == year)
+    }
+
     /// The expected labels and optional currency come from the reviewed task.
     /// Both sets of lines come from local OCR of the same bounds, before and
     /// after hovering. No fuzzy matching or reconstruction of missing digits.
@@ -116,7 +138,7 @@ impl Reading {
         after: &[String],
     ) -> Option<Self> {
         let (series, period, currency) = expected;
-        if proposal.series != series
+        if !has_label(&[series.into()], &proposal.series)
             || proposal.period != period
             || !has_label(before, series)
             || !has_label(before, period)
@@ -136,22 +158,78 @@ impl Reading {
         {
             return None;
         }
-        let joined = added
+        let names = [series, proposal.series.as_str()];
+        let lines: Vec<_> = added
             .iter()
-            .flat_map(|s| s.split_whitespace())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let tip = joined.trim_start_matches([' ', '•', '●', '▪']);
-        // A matching period and exactly one amount are mandatory. The
-        // subject is already verified on the chart. Any other label or
-        // second series in the tooltip makes it ambiguous.
-        let raw = if let Some(rest) = unlabel(tip, series) {
-            unlabel(rest, period)?
+            .map(|s| {
+                s.trim_start_matches([' ', '•', '●', '▪'])
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        let header = lines.first()?;
+        // An axis can omit the year the tooltip spells out. Keep that
+        // qualifier in the receipt, never truncate a conflicting year.
+        let period = if header
+            .strip_prefix(period)
+            .and_then(|s| s.strip_prefix(' '))
+            .is_some_and(|year| {
+                year.len() == 4
+                    && year.bytes().all(|c| c.is_ascii_digit())
+                    && period.chars().all(char::is_alphabetic)
+            }) {
+            if before.iter().filter(|s| s.as_str() == period).count() != 1 {
+                return None;
+            }
+            header.as_str()
         } else {
-            let rest = unlabel(tip, period)?;
-            unlabel(rest, series).unwrap_or(rest)
+            period
         };
-        let (code, value) = value(raw)?;
+        let joined = lines.join(" ");
+        // A single label may wrap. A shared tooltip needs a complete
+        // name and amount together in each row under the same heading.
+        let single = names.iter().find_map(|&name| {
+            let raw = if let Some(rest) = unlabel(&joined, name) {
+                unlabel(rest, period)?
+            } else {
+                unlabel(unlabel(&joined, period)?, name)?
+            };
+            // Do not join two separate numeric lines into a thousands group.
+            if !lines.last()?.ends_with(raw) {
+                return None;
+            }
+            value(raw).map(|parsed| (name, raw, parsed))
+        });
+        let (series, raw, (code, amount)) = if let Some(row) = single {
+            row
+        } else {
+            if header != period || lines.len() < 3 {
+                return None;
+            }
+            let mut hit = None;
+            for row in &lines[1..] {
+                let mut choices = names
+                    .iter()
+                    .copied()
+                    .chain(before.iter().map(String::as_str))
+                    .filter(|name| {
+                        *name != period && !name.is_empty() && name.chars().any(char::is_alphabetic)
+                    })
+                    .filter_map(|name| {
+                        let raw = unlabel(row, name)?;
+                        Some((name, raw, value(raw)?))
+                    });
+                let found = choices.next()?;
+                if choices.any(|other| other != found) {
+                    return None;
+                }
+                if names.contains(&found.0) && hit.replace(found).is_some() {
+                    return None;
+                }
+            }
+            hit?
+        };
         if currency.is_some_and(|expected| expected != code) {
             return None;
         }
@@ -159,7 +237,8 @@ impl Reading {
             series: series.into(),
             period: period.into(),
             currency: code.into(),
-            amount: value.into(),
+            amount,
+            displayed: raw.into(),
         })
     }
 }
@@ -177,18 +256,24 @@ mod tests {
         };
         let labels = vec!["Bookings by month".into(), "March".into()];
         let task = "Put the March total from the Bookings by month chart into a draft";
-        let p = locate().with_named_series(task, &labels);
-        assert_eq!(p.series, "Bookings by month");
+        let p = locate();
+        let label = p.requested_label(task, &labels);
+        assert_eq!(label, "Bookings by month");
         let mut tip = labels.clone();
         tip.extend(["March".into(), "Bookings by month: 125".into()]);
-        let expected = (&*p.series, "March", None);
+        let expected = (&*label, "March", None);
         assert_eq!(
             Reading::verify(&p, expected, &labels, &tip).unwrap().amount,
             "125"
         );
+        *tip.last_mut().unwrap() = "Bookings: 125".into();
+        assert_eq!(
+            Reading::verify(&p, expected, &labels, &tip).unwrap().series,
+            "Bookings"
+        );
         *tip.last_mut().unwrap() = "Bookings by region: 125".into();
         assert!(Reading::verify(&p, expected, &labels, &tip).is_none());
-        let short = |task: &str, labels: &[String]| locate().with_named_series(task, labels).series;
+        let short = |task: &str, labels: &[String]| locate().requested_label(task, labels);
         assert_eq!(short("Bookings for March", &labels), "Bookings");
         assert_eq!(short(task, &["Bookings by months".into()]), "Bookings");
         assert_eq!(
@@ -255,6 +340,46 @@ mod tests {
     }
 
     #[test]
+    fn shared_tooltip_requires_a_unique_complete_named_row() {
+        let check = |period: &str, lines: &[&str]| {
+            let p = Point {
+                x: 20,
+                y: 30,
+                series: "Net sales".into(),
+                period: period.into(),
+            };
+            let before = vec!["Net sales".into(), "Costs".into(), period.into()];
+            let mut after = before.clone();
+            after.extend(lines.iter().map(|s| s.to_string()));
+            Reading::verify(&p, ("Net sales", period, None), &before, &after)
+        };
+        for rows in [
+            ["Q4", "Costs: $19,004", "Net sales: -$1,234"],
+            ["Q4", "Net sales: -$1,234", "Costs: $19,004"],
+        ] {
+            let r = check("Q4", &rows).unwrap();
+            assert_eq!(r.displayed, "-$1,234");
+            assert_eq!(r.amount, "-1,234");
+        }
+        let r = check("Mar", &["Mar 2026", "Net sales: $48,242"]).unwrap();
+        assert_eq!(r.period, "Mar 2026");
+        assert!(r.matches_year("March net sales"));
+        assert!(!r.matches_year("Net sales for March 2025"));
+        for bad in [
+            &["Q4: $19,004"][..],
+            &["Q4", "Costs: $19,004"],
+            &["Q4", "Net sales: 100", "Net sales: 200"],
+            &["Q4", "Net sales", "Costs", "100", "200"],
+            &["Q4", "Net sales: $1", "Q3: $3"],
+            &["Q4", "Net sales: -$-1"],
+            &["Q4", "Net sales: 100", "200"],
+            &["Q4", "Net sales: 100", "Costs: 200 300 444xx"],
+        ] {
+            assert!(check("Q4", bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn common_label_orders_repeated_axis_label_and_local_units() {
         let point = Point {
             x: 30,
@@ -272,16 +397,21 @@ mod tests {
             (&["Q4", "Net sales: $48,242"][..], "$", "48,242"),
             (&["Net sales Q4 $48,242"], "$", "48,242"),
             (&["Q4", "Net sales 48,242"], "", "48,242"),
-            (&["Q4: 48,242"], "", "48,242"),
+            (&["Net sales Q4: 48,242"], "", "48,242"),
             (&["Q4", "● Net sales: 48.242,02 EUR"], "EUR", "48.242,02"),
             (&["Q4", "Net sales:", "£3.5M"], "£", "3.5M"),
-            (&["Q4: 23,8%"], "", "23,8%"),
+            (&["Net sales Q4: 23,8%"], "", "23,8%"),
             (&["Q4", "Net sales", "−145.2 K"], "", "−145.2 K"),
-            (&["Q4: 3 400 CHF"], "CHF", "3 400"),
+            (&["Net sales Q4: 3 400 CHF"], "CHF", "3 400"),
         ] {
             let r = read(lines).unwrap_or_else(|| panic!("{lines:?}"));
             assert_eq!((r.currency.as_str(), r.amount.as_str()), (unit, amount));
         }
+        let mut grouped = before.clone();
+        grouped.push("Costs".to_string());
+        let mut wrong = grouped.clone();
+        wrong.push("Q4: $19,004".to_string());
+        assert!(Reading::verify(&point, ("Net sales", "Q4", None), &grouped, &wrong).is_none());
         for bad in [
             "Q40: 1",
             "Q3: 48",
@@ -296,6 +426,7 @@ mod tests {
             "Q4: $4 $5",
         ] {
             assert!(read(&[bad]).is_none(), "{bad}");
+            assert!(read(&[&format!("Net sales {bad}")]).is_none(), "{bad}");
         }
         assert!(read(&["Q4", "Net sales: 48", "Cost: 19"]).is_none());
     }

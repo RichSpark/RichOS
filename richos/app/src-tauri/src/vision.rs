@@ -281,23 +281,23 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
             None
         };
         let (point, labels) = match (point, labels) {
-            (Ok(p), Some(labels)) => (p.with_named_series(task, &labels), labels),
+            (Ok(p), Some(labels)) => (p, labels),
             (r, _) => {
                 job.interrupted().map_err(|e| e.0)?;
                 return Err(r.err().unwrap_or(STOPPED).into());
             }
         };
-        let subject =
-            CString::new(format!("{} · {}", point.series, point.period)).map_err(|_| STOPPED)?;
         let review = Review::new(
             job,
             state.reader.snapshot().ledger(),
             point,
+            task,
             crop.site,
             labels,
             None,
         )
         .map_err(|e| e.0)?;
+        let subject = CString::new(review.subject()).map_err(|_| STOPPED)?;
         eprintln!(
             "[richvision] chart proposal ready in {} ms",
             started.elapsed().as_millis()

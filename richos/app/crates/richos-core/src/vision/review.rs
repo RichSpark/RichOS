@@ -10,6 +10,8 @@ use crate::{
 pub struct Review {
     job: Job,
     point: Point,
+    heading: String,
+    request: String,
     site: String,
     labels: Vec<String>,
     currency: Option<String>,
@@ -22,6 +24,7 @@ impl Review {
         job: Job,
         ledger: &Ledger,
         point: Point,
+        request: &str,
         site: String,
         labels: Vec<String>,
         currency: Option<String>,
@@ -50,6 +53,8 @@ impl Review {
         }
         Ok(Self {
             job,
+            heading: point.requested_label(request, &labels),
+            request: request.to_owned(),
             point,
             site,
             labels,
@@ -59,6 +64,9 @@ impl Review {
 
     pub fn job(&self) -> &Job {
         &self.job
+    }
+    pub fn subject(&self) -> String {
+        format!("{} · {}", self.heading, self.point.period)
     }
     pub fn point(&self) -> &Point {
         &self.point
@@ -93,29 +101,23 @@ impl Review {
             let r = Reading::verify(
                 &self.point,
                 (
-                    &self.point.series,
+                    &self.heading,
                     &self.point.period,
                     self.currency.as_deref(),
                 ),
                 &self.labels,
                 &after,
             )
+            .filter(|r| r.matches_year(&self.request))
             .ok_or_else(|| {
-                AssignmentError("The tooltip could not be verified. No draft was started.".into())
+                AssignmentError("I couldn’t confirm the series and amount together. Can you show a tooltip with both? No draft was started.".into())
             })?;
             if !live() {
                 return Err(stopped());
             }
-            let value = if r.currency.is_empty() {
-                r.amount
-            } else if !r.currency.chars().all(char::is_alphabetic) {
-                format!("{}{}", r.currency, r.amount)
-            } else {
-                format!("{} {}", r.currency, r.amount)
-            };
             let text = format!(
                 "{} · {} · {}\nFrom {}",
-                r.series, r.period, value, self.site
+                r.series, r.period, r.displayed, self.site
             );
             // The assignment detail is capped at 160 characters. Never
             // write a value whose source would be lost from the receipt.
@@ -182,7 +184,15 @@ mod tests {
             if case == "label" {
                 before.pop();
             }
-            let review = Review::new(job, &ledger, point, site.into(), before, Some("USD".into()));
+            let review = Review::new(
+                job,
+                &ledger,
+                point,
+                "West Q4",
+                site.into(),
+                before,
+                Some("USD".into()),
+            );
             let mut spine = Spine::new(ledger);
             let reader = spine.reader();
             let moved = Cell::new(0);
