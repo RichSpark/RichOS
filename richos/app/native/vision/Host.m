@@ -283,8 +283,10 @@ bool rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller) 
         NSDictionary *edit = [NSJSONSerialization JSONObjectWithData:
             [NSData dataWithBytes:proposal length:strlen(proposal)] options:0 error:nil];
         if (!edit) return false;
-        NSInteger response = [job.panel ask:@"Choose the record" text:
-            @"Bring Safari or Chrome forward. Drag around the fields and the record heading if you named one. RichOS checks the fields on this Mac. No picture is taken."
+        NSString *area = edit[@"record"] ? [NSString stringWithFormat:@"the fields and the heading “%@”",edit[@"record"]]
+                                        : @"the fields";
+        NSString *hint = [NSString stringWithFormat:@"Bring Safari or Chrome forward. Drag around %@. RichOS checks the fields on this Mac. No picture is taken.",area];
+        NSInteger response = [job.panel ask:@"Choose the record" text:hint
             preview:nil buttons:@[@"Select area",@"Cancel"] while:check];
         if (response != 1 || ![job.panel selectArea:check]) return false;
         [job.panel progress:@"Checking the selected fields" text:@"Only on this Mac · Esc to interrupt"];

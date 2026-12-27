@@ -133,7 +133,7 @@ impl Form {
 
 pub(crate) fn tool() -> Value {
     let value = json!({"type":"string","minLength":1,"maxLength":80});
-    json!({"name":TOOL,"description":"Offer one local review of changes to one to six ordinary text fields on the selected page. Copy the labels and new values verbatim from this message. Include a record heading and previous values only when the person supplied them. No secret fields, menus, checkboxes, buttons or submission. This tool cannot read or change a form.",
+    json!({"name":TOOL,"description":"Offer one local review of changes to one to six ordinary text fields on the selected page. Copy the labels and new values verbatim from this message. Only include record for a named record or an explicit page heading. Copy its exact name without surrounding descriptive words. Omit record for a general form description. Include previous values only when supplied. No secret fields, menus, checkboxes, buttons or submission. This tool cannot read or change a form.",
     "inputSchema":{"type":"object","required":["fields"],"additionalProperties":false,"properties":{
         "record":value,"fields":{"type":"array","minItems":1,"maxItems":MAX_FIELDS,"items":{
             "type":"object","required":["name","to"],"additionalProperties":false,
@@ -154,21 +154,21 @@ mod tests {
     #[test]
     fn one_to_six_named_fields_without_old_values() {
         let fields = json!([
-            {"name":"Telefon","to":"+49 (30) 123-4567"},
-            {"name":"E-Mail","to":"a+b@example.org"},
-            {"name":"Zahlungsziel","to":"Net 14"},
-            {"name":"Datum","to":"25.12.2026"},
-            {"name":"会社名","to":"東方株式会社"},
+            {"name":"Phone","to":"+1 (202) 555-4567"},
+            {"name":"Email","to":"a+b@example.org"},
+            {"name":"Payment terms","to":"Net 14"},
+            {"name":"Renewal date","to":"2027-02-14"},
+            {"name":"Company","to":"North & West"},
             {"name":"Reference","to":"A & B / № 5: (test)"}
         ]);
-        let request="Telefon +49 (30) 123-4567, E-Mail a+b@example.org, Zahlungsziel Net 14, Datum 25.12.2026, 会社名 東方株式会社, Reference A & B / № 5: (test)";
+        let request="Phone +1 (202) 555-4567, Email a+b@example.org, Payment terms Net 14, Renewal date 2027-02-14, Company North & West, Reference A & B / № 5: (test)";
         let list = fields.as_array().unwrap();
         for n in 1..=6 {
             let form = proposal(json!({"fields":&list[..n]})).unwrap();
             assert_eq!(form.count(), n);
             assert!(form.matches(request));
             assert!(!form.matches(&request.replace("4567", "45670")));
-            assert!(!form.matches(&request.replace("Telefon", "Fax")));
+            assert!(!form.matches(&request.replace("Phone", "Fax")));
             assert!(!form.draft().contains("null"));
         }
         let mut seven = list.clone();
@@ -194,7 +194,7 @@ mod tests {
             "city",
             "Card number",
             "selector",
-            "Passwort",
+            "Security code",
             "API key",
             "Passcode",
         ] {

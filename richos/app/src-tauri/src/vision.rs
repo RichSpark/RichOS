@@ -196,7 +196,7 @@ fn run(
             .map_err(|_| STOPPED)?;
         let root = state.data_dir.join("engine-state");
         // A missed drag has no effect and spends no grant. Only register
-        // the job once both controls have been identified, before review.
+        // the job once all controls have been identified, before review.
         let selecting = || {
             (unsafe { rv_live(native.0) })
                 && state.reader.snapshot().active_binding() == Some(&binding)
