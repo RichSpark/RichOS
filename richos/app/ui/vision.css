@@ -57,3 +57,10 @@
 }
 .vision-copy-frame .vision-tip,.vision-copy-frame .vision-line { pointer-events:none }
 .vision-copy p button { display:inline-block; margin:.4rem }
+
+#picture-sharing { margin:0 0 .5rem; line-height:1.35; max-width:72ch; color:var(--ink); }
+.vision-inspect { background:none; border:none; padding:0; font:inherit; color:var(--gold-text); text-decoration:underline; cursor:pointer; }
+.vision-preview { max-width:94vw; max-height:92vh; background:var(--card); border:1px solid var(--line-control); border-radius:12px; color:var(--ink); }
+.vision-preview::backdrop { background:#0008; }
+.vision-preview img { display:block; max-height:76vh; max-width:89vw; object-fit:contain; }
+.vision-preview button { margin:.65rem .7rem 0 0; font:inherit; }

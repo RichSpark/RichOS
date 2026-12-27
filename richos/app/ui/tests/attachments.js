@@ -1019,12 +1019,19 @@ async function main() {
     const draft = await readTray(page);
     assertEqual(draft.chips[0].name, "RichGlance Capture.png", "the offered capture appears");
     assertEqual(draft.chips[0].thumb, true, "the rendered image has a preview");
+    assert(await page.locator("#picture-sharing").isVisible(), "sharing disclosure precedes Send");
+    await page.locator(".vision-inspect").click();
+    await page.locator(".vision-preview img").evaluate(img => img.decode());
+    await page.keyboard.press("Escape");
+    await page.locator(".vision-preview").waitFor({state:"detached"});
+    assertEqual((await readTray(page)).chips.length, 1, "Escape closes the preview and preserves the draft");
     const calls = await page.evaluate(() => window.__RICHOS_MOCK__.attachCalls());
     assertEqual(calls.filter((call) => call.cmd === "glance_stage_attachment").map((call) => call.chatKey),
       ["hiring"], "the chosen chat receives the draft");
     assert(!calls.some((call) => call.cmd === "commit_attachments"), "handoff did not send");
     await openThread(page, "acme");
     assertEqual((await readTray(page)).chips.length, 0, "the starting chat has no draft image");
+    assert(await page.locator("#picture-sharing").isHidden(), "sharing disclosure is scoped to the draft");
     await openThread(page, "hiring");
     await readyChips(page, 1);
     await page.locator("#attach-list .attach-remove").click();
