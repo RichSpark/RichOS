@@ -77,6 +77,17 @@ async function main() {
     assert.equal(place(box(240, 40, 36, 22), bounds, []), null);
     assert.ok(place(box(112, 1, 36, 10), bounds, []).leader);
   });
+  await run.check("the eye stays outside the sent picture at the marked line", async () => {
+    const frame = box(200, 35, 480, 200);
+    for (const scale of [1, 1.5, 2]) {
+      for (const tip of ["left", "right"]) {
+        const p = fake.RichVisionGuide.copyPosition(box(350, 100, 64, 20), frame, scale, tip);
+        assert.equal(p.width, 56 * scale);
+        assert.equal(p.top + p.height / 2, 110);
+        assert.ok(tip === "left" ? p.left > frame.right : p.left + p.width < frame.left);
+      }
+    }
+  });
   await run.check("only one visible switch with a known value qualifies", async () => {
     const button = {
       closest: () => null,

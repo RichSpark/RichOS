@@ -288,6 +288,14 @@
     if (note.isConnected) note.focus({ preventScroll: true });
   }
 
+  // A sent picture has no safe list of adjacent controls or words. Keep
+  // the eye in the margin, aligned with the exact line on the copy.
+  function copyPosition(target, frame, scale, tip) {
+    const width = 56 * scale, height = width * 162 / 290;
+    const left = tip === "left" ? frame.right + 8 * scale : frame.left - width - 8 * scale;
+    return { left, top: (target.top + target.bottom - height) / 2, width, height, tip };
+  }
+
   function capture(lane, spec, user) {
     if (!user || user.pending || !user.turnId || !user.threadId) return;
     const section = node(lane, "vision-copy", "figure");
@@ -327,23 +335,16 @@
         const target = rings[index];
         for (const ring of rings) { ring.hidden = ring !== target; ring.textContent = ""; }
         const eye = node(preview, "vision-tip");
-        const line = node(preview, "vision-line");
+        const [x,,w] = boxes[index];
+        const tip = x + w / 2 < .33 ? "right" : "left";
+        preview.dataset.tip = tip;
         const motion = matchMedia("(prefers-reduced-motion: reduce)");
         let from = origin;
         function placeOnCopy() {
           const box = preview.getBoundingClientRect(), t = target.getBoundingClientRect();
           if (!t.width || !box.width) return;
           const scale = parseFloat(getComputedStyle(document.documentElement).fontSize)/16;
-          const p = place(t,box,[],84*scale);
-          if (!p) return;
-          line.hidden = !p.leader;
-          if (p.leader) {
-            const { x,y } = p.leader;
-            const dx = p.left+(p.tip === "left" ? 0 : p.width)-x, dy = p.top+p.height/2-y;
-            move(line,x-box.left,y-box.top);
-            line.style.width = Math.hypot(dx,dy)+"px";
-            line.style.transform = "rotate("+Math.atan2(dy,dx)+"rad)";
-          }
+          const p = copyPosition(t,box,scale,tip);
           draw(eye,p,from,motion.matches);
           move(eye,p.left-box.left,p.top-box.top);
           from = null;
@@ -366,7 +367,11 @@
           ring.textContent = String(i+1);
           const choose = node(message, "vision-show", "button", String(i+1));
           choose.type = "button";
-          choose.onclick = () => point(i,choose.getBoundingClientRect());
+          choose.onclick = () => {
+            const origin = choose.getBoundingClientRect();
+            message.replaceChildren();
+            point(i,origin);
+          };
         });
       }
     }
@@ -508,5 +513,5 @@
     };
   }
 
-  window.RichVisionGuide = { find, position, place, reveal, offered, offer, draw, controlName, visibleBottom, restore };
+  window.RichVisionGuide = { find, position, place, copyPosition, reveal, offered, offer, draw, controlName, visibleBottom, restore };
 })();
