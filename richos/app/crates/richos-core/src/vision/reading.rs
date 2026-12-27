@@ -22,6 +22,25 @@ pub(super) fn has_label(chart: &[String], label: &str) -> bool {
             .any(|line| words(line).windows(label.len()).any(|span| span == label))
 }
 
+impl Point {
+    /// A locator can shorten a legend to its subject. Restore a longer
+    /// label before review only when the person and chart both name it.
+    /// A title containing other words is not the name of the series.
+    pub fn with_named_series(mut self, request: &str, chart: &[String]) -> Self {
+        let request = [request.to_string()];
+        let mut named = chart.iter().filter(|line| {
+            line.len() <= 128
+                && !line.chars().any(char::is_control)
+                && has_label(std::slice::from_ref(line), &self.series)
+                && has_label(&request, line)
+        });
+        if let (Some(label), None) = (named.next(), named.next()) {
+            self.series.clone_from(label);
+        }
+        self
+    }
+}
+
 // Keep the source's punctuation and magnitude. "1,234" can mean
 // different things in different locales. Never parse or reformat it.
 fn number(text: &str) -> bool {
@@ -148,6 +167,36 @@ impl Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_and_tooltip_use_the_unique_full_label_the_person_named() {
+        let locate = || Point {
+            x: 38,
+            y: 71,
+            series: "Bookings".into(),
+            period: "March".into(),
+        };
+        let labels = vec!["Bookings by month".into(), "March".into()];
+        let task = "Put the March total from the Bookings by month chart into a draft";
+        let p = locate().with_named_series(task, &labels);
+        assert_eq!(p.series, "Bookings by month");
+        let mut tip = labels.clone();
+        tip.extend(["March".into(), "Bookings by month: 125".into()]);
+        let expected = (&*p.series, "March", None);
+        assert_eq!(
+            Reading::verify(&p, expected, &labels, &tip).unwrap().amount,
+            "125"
+        );
+        *tip.last_mut().unwrap() = "Bookings by region: 125".into();
+        assert!(Reading::verify(&p, expected, &labels, &tip).is_none());
+        let short = |task: &str, labels: &[String]| locate().with_named_series(task, labels).series;
+        assert_eq!(short("Bookings for March", &labels), "Bookings");
+        assert_eq!(short(task, &["Bookings by months".into()]), "Bookings");
+        assert_eq!(
+            short(task, &["Bookings by month".into(), "Bookings".into()]),
+            "Bookings"
+        );
+    }
+
     #[test]
     fn one_new_complete_tooltip_must_agree_with_the_review_and_the_chart() {
         let p = Point {
