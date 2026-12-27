@@ -163,6 +163,8 @@ mod phone;
 mod mac_attachments;
 mod your_files;
 mod glance_chat;
+#[cfg(target_os = "macos")]
+mod vision;
 
 /// THE FILES A THREAD PRODUCED, REACHED SAFELY (Output side panel PRD §5): the commands take
 /// an output id, never a path, and the `richos-output` scheme serves only what the active
@@ -1097,7 +1099,6 @@ impl LeaseFactory for EngineLeaseFactory {
         profile.claude_account = Some(account);
         profile.token_sink = Some(self.quota.token_sink()); // what the lease spends, counted on that account
         profile.chat_readings = Some(Arc::clone(&self.chat_readings)); // its chat's context size and cache clock
-        profile.speech_model = speech_model_for_rich();
         let bridge = richos_core::ecs::EcsBridge::new(&runtime.python, &dir, &self.data_dir.join("ecs"))
             .map_err(|e| CognitionError::Io(e.to_string()))?;
         self.quota.request_refresh();
@@ -1202,7 +1203,6 @@ impl EngineLeaseFactory {
         profile.claude_account = Some(account);
         profile.token_sink = Some(self.quota.token_sink()); // what the lease spends, counted on that account
         profile.chat_readings = Some(Arc::clone(&self.chat_readings)); // its chat's context size and cache clock
-        profile.speech_model = speech_model_for_rich();
         let bridge = richos_core::ecs::EcsBridge::new(&runtime.python, &dir, &self.data_dir.join("ecs"))
             .map_err(|e| CognitionError::Io(e.to_string()))?;
         self.quota.request_refresh();
@@ -1618,7 +1618,16 @@ fn switch_thread_in(spine: &Mutex<Spine>, reader: &SpineReader, control: &TurnCo
         && reader.snapshot().active_thread() == Some(thread_id) {
         return Ok(());
     }
-    take_the_spine(spine).switch_thread(thread_id).map_err(|e| e.to_string())
+    // A launch-composer send can be accepted between creating the
+    // conversation and opening it in the window. Rebinding that same
+    // conversation would make every live item stale until final reload.
+    // Check after taking the lock, in case Send acquired it first.
+    let mut spine = take_the_spine(spine);
+    if !during_creation && spine.active_thread() == Some(thread_id)
+        && control.for_thread(thread_id).active_turn().is_some() {
+        return Ok(());
+    }
+    spine.switch_thread(thread_id).map_err(|e| e.to_string())
 }
 
 /// Scoped read. Now fallible: a thread written before entity scoping existed has no
@@ -2702,6 +2711,15 @@ fn start_window_services(app: &AppHandle) -> Result<(), Box<dyn std::error::Erro
 }
 
 fn main() {
+    // Media is optional. Never verify or calibrate a speech model on the
+    // path that starts a chat. A transcription can ask after setup finishes.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--speech-model")) {
+        match speech_model_for_rich() {
+            Some(path) => println!("{}", path.display()),
+            None => std::process::exit(1),
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some(richos_core::quota::terminal::HEADLESS_PROTOCOL) {
         std::process::exit(richos_core::quota::terminal::run(std::env::args().skip(2).collect()));
     }
@@ -4832,6 +4850,13 @@ fn main() {
             mac_attachments::attachment_thumbnail,
             mac_attachments::attach_pick_files,
             mac_attachments::attach_pasted_file,
+            #[cfg(target_os="macos")]
+            your_files::capture_mark,
+            #[cfg(target_os = "macos")]
+            vision::vision_stop,
+            vision::vision_chart,
+            vision::vision_form,
+            vision::vision_open_draft,
             glance_chat::glance_stage_attachment, glance_chat::glance_cancel_attachment,
             mac_attachments::discard_attachment,
             mac_attachments::commit_attachments,
@@ -5624,6 +5649,7 @@ fn get_assignments(state: State<AppState>, thread_id: String) -> Result<serde_js
                 // It is not an identifier he is ever shown — it never reaches a sentence,
                 // the same way `id` above never does.
                 "turnRef": row.instruction_ledger_ref,
+                "chartTurn": richos_core::assignment::chart::turn(row),
                 "state": status.unwrap_or(AssignmentState::Interrupted).as_str(),
                 "detail": current_detail.map(|_|row.detail.as_str()),
                 // **THE DETAIL TELLS HIM WHAT TO DO** (sign in, a helper he may stop, an answer
@@ -6170,13 +6196,8 @@ fn speech_preflight() -> Result<(), String> {
     recognizer.warm(&std::env::temp_dir()).map_err(|e| e.ceo_message())
 }
 
-/// **The speech model Rich's video skill transcribes with** (media-tools plan section 3): the
-/// pinned transcription model setup installs (`stt::TRANSCRIPTION_MODEL_ID`, large-v3-turbo-q5_0)
-/// when `stt::model_verified` passes, otherwise the file voice mode's own resolution picks
-/// (`richos_core::engine_profile::speech_model_for_video`). Read at every lease spawn, so a model
-/// setup installs later reaches the next lease; the verification is a stat once setup has hashed
-/// the file (`toolchain::check` caches by file identity). `None` when neither is ready; the skill
-/// then says it watched the pictures only.
+/// Only the headless media request resolves the verified transcription
+/// model or, when unavailable, the model voice mode would use.
 fn speech_model_for_rich() -> Option<PathBuf> {
     use richos_voice::stt;
     richos_core::engine_profile::speech_model_for_video(

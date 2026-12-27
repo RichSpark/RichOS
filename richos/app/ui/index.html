@@ -56,6 +56,7 @@
     <!-- The context meter (round 80): the two readouts in each chat's header and their card. -->
     <link rel="stylesheet" href="context-meter.css" />
     <!-- Keep chat alive (rounds 81 to 83): the checkbox in each chat's header, beside the meter. -->
+    <link rel="stylesheet" href="vision.css" />
     <link rel="stylesheet" href="keep-alive.css" />
     <!-- My RichOS (round 109): the square under My Mac, its card and its details. -->
     <link rel="stylesheet" href="richos-monitor.css" />
@@ -1101,6 +1102,7 @@
                        so the shell as it opens carries no text node it did not carry before
                        (`tests/contrast.js` 9z measures the bare shell's node count). -->
                   <p id="attach-drop" class="attach-drop" hidden></p>
+                  <p id="picture-sharing" hidden>Send shares your message and pictures with <strong>Anthropic</strong>.<span> Anthropic can keep them in its records. They also stay in this Mac’s session transcript. This gives no control of your Mac.</span></p>
                   <ul id="attach-list" class="attach-list" hidden></ul>
                 </div>
                 <div id="composer-field" class="composer-field">
@@ -2038,6 +2040,8 @@
          says dictation is there (`dictation_status`'s `ready`, DICTATION_READY). -->
     <!-- The writing-assistance privacy notice, shared with the RichScribe menu; before dictation.js. -->
     <script src="writing-notice.js"></script>
+    <script src="vision-eye.js"></script>
+    <script src="vision-guide.js"></script>
     <script src="dictation.js"></script>
     <script src="cleaner-state.js"></script>
     <script src="cleaner-settings.js"></script>

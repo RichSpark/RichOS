@@ -1696,7 +1696,8 @@
   /// A status line from the app rather than something Rich said (finding #8). Drawn in the
   /// same lane, in the same order, and never with Rich's identity on it.
   const isLocalNotice = (i) => i.kind === "local_notice";
-  const isActivity = (i) => i.kind === "activity";
+  // A validated setting offer has its own control. It has no work outcome.
+  const isActivity = (i) => i.kind === "activity" && !i.showControl;
   const isWorker = (i) => i.kind === "worker_activity";
   /// EVERYTHING POSITIVELY TYPED AS WORK. This is the set §6.4 collapses — "This includes
   /// interim Rich commentary, semantic activity, plans and WORKER LIFECYCLE ROWS" — and it
@@ -2389,6 +2390,7 @@
     }
     const body = elem("div", "tl-prose");
     body.id = "prose:" + item.id;
+    if (item.turnId) body.dataset.sourceTurn = item.turnId;
     renderRichProse(body, item.text, opts.output, item.closed, status);
     art.appendChild(body);
 
@@ -3298,6 +3300,7 @@
       // record's own *Produced* strip.
       placeFiles(lane, turn, opts);
 
+      if (!turn.interruption) window.RichVisionGuide?.offer(lane, turn.stream, turn.user);
       const produced = turnFiles(opts, turn.turnId);
       if (produced.length) lane.appendChild(renderProduced(produced));
 

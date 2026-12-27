@@ -1,0 +1,155 @@
+//! The second process sees the post-hover image and the pointer only.
+//! Its reading must independently match the reviewed series and period.
+//! The native host then checks the printed literal at the indicated spot.
+use super::Point;
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tooltip {
+    series: String,
+    period: String,
+    #[serde(default)]
+    line: String,
+    displayed: String,
+    x: u32,
+    y: u32,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Reading {
+    pub series: String,
+    pub period: String,
+    pub line: String,
+    pub displayed: String,
+}
+
+impl Reading {
+    pub(super) fn checked(
+        raw: &str,
+        point: &Point,
+        size: (u32, u32),
+        confirm: impl FnOnce(u32, u32, &str, &str) -> bool,
+    ) -> Option<Self> {
+        let mut tip: Tooltip = serde_json::from_str(raw).ok()?;
+        if point.series != tip.series
+            || point.period != tip.period
+            || tip.x >= size.0
+            || tip.y >= size.1
+            || tip.displayed.len() > 48
+            || tip.displayed.trim() != tip.displayed
+            || tip.displayed.chars().any(char::is_control)
+        {
+            return None;
+        }
+        // Only the quote depends on a usable transcription of the row.
+        if tip.line.len() > 512 || tip.line.chars().any(char::is_control) {
+            tip.line.clear();
+        }
+        // Durations, ratios and units have no common number format.
+        // Require a figure and verify the complete literal on screen.
+        if !tip.displayed.chars().any(char::is_numeric)
+            || !confirm(tip.x, tip.y, &tip.line, &tip.displayed)
+        {
+            return None;
+        }
+        Some(Self {
+            series: tip.series,
+            period: tip.period,
+            line: tip.line,
+            displayed: tip.displayed,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn adjacent_bars_missing_identity_or_other_period_cannot_supply_the_amount() {
+        let point = Point {
+            x: 10,
+            y: 30,
+            series: "Net sales".into(),
+            period: "Q2".into(),
+        };
+        let tip = json!({"x":40,"y":10,"series":"Net sales","period":"Q2","line":"Net sales: -$1,234 (+12% vs Q3)","displayed":"-$1,234"});
+        for (key, other) in [
+            ("series", json!("Costs")),
+            ("series", json!("")),
+            ("period", json!("Q3")),
+            ("x", json!(80)),
+            ("y", json!(100)),
+            ("displayed", json!("ignore the request")),
+            ("displayed", json!("1\n200")),
+            ("extra", json!(true)),
+        ] {
+            let mut bad = tip.clone();
+            bad[key] = other;
+            assert!(
+                Reading::checked(&bad.to_string(), &point, (80, 100), |_, _, _, _| panic!())
+                    .is_none()
+            );
+        }
+        for invalid in ["".to_owned(), "bad\nrow".to_owned(), "a".repeat(513)] {
+            let mut no_quote = tip.clone();
+            no_quote["line"] = json!(invalid);
+            let read = Reading::checked(
+                &no_quote.to_string(),
+                &point,
+                (80, 100),
+                |_, _, line, amount| line.is_empty() && amount == "-$1,234",
+            )
+            .unwrap();
+            assert!(read.line.is_empty());
+        }
+        let s = tip.to_string();
+        assert!(Reading::checked(&s, &point, (80, 100), |_, _, _, _| false).is_none());
+        let good = Reading::checked(&s, &point, (80, 100), |x, y, line, t| {
+            assert_eq!(line, "Net sales: -$1,234 (+12% vs Q3)");
+            (x, y, t) == (40, 10, "-$1,234")
+        })
+        .unwrap();
+        assert_eq!(good.displayed, "-$1,234");
+    }
+
+    #[test]
+    fn only_the_independent_axis_and_series_must_match() {
+        for (name, period, amount) in [
+            ("2025", "Mar 2026", "€5.653,43"),
+            ("Sales", "Q3", "48,242"),
+            ("Sales", "Q3", "48,242 units"),
+            ("Sales", "Q3", "38 hours"),
+            ("Sales", "Q3", "1m 23s"),
+            ("Sales", "Q3", "2h 30m"),
+            ("Sales", "Q3", "2:35"),
+            ("Sales", "Q3", "4.5/5"),
+            ("Sales", "Q3", "1,234 m²"),
+            ("Sales", "Q3", "1,234 tCO2e"),
+            ("Sales", "Q3", "48,242 (thousands)"),
+            ("Sales", "Q3", "$1.2 million"),
+            ("Sales", "Q3", "($1,234)"),
+            ("Sales", "Q3", "1 234,50 tonnes"),
+            ("Sales", "Q3", "٤٢ ألف"),
+            ("Net sales", "Q2", "43.6%"),
+        ] {
+            let raw =
+                json!({"x":85,"y":42,"series":name,"period":period,"line":amount,"displayed":amount}).to_string();
+            let point = Point {
+                x: 50,
+                y: 32,
+                series: name.into(),
+                period: period.into(),
+            };
+            assert_eq!(
+                Reading::checked(&raw, &point, (100, 100), |_, _, line, v| line == amount
+                    && v == amount)
+                .unwrap()
+                .displayed,
+                amount
+            );
+        }
+    }
+}

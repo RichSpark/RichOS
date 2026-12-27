@@ -83,6 +83,7 @@ pub mod person;
 pub mod connection;
 pub mod correction;
 pub mod config;
+pub mod control_guide;
 pub mod doctrine;
 pub mod entity;
 pub mod ecs;
@@ -336,6 +337,7 @@ mod dictation_ready_tests {
 
 pub mod routing;
 mod request_classifier;
+pub mod vision;
 pub use request_classifier::recent_routing_timings;
 mod thread_title;
 pub mod writing;

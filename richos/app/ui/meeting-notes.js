@@ -1008,7 +1008,7 @@
     }
   });
 
-  function sourceCard(code, source) {
+  function sourceCard(code, source, sourceTurn) {
     const card = document.createElement("span");
     card.className = "rb-source";
     code.replaceWith(card);
@@ -1016,7 +1016,7 @@
     let revision = 0;
     card.refresh = async () => {
       const ticket = ++revision;
-      const args = { ...source, thread };
+      const args = { ...source, thread, ...(sourceTurn ? {context: {sourceTurn}} : {}) };
       card.closest(".rb-dated")?.querySelector(".rb-change")?.remove();
       delete card.terms;
       delete card.dataset.recorded;
@@ -1039,7 +1039,10 @@
           play.onclick = async () => {
             play.disabled = true;
             try {
-              const file = await bridge.invoke("meeting_passage", { ...args, play: true });
+              const shown = data.companyId && data.call ? {
+                company: data.companyId, call: data.call, words: data.words, speaker: data.speaker
+              } : undefined;
+              const file = await bridge.invoke("meeting_passage", { ...args, play: true, context: {sourceTurn, shown} });
               if (ticket !== revision || audioBusy(st) || !card.isConnected || thread !== window.RichBriefThread()) return;
               if (!window.RichOutput.openMoment(thread, { ...file, name: data.title, kind: "audio",
                 points: [], meetingClip: true }, play)) status.textContent = "Reopen this conversation to play the source.";
@@ -1068,6 +1071,7 @@
           else card.querySelector("strong")?.remove();
           card.classList.add("rb-verified");
           show.type = "button";
+          if (data.sourceCompany) part(show, "strong", data.sourceCompany);
           show.onclick = () => {
             if (thread !== window.RichBriefThread() || !card.isConnected || ticket !== revision) return;
             window.RichCallFiling.openSearchHit({ id:data.call, companyId:data.companyId, passage:source }, () => {
@@ -1933,7 +1937,7 @@
       else if (text === "brief-event") proposal(code, "event", "");
       else if (text.startsWith("brief-source ")) {
         const source = window.RichTimeline.meetingSource(text.replace("brief-source ", "meeting-source "));
-        if (source) checks.push(sourceCard(code, source));
+        if (source) checks.push(sourceCard(code, source, body.dataset.sourceTurn));
       } else if (text.startsWith("brief-live ")) {
         const source = liveSource(code,text.slice(11));
         if (source) sources.push(source);

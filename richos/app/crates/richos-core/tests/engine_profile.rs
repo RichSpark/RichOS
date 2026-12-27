@@ -224,25 +224,19 @@ fn the_provider_is_told_which_claude_account_it_spends() {
     }
 }
 
-/// **Media-tools plan section 3: the video skill finds the speech model in
-/// `RICHOS_SPEECH_MODEL`**, set to the path the shell resolved (`speech_model_for_video`). With no model
-/// resolved nothing is set, and a value inherited from the app's own environment never survives.
+/// Both media skills use the signed reader only at transcription time.
 #[test]
-fn the_provider_is_told_where_the_speech_model_is() {
+fn chat_start_exposes_only_an_on_demand_speech_model_lookup() {
     let f = Scratch::new();
-    let mut profile = prepare_fixture(&engine(), &f.0, f.runtime()).unwrap();
-    let environment = |profile: &EngineProfile| {
-        let mut command = std::process::Command::new("/fictional/provider");
-        command.env("RICHOS_SPEECH_MODEL", "/fictional/inherited.bin");
-        profile.configure(&mut command, Path::new("/fictional/provider"), "fictional-session", &f.0.join("scope.json"));
-        command.get_envs().map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|v| v.to_string_lossy().to_string())))
-            .collect::<BTreeMap<_, _>>()
-    };
-    assert_eq!(profile.speech_model, None, "prepare resolves no model; the shell does");
-    assert_eq!(environment(&profile)["RICHOS_SPEECH_MODEL"], None, "an inherited model path is removed");
-    let model = f.0.join("models/ggml-large-v3-turbo-q5_0.bin");
-    profile.speech_model = Some(model.clone());
-    assert_eq!(environment(&profile)["RICHOS_SPEECH_MODEL"].as_deref(), model.to_str());
+    let profile = prepare_fixture(&engine(), &f.0, f.runtime()).unwrap();
+    let mut command = std::process::Command::new("/fictional/provider");
+    command.env("RICHOS_SPEECH_MODEL", "/fictional/inherited.bin");
+    command.env("RICHOS_RESOURCE_READER", "/fictional/inherited-reader");
+    profile.configure(&mut command, Path::new("/fictional/provider"), "fictional-session", &f.0.join("scope.json"));
+    let env = command.get_envs().collect::<BTreeMap<_, _>>();
+    assert_eq!(env[std::ffi::OsStr::new("RICHOS_SPEECH_MODEL")], None);
+    assert_eq!(env[std::ffi::OsStr::new("RICHOS_RESOURCE_READER")],
+        Some(std::env::current_exe().unwrap().as_os_str()));
 }
 
 /// **The video skill transcribes with the large model when it is installed and verified** (the

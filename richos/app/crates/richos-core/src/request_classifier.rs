@@ -26,6 +26,8 @@ pub(crate) struct Live {
     rate_limit_error: Option<&'static str>,
     pub(crate) quota_limit: Option<crate::claude_accounts::UsageLimit>,
     pub(crate) initialized_at: Option<Instant>,
+    pub(crate) verified_empty_tools: bool,
+    visual: bool,
 }
 impl Drop for Live {
     fn drop(&mut self) {
@@ -50,7 +52,15 @@ static RECENT: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
 fn timing(id: u64, stage: &'static str, elapsed: Duration) {
-    let line = format!("classifier {id} {stage} {} ms", elapsed.as_millis());
+    record_timing(format!("classifier {id} {stage} {} ms", elapsed.as_millis()));
+}
+
+pub(crate) fn visual_timing(found: bool, elapsed: Duration) {
+    let result = if found { "located" } else { "unavailable" };
+    record_timing(format!("RichVision proposal {result} {} ms", elapsed.as_millis()));
+}
+
+fn record_timing(line: String) {
     if let Ok(mut recent) = RECENT.lock() {
         if recent.len() == 32 { recent.pop_front(); }
         recent.push_back(line);
@@ -174,7 +184,7 @@ impl RequestClassifier {
         if canceled() {return Err("Classification canceled".into())}
         let roles=|name|std::fs::read_to_string(self.skills.join(format!("agents/{name}.md"))).map_err(|e|e.to_string());
         let body=json!({"type":"user","message":{"role":"user","content":json!({"user_request":original,
-            "recent_conversation":context,"current_recording":current_recording,
+            "recent_conversation":context,"current_recording":current_recording,"setting_ids":crate::control_guide::ids(),
             "roles":{"rich":roles("rich")?,"stu":roles("stu")?}}).to_string()}}).to_string();
         if body.len()>MAX_BYTES {return Err("Request exceeds classifier context budget".into())}
         let start = Instant::now();
@@ -256,6 +266,20 @@ impl Provider {
 
     pub(crate) fn start(&self)->Result<Live,String> {
         let standing=std::fs::read_to_string(self.profile.engine.join(self.instructions)).map_err(|e|e.to_string())?;
+        self.launch(&standing)
+    }
+
+    // The app and the visual reply schema ship together, even on an older installed engine.
+    pub(crate) fn visual(mut self, standing: &str) -> Result<Live,String> {
+        self.profile.meetings_corpus = None;
+        // The locator is a separate tool-free helper like the title writer.
+        // This does not change the user's model for either conversation role.
+        let mut live = self.private_text(Some("sonnet")).launch(standing)?;
+        live.visual = true;
+        Ok(live)
+    }
+
+    fn launch(&self, standing: &str)->Result<Live,String> {
         let folder=self.profile.state.join(self.folder);
         std::fs::create_dir_all(&folder).map_err(|e|e.to_string())?;
         let id=uuid::Uuid::new_v4().to_string();
@@ -289,7 +313,7 @@ impl Provider {
         }
         command.args(["-p","--model",&self.model,"--effort",self.effort,
             "--input-format","stream-json","--output-format","stream-json","--verbose",
-            "--system-prompt",&standing,"--tools",self.tools,"--strict-mcp-config","--mcp-config",
+            "--system-prompt",standing,"--tools",self.tools,"--strict-mcp-config","--mcp-config",
             "{\"mcpServers\":{}}","--setting-sources","","--no-session-persistence",
             "--settings","{\"disableAllHooks\":true,\"autoMemoryEnabled\":false,\"claudeMdExcludes\":[\"**/CLAUDE.md\",\"**/CLAUDE.local.md\",\"**/.claude/rules/**\"]}",
             "--permission-mode","bypassPermissions"])
@@ -331,7 +355,7 @@ impl Provider {
             None
         };
         Ok(Live {child,input:Some(input),frames,readers:vec![writer,reader],
-            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,quota_limit:None,initialized_at:None})
+            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,quota_limit:None,initialized_at:None,verified_empty_tools:false,visual:false})
     }
 
 }
@@ -370,9 +394,22 @@ impl Live {
                 return Err("Classifier unexpectedly has tools".into())
             }
             if self.private_text && frame["type"]=="system" && frame["subtype"]=="init" {
+                self.verified_empty_tools = frame["tools"] == json!([]) && frame["mcp_servers"] == json!([]);
+                if self.visual && (!self.verified_empty_tools || self.initialized_at.is_some()) {
+                    return Err("Invalid visual provider initialization".into());
+                }
                 self.initialized_at.get_or_insert_with(Instant::now);
             }
             if frame["type"]=="assistant" {
+                // Resolve the helper alias once, then pin the exact model.
+                if self.visual && !model_seen {
+                    let name = frame["message"]["model"].as_str().unwrap_or_default();
+                    if !self.verified_empty_tools ||
+                        !matches!(crate::spend::family(name), Some((crate::spend::Family::Sonnet,_))) {
+                        return Err("Unexpected visual provider".into());
+                    }
+                    self.model = Some(name.to_owned());
+                }
                 if self.private_text && !model_seen {
                     if let Some(other) = fallback.filter(|name| frame["message"]["model"] == *name) {
                         self.model = Some(other.to_owned());
@@ -394,8 +431,10 @@ impl Live {
 fn choice(frame:&Value)->Result<String,String> {
     match frame["result"].as_str().map(str::trim) {
         Some("rich_handles_message")=>Ok("rich".into()),
+        Some("compare_calls")=>Ok("compare_calls".into()),
         Some("new_stu_handoff")=>Ok("stu".into()),
         Some("uncertain")=>Ok("uncertain".into()),
+        Some(value) if crate::control_guide::routed(value).is_some()=>Ok(value.into()),
         _=>Err("Invalid classifier decision".into()),
     }
 }
@@ -403,6 +442,17 @@ fn choice(frame:&Value)->Result<String,String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_decision_names_one_known_control() {
+        for id in crate::control_guide::ids() {
+            let label = format!("show_control:{id}");
+            assert_eq!(choice(&json!({"result":label})).unwrap(), label);
+        }
+        for bad in ["show_control:", "show_control:#switch", "show_control:theme click", "show_control:theme,text-size"] {
+            assert!(choice(&json!({"result":bad})).is_err());
+        }
+    }
 
     #[test]
     fn a_folder_quota_signal_survives_the_tool_free_classifier() {
@@ -445,7 +495,7 @@ print(json.dumps({"type":"result","api_error_status":429,"is_error":True}), flus
                 node:PathBuf::from("/usr/bin/false"),git:PathBuf::from("/usr/bin/git"),versions:Default::default()},
             engine_archive_digest: None,
             work_scope:None, other_attachments: Vec::new(), search_binding: None, codex_root:root.join("codex-coordination"),
-            claude_account:None,billing:None,token_sink:None,chat_readings:None,speech_model:None,meetings_corpus:None,live_meeting_reader:None,
+            claude_account:None,billing:None,token_sink:None,chat_readings:None,meetings_corpus:None,live_meeting_reader:None,
             lease_models:Default::default(),lease_efforts:Default::default(),machine_settings:Default::default(),
         };
         (root,bin,profile,skills)

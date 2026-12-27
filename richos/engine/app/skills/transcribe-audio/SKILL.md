@@ -5,8 +5,9 @@ description: Use whenever a job involves transcribing, listening to or getting t
 
 # Audio: get the words out of a recording
 
-RichOS installs everything this needs on the CEO's Mac: `ffmpeg`, `whisper-cli` and a speech
-model whose path is in `$RICHOS_SPEECH_MODEL`. They are bare commands on your PATH.
+RichOS installs `ffmpeg` and `whisper-cli`.
+Use the signed RichOS reader below to obtain a verified speech model only
+when transcribing. Resolve and use it in the same shell command.
 
 **Never install anything for an audio job.** No `pip install`, `brew install`, `npm install`, no
 downloaded binary, no other Whisper or model. If a tool is missing, say so in one plain sentence
@@ -32,8 +33,12 @@ rm -rf "${work:?}"
 Any format `ffmpeg` reads works (mp3, m4a, wav, aiff, ogg, webm and the sound of a video file).
 Convert it to 16 kHz mono first, then transcribe:
 
+Run the lookup below when you need the model. The variable starts empty.
+Only use the path returned by the lookup.
+
 ```bash
 ffmpeg -nostdin -hide_banner -loglevel error -i "<audio file>" -vn -af aresample=async=1:first_pts=0 -ar 16000 -ac 1 -c:a pcm_s16le "$work/audio.wav"
+RICHOS_SPEECH_MODEL=$("$RICHOS_RESOURCE_READER" --speech-model) &&
 whisper-cli -m "$RICHOS_SPEECH_MODEL" -f "$work/audio.wav" -l en -t 4 -fa -mc 0 -np -otxt -ovtt -of "$work/transcript"
 ```
 
@@ -71,7 +76,7 @@ verified, say what you were able to check and leave that moment out.
 
 ## When something is missing or fails
 
-- **No `$RICHOS_SPEECH_MODEL` or the file it names is not there or `whisper-cli` fails:** say
+- **The model lookup or `whisper-cli` fails:** say
   plainly that the speech model is not ready on this Mac yet and that RichOS installs it by
   itself. Do not look for another way to transcribe.
 - **`ffmpeg` is not found:** say that the audio tools are missing from this installation.

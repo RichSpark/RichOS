@@ -190,8 +190,54 @@ fn valid_name(session: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
 }
 
-// Resolve the transcript again on Play. Only the app chooses the recording and
-// only the currently active company may supply it, including for a rejoin.
+// A different owned company may supply a read-only quote on a sent
+// capture. The webview never chooses a company, a path or a recording zone.
+// Require the saved reply to name the source and cite the exact passage.
+fn capture_source(
+    app:&AppHandle, thread:&str, turn:&str, session:&str, line:usize, stamp:&str,
+) -> Option<(String,String)> {
+    use richos_core::{read_view::SpineView,entity::EntityStatus};
+    let state = app.state::<crate::AppState>();
+    let view = state.reader.snapshot();
+    let binding = view.active_binding().filter(|b|b.thread_id()==thread)?;
+    let row = view.ledger().thread_turn_scoped(binding,turn).ok()??;
+    if row.pressed || row.quarantined || row.superseded_by.is_some() ||
+        row.stop_requested_at.is_some() || !valid_name(session) ||
+        !row.assistant_text.contains(&format!("`brief-source {session} {line} {stamp}`")) { return None; }
+    crate::your_files::sent_picture(&state.data_dir,thread,&row.user_text).ok()?;
+    let corpus = meetings(app).ok()?.corpus_root();
+    let mut sources = view.entity_registry().entities().iter().filter(|company|
+        company.status == EntityStatus::Active &&
+        !company.display_name.trim().is_empty() && row.assistant_text.contains(&company.display_name) &&
+        richos_core::call_history::recording(&corpus,Some(company.id.as_str()),session).is_some());
+    let only = sources.next()?;
+    if sources.next().is_some() {return None;}
+    Some((only.id.as_str().to_owned(),only.display_name.clone()))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct PassageContext {
+    source_turn: Option<String>,
+    shown: Option<ShownPassage>,
+}
+
+#[derive(serde::Deserialize)]
+struct ShownPassage {
+    company: String,
+    call: String,
+    words: String,
+    speaker: String,
+}
+
+impl ShownPassage {
+    fn matches(&self, value:&Value)->bool {
+        value["companyId"] == self.company && value["call"] == self.call &&
+            value["words"] == self.words && value["speaker"] == self.speaker
+    }
+}
+
+// Resolve again on Play. A changed filing or quote invalidates the card.
 #[richos_command::command]
 pub fn meeting_passage(
     app: AppHandle,
@@ -200,13 +246,25 @@ pub fn meeting_passage(
     line: usize,
     stamp: String,
     play: bool,
+    context: Option<PassageContext>,
 ) -> Result<Value, String> {
+    let PassageContext{source_turn,shown}=context.unwrap_or(PassageContext{source_turn:None,shown:None});
     let m = meetings(&app)?;
-    let (entity, _) = bound(&m, &thread)?;
-    let (mut value, dir) = verified(&app, &entity, &m.corpus_root(), &session, line, &stamp)?;
-    if !play && value["partial"] == false {
+    let (original, _) = bound(&m, &thread)?;
+    let corpus=m.corpus_root();
+    let foreign = source_turn.as_deref().filter(|_| valid_name(&session) &&
+        richos_core::call_history::recording(&corpus,Some(&original),&session).is_none())
+        .and_then(|turn| capture_source(&app,&thread,turn,&session,line,&stamp));
+    let entity=foreign.as_ref().map(|pair|&pair.0).unwrap_or(&original);
+    let (mut value, dir) = verified(&app, entity, &corpus, &session, line, &stamp)?;
+    if let Some((_,name))=&foreign {value["sourceCompany"]=json!(name);}
+    if play && (shown.as_ref().is_some_and(|card|!card.matches(&value)) ||
+        (foreign.is_some() && shown.is_none())) {
+        return Err("The source changed. Reopen the conversation to check the quote.".into());
+    }
+    if foreign.is_none() && !play && value["partial"] == false {
         if let Some(action) = crate::call_filing_host::get(&app).and_then(|calls| {
-            calls.sourced_action(&entity, value["call"].as_str()?,
+            calls.sourced_action(entity, value["call"].as_str()?,
                 &format!("`meeting-source {session} {line} {stamp}`"))
         }) {
             value["action"] = action;
@@ -217,7 +275,7 @@ pub fn meeting_passage(
         let (path, version) = FileVersion::capture_recording(&meeting_notes::recording_file(&dir))
             .ok().ok_or("Recording unavailable. The quote is still here.")?;
         bound(&m, &thread)?;
-        if richos_core::call_history::recording(&m.corpus_root(), Some(&entity), &session)
+        if richos_core::call_history::recording(&m.corpus_root(), Some(entity), &session)
             .is_none_or(|(path, _)| path != dir) { return Err("Recording unavailable.".into()); }
         let inner = m.inner.lock().unwrap();
         if inner.audio_busy() {
@@ -375,6 +433,18 @@ pub fn call_history_close(app: AppHandle, id: String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn playback_declines_a_moved_or_revised_passage() {
+        let value=serde_json::json!({"companyId":"atlas","call":"session","speaker":"A","words":"Net 30"});
+        let card=super::ShownPassage{company:"atlas".into(),call:"session".into(),speaker:"A".into(),words:"Net 30".into()};
+        assert!(card.matches(&value));
+        for key in ["companyId","call","speaker","words"] {
+            let mut changed=value.clone();
+            changed[key]=serde_json::json!("other");
+            assert!(!card.matches(&changed));
+        }
+    }
+
     use super::*;
     #[test]
     fn call_history_transcript_preserves_original_lines_times_and_unattributed_words() {

@@ -32,8 +32,7 @@ WHAT IT DOES, in the guest, never on the host's screen (CEO ruling §65):
                then "Close"
   first-run    adopt-walk.py's: memory setup declined, company "Acme" registered, questions declined
   connect      command-walk.py's: the Acme folder connected
-  speech-env   every running provider lease has RICHOS_SPEECH_MODEL naming
-               ggml-large-v3-turbo-q5_0.bin (the transcription model, not voice's)
+  speech-env   every provider lease can resolve the verified large model on demand
   captions     "download this video and tell me what is in it" (--captions-url): PASS needs a Bash
                run of yt-dlp --write-subs, none with --write-auto-subs and none of whisper-cli
                (the uploaded captions ONLY), the video saved in ~/Downloads, and an answer naming
@@ -283,7 +282,8 @@ class VideoWatchWalk(command_walk.CommandWalk):
         leases = []
         while time.monotonic() < end:
             ps = guest(self.vm, 'ps -axwwE -o pid=,command= 2>/dev/null || true', 60)
-            leases = [{'pid': int(line.split()[0]), 'model': env_value(line, 'RICHOS_SPEECH_MODEL')}
+            leases = [{'pid': int(line.split()[0]), 'reader': env_value(line, 'RICHOS_RESOURCE_READER'),
+                       'eager': env_value(line, 'RICHOS_SPEECH_MODEL')}
                       for line in ps.splitlines() if '/engine-profiles/' in line and '--plugin-dir' in line]
             if leases:
                 break
@@ -291,10 +291,18 @@ class VideoWatchWalk(command_walk.CommandWalk):
         (self.out / 'speech-env.json').write_text(json.dumps(leases, indent=2) + '\n')
         if not leases:
             raise StepFailed('no provider lease was running to read its environment')
-        wrong = [l for l in leases if not (l['model'] or '').endswith('/' + LARGE)]
-        if wrong:
-            raise StepFailed(f'RICHOS_SPEECH_MODEL does not name {LARGE} on every lease: {leases}')
-        return {'leases': leases}
+        reader = self.payload + '/RichOS.app/Contents/MacOS/richos-tauri'
+        if any(l['reader'] != reader or l['eager'] for l in leases):
+            raise StepFailed(f'unexpected speech lookup on provider lease: {leases}')
+        # A provider gets the packaged decoder on PATH. A new SSH shell
+        # on a clean guest has no whisper-cli until we supply that path.
+        runtime = self.payload + '/engine/runtime/bin'
+        model = guest(self.vm, 'HOME=' + shlex.quote(self.home)
+                      + ' PATH=' + shlex.quote(runtime) + ':"$PATH" '
+                      + shlex.quote(reader) + ' --speech-model', 180).strip()
+        if not model.endswith('/' + LARGE):
+            raise StepFailed(f'did not resolve the verified transcription model: {model}')
+        return {'leases': leases, 'model': model}
 
     def captions(self):
         keys = self.a.captions_keyword

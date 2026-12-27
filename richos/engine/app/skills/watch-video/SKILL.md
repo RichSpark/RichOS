@@ -5,9 +5,9 @@ description: Use whenever the CEO asks you or a job needs you, to download, watc
 
 # Video: download it, watch it, hear it
 
-RichOS installs and updates everything this needs on the CEO's Mac: `yt-dlp` (kept at its newest
-version by the app), `ffmpeg`, `ffprobe`, `whisper-cli` and a speech model whose path is in
-`$RICHOS_SPEECH_MODEL`. They are bare commands on your PATH.
+RichOS installs and updates `yt-dlp`, `ffmpeg`, `ffprobe` and `whisper-cli`.
+Use the signed RichOS reader below to obtain a verified speech model only
+when transcribing. Resolve and use it in the same shell command.
 
 **Never install anything for a video job.** No `pip install`, `brew install`, `npm install`, no
 downloaded binary, no other Whisper or model. If a tool is missing, say so in one plain sentence
@@ -99,8 +99,12 @@ fetches several tracks and YouTube answers with HTTP 429.
 
 **b. No uploaded captions or a file the CEO gave you from his Mac: transcribe it.**
 
+Run the lookup below when you need the model. The variable starts empty.
+Only use the path returned by the lookup.
+
 ```bash
 ffmpeg -nostdin -hide_banner -loglevel error -i "<video>" -vn -af aresample=async=1:first_pts=0 -ar 16000 -ac 1 -c:a pcm_s16le "$work/audio.wav"
+RICHOS_SPEECH_MODEL=$("$RICHOS_RESOURCE_READER" --speech-model) &&
 whisper-cli -m "$RICHOS_SPEECH_MODEL" -f "$work/audio.wav" -l en -t 4 -fa -mc 0 -np -otxt -ovtt -of "$work/transcript"
 ```
 
@@ -112,7 +116,7 @@ place of `-l en`. A long video takes minutes to transcribe: for anything longer 
 minutes, start the `whisper-cli` command with your shell tool's background option, tell the CEO
 it is in progress rather than going quiet and read the transcript when it has finished.
 
-**c. Auto-generated captions, only when you cannot transcribe** (no `$RICHOS_SPEECH_MODEL` or
+**c. Auto-generated captions, only when you cannot transcribe** (the model lookup or
 `whisper-cli` fails):
 
 ```bash
@@ -164,7 +168,7 @@ ffprobe -v error -show_entries format=duration,size:stream=codec_type,codec_name
 
 ## When something is missing or fails
 
-- **No `$RICHOS_SPEECH_MODEL` or the file it names is not there or `whisper-cli` fails:** use
+- **The model lookup or `whisper-cli` fails:** use
   the auto-generated captions (4c) and say they are auto-generated. With no captions either, say
   plainly that you watched the pictures only and could not hear the video, then answer from the
   frames.

@@ -772,6 +772,8 @@ pub fn chat_child_args(session_id: &str, doctrine: &Path, skills: &Path) -> Vec<
 /// and `prompt` normalizes it.
 #[derive(Clone)]
 enum ChunkMsg {
+    /// An offer from the host's routing pass, bound to this prompt's sink.
+    Setting(String),
     /// Assistant-message text — the clean-output path, unchanged.
     Text(String),
     /// Any other frame, verbatim.
@@ -953,7 +955,7 @@ pub(crate) fn overloaded_api_error_message(frame: &Value) -> Option<crate::upstr
 /// is a lease's first, before the child has shown either way. A child that offers NEITHER field does what
 /// this file did before 2026-09-18: the next `result` is delivered. That is the honest floor,
 /// and it is named here rather than hidden.
-type NativePreparation = Box<dyn FnOnce() -> Result<Option<String>, String> + Send>;
+type NativePreparation = Box<dyn FnOnce(Option<Sender<ChunkMsg>>) -> Result<Option<String>, String> + Send>;
 type NativeCompletion = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 struct PendingTurn {
@@ -1454,6 +1456,7 @@ impl StallWatch {
 
 /// A live session to a native `claude` child.
 pub struct NativeClient {
+    picture_turn: Option<String>,
     classifier: Option<Arc<Mutex<crate::request_classifier::RequestClassifier>>>,
     stall_watch: Option<StallWatch>,
     search_endpoint: Option<crate::search_tools::LeaseEndpoint>,
@@ -1498,6 +1501,7 @@ pub struct NativeClient {
 /// starting value is `NotYetReported` and a derived default would be whichever variant happens
 /// to be declared first.
 struct ReaderState {
+    sent_picture: Option<Arc<SentPictureReader>>,
     sent_files: Option<Arc<dyn Fn() -> Vec<Value> + Send + Sync>>,
     agent_tasks: crate::agent_tasks::TaskBook,
     /// **Where a pause's hold records are** (`<engine state>/agent-hold/held`, the
@@ -1789,6 +1793,7 @@ impl Default for ReaderState {
     fn default() -> Self {
         ReaderState {
             sent_files: None,
+            sent_picture: None,
             agent_tasks: crate::agent_tasks::TaskBook::default(),
             hold_records: None,
             lead: None,
@@ -2772,6 +2777,7 @@ impl NativeClient {
             reader_closed,
             between,
             stderr_tail,
+            picture_turn: None,
             reader_state: Arc::clone(&state),
             _reader: reader_handle,
             _stderr: stderr_handle,
@@ -3014,7 +3020,11 @@ impl NativeClient {
                     for &index in &indices {inputs[index].hook_request_id=Some(id.into());}
                 }
                 let commands:Vec<_>=indices.iter().map(|&index|inputs[index].command_uuid.clone()).collect();
-                let preparations:Vec<_>=indices.into_iter().filter_map(|index|inputs[index].prepare.take()).collect();
+                let preparations:Vec<_>=indices.into_iter().filter_map(|index|{
+                    let input=&mut inputs[index];
+                    let sender=match &input.sink { TurnSink::Prompt(s)=>Some(s.tx.clone()), _=>None };
+                    input.prepare.take().map(|prepare|(prepare,sender))
+                }).collect();
                 (commands,preparations)
             };
             // The provider's own turn for this lead's ended background command, with no input
@@ -3027,7 +3037,7 @@ impl NativeClient {
                     }
                 }
             }
-            let contexts=preparations.into_iter().map(|prepare|prepare()).collect::<Result<Vec<_>,_>>();
+            let contexts=preparations.into_iter().map(|(prepare,sender)|prepare(sender)).collect::<Result<Vec<_>,_>>();
             let body = match contexts {
                 Ok(contexts) => {
                     let mut contexts:Vec<_>=contexts.into_iter().flatten().collect();
@@ -3518,7 +3528,7 @@ impl NativeClient {
     ///
     /// Nothing held (a retry of that turn after an overload or on another account, or a turn
     /// that already ran unadopted): `text` is sent as an ordinary input instead.
-    pub(crate) fn adopt_continuation(&self, text: &str, prepare: NativePreparation, complete: Option<NativeCompletion>) -> Result<NativeResponse, NativeError> {
+    fn adopt_continuation(&self, text: &str, prepare: NativePreparation, complete: Option<NativeCompletion>) -> Result<NativeResponse, NativeError> {
         let held = self.reader_state.lock().unwrap().held_continuation.take();
         let Some((request_id, prompt)) = held else {
             return self.enqueue_prepared(text, Some(prepare), complete);
@@ -3537,7 +3547,7 @@ impl NativeClient {
             let lead = self.reader_state.lock().unwrap().lead.clone();
             if let Some(lead) = lead { lead.began(); }
         }
-        let body = match prepare() {
+        let body = match prepare(None) {
             Ok(Some(context)) => json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":context}}),
             Ok(None) => json!({}),
             Err(error) => {
@@ -3937,15 +3947,23 @@ impl NativeClient {
     pub(crate) fn enqueue_prompt(&self, text: &str, context: Option<&str>) -> Result<NativeResponse, NativeError> {
         let prepare=context.map(|context| {
             let context=context.to_string();
-            Box::new(move || Ok(Some(context))) as NativePreparation
+            Box::new(move |_| Ok(Some(context))) as NativePreparation
         });
         self.enqueue_prepared(text,prepare,None)
     }
 
     fn enqueue_prepared(&self, text: &str, prepare: Option<NativePreparation>, complete: Option<NativeCompletion>) -> Result<NativeResponse, NativeError> {
+        self.enqueue_content(text, prepare, complete, None)
+    }
+
+    fn enqueue_content(&self, text: &str, prepare: Option<NativePreparation>, complete: Option<NativeCompletion>,
+        picture: Option<crate::bug_report::Picture>) -> Result<NativeResponse, NativeError> {
         let (sink, response) = NativeResponse::channel(self.current_prompt.clone(), self.session_id.clone());
         let command_uuid = response.command_uuid.clone();
-        let content = vec![json!({"type":"text","text":text})];
+        let mut content = vec![json!({"type":"text","text":text})];
+        if let Some(image) = picture {
+            content.push(json!({"type":"image","source":{"type":"base64","media_type":image.media_type,"data":image.base64}}));
+        }
         let msg = json!({
             "type": "user",
             "uuid": command_uuid,
@@ -4096,6 +4114,10 @@ impl NativeResponse {
                 },
             };
             match received {
+                Ok(ChunkMsg::Setting(id)) => {
+                    on_item(TurnItem::Machinery(MachineryRecord::setting_offer(id,&session_id,seq)));
+                    seq += 1;
+                }
                 Ok(ChunkMsg::Text(t)) => {
                     say(&t,&mut seq,on_item,&mut spelling,&mut first_text_logged);
                     text_open = true;
@@ -4641,6 +4663,8 @@ pub fn resolve_claude_bin_checked() -> Result<std::path::PathBuf, NativeError> {
 
 
 
+type SentPictureReader = dyn Fn(&str, &str) -> Option<crate::bug_report::Picture> + Send + Sync;
+
 type ScopePreparation = Box<dyn FnOnce() -> Result<Option<PreparedContext>, CognitionError> + Send>;
 
 /// One input's scoped continuity and other host records.
@@ -4847,6 +4871,11 @@ pub struct NativeCognition {
 }
 
 impl NativeCognition {
+    pub fn set_sent_picture_reader(&self,
+        read: impl Fn(&str, &str) -> Option<crate::bug_report::Picture> + Send + Sync + 'static) {
+        self.client.reader_state.lock().unwrap().sent_picture = Some(Arc::new(read));
+    }
+
     pub fn set_sent_files_reader(&self, read: impl Fn() -> Vec<Value> + Send + Sync + 'static) {
         self.client.reader_state.lock().unwrap().sent_files = Some(Arc::new(read));
     }
@@ -5116,16 +5145,26 @@ impl NativeCognition {
     }
 }
 
-fn route_visible_request(classifier: Option<Arc<Mutex<crate::request_classifier::RequestClassifier>>>,
-    path: Option<std::path::PathBuf>, continuity: Option<(crate::ecs::EcsBridge, std::path::PathBuf)>,
-    session_id: String, context: String, current_recording: bool, operation: Arc<Mutex<OperationCancellation>>) -> Result<Option<Value>,String> {
+struct VisibleRequest {
+    classifier: Option<Arc<Mutex<crate::request_classifier::RequestClassifier>>>,
+    path: Option<std::path::PathBuf>,
+    continuity: Option<(crate::ecs::EcsBridge, std::path::PathBuf)>,
+    session_id: String,
+    context: String,
+    meetings: Option<((String,String),std::path::PathBuf)>,
+}
+
+fn route_visible_request(request: VisibleRequest, current_recording: bool,
+    operation: Arc<Mutex<OperationCancellation>>) -> Result<Option<Value>,String> {
+        let VisibleRequest {classifier,path,continuity,session_id,context,meetings}=request;
         let Some(classifier)=classifier else {return Ok(None)};
         let path=path.as_ref().ok_or("Missing routing conversation")?;
         let scope:crate::status_tools::StatusToolScope=serde_json::from_slice(&std::fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         let active=continuity.as_ref().ok_or("Missing routing scope")?.1.clone();
         let active:crate::ecs::ToolScope=serde_json::from_slice(&std::fs::read(active).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         let mut saving=None;
-        let result=crate::routing::route(path,&scope,&active,&session_id,&context,|original,context| {
+        let mut comparison=None;
+        let mut result=crate::routing::route(path,&scope,&active,&session_id,&context,|original,context| {
             // The classifier has no access to this recording. Let Rich inspect
             // evidence before the ordinary handoff. route() still recognizes
             // an already accepted request on replay, including after restart.
@@ -5133,11 +5172,25 @@ fn route_visible_request(classifier: Option<Arc<Mutex<crate::request_classifier:
             let choice=classifier.lock().unwrap().classify(original,context,false,|| {
                 let op=operation.lock().unwrap();op.active && op.requested
             });
+            if choice.as_deref().is_ok_and(|kind| kind=="compare_calls") {
+                comparison=Some(original.to_owned());
+            }
             saving=Some(operation.lock().unwrap());
             if saving.as_ref().is_some_and(|op|op.active && op.requested) {Err("Classification canceled".into())}
             else {choice}
         });
         drop(saving);
+        // Never send meeting material to the classifier. Only Rich's
+        // original, desktop, company-scoped delivery can use this shortcut.
+        if let (Ok(Some(receipt)),Some(question),Some(((company,thread),corpus))) =
+            (&mut result,comparison,meetings) {
+            if receipt["owner"]=="rich" && receipt["surface"]!="phone" &&
+                company==scope.entity_id && thread==scope.thread_id {
+                if let Some(calls)=crate::vision::calls::named(&corpus,&company,&question) {
+                    receipt["named_calls"]=calls;
+                }
+            }
+        }
         result
     }
 
@@ -5285,6 +5338,10 @@ impl Cognition for NativeCognition {
         if let Some(refusal) = work_preparation_refusal(self.role) {
             return Err(CognitionError::Protocol(refusal.into()));
         }
+        // Carry only the turn identity until enqueue. The Mac checks the
+        // ledger, exact prompt and committed digest before returning any bytes.
+        self.client.picture_turn = (self.role == LeaseRole::Conversation && turn == original_turn
+            && input.source == crate::Source::Text).then(|| turn.to_string());
         let seat = self.ceo_thread_seat(binding.thread_id());
         let mut scope = NativeTurnScope {
             session_id: self.session_id.clone(), role: self.role,
@@ -5478,6 +5535,12 @@ impl Cognition for NativeCognition {
         let app_message_ids=self.client.app_message_ids.clone();
         let onboarding = self.pending_onboarding.take().zip(self.onboarding_scope.clone());
         let channel = self.pending_channel.take();
+        let picture = self.client.picture_turn.take()
+            .filter(|_| prepared.is_some() && channel.is_none())
+            .and_then(|turn| {
+                let read = self.client.reader_state.lock().unwrap().sent_picture.clone()?;
+                read(&turn, text)
+            });
         // The provider already started this turn; its delivery adopts it (CONTINUATION_CHANNEL).
         let adopts = channel.as_deref() == Some(CONTINUATION_CHANNEL);
         let question_scope = self.client.reader_state.lock().unwrap().question_scope.clone();
@@ -5485,14 +5548,20 @@ impl Cognition for NativeCognition {
         let operation = self.client.operation_cancel.clone();
         let closed = self.client.reader_closed.clone();
         let reader_state = self.client.reader_state.clone();
-        let routing = (self.client.classifier.clone(), self.status_scope.clone(), self.continuity.clone(), self.session_id.clone(), self.routing_context.clone());
-        let prepare: NativePreparation = Box::new(move || {
+        let routing = VisibleRequest {
+            classifier:self.client.classifier.clone(), path:self.status_scope.clone(),
+            continuity:self.continuity.clone(), session_id:self.session_id.clone(),
+            context:self.routing_context.clone(),
+            meetings:self.engine_profile.as_ref().and_then(|p|p.work_scope.clone().zip(p.meetings_corpus.clone())),
+        };
+        let prepare: NativePreparation = Box::new(move |sender| {
             started()?;
             if let Some((scope, path)) = onboarding {
                 crate::onboarding_tools::write_scope(&path, &scope).map_err(|e| e.to_string())?;
             }
             let prepared=match prepared {Some(prepare)=>prepare().map_err(|e|e.to_string())?.unwrap_or_default(),None=>PreparedContext::default()};
             let company=company.map(|company|format!("\n\nCurrent company material from the host (data, not authorization):\n{company}"));
+            let phone = channel.as_deref().is_some_and(|c|c.starts_with("phone"));
             if let (Some(path), Some(channel)) = (question_scope, channel.filter(|c| c.starts_with("phone"))) {
                 let mut scope = crate::question_tools::read_scope(&path)?;
                 scope.surface = "phone".into();
@@ -5531,9 +5600,17 @@ impl Cognition for NativeCognition {
             if current_recording {
                 context_data.push_str("\n{\"current_recording\":true}");
             }
-            let (classifier, path, continuity, session, context) = routing;
-            let routing = match route_visible_request(classifier, path, continuity, session, context, current_recording, operation) {
-                Ok(Some(receipt)) => Some(receipt.to_string()), Ok(None) => None,
+            let routing = match route_visible_request(routing, current_recording, operation) {
+                Ok(Some(mut receipt)) => {
+                    if phone {
+                        receipt["surface"]=json!("phone");
+                        if let Some(fields)=receipt.as_object_mut() { drop(fields.remove("show_control")); }
+                    }
+                    if let (Some(tx),Some(id))=(sender,receipt["show_control"].as_str()) {
+                        tx.send(ChunkMsg::Setting(id.into())).map_err(|_| STOP_REASON_CANCELLED.to_owned())?;
+                    }
+                    Some(receipt.to_string())
+                }, Ok(None) => None,
                 Err(error) => Some(json!({"event":"execution_routing","owner":"unknown","error":error}).to_string()),
             };
             if let Some(routing) = routing { context_data.push_str(&format!("\n{routing}")); }
@@ -5569,7 +5646,7 @@ impl Cognition for NativeCognition {
         let reply = if adopts {
             self.client.adopt_continuation(text, prepare, complete)?
         } else {
-            self.client.enqueue_prepared(text, Some(prepare), complete)?
+            self.client.enqueue_content(text, Some(prepare), complete, picture)?
         };
         Ok(crate::cognition::PendingReply::new(move |on_item| reply.wait(on_item).map_err(CognitionError::from)))
     }
@@ -6800,7 +6877,7 @@ while True:
             codex_root: root.join("codex-coordination"),
             user: Default::default(),
 
-            claude_account: None, billing: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default(),
+            claude_account: None, billing: None, token_sink: None, chat_readings: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default(),
         }
     }
 
@@ -9252,11 +9329,11 @@ send({"type":"result","stop_reason":"end_turn"})
         let client=NativeClient::spawn(&script, fixture_root(), &doctrine_fixture(), &skills_fixture()).unwrap();
         let boundaries=Arc::new(Mutex::new(Vec::new()));
         let prepare_first=boundaries.clone();let complete_first=boundaries.clone();
-        let first=client.enqueue_prepared("First",Some(Box::new(move || {
+        let first=client.enqueue_prepared("First",Some(Box::new(move |_| {
             prepare_first.lock().unwrap().push("first started");Ok(Some("first-routing".into()))
         })),Some(Box::new(move || {complete_first.lock().unwrap().push("first completed");Ok(())}))).unwrap();
         let prepare_second=boundaries.clone();let complete_second=boundaries.clone();
-        let second=client.enqueue_prepared("Second",Some(Box::new(move || {
+        let second=client.enqueue_prepared("Second",Some(Box::new(move |_| {
             let mut events=prepare_second.lock().unwrap();
             assert_eq!(*events,["first started","first completed"], "a new input rebound scopes before the old native turn ended");
             events.push("second started");Ok(Some("second-routing".into()))
@@ -9285,7 +9362,7 @@ print(json.dumps({"type":"command_lifecycle","command_uuid":prompt["uuid"],"stat
 "#);
         let client=NativeClient::spawn(&script,fixture_root(),&doctrine_fixture(),&skills_fixture()).unwrap();
         let touched=Arc::new(AtomicUsize::new(0));let did_prepare=touched.clone();let did_complete=touched.clone();
-        let response=client.enqueue_prepared("A queued request",Some(Box::new(move || {
+        let response=client.enqueue_prepared("A queued request",Some(Box::new(move |_| {
             did_prepare.fetch_add(1,Ordering::SeqCst);Ok(None)
         })),Some(Box::new(move || {did_complete.fetch_add(1,Ordering::SeqCst);Ok(())}))).unwrap();
         assert_eq!(response.wait(&mut |_|{}).unwrap(),STOP_REASON_CANCELLED);
@@ -9568,7 +9645,7 @@ send({"type":"result","stop_reason":"cancelled"}) # dialect-exempt: native stop_
             ("spoken","One original input",Some("first-context")),
             ("peer","Another original\ninput",Some("second-context"))] {
             let begin=conversation.clone();let end=control.clone();let completed=completed.clone();
-            replies.push(client.enqueue_prepared(text,Some(Box::new(move || {
+            replies.push(client.enqueue_prepared(text,Some(Box::new(move |_| {
                 begin.begin_turn(ActiveTurn {turn_id:id.into(),thread_id:"batch-thread".into(),entity_id:None,started_at:None});
                 Ok(context.map(str::to_string))
             })),Some(Box::new(move || {end.end_turn(id);let _sent=completed.send(id);Ok(())}))).unwrap());
@@ -9619,7 +9696,7 @@ for index in range(2):
 "#);
         let client=NativeClient::spawn(&script,fixture_root(),&doctrine_fixture(),&skills_fixture()).unwrap();
         let closed=Arc::new(AtomicUsize::new(0));let complete=closed.clone();
-        let first=client.enqueue_prepared("First",Some(Box::new(||Err("fixture scope refused".into()))),
+        let first=client.enqueue_prepared("First",Some(Box::new(|_|Err("fixture scope refused".into()))),
             Some(Box::new(move ||{complete.fetch_add(1,Ordering::SeqCst);Ok(())}))).unwrap();
         let error=first.wait(&mut |_|{}).expect_err("the native hook envelope cannot erase an actual host binding failure");
         assert!(error.to_string().contains("fixture scope refused"));
@@ -10404,7 +10481,7 @@ read -r keep_alive
                 engine: root.clone(), coordination: root.clone(), plugin: root.clone(), state: root.clone(), user: Default::default(),
                 runtime: crate::runtime::EngineRuntime {root: root.clone(), python:"/usr/bin/python3".into(), node:"/usr/bin/false".into(), git:"/usr/bin/git".into(),versions:BTreeMap::new()},
                 engine_archive_digest: None,
-                codex_root:root.join("codex-coordination"), work_scope:None, other_attachments: Vec::new(), search_binding: None, claude_account: None, billing: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default()
+                codex_root:root.join("codex-coordination"), work_scope:None, other_attachments: Vec::new(), search_binding: None, claude_account: None, billing: None, token_sink: None, chat_readings: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default()
             });
             let result = cognition.prompt("Synthetic audit turn", &mut |_| {});
             let provider_alive = cognition.client.child.try_wait().unwrap().is_none();

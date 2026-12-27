@@ -144,6 +144,8 @@ pub fn search_text(text: &str) -> String {
 // serialized chips and report inputs. Draft paths live only as long as the tray.
 #[derive(Serialize, Deserialize)]
 struct Local {
+    #[serde(default)]
+    digest: Option<String>,
     source: Option<PathBuf>,
     position: usize,
 }
@@ -204,6 +206,7 @@ impl Origins {
             local = (0..offset)
                 .map(|position| Local {
                     source: None,
+                    digest: None,
                     position,
                 })
                 .collect();
@@ -215,16 +218,10 @@ impl Origins {
                 .filter(|(digest, _)| digest == &file.sha256)
                 .map(|(_, path)| path);
             let position = offset + wanted.iter().position(|w| w.id == file.id).unwrap_or(i);
-            Local { source, position }
+            Local { source, position, digest: file.media_type.starts_with("image/").then(||file.sha256.clone()) }
         }));
         drop(paths);
-        if local
-            .iter()
-            .enumerate()
-            .all(|(i, l)| l.source.is_none() && l.position == i)
-        {
-            return;
-        }
+        if local.iter().enumerate().all(|(i,l)|l.source.is_none() && l.position==i && l.digest.is_none()) { return; }
         let save = || -> io::Result<()> {
             let path = record(&self.root, thread, text);
             let parent = path.parent().unwrap();
@@ -461,6 +458,63 @@ pub fn user_file(
     act(&root, &thread_id, &text, index, action, &crate::opener::run).map(tauri::ipc::Response::new)
 }
 
+/// Use the actual sent bytes even if an original file now points elsewhere.
+/// Older origin records do not carry a digest and cannot authorize a mark.
+pub(crate) fn sent_picture(root:&Path,thread:&str,text:&str) -> Result<Vec<u8>,String> {
+    let entries=read(text).1;
+    let [file]=entries.as_slice() else {return Err(NOT_ATTACHED.into())};
+    if file.kind!=Kind::Copy || !file.image {return Err(FILE_REFUSED.into())}
+    let records=local(root,thread,text);
+    let [origin]=records.as_slice() else {return Err(FILE_REFUSED.into())};
+    let digest=origin.digest.as_ref().ok_or(FILE_REFUSED)?;
+    let path=target(root,thread,file,None)?;
+    let bytes=crate::mac_attachments::read_nofollow(&path).map_err(|_|FILE_REFUSED)?;
+    if bytes.len()>attachments::MAX_FILE_BYTES || hex(&sha256(&bytes))!=*digest {
+        return Err(FILE_REFUSED.into());
+    }
+    Ok(bytes)
+}
+
+#[cfg(target_os="macos")]
+#[richos_command::command]
+pub fn capture_mark(
+    state:tauri::State<'_,AppState>, window:tauri::WebviewWindow, thread_id:String,
+    turn_id:String, line:String
+) -> Result<serde_json::Value,String> {
+    use base64::Engine as _;
+    if window.label()!="main" || line.len()>640 || line.trim().is_empty() {return Err(FILE_REFUSED.into())}
+    let text=authorized(&state,&thread_id,&turn_id).inspect_err(|_|eprintln!("[richvision] no current sent message"))?;
+    let bytes=sent_picture(&state.data_dir,&thread_id,&text).inspect_err(|_|eprintln!("[richvision] no verified copy"))?;
+    let mime = attachments::kind_for_name(read(&text).1[0].path.to_str().ok_or(FILE_REFUSED)?).filter(|k| attachments::content_matches(k,&bytes)).ok_or(FILE_REFUSED)?.media_type;
+    // Streaming replies can rebuild the same lane repeatedly. Serialize
+    // Vision and retain one geometry result, never a picture or transcript.
+    // Every request still checks the turn, file digest and format above.
+    struct Match {
+        image: Vec<u8>,
+        phrase: Vec<u8>,
+        bounds: Vec<[f64; 4]>,
+    }
+    static LAST: Mutex<Option<Match>> = Mutex::new(None);
+    let image = sha256(&bytes);
+    let phrase = sha256(line.as_bytes());
+    let mut last = LAST.lock().map_err(|_|FILE_REFUSED)?;
+    if !last.as_ref().is_some_and(|hit|hit.image==image && hit.phrase==phrase) {
+        let words = std::ffi::CString::new(line).map_err(|_|FILE_REFUSED)?;
+        let mut boxes = [[0f64;4];2];
+        extern "C" {
+            fn rv_find_phrase(p:*const u8,n:usize,s:*const std::ffi::c_char,rects:*mut f64)->i32;
+        }
+        // Native function writes at most two rectangles and retains no bytes.
+        let count = unsafe {rv_find_phrase(bytes.as_ptr(),bytes.len(),words.as_ptr(),boxes.as_mut_ptr().cast())};
+        if !(1..=2).contains(&count) {return Err(FILE_REFUSED.into());}
+        *last = Some(Match{image,phrase,bounds:boxes[..count as usize].to_vec()});
+    }
+    let bounds = last.as_ref().ok_or(FILE_REFUSED)?.bounds.clone();
+    drop(last);
+    if authorized(&state,&thread_id,&turn_id)?!=text {return Err(FILE_REFUSED.into());}
+    Ok(serde_json::json!({"mime":mime,"boxes":bounds,"picture":base64::engine::general_purpose::STANDARD.encode(bytes)}))
+}
+
 // Some pastes are just image bytes. Only associate an actual Finder file
 // if the pasteboard still has the same name and the same bytes.
 pub fn pasted(paths: Vec<PathBuf>, name: &str, bytes: &[u8]) -> Option<PathBuf> {
@@ -472,6 +526,25 @@ pub fn pasted(paths: Vec<PathBuf>, name: &str, bytes: &[u8]) -> Option<PathBuf> 
             && crate::mac_attachments::read_nofollow(path).is_ok_and(|b| b == bytes)
     })
 }
+// Small single images can travel with the existing prompt. Leave
+// other messages on their normal attachment path. Never use the original.
+fn inline_picture(root:&Path,thread:&str,text:&str)->Option<richos_core::bug_report::Picture>{
+    use base64::Engine as _;
+    let files = read(text).1;
+    let [file] = files.as_slice() else {return None};
+    if !file.image || file.kind!=Kind::Copy {return None;}
+    let kind = attachments::kind_for_name(file.path.to_str()?)?;
+    if !matches!(kind.media_type,"image/png"|"image/jpeg") {return None;}
+    const LIMIT:usize=1024*1024;
+    if target(root,thread,file,None).ok()?.symlink_metadata().ok()?.len()>LIMIT as u64 {return None;}
+    let bytes=sent_picture(root,thread,text).ok()?;
+    if bytes.len()>LIMIT || !attachments::content_matches(kind,&bytes) {return None;}
+    Some(richos_core::bug_report::Picture{
+        media_type:kind.media_type.into(),
+        base64:base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
 /// An open or prepared session can predate the chat that receives the file.
 /// Only a saved copy on a user message counts. Never follow the original on the Mac.
 pub fn bind_sent_files(
@@ -481,6 +554,12 @@ pub fn bind_sent_files(
     root: PathBuf,
     binding: richos_core::ThreadBinding,
 ) {
+    let (view,folder,chat)=(reader.clone(),root.clone(),binding.thread_id().to_owned());
+    session.set_sent_picture_reader(move |turn,text| {
+        if !text.contains("Attached on this Mac (") {return None;}
+        if message(view.snapshot().ledger(),&chat,turn)? != text {return None;}
+        inline_picture(&folder,&chat,text)
+    });
     session.set_sent_files_reader(move || {
         let view = reader.snapshot();
         let mut chats = std::collections::BTreeMap::new();
@@ -774,6 +853,29 @@ for line in sys.stdin:
         assert_eq!(message(&ledger, &chat, &user), Some(block));
         assert!(message(&ledger, &other, &user).is_none());
         assert!(message(&ledger, &chat, "invented").is_none());
+    }
+
+    #[test]
+    fn mark_uses_the_frozen_picture_and_rejects_replacement_or_another_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let photo = root.join("clause.png");
+        let png = b"\x89PNG\r\n\x1a\ncopy";
+        fs::write(&photo,png).unwrap();
+        let host = MacAttachments::open(&root);
+        let f=host.attach_path("draft","photo",&photo).unwrap();
+        let text=host.commit("t","draft","Terms",&[Wanted{id:f.id,sha256:f.sha256}]).unwrap().text.unwrap();
+        fs::write(&photo,b"revised").unwrap();
+        assert_eq!(sent_picture(&root,"t",&text).unwrap(),png);
+        let image = inline_picture(&root,"t",&text).unwrap();
+        assert_eq!(image.media_type,"image/png");
+        assert_eq!(image.base64,"iVBORw0KGgpjb3B5");
+        assert!(inline_picture(&root,"other",&text).is_none());
+        assert!(inline_picture(&root,"t",&format!("forged {text}")).is_none());
+        assert!(sent_picture(&root,"other",&text).is_err());
+        fs::write(&read(&text).1[0].path,b"\x89PNG\r\n\x1a\nedit").unwrap();
+        assert!(sent_picture(&root,"t",&text).is_err());
+        assert!(inline_picture(&root,"t",&text).is_none());
     }
 
     #[test]

@@ -60,12 +60,18 @@ fn main() {
             .file("../native/notifications/chat.m")
             .flag("-fobjc-arc")
             .compile("richos_chat_notifications");
+        println!("cargo::rerun-if-changed=../native/vision");
+        cc::Build::new()
+            .files(["../native/vision/Mark.m", "../native/vision/Control.m", "../native/vision/Draft.m", "../native/vision/Chart.m", "../native/vision/Page.m", "../native/vision/Selection.m", "../native/vision/Panel.m", "../native/vision/Card.m", "../native/vision/Host.m", "../native/vision/Form.m"])
+            .flag("-fobjc-arc")
+            .compile("richvision");
+        println!("cargo::rustc-link-lib=framework=CoreImage");
         println!("cargo::rerun-if-changed=../native/calendar/events.m");
         cc::Build::new()
             .file("../native/calendar/events.m")
             .flag("-fobjc-arc")
             .compile("richbrief_calendar");
-        for framework in ["EventKit", "UserNotifications", "AppKit", "AudioToolbox", "AVFoundation", "CoreAudio", "CoreMedia", "CoreVideo", "ImageIO", "QuartzCore", "VideoToolbox"] {
+        for framework in ["EventKit", "UserNotifications", "AppKit", "AudioToolbox", "AVFoundation", "CoreAudio", "CoreMedia", "CoreVideo", "ImageIO", "QuartzCore", "ScreenCaptureKit", "Vision", "VideoToolbox"] {
             println!("cargo::rustc-link-lib=framework={framework}");
         }
     }

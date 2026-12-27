@@ -53,6 +53,7 @@
   let dirty = true;
   let dragging = false;
   let nextSeq = 0;
+  let preview = null;
   const trays = new Map();
   const pendingPicks = new Set();
   let noteLines = [];
@@ -121,7 +122,73 @@
     item.image = null;
   }
 
+  // Record only which disclosure was accepted. A new recipient or
+  // changed terms restore the full explanation. A preview or a removed
+  // attachment never counts as a Send.
+  const pictureTerms = "richos.pictureTerms";
+  function explainPictures(disclosure, visible) {
+    disclosure.hidden = !visible;
+    if (!visible) return;
+    const terms = disclosure.querySelector("span");
+    if (!terms) return;
+    terms.hidden = false;
+    try { terms.hidden = localStorage.getItem(pictureTerms) === disclosure.textContent; }
+    catch { /* Private storage off. Keep the full explanation visible. */ }
+  }
+
   // ---- the tray -------------------------------------------------------------------------
+
+  // Preview the checked bytes that Send will use, never an editor thumbnail,
+  // clipboard item or subsequently modified file.
+  async function inspectPicture(item, opener) {
+    const tray = trayFor(composerKey(), false);
+    const current = () => tray && tray === trayFor(composerKey(), false) && tray.items.includes(item);
+    if (!current()) return;
+    opener.disabled = true;
+    try {
+      const bytes = await bridge.invoke("attachment_thumbnail", {
+        draftId: item.draftId, attachmentId: item.id, digest: item.sha256
+      });
+      if (!current() || !opener.isConnected) return;
+      const dialog = document.createElement("dialog");
+      dialog.className = "vision-preview";
+      dialog.setAttribute("aria-label", item.name);
+      const picture = document.createElement("img");
+      picture.alt = item.name;
+      const url = URL.createObjectURL(new Blob([bytes], {type: item.mediaType}));
+      const done = document.createElement("button");
+      done.className = "vision-show";
+      done.type = "button";
+      done.textContent = "Done";
+      done.onclick = () => dialog.close();
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "Remove";
+      remove.onclick = () => {
+        dialog.close();
+        if (current()) removeItem(item.seq);
+      };
+      dialog.append(picture, done, remove);
+      preview = { dialog, current };
+      dialog.onclose = () => {
+        if (preview?.dialog === dialog) preview = null;
+        URL.revokeObjectURL(url);
+        dialog.remove();
+        if (opener.isConnected) opener.focus();
+      };
+      document.body.appendChild(dialog);
+      picture.onerror = () => {
+        dialog.close();
+        if (current()) note(item.name + " couldn’t be previewed. Remove it and attach a fresh picture.");
+      };
+      picture.src = url;
+      dialog.showModal();
+    } catch {
+      if (current()) note(item.name + " couldn’t be previewed. Remove it and attach a fresh picture.");
+    } finally {
+      opener.disabled = false;
+    }
+  }
 
   function chip(item) {
     const li = document.createElement("li");
@@ -163,6 +230,14 @@
           : (item.label || "File") + " · " + formatSize(item.size);
     text.appendChild(name);
     text.appendChild(meta);
+    if (item.picture) {
+      const inspect = document.createElement("button");
+      inspect.type = "button";
+      inspect.className = "vision-inspect";
+      inspect.textContent = "Look at it";
+      inspect.onclick = () => inspectPicture(item, inspect);
+      text.appendChild(inspect);
+    }
     li.appendChild(text);
 
     const remove = document.createElement("button");
@@ -182,6 +257,7 @@
 
   function render() {
     const key = composerKey();
+    if (preview && !preview.current()) preview.dialog.close();
     if (!dirty && key === renderedKey) return;
     renderedKey = key;
     dirty = false;
@@ -193,6 +269,8 @@
     const items = tray ? tray.items : [];
     window.RichRedraw.rows(list, items.map(chip), row => row.dataset.seq, () => { dirty = true; render(); });
     list.hidden = items.length === 0;
+    const disclosure = el("picture-sharing");
+    if (disclosure) explainPictures(disclosure, items.some(i => i.picture));
     list.setAttribute("aria-label", items.length === 1 ? "1 file attached" : items.length + " files attached");
     if (hint) {
       hint.hidden = !(dragging && key);
@@ -236,6 +314,7 @@
     item.label = answer.label;
     item.size = answer.size;
     item.sha256 = answer.sha256;
+    item.mediaType = answer.mediaType;
     item.picture = /^image\//.test(answer.mediaType);
     item.folder = answer.mediaType === FOLDER_TYPE;
     item.items = typeof answer.items === "number" ? answer.items : 0;
@@ -529,6 +608,11 @@
     sent(key, draftId) {
       const tray = trays.get(key);
       if (!tray) return;
+      const disclosure = el("picture-sharing");
+      if (disclosure && tray.items.some(i => i.draftId === draftId && i.picture)) {
+        try { localStorage.setItem(pictureTerms, disclosure.textContent); }
+        catch { /* The next Send will explain again. */ }
+      }
       tray.items.filter(i => i.draftId === draftId).forEach(releaseThumb);
       tray.items = tray.items.filter(i => i.draftId !== draftId);
       if (!tray.items.length) trays.delete(key);

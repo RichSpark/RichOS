@@ -176,14 +176,6 @@ pub struct EngineProfile {
     /// under the chat the lease is scoped to. Set by the shell beside the token sink; `None`
     /// everywhere else, and then nothing is read.
     pub chat_readings: Option<std::sync::Arc<crate::chat_cache::Readings>>,
-    /// **The speech model the video skill transcribes with** (media-tools plan section 3). Set
-    /// by the shell through [`speech_model_for_video`]: the pinned large-v3-turbo-q5_0 that setup
-    /// installs for transcription when it is installed and verified (the CEO, 2026-10-07: "Both,
-    /// in this nightly, yes."), otherwise the model voice mode resolves. It reaches the provider
-    /// as `RICHOS_SPEECH_MODEL` in [`Self::configure`]. `None` when neither is ready, and then
-    /// nothing is set: the skill tells the CEO it watched the pictures only. Resolved by the shell
-    /// because this crate does not depend on `richos-voice` (no native audio here).
-    pub speech_model: Option<PathBuf>,
     /// **The corpus whose company meeting folders this lease may read** (Granola PRD V4, "Notes
     /// and history through Rich"). Set by the shell on the conversation lease; with a company
     /// scope, [`Self::configure`] adds that company's `companies/<id>/evidence/meetings` (only
@@ -214,10 +206,8 @@ pub(crate) fn machine_claude_home() -> Option<PathBuf> {
     })
 }
 
-/// **Which speech model the video skill transcribes with**, the value of
-/// [`EngineProfile::speech_model`]. `transcription` is the pinned transcription model's own check
-/// (`richos_voice::stt::model_verified(TRANSCRIPTION_MODEL_ID)` in the shell); `voice` is the
-/// model voice mode resolves, asked only when the transcription model is not usable.
+/// Resolve only for transcription, with the verified transcription
+/// model first. Fall back to the voice model only when necessary.
 pub fn speech_model_for_video(transcription: Result<PathBuf, String>, voice: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
     transcription.ok().or_else(voice)
 }
@@ -765,7 +755,7 @@ impl EngineProfile {
         write(&plugin.join("spawn-preflight.json"),
               &json!({"hooks":{"PreToolUse":[{"matcher":"Agent","hooks":preflight}]}}).to_string())?;
         let profile = Self { engine, coordination, plugin, state, runtime, engine_archive_digest, work_scope: None, other_attachments: Vec::new(), search_binding: None, codex_root:crate::codex_bridge::root(),
-                  claude_account: None, billing: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None,
+                  claude_account: None, billing: None, token_sink: None, chat_readings: None, meetings_corpus: None, live_meeting_reader: None,
                   lease_models: crate::config::lease_models_from_config(&data),
                   lease_efforts: crate::config::lease_efforts_from_config(&data), machine_settings, user };
         write(&profile.plugin.join(COMMANDS_ENV), &profile.commands_env())?;
@@ -1069,12 +1059,6 @@ impl EngineProfile {
         }
         if let Some((entity, thread)) = &self.work_scope {
             command.env("RICHOS_APP_ENTITY", entity).env("RICHOS_APP_THREAD", thread);
-        }
-        // The video skill's transcription step reads this (`skills/watch-video/SKILL.md`), and
-        // so does `skills/transcribe-audio/SKILL.md`. An
-        // inherited value was removed with every other `RICHOS_` name above.
-        if let Some(model) = &self.speech_model {
-            command.env("RICHOS_SPEECH_MODEL", model);
         }
         // **The user's central folder**, where their own settings files are (`user_settings.rs`).
         // The engine's missing-tool guard reads the user's general permission to install what
