@@ -14,7 +14,7 @@ static BOOL includesAll(NSArray *list, NSArray *original) {
 
 static NSArray *windows(id app) {
     NSArray *all = readValue(app, kAXWindowsAttribute);
-    if (![all isKindOfClass:NSArray.class] || !all.count || all.count > 64) return nil;
+    if (![all isKindOfClass:NSArray.class] || all.count > 64) return nil;
     for (id window in all) {
         if (![readValue(window, kAXSubroleAttribute) isEqual:@"AXStandardWindow"]) return nil;
         NSArray *children = readValue(window, kAXChildrenAttribute);
@@ -52,13 +52,32 @@ static id draftArea(id window, NSString *contents) {
     NSString *_verified;
 }
 
+// A launch event (ascr/noop) starts TextEdit without the usual
+// untitled document or file chooser. Never reopen or dismiss a dialog.
+static NSRunningApplication *startTextEdit(void) {
+    NSWorkspaceOpenConfiguration *options = [NSWorkspaceOpenConfiguration configuration];
+    options.activates = NO;
+    options.addsToRecentItems = NO;
+    options.promptsUserIfNeeded = NO;
+    options.appleEvent = [NSAppleEventDescriptor appleEventWithEventClass:'ascr' eventID:'noop'
+        targetDescriptor:[NSAppleEventDescriptor descriptorWithBundleIdentifier:@"com.apple.TextEdit"]
+        returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSRunningApplication *started = nil;
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:[NSURL fileURLWithPath:@"/System/Applications/TextEdit.app"]
+        configuration:options completionHandler:^(NSRunningApplication *app, NSError *error) {
+            if (!error) started = app;
+            dispatch_semaphore_signal(done);
+        }];
+    if (dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC))) return nil;
+    return started;
+}
+
 + (instancetype)prepare {
+    if (NSThread.isMainThread || !AXIsProcessTrusted()) return nil;
     NSArray *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.TextEdit"];
-    if (apps.count != 1 || !AXIsProcessTrusted()) {
-        fprintf(stderr,"[richvision] TextEdit instance unavailable or no access\n");
-        return nil;
-    }
-    NSRunningApplication *target = apps.firstObject;
+    if (apps.count > 1) return nil;
+    NSRunningApplication *target = apps.firstObject ?: startTextEdit();
     if (![target.bundleURL.path isEqual:@"/System/Applications/TextEdit.app"] || target.terminated) {
         fprintf(stderr,"[richvision] TextEdit identity unavailable\n");
         return nil;
@@ -69,7 +88,11 @@ static id draftArea(id window, NSString *contents) {
     if (!app) return nil;
     AXUIElementSetMessagingTimeout(app, 1.5);
     draft->_app = CFBridgingRelease(app);
-    if (!windows(draft->_app)) return nil;
+    double ready = NSProcessInfo.processInfo.systemUptime + 3;
+    while (!windows(draft->_app)) {
+        if (target.terminated || NSProcessInfo.processInfo.systemUptime >= ready) return nil;
+        usleep(80000);
+    }
     draft->_target = [NSAppleEventDescriptor descriptorWithProcessIdentifier:target.processIdentifier];
     return draft->_target ? draft : nil;
 }
@@ -99,27 +122,28 @@ static id draftArea(id window, NSString *contents) {
     if ([self permissionAsking:NO] != noErr) return NO;
     NSArray *before = windows(_app);
     if (!before || _textEdit.terminated || !current()) return NO;
+    // The first create can outlive its reply. Stop waiting for the
+    // Apple event promptly. Use the same independent, read-only check
+    // after a lost acknowledgement. Never send a second creation.
+    double until = NSProcessInfo.processInfo.systemUptime + 25;
     NSError *error = nil;
     NSAppleEventDescriptor *reply = [event sendEventWithOptions:NSAppleEventSendWaitForReply |
-        NSAppleEventSendNeverInteract | NSAppleEventSendDontRecord timeout:10 error:&error];
-    // Even a timeout can mean the document exists. Only read after send.
-    if (error || [reply paramDescriptorForKeyword:keyErrorNumber].int32Value ||
-        ![reply paramDescriptorForKeyword:keyDirectObject]) {
-        fprintf(stderr,"[richvision] TextEdit creation unconfirmed (%ld)\n",(long)error.code);
-        return NO;
-    }
-    double until = NSProcessInfo.processInfo.systemUptime + 5;
+        NSAppleEventSendNeverInteract | NSAppleEventSendDontRecord timeout:1 error:&error];
+    int32_t status = [reply paramDescriptorForKeyword:keyErrorNumber].int32Value;
+    if ((error && error.code != errAETimeout) || (status && status != errAETimeout)) return NO;
     id added = nil;
     do {
         if (_textEdit.terminated || !current()) return NO;
         NSArray *after = windows(_app);
-        if (after) {
+        // AX may briefly report no windows during layout, even when
+        // earlier documents still exist. No success until all reappear.
+        if (after.count) {
             if (!includesAll(after,before) || after.count > before.count + 1 ||
                 (added && ![after containsObject:added])) return NO;
             for (id window in after) if (![before containsObject:window]) added = window;
             id field = added ? draftArea(added, contents) : nil;
             if (field && [readValue(field,kAXWindowAttribute) isEqual:added] &&
-                !_textEdit.terminated && current()) {
+                !_textEdit.terminated && current() && NSProcessInfo.processInfo.systemUptime < until) {
                 _created = added;
                 _area = field;
                 _verified = [contents copy];
