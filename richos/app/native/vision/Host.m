@@ -119,12 +119,34 @@ char *rv_read(void *ctx, uint32_t x, uint32_t y, RVLive live, void *caller) {
     }
 }
 
-bool rv_create(void *ctx, const char *contents, RVLive live, void *caller) {
+// Only the latest verified draft is reachable. Nothing here survives a restart.
+static RVDraft *lastDraft;
+static NSString *lastTurn;
+
+bool rv_open_draft(const char *turn) {
+    @autoreleasepool {
+        RVDraft *draft;
+        @synchronized (RVDraft.class) {
+            if (![lastTurn isEqual:[NSString stringWithUTF8String:turn]]) return false;
+            draft = lastDraft;
+        }
+        return [draft reveal];
+    }
+}
+
+bool rv_create(void *ctx, const char *turn, const char *contents, RVLive live, void *caller) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
         [job.panel progress:@"Writing one draft" text:@"TextEdit · Esc to interrupt"];
-        return [job.draft write:[NSString stringWithUTF8String:contents] whileCurrent:^BOOL {
+        BOOL verified = [job.draft write:[NSString stringWithUTF8String:contents] whileCurrent:^BOOL {
             return job.control.live && live(caller);
         }];
+        if (verified) {
+            @synchronized (RVDraft.class) {
+                lastTurn = [NSString stringWithUTF8String:turn];
+                lastDraft = job.draft;
+            }
+        }
+        return verified;
     }
 }

@@ -264,35 +264,60 @@
   // The lane can be replaced on each word Rich writes. Keep the live
   // status on the turn and only repaint its current, connected element.
   const tasks = new Map();
+  function restore(thread, rows) {
+    for (const row of rows) {
+      if (!row.chartTurn || row.turnRef !== "ledger:" + thread + ":" + row.chartTurn) continue;
+      const key = row.turnRef;
+      const task = tasks.get(key) || {};
+      if (task.running || task.complete) continue;
+      task.status = row.detail;
+      task.complete = ["settled", "interrupted", "failed"].includes(row.state);
+      task.registered = true;
+      tasks.set(key, task);
+      task.paint?.deref()?.();
+    }
+  }
   function chart(lane, user) {
     if (!user?.turnId || !user.threadId || user.pending) return;
     const { threadId, turnId } = user;
+    const key = "ledger:" + threadId + ":" + turnId;
+    const task = tasks.get(key) || {};
+    tasks.set(key,task);
     const button = node(lane, "vision-show", "button", "Choose chart");
     button.type = "button";
     const result = node(lane, "vision-result", "div");
     result.setAttribute("role", "status");
+    const open = node(lane, "vision-show", "button", "Open draft");
+    open.type = "button";
     function paint() {
-      const task = tasks.get(turnId);
-      result.textContent = task?.status || "";
-      button.hidden = !!task?.complete;
-      button.disabled = !!task?.running;
+      result.textContent = task.status || "";
+      button.hidden = !!task.complete || !!task.registered;
+      button.disabled = !!task.running;
+      open.hidden = !task.verified;
     }
-    const existing = tasks.get(turnId);
-    if (existing) existing.paint = paint;
+    task.paint = new WeakRef(paint);
     paint();
+    open.onclick = async () => {
+      open.disabled = true;
+      const ok = await window.RichBridge.invoke("vision_open_draft", {threadId,turnId}).catch(() => false);
+      if (!ok) {
+        task.verified = false;
+        task.status += "\nI can’t identify the same draft now. Check TextEdit.";
+        task.paint.deref()?.();
+      } else open.disabled = false;
+    };
     button.onclick = async () => {
-      if (tasks.get(turnId)?.running) return;
-      const task = { running: true, paint };
-      tasks.set(turnId, task);
+      if (task.running || task.complete || task.registered) return;
+      task.running = true;
       paint();
       try {
         task.status = await window.RichBridge.invoke("vision_chart", { threadId, turnId });
-        task.complete = true;
+        task.complete = task.verified = true;
       } catch (e) {
         task.status = String(e);
       } finally {
         task.running = false;
-        task.paint();
+        task.paint.deref()?.();
       }
     };
   }
@@ -317,5 +342,5 @@
     };
   }
 
-  window.RichVisionGuide = { find, position, place, reveal, offered, offer, draw };
+  window.RichVisionGuide = { find, position, place, reveal, offered, offer, draw, restore };
 })();

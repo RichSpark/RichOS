@@ -18,5 +18,6 @@
 // pasteboard, modal dismissal or file operation. Never retry a menu press.
 @interface RVDraft : NSObject
 + (instancetype)prepare;
+- (BOOL)reveal;
 - (BOOL)write:(NSString *)contents whileCurrent:(BOOL (^)(void))current;
 @end

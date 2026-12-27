@@ -48,3 +48,6 @@
 @media (prefers-reduced-motion:reduce) {
   .vision-tip.arrive::after { display:none }
 }
+
+.vision-result { white-space:pre-line; line-height:1.42; color:var(--ink); }
+.vision-result:empty,.vision-show[hidden] { display:none }

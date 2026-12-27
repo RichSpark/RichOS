@@ -4836,6 +4836,7 @@ fn main() {
             mac_attachments::attach_pasted_file,
             #[cfg(target_os = "macos")]
             vision::vision_chart,
+            vision::vision_open_draft,
             glance_chat::glance_stage_attachment, glance_chat::glance_cancel_attachment,
             mac_attachments::discard_attachment,
             mac_attachments::commit_attachments,
@@ -5628,6 +5629,7 @@ fn get_assignments(state: State<AppState>, thread_id: String) -> Result<serde_js
                 // It is not an identifier he is ever shown — it never reaches a sentence,
                 // the same way `id` above never does.
                 "turnRef": row.instruction_ledger_ref,
+                "chartTurn": richos_core::assignment::chart::turn(row),
                 "state": status.unwrap_or(AssignmentState::Interrupted).as_str(),
                 "detail": current_detail.map(|_|row.detail.as_str()),
                 // **THE DETAIL TELLS HIM WHAT TO DO** (sign in, a helper he may stop, an answer

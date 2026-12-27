@@ -60,6 +60,9 @@ static id blankArea(id window) {
     id _app;
     id _new;
     BOOL _used;
+    id _created;
+    id _area;
+    NSString *_verified;
 }
 
 + (instancetype)prepare {
@@ -104,12 +107,28 @@ static id blankArea(id window) {
                     || NSProcessInfo.processInfo.systemUptime > until || !current()) return NO;
                 AXError set = AXUIElementSetAttributeValue((__bridge AXUIElementRef)field, kAXValueAttribute,
                                                             (__bridge CFStringRef)contents);
-                return set == kAXErrorSuccess && current() && !_textEdit.terminated
+                BOOL verified = set == kAXErrorSuccess && current() && !_textEdit.terminated
                     && [readValue(field, kAXValueAttribute) isEqual:contents] && [windows(_app) containsObject:added];
+                if (verified) {
+                    _created = added;
+                    _area = field;
+                    _verified = [contents copy];
+                }
+                return verified;
             }
         }
         usleep(30000);
     } while (NSProcessInfo.processInfo.systemUptime < until);
     return NO;
+}
+
+// The user's explicit Open draft press may raise this exact window. Never
+// substitute the front document, use a title search or restore lost input.
+- (BOOL)reveal {
+    if (!_created || _textEdit.terminated || ![windows(_app) containsObject:_created] ||
+        ![readValue(_area,kAXWindowAttribute) isEqual:_created] ||
+        ![readValue(_area,kAXValueAttribute) isEqual:_verified]) return NO;
+    return AXUIElementPerformAction((__bridge AXUIElementRef)_created,kAXRaiseAction) == kAXErrorSuccess
+        && [_textEdit activateWithOptions:0];
 }
 @end

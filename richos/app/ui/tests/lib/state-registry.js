@@ -91,6 +91,7 @@ module.exports = [
   { s: "Mark as unread", c: "CONTROL", why: "Saves a durable unread mark from the chat row menu." },
   { s: "Pick a time…", c: "CONTROL", why: "Discloses the custom date and time choices." },
   { s: "Play a sound for notifications and question answers", c: "INFORMATIONAL", why: "Describes which sounds the neighboring Settings switch controls." },
+  {"s":"I can’t identify the same draft now. Check TextEdit.","c":"INFORMATIONAL","why":"Reports loss of exact document identity. The result stays in the chat and the app cannot safely bring another document forward."},
   { s: "Since you were last here", c: "INFORMATIONAL", why: "Marks the first unread activity in the conversation." },
   {"s": "Change the request or select a different chart. No draft was started.", "c": "ACTIONABLE", "control": "#input", "fixture": null, "why": "The original chat composer remains available to revise the request or retry after checking the named app."},
   {"s": "I couldn’t enable global Stop. Check Accessibility, Input Monitoring and Screen Recording for RichOS. Finish any other visual task first.", "c": "ACTIONABLE", "control": "#input", "fixture": null, "why": "The original chat composer remains available to revise the request or retry after checking the named app."},

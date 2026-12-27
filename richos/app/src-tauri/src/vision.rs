@@ -21,7 +21,14 @@ extern "C" {
     fn rv_labels(job: Handle) -> *mut c_char;
     fn rv_review(job: Handle, subject: *const c_char, check: Check, data: Handle) -> i32;
     fn rv_read(job: Handle, x: u32, y: u32, check: Check, data: Handle) -> *mut c_char;
-    fn rv_create(job: Handle, text: *const c_char, check: Check, data: Handle) -> bool;
+    fn rv_open_draft(turn: *const c_char) -> bool;
+    fn rv_create(
+        job: Handle,
+        turn: *const c_char,
+        text: *const c_char,
+        check: Check,
+        data: Handle,
+    ) -> bool;
 }
 
 struct Native(Handle);
@@ -95,6 +102,7 @@ fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
         .ok_or(STOPPED)?
         .display_name;
     let name = CString::new(company.as_str()).map_err(|_| STOPPED)?;
+    let token = CString::new(turn).map_err(|_| STOPPED)?;
     let text = CString::new(task).map_err(|_| STOPPED)?;
     let handle = unsafe { rv_begin(name.as_ptr(), text.as_ptr()) };
     if handle.is_null() {
@@ -198,7 +206,7 @@ fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
                 |s, live| {
                     CString::new(s).is_ok_and(|text| {
                         checked(live, |c, p| unsafe {
-                            rv_create(native.0, text.as_ptr(), c, p)
+                            rv_create(native.0, token.as_ptr(), text.as_ptr(), c, p)
                         })
                     })
                 },
@@ -220,6 +228,31 @@ pub fn vision_chart(
         return Err(STOPPED.into());
     }
     run(&app, &thread_id, &turn_id)
+}
+
+#[richos_command::command]
+pub fn vision_open_draft(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    thread_id: String,
+    turn_id: String,
+) -> bool {
+    let state = app.state::<AppState>();
+    let view = state.reader.snapshot();
+    if window.label() != "main"
+        || !view.active_binding().is_some_and(|binding| {
+            binding.thread_id() == thread_id
+                && view
+                    .ledger()
+                    .thread_turn_scoped(binding, &turn_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|t| !t.quarantined && t.superseded_by.is_none())
+        })
+    {
+        return false;
+    }
+    CString::new(turn_id).is_ok_and(|id| unsafe { rv_open_draft(id.as_ptr()) })
 }
 
 #[cfg(test)]

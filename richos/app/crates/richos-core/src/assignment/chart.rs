@@ -33,6 +33,11 @@ pub(crate) fn owns(record: &Assignment) -> bool {
         })
 }
 
+pub fn turn(record: &Assignment) -> Option<&str> {
+    if !owns(record) { return None; }
+    record.obligation_id.strip_prefix(PREFIX)
+}
+
 pub(super) fn interruption(state: State) -> &'static str {
     match state {
         State::Running => CREATING,
