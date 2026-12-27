@@ -21,13 +21,34 @@ const UNAVAILABLE: &str = "I couldn’t check that chart. Nothing was changed.";
 const UNCLEAR: &str =
     "I couldn’t identify a single data point. Try a crop with the title and labels visible.";
 
+// A visual gap has no reliable space count. Keep the words, case,
+// punctuation and positions of the gaps. Never apply this to amounts.
+fn label<'de, D: serde::Deserializer<'de>>(source: D) -> Result<String, D::Error> {
+    let text = String::deserialize(source)?;
+    if text.len() > 128 || text.trim() != text || text.chars().any(char::is_control) {
+        return Err(serde::de::Error::custom("invalid chart label"));
+    }
+    if text.contains("  ") {
+        Ok(text
+            .split(' ')
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "))
+    } else {
+        Ok(text)
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Point {
     pub x: u32,
     pub y: u32,
+    #[serde(deserialize_with = "label")]
     title: String,
+    #[serde(deserialize_with = "label")]
     legend: String,
+    #[serde(deserialize_with = "label")]
     pub period: String,
 }
 
@@ -51,9 +72,6 @@ fn point(raw: &str, width: u32, height: u32) -> Result<Point, &'static str> {
         || p.y >= height.saturating_sub(1)
         || p.series().is_empty()
         || p.period.is_empty()
-        || [&p.title, &p.legend, &p.period]
-            .iter()
-            .any(|s| s.trim() != s.as_str() || s.len() > 128 || s.chars().any(char::is_control))
     {
         return Err(UNCLEAR);
     }

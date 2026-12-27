@@ -7,8 +7,11 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tooltip {
+    #[serde(deserialize_with = "super::label")]
     title: String,
+    #[serde(deserialize_with = "super::label")]
     legend: String,
+    #[serde(deserialize_with = "super::label")]
     period: String,
     #[serde(default)]
     line: String,
@@ -151,6 +154,7 @@ mod tests {
         };
         let mut tip = json!({"x":60,"y":10,"title":target.title,"legend":"","period":"May",
                             "line":"East May USD 120","displayed":"USD 120"});
+        tip["title"] = json!("East   /   Monthly sales");
         let reading = Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, row, value| {
             row == "East May USD 120" && value == "USD 120"
         })
@@ -160,6 +164,10 @@ mod tests {
             ("legend", "East"),
             ("legend", "East / Monthly sales"),
             ("title", "East"),
+            ("title", "East / Monthlysales"),
+            ("title", "East / Monthly Sales"),
+            ("title", "East   /   Monthly\\nsales"),
+            ("title", "East Monthly sales"),
             ("period", "March"),
         ] {
             let mut other = tip.clone();
