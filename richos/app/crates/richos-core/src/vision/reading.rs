@@ -30,17 +30,20 @@ impl Reading {
         point: &Point,
         size: (u32, u32),
         confirm: impl FnOnce(u32, u32, &str, &str) -> bool,
-    ) -> Option<Self> {
-        let mut tip: Tooltip = serde_json::from_str(raw).ok()?;
-        if point.series != tip.series
-            || point.period != tip.period
-            || tip.x >= size.0
-            || tip.y >= size.1
-            || tip.displayed.len() > 48
+    ) -> Result<Self, &'static str> {
+        let mut tip: Tooltip = serde_json::from_str(raw).map_err(|_| "reader unclear")?;
+        if point.series != tip.series || point.period != tip.period {
+            return Err("reader label mismatch");
+        }
+        if tip.x >= size.0 || tip.y >= size.1 {
+            return Err("reader outside chart");
+        }
+        if tip.displayed.len() > 48
             || tip.displayed.trim() != tip.displayed
             || tip.displayed.chars().any(char::is_control)
+            || !tip.displayed.chars().any(char::is_numeric)
         {
-            return None;
+            return Err("reader invalid amount");
         }
         // Only the quote depends on a usable transcription of the row.
         if tip.line.len() > 512 || tip.line.chars().any(char::is_control) {
@@ -48,12 +51,10 @@ impl Reading {
         }
         // Durations, ratios and units have no common number format.
         // Require a figure and verify the complete literal on screen.
-        if !tip.displayed.chars().any(char::is_numeric)
-            || !confirm(tip.x, tip.y, &tip.line, &tip.displayed)
-        {
-            return None;
+        if !confirm(tip.x, tip.y, &tip.line, &tip.displayed) {
+            return Err("local check refused");
         }
-        Some(Self {
+        Ok(Self {
             series: tip.series,
             period: tip.period,
             line: tip.line,
@@ -90,7 +91,7 @@ mod tests {
             bad[key] = other;
             assert!(
                 Reading::checked(&bad.to_string(), &point, (80, 100), |_, _, _, _| panic!())
-                    .is_none()
+                    .is_err()
             );
         }
         for invalid in ["".to_owned(), "bad\nrow".to_owned(), "a".repeat(513)] {
@@ -106,7 +107,20 @@ mod tests {
             assert!(read.line.is_empty());
         }
         let s = tip.to_string();
-        assert!(Reading::checked(&s, &point, (80, 100), |_, _, _, _| false).is_none());
+        assert_eq!(
+            Reading::checked(&s, &point, (80, 100), |_, _, _, _| false),
+            Err("local check refused")
+        );
+        for (input, reason) in [
+            ("{}".to_owned(), "reader unclear"),
+            (s.replace("Net sales", "Costs"), "reader label mismatch"),
+            (s.replace("\"x\":40", "\"x\":80"), "reader outside chart"),
+        ] {
+            assert_eq!(
+                Reading::checked(&input, &point, (80, 100), |_, _, _, _| panic!()),
+                Err(reason)
+            );
+        }
         let good = Reading::checked(&s, &point, (80, 100), |x, y, line, t| {
             assert_eq!(line, "Net sales: -$1,234 (+12% vs Q3)");
             (x, y, t) == (40, 10, "-$1,234")
