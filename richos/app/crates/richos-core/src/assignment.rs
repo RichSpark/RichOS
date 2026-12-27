@@ -1,8 +1,11 @@
 //! The existing durable job record, partitioned by company and conversation.
-//! Registration records the request and never dispatches it. Stu's canonical inbox
+//! Registration records the request and never dispatches it. A chart job is host-owned.
+//! For delegated work, Stu's canonical inbox
 //! carries execution authority. Stu reports progress through the engine work tools;
 //! verified completion and the user's durable Stop are the other status sources.
 //! Process shutdown, restart and permission answers never infer a job outcome.
+
+pub mod chart;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -819,9 +822,14 @@ fn update(
 /// the detail but cannot erase or override this Stop.
 pub fn record_user_stop(state: &Path, entity: &str, thread: &str, id: &str) -> Result<Assignment, AssignmentError> {
     update(state, entity, thread, id, |record| {
+        if chart::owns(record) && !record.state.is_open() {return;}
         let at=*record.user_stop_requested_at_ms.get_or_insert_with(crate::util::now_millis);
+        if chart::owns(record) {
+            record.detail=chart::interruption(record.state).into();
+        } else {
+            record.detail="Stop requested by the user.".into();
+        }
         record.state=AssignmentState::Interrupted;
-        record.detail="Stop requested by the user.".into();
         record.updated_at_ms=at;
         record.waiting_sentence=false;
     })

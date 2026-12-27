@@ -2837,6 +2837,8 @@ impl WorkHost {
         }
         let stopped = assignment::record_user_stop(&self.state, entity, thread, id)
             .map_err(|e| e.to_string())?;
+        // The native chart job watches this durable Stop. It has no worker or peer inbox.
+        if assignment::chart::owns(&stopped) { return Ok(()); }
         self.end_screen_waits(Some(id));
         let stopper = self
             .backend(thread)
@@ -2940,6 +2942,8 @@ impl WorkHost {
         let (entity, thread) = (record.entity_id.as_str(), record.thread_id.as_str());
         let stopped = assignment::record_user_stop(&self.state, entity, thread, &record.id)
             .map_err(|e| e.to_string())?;
+        // The native chart job watches this durable Stop. It has no worker or peer inbox.
+        if assignment::chart::owns(&stopped) { return Ok(()); }
         crate::questions::Store::new(&self.state).close(
             entity,
             thread,

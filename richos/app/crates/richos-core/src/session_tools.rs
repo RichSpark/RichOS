@@ -423,6 +423,7 @@ pub(crate) fn work_reference(scope:&StatusToolScope,message:&Message)->Result<Op
     if let Some(reference)=message.work.as_ref() {
         let row=crate::assignment::read(&scope.state_root,&scope.entity_id,&scope.thread_id,
             &reference.assignment_id).map_err(|e|e.to_string())?;
+        if crate::assignment::chart::owns(&row) {return Err("RichOS is handling this chart request directly.".into())}
         if row.obligation_id!=reference.obligation_id || row.instruction_ledger_ref!=instruction.ledger_ref
             || row.instruction_sha256!=instruction.sha256 {
             return Err("The handoff's work record disagrees with its original request".into());
@@ -432,6 +433,7 @@ pub(crate) fn work_reference(scope:&StatusToolScope,message:&Message)->Result<Op
     let matches:Vec<_>=crate::assignment::read_all(&scope.state_root,&scope.entity_id,&scope.thread_id)
         .map_err(|e|e.to_string())?.into_iter().filter(|r|r.instruction_ledger_ref==instruction.ledger_ref
             && r.instruction_sha256==instruction.sha256).collect();
+    if matches.iter().any(crate::assignment::chart::owns) {return Err("RichOS is handling this chart request directly.".into())}
     if matches.len()>1 {return Err("This request has more than one operational record; inspect it before continuing".into())}
     Ok(matches.first().map(|r|WorkReference {assignment_id:r.id.clone(),obligation_id:r.obligation_id.clone()}))
 }
