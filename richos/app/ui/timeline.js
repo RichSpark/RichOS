@@ -3298,6 +3298,7 @@
       // record's own *Produced* strip.
       placeFiles(lane, turn, opts);
 
+      if (!turn.interruption) window.RichVisionGuide?.offer(lane, turn.stream);
       const produced = turnFiles(opts, turn.turnId);
       if (produced.length) lane.appendChild(renderProduced(produced));
 

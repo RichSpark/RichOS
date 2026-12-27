@@ -1139,7 +1139,7 @@ window.RichSettings = (function () {
     wireMenu();
 
     document.addEventListener("pointerdown", function (e) {
-      if (!e.target.closest || !e.target.closest(".settings")) close(false);
+      if (!e.target.closest || !e.target.closest(".settings, .vision-note")) close(false);
     });
 
     document.addEventListener("keydown", function (e) {

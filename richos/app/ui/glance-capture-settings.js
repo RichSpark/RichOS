@@ -383,6 +383,7 @@
   }
 
   window.RichGlanceSettings = {
+    closeGuide: close,
     async showControl() {
       if (!view || shortcutBusy || workflowBusy || (sheet && !sheet.hidden)) return null;
       await open();

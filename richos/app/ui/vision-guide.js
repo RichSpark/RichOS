@@ -1,23 +1,31 @@
 "use strict";
 
-// The control remains the user's target. Keep both ends of the eye outside
-// the switch and its explanation. On a crowded row the ring alone can fit.
+// The idle tip must not appear to point at a neighboring setting.
 (function () {
-  function place(target, bounds, words, width = 32) {
-    const height = width * 162 / 290;
+  function place(target, bounds, words, width = 96) {
     if (!(width > 0 && target.width > 0 && target.height > 0) ||
         target.left < bounds.left || target.right > bounds.right ||
         target.top < bounds.top || target.bottom > bounds.bottom) return null;
-    const top = (target.top + target.bottom - height) / 2;
-    for (const tip of ["left", "right"]) {
-      const left = tip === "left" ? target.right + 3 : target.left - width - 3;
-      if (left < bounds.left + 4 || left + width > bounds.right - 4 ||
-          top < bounds.top || top + height > bounds.bottom) continue;
-      if (words.some(r => left < r.right + 2 && left + width > r.left - 2 &&
-          top < r.bottom + 1 && top + height > r.top - 1)) continue;
-      return { left, top, tip, width, height };
+    const mid = (target.top + target.bottom) / 2;
+    const scale = width / 96;
+    for (const size of [96, 84, 56]) {
+      const w = size * scale, height = w * 162 / 290, top = mid - height / 2;
+      for (const tip of ["left", "right"]) {
+        const left = tip === "left" ? target.right + 8 : target.left - w - 8;
+        if (left < bounds.left + 12 || left + w > bounds.right - 12 ||
+            top < bounds.top || top + height > bounds.bottom) continue;
+        if (words.some(r => left < r.right + 12 && left + w > r.left - 12 &&
+            top < r.bottom + 1 && top + height > r.top - 1)) continue;
+        return { left, top, tip, width: w, height };
+      }
     }
-    return null;
+    const w = 56 * scale, height = w * 162 / 290;
+    const x = (target.left + target.right) / 2;
+    const tip = x + w + 28 <= bounds.right ? "left" : "right";
+    const left = Math.max(bounds.left + 8, Math.min(bounds.right - w - 8, tip === "left" ? x + 16 : x - w - 16));
+    const down = bounds.bottom - target.bottom >= height + 20 || target.top - bounds.top < height + 20;
+    const top = down ? target.bottom + 17 : target.top - height - 17;
+    return { left, top, tip, width: w, height, leader: { x, y: down ? target.bottom + 5 : target.top - 5 } };
   }
 
   function find(panel, selector) {
@@ -47,7 +55,9 @@
   // from the router or a successful display tool result. No prose or model selector.
   async function reveal({ id, panel, selector }) {
     let sheet;
-    if (panel === "settings") {
+    if (panel === "header") {
+      sheet = document.getElementById("stage-header");
+    } else if (panel === "settings") {
       window.RichSettings?.openMenu();
       sheet = document.getElementById("set-menu");
     } else if (panel === "richscribe") {
@@ -62,15 +72,15 @@
     return { sheet, ...control };
   }
 
-  function position(button, bounds) {
+  function position(button, bounds, width) {
     if (!button.isConnected) return null;
     const target = button.getBoundingClientRect();
     if (!target.width || !target.height || target.left < bounds.left ||
         target.top < bounds.top || target.bottom > bounds.bottom || target.right > bounds.right) return null;
     const doc = button.ownerDocument;
     const hit = doc.elementFromPoint(target.left + target.width / 2, target.top + target.height / 2);
-    if (!hit || !button.contains(hit)) return null;
-    const row = button.closest(".dict-body, #set-menu");
+    if (!hit || !button.contains(hit) && hit.closest?.("label")?.control !== button) return null;
+    const row = button.closest(".dict-body, #set-menu, #stage-header");
     if (!row) return null;
     const words = [];
     const range = doc.createRange();
@@ -83,8 +93,173 @@
     for (const other of row.querySelectorAll("button, input, select, [role='switch']")) {
       if (!button.contains(other) && !other.contains(button)) words.push(...other.getClientRects());
     }
-    return { target, eye: place(target, bounds, words) };
+    return { target, eye: place(target, bounds, words, width) };
   }
 
-  window.RichVisionGuide = { find, position, place, reveal, offered };
+  function node(parent, cls, tag = "div", text = "") {
+    const n = document.createElement(tag);
+    n.className = cls;
+    n.textContent = text;
+    parent.appendChild(n);
+    return n;
+  }
+
+  function move(n, x, y) {
+    n.style.left = x + "px";
+    n.style.top = y + "px";
+  }
+
+  function draw(eye, p, origin, still) {
+    move(eye, p.left, p.top);
+    const key = [p.tip, p.width, still].join();
+    if (key === eye.dataset.shape && !origin) return;
+    eye.dataset.shape = key;
+    const art = window.RVEye;
+    const animate = origin && !still;
+    eye.innerHTML = art.svg({ w: p.width, look: animate ? "neutral" : p.tip,
+      glance: "shift", blink: !still, halo: "split" });
+    if (!animate) return;
+    const dx = origin.left + origin.width / 2 - p.left - (p.tip === "right" ? p.width : 0);
+    const dy = origin.top + origin.height / 2 - p.top - p.height / 2;
+    eye.style.transformOrigin = p.tip + " center";
+    eye.classList.add("arrive");
+    eye.animate([
+      { transform: "translate(" + dx + "px," + dy + "px) scale(1.5)" },
+      { transform: "scale(1.5)", offset: .55 }, { transform: "scale(1)" }
+    ], { duration: 900, easing: "ease-in-out" });
+    const ball = eye.querySelector(".rv-ball");
+    art.look(eye, p.tip);
+    ball.animate([{ transform: "translateX(0)" }, { transform: ball.style.transform }],
+      { delay: 470, duration: 380, fill: "backwards", easing: "ease-out" });
+    art.blinkIn(eye, 950);
+  }
+
+  let dismiss, request = 0;
+  function guide(spec, sheet, initial, from) {
+    const layer = node(document.body, "vision-layer");
+    const ring = node(layer, "vision-mark");
+    const eye = node(layer, "vision-tip");
+    const line = node(layer, "vision-line");
+    const note = node(layer, "vision-note");
+    const chip = node(note, "vision-chip");
+    const label = node(note, "", "span");
+    label.setAttribute("role", "status");
+    const back = node(note, "", "button", "Take me there");
+    const done = node(note, "", "button", "Got it");
+    const ask = node(note, "", "button", "Ask a follow-up");
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    const watch = new AbortController();
+    const events = { capture: true, signal: watch.signal };
+    let frame, origin = from;
+    function end() {
+      watch.abort();
+      changes.disconnect();
+      sizes.disconnect();
+      cancelAnimationFrame(frame);
+      layer.remove();
+      dismiss = null;
+    }
+    dismiss = end;
+    done.onclick = end;
+    ask.onclick = () => {
+      end();
+      if (spec.panel === "settings") window.RichSettings.close(false);
+      else if (spec.panel === "richscribe") window.RichDictation.closeGuide();
+      else if (spec.panel === "richglance") window.RichGlanceSettings.closeGuide();
+      requestAnimationFrame(() => document.getElementById("input")?.focus());
+    };
+    back.onclick = () => find(sheet, spec.selector)?.button.scrollIntoView({
+      block: "center", behavior: motion.matches ? "instant" : "smooth"
+    });
+    function paint() {
+      frame = 0;
+      if (!sheet.isConnected || sheet.hidden) return end();
+      const current = find(sheet, spec.selector);
+      if (!current) {
+        const busy = sheet.querySelector(spec.selector);
+        if (busy?.disabled) { layer.hidden = true; return; }
+        return end();
+      }
+      layer.hidden = false;
+      const { button, on } = current;
+      const scale = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
+      const name = button.getAttribute("aria-label") || button.labels?.[0]?.innerText ||
+        document.getElementById(button.getAttribute("aria-labelledby"))?.innerText ||
+        button.innerText || spec.id.replaceAll("-", " ");
+      const view = button.closest(".dict-body, #set-menu") || sheet;
+      const box = view.getBoundingClientRect(), rect = button.getBoundingClientRect();
+      const bounds = { left: 0, right: innerWidth, top: Math.max(box.top, 0), bottom: Math.min(box.bottom, innerHeight) };
+      const up = rect.top < bounds.top;
+      const away = up || rect.bottom > bounds.bottom;
+      const pos = !away && position(button, bounds, 96 * scale);
+      if (!away && !pos) return end();
+      ring.hidden = eye.hidden = away;
+      chip.hidden = back.hidden = !away;
+      line.hidden = !pos?.eye?.leader;
+      ask.hidden = away;
+      note.classList.toggle("docked", away);
+      const message = name.trim() + (away ? (up ? " is further up." : " is further down.") :
+        on == null ? " is here." : " is " + (on ? "on" : "off") +
+        (on === initial ? ". I haven’t touched it." : " now. You switched it."));
+      if (label.textContent !== message) label.textContent = message;
+      if (away) {
+        draw(chip, { left: 0, top: 0, width: 56 * scale, tip: "neutral" }, null, motion.matches);
+      } else {
+        move(ring, rect.left - 5, rect.top - 5);
+        ring.style.width = rect.width + 10 + "px";
+        ring.style.height = rect.height + 10 + "px";
+        ring.classList.toggle("round", button.getAttribute("role") === "switch");
+        const p = pos.eye;
+        draw(eye, p, origin, motion.matches);
+        origin = null;
+        if (p.leader) {
+          const { x, y } = p.leader;
+          const dx = p.left + (p.tip === "left" ? 0 : p.width) - x, dy = p.top + p.height / 2 - y;
+          move(line, x, y - 1.5);
+          line.style.width = Math.hypot(dx, dy) + "px";
+          line.style.transform = "rotate(" + Math.atan2(dy, dx) + "rad)";
+        }
+      }
+      const w = note.offsetWidth, h = note.offsetHeight;
+      const left = Math.min(innerWidth - w - 8, Math.max(8, rect.right - w));
+      const below = away ? bounds.top + 6 : Math.max(rect.bottom, pos.eye.top + pos.eye.height) + 16;
+      const above = away ? bounds.bottom - h - 6 : Math.min(rect.top, pos.eye.top) - h - 16;
+      const y = (away ? up : below + h < innerHeight - 6) ? below : above;
+      move(note, left, Math.max(6, y));
+    }
+    function schedule() { if (!frame) frame = requestAnimationFrame(paint); }
+    const changes = new MutationObserver(schedule);
+    changes.observe(sheet, { subtree: true, attributes: true, childList: true });
+    const sizes = new ResizeObserver(schedule);
+    sizes.observe(sheet);
+    for (const type of ["scroll", "resize", "change", "animationend", "transitionend"]) {
+      window.addEventListener(type, schedule, events);
+    }
+    motion.addEventListener("change", schedule, events);
+    window.addEventListener("keydown", e => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); end(); }
+    }, events);
+    paint();
+  }
+
+  function offer(lane, stream) {
+    const spec = offered(stream);
+    if (!spec) return;
+    const show = node(lane, "vision-show", "button", "Show me");
+    show.type = "button";
+    show.onclick = async () => {
+      const serial = ++request;
+      dismiss?.();
+      const from = show.getBoundingClientRect();
+      const current = await reveal(spec);
+      if (serial !== request) return;
+      if (current) guide(spec, current.sheet, current.on, from);
+      else {
+        show.textContent = "That control isn’t available here.";
+        show.disabled = true;
+      }
+    };
+  }
+
+  window.RichVisionGuide = { find, position, place, reveal, offered, offer, draw };
 })();

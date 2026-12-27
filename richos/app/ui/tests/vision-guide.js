@@ -13,19 +13,19 @@ async function main() {
   const { createRun } = require("./lib/harness");
   const run = createRun("Show me on a RichScribe switch");
   const bounds = box(0, 0, 250, 110);
-  const control = box(140, 40, 36, 22);
+  const control = box(88, 40, 36, 22);
   await run.check("the left tip leads unless only the right tip fits", async () => {
     const right = place(control, bounds, []);
     assert.equal(right.tip, "left");
-    assert.equal(right.left, control.right + 3);
+    assert.equal(right.left, control.right + 8);
     assert.equal(right.top + right.height / 2, 51);
     const edge = box(206, 40, 36, 22);
     const left = place(edge, bounds, []);
     assert.equal(left.tip, "right");
-    assert.equal(left.left + left.width, edge.left - 3);
-    assert.equal(place(edge, bounds, [box(120, 43, 63, 12)]), null);
+    assert.equal(left.left + left.width, edge.left - 8);
+    assert.ok(place(edge, bounds, [box(120, 43, 63, 12)]).leader);
     assert.equal(place(box(240, 40, 36, 22), bounds, []), null);
-    assert.equal(place(box(112, 1, 36, 10), bounds, []), null);
+    assert.ok(place(box(112, 1, 36, 10), bounds, []).leader);
   });
   await run.check("only one visible switch with a known value qualifies", async () => {
     const button = {
@@ -46,7 +46,7 @@ async function main() {
       ownerDocument: { elementFromPoint: () => ({}) }, contains: () => false
     };
     assert.equal(position(button, bounds), null);
-    assert.equal(position(button, box(0, 0, 150, 90)), null);
+    assert.equal(position(button, box(0, 0, 120, 90)), null);
     assert.equal(position({ isConnected: false }, bounds), null);
   });
   await run.check("each guide selector belongs to the panel that draws it", async () => {
@@ -60,7 +60,7 @@ async function main() {
     assert.equal(offered([gallery, sound, { kind: "richMessage", showControl: {} }]), sound.showControl);
     assert.equal(offered([gallery, gallery]), gallery.showControl);
     const sources = {
-      settings: ["settings-button.js", "index.html", "chat-list.js", "spend.js", "codex-reviews.js", "meeting-notes.js"],
+      header: ["keep-alive.js"], settings: ["settings-button.js", "index.html", "chat-list.js", "spend.js", "codex-reviews.js", "meeting-notes.js"],
       richscribe: ["dictation.js"], richglance: ["glance-capture-settings.js"]
     };
     const panels = {};

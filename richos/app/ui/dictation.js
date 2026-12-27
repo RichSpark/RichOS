@@ -958,7 +958,7 @@
       /** Starts a dictation where the cursor is, as a tap of the key would. `true` when the tool was told. */
       listen: async () => (await call("dictation_listen")) === true,
     },
-    open, showControl,
+    open, showControl, closeGuide: close,
     /** Rich's offer (main.js): open the sheet and turn dictation on, in the drawn order.
      *  Answers `{on}` once the flow has settled: `true` when dictation is on and both
      *  permissions are allowed. */
