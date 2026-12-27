@@ -42,6 +42,35 @@ async function main() {
     assert.equal(next[""].textContent, "Stopped");
     assert.equal(next["Choose chart"].hidden, true);
   });
+  await run.check("a refused reveal keeps the receipt and retries only Open draft", async () => {
+    const calls = [];
+    let raised = false;
+    fake.RichBridge = { async invoke(name) {
+      calls.push(name);
+      return name === "vision_chart" ? "Verified" : raised;
+    }};
+    function render(turnId) {
+      const nodes = {};
+      fake.RichVisionGuide.offer({appendChild(node) { nodes[node.textContent] = node; }},
+        [{kind:"activity",showControl:{panel:"chart"}}], {threadId:"thread",turnId});
+      return nodes;
+    }
+    const first = render("draft1");
+    await first["Choose chart"].onclick();
+    await first["Open draft"].onclick();
+    const next = render("draft1");
+    assert.equal(next["Open draft"].hidden, false);
+    assert.equal(next["Open draft"].disabled, false);
+    assert.match(next[""].textContent, /^Verified.*bring that draft forward/s);
+    raised = true;
+    await next["Open draft"].onclick();
+    assert.equal(next[""].textContent, "Verified");
+    assert.deepEqual(calls, ["vision_chart","vision_open_draft","vision_open_draft"]);
+    const latest = render("draft2");
+    await latest["Choose chart"].onclick();
+    assert.equal(next["Open draft"].hidden, true);
+    assert.equal(latest["Open draft"].hidden, false);
+  });
   await run.check("the fixed foot clips scrolling controls but never clips itself", async () => {
     const pinned = {};
     const foot = { contains: target => target === pinned, getClientRects: () => [1], getBoundingClientRect: () => ({top:460}) };

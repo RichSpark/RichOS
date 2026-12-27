@@ -402,6 +402,7 @@
   // The lane can be replaced on each word Rich writes. Keep the live
   // status on the turn and only repaint its current, connected element.
   const tasks = new Map();
+  let latestDraft;
   function restore(thread, rows) {
     for (const row of rows) {
       if (!row.chartTurn || row.turnRef !== "ledger:" + thread + ":" + row.chartTurn) continue;
@@ -427,7 +428,7 @@
     button.type = "button";
     const result = node(lane, "vision-result", "div");
     result.setAttribute("role", "status");
-    const open = node(lane, "vision-show", "button", "Open draft");
+    const open = node(lane, "vision-show vision-open-draft", "button", "Open draft");
     open.type = "button";
     const stop = node(lane, "vision-show vision-stop", "button", "Stop");
     stop.type = "button";
@@ -440,22 +441,25 @@
       }
     };
     function paint() {
-      result.textContent = task.status || "";
+      result.textContent = (task.status || "") + (task.openNote || "");
       stop.hidden = !task.running;
       button.hidden = !!task.running || !!task.complete || !!task.registered;
       button.disabled = !!task.running;
-      open.hidden = !task.verified;
+      open.hidden = task !== latestDraft;
+      open.disabled = !!task.opening;
     }
     task.paint = new WeakRef(paint);
     paint();
     open.onclick = async () => {
-      open.disabled = true;
+      if (task !== latestDraft || task.opening) return;
+      task.opening = true;
+      task.paint.deref()?.();
       const ok = await window.RichBridge.invoke("vision_open_draft", {threadId,turnId}).catch(() => false);
-      if (!ok) {
-        task.verified = false;
-        task.status += "\nI can’t identify the same draft now. Check TextEdit.";
-        task.paint.deref()?.();
-      } else open.disabled = false;
+      task.opening = false;
+      // A window manager refusal says nothing about whether the draft
+      // exists. A second press can only reveal the same verified window.
+      task.openNote = ok ? "" : "\nI couldn’t bring that draft forward. Check TextEdit or try Open draft again.";
+      task.paint.deref()?.();
     };
     button.onclick = async () => {
       if (task.running || task.complete || task.registered) return;
@@ -470,7 +474,11 @@
           ? await window.RichBridge.invoke("vision_form", { threadId, turnId })
           : await window.RichBridge.invoke("vision_chart", { threadId, turnId });
         task.complete = true;
-        task.verified = !form;
+        if (!form) {
+          const old = latestDraft;
+          latestDraft = task;
+          old?.paint?.deref()?.();
+        }
       } catch (e) {
         task.refusal = true;
         task.status = String(e);

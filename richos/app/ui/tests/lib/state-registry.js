@@ -100,7 +100,7 @@ module.exports = [
   {"s":"Send shares your message and pictures with","c":"ACTIONABLE","why":"The composer shows the recipient before Send beside each staged picture’s preview and removal actions.","control":".vision-inspect","fixture":null},
   {"s":"couldn’t be previewed. Remove it and attach a fresh picture.","c":"ACTIONABLE","why":"The picture remains on this draft, with a button to remove it.","control":".attach-remove","fixture":null},
   {"s":"Capture a window…","c":"CONTROL","why":"Opens the ordinary RichGlance picker after a press in the answer."},
-  {"s":"I can’t identify the same draft now. Check TextEdit.","c":"INFORMATIONAL","why":"Reports loss of exact document identity. The result stays in the chat and the app cannot safely bring another document forward."},
+  {"s": "I couldn’t bring that draft forward. Check TextEdit or try Open draft again.", "c": "ACTIONABLE", "why": "The same button can try to reveal the exact document again.", "control": ".vision-open-draft", "fixture": null},
   {"s": "RichVision \u00b7 Esc interrupts. Press twice within one second to stop all visual work.", "c": "ACTIONABLE", "why": "The live conversation can stop the current visual task locally.", "control": ".vision-stop", "fixture": null},
   {"s": "Use the floating Stop button or press Esc.", "c": "ACTIONABLE", "why": "The live conversation can stop the current visual task locally.", "control": ".vision-stop", "fixture": null},
   {"s": "Canceled. No chart shared or draft started.", "c": "INFORMATIONAL", "why": "The permission card offers settings where appropriate. This receipt only records that no chart left the Mac and no draft was started."},
