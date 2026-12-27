@@ -62,7 +62,7 @@ static id blankArea(id window) {
 
 @implementation RVDraft {
     NSRunningApplication *_textEdit;
-    id _app;
+    id _app, _newCommand;
     BOOL _used;
     id _created;
     id _area;
@@ -96,6 +96,7 @@ static id blankArea(id window) {
         fprintf(stderr,"[richvision] TextEdit windows=%d new=%d\n", initial!=nil, menu!=nil);
         return nil;
     }
+    draft->_newCommand = menu;
     return draft;
 }
 
@@ -112,13 +113,25 @@ static id blankArea(id window) {
         fprintf(stderr,"[richvision] destination quit before New\n");
         return NO;
     }
-    id command = newItem(_app);
-    if (!command) {
-        fprintf(stderr,"[richvision] New unavailable before dispatch\n");
-        return NO;
-    }
-    NSArray *before = windows(_app);
-    if (!before || _textEdit.terminated || !current()) {
+    // The window can be occluded for the whole review. AX sometimes
+    // answers with no menu at all while the process wakes. Recheck the
+    // exact preflight item first and bound any new read by the same clock.
+    id command = _newCommand;
+    NSArray *before = nil;
+    double readyBy = NSProcessInfo.processInfo.systemUptime + 3;
+    do {
+        if (_textEdit.terminated || !current()) return NO;
+        before = windows(_app);
+        if (before && [readValue(command,kAXRoleAttribute) isEqual:@"AXMenuItem"] &&
+            [readValue(command,kAXMenuItemCmdCharAttribute) isEqual:@"N"] &&
+            [readValue(command,kAXMenuItemCmdModifiersAttribute) isEqual:@0] &&
+            [readValue(command,kAXEnabledAttribute) isEqual:@YES]) break;
+        before = nil;
+        if (NSProcessInfo.processInfo.systemUptime >= readyBy) break;
+        usleep(50000);
+        command = newItem(_app);
+    } while (NSProcessInfo.processInfo.systemUptime < readyBy);
+    if (!before || _textEdit.terminated || NSProcessInfo.processInfo.systemUptime > readyBy || !current()) {
         fprintf(stderr,"[richvision] stopped before New windows=%d\n",before!=nil);
         return NO;
     }
