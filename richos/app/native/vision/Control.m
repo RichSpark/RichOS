@@ -158,9 +158,12 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 // keyboard post, shortcut, clipboard or character loop. Construct and
 // validate both events before sending either. Never hold a key on return.
 - (BOOL)replaceSelection:(NSString *)value process:(pid_t)pid verified:(BOOL (^)(void))verified {
-    if (!verified || !self.readyForEntry || pid <= 0 || !value.length || value.length > 20 ||
+    // The reviewed address permits 80 Unicode scalars. Reserve both
+    // UTF-16 code units for each. Never split a value into partial saves.
+    enum { capacity = 2 * 80 };
+    if (!verified || !self.readyForEntry || pid <= 0 || !value.length || value.length > capacity ||
         [value rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return NO;
-    UniChar units[20], readback[20];
+    UniChar units[capacity], readback[capacity];
     [value getCharacters:units range:NSMakeRange(0,value.length)];
     CGEventRef down = CGEventCreateKeyboardEvent(NULL,0,true);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL,0,false);
@@ -173,7 +176,8 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
             CGEventKeyboardSetUnicodeString(event,value.length,units);
         }
         UniCharCount count=0;
-        CGEventKeyboardGetUnicodeString(down,20,&count,readback);
+        CGEventKeyboardGetUnicodeString(down,capacity,&count,readback);
+        if (count != value.length) fprintf(stderr,"[richvision] incomplete keyboard event, edit refused\n");
         if (count == value.length && !memcmp(units,readback,count*sizeof(UniChar)) &&
             verified() && self.readyForEntry &&
             NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid &&

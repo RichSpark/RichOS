@@ -98,8 +98,6 @@ static BOOL inside(id element, CGRect region) {
     form->_fields = proposal[@"fields"];
     form->_record = proposal[@"record"];
     if (!target || form->_fields.count != 2 || !form->_record.length) return nil;
-    for (NSDictionary *field in form->_fields)
-        if ([field[@"to"] length] > 20) return nil;
     form->_bound = [form resolve:0 checking:2];
     return form->_bound ? form : nil;
 }
