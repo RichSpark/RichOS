@@ -7,6 +7,11 @@ static id readValue(id element, CFStringRef key) {
     return CFBridgingRelease(value);
 }
 
+static BOOL includesAll(NSArray *list, NSArray *original) {
+    for (id window in original) if (![list containsObject:window]) return NO;
+    return YES;
+}
+
 static NSArray *windows(id app) {
     NSArray *all = readValue(app, kAXWindowsAttribute);
     if (![all isKindOfClass:NSArray.class] || !all.count || all.count > 64) return nil;
@@ -129,9 +134,17 @@ static id blankArea(id window) {
             fprintf(stderr,"[richvision] stopped after New\n");
             return NO;
         }
-        NSArray *after = windows(_app);
-        if (!after || ![[NSSet setWithArray:before] isSubsetOfSet:[NSSet setWithArray:after]]) {
-            fprintf(stderr,"[richvision] TextEdit lost original window set\n");
+        // AXPress can return during layout when TextEdit exposes no
+        // windows or the new one has no subrole or children yet. Observe
+        // the identities first. Never press New again or swap candidates.
+        NSArray *after = readValue(_app,kAXWindowsAttribute);
+        if (!after || ([after isKindOfClass:NSArray.class] && !after.count)) {
+            if (added) return NO;
+            usleep(30000);
+            continue;
+        }
+        if (![after isKindOfClass:NSArray.class] || after.count > 64 || !includesAll(after,before)) {
+            fprintf(stderr,"[richvision] TextEdit original window missing after New\n");
             return NO;
         }
         NSMutableArray *extra = after.mutableCopy;
@@ -146,7 +159,7 @@ static id blankArea(id window) {
             if (field) {
                 NSArray *final = windows(_app);
                 if (_textEdit.terminated || !final || final.count != after.count ||
-                    ![[NSSet setWithArray:final] isEqual:[NSSet setWithArray:after]] ||
+                    !includesAll(final,after) ||
                     ![blankArea(added) isEqual:field] || NSProcessInfo.processInfo.systemUptime > until || !current()) {
                     fprintf(stderr,"[richvision] blank document changed or approval ended\n");
                     return NO;
