@@ -31,6 +31,9 @@ impl Reading {
         size: (u32, u32),
         confirm: impl FnOnce(u32, u32, &str, &str) -> bool,
     ) -> Result<Self, &'static str> {
+        if raw.trim() == "{}" {
+            return Err("reader abstained");
+        }
         let mut tip: Tooltip = serde_json::from_str(raw).map_err(|_| "reader unclear")?;
         if point.series != tip.series || point.period != tip.period {
             return Err("reader label mismatch");
@@ -112,7 +115,8 @@ mod tests {
             Err("local check refused")
         );
         for (input, reason) in [
-            ("{}".to_owned(), "reader unclear"),
+            ("{}".to_owned(), "reader abstained"),
+            ("not JSON".to_owned(), "reader unclear"),
             (s.replace("Net sales", "Costs"), "reader label mismatch"),
             (s.replace("\"x\":40", "\"x\":80"), "reader outside chart"),
         ] {

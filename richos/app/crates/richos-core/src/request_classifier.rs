@@ -56,6 +56,9 @@ fn timing(id: u64, stage: &'static str, elapsed: Duration) {
 }
 
 pub(crate) fn visual_timing(id: u64, stage: &'static str, elapsed: Duration) {
+    if std::env::var("RICHOS_HOP_TRACE").is_ok_and(|v| v == "1") {
+        eprintln!("[richvision] {stage} #{id} {} ms", elapsed.as_millis());
+    }
     record_timing(format!("RichVision {stage} #{id} {} ms", elapsed.as_millis()));
 }
 
