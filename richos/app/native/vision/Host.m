@@ -24,6 +24,44 @@ static NSString *source(RVWork *job) {
     return [NSString stringWithFormat:@"%@ · %@",job.target.browser,job.target.site];
 }
 
+// No prompt at launch. One missing permission per deliberate request,
+// never retry work after Settings opens or after a permission changes.
+static void explain(RVPanel *panel, BOOL screen) {
+    NSString *title = nil, *reason = nil;
+    if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) {
+        title = @"Accessibility";
+        reason = screen ? @"RichOS needs Accessibility to check the selected window, move the pointer once and write the new TextEdit draft." :
+            @"RichOS needs Accessibility to check the selected window and enter only the two fields you approve.";
+    } else if (screen && !CGPreflightScreenCaptureAccess()) {
+        title = @"Screen Recording";
+        reason = @"RichOS needs Screen Recording to preview the selected chart and read its tooltip. You choose what to share.";
+    } else if (!CGPreflightListenEventAccess()) {
+        title = @"Input Monitoring";
+        reason = @"RichOS needs to detect Escape and your own input to stop immediately. No keystrokes are saved.";
+    } else return;
+    NSInteger result = [panel ask:title text:[reason stringByAppendingString:
+        @" You can also send a cropped RichGlance picture for help without giving control."]
+        preview:nil buttons:@[@"Open System Settings",@"Cancel"] while:^BOOL {return YES;}];
+    [panel close];
+    if (result != 1) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *pane;
+        if ([title isEqual:@"Accessibility"]) {
+            NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES};
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+            pane = @"Privacy_Accessibility";
+        } else if ([title isEqual:@"Screen Recording"]) {
+            CGRequestScreenCaptureAccess();
+            pane = @"Privacy_ScreenCapture";
+        } else {
+            CGRequestListenEventAccess();
+            pane = @"Privacy_ListenEvent";
+        }
+        NSString *url = [@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:pane];
+        [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]];
+    });
+}
+
 void *rv_begin(const char *company, const char *task) {
     @autoreleasepool {
         if (NSThread.isMainThread || !company || !task) return NULL;
@@ -32,7 +70,10 @@ void *rv_begin(const char *company, const char *task) {
         job.panel = [RVPanel new];
         job.panel.company = [NSString stringWithUTF8String:company];
         job.control = [RVControl begin];
-        if (!job.control) return NULL;
+        if (!job.control) {
+            [RVControl explainIfIdle:^{ explain(job.panel,YES); }];
+            return NULL;
+        }
         job.panel.control = job.control;
         return (__bridge_retained void *)job;
     }
@@ -51,6 +92,15 @@ bool rv_live(void *ctx) {
     @autoreleasepool { return [(__bridge RVWork *)ctx control].live; }
 }
 
+bool rv_destination(void *ctx) {
+    @autoreleasepool {
+        RVWork *job = (__bridge RVWork *)ctx;
+        if (!job.control.live) return false;
+        job.draft = [RVDraft prepare];
+        return job.draft && job.control.live;
+    }
+}
+
 char *rv_select(void *ctx, RVLive live, void *caller) {
     @autoreleasepool {
         if (@available(macOS 14.0,*)) {
@@ -66,10 +116,10 @@ char *rv_select(void *ctx, RVLive live, void *caller) {
             job.chart = [job.target chart:job.control];
             NSData *data = job.chart.png;
             if (!data || data.length > 4500000 || !check()) return NULL;
-            NSString *message = [NSString stringWithFormat:@"%@\n%@\n\nOnly the selected chart and your request go to Anthropic. They can remain in provider records and the Mac session transcript. The tooltip is read locally. Nothing moves until you allow it.",source(job),job.task];
+            NSString *message = [NSString stringWithFormat:@"%@\n%@\n\nOnly the selected chart and your request go to Anthropic. They and the result can remain in provider records and the Mac session transcript. The tooltip is read locally. Nothing moves until you allow it.",source(job),job.task];
             response = [job.panel ask:@"Share this chart?" text:message preview:data
                   buttons:@[@"Send",@"Cancel"] while:check];
-            if (response != 1 || !check() || ![job.chart.png isEqual:data]) return NULL;
+            if (response != 1 || !check() || ![job.chart matchesPreview] || !check()) return NULL;
             [job.panel progress:@"Finding the point" text:[source(job) stringByAppendingString:@" · Anthropic · Esc to interrupt"]];
             return json(@{@"png":[data base64EncodedStringWithOptions:0],
                 @"site":job.target.site, @"width":@(job.panel.region.size.width),
@@ -90,7 +140,6 @@ int rv_review(void *ctx, const char *subject, RVLive live, void *caller) {
     @autoreleasepool {
         if (@available(macOS 14.0,*)) {
             RVWork *job = (__bridge RVWork *)ctx;
-            job.draft = [RVDraft prepare];
             if (!job.draft) return -2;
             BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
             if (!check() || !job.target.current) return -1;

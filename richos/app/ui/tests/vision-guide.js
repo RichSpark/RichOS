@@ -12,6 +12,26 @@ function box(left, top, width, height) {
 async function main() {
   const { createRun } = require("./lib/harness");
   const run = createRun("Show me on a RichScribe switch");
+  await run.check("the fixed foot clips scrolling controls but never clips itself", async () => {
+    const pinned = {};
+    const foot = { contains: target => target === pinned, getClientRects: () => [1], getBoundingClientRect: () => ({top:460}) };
+    const view = { querySelector: () => foot };
+    assert.equal(fake.RichVisionGuide.visibleBottom(view, {}, 610), 460);
+    assert.equal(fake.RichVisionGuide.visibleBottom(view, pinned, 610), 610);
+  });
+  await run.check("join both accessible labels and skip a disclosure's status", async () => {
+    const button = {
+      ownerDocument: { getElementById: id => ({ cloneNode: () => ({textContent: id, querySelectorAll: () => []}) }) },
+      getAttribute: k => k === "aria-labelledby" ? "subject purpose" : "",
+      querySelector: () => null, innerText: "Opus Fable"
+    };
+    assert.equal(fake.RichVisionGuide.controlName(button,"model"), "subject · purpose");
+    button.querySelector = () => ({innerText:"Connected folders"});
+    assert.equal(fake.RichVisionGuide.controlName(button,"folders"), "Connected folders");
+    const catalog = require("../vision-controls.json");
+    assert.equal(catalog["account-connection"], undefined);
+    assert.equal(catalog["claude-quota"], undefined);
+  });
   const bounds = box(0, 0, 250, 110);
   const control = box(88, 40, 36, 22);
   await run.check("the left tip leads unless only the right tip fits", async () => {
