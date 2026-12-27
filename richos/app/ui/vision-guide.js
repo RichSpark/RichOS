@@ -294,7 +294,9 @@
       const key = row.turnRef;
       const task = tasks.get(key) || {};
       if (task.running || task.complete) continue;
-      task.status = row.detail;
+      // Preserve the live reason for a refusal. The generic recovery
+      // receipt is a fallback after relaunch or a lost command reply.
+      if (!task.refusal) task.status = row.detail;
       task.complete = ["settled", "interrupted", "failed"].includes(row.state);
       task.registered = true;
       tasks.set(key, task);
@@ -346,6 +348,7 @@
       // A fresh selection supersedes a preflight refusal or cancellation.
       // Never leave "No chart shared" visible after a subsequent Send.
       task.status = "RichVision · Esc interrupts. Press twice within one second to stop all visual work.";
+      task.refusal = false;
       task.running = true;
       paint();
       try {
@@ -355,6 +358,7 @@
         task.complete = true;
         task.verified = !form;
       } catch (e) {
+        task.refusal = true;
         task.status = String(e);
       } finally {
         task.running = false;
