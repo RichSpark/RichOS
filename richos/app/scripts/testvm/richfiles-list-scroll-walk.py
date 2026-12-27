@@ -10,11 +10,12 @@ The CEO's report of 2026-12-27: a Desktop of 190 items sorted by date created, t
 to the right, and an empty pane where the newest files belong. The walk uses the names and window of
 richfiles-cut-tab-paste-walk.py (drawn as wide as his) and, with the real mouse, drags the scroll bar
 half way, to the end and back, turns the wheel, clicks in the bar's track, jumps to a file by typing,
-presses Refresh, adds three files while the folder is open and presses it again, sorts by Name and by
-Date created again, switches tabs and makes the window smaller. After each step it reads the rows from the accessibility tree and checks that they
-fill the pane from its left to its right edge, that they are one unbroken run of the folder's order
-(folders first, then the creation dates read from the guest's own file system) and, at the end of the
-bar, that the last file is there with nothing empty after it. Muted; quits RichFiles at the end.
+presses Refresh, adds three files while the folder is open (no Refresh), sorts by Name and by Date
+created again, switches tabs and makes the window smaller. After each step it reads the rows from the
+accessibility tree and checks that they fill the pane from its left to its right edge, that they are
+one unbroken run of the folder's order (folders first, then the creation dates read from the guest's
+own file system), that the scroll bar stands where the step puts it and, at the end of the bar, that
+the last file is there with nothing empty after it. Muted; quits RichFiles at the end.
 """
 import argparse
 import importlib.util
@@ -131,7 +132,8 @@ class ListScrollWalk(cuttab.CutTabPasteWalk):
             raise RuntimeError(detail)
         time.sleep(1)
 
-    def judge(self, label, at_end=False, field="created"):
+    def judge(self, label, at_end=False, field="created", bar=None):
+        """`bar`: the least and the most the scroll bar may read (0 to 1) after this step."""
         time.sleep(0.5)
         order = self.order(field)
         listed, pane = set(order), self.pane()
@@ -144,7 +146,9 @@ class ListScrollWalk(cuttab.CutTabPasteWalk):
                 rows.append({"name": name, "x": node["x"], "y": node["y"], "w": node["w"]})
         ok, facts = rows_verdict(rows, pane, order, at_end)
         self.number += 1
-        facts["scroll bar"] = self.bar().get("value")
+        low, high = bar or ((0.99, 1) if at_end else (0, 1))
+        facts["scroll bar"] = float(self.bar().get("value"))
+        ok = ok and low <= facts["scroll bar"] <= high
         self.record(label, ok, json.dumps(facts))
         self.capture(re.sub(r"[^a-z0-9]+", "-", label.lower())[:60])
         return ok
@@ -161,22 +165,22 @@ class ListScrollWalk(cuttab.CutTabPasteWalk):
                                        'set size of window 1 to {1463, 756}'))
         self.press(self.wait(lambda: self.tab("Desktop"), "Desktop tab"))
         time.sleep(2)
-        self.judge("the Desktop opened")
+        self.judge("the Desktop opened", bar=(0, 0.01))
         self.drag(0.5)
-        self.judge("the scroll bar dragged half way")
+        self.judge("the scroll bar dragged half way", bar=(0.4, 0.6))
         self.drag(1)
         self.judge("the scroll bar dragged to the end", at_end=True)
         self.press(self.wait(lambda: self.tab("Refresh"), "Refresh button"))
         time.sleep(2)
         self.judge("Refresh at the end", at_end=True)
         self.drag(0)
-        self.judge("the scroll bar dragged back to the start")
+        self.judge("the scroll bar dragged back to the start", bar=(0, 0.01))
         pane = self.pane()
         middle = (round(pane["x"] + pane["w"] / 2), round(pane["y"] + pane["h"] / 2))
         for turn in range(1, 4):
             self.wheel(*middle, -25)
             time.sleep(1.5)
-            self.judge(f"the wheel turned down {turn}")
+            self.judge(f"the wheel turned down {turn}", bar=(0.05 * turn, 0.9))
         for _ in range(8):
             self.wheel(*middle, -50)
         time.sleep(1.5)
@@ -184,7 +188,7 @@ class ListScrollWalk(cuttab.CutTabPasteWalk):
         for _ in range(12):
             self.wheel(*middle, 50)
         time.sleep(1.5)
-        self.judge("the wheel turned back to the start")
+        self.judge("the wheel turned back to the start", bar=(0, 0.01))
         thumb, bar = self.thumb()
         for _ in range(8):
             self.click(round(bar["x"] + bar["w"] - 12), self.center(bar)[1])
@@ -198,11 +202,9 @@ class ListScrollWalk(cuttab.CutTabPasteWalk):
         self.judge("a jump to the last file by typing its name", at_end=True)
         self.checked("cd " + q(DESKTOP) + " && " + " && ".join(
             f"cp /tmp/fixture.png {q(name)} && sleep 0.05" for name in NEW_FILES))
-        # RichFiles shows what another app added once the folder is read again, as he did.
-        self.press(self.wait(lambda: self.tab("Refresh"), "Refresh button"))
-        time.sleep(3)
+        time.sleep(4)
         self.drag(1)
-        self.judge("three files added while the folder is open, then Refresh, at the end", at_end=True)
+        self.judge("three files added while the folder is open, at the end", at_end=True)
         self.sort_by("Name")
         self.drag(1)
         self.judge("sorted by Name, at the end", at_end=True, field="name")
