@@ -99,6 +99,9 @@ fetches several tracks and YouTube answers with HTTP 429.
 
 **b. No uploaded captions or a file the CEO gave you from his Mac: transcribe it.**
 
+Run the lookup below when you need the model. The variable starts empty.
+Only use the path returned by the lookup.
+
 ```bash
 ffmpeg -nostdin -hide_banner -loglevel error -i "<video>" -vn -af aresample=async=1:first_pts=0 -ar 16000 -ac 1 -c:a pcm_s16le "$work/audio.wav"
 RICHOS_SPEECH_MODEL=$("$RICHOS_RESOURCE_READER" --speech-model) &&
@@ -113,7 +116,7 @@ place of `-l en`. A long video takes minutes to transcribe: for anything longer 
 minutes, start the `whisper-cli` command with your shell tool's background option, tell the CEO
 it is in progress rather than going quiet and read the transcript when it has finished.
 
-**c. Auto-generated captions, only when you cannot transcribe** (no `$RICHOS_SPEECH_MODEL` or
+**c. Auto-generated captions, only when you cannot transcribe** (the model lookup or
 `whisper-cli` fails):
 
 ```bash
@@ -165,7 +168,7 @@ ffprobe -v error -show_entries format=duration,size:stream=codec_type,codec_name
 
 ## When something is missing or fails
 
-- **No `$RICHOS_SPEECH_MODEL` or the file it names is not there or `whisper-cli` fails:** use
+- **The model lookup or `whisper-cli` fails:** use
   the auto-generated captions (4c) and say they are auto-generated. With no captions either, say
   plainly that you watched the pictures only and could not hear the video, then answer from the
   frames.
