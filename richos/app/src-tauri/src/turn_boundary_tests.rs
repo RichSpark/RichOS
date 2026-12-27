@@ -331,6 +331,30 @@ fn the_voice_callback_and_the_phone_drain_go_through_their_doors() {
 }
 
 #[test]
+fn opening_the_just_created_chat_keeps_the_first_live_reply_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spine = Spine::new(Ledger::open(dir.path().join("ledger.jsonl")).unwrap());
+    spine.set_entity_registry(EntityRegistry::new(vec![
+        Entity::new("alpha", "Alpha", &["/fixture/alpha"]).unwrap(),
+    ]).unwrap());
+    let entity = EntityId::parse("alpha").unwrap();
+    let id = create_for_composer(&mut spine, "Chart", &entity, None).unwrap();
+    let sent = spine.active_binding().unwrap().clone();
+    let reader = spine.reader();
+    let control = TurnControl::open(dir.path().join("intake.jsonl")).unwrap();
+    control.for_thread(&id).begin_turn(richos_core::steering::ActiveTurn {
+        thread_id: id.clone(), turn_id: "first".into(), entity_id: Some(entity), started_at: None,
+    });
+    let shared = Mutex::new(spine);
+    switch_thread_in(&shared, &reader, &control, &id, false).unwrap();
+    assert_eq!(reader.snapshot().active_binding(), Some(&sent));
+    // A deliberate switch while another chat is being created still
+    // wins against that creation, including a switch back to this chat.
+    switch_thread_in(&shared, &reader, &control, &id, true).unwrap();
+    assert_ne!(reader.snapshot().active_binding(), Some(&sent));
+}
+
+#[test]
 fn background_creation_respects_a_later_switch_even_back_to_the_same_chat() {
     let dir = tempfile::tempdir().unwrap();
     let mut spine = Spine::new(Ledger::open(dir.path().join("ledger.jsonl")).unwrap());

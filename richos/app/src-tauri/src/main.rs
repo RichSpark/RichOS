@@ -1618,7 +1618,16 @@ fn switch_thread_in(spine: &Mutex<Spine>, reader: &SpineReader, control: &TurnCo
         && reader.snapshot().active_thread() == Some(thread_id) {
         return Ok(());
     }
-    take_the_spine(spine).switch_thread(thread_id).map_err(|e| e.to_string())
+    // A launch-composer send can be accepted between creating the
+    // conversation and opening it in the window. Rebinding that same
+    // conversation would make every live item stale until final reload.
+    // Check after taking the lock, in case Send acquired it first.
+    let mut spine = take_the_spine(spine);
+    if !during_creation && spine.active_thread() == Some(thread_id)
+        && control.for_thread(thread_id).active_turn().is_some() {
+        return Ok(());
+    }
+    spine.switch_thread(thread_id).map_err(|e| e.to_string())
 }
 
 /// Scoped read. Now fallible: a thread written before entity scoping existed has no
