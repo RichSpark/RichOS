@@ -15,7 +15,7 @@ typedef enum { Waiting, Armed, Sent, Delivered, Released, Stopped } Phase;
     int64_t _tag;
     _Atomic(double) _until;
     RVEscape _escape;
-    BOOL _finishing;
+    BOOL _finishing, _screen;
     atomic_bool _emergency;
 }
 static RVControl *owner;
@@ -72,11 +72,14 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     @synchronized (RVControl.class) { asking = NO; }
 }
 
-+ (instancetype)begin {
-    if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess() || !CGPreflightScreenCaptureAccess()) return nil;
++ (instancetype)begin { return [self beginWithScreen:YES]; }
+
++ (instancetype)beginWithScreen:(BOOL)screen {
+    if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess() || (screen && !CGPreflightScreenCaptureAccess())) return nil;
     @synchronized (RVControl.class) {
         if (owner || asking) return nil;
         RVControl *value = [RVControl new];
+        value->_screen = screen;
         atomic_init(&value->_phase, Waiting);
         atomic_init(&value->_emergency, false);
         do { arc4random_buf(&value->_tag, sizeof(value->_tag)); } while (!value->_tag);
@@ -115,7 +118,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 - (BOOL)live {
     if (atomic_load(&_phase) == Stopped) return NO;
     if (!CGEventTapIsEnabled(_tap) || !AXIsProcessTrusted() ||
-        !CGPreflightPostEventAccess() || !CGPreflightScreenCaptureAccess()) [self stop];
+        !CGPreflightPostEventAccess() || (_screen && !CGPreflightScreenCaptureAccess())) [self stop];
     return atomic_load(&_phase) != Stopped;
 }
 
@@ -127,7 +130,12 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     return YES;
 }
 
+- (BOOL)readyForEntry {
+    return !_screen && self.live && atomic_load(&_phase) == Armed && clockNow() <= _until;
+}
+
 - (BOOL)hover:(CGPoint)point inRegion:(CGRect)region {
+    if (!_screen) return NO;
     if (![self live] || !isfinite(point.x) || !isfinite(point.y) ||
         !CGRectContainsPoint(CGRectInset(region, 1, 1), point) ||
         CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) ||

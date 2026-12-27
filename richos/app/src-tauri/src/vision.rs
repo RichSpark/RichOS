@@ -14,7 +14,9 @@ use tauri::{AppHandle, Manager};
 type Handle = *mut c_void;
 type Check = extern "C" fn(Handle) -> bool;
 extern "C" {
-    fn rv_begin(company: *const c_char, task: *const c_char) -> Handle;
+    fn rv_begin(company: *const c_char, task: *const c_char, screen: bool) -> Handle;
+    fn rv_form_review(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> i32;
+    fn rv_enter_field(job: Handle, index: u32, check: Check, data: Handle) -> bool;
     fn rv_end(job: Handle);
     fn rv_live(job: Handle) -> bool;
     fn rv_destination(job: Handle) -> bool;
@@ -73,7 +75,7 @@ const STOPPED: &str =
 const PROVIDER: &str =
     "I couldn’t prepare Claude for that chart. Check your account and try again.";
 
-fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
+fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, String> {
     let state = app.state::<AppState>();
     let view = state.reader.snapshot();
     let binding = view
@@ -96,6 +98,27 @@ fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
                 && t.user_text.len() <= 4096
         })
         .ok_or(STOPPED)?;
+    // Resolve the same last public offer as the visible lane. The webview
+    // supplies only the identity of the original Mac turn, never the tool
+    // parameters or a setting that could escalate into a live action.
+    use richos_core::timeline::{TimelineItem, ViewMode};
+    let timeline = view.timeline(thread).map_err(|_| STOPPED)?;
+    let visible = timeline.view(ViewMode::Ceo);
+    let offer = visible
+        .items()
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            TimelineItem::Activity {
+                show_control: Some(target),
+                ..
+            } if item.turn_id() == turn => Some(target),
+            _ => None,
+        })
+        .ok_or(STOPPED)?;
+    if offer.panel != (if form { "form" } else { "chart" }) {
+        return Err(STOPPED.into());
+    }
     let task = original.user_text.as_str();
     let company = &view
         .entity_registry()
@@ -105,11 +128,73 @@ fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
     let name = CString::new(company.as_str()).map_err(|_| STOPPED)?;
     let token = CString::new(turn).map_err(|_| STOPPED)?;
     let text = CString::new(task).map_err(|_| STOPPED)?;
-    let handle = unsafe { rv_begin(name.as_ptr(), text.as_ptr()) };
+    let handle = unsafe { rv_begin(name.as_ptr(), text.as_ptr(), !form) };
+    if form && handle.is_null() {
+        return Err("I couldn’t start the review. Finish other visual work and check Accessibility for RichOS.".into());
+    }
     if handle.is_null() {
         return Err("No chart shared. Finish any other visual task and check the permissions for RichOS. Choose the chart again when you’re ready.".into());
     }
     let native = Native(handle);
+    if form {
+        let proposal =
+            offer.form.as_ref().filter(|f| f.matches(task)).ok_or(
+                "Name the record, both fields and their old and new values in one message.",
+            )?;
+        let encoded = CString::new(serde_json::to_string(proposal).map_err(|_| STOPPED)?)
+            .map_err(|_| STOPPED)?;
+        let root = state.data_dir.join("engine-state");
+        let job = Job::register_form(&root, state.reader.snapshot().ledger(), &binding, turn)
+            .map_err(|e| e.0)?;
+        let apply = || -> Result<(), String> {
+            let current = || {
+                let now = state.reader.snapshot();
+                (unsafe { rv_live(native.0) })
+                    && now.active_binding() == Some(&binding)
+                    && job.live(now.ledger())
+            };
+            job.form_review(state.reader.snapshot().ledger())
+                .map_err(|e| e.0)?;
+            let choice = checked(&current, |c, p| unsafe {
+                rv_form_review(native.0, encoded.as_ptr(), c, p)
+            });
+            if choice != 1 {
+                return Err(match choice {
+                    2 => "Send the corrected request. I haven’t entered either value.",
+                    0 => "I haven’t entered either value.",
+                    _ => "I couldn’t confirm one record with both exact fields. Keep the heading and fields visible in the selected area and check the old values."
+                }.into());
+            }
+            for index in 0..2 {
+                if !current() {
+                    return Err(if index == 0 {
+                        "Stopped before editing."
+                    } else {
+                        "Stopped after verifying the first change. Check it before continuing."
+                    }
+                    .into());
+                }
+                job.before_field(state.reader.snapshot().ledger(), index)
+                    .map_err(|e| e.0)?;
+                let verified = checked(&current, |c, p| unsafe {
+                    rv_enter_field(native.0, index as u32, c, p)
+                });
+                if !verified {
+                    return Err(if index==0 {"Check the first field. I couldn’t verify its new value. I didn’t touch the second."}
+                        else {"I verified the first field. Check the second before continuing."}.into());
+                }
+            }
+            Ok(())
+        };
+        if let Err(reason) = apply() {
+            job.interrupted().map_err(|e| e.0)?;
+            return Err(reason);
+        }
+        return job
+            .form_complete(state.reader.snapshot().ledger())
+            .map(str::to_owned)
+            .map_err(|e| e.0);
+    }
     if !unsafe { rv_destination(native.0) } {
         return Err("Open TextEdit and close any dialogs, then select the chart again. No draft was started.".into());
     }
@@ -231,7 +316,20 @@ pub fn vision_chart(
     if window.label() != "main" || turn_id.is_empty() {
         return Err(STOPPED.into());
     }
-    run(&app, &thread_id, &turn_id)
+    run(&app, &thread_id, &turn_id, false)
+}
+
+#[richos_command::command]
+pub fn vision_form(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    thread_id: String,
+    turn_id: String,
+) -> Result<String, String> {
+    if window.label() != "main" || turn_id.is_empty() {
+        return Err(STOPPED.into());
+    }
+    run(&app, &thread_id, &turn_id, true)
 }
 
 #[richos_command::command]

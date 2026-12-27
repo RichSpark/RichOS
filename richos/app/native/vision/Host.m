@@ -1,4 +1,5 @@
 #import "Panel.h"
+#import "Form.h"
 
 // One callback scoped to a synchronous native call. No retained Rust
 // references, AX objects, image paths or approval tokens in JavaScript.
@@ -9,6 +10,7 @@ typedef bool (*RVLive)(void *);
 @property(nonatomic,strong) RVSelection *target;
 @property(nonatomic,strong) RVChart *chart API_AVAILABLE(macos(14.0));
 @property(nonatomic,strong) RVDraft *draft;
+@property(nonatomic,strong) RVForm *form;
 @property(nonatomic,copy) NSString *task;
 @end
 @implementation RVWork
@@ -62,16 +64,16 @@ static void explain(RVPanel *panel, BOOL screen) {
     });
 }
 
-void *rv_begin(const char *company, const char *task) {
+void *rv_begin(const char *company, const char *task, bool screen) {
     @autoreleasepool {
         if (NSThread.isMainThread || !company || !task) return NULL;
         RVWork *job = [RVWork new];
         job.task = [NSString stringWithUTF8String:task];
         job.panel = [RVPanel new];
         job.panel.company = [NSString stringWithUTF8String:company];
-        job.control = [RVControl begin];
+        job.control = [RVControl beginWithScreen:screen];
         if (!job.control) {
-            [RVControl explainIfIdle:^{ explain(job.panel,YES); }];
+            [RVControl explainIfIdle:^{ explain(job.panel,screen); }];
             return NULL;
         }
         job.panel.control = job.control;
@@ -197,5 +199,48 @@ bool rv_create(void *ctx, const char *turn, const char *contents, RVLive live, v
             }
         }
         return verified;
+    }
+}
+
+// Only the two proposed changes in the current conversation can reach here.
+// No screenshot, hover, form submission or typing into a focused field.
+int rv_form_review(void *ctx, const char *proposal, RVLive live, void *caller) {
+    @autoreleasepool {
+        RVWork *job = (__bridge RVWork *)ctx;
+        BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
+        if (!proposal || !check()) return -1;
+        NSDictionary *edit = [NSJSONSerialization JSONObjectWithData:
+            [NSData dataWithBytes:proposal length:strlen(proposal)] options:0 error:nil];
+        if (!edit) return -1;
+        NSInteger response = [job.panel ask:@"Choose the record" text:
+            @"Bring Safari or Chrome forward. Drag around the record heading and both fields. RichOS checks the fields on this Mac. No picture is taken."
+            preview:nil buttons:@[@"Select area",@"Cancel"] while:check];
+        if (response != 1 || ![job.panel selectArea:check]) return -1;
+        [job.panel progress:@"Checking the two fields" text:@"Only on this Mac · Esc to interrupt"];
+        job.target = [RVSelection bind:job.panel.region owner:job.panel.pid live:job.control];
+        if (!job.target || !check()) return -1;
+        job.form = [RVForm bind:job.target proposal:edit];
+        if (!job.form || !check()) return -1;
+        NSMutableString *summary = [NSMutableString stringWithFormat:@"%@\n%@\n",source(job),edit[@"record"]];
+        for (NSDictionary *field in edit[@"fields"]) {
+            [summary appendFormat:@"\n%@  ·  %@ → %@",field[@"name"],field[@"from"],field[@"to"]];
+        }
+        [summary appendString:@"\n\nAllow both edits including any immediate saving by this site. I won’t press Save or Submit. For a draft only, cancel and keep the values in chat. Esc interrupts. Press twice within one second to stop everything."];
+        NSInteger choice = [job.panel ask:@"Review before Rich fills these fields" text:summary
+            preview:nil buttons:@[@"Allow once",@"Change",@"Cancel"] while:check];
+        if (choice == 1 && job.control.readyForEntry && check()) {
+            [job.panel progress:@"Filling two fields" text:@"Esc to interrupt"];
+            return 1;
+        }
+        return choice == 2 ? 2 : 0;
+    }
+}
+
+bool rv_enter_field(void *ctx, uint32_t index, RVLive live, void *caller) {
+    @autoreleasepool {
+        RVWork *job = (__bridge RVWork *)ctx;
+        return [job.form enter:index live:^BOOL {
+            return job.control.readyForEntry && live(caller);
+        }];
     }
 }

@@ -296,13 +296,13 @@
       task.paint?.deref()?.();
     }
   }
-  function chart(lane, user) {
+  function visualTask(lane, user, form) {
     if (!user?.turnId || !user.threadId || user.pending) return;
     const { threadId, turnId } = user;
     const key = "ledger:" + threadId + ":" + turnId;
     const task = tasks.get(key) || {};
     tasks.set(key,task);
-    const button = node(lane, "vision-show", "button", "Choose chart");
+    const button = node(lane, "vision-show", "button", form ? "Choose record" : "Choose chart");
     button.type = "button";
     const result = node(lane, "vision-result", "div");
     result.setAttribute("role", "status");
@@ -330,8 +330,11 @@
       task.running = true;
       paint();
       try {
-        task.status = await window.RichBridge.invoke("vision_chart", { threadId, turnId });
-        task.complete = task.verified = true;
+        task.status = form
+          ? await window.RichBridge.invoke("vision_form", { threadId, turnId })
+          : await window.RichBridge.invoke("vision_chart", { threadId, turnId });
+        task.complete = true;
+        task.verified = !form;
       } catch (e) {
         task.status = String(e);
       } finally {
@@ -344,7 +347,7 @@
   function offer(lane, stream, user) {
     const spec = offered(stream);
     if (!spec) return;
-    if (spec.panel === "chart") return chart(lane, user);
+    if (spec.panel === "chart" || spec.panel === "form") return visualTask(lane, user, spec.panel === "form");
     if (spec.panel === "settings") {
       // The menu itself stays closed until a press. Check the current
       // installation's mounted rows without opening or changing anything.
