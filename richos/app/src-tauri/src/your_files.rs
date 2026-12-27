@@ -460,7 +460,7 @@ pub fn user_file(
 
 /// Use the actual sent bytes even if an original file now points elsewhere.
 /// Older origin records do not carry a digest and cannot authorize a mark.
-fn sent_picture(root:&Path,thread:&str,text:&str) -> Result<Vec<u8>,String> {
+pub(crate) fn sent_picture(root:&Path,thread:&str,text:&str) -> Result<Vec<u8>,String> {
     let entries=read(text).1;
     let [file]=entries.as_slice() else {return Err(NOT_ATTACHED.into())};
     if file.kind!=Kind::Copy || !file.image {return Err(FILE_REFUSED.into())}

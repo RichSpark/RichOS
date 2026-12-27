@@ -2390,6 +2390,7 @@
     }
     const body = elem("div", "tl-prose");
     body.id = "prose:" + item.id;
+    if (item.turnId) body.dataset.sourceTurn = item.turnId;
     renderRichProse(body, item.text, opts.output, item.closed, status);
     art.appendChild(body);
 

@@ -7196,6 +7196,7 @@ module.exports = [
   {"s": "Playback available after recording.", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},
   {"s": "Quote incomplete. Ask Rich to verify the recipient, prices, tax and total before sharing.", "c": "ACTIONABLE", "why": "The company composer remains available to ask directly or clarify the evidence.", "control": "#input", "fixture": null},
   {"s": "Recording ended. Ask directly to check the final notes.", "c": "ACTIONABLE", "why": "The company composer remains available to ask directly or clarify the evidence.", "control": "#input", "fixture": null},
+  {"s": "The source changed. Reopen the conversation to check the quote.", "c": "INFORMATIONAL", "why": "The current clip no longer matches the visible evidence. Playback remains unavailable on this card."},
   {"s": "Recording unavailable. The quote is still here.", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},
   {"s": "Reopen this conversation to play the source.", "c": "ACTIONABLE", "why": "Use Chats to return to the conversation that owns this source.", "control": "#nr-chats", "fixture": null},
   {"s": "Return to the original conversation.", "c": "ACTIONABLE", "why": "Use Chats to return to the conversation that owns this source.", "control": "#nr-chats", "fixture": null},
