@@ -884,6 +884,18 @@ impl MachineryRecord {
         }
     }
 
+    /// This derived offer is local. It is neither assistant prose nor a
+    /// provider tool call. Keep it on the sequence of the addressed turn.
+    pub(crate) fn setting_offer(id: String, session: &str, seq: u64) -> Self {
+        Self {
+            machinery_id: new_id("mach"), thread_id: String::new(), turn_id: None,
+            session_id: session.into(), seq, at: now_millis(), kind: MachineryKind::Unknown,
+            tool_call_id: None, status: None, title: crate::control_guide::ROUTED.into(),
+            summary: None, locations: vec![], parent_tool_use_id: None, internal: false,
+            payload: Some(serde_json::json!({"setting":id})), truncated: false,
+        }
+    }
+
     /// The `{used, size}` pair off a derived context-usage record, `None` for every other.
     ///
     /// **Read this from the STREAM, never from the journal.** The record lands in the

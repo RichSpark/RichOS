@@ -1935,8 +1935,12 @@ pub(crate) fn activity_item(
         .as_ref()
         .and_then(|id| tool_names.get(id))
         .is_some_and(|n| n == "Task" || n == "Agent");
-    let show_control = if !internal_turn && !row.internal && row.parent_tool_use_id.is_none()
-        && state == ActivityState::Completed && row.kind == MachineryKind::ToolCall
+    let show_control = if internal_turn || row.internal || row.parent_tool_use_id.is_some() {
+        None
+    } else if row.kind == MachineryKind::Unknown && row.title == crate::control_guide::ROUTED {
+        row.payload.as_ref().and_then(|p| p["setting"].as_str()).and_then(crate::control_guide::lookup)
+    } else if state == ActivityState::Completed
+        && row.kind == MachineryKind::ToolCall
         && row.tool_call_id.as_ref().and_then(|id| tool_names.get(id)).map(String::as_str)
             == Some(crate::control_guide::QUALIFIED) {
         row.payload.as_ref().and_then(crate::control_guide::target)
@@ -1956,6 +1960,7 @@ pub(crate) fn activity_item(
         semantic_summary(activity_type, row)
     };
     let visibility = match machinery_visibility(row, internal_turn) {
+        _ if show_control.is_some() => Visibility::Ceo,
         Visibility::Ceo if nameless => Visibility::Technical,
         v => v,
     };
@@ -2596,6 +2601,21 @@ mod tests {
             json!({"type":"user","message":{"role":"user","content":[
                     {"tool_use_id":id,"type":"tool_result","is_error":is_error,"content":content}]}}),
         )
+    }
+
+    #[test]
+    fn routed_setting_survives_redaction_only_for_visible_delivery() {
+        let offer = |id:&str, hidden:bool| {
+            let row = MachineryRecord::setting_offer(id.into(),"session",0);
+            let item = activity_item(&row,&entity(),"thr","turn_1",3,hidden,&HashMap::new(),
+                &HashMap::new(),&HashMap::new(),&HashMap::new());
+            let TimelineItem::Activity {base,show_control,..} = item.redacted() else {panic!("offer")};
+            if show_control.is_some() {assert_eq!(base.visibility,Visibility::Ceo);}
+            show_control
+        };
+        assert_eq!(offer("theme",false).unwrap().id,"theme");
+        assert!(offer("theme",true).is_none());
+        assert!(offer("unknown",false).is_none());
     }
 
     #[test]

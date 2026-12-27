@@ -174,7 +174,7 @@ impl RequestClassifier {
         if canceled() {return Err("Classification canceled".into())}
         let roles=|name|std::fs::read_to_string(self.skills.join(format!("agents/{name}.md"))).map_err(|e|e.to_string());
         let body=json!({"type":"user","message":{"role":"user","content":json!({"user_request":original,
-            "recent_conversation":context,"current_recording":current_recording,
+            "recent_conversation":context,"current_recording":current_recording,"setting_ids":crate::control_guide::ids(),
             "roles":{"rich":roles("rich")?,"stu":roles("stu")?}}).to_string()}}).to_string();
         if body.len()>MAX_BYTES {return Err("Request exceeds classifier context budget".into())}
         let start = Instant::now();
@@ -396,6 +396,7 @@ fn choice(frame:&Value)->Result<String,String> {
         Some("rich_handles_message")=>Ok("rich".into()),
         Some("new_stu_handoff")=>Ok("stu".into()),
         Some("uncertain")=>Ok("uncertain".into()),
+        Some(value) if crate::control_guide::routed(value).is_some()=>Ok(value.into()),
         _=>Err("Invalid classifier decision".into()),
     }
 }
@@ -403,6 +404,17 @@ fn choice(frame:&Value)->Result<String,String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_decision_names_one_known_control() {
+        for id in crate::control_guide::ids() {
+            let label = format!("show_control:{id}");
+            assert_eq!(choice(&json!({"result":label})).unwrap(), label);
+        }
+        for bad in ["show_control:", "show_control:#switch", "show_control:theme click", "show_control:theme,text-size"] {
+            assert!(choice(&json!({"result":bad})).is_err());
+        }
+    }
 
     #[test]
     fn a_folder_quota_signal_survives_the_tool_free_classifier() {

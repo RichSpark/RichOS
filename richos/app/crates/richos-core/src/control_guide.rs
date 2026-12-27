@@ -22,11 +22,21 @@ fn controls() -> &'static BTreeMap<String, [String; 2]> {
     })
 }
 
+pub(crate) const ROUTED: &str = "richos.setting_offer";
+
+pub(crate) fn ids() -> Vec<&'static String> {
+    controls().keys().collect()
+}
+
+pub(crate) fn routed(choice: &str) -> Option<&str> {
+    choice.strip_prefix("show_control:").filter(|id| controls().contains_key(*id))
+}
+
 pub(crate) fn tool() -> Value {
     json!({
         "name":TOOL, "description":"Offer a Show me button for one RichOS setting in this answer. Nothing opens or changes until the person chooses. No screen or setting values are read.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["id"],
-            "properties":{"id":{"type":"string","enum":controls().keys().collect::<Vec<_>>()}}},
+            "properties":{"id":{"type":"string","enum":ids()}}},
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
     })
 }
@@ -57,6 +67,11 @@ pub(crate) fn target(payload: &Value) -> Option<Target> {
         _ => return None,
     };
     let Offer { id } = serde_json::from_str(raw).ok()?;
+    lookup(&id)
+}
+
+pub(crate) fn lookup(id: &str) -> Option<Target> {
+    let id = id.to_owned();
     let [panel, selector] = controls().get(&id)?.clone();
     Some(Target {
         id,

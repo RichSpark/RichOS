@@ -772,6 +772,8 @@ pub fn chat_child_args(session_id: &str, doctrine: &Path, skills: &Path) -> Vec<
 /// and `prompt` normalizes it.
 #[derive(Clone)]
 enum ChunkMsg {
+    /// An offer from the host's routing pass, bound to this prompt's sink.
+    Setting(String),
     /// Assistant-message text — the clean-output path, unchanged.
     Text(String),
     /// Any other frame, verbatim.
@@ -953,7 +955,7 @@ pub(crate) fn overloaded_api_error_message(frame: &Value) -> Option<crate::upstr
 /// is a lease's first, before the child has shown either way. A child that offers NEITHER field does what
 /// this file did before 2026-09-18: the next `result` is delivered. That is the honest floor,
 /// and it is named here rather than hidden.
-type NativePreparation = Box<dyn FnOnce() -> Result<Option<String>, String> + Send>;
+type NativePreparation = Box<dyn FnOnce(Option<Sender<ChunkMsg>>) -> Result<Option<String>, String> + Send>;
 type NativeCompletion = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 struct PendingTurn {
@@ -3014,7 +3016,11 @@ impl NativeClient {
                     for &index in &indices {inputs[index].hook_request_id=Some(id.into());}
                 }
                 let commands:Vec<_>=indices.iter().map(|&index|inputs[index].command_uuid.clone()).collect();
-                let preparations:Vec<_>=indices.into_iter().filter_map(|index|inputs[index].prepare.take()).collect();
+                let preparations:Vec<_>=indices.into_iter().filter_map(|index|{
+                    let input=&mut inputs[index];
+                    let sender=match &input.sink { TurnSink::Prompt(s)=>Some(s.tx.clone()), _=>None };
+                    input.prepare.take().map(|prepare|(prepare,sender))
+                }).collect();
                 (commands,preparations)
             };
             // The provider's own turn for this lead's ended background command, with no input
@@ -3027,7 +3033,7 @@ impl NativeClient {
                     }
                 }
             }
-            let contexts=preparations.into_iter().map(|prepare|prepare()).collect::<Result<Vec<_>,_>>();
+            let contexts=preparations.into_iter().map(|(prepare,sender)|prepare(sender)).collect::<Result<Vec<_>,_>>();
             let body = match contexts {
                 Ok(contexts) => {
                     let mut contexts:Vec<_>=contexts.into_iter().flatten().collect();
@@ -3518,7 +3524,7 @@ impl NativeClient {
     ///
     /// Nothing held (a retry of that turn after an overload or on another account, or a turn
     /// that already ran unadopted): `text` is sent as an ordinary input instead.
-    pub(crate) fn adopt_continuation(&self, text: &str, prepare: NativePreparation, complete: Option<NativeCompletion>) -> Result<NativeResponse, NativeError> {
+    fn adopt_continuation(&self, text: &str, prepare: NativePreparation, complete: Option<NativeCompletion>) -> Result<NativeResponse, NativeError> {
         let held = self.reader_state.lock().unwrap().held_continuation.take();
         let Some((request_id, prompt)) = held else {
             return self.enqueue_prepared(text, Some(prepare), complete);
@@ -3537,7 +3543,7 @@ impl NativeClient {
             let lead = self.reader_state.lock().unwrap().lead.clone();
             if let Some(lead) = lead { lead.began(); }
         }
-        let body = match prepare() {
+        let body = match prepare(None) {
             Ok(Some(context)) => json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":context}}),
             Ok(None) => json!({}),
             Err(error) => {
@@ -3937,7 +3943,7 @@ impl NativeClient {
     pub(crate) fn enqueue_prompt(&self, text: &str, context: Option<&str>) -> Result<NativeResponse, NativeError> {
         let prepare=context.map(|context| {
             let context=context.to_string();
-            Box::new(move || Ok(Some(context))) as NativePreparation
+            Box::new(move |_| Ok(Some(context))) as NativePreparation
         });
         self.enqueue_prepared(text,prepare,None)
     }
@@ -4096,6 +4102,10 @@ impl NativeResponse {
                 },
             };
             match received {
+                Ok(ChunkMsg::Setting(id)) => {
+                    on_item(TurnItem::Machinery(MachineryRecord::setting_offer(id,&session_id,seq)));
+                    seq += 1;
+                }
                 Ok(ChunkMsg::Text(t)) => {
                     say(&t,&mut seq,on_item,&mut spelling,&mut first_text_logged);
                     text_open = true;
@@ -5486,7 +5496,7 @@ impl Cognition for NativeCognition {
         let closed = self.client.reader_closed.clone();
         let reader_state = self.client.reader_state.clone();
         let routing = (self.client.classifier.clone(), self.status_scope.clone(), self.continuity.clone(), self.session_id.clone(), self.routing_context.clone());
-        let prepare: NativePreparation = Box::new(move || {
+        let prepare: NativePreparation = Box::new(move |sender| {
             started()?;
             if let Some((scope, path)) = onboarding {
                 crate::onboarding_tools::write_scope(&path, &scope).map_err(|e| e.to_string())?;
@@ -5533,7 +5543,12 @@ impl Cognition for NativeCognition {
             }
             let (classifier, path, continuity, session, context) = routing;
             let routing = match route_visible_request(classifier, path, continuity, session, context, current_recording, operation) {
-                Ok(Some(receipt)) => Some(receipt.to_string()), Ok(None) => None,
+                Ok(Some(receipt)) => {
+                    if let (Some(tx),Some(id))=(sender,receipt["show_control"].as_str()) {
+                        tx.send(ChunkMsg::Setting(id.into())).map_err(|_| STOP_REASON_CANCELLED.to_owned())?;
+                    }
+                    Some(receipt.to_string())
+                }, Ok(None) => None,
                 Err(error) => Some(json!({"event":"execution_routing","owner":"unknown","error":error}).to_string()),
             };
             if let Some(routing) = routing { context_data.push_str(&format!("\n{routing}")); }
@@ -9252,11 +9267,11 @@ send({"type":"result","stop_reason":"end_turn"})
         let client=NativeClient::spawn(&script, fixture_root(), &doctrine_fixture(), &skills_fixture()).unwrap();
         let boundaries=Arc::new(Mutex::new(Vec::new()));
         let prepare_first=boundaries.clone();let complete_first=boundaries.clone();
-        let first=client.enqueue_prepared("First",Some(Box::new(move || {
+        let first=client.enqueue_prepared("First",Some(Box::new(move |_| {
             prepare_first.lock().unwrap().push("first started");Ok(Some("first-routing".into()))
         })),Some(Box::new(move || {complete_first.lock().unwrap().push("first completed");Ok(())}))).unwrap();
         let prepare_second=boundaries.clone();let complete_second=boundaries.clone();
-        let second=client.enqueue_prepared("Second",Some(Box::new(move || {
+        let second=client.enqueue_prepared("Second",Some(Box::new(move |_| {
             let mut events=prepare_second.lock().unwrap();
             assert_eq!(*events,["first started","first completed"], "a new input rebound scopes before the old native turn ended");
             events.push("second started");Ok(Some("second-routing".into()))
@@ -9285,7 +9300,7 @@ print(json.dumps({"type":"command_lifecycle","command_uuid":prompt["uuid"],"stat
 "#);
         let client=NativeClient::spawn(&script,fixture_root(),&doctrine_fixture(),&skills_fixture()).unwrap();
         let touched=Arc::new(AtomicUsize::new(0));let did_prepare=touched.clone();let did_complete=touched.clone();
-        let response=client.enqueue_prepared("A queued request",Some(Box::new(move || {
+        let response=client.enqueue_prepared("A queued request",Some(Box::new(move |_| {
             did_prepare.fetch_add(1,Ordering::SeqCst);Ok(None)
         })),Some(Box::new(move || {did_complete.fetch_add(1,Ordering::SeqCst);Ok(())}))).unwrap();
         assert_eq!(response.wait(&mut |_|{}).unwrap(),STOP_REASON_CANCELLED);
@@ -9568,7 +9583,7 @@ send({"type":"result","stop_reason":"cancelled"}) # dialect-exempt: native stop_
             ("spoken","One original input",Some("first-context")),
             ("peer","Another original\ninput",Some("second-context"))] {
             let begin=conversation.clone();let end=control.clone();let completed=completed.clone();
-            replies.push(client.enqueue_prepared(text,Some(Box::new(move || {
+            replies.push(client.enqueue_prepared(text,Some(Box::new(move |_| {
                 begin.begin_turn(ActiveTurn {turn_id:id.into(),thread_id:"batch-thread".into(),entity_id:None,started_at:None});
                 Ok(context.map(str::to_string))
             })),Some(Box::new(move || {end.end_turn(id);let _sent=completed.send(id);Ok(())}))).unwrap());
@@ -9619,7 +9634,7 @@ for index in range(2):
 "#);
         let client=NativeClient::spawn(&script,fixture_root(),&doctrine_fixture(),&skills_fixture()).unwrap();
         let closed=Arc::new(AtomicUsize::new(0));let complete=closed.clone();
-        let first=client.enqueue_prepared("First",Some(Box::new(||Err("fixture scope refused".into()))),
+        let first=client.enqueue_prepared("First",Some(Box::new(|_|Err("fixture scope refused".into()))),
             Some(Box::new(move ||{complete.fetch_add(1,Ordering::SeqCst);Ok(())}))).unwrap();
         let error=first.wait(&mut |_|{}).expect_err("the native hook envelope cannot erase an actual host binding failure");
         assert!(error.to_string().contains("fixture scope refused"));
