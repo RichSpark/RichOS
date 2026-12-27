@@ -237,7 +237,8 @@ final class BrowserLayoutLoopTests: XCTestCase {
             try FileManager.default.setAttributes([.creationDate: start.addingTimeInterval(Double(minute) * 60)],
                                                   ofItemAtPath: file.path)
         }
-        for index in 0..<190 { try add("Screenshot 2026-11-15 at 10.35.\(index) AM.png", minute: index) }
+        let screenshots = (0..<190).map { "Screenshot 2026-11-15 at 10.35.\($0) AM.png" }
+        for (index, name) in screenshots.enumerated() { try add(name, minute: index) }
 
         let workspace = WindowWorkspace(start: folder, defaults: defaults)
         let model = workspace.primary
@@ -273,17 +274,21 @@ final class BrowserLayoutLoopTests: XCTestCase {
         /// `last`: the file that must be drawn there, for a List scrolled to its end.
         func check(_ moment: String, at last: String? = nil, file: StaticString = #filePath, line: UInt = #line) throws {
             let clip = try list().contentView
+            let rows = max(1, Int((clip.bounds.height - 12) / 24))
+            let names = model.entries.map(\.name)
+            let layout = ListColumnLayout(names: names, rows: rows, measure: { NameWidths.measure($0, size: 16) })
             var drawn = Set<String>()
             var built = 0
             for view in views(clip) where String(reflecting: type(of: view)).hasSuffix("RowHighlight.Highlight") {
                 guard let url = Mirror(reflecting: view).children.first(where: { $0.label == "url" })?.value as? URL else { continue }
                 built += 1
-                let overlap = view.convert(view.bounds, to: clip).intersection(clip.bounds)
+                let place = view.convert(view.bounds, to: clip)
+                let index = try XCTUnwrap(names.firstIndex(of: url.lastPathComponent), "\(moment)", file: file, line: line)
+                XCTAssertEqual(place.minX, layout.starts[index / rows], accuracy: 1, "\(moment): column of \(names[index])", file: file, line: line)
+                XCTAssertEqual(((place.minY - 6) / 24).rounded(.down), CGFloat(index % rows), "\(moment): row of \(names[index])", file: file, line: line)
+                let overlap = place.intersection(clip.bounds)
                 if overlap.width > 0, overlap.height > 0 { drawn.insert(url.lastPathComponent) }
             }
-            let rows = max(1, Int((clip.bounds.height - 12) / 24))
-            let names = model.entries.map(\.name)
-            let layout = ListColumnLayout(names: names, rows: rows, measure: { NameWidths.measure($0, size: 16) })
             let expected = layout.columns(from: clip.bounds.minX, to: clip.bounds.maxX)
                 .flatMap { names[($0 * rows)..<min(($0 + 1) * rows, names.count)] }
             XCTAssertEqual(Set(expected).subtracting(drawn).sorted(), [], "\(moment): files missing at their place", file: file, line: line)
@@ -301,6 +306,7 @@ final class BrowserLayoutLoopTests: XCTestCase {
         func end() throws -> CGFloat { try list().contentView.documentRect.width - list().contentView.bounds.width }
 
         try settle("open") { !model.busy && model.entries.count == 190 }
+        XCTAssertEqual(model.entries.map(\.name), screenshots)
         try check("opened")
         for x: CGFloat in [500, 1900, 3300] {
             try scroll(to: x)
@@ -311,11 +317,13 @@ final class BrowserLayoutLoopTests: XCTestCase {
         try settle("end")
         try check("dragged to the end", at: "Screenshot 2026-11-15 at 10.35.189 AM.png")
 
-        for (index, name) in ["RichGlance2v2.svg", "RichGlance2-icon.svg", "RichGlance2-icon.png"].enumerated() {
-            try add(name, minute: 200 + index)
-        }
+        let downloads = ["RichGlance2v2.svg", "RichGlance2-icon.svg", "RichGlance2-icon.png"]
+        for (index, name) in downloads.enumerated() { try add(name, minute: 200 + index) }
+        let before = try list().contentView.bounds.minX
         XCTAssertTrue(workspace.perform(.refresh))
         try settle("refresh") { !model.busy && model.entries.count == 193 }
+        XCTAssertEqual(model.entries.map(\.name), screenshots + downloads, "the newest files are the last ones")
+        XCTAssertEqual(try list().contentView.bounds.minX, before, accuracy: 1, "a reload keeps the place")
         try check("reloaded with three new files")
         try scroll(to: end())
         try settle("new files")
@@ -323,6 +331,7 @@ final class BrowserLayoutLoopTests: XCTestCase {
 
         model.setSort(FileSort(column: .name))
         try settle("name") { !model.busy && model.entries.count == 193 }
+        XCTAssertEqual(Array(model.entries.map(\.name).prefix(3)), downloads.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
         try check("sorted by name")
         model.setSort(FileSort(column: .created))
         try settle("created") { !model.busy && model.entries.count == 193 }
