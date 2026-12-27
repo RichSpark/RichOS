@@ -1,0 +1,70 @@
+"use strict";
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const fake = {};
+vm.runInNewContext(fs.readFileSync(require("node:path").join(__dirname,"../vision-guide.js"), "utf8"), { window: fake });
+const { place, find, position } = fake.RichVisionGuide;
+function box(left, top, width, height) {
+  return { left, top, width, height, right: left + width, bottom: top + height };
+}
+
+async function main() {
+  const { createRun } = require("./lib/harness");
+  const run = createRun("Show me on a RichScribe switch");
+  const bounds = box(0, 0, 250, 110);
+  const control = box(140, 40, 36, 22);
+  await run.check("the left tip leads unless only the right tip fits", async () => {
+    const right = place(control, bounds, []);
+    assert.equal(right.tip, "left");
+    assert.equal(right.left, control.right + 3);
+    assert.equal(right.top + right.height / 2, 51);
+    const edge = box(206, 40, 36, 22);
+    const left = place(edge, bounds, []);
+    assert.equal(left.tip, "right");
+    assert.equal(left.left + left.width, edge.left - 3);
+    assert.equal(place(edge, bounds, [box(120, 43, 63, 12)]), null);
+    assert.equal(place(box(240, 40, 36, 22), bounds, []), null);
+    assert.equal(place(box(112, 1, 36, 10), bounds, []), null);
+  });
+  await run.check("only one visible switch with a known value qualifies", async () => {
+    const button = {
+      closest: () => null,
+      getAttribute: key => key === "aria-checked" ? "false" : null,
+      getClientRects: () => [control]
+    };
+    const panel = (...nodes) => ({ querySelectorAll: name => name === "Switch" ? nodes : [] });
+    assert.equal(find(panel(button), "Switch").on, false);
+    assert.equal(find(panel(button, button), "Switch"), null);
+    assert.equal(find(panel(button), "Missing"), null);
+    assert.equal(find(panel({ ...button, getClientRects: () => [] }), "Switch"), null);
+    assert.equal(find(panel({ ...button, getAttribute: () => "Switch" }), "Switch"), null);
+  });
+  await run.check("do not point at stale, clipped or covered switches", async () => {
+    const button = {
+      isConnected: true, getBoundingClientRect: () => control,
+      ownerDocument: { elementFromPoint: () => ({}) }, contains: () => false
+    };
+    assert.equal(position(button, bounds), null);
+    assert.equal(position(button, box(0, 0, 150, 90)), null);
+    assert.equal(position({ isConnected: false }, bounds), null);
+  });
+  await run.check("each guide selector belongs to the panel that draws it", async () => {
+    const catalog = require("../vision-controls.json");
+    const sources = {
+      settings: ["settings-button.js", "index.html", "chat-list.js", "spend.js", "codex-reviews.js", "meeting-notes.js"],
+      richscribe: ["dictation.js"], richglance: ["glance-capture-settings.js"]
+    };
+    const panels = {};
+    for (const [name, files] of Object.entries(sources)) {
+      panels[name] = files.map(file => fs.readFileSync(require("node:path").join(__dirname, "..", file), "utf8")).join("\n");
+    }
+    for (const [id, [panel, selector]] of Object.entries(catalog)) {
+      const key = selector.startsWith("[") ? selector.split("'")[1] : selector.slice(1);
+      assert.ok(key && panels[panel].includes(key), id);
+    }
+    assert.equal(catalog["richscribe-automatic-cleanup"][1], "[data-act='automatic-cleanup']");
+  });
+  return run.report();
+}
+main().then(failed => { process.exitCode = failed ? 1 : 0; });

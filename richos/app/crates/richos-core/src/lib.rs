@@ -83,6 +83,7 @@ pub mod person;
 pub mod connection;
 pub mod correction;
 pub mod config;
+pub mod control_guide;
 pub mod doctrine;
 pub mod entity;
 pub mod ecs;
