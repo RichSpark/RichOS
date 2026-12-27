@@ -1,4 +1,5 @@
 #import "Chart.h"
+#import "Amount.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <Vision/Vision.h>
 #import <CoreImage/CoreImage.h>
@@ -66,24 +67,6 @@ static NSArray<RVLine *> *lines(CIImage *image, CGFloat scale) {
 
 // A model reading can identify a line. It cannot supply digits missing
 // from the pixels. Check the same new tooltip line at two magnifications.
-// A printed currency starts a new amount even after a label ending in
-// digits. Never lose the sign, currency or first group of the number.
-static BOOL completeAmount(NSString *text, NSString *amount) {
-    if (!amount.length || ![text hasSuffix:amount]) return NO;
-    NSUInteger start = text.length - amount.length;
-    if (!start) return YES;
-    NSCharacterSet *space = NSCharacterSet.whitespaceCharacterSet;
-    unichar last = [text characterAtIndex:start-1];
-    if (![space characterIsMember:last] && last != ':') return NO;
-    NSString *lead = [[text substringToIndex:start] stringByTrimmingCharactersInSet:space];
-    if (!lead.length) return YES;
-    NSString *end = [lead substringFromIndex:lead.length-1];
-    if ([@".,-−+$€£¥₹₩₽" containsString:end]) return NO;
-    if ([NSLocale.ISOCurrencyCodes containsObject:[lead componentsSeparatedByCharactersInSet:space].lastObject]) return NO;
-    return !([@"0123456789" containsString:end] &&
-             [NSCharacterSet.decimalDigitCharacterSet characterIsMember:[amount characterAtIndex:0]]);
-}
-
 static CGRect amountLine(CIImage *image, CGPoint center, NSString *amount, CGFloat scale) {
     CGRect seen = CGRectZero;
     for (RVLine *line in lines(image,scale)) {

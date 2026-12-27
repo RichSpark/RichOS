@@ -55,67 +55,32 @@ impl Reading {
     }
 }
 
-// Keep the source's punctuation and magnitude. "1,234" can mean
-// different things in different locales. Never parse or reformat it.
-fn number(text: &str) -> bool {
-    let text = text.strip_prefix(['-', '−', '+']).unwrap_or(text);
-    if text.is_empty() || text.len() > 32 {
-        return false;
-    }
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let mut whole = text;
-    if let Some((left, sep)) = text.rmatch_indices(['.', ',']).next() {
-        let fraction = &text[left + 1..];
-        if !digits(fraction) {
-            return false;
-        }
-        if !text[..left].contains(sep) {
-            whole = &text[..left];
-        }
-    }
-    if digits(whole) {
-        return true;
-    }
-    let Some(separator) = whole.chars().find(|c| !c.is_ascii_digit()) else {
-        return false;
-    };
-    if !matches!(separator, ',' | '.' | ' ' | '\'' | '’') {
-        return false;
-    }
-    let mut groups = whole.split(separator);
-    let first = groups.next().unwrap_or_default();
-    first.len() <= 3 && digits(first) && groups.all(|g| g.len() == 3 && digits(g))
-}
-
+// The full literal is verified against pixels and copied unchanged to
+// TextEdit. Split off a leading currency for the receipt only. A unit or
+// scale word is part of the value, regardless of the language or locale.
 fn value(text: &str) -> Option<(&str, String)> {
-    const UNITS: &[&str] = &[
-        "USD", "EUR", "GBP", "CAD", "AUD", "CHF", "NZD", "JPY", "CNY", "HKD", "SGD", "INR", "US$",
-        "C$", "A$", "HK$", "S$", "$", "€", "£", "¥", "₹", "₩", "₽",
-    ];
-    let (sign, text) = match text.strip_prefix(['-', '−', '+']) {
-        Some(rest) => (&text[..text.len() - rest.len()], rest.trim_start()),
-        None => ("", text),
-    };
-    let (unit, raw) = UNITS
-        .iter()
-        .find_map(|&u| {
-            text.strip_prefix(u)
-                .or_else(|| text.strip_suffix(u))
-                .map(|v| (u, v.trim()))
-        })
-        .unwrap_or(("", text));
-    let numeric = ["bn", "BN", "k", "K", "m", "M", "B", "%"]
-        .iter()
-        .find_map(|suffix| raw.strip_suffix(suffix))
-        .unwrap_or(raw)
-        .trim_end();
-    if (!unit.is_empty() && raw.ends_with('%')) || !number(numeric) {
+    let (open, close) = (text.starts_with('('), text.ends_with(')'));
+    if open != close {
         return None;
     }
-    if !sign.is_empty() && raw.starts_with(['-', '−', '+']) {
+    let inner = if open { &text[1..text.len() - 1] } else { text };
+    let first = inner.find(char::is_numeric)?;
+    let last = inner.rfind(char::is_numeric)?;
+    if inner[first..last].chars().any(|c| {
+        !c.is_numeric() && !c.is_whitespace() && !matches!(c, '.' | ',' | '\'' | '’')
+    }) {
         return None;
     }
-    Some((unit, format!("{sign}{raw}")))
+    let prefix = inner[..first].trim();
+    let currency = prefix.trim_start_matches(['-', '−', '+']).trim();
+    if currency.is_empty()
+        || !(currency.ends_with('$')
+            || (currency.len() == 3 && currency.bytes().all(|c| c.is_ascii_uppercase()))
+            || (currency.chars().count() == 1 && !currency.starts_with(char::is_alphanumeric)))
+    {
+        return Some(("", text.to_owned()));
+    }
+    Some((currency, text.replacen(currency, "", 1).replace("( ", "(").trim().to_owned()))
 }
 
 #[cfg(test)]
@@ -163,6 +128,12 @@ mod tests {
         for (name, period, amount) in [
             ("2025", "Mar 2026", "€5.653,43"),
             ("Sales", "Q3", "48,242"),
+            ("Sales", "Q3", "48,242 units"),
+            ("Sales", "Q3", "38 hours"),
+            ("Sales", "Q3", "$1.2 million"),
+            ("Sales", "Q3", "($1,234)"),
+            ("Sales", "Q3", "1 234,50 tonnes"),
+            ("Sales", "Q3", "٤٢ ألف"),
             ("Net sales", "Q2", "43.6%"),
         ] {
             let raw =
