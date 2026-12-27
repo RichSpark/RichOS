@@ -7,7 +7,8 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tooltip {
-    series: String,
+    title: String,
+    legend: String,
     period: String,
     #[serde(default)]
     line: String,
@@ -35,7 +36,12 @@ impl Reading {
             return Err("reader abstained");
         }
         let mut tip: Tooltip = serde_json::from_str(raw).map_err(|_| "reader unclear")?;
-        if point.series != tip.series || point.period != tip.period {
+        // A shared title cannot distinguish two legend entries. If one
+        // process found a legend and the other did not, stop as well.
+        if point.period != tip.period
+            || point.legend != tip.legend
+            || (point.legend.is_empty() && point.title != tip.title)
+        {
             return Err("reader label mismatch");
         }
         if tip.x >= size.0 || tip.y >= size.1 {
@@ -58,7 +64,7 @@ impl Reading {
             return Err("local check refused");
         }
         Ok(Self {
-            series: tip.series,
+            series: point.series().to_owned(),
             period: tip.period,
             line: tip.line,
             displayed: tip.displayed,
@@ -76,13 +82,14 @@ mod tests {
         let point = Point {
             x: 10,
             y: 30,
-            series: "Net sales".into(),
+            title: "Quarterly".into(),
+            legend: "Net sales".into(),
             period: "Q2".into(),
         };
-        let tip = json!({"x":40,"y":10,"series":"Net sales","period":"Q2","line":"Net sales: -$1,234 (+12% vs Q3)","displayed":"-$1,234"});
+        let tip = json!({"x":40,"y":10,"title":"Quarterly","legend":"Net sales","period":"Q2","line":"Net sales: -$1,234 (+12% vs Q3)","displayed":"-$1,234"});
         for (key, other) in [
-            ("series", json!("Costs")),
-            ("series", json!("")),
+            ("legend", json!("Costs")),
+            ("legend", json!("")),
             ("period", json!("Q3")),
             ("x", json!(80)),
             ("y", json!(100)),
@@ -134,6 +141,46 @@ mod tests {
     }
 
     #[test]
+    fn tooltip_may_use_a_short_name_but_the_chart_identity_must_match() {
+        let target = Point {
+            x: 40,
+            y: 30,
+            title: "East / Monthly sales".into(),
+            legend: String::new(),
+            period: "May".into(),
+        };
+        let mut tip = json!({"x":60,"y":10,"title":target.title,"legend":"","period":"May",
+                            "line":"East May USD 120","displayed":"USD 120"});
+        let reading = Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, row, value| {
+            row == "East May USD 120" && value == "USD 120"
+        })
+        .unwrap();
+        assert_eq!(reading.series, target.title);
+        for (field, value) in [
+            ("legend", "East"),
+            ("legend", "East / Monthly sales"),
+            ("title", "East"),
+            ("period", "March"),
+        ] {
+            let mut other = tip.clone();
+            other[field] = json!(value);
+            assert_eq!(
+                Reading::checked(
+                    &other.to_string(),
+                    &target,
+                    (100, 80),
+                    |_, _, _, _| panic!()
+                ),
+                Err("reader label mismatch")
+            );
+        }
+        tip.as_object_mut().unwrap().remove("legend");
+        assert!(
+            Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, _, _| panic!()).is_err()
+        );
+    }
+
+    #[test]
     fn only_the_independent_axis_and_series_must_match() {
         for (name, period, amount) in [
             ("2025", "Mar 2026", "€5.653,43"),
@@ -154,11 +201,12 @@ mod tests {
             ("Net sales", "Q2", "43.6%"),
         ] {
             let raw =
-                json!({"x":85,"y":42,"series":name,"period":period,"line":amount,"displayed":amount}).to_string();
+                json!({"x":85,"y":42,"title":"","legend":name,"period":period,"line":amount,"displayed":amount}).to_string();
             let point = Point {
                 x: 50,
                 y: 32,
-                series: name.into(),
+                title: String::new(),
+                legend: name.into(),
                 period: period.into(),
             };
             assert_eq!(

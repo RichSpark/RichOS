@@ -26,8 +26,21 @@ const UNCLEAR: &str =
 pub struct Point {
     pub x: u32,
     pub y: u32,
-    pub series: String,
+    title: String,
+    legend: String,
     pub period: String,
+}
+
+impl Point {
+    // Never let a tooltip nickname replace a printed legend or chart title.
+    // The two processes transcribe these labels independently.
+    fn series(&self) -> &str {
+        if self.legend.is_empty() {
+            &self.title
+        } else {
+            &self.legend
+        }
+    }
 }
 
 fn point(raw: &str, width: u32, height: u32) -> Result<Point, &'static str> {
@@ -36,12 +49,11 @@ fn point(raw: &str, width: u32, height: u32) -> Result<Point, &'static str> {
         || p.y == 0
         || p.x >= width.saturating_sub(1)
         || p.y >= height.saturating_sub(1)
-        || [&p.series, &p.period].iter().any(|s| {
-            s.trim().is_empty()
-                || s.trim() != s.as_str()
-                || s.len() > 128
-                || s.chars().any(char::is_control)
-        })
+        || p.series().is_empty()
+        || p.period.is_empty()
+        || [&p.title, &p.legend, &p.period]
+            .iter()
+            .any(|s| s.trim() != s.as_str() || s.len() > 128 || s.chars().any(char::is_control))
     {
         return Err(UNCLEAR);
     }
@@ -197,7 +209,7 @@ mod tests {
 
     #[test]
     fn only_one_interior_point_and_plain_labels() {
-        let valid = r#"{"x":26,"y":40,"series":"Sales","period":"Q4"}"#;
+        let valid = r#"{"x":26,"y":40,"title":"","legend":"Sales","period":"Q4"}"#;
         assert!(point(valid, 28, 42).is_ok());
         assert!(point(valid, 27, 42).is_err());
         assert!(point(valid, 28, 41).is_err());
@@ -208,6 +220,8 @@ mod tests {
             &valid.replace("26", "0"),
             &valid.replace("26", "2.5"),
             &valid.replace("Q4", " "),
+            &valid.replace("Sales", ""),
+            &valid.replace("Sales", " Sales"),
             &valid.replace("Sales", "Bad\\nlabel"),
             &valid.replace("26", "26, \"click\":true"),
             &valid.replace("26", "26, \"x\":3"),
@@ -239,8 +253,8 @@ if 'pointer' in data:
 else:
     assert data=={'width':800,'height':440,'request':'read Q4'}
 print(json.dumps(dict(type='system',subtype='init',tools=TOOLS,mcp_servers=SERVERS)),flush=True)
-text=json.dumps(dict(x=405,y=125,series='Sales',period='Q4'))
-if 'pointer' in data: text=json.dumps(dict(x=380,y=115,series='Sales',period='Q4',line='Sales: 1,437',displayed='1,437'))
+text=json.dumps(dict(x=405,y=125,title='',legend='Sales',period='Q4'))
+if 'pointer' in data: text=json.dumps(dict(x=380,y=115,title='',legend='Sales',period='Q4',line='Sales: 1,437',displayed='1,437'))
 print(json.dumps(dict(type='assistant',message=dict(model='ACTUAL',content=[dict(type='text',text=text)]))),flush=True)
 print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False,result=text)),flush=True)
 "#.replace("TOOLS", tools).replace("SERVERS", servers).replace("ACTUAL",actual);

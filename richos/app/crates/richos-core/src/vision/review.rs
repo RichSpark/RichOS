@@ -49,7 +49,7 @@ impl Review {
         &self.job
     }
     pub fn subject(&self) -> String {
-        format!("{} · {}", self.point.series, self.point.period)
+        format!("{} · {}", self.point.series(), self.point.period)
     }
     pub fn point(&self) -> &Point {
         &self.point
@@ -81,7 +81,7 @@ impl Review {
                 return Err(stopped());
             }
             let r = sample(&self.point, &live)
-                .filter(|r|r.series==self.point.series && r.period==self.point.period)
+                .filter(|r|r.series==self.point.series() && r.period==self.point.period)
                 .ok_or_else(|| if live() {
                     AssignmentError("I couldn’t verify the tooltip. Which series and period did you mean? No draft was started.".into())
                 } else {stopped()})?;
@@ -153,7 +153,8 @@ mod tests {
             let point = Point {
                 x: 40,
                 y: 15,
-                series: "West".into(),
+                title: String::new(),
+                legend: "West".into(),
                 period: "Q4".into(),
             };
             let site = if case == "site" {
