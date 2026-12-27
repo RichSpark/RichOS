@@ -5126,16 +5126,26 @@ impl NativeCognition {
     }
 }
 
-fn route_visible_request(classifier: Option<Arc<Mutex<crate::request_classifier::RequestClassifier>>>,
-    path: Option<std::path::PathBuf>, continuity: Option<(crate::ecs::EcsBridge, std::path::PathBuf)>,
-    session_id: String, context: String, current_recording: bool, operation: Arc<Mutex<OperationCancellation>>) -> Result<Option<Value>,String> {
+struct VisibleRequest {
+    classifier: Option<Arc<Mutex<crate::request_classifier::RequestClassifier>>>,
+    path: Option<std::path::PathBuf>,
+    continuity: Option<(crate::ecs::EcsBridge, std::path::PathBuf)>,
+    session_id: String,
+    context: String,
+    meetings: Option<((String,String),std::path::PathBuf)>,
+}
+
+fn route_visible_request(request: VisibleRequest, current_recording: bool,
+    operation: Arc<Mutex<OperationCancellation>>) -> Result<Option<Value>,String> {
+        let VisibleRequest {classifier,path,continuity,session_id,context,meetings}=request;
         let Some(classifier)=classifier else {return Ok(None)};
         let path=path.as_ref().ok_or("Missing routing conversation")?;
         let scope:crate::status_tools::StatusToolScope=serde_json::from_slice(&std::fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         let active=continuity.as_ref().ok_or("Missing routing scope")?.1.clone();
         let active:crate::ecs::ToolScope=serde_json::from_slice(&std::fs::read(active).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         let mut saving=None;
-        let result=crate::routing::route(path,&scope,&active,&session_id,&context,|original,context| {
+        let mut comparison=None;
+        let mut result=crate::routing::route(path,&scope,&active,&session_id,&context,|original,context| {
             // The classifier has no access to this recording. Let Rich inspect
             // evidence before the ordinary handoff. route() still recognizes
             // an already accepted request on replay, including after restart.
@@ -5143,11 +5153,25 @@ fn route_visible_request(classifier: Option<Arc<Mutex<crate::request_classifier:
             let choice=classifier.lock().unwrap().classify(original,context,false,|| {
                 let op=operation.lock().unwrap();op.active && op.requested
             });
+            if choice.as_deref().is_ok_and(|kind| kind=="compare_calls") {
+                comparison=Some(original.to_owned());
+            }
             saving=Some(operation.lock().unwrap());
             if saving.as_ref().is_some_and(|op|op.active && op.requested) {Err("Classification canceled".into())}
             else {choice}
         });
         drop(saving);
+        // Never send meeting material to the classifier. Only Rich's
+        // original, desktop, company-scoped delivery can use this shortcut.
+        if let (Ok(Some(receipt)),Some(question),Some(((company,thread),corpus))) =
+            (&mut result,comparison,meetings) {
+            if receipt["owner"]=="rich" && receipt["surface"]!="phone" &&
+                company==scope.entity_id && thread==scope.thread_id {
+                if let Some(calls)=crate::vision::calls::named(&corpus,&company,&question) {
+                    receipt["named_calls"]=calls;
+                }
+            }
+        }
         result
     }
 
@@ -5495,7 +5519,12 @@ impl Cognition for NativeCognition {
         let operation = self.client.operation_cancel.clone();
         let closed = self.client.reader_closed.clone();
         let reader_state = self.client.reader_state.clone();
-        let routing = (self.client.classifier.clone(), self.status_scope.clone(), self.continuity.clone(), self.session_id.clone(), self.routing_context.clone());
+        let routing = VisibleRequest {
+            classifier:self.client.classifier.clone(), path:self.status_scope.clone(),
+            continuity:self.continuity.clone(), session_id:self.session_id.clone(),
+            context:self.routing_context.clone(),
+            meetings:self.engine_profile.as_ref().and_then(|p|p.work_scope.clone().zip(p.meetings_corpus.clone())),
+        };
         let prepare: NativePreparation = Box::new(move |sender| {
             started()?;
             if let Some((scope, path)) = onboarding {
@@ -5542,8 +5571,7 @@ impl Cognition for NativeCognition {
             if current_recording {
                 context_data.push_str("\n{\"current_recording\":true}");
             }
-            let (classifier, path, continuity, session, context) = routing;
-            let routing = match route_visible_request(classifier, path, continuity, session, context, current_recording, operation) {
+            let routing = match route_visible_request(routing, current_recording, operation) {
                 Ok(Some(mut receipt)) => {
                     if phone {
                         receipt["surface"]=json!("phone");

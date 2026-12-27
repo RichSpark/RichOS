@@ -431,6 +431,7 @@ impl Live {
 fn choice(frame:&Value)->Result<String,String> {
     match frame["result"].as_str().map(str::trim) {
         Some("rich_handles_message")=>Ok("rich".into()),
+        Some("compare_calls")=>Ok("compare_calls".into()),
         Some("new_stu_handoff")=>Ok("stu".into()),
         Some("uncertain")=>Ok("uncertain".into()),
         Some(value) if crate::control_guide::routed(value).is_some()=>Ok(value.into()),
