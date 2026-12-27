@@ -10,7 +10,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-const PREFIX: &str = "chart-draft-";
+pub(super) const PREFIX: &str = "chart-draft-";
 const UNAVAILABLE: &str = "This chart request is no longer current.";
 const MOVING: &str = "The pointer may have moved. No draft was started.";
 const CREATING: &str = "A new document may already exist. Check TextEdit before trying again.";
@@ -24,7 +24,13 @@ pub struct Job {
 }
 
 pub(crate) fn owns(record: &Assignment) -> bool {
-    record.obligation_id.starts_with(PREFIX)
+    record
+        .obligation_id
+        .strip_prefix(PREFIX)
+        .is_some_and(|turn| {
+            !turn.is_empty()
+                && record.instruction_ledger_ref == format!("ledger:{}:{}", record.thread_id, turn)
+        })
 }
 
 pub(super) fn interruption(state: State) -> &'static str {
@@ -33,6 +39,31 @@ pub(super) fn interruption(state: State) -> &'static str {
         State::Preparing => MOVING,
         _ => "The chart request stopped before moving the pointer or creating a draft.",
     }
+}
+
+// Only the in-memory owner could deliver a native operation. At launch
+// that owner is gone. Preserve the last possible effect, never recreate it.
+fn close(row: &mut Assignment) {
+    if owns(row) && row.state.is_open() {
+        row.detail = interruption(row.state).into();
+        row.state = State::Interrupted;
+        row.updated_at_ms = super::now_ms();
+    }
+}
+
+pub(crate) fn retire_orphans(state: &Path) -> usize {
+    let Ok(scan) = super::scan_open(state) else {
+        return 1;
+    };
+    scan.unreadable.len()
+        + scan
+            .rows
+            .iter()
+            .filter(|row| owns(row))
+            .filter(|row| {
+                super::update(state, &row.entity_id, &row.thread_id, &row.id, close).is_err()
+            })
+            .count()
 }
 
 impl Job {
@@ -165,10 +196,8 @@ impl Job {
             self.binding.thread_id(),
             &self.id,
             |row| {
-                if owns(row) && row.state.is_open() && row.instruction_sha256 == self.digest {
-                    row.detail = interruption(row.state).into();
-                    row.state = State::Interrupted;
-                    row.updated_at_ms = super::now_ms();
+                if row.instruction_sha256 == self.digest {
+                    close(row);
                 }
             },
         )
@@ -247,10 +276,25 @@ mod tests {
         job.ready(&ledger).unwrap();
         job.before_hover(&ledger).unwrap();
         job.before_creation(&ledger).unwrap();
-        job.interrupted().unwrap();
+        drop(job);
+        assert_eq!(crate::recovery::reconcile(&state).chart_recovery_errors, 0);
+        assert_eq!(crate::recovery::reconcile(&state).chart_recovery_errors, 0);
         let uncertain = super::super::read(&state, "company", &thread, &id).unwrap();
         assert_eq!(uncertain.state, State::Interrupted);
         assert_eq!(uncertain.detail, CREATING);
+        assert!(!uncertain.accepts_input());
+        assert!(uncertain.user_stop_requested_at_ms.is_none());
+        let done = super::super::read(&state, "company", &thread, &record.id).unwrap();
+        assert_eq!(done.state, State::Settled);
+        let fourth = ledger
+            .record_prompt_received(&b, "Read a chart", Source::Text)
+            .unwrap();
+        let job = Job::register(&state, &ledger, &b, &fourth).unwrap();
+        job.ready(&ledger).unwrap();
+        let id = job.id().to_owned();
+        job.interrupted().unwrap();
+        let stopped = super::super::read(&state, "company", &thread, &id).unwrap();
+        assert_eq!(stopped.detail, interruption(State::Blocked));
         assert!(Job::register(&state, &ledger, &b, &third).is_err());
         drop(ledger);
         std::fs::remove_dir_all(root).unwrap();

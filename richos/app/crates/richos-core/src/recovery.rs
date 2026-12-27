@@ -2,7 +2,8 @@
 //!
 //! Stu's durable inbox owns unfinished execution and its previous-attempt evidence.
 //! Assignment records are operational metadata. This module never changes their
-//! execution state or creates a competing recovery report for Rich.
+//! execution state or creates a competing recovery report for Rich. Native chart
+//! jobs have no peer inbox. Only the lost owner can end their input grant.
 
 use crate::assignment::{self, Assignment, RepositoryPin};
 use std::path::{Path, PathBuf};
@@ -116,6 +117,7 @@ impl Repositories for UnreadableRepositories {
 /// Cleanup observations from this launch, without inferring assignment outcomes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reconciliation {
+    pub chart_recovery_errors:usize,
     pub grants_closed:usize,
     pub grants_unreconciled:Vec<String>,
 }
@@ -129,7 +131,10 @@ impl Reconciliation {
 
 /// Retire grants from the old process. Canonical input recovery belongs to Stu.
 pub fn reconcile(state:&Path)->Reconciliation {
-    let mut report=Reconciliation::default();
+    let mut report=Reconciliation {chart_recovery_errors:assignment::chart::retire_orphans(state), ..Reconciliation::default()};
+    if report.chart_recovery_errors>0 {
+        eprintln!("[richos] Incomplete chart recovery. Some assignments could not be checked.");
+    }
     report.grants_closed=close_orphan_grants(state,&mut report.grants_unreconciled);
     report
 }
@@ -419,6 +424,15 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn a_peer_cannot_register_a_native_chart_owner() {
+        let state=root();
+        let request=registration("chart-draft-turn-7");
+        assert!(assignment::register(&state,&request).is_err());
+        assert!(assignment::register_waiting(&state,&request).is_err());
+        std::fs::remove_dir_all(state).unwrap();
+    }
 
     #[test]
     fn restart_keeps_canonical_handoff_ownership_and_never_announces_a_second_recovery() {
