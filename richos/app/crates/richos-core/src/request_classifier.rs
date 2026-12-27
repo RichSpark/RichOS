@@ -26,6 +26,7 @@ pub(crate) struct Live {
     rate_limit_error: Option<&'static str>,
     pub(crate) quota_limit: Option<crate::claude_accounts::UsageLimit>,
     pub(crate) initialized_at: Option<Instant>,
+    pub(crate) verified_empty_tools: bool,
 }
 impl Drop for Live {
     fn drop(&mut self) {
@@ -50,7 +51,15 @@ static RECENT: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
 fn timing(id: u64, stage: &'static str, elapsed: Duration) {
-    let line = format!("classifier {id} {stage} {} ms", elapsed.as_millis());
+    record_timing(format!("classifier {id} {stage} {} ms", elapsed.as_millis()));
+}
+
+pub(crate) fn visual_timing(found: bool, elapsed: Duration) {
+    let result = if found { "located" } else { "unavailable" };
+    record_timing(format!("RichVision proposal {result} {} ms", elapsed.as_millis()));
+}
+
+fn record_timing(line: String) {
     if let Ok(mut recent) = RECENT.lock() {
         if recent.len() == 32 { recent.pop_front(); }
         recent.push_back(line);
@@ -256,6 +265,16 @@ impl Provider {
 
     pub(crate) fn start(&self)->Result<Live,String> {
         let standing=std::fs::read_to_string(self.profile.engine.join(self.instructions)).map_err(|e|e.to_string())?;
+        self.launch(&standing)
+    }
+
+    // The app and the visual reply schema ship together, even on an older installed engine.
+    pub(crate) fn visual(mut self, standing: &str) -> Result<Live,String> {
+        self.profile.meetings_corpus = None;
+        self.launch(standing)
+    }
+
+    fn launch(&self, standing: &str)->Result<Live,String> {
         let folder=self.profile.state.join(self.folder);
         std::fs::create_dir_all(&folder).map_err(|e|e.to_string())?;
         let id=uuid::Uuid::new_v4().to_string();
@@ -289,7 +308,7 @@ impl Provider {
         }
         command.args(["-p","--model",&self.model,"--effort",self.effort,
             "--input-format","stream-json","--output-format","stream-json","--verbose",
-            "--system-prompt",&standing,"--tools",self.tools,"--strict-mcp-config","--mcp-config",
+            "--system-prompt",standing,"--tools",self.tools,"--strict-mcp-config","--mcp-config",
             "{\"mcpServers\":{}}","--setting-sources","","--no-session-persistence",
             "--settings","{\"disableAllHooks\":true,\"autoMemoryEnabled\":false,\"claudeMdExcludes\":[\"**/CLAUDE.md\",\"**/CLAUDE.local.md\",\"**/.claude/rules/**\"]}",
             "--permission-mode","bypassPermissions"])
@@ -331,7 +350,7 @@ impl Provider {
             None
         };
         Ok(Live {child,input:Some(input),frames,readers:vec![writer,reader],
-            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,quota_limit:None,initialized_at:None})
+            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,quota_limit:None,initialized_at:None,verified_empty_tools:false})
     }
 
 }
@@ -370,6 +389,7 @@ impl Live {
                 return Err("Classifier unexpectedly has tools".into())
             }
             if self.private_text && frame["type"]=="system" && frame["subtype"]=="init" {
+                self.verified_empty_tools = frame["tools"] == json!([]) && frame["mcp_servers"] == json!([]);
                 self.initialized_at.get_or_insert_with(Instant::now);
             }
             if frame["type"]=="assistant" {
