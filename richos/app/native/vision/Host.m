@@ -205,7 +205,7 @@ bool rv_create(void *ctx, const char *turn, const char *contents, RVLive live, v
 }
 
 // Only the two proposed changes in the current conversation can reach here.
-// No screenshot, hover, form submission or typing into a focused field.
+// No screenshot, hover, form submission or arbitrary typing.
 int rv_form_review(void *ctx, const char *proposal, RVLive live, void *caller) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
@@ -227,7 +227,7 @@ int rv_form_review(void *ctx, const char *proposal, RVLive live, void *caller) {
         for (NSDictionary *field in edit[@"fields"]) {
             [summary appendFormat:@"\n%@  ·  %@ → %@",field[@"name"],field[@"from"],field[@"to"]];
         }
-        [summary appendString:@"\n\nThis page may save these changes immediately. Allow once includes saving both values. I won’t press Save or Submit. For a draft only, choose Keep in RichOS. Esc interrupts. Press twice within one second to stop everything."];
+        [summary appendString:@"\n\nThis page may save these changes immediately. Allow once lets me select and replace both values, including immediate saving. I won’t press Save or Submit. For a draft only, choose Keep in RichOS. Esc interrupts. Press twice within one second to stop everything."];
         NSInteger choice = [job.panel ask:@"Review before Rich fills these fields" text:summary
             preview:nil buttons:@[@"Allow once",@"Keep in RichOS",@"Change",@"Cancel"] while:check];
         if (choice == 1 && job.control.readyForEntry && check()) {
@@ -241,7 +241,9 @@ int rv_form_review(void *ctx, const char *proposal, RVLive live, void *caller) {
 bool rv_enter_field(void *ctx, uint32_t index, RVLive live, void *caller) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
-        return [job.form enter:index live:^BOOL {
+        return [job.form enter:index using:job.control point:^(CGRect rect) {
+            [job.panel pointAt:rect];
+        } live:^BOOL {
             return job.control.readyForEntry && live(caller);
         }];
     }

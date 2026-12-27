@@ -6,14 +6,18 @@ static id attr(id element, CFStringRef name) {
     return CFBridgingRelease(value);
 }
 
-static BOOL inside(id element, CGRect region) {
+static CGRect bounds(id element) {
     id p = attr(element,kAXPositionAttribute), s = attr(element,kAXSizeAttribute);
     CGRect rect;
     return p && s && CFGetTypeID((__bridge CFTypeRef)p)==AXValueGetTypeID() &&
         CFGetTypeID((__bridge CFTypeRef)s)==AXValueGetTypeID() &&
         AXValueGetValue((__bridge AXValueRef)p,kAXValueCGPointType,&rect.origin) &&
         AXValueGetValue((__bridge AXValueRef)s,kAXValueCGSizeType,&rect.size) &&
-        !CGRectIsEmpty(rect) && CGRectContainsRect(region,rect);
+        !CGRectIsEmpty(rect) ? rect : CGRectZero;
+}
+static BOOL inside(id element, CGRect region) {
+    CGRect rect = bounds(element);
+    return !CGRectIsEmpty(rect) && CGRectContainsRect(region,rect);
 }
 
 @implementation RVForm {
@@ -86,6 +90,8 @@ static BOOL inside(id element, CGRect region) {
     form->_fields = proposal[@"fields"];
     form->_record = proposal[@"record"];
     if (!target || form->_fields.count != 2 || !form->_record.length) return nil;
+    for (NSDictionary *field in form->_fields)
+        if ([field[@"to"] length] > 20) return nil;
     form->_bound = [form resolve:0];
     return form->_bound ? form : nil;
 }
@@ -94,7 +100,7 @@ static BOOL inside(id element, CGRect region) {
     return [_bound isEqual:[self resolve:completed]];
 }
 
-- (BOOL)enter:(NSUInteger)index live:(BOOL (^)(void))live {
+- (BOOL)enter:(NSUInteger)index using:(RVControl *)control point:(void (^)(CGRect))point live:(BOOL (^)(void))live {
     if (!live || index >= 2 || index != _attempts || !live()) {
         fprintf(stderr,"[richvision] field %lu inactive before check\n",index);
         return NO;
@@ -104,16 +110,47 @@ static BOOL inside(id element, CGRect region) {
         return NO;
     }
     id field = _bound[index];
+    AXUIElementRef element = (__bridge AXUIElementRef)field;
+    NSString *old = _fields[index][@"from"];
     NSString *value = _fields[index][@"to"];
-    if (!live()) {
-        fprintf(stderr,"[richvision] field %lu inactive before write\n",index);
-        return NO;
+    // WebKit can acknowledge AXValue on an unfocused input without
+    // editing it. On a focused input it can emit a save for an empty
+    // field before inserting the new value. Replace the exact selection
+    // once instead. Focus and selection can themselves run page scripts.
+    if (!live() || AXUIElementSetAttributeValue(element,kAXFocusedAttribute,kCFBooleanTrue)) return NO;
+    double until = NSProcessInfo.processInfo.systemUptime + .3;
+    while (![attr(field,kAXFocusedAttribute) isEqual:@YES]) {
+        if (!live() || NSProcessInfo.processInfo.systemUptime > until) return NO;
+        usleep(10000);
     }
+    CFRange range = CFRangeMake(0,old.length);
+    id selection = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType,&range));
+    if (!selection || ![self currentAfter:index] || !live() ||
+        AXUIElementSetAttributeValue(element,kAXSelectedTextRangeAttribute,(__bridge CFTypeRef)selection)) return NO;
+    until = NSProcessInfo.processInfo.systemUptime + .3;
+    while (![attr(field,kAXSelectedTextAttribute) isEqual:old]) {
+        if (!live() || NSProcessInfo.processInfo.systemUptime > until) return NO;
+        usleep(10000);
+    }
+    CGRect rect = bounds(field);
+    if (!CGRectContainsRect(_target.region,rect) || CGRectIsEmpty(rect)) return NO;
+    point(rect);
     _attempts++;
-    AXError err = AXUIElementSetAttributeValue((__bridge AXUIElementRef)field,kAXValueAttribute,
-                                              (__bridge CFStringRef)value);
-    BOOL verified = err == kAXErrorSuccess && live() && [self currentAfter:index+1];
-    if (!verified) fprintf(stderr,"[richvision] field %lu unconfirmed (AX %d)\n",index,err);
-    return verified;
+    if (![control replaceSelection:value process:_target.pid verified:^BOOL {
+        return live() && [self currentAfter:index] && CGRectEqualToRect(bounds(field),rect) &&
+            [attr(field,kAXFocusedAttribute) isEqual:@YES] &&
+            [attr(field,kAXSelectedTextAttribute) isEqual:old] && live();
+    }]) return NO;
+    // Wait only for the acknowledged change. A third value, focus loss,
+    // rebinding or takeover ends the operation without trying the input again.
+    until = NSProcessInfo.processInfo.systemUptime + .5;
+    while (live() && NSProcessInfo.processInfo.systemUptime < until) {
+        NSString *seen = attr(field,kAXValueAttribute);
+        if ([seen isEqual:value]) return [self currentAfter:index+1] && live();
+        if (![seen isEqual:old] || ![attr(field,kAXFocusedAttribute) isEqual:@YES]) break;
+        usleep(10000);
+    }
+    fprintf(stderr,"[richvision] field %lu unconfirmed after insertion\n",index);
+    return NO;
 }
 @end

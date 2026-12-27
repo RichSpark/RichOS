@@ -3,8 +3,8 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <stdatomic.h>
 
-// RichVision admits one job and never queues input. It only posts a tagged
-// mouse move. No key or button is ever held, including during AX edits.
+// RichVision admits one job and never queues input. The chart posts one
+// tagged move. Form text goes as one paired insertion to the verified PID.
 // Revoke the owner before returning from the tap, even if a provider hangs.
 typedef enum { Waiting, Armed, Sent, Delivered, Released, Stopped } Phase;
 
@@ -50,6 +50,11 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         [control stop];
         return event;
+    }
+    if ((type == kCGEventKeyDown || type == kCGEventKeyUp) &&
+        CGEventGetIntegerValueField(event,kCGEventSourceUserData) == control->_tag) {
+        // A release is owed even if Stop landed between the two events.
+        return type == kCGEventKeyUp || atomic_load(&control->_phase) == Armed ? event : NULL;
     }
     if (type == kCGEventMouseMoved &&
         CGEventGetIntegerValueField(event, kCGEventSourceUserData) == control->_tag) {
@@ -146,6 +151,44 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 
 - (BOOL)readyForEntry {
     return !_screen && self.live && atomic_load(&_phase) == Armed && clockNow() <= _until;
+}
+
+// Safari's AXValue can cause two saves, first an empty string. Insert
+// the entire replacement as one unit to the confirmed process. No global
+// keyboard post, shortcut, clipboard or character loop. Construct and
+// validate both events before sending either. Never hold a key on return.
+- (BOOL)replaceSelection:(NSString *)value process:(pid_t)pid verified:(BOOL (^)(void))verified {
+    if (!verified || !self.readyForEntry || pid <= 0 || !value.length || value.length > 20 ||
+        [value rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return NO;
+    UniChar units[20], readback[20];
+    [value getCharacters:units range:NSMakeRange(0,value.length)];
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL,0,true);
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL,0,false);
+    BOOL sent = NO;
+    if (down && up) {
+        for (int i=0; i<2; i++) {
+            CGEventRef event = i ? up : down;
+            CGEventSetFlags(event,0);
+            CGEventSetIntegerValueField(event,kCGEventSourceUserData,_tag);
+            CGEventKeyboardSetUnicodeString(event,value.length,units);
+        }
+        UniCharCount count=0;
+        CGEventKeyboardGetUnicodeString(down,20,&count,readback);
+        if (count == value.length && !memcmp(units,readback,count*sizeof(UniChar)) &&
+            verified() && self.readyForEntry &&
+            NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid &&
+            !CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState,0) &&
+            !(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) &
+              (kCGEventFlagMaskCommand|kCGEventFlagMaskControl|kCGEventFlagMaskAlternate|kCGEventFlagMaskShift)) &&
+            atomic_load(&_phase) == Armed) {
+            CGEventPostToPid(pid,down);
+            CGEventPostToPid(pid,up);
+            sent = YES;
+        }
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    return sent;
 }
 
 - (BOOL)hover:(CGPoint)point inRegion:(CGRect)region {
