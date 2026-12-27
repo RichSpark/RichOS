@@ -6877,7 +6877,7 @@ while True:
             codex_root: root.join("codex-coordination"),
             user: Default::default(),
 
-            claude_account: None, billing: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default(),
+            claude_account: None, billing: None, token_sink: None, chat_readings: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default(),
         }
     }
 
@@ -10481,7 +10481,7 @@ read -r keep_alive
                 engine: root.clone(), coordination: root.clone(), plugin: root.clone(), state: root.clone(), user: Default::default(),
                 runtime: crate::runtime::EngineRuntime {root: root.clone(), python:"/usr/bin/python3".into(), node:"/usr/bin/false".into(), git:"/usr/bin/git".into(),versions:BTreeMap::new()},
                 engine_archive_digest: None,
-                codex_root:root.join("codex-coordination"), work_scope:None, other_attachments: Vec::new(), search_binding: None, claude_account: None, billing: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default()
+                codex_root:root.join("codex-coordination"), work_scope:None, other_attachments: Vec::new(), search_binding: None, claude_account: None, billing: None, token_sink: None, chat_readings: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default()
             });
             let result = cognition.prompt("Synthetic audit turn", &mut |_| {});
             let provider_alive = cognition.client.child.try_wait().unwrap().is_none();

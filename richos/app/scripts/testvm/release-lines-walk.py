@@ -430,9 +430,8 @@ class Walk(MeetingWalk):
     def moments_local(self):
         self.g('mkdir -p ' + shlex.quote(self.home + '/Downloads'))
         command([HERE / 'guest.sh', self.vm, '--push', str(self.a.meeting), self.home + '/Downloads/pricing-meeting.wav'], 300)
-        # What a returning user has: the speech models on disk when the app starts. A first install
-        # downloads them in the background; Rich's session is started with RICHOS_SPEECH_MODEL only when
-        # the model is there (video-watch-walk.py's speech-env), so the app is relaunched once they are.
+        # Exercise a returning user with the models present. Media requests
+        # now resolve the installed model on demand (video-watch-walk.py).
         models = self.home + '/.config/richos/models'
         ev0 = {'models_before': self.g('ls -l %s 2>&1 || true' % shlex.quote(models)).strip()[-600:],
                'video_tools_line': self.g("grep -m1 'video tools are installed\\|video tools in the background' "
@@ -446,7 +445,7 @@ class Walk(MeetingWalk):
             ev0['relaunched_log'] = self.applog
             time.sleep(20)
             ev0['back_in_conversation'] = self.to_conversation()
-        ev0['lease_env'] = self.g("ps -E -ax -o command 2>/dev/null | grep -o 'RICHOS_SPEECH_MODEL=[^ ]*' | sort | uniq -c || true").strip()
+        ev0['lease_env'] = self.g("ps -E -ax -o command 2>/dev/null | grep -o 'RICHOS_RESOURCE_READER=[^ ]*' | sort | uniq -c || true").strip()
         rec = self.ask('In ~/Downloads/pricing-meeting.wav, where do they talk about the Seattle Coffee Fest booth? '
                        'Show me the moments so I can play them.', within=1200)
         time.sleep(4)

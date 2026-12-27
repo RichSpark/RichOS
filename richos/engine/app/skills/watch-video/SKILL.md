@@ -5,9 +5,9 @@ description: Use whenever the CEO asks you or a job needs you, to download, watc
 
 # Video: download it, watch it, hear it
 
-RichOS installs and updates everything this needs on the CEO's Mac: `yt-dlp` (kept at its newest
-version by the app), `ffmpeg`, `ffprobe`, `whisper-cli` and a speech model whose path is in
-`$RICHOS_SPEECH_MODEL`. They are bare commands on your PATH.
+RichOS installs and updates `yt-dlp`, `ffmpeg`, `ffprobe` and `whisper-cli`.
+Use the signed RichOS reader below to obtain a verified speech model only
+when transcribing. Resolve and use it in the same shell command.
 
 **Never install anything for a video job.** No `pip install`, `brew install`, `npm install`, no
 downloaded binary, no other Whisper or model. If a tool is missing, say so in one plain sentence
@@ -101,6 +101,7 @@ fetches several tracks and YouTube answers with HTTP 429.
 
 ```bash
 ffmpeg -nostdin -hide_banner -loglevel error -i "<video>" -vn -af aresample=async=1:first_pts=0 -ar 16000 -ac 1 -c:a pcm_s16le "$work/audio.wav"
+RICHOS_SPEECH_MODEL=$("$RICHOS_RESOURCE_READER" --speech-model) &&
 whisper-cli -m "$RICHOS_SPEECH_MODEL" -f "$work/audio.wav" -l en -t 4 -fa -mc 0 -np -otxt -ovtt -of "$work/transcript"
 ```
 

@@ -1099,7 +1099,6 @@ impl LeaseFactory for EngineLeaseFactory {
         profile.claude_account = Some(account);
         profile.token_sink = Some(self.quota.token_sink()); // what the lease spends, counted on that account
         profile.chat_readings = Some(Arc::clone(&self.chat_readings)); // its chat's context size and cache clock
-        profile.speech_model = speech_model_for_rich();
         let bridge = richos_core::ecs::EcsBridge::new(&runtime.python, &dir, &self.data_dir.join("ecs"))
             .map_err(|e| CognitionError::Io(e.to_string()))?;
         self.quota.request_refresh();
@@ -1204,7 +1203,6 @@ impl EngineLeaseFactory {
         profile.claude_account = Some(account);
         profile.token_sink = Some(self.quota.token_sink()); // what the lease spends, counted on that account
         profile.chat_readings = Some(Arc::clone(&self.chat_readings)); // its chat's context size and cache clock
-        profile.speech_model = speech_model_for_rich();
         let bridge = richos_core::ecs::EcsBridge::new(&runtime.python, &dir, &self.data_dir.join("ecs"))
             .map_err(|e| CognitionError::Io(e.to_string()))?;
         self.quota.request_refresh();
@@ -2704,6 +2702,15 @@ fn start_window_services(app: &AppHandle) -> Result<(), Box<dyn std::error::Erro
 }
 
 fn main() {
+    // Media is optional. Never verify or calibrate a speech model on the
+    // path that starts a chat. A transcription can ask after setup finishes.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--speech-model")) {
+        match speech_model_for_rich() {
+            Some(path) => println!("{}", path.display()),
+            None => std::process::exit(1),
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some(richos_core::quota::terminal::HEADLESS_PROTOCOL) {
         std::process::exit(richos_core::quota::terminal::run(std::env::args().skip(2).collect()));
     }
@@ -6180,13 +6187,8 @@ fn speech_preflight() -> Result<(), String> {
     recognizer.warm(&std::env::temp_dir()).map_err(|e| e.ceo_message())
 }
 
-/// **The speech model Rich's video skill transcribes with** (media-tools plan section 3): the
-/// pinned transcription model setup installs (`stt::TRANSCRIPTION_MODEL_ID`, large-v3-turbo-q5_0)
-/// when `stt::model_verified` passes, otherwise the file voice mode's own resolution picks
-/// (`richos_core::engine_profile::speech_model_for_video`). Read at every lease spawn, so a model
-/// setup installs later reaches the next lease; the verification is a stat once setup has hashed
-/// the file (`toolchain::check` caches by file identity). `None` when neither is ready; the skill
-/// then says it watched the pictures only.
+/// Only the headless media request resolves the verified transcription
+/// model or, when unavailable, the model voice mode would use.
 fn speech_model_for_rich() -> Option<PathBuf> {
     use richos_voice::stt;
     richos_core::engine_profile::speech_model_for_video(
