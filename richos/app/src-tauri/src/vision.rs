@@ -281,7 +281,7 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
             None
         };
         let (point, labels) = match (point, labels) {
-            (Ok(p), Some(labels)) => (p, labels),
+            (Ok(p), Some(labels)) => (p.with_named_series(task, &labels), labels),
             (r, _) => {
                 job.interrupted().map_err(|e| e.0)?;
                 return Err(r.err().unwrap_or(STOPPED).into());
