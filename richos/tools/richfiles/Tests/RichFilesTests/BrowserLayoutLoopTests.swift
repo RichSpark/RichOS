@@ -212,4 +212,144 @@ final class BrowserLayoutLoopTests: XCTestCase {
         XCTAssertEqual(try list().contentView.bounds.minX, 333, accuracy: 0.5)
         XCTAssertEqual(try visibleNames(), before)
     }
+
+    /// The CEO's report of 2026-12-27: 190 items sorted by date created, the scroll bar dragged to the
+    /// right, and nothing drawn there, so the three newest files looked lost.
+    @MainActor
+    func testListDrawsTheColumnsItIsScrolledTo() throws {
+        let temporary = try XCTUnwrap(ProcessInfo.processInfo.environment["TMPDIR"])
+        let root = URL(fileURLWithPath: temporary, isDirectory: true).resolvingSymlinksInPath()
+            .appendingPathComponent("RichFilesListScroll-\(UUID().uuidString)", isDirectory: true)
+        let folder = root.appendingPathComponent("Desktop", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let suite = "richfiles-list-scroll-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        defaults.set(Data(#"{"global":{"groupByType":false,"mode":"List","ascending":true,"foldersFirst":true,"column":"created","iconSize":112},"folders":{},"favorites":[],"showHidden":true}"#.utf8),
+                     forKey: "browser-preferences-v1")
+        let start = Date(timeIntervalSinceNow: -100_000)
+        func add(_ name: String, minute: Int) throws {
+            let file = folder.appendingPathComponent(name)
+            try Data("x".utf8).write(to: file)
+            try FileManager.default.setAttributes([.creationDate: start.addingTimeInterval(Double(minute) * 60)],
+                                                  ofItemAtPath: file.path)
+        }
+        let screenshots = (0..<190).map { "Screenshot 2026-11-15 at 10.35.\($0) AM.png" }
+        for (index, name) in screenshots.enumerated() { try add(name, minute: index) }
+
+        let workspace = WindowWorkspace(start: folder, defaults: defaults)
+        let model = workspace.primary
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let actions = BrowserActions(pasteboard: board,
+                                     recoveryURL: root.appendingPathComponent("Recovery.json"))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1190, height: 700),
+                              styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BrowserView(
+            model: model, workspace: workspace, side: .primary, windowSize: CGSize(width: 1190, height: 700),
+            actions: actions, shelfID: nil, acceptsKeyboard: { true }, sessionChanged: {}
+        ).modifier(BrowserAppearance(setsWindowAppearance: false)))
+        defer { window.close() }
+
+        func settle(_ what: String, until done: () -> Bool = { true }) throws {
+            let deadline = Date().addingTimeInterval(10)
+            // The model changes first and the rows are drawn after it, so the turns are counted from then.
+            var turns = 0
+            while turns < 40 {
+                window.layoutIfNeeded()
+                window.displayIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+                turns = done() ? turns + 1 : 0
+                if Date() > deadline { XCTFail("timed out: \(what)"); throw CancellationError() }
+            }
+        }
+        func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
+        func list() throws -> NSScrollView {
+            try XCTUnwrap(views(XCTUnwrap(window.contentView)).first { ($0 as? PaneScrollBridge.Bridge)?.horizontal == true }?.enclosingScrollView)
+        }
+        /// Every file whose place is in the visible part, by the layout, against the rows drawn there.
+        /// `last`: the file that must be drawn there, for a List scrolled to its end.
+        func check(_ moment: String, at last: String? = nil, file: StaticString = #filePath, line: UInt = #line) throws {
+            let clip = try list().contentView
+            let rows = max(1, Int((clip.bounds.height - 12) / 24))
+            let names = model.entries.map(\.name)
+            let layout = ListColumnLayout(names: names, rows: rows, measure: { NameWidths.measure($0, size: 16) })
+            var drawn = Set<String>()
+            var built = 0
+            for view in views(clip) where String(reflecting: type(of: view)).hasSuffix("RowHighlight.Highlight") {
+                guard let url = Mirror(reflecting: view).children.first(where: { $0.label == "url" })?.value as? URL else { continue }
+                built += 1
+                let place = view.convert(view.bounds, to: clip)
+                let index = try XCTUnwrap(names.firstIndex(of: url.lastPathComponent), "\(moment)", file: file, line: line)
+                XCTAssertEqual(place.minX, layout.starts[index / rows], accuracy: 1, "\(moment): column of \(names[index])", file: file, line: line)
+                XCTAssertEqual(((place.minY - 6) / 24).rounded(.down), CGFloat(index % rows), "\(moment): row of \(names[index])", file: file, line: line)
+                let overlap = place.intersection(clip.bounds)
+                if overlap.width > 0, overlap.height > 0 { drawn.insert(url.lastPathComponent) }
+            }
+            let expected = layout.columns(from: clip.bounds.minX, to: clip.bounds.maxX)
+                .flatMap { names[($0 * rows)..<min(($0 + 1) * rows, names.count)] }
+            XCTAssertEqual(Set(expected).subtracting(drawn).sorted(), [], "\(moment): files missing at their place", file: file, line: line)
+            if let last { XCTAssertTrue(drawn.contains(last), "\(moment): \(last) is not drawn", file: file, line: line) }
+            // Only the columns near the visible part have rows, so a large folder stays light.
+            XCTAssertLessThan(built, names.count * 3 / 5, "\(moment)", file: file, line: line)
+            XCTAssertEqual(clip.documentRect.width, (layout.starts.last ?? 0) + (layout.widths.last ?? 0) + ListColumnLayout.padding,
+                           accuracy: 1, "\(moment): the bar ends where the last column ends", file: file, line: line)
+        }
+        func scroll(to x: CGFloat) throws {
+            let view = try list()
+            view.contentView.scroll(to: NSPoint(x: x, y: view.contentView.bounds.minY))
+            view.reflectScrolledClipView(view.contentView)
+        }
+        func end() throws -> CGFloat { try list().contentView.documentRect.width - list().contentView.bounds.width }
+
+        try settle("open") { !model.busy && model.entries.count == 190 }
+        XCTAssertEqual(model.entries.map(\.name), screenshots)
+        try check("opened")
+        for x: CGFloat in [500, 1900, 3300] {
+            try scroll(to: x)
+            try settle("drag")
+            try check("dragged to \(x)")
+        }
+        try scroll(to: end())
+        try settle("end")
+        try check("dragged to the end", at: "Screenshot 2026-11-15 at 10.35.189 AM.png")
+
+        let downloads = ["RichGlance2v2.svg", "RichGlance2-icon.svg", "RichGlance2-icon.png"]
+        for (index, name) in downloads.enumerated() { try add(name, minute: 200 + index) }
+        let before = try list().contentView.bounds.minX
+        try settle("three files another app adds") { model.entries.count == 193 }
+        XCTAssertEqual(model.entries.map(\.name), screenshots + downloads, "the newest files are the last ones")
+        XCTAssertEqual(try list().contentView.bounds.minX, before, accuracy: 1, "new files keep the place")
+        try check("three files another app added")
+        XCTAssertTrue(workspace.perform(.refresh))
+        try settle("refresh") { !model.busy && model.entries.count == 193 }
+        XCTAssertEqual(try list().contentView.bounds.minX, before, accuracy: 1, "a reload keeps the place")
+        try check("reloaded with three new files")
+        try scroll(to: end())
+        try settle("new files")
+        try check("the new files at the end", at: "RichGlance2-icon.png")
+
+        model.setSort(FileSort(column: .name))
+        try settle("name") { !model.busy && model.entries.count == 193 }
+        XCTAssertEqual(Array(model.entries.map(\.name).prefix(3)), downloads.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+        try check("sorted by name")
+        model.setSort(FileSort(column: .created))
+        try settle("created") { !model.busy && model.entries.count == 193 }
+        try check("sorted by date created again")
+        try scroll(to: end())
+        try settle("end again")
+        let tab = model.currentTabID
+        model.newTab(root)
+        try settle("other tab") { !model.busy }
+        model.switchTab(tab)
+        try settle("tab") { !model.busy && model.entries.count == 193 }
+        try check("back from another tab", at: "RichGlance2-icon.png")
+        try scroll(to: 0)
+        try settle("start")
+        try check("dragged back to the start")
+    }
 }

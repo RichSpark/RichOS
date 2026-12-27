@@ -274,6 +274,8 @@ final class BrowserModel: ObservableObject {
     private var selectionPrefix = ""
     private var prefixTime: TimeInterval = 0
     private var prefixPending = false
+    private var folderWatch: FolderWatch?
+    private var rereadTask: Task<Void, Never>?
     private var volumeTask: Task<Void, Never>?
     private var volumeChanges: AnyCancellable?
     private var disconnectedMounts: Set<String> = []
@@ -316,6 +318,7 @@ final class BrowserModel: ObservableObject {
 
     deinit {
         scanTask?.cancel()
+        rereadTask?.cancel()
         navigationTask?.cancel()
         volumeTask?.cancel()
     }
@@ -871,6 +874,8 @@ final class BrowserModel: ObservableObject {
     private func load(restoring selection: [String: SelectionTarget] = [:]) {
         finishVisibleRows(.cancelled)
         scanTask?.cancel()
+        rereadTask?.cancel()
+        rereadTask = nil
         firstVisibleItem = nil
         let id = UUID()
         scanID = id
@@ -901,6 +906,10 @@ final class BrowserModel: ObservableObject {
         let filter = query ?? FileQuery()
         let contents = contentQuery
         scanTask = Task { [weak self] in
+            // Watched before it is read, so nothing that arrives while it is read is missed.
+            let watch = await FolderWatch.open(location) { self?.folderChanged() }
+            guard !Task.isCancelled, self?.scanID == id else { return }
+            self?.folderWatch = watch
             let updates = Self.scan(location, scope: scope, query: filter, content: contents, showHidden: hidden, sort: ordering)
             do {
                 for try await update in updates {
@@ -917,6 +926,44 @@ final class BrowserModel: ObservableObject {
                 self.finishTransferSelection(.unavailable)
             }
         }
+    }
+
+    /// Something was added to, removed from or renamed in the folder on screen, by any app (a download, a
+    /// screenshot). A folder that keeps changing is read again at most every 0.3 s, and never for more
+    /// than a fifth of the time.
+    private func folderChanged(after pause: Duration = .milliseconds(300)) {
+        guard rereadTask == nil, !searchActive else { return }
+        rereadTask = Task { [weak self] in
+            repeat {
+                try? await Task.sleep(for: pause)
+                if Task.isCancelled { return }
+            } while self?.busy == true || self?.openingFolder == true
+            await self?.reread()
+        }
+    }
+
+    /// Reads the folder again behind the rows on screen and replaces them at once, so the view keeps its
+    /// place and its selection. Refresh, which starts over, is `load`.
+    private func reread() async {
+        let id = scanID
+        let started = ContinuousClock.now
+        folderWatch?.changed = false
+        var latest: ListingUpdate?
+        do {
+            for try await update in Self.scan(folder, scope: .folder, query: FileQuery(), content: nil,
+                                              showHidden: showHidden, sort: sort) { latest = update }
+        } catch { latest = nil }
+        guard !Task.isCancelled, scanID == id else { return }
+        rereadTask = nil
+        if let latest, let report = latest.report, !busy, !openingFolder, !searchActive, latest.entries != entries {
+            entries = latest.entries
+            let listed = Set(entries.map(\.id))
+            if !selected.isSubset(of: listed) { setSelection(selected.intersection(listed)) }
+            scanReport = report
+            currentVolume = latest.volume
+            status = Self.summary(of: report, label: "items")
+        }
+        if folderWatch?.changed == true { folderChanged(after: max(.milliseconds(300), (ContinuousClock.now - started) * 4)) }
     }
 
     private func finishVisibleRows(_ outcome: RichFilesDiagnostics.Outcome, confirmed: Int = 0) {
@@ -959,11 +1006,15 @@ final class BrowserModel: ObservableObject {
         applyTypeSelection()
         let label = searchActive ? "results" : "items"
         if entries.isEmpty { finishVisibleRows(.complete) }
+        status = Self.summary(of: report, label: label)
+    }
+
+    private static func summary(of report: ScanReport, label: String) -> String {
         let unavailable = report.inaccessible == 0 ? "" : " · \(report.inaccessible) unavailable"
         let coverage = report.contentCoverage.map {
             " · \($0.searchedFiles) files read · \($0.skippedItems) items or folders unsearched"
         } ?? ""
-        status = "\(report.matched) \(label)\(coverage)\(unavailable)"
+        return "\(report.matched) \(label)\(coverage)\(unavailable)"
     }
 
     private func selectTransferArrivals() {
@@ -1199,4 +1250,35 @@ struct BrowserPreferences: Codable {
 
 private extension CGFloat {
     var nonZero: CGFloat? { self == 0 ? nil : self }
+}
+
+/// Says when an entry is added to, removed from or renamed in a folder: a kernel event on the open folder,
+/// so nothing polls and an unchanged folder costs nothing.
+@MainActor
+final class FolderWatch {
+    /// Set by each event; a reader clears it before it reads, to know whether it has to read again.
+    var changed = false
+    private let source: DispatchSourceFileSystemObject
+
+    /// Off the main thread, because opening a folder on a server that does not answer can block. Nil when the
+    /// folder cannot be opened; it is then shown as it was read, as before.
+    static func open(_ folder: URL, onChange: @escaping @MainActor () -> Void) async -> FolderWatch? {
+        let path = folder.path
+        let descriptor = await Task.detached(priority: .userInitiated) { Darwin.open(path, O_EVTONLY | O_CLOEXEC) }.value
+        return descriptor < 0 ? nil : FolderWatch(descriptor, onChange: onChange)
+    }
+
+    private init(_ descriptor: Int32, onChange: @escaping @MainActor () -> Void) {
+        source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: .write, queue: .main)
+        source.setCancelHandler { close(descriptor) }
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                self?.changed = true
+                onChange()
+            }
+        }
+        source.resume()
+    }
+
+    deinit { source.cancel() }
 }

@@ -1,0 +1,25 @@
+richfiles-list-scroll-walk.py at 6e8cb2aec, muted test VM: 22 of 22 checks passed
+before-*.jpg: the same fixture on c25411322 (main), before the change
+
+PASS app bundle signature verifies in the guest
+PASS fixture: Desktop 188 items or more, RichOS ideas 70 files: Desktop 189, RichOS ideas 70
+PASS the Desktop opened: {"rows": 66, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["RichOS ideas"], "last": ["f65 nnnnnnnnnnnnnnnnnnnnnnnnnnni.png"], "scroll bar": 0.0019206145966709346}
+PASS the scroll bar dragged half way: {"rows": 88, "columns": 4, "empty": [], "in order": true, "out of order": null, "first": ["f44 nnnnnnnnnnnnnnni.txt"], "last": [".DS_Store"], "scroll bar": 0.4994192799070848}
+PASS the scroll bar dragged to the end: {"rows": 57, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f131 nnnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["RichGlance Capture 2026-12-21 at 11.43.18 AM.png"], "scroll bar": 1.0}
+PASS Refresh at the end: {"rows": 57, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f131 nnnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["RichGlance Capture 2026-12-21 at 11.43.18 AM.png"], "scroll bar": 1.0}
+PASS the scroll bar dragged back to the start: {"rows": 66, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["RichOS ideas"], "last": ["f65 nnnnnnnnnnnnnnnnnnnnnnnnnnni.png"], "scroll bar": 0.0}
+PASS the wheel turned down 1: {"rows": 66, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["RichOS ideas"], "last": ["f65 nnnnnnnnnnnnnnnnnnnnnnnnnnni.png"], "scroll bar": 0.08002560819462227}
+PASS the wheel turned down 2: {"rows": 66, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["RichOS ideas"], "last": ["f65 nnnnnnnnnnnnnnnnnnnnnnnnnnni.png"], "scroll bar": 0.16005121638924455}
+PASS the wheel turned down 3: {"rows": 66, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f22 nn.txt"], "last": ["f87 nnnnnnnnnnnnnnnnnnnnnnnnnnnii.png"], "scroll bar": 0.24007682458386684}
+PASS the wheel turned to the end: {"rows": 57, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f131 nnnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["RichGlance Capture 2026-12-21 at 11.43.18 AM.png"], "scroll bar": 1.0}
+PASS the wheel turned back to the start: {"rows": 66, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["RichOS ideas"], "last": ["f65 nnnnnnnnnnnnnnnnnnnnnnnnnnni.png"], "scroll bar": 0.0}
+PASS clicks in the scroll bar's track to its end: {"rows": 57, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f131 nnnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["RichGlance Capture 2026-12-21 at 11.43.18 AM.png"], "scroll bar": 1.0}
+PASS a jump to the last file by typing its name: {"rows": 57, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f131 nnnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["RichGlance Capture 2026-12-21 at 11.43.18 AM.png"], "scroll bar": 0.9980793854033291}
+PASS three files added while the folder is open, at the end: {"rows": 60, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f131 nnnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["RichGlance2-icon.png"], "scroll bar": 1.0}
+PASS sorted by Name, at the end: {"rows": 60, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f131 nnnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["RichGlance2v2.svg"], "scroll bar": 1.0}
+PASS sorted by Date created again: {"rows": 60, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f131 nnnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["RichGlance2-icon.png"], "scroll bar": 1.0}
+PASS sorted by Date created again, at the end: {"rows": 60, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f131 nnnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["RichGlance2-icon.png"], "scroll bar": 1.0}
+PASS another tab and back, still at the end: {"rows": 60, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f131 nnnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["RichGlance2-icon.png"], "scroll bar": 1.0}
+PASS the window made smaller: {"rows": 48, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f128 nnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["f174 nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "scroll bar": 0.8061578490893322}
+PASS the smaller window at the end: {"rows": 48, "columns": 3, "empty": [], "in order": true, "out of order": null, "first": ["f143 nnnnnnnnnnnnnnnnnnnnnnnnnn.png"], "last": ["RichGlance2-icon.png"], "scroll bar": 1.0}
+PASS RichFiles is quit and its process is gone
