@@ -99,6 +99,7 @@ module.exports = [
   {"s": "Two places match. Which one did you mean?", "c": "ACTIONABLE", "why": "The numbered buttons resolve the ambiguity.", "control": ".vision-copy p button", "fixture": null},
   {"s":"Send shares your message and pictures with","c":"ACTIONABLE","why":"The composer shows the recipient before Send beside each staged picture’s preview and removal actions.","control":".vision-inspect","fixture":null},
   {"s":"couldn’t be previewed. Remove it and attach a fresh picture.","c":"ACTIONABLE","why":"The picture remains on this draft, with a button to remove it.","control":".attach-remove","fixture":null},
+  {"s":"Capture a window…","c":"CONTROL","why":"Opens the ordinary RichGlance picker after a press in the answer."},
   { s: "Since you were last here", c: "INFORMATIONAL", why: "Marks the first unread activity in the conversation." },
   { s: "Team · running", c: "INFORMATIONAL", why: "Reports confirmed assignment activity in the chat list." },
   { s: "This chat could not be found", c: "INFORMATIONAL", why: "Reports that the requested chat ceased to exist while its menu was open." },

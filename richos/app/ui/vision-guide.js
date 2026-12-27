@@ -351,9 +351,26 @@
     visible.observe(section);
   }
 
+  function requestCapture(lane) {
+    const button = node(lane, "vision-show", "button", "Capture a window…");
+    button.type = "button";
+    const note = node(lane, "vision-result");
+    note.setAttribute("role", "status");
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        await window.RichBridge.invoke("glance_capture_open", {});
+        note.textContent = "";
+      } catch {
+        note.textContent = "RichGlance could not open.";
+      } finally { button.disabled = false; }
+    };
+  }
+
   function offer(lane, stream, user) {
     const spec = offered(stream);
     if (!spec) return;
+    if (spec.panel === "request") return requestCapture(lane);
     if (spec.panel === "capture") return capture(lane, spec, user);
     const show = node(lane, "vision-show", "button", "Show me");
     show.type = "button";

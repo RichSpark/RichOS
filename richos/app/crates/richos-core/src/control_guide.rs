@@ -62,9 +62,9 @@ pub(crate) fn offer(arguments: Value) -> Result<Value, String> {
 pub(crate) fn mark_tool() -> Value {
     json!({
         "name":MARK,
-        "description":"Point at an exact visible phrase in the one screenshot attached to this request. The Mac checks the words on the sent copy and marks matching lines. No screen access, input, opening or editing.",
-        "inputSchema":{"type":"object","additionalProperties":false,"required":["line"],
-            "properties":{"line":{"type":"string","minLength":2,"maxLength":160}}},
+        "description":"Use request=true to offer a RichGlance capture button. Otherwise use line to point at an exact visible phrase in the one screenshot attached to this request. The Mac checks the words on the sent copy and marks matching lines. No screen access, input, opening or editing.",
+        "inputSchema":{"type":"object","additionalProperties":false,"oneOf":[{"required":["line"]},{"required":["request"]}],
+            "properties":{"request":{"type":"boolean","const":true},"line":{"type":"string","minLength":2,"maxLength":160}}},
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
     })
 }
@@ -74,6 +74,7 @@ pub(crate) fn mark_tool() -> Value {
 struct Mark { line: String }
 
 pub(crate) fn mark(arguments: Value) -> Result<Value,String> {
+    if arguments == json!({"request":true}) {return Ok(arguments)}
     let m:Mark = serde_json::from_value(arguments).map_err(|_|"Supply just the visible words.")?;
     if m.line.trim()!=m.line || !(2..=160).contains(&m.line.chars().count()) || m.line.chars().any(char::is_control) {
         return Err("Choose one short phrase visible on the capture.".into());
@@ -83,6 +84,9 @@ pub(crate) fn mark(arguments: Value) -> Result<Value,String> {
 
 pub(crate) fn mark_target(payload:&Value)->Option<Target>{
     let m=mark(serde_json::from_str(result_text(payload)?).ok()?).ok()?;
+    if m["request"]==true {
+        return Some(Target{id:"request-capture".into(),panel:"request".into(),selector:String::new(),line:None});
+    }
     Some(Target{id:"capture".into(),panel:"capture".into(),selector:String::new(),
         line:Some(m["line"].as_str()?.to_owned())})
 }
@@ -146,7 +150,10 @@ mod mark_tests {
     use super::*;
     #[test]
     fn mark_accepts_only_one_short_phrase_never_a_selector_or_input() {
-        for body in [json!({"line":"Terms","click":true}),json!({"selector":"#password"}),
+        let request=mark(json!({"request":true})).unwrap();
+        let payload=json!({"block":{"type":"tool_result","content":request.to_string()}});
+        assert_eq!(mark_target(&payload).unwrap().panel,"request");
+        for body in [json!({"request":false}),json!({"request":true,"line":"Terms"}),json!({"line":"Terms","click":true}),json!({"selector":"#password"}),
             json!({"line":"Terms\nPay"}),json!({"line":""}),json!({"line":" ".repeat(200)})] {
             assert!(mark(body).is_err());
         }
