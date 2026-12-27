@@ -98,25 +98,38 @@ static CGRect amountLine(CIImage *image, CGPoint center, NSString *amount, CGFlo
     return seen;
 }
 
-static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGPoint at, NSString *amount) {
-    if (!amount.length || !before || !after || before.pixelsWide != after.pixelsWide ||
-        before.pixelsHigh != after.pixelsHigh) return NO;
-    // Bound work on large selections without changing display geometry.
-    CGRect area = CGRectIntersection(CGRectMake(0,0,after.pixelsWide,after.pixelsHigh),
-        CGRectMake(at.x-400,at.y-240,800,480));
-    if (CGRectIsEmpty(area)) return NO;
+static CGRect printedLine(NSBitmapImageRep *after, CGPoint at, NSString *amount, CGRect area, CGFloat scale) {
     CGImageRef part = CGImageCreateWithImageInRect(after.CGImage,area);
-    if (!part) return NO;
+    if (!part) return CGRectZero;
     CIImage *image = [CIImage imageWithCGImage:part];
     CGImageRelease(part);
     CGPoint center = CGPointMake(at.x-area.origin.x,CGRectGetMaxY(area)-at.y);
-    CGRect a = amountLine(image,center,amount,2);
-    if (CGRectIsEmpty(a)) return NO;
-    CGRect b = amountLine(image,center,amount,3);
+    CGRect a = amountLine(image,center,amount,scale);
+    if (CGRectIsEmpty(a)) return CGRectZero;
+    CGRect b = amountLine(image,center,amount,scale+1);
     CGRect matched = CGRectIntersection(a,b);
-    if (CGRectIsEmpty(matched)) return NO;
+    if (CGRectIsEmpty(matched)) return CGRectZero;
     matched.origin.x += area.origin.x;
     matched.origin.y = CGRectGetMaxY(area)-CGRectGetMaxY(matched);
+    return matched;
+}
+
+static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGPoint at, NSString *amount) {
+    if (!amount.length || !before || !after || before.pixelsWide != after.pixelsWide ||
+        before.pixelsHigh != after.pixelsHigh) return NO;
+    // Read small text in a narrow strip first. A neighboring axis or
+    // legend can be joined to the digits by OCR. If the line is unclear,
+    // use the wider chart context. Each view must agree at two scales.
+    CGRect bounds = CGRectMake(0,0,after.pixelsWide,after.pixelsHigh);
+    CGRect strip = CGRectIntersection(bounds,CGRectMake(at.x-400,at.y-64,800,128));
+    CGRect matched = printedLine(after,at,amount,strip,3);
+    if (CGRectIsEmpty(matched)) {
+        CGFloat x = MAX(0,MIN(at.x-400,after.pixelsWide-800));
+        CGFloat y = MAX(0,MIN(at.y-240,after.pixelsHigh-480));
+        CGRect chart = CGRectIntersection(bounds,CGRectMake(x,y,800,480));
+        matched = printedLine(after,at,amount,chart,2);
+    }
+    if (CGRectIsEmpty(matched)) return NO;
     // A label or axis tick that was already there isn't a tooltip.
     CGImageRef old = CGImageCreateWithImageInRect(before.CGImage,CGRectIntegral(matched));
     CGImageRef now = CGImageCreateWithImageInRect(after.CGImage,CGRectIntegral(matched));
