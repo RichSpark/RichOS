@@ -1,0 +1,158 @@
+#import "Control.h"
+#import <ApplicationServices/ApplicationServices.h>
+#import <stdatomic.h>
+
+// One foreground owner. The tap consumes Escape while the operation is
+// active. Other physical input passes through and revokes foreground use.
+typedef enum { Waiting, Armed, Sent, Delivered, Released, Stopped } Phase;
+
+@implementation RVControl {
+    CFMachPortRef _tap;
+    CFRunLoopSourceRef _source;
+    atomic_int _phase;
+    int64_t _tag;
+    _Atomic(double) _until;
+    BOOL _escapeDown;
+}
+static RVControl *owner;
+
+static double clockNow(void) { return NSProcessInfo.processInfo.systemUptime; }
+
+- (void)stop { atomic_store(&_phase, Stopped); }
+- (void)revoke:(NSNotification *)note { (void)note; [self stop]; }
+
+static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
+    (void)proxy;
+    RVControl *control = (__bridge RVControl *)info;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        [control stop];
+        return event;
+    }
+    if (type == kCGEventMouseMoved &&
+        CGEventGetIntegerValueField(event, kCGEventSourceUserData) == control->_tag) {
+        int expected = Sent;
+        if (clockNow() > control->_until ||
+            !atomic_compare_exchange_strong(&control->_phase, &expected, Delivered)) {
+            [control stop];
+            return NULL;
+        }
+        return event;
+    }
+    int phase = atomic_load(&control->_phase);
+    if ((type == kCGEventKeyDown || type == kCGEventKeyUp) &&
+        CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) == 53) {
+        if (control->_escapeDown || (type == kCGEventKeyDown && phase != Stopped)) {
+            control->_escapeDown = type == kCGEventKeyDown;
+            [control stop];
+            return NULL;
+        }
+    }
+    if (phase == Armed || phase == Sent || phase == Delivered) [control stop];
+    return event;
+}
+
++ (instancetype)begin {
+    if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess() || !CGPreflightScreenCaptureAccess()) return nil;
+    @synchronized (RVControl.class) {
+        if (owner) return nil;
+        RVControl *value = [RVControl new];
+        atomic_init(&value->_phase, Waiting);
+        do { arc4random_buf(&value->_tag, sizeof(value->_tag)); } while (!value->_tag);
+        CGEventMask mask = 0;
+        for (NSNumber *type in @[@(kCGEventKeyDown), @(kCGEventKeyUp), @(kCGEventFlagsChanged),
+            @(kCGEventMouseMoved), @(kCGEventScrollWheel), @(kCGEventLeftMouseDown), @(kCGEventRightMouseDown),
+            @(kCGEventOtherMouseDown), @(kCGEventLeftMouseDragged), @(kCGEventRightMouseDragged),
+            @(kCGEventOtherMouseDragged)]) mask |= CGEventMaskBit(type.unsignedIntValue);
+        value->_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+                                       mask, intercept, (__bridge void *)value);
+        if (!value->_tap) return nil;
+        value->_source = CFMachPortCreateRunLoopSource(NULL, value->_tap, 0);
+        if (!value->_source) {
+            CFMachPortInvalidate(value->_tap);
+            CFRelease(value->_tap);
+            value->_tap = NULL;
+            return nil;
+        }
+        owner = value;
+        NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+        for (NSString *name in @[NSWorkspaceWillSleepNotification, NSWorkspaceScreensDidSleepNotification,
+                                NSWorkspaceSessionDidResignActiveNotification]) {
+            [workspace addObserver:value selector:@selector(revoke:) name:name object:nil];
+        }
+        [NSDistributedNotificationCenter.defaultCenter addObserver:value selector:@selector(revoke:)
+            name:@"com.apple.screenIsLocked" object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:value selector:@selector(revoke:)
+            name:NSApplicationDidChangeScreenParametersNotification object:nil];
+        CFRunLoopAddSource(CFRunLoopGetMain(), value->_source, kCFRunLoopCommonModes);
+        CGEventTapEnable(value->_tap, true);
+        if (![value live]) { [value finish]; return nil; }
+        return value;
+    }
+}
+
+- (BOOL)live {
+    if (atomic_load(&_phase) == Stopped) return NO;
+    if (!CGEventTapIsEnabled(_tap) || !AXIsProcessTrusted() ||
+        !CGPreflightPostEventAccess() || !CGPreflightScreenCaptureAccess()) [self stop];
+    return atomic_load(&_phase) != Stopped;
+}
+
+- (BOOL)allowOnce {
+    int expected = Waiting;
+    double until = clockNow() + 2;
+    if (![self live] || !atomic_compare_exchange_strong(&_phase, &expected, Armed)) return NO;
+    _until = until;
+    return YES;
+}
+
+- (BOOL)hover:(CGPoint)point inRegion:(CGRect)region {
+    if (![self live] || !isfinite(point.x) || !isfinite(point.y) ||
+        !CGRectContainsPoint(CGRectInset(region, 1, 1), point) ||
+        CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) ||
+        CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight) ||
+        CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonCenter)) {
+        [self stop]; return NO;
+    }
+    CGEventRef event = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, point, kCGMouseButtonLeft);
+    if (!event) { [self stop]; return NO; }
+    CGEventSetIntegerValueField(event, kCGEventSourceUserData, _tag);
+    int expected = Armed;
+    if (NSThread.isMainThread || clockNow() > _until || !atomic_compare_exchange_strong(&_phase, &expected, Sent)) {
+        CFRelease(event); [self stop]; return NO;
+    } else {
+        CGEventPost(kCGHIDEventTap, event);
+    }
+    CFRelease(event);
+    // Only the tap can confirm delivery. Do not post another event after a lost response.
+    while (atomic_load(&_phase) == Sent && clockNow() <= _until) usleep(2000);
+    if (atomic_load(&_phase) != Delivered) { [self stop]; return NO; }
+    return YES;
+}
+
+- (BOOL)releasePointer {
+    int expected = Delivered;
+    return [self live] && atomic_compare_exchange_strong(&_phase, &expected, Released);
+}
+
+- (void)finish {
+    [self stop];
+    // Keep the callback context alive until the main run loop has detached the tap.
+    void (^detach)(void) = ^{
+        @synchronized (RVControl.class) {
+            if (owner != self) return;
+            [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+            [NSNotificationCenter.defaultCenter removeObserver:self];
+            [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), self->_source, kCFRunLoopCommonModes);
+            CFMachPortInvalidate(self->_tap);
+            owner = nil;
+        }
+    };
+    if (NSThread.isMainThread) detach();
+    else dispatch_async(dispatch_get_main_queue(), detach);
+}
+- (void)dealloc {
+    if (_source) CFRelease(_source);
+    if (_tap) CFRelease(_tap);
+}
+@end

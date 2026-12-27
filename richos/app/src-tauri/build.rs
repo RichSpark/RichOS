@@ -60,6 +60,11 @@ fn main() {
             .file("../native/notifications/chat.m")
             .flag("-fobjc-arc")
             .compile("richos_chat_notifications");
+        println!("cargo::rerun-if-changed=../native/vision");
+        cc::Build::new()
+            .files(["../native/vision/Control.m", "../native/vision/Draft.m"])
+            .flag("-fobjc-arc")
+            .compile("richvision");
         println!("cargo::rerun-if-changed=../native/calendar/events.m");
         cc::Build::new()
             .file("../native/calendar/events.m")

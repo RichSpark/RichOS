@@ -1,0 +1,20 @@
+#import <AppKit/AppKit.h>
+
+// Owned by the native chart operation. Never exported to a web view or MCP.
+// The host checks the job and the exact browser target before every effect.
+@interface RVControl : NSObject
++ (instancetype)begin;
+- (BOOL)live;
+- (BOOL)allowOnce;
+- (BOOL)hover:(CGPoint)point inRegion:(CGRect)region;
+- (BOOL)releasePointer;
+- (void)stop;
+- (void)finish;
+@end
+
+// Hold this exact TextEdit instance across the review. No Activate, typing,
+// pasteboard, modal dismissal or file operation. Never retry a menu press.
+@interface RVDraft : NSObject
++ (instancetype)prepare;
+- (BOOL)write:(NSString *)contents whileCurrent:(BOOL (^)(void))current;
+@end
