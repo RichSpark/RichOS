@@ -86,7 +86,13 @@ static void style(NSView *view, CGFloat radius, NSColor *fill, NSColor *border, 
         for (NSArray *pair in _rows) {
             NSStackView *row = stack(YES,12);
             [row addArrangedSubview:label(pair[0],100,muted,16,NO)];
-            [row addArrangedSubview:label(pair[1],width-112-(beside ? 206 : 0),ink,16,NO)];
+            NSTextField *value = label(pair[1],width-112-(beside ? 206 : 0),ink,16,NO);
+            if ([pair[0] isEqual:@"Request"]) {
+                value.maximumNumberOfLines = 3;
+                value.cell.truncatesLastVisibleLine = YES;
+                value.toolTip = pair[1];
+            }
+            [row addArrangedSubview:value];
             [rows addArrangedSubview:row];
         }
         if (_rows.count) [body addArrangedSubview:rows];

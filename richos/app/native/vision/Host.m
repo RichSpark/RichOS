@@ -151,7 +151,7 @@ char *rv_select(void *ctx, RVLive live, void *caller) {
             RVCard *card = job.panel.content;
             card.kicker = @"needs a chart";
             card.foot = first ? @"macOS may ask to bypass its private window picker. RichOS needs direct access to preview the area you choose and read its tooltip. You can decline and send a cropped picture instead." :
-                @"Only the selected chart goes to Anthropic after you press Send.";
+                @"macOS may ask again for screen access. You can decline and send a cropped picture instead.";
             NSInteger response = [job.panel ask:@"Choose the chart" text:
                 @"Bring Safari or Chrome to the front. Choose Select area, then drag around the chart, including its labels and where the tooltip will appear. Leave private details out."
                 preview:nil buttons:@[@"Select area",@"Cancel"] while:check];

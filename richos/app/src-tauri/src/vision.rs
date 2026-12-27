@@ -302,7 +302,7 @@ fn run(
         drop(send.send(prepare()));
     });
     let crop:Crop=checked(&current,|c,p|take(unsafe {rv_select(native.0,c,p)}))
-        .ok_or("No chart shared. Bring a secure Safari or Chrome page forward and select just the chart and its labels.")?;
+        .ok_or("No chart shared. If macOS asked for screen access, check that choice first. Try the chart again on a secure page in Safari or Chrome. You can also send a cropped picture.")?;
     let root = state.data_dir.join("engine-state");
     let started = std::time::Instant::now();
     let (provider, bin, profile) = loop {
