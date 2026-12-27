@@ -64,113 +64,76 @@ static NSArray<RVLine *> *lines(CIImage *image, CGFloat scale) {
     return read.results;
 }
 
-static NSString *words(RVLine *line) {
-    NSString *value = [line topCandidates:1].firstObject.string;
-    // A colored legend key can appear as a leading bullet on one frame.
-    if ([value hasPrefix:@"•"] || [value hasPrefix:@"●"] || [value hasPrefix:@"▪"])
-        return [[value substringFromIndex:1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-    return value;
-}
-
-static BOOL confirmed(CIImage *image, RVLine *line) {
-    if ([line topCandidates:1].firstObject.confidence >= 0.8) return YES;
-    // Require a confident, identical read of the line in isolation. Do
-    // not silently substitute the second result if even one digit differs.
-    CGRect box = VNImageRectForNormalizedRect(line.boundingBox,image.extent.size.width,image.extent.size.height);
-    // Try a small border at the original magnification first. Tight
-    // crops can clip a glyph. A confident disagreement is terminal.
-    for (int pass = 0; pass < 3; pass++) {
-        int pad = pass == 2 ? 1 : pass + 2;
-        CGRect crop = CGRectIntersection(image.extent,CGRectIntegral(CGRectInset(box,-pad,-pad)));
-        if (CGRectIsEmpty(crop) || crop.size.width * crop.size.height > 150000) return NO;
-        CIImage *part = [[image imageByCroppingToRect:crop]
-            imageByApplyingTransform:CGAffineTransformMakeTranslation(-crop.origin.x,-crop.origin.y)];
-        NSArray<RVLine *> *check = lines(part,pass == 2 ? 3 : 2);
-        if (check.count == 1 && [check.firstObject topCandidates:1].firstObject.confidence >= 0.8)
-            return [words(check.firstObject) isEqual:words(line)];
+// A model reading can identify a line. It cannot supply digits missing
+// from the pixels. Check the same new tooltip line at two magnifications.
+static CGRect amountLine(CIImage *image, CGPoint center, NSString *amount, CGFloat scale) {
+    CGRect seen = CGRectZero;
+    for (RVLine *line in lines(image,scale)) {
+        CGRect rect = VNImageRectForNormalizedRect(line.boundingBox,image.extent.size.width,image.extent.size.height);
+        if (!CGRectContainsPoint(CGRectInset(rect,-4,-2),center)) continue;
+        VNRecognizedText *candidate = [line topCandidates:1].firstObject;
+        NSString *text = candidate.string;
+        if (candidate.confidence < .5 || ![text hasSuffix:amount]) continue;
+        // Never confirm "123" inside "1,123", "-123", "$123" or "12 123".
+        NSUInteger start = text.length - amount.length;
+        if (start) {
+            NSString *prefix = [text substringToIndex:start];
+            NSCharacterSet *space = NSCharacterSet.whitespaceCharacterSet;
+            unichar last = [prefix characterAtIndex:start-1];
+            if (![space characterIsMember:last] && last != ':') continue;
+            NSString *lead = [prefix stringByTrimmingCharactersInSet:space];
+            if (lead.length && [@"0123456789.,-−+$€£¥₹" containsString:[lead substringFromIndex:lead.length-1]]) continue;
+        }
+        if (!CGRectIsEmpty(seen)) return CGRectZero;
+        seen = rect;
     }
-    return NO;
+    return seen;
 }
 
-static NSData *labelPixels(NSBitmapImageRep *image, CGRect rect) {
-    if (!image) return nil;
-    rect.origin.y = 1 - CGRectGetMaxY(rect);
-    CGRect bounds = CGRectIntegral(VNImageRectForNormalizedRect(rect,image.pixelsWide,image.pixelsHigh));
-    CGImageRef part = CGImageCreateWithImageInRect(image.CGImage,bounds);
-    if (!part) return nil;
-    NSData *data = pixels([[NSBitmapImageRep alloc] initWithCGImage:part]);
+static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGPoint at, NSString *amount) {
+    if (!amount.length || !before || !after || before.pixelsWide != after.pixelsWide ||
+        before.pixelsHigh != after.pixelsHigh) return NO;
+    // Bound work on large selections without changing display geometry.
+    CGRect area = CGRectIntersection(CGRectMake(0,0,after.pixelsWide,after.pixelsHigh),
+        CGRectMake(at.x-400,at.y-240,800,480));
+    if (CGRectIsEmpty(area)) return NO;
+    CGImageRef part = CGImageCreateWithImageInRect(after.CGImage,area);
+    if (!part) return NO;
+    CIImage *image = [CIImage imageWithCGImage:part];
     CGImageRelease(part);
-    return data;
-}
-
-static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *> * __strong *baseline,
-                                       NSBitmapImageRep *original) {
-    if (!bitmap) return nil;
-    CIImage *image = [CIImage imageWithCGImage:bitmap.CGImage];
-    NSArray<RVLine *> *found = lines(image,bitmap.pixelsWide * bitmap.pixelsHigh <= 1500000 ? 2 : 1);
-    if (!found.count || found.count > 512) return nil;
-    NSMutableArray<NSString *> *result = [NSMutableArray array];
-    if (!*baseline) {
-        for (RVLine *line in found) {
-            if (!words(line).length) return nil;
-            [result addObject:words(line)];
-        }
-        *baseline = found;
-        return result;
+    CGPoint center = CGPointMake(at.x-area.origin.x,CGRectGetMaxY(area)-at.y);
+    CGRect a = amountLine(image,center,amount,2);
+    if (CGRectIsEmpty(a)) return NO;
+    CGRect b = amountLine(image,center,amount,3);
+    CGRect matched = CGRectIntersection(a,b);
+    if (CGRectIsEmpty(matched)) return NO;
+    matched.origin.x += area.origin.x;
+    matched.origin.y = CGRectGetMaxY(area)-CGRectGetMaxY(matched);
+    // A label or axis tick that was already there isn't a tooltip.
+    CGImageRef old = CGImageCreateWithImageInRect(before.CGImage,CGRectIntegral(matched));
+    CGImageRef now = CGImageCreateWithImageInRect(after.CGImage,CGRectIntegral(matched));
+    if (!old || !now) {
+        if (old) CGImageRelease(old);
+        if (now) CGImageRelease(now);
+        return NO;
     }
-    // Match the actual axis label to its old position. Otherwise we
-    // could remove the tooltip's copy of the period instead of the axis.
-    NSMutableArray<RVLine *> *extra = [found mutableCopy];
-    for (RVLine *old in *baseline) {
-        NSUInteger index = [extra indexOfObjectPassingTest:^BOOL(RVLine *now, NSUInteger i, BOOL *stop) {
-            (void)i; (void)stop;
-            if (!CGRectIntersectsRect(old.boundingBox,now.boundingBox)) return NO;
-            if ([words(old) isEqual:words(now)]) return YES;
-            // Changing context can change OCR on an unchanged axis. Only
-            // retain its prior spelling if the pixels prove it is identical.
-            CGRect both = CGRectUnion(old.boundingBox,now.boundingBox);
-            return [labelPixels(original,both) isEqual:labelPixels(bitmap,both)];
-        }];
-        if (index == NSNotFound) return nil;
-        [result addObject:words(old)];
-        [extra removeObjectAtIndex:index];
+    NSData *prior = pixels([[NSBitmapImageRep alloc] initWithCGImage:old]);
+    NSData *next = pixels([[NSBitmapImageRep alloc] initWithCGImage:now]);
+    CGImageRelease(now);
+    CIImage *base = [CIImage imageWithCGImage:old];
+    CGImageRelease(old);
+    if (!prior || !next || [prior isEqual:next]) return NO;
+    for (RVLine *line in lines(base,3)) {
+        if ([[line topCandidates:1].firstObject.string containsString:amount]) return NO;
     }
-    if (!extra.count || extra.count > 5) return nil;
-    // Vision can list an entire column before the next. Join cells
-    // only on a common baseline, never by array position.
-    while (extra.count) {
-        RVLine *top = extra.firstObject;
-        for (RVLine *line in extra)
-            if (CGRectGetMidY(line.boundingBox)>CGRectGetMidY(top.boundingBox)) top = line;
-        CGRect row = top.boundingBox;
-        NSMutableArray<RVLine *> *cells = [NSMutableArray array];
-        for (RVLine *line in extra) {
-            CGRect rect = line.boundingBox;
-            CGFloat gap = fabs(CGRectGetMidY(rect)-CGRectGetMidY(row));
-            if (gap <= MIN(row.size.height,rect.size.height)/3) [cells addObject:line];
-            else if (gap < MAX(row.size.height,rect.size.height)*2/3) return nil;
-        }
-        [cells sortUsingComparator:^NSComparisonResult(RVLine *a, RVLine *b) {
-            return [@(a.boundingBox.origin.x) compare:@(b.boundingBox.origin.x)];
-        }];
-        NSMutableArray *parts = [NSMutableArray array];
-        CGFloat edge = 0;
-        for (RVLine *line in cells) {
-            if (line.boundingBox.origin.x < edge || !words(line).length || !confirmed(image,line)) return nil;
-            [parts addObject:words(line)];
-            edge = CGRectGetMaxX(line.boundingBox);
-        }
-        [result addObject:[parts componentsJoinedByString:@" "]];
-        [extra removeObjectsInArray:cells];
-    }
-    return result;
+    return YES;
 }
 
 @implementation RVChart {
     BOOL (^_current)(void);
     NSBitmapImageRep *_selection;
-    NSArray<NSString *> *_labels;
-    NSArray<RVLine *> *_baseline;
+    NSBitmapImageRep *_sample;
+    CGWindowID _cue;
     SCWindow *_source;
     SCDisplay *_display;
     CGRect _region;
@@ -226,12 +189,6 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *
     return current && [current isEqual:pixels(_selection)] && _current();
 }
 
-- (NSArray<NSString *> *)labels {
-    if (!_current()) return nil;
-    if (!_labels) _labels = recognize(_selection,&_baseline,nil);
-    return _labels;
-}
-
 - (BOOL)foreground:(CGPoint)point {
     if (_browser.terminated || ![_browser isEqual:NSWorkspace.sharedWorkspace.frontmostApplication]) return NO;
     AXUIElementRef system = AXUIElementCreateSystemWide(), hit = NULL;
@@ -259,9 +216,10 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *
                        after:(NSData *)before {
     if (!_current() || !control.live || ![self foreground:point]) return nil;
     SCShareableContent *list = sources();
-    SCWindow *window = nil;
+    SCWindow *window = nil, *cue = nil;
     SCDisplay *display = nil;
     for (SCWindow *candidate in list.windows) {
+        if (_cue && candidate.windowID == _cue && candidate.owningApplication.processID == getpid()) cue = candidate;
         if (candidate.windowID == _source.windowID && candidate.owningApplication.processID == _browser.processIdentifier
             && CGRectEqualToRect(candidate.frame,_source.frame)) window = candidate;
     }
@@ -291,30 +249,33 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *bitmap, NSArray<RVLine *
             last = next;
         }
     }
-    SCContentFilter *screen = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+    // Only the passive cue with our exact PID and window ID may be
+    // omitted from the occlusion check. Never exclude a whole app.
+    SCContentFilter *screen = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:cue ? @[cue] : @[]];
     CGRect local = CGRectOffset(_region,-display.frame.origin.x,-display.frame.origin.y);
     NSData *shown = pixels(capture(screen,local,NO));
     if (!shown || ![shown isEqual:pixels(image)] || !control.live || !_current()) return nil;
     return [self foreground:point] ? image : nil;
 }
 
-- (NSArray<NSString *> *)readAt:(CGPoint)pixel using:(RVControl *)control sampled:(void (^)(CGPoint))sampled {
+- (NSData *)readAt:(CGPoint)pixel using:(RVControl *)control pointing:(CGWindowID (^)(CGPoint))pointing {
     CGPoint point = CGPointMake(_region.origin.x+pixel.x, _region.origin.y+pixel.y);
-    if (!_labels || !CGRectContainsPoint(_region, point)) return nil;
+    if (_sample || !CGRectContainsPoint(_region, point)) return nil;
     NSData *before = pixels([self visible:point control:control after:nil]);
     if (!before || ![before isEqual:pixels(_selection)] || !_current() ||
         ![control hover:point inRegion:_region]) return nil;
     double start = NSProcessInfo.processInfo.systemUptime;
+    _cue = pointing(point);
     NSBitmapImageRep *tip = [self visible:point control:control after:before];
     BOOL released = tip && [control releasePointer];
     fprintf(stderr,"[richvision] hover delivered once, sample %s after %.3fs\n",
         released ? "ready" : "unavailable",NSProcessInfo.processInfo.systemUptime-start);
     if (!released) return nil;
-    // No overlay can enter the selected pixels or block the hit test.
-    // The pointer is free already, even if recognition takes time.
-    sampled(point);
-    NSArray *labels = recognize(tip,&_baseline,_selection);
-    if (!labels) fprintf(stderr,"[richvision] tooltip recognition inconclusive\n");
-    return control.live && _current() ? labels : nil;
+    _sample = tip;
+    return [_sample representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
+
+- (BOOL)confirm:(NSString *)amount at:(CGPoint)point {
+    return _current() && confirmAmount(_selection,_sample,point,amount) && _current();
 }
 @end

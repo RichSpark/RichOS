@@ -442,7 +442,8 @@
     if (task.running) {
       const phase = {
         pointer:["has your pointer","Reading the chart. Move the mouse to take it back."],
-        writing:["let go","Your pointer is yours again. I’m checking the new TextEdit draft."],
+        checking:["let go","Your pointer is yours again. I’m checking the tooltip."],
+        writing:["let go","I’m checking the new TextEdit draft."],
         filling:["is filling two fields","I’ll check each value before going on."]
       }[task.phase] || ["is preparing", form ? "Choose the record and review both fields." : "Choose the chart and review what goes to Anthropic."];
       const box = card(result, "", phase[0]);

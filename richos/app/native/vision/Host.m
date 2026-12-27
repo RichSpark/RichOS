@@ -146,7 +146,7 @@ char *rv_select(void *ctx, RVLive live, void *caller) {
             // The selected chart always goes to the native Anthropic
             // locator. A different recipient or terms must use a new key.
             NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
-            NSString *terms = @"RichVision.chart.Anthropic.v1";
+            NSString *terms = @"RichVision.chart.Anthropic.v2";
             BOOL first = ![prefs boolForKey:terms];
             RVCard *card = job.panel.content;
             card.kicker = @"needs a chart";
@@ -164,10 +164,10 @@ char *rv_select(void *ctx, RVLive live, void *caller) {
             if (!data || data.length > 4500000 || !check()) return NULL;
             card.kicker = @"ready to share";
             card.rows = @[@[@"Company",card.company],@[@"Where",source(job)],@[@"Request",job.task],@[@"Goes to",@"Anthropic"]];
-            card.foot = @"The tooltip stays on this Mac. Nothing moves until you allow it.";
+            card.foot = @"Only if you choose Allow once, I’ll share the same area with its tooltip. Nothing else on the page goes to Anthropic.";
             NSString *message = first ?
-                @"Only the selected chart and your request go to Anthropic. They and the result can remain in provider records and the Mac session transcript. No other windows or tabs are shared." :
-                @"Only this chart and your request go to Anthropic.";
+                @"Your request and the selected chart go to Anthropic. The pictures, text and result can remain in provider records and the Mac session transcript. No other windows or tabs are shared." :
+                @"This chart and your request go to Anthropic.";
             response = [job.panel ask:@"Share this chart?" text:message preview:data
                   buttons:@[@"Send",@"Cancel"] while:check];
             if (response != 1 || !check() || ![job.chart matchesPreview] || !check()) return NULL;
@@ -177,13 +177,6 @@ char *rv_select(void *ctx, RVLive live, void *caller) {
                 @"site":job.target.site, @"width":@(job.panel.region.size.width),
                 @"height":@(job.panel.region.size.height)});
         }
-        return NULL;
-    }
-}
-
-char *rv_labels(void *ctx) {
-    @autoreleasepool {
-        if (@available(macOS 14.0,*)) return json([(__bridge RVWork *)ctx chart].labels);
         return NULL;
     }
 }
@@ -200,9 +193,9 @@ int rv_review(void *ctx, const char *subject, RVLive live, void *caller) {
             NSString *chart = [NSString stringWithUTF8String:subject];
             card.rows = @[@[@"Company",card.company],@[@"Where",source(job)],@[@"Chart",chart],
                 @[@"Can change",@"Only the selected chart when the tooltip appears"],
-                @[@"Goes to",@"Anthropic · chart only"],@[@"Result",@"One new, unsaved TextEdit document"]];
+                @[@"Goes to",@"Anthropic · this chart and its tooltip"],@[@"Result",@"One new, unsaved TextEdit document"]];
             card.foot = @"One hover. No click or typing in the browser. Move the mouse to take it back. Esc interrupts. Press twice within one second to stop everything.";
-            NSInteger decision = [job.panel ask:@"I need your pointer now to read the tooltip and put the total and source in a new TextEdit draft." text:@""
+            NSInteger decision = [job.panel ask:@"I need your pointer now. I’ll share just this chart and its tooltip with Anthropic and put the result in one new, unsaved TextEdit document." text:@""
                 preview:job.chart.png buttons:@[@"Allow once",@"Change",@"Cancel"] while:check];
             return (int)decision;
         }
@@ -216,14 +209,36 @@ char *rv_read(void *ctx, uint32_t x, uint32_t y, RVLive live, void *caller) {
             RVWork *job = (__bridge RVWork *)ctx;
             [job.panel progress:@"Rich has your pointer" text:[source(job) stringByAppendingString:@" · Esc to interrupt"]];
             if (!live(caller) || !job.control.live) return NULL;
-            NSArray *lines = [job.chart readAt:CGPointMake(x,y) using:job.control sampled:^(CGPoint point) {
-                [job.panel pointAt:CGRectMake(point.x-7,point.y-7,14,14)];
-                [job.panel progress:@"Checking the total" text:@"Pointer released · Esc to interrupt"];
+            NSData *data = [job.chart readAt:CGPointMake(x,y) using:job.control pointing:^CGWindowID(CGPoint point) {
+                return [job.panel pointAt:CGRectMake(point.x-7,point.y-7,14,14)];
             }];
-            if (!lines || !live(caller) || !job.control.live) return NULL;
-            return json(lines);
+            if (!data || data.length > 4500000 || !live(caller) || !job.control.live) return NULL;
+            [job.panel progress:@"Checking the total" text:@"Pointer released · Esc to interrupt"];
+            return json(@{@"png":[data base64EncodedStringWithOptions:0]});
         }
         return NULL;
+    }
+}
+
+bool rv_confirm(void *ctx, uint32_t x, uint32_t y, const char *amount) {
+    @autoreleasepool {
+        RVWork *job = (__bridge RVWork *)ctx;
+        if (@available(macOS 14.0,*)) {
+            return job.control.live && [job.chart confirm:[NSString stringWithUTF8String:amount] at:CGPointMake(x,y)];
+        }
+        return false;
+    }
+}
+
+void rv_unclear(void *ctx, const char *png, RVLive live, void *caller) {
+    @autoreleasepool {
+        RVWork *job = (__bridge RVWork *)ctx;
+        if (!job.control.live || !live(caller)) return;
+        NSData *image = [[NSData alloc] initWithBase64EncodedString:[NSString stringWithUTF8String:png] options:0];
+        [job.panel close];
+        job.panel.content.kicker = @"needs a check";
+        [job.panel ask:@"Which figure did you mean?" text:@"I couldn’t verify the figure in this tooltip. No draft was started. Tell me the series and period in the conversation."
+              preview:image buttons:@[@"Back to chat"] while:^BOOL {return job.control.live && live(caller);}];
     }
 }
 

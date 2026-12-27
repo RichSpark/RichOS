@@ -31,7 +31,8 @@ extern "C" {
     fn rv_live(job: Handle) -> bool;
     fn rv_destination(job: Handle) -> i32;
     fn rv_select(job: Handle, check: Check, data: Handle) -> *mut c_char;
-    fn rv_labels(job: Handle) -> *mut c_char;
+    fn rv_confirm(job: Handle, x: u32, y: u32, amount: *const c_char) -> bool;
+    fn rv_unclear(job: Handle, png: *const c_char, check: Check, data: Handle);
     fn rv_review(job: Handle, subject: *const c_char, check: Check, data: Handle) -> i32;
     fn rv_read(job: Handle, x: u32, y: u32, check: Check, data: Handle) -> *mut c_char;
     fn rv_open_draft(turn: *const c_char) -> bool;
@@ -78,6 +79,11 @@ struct Crop {
     width: u32,
     height: u32,
     site: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Sample {
+    png: String,
 }
 
 const STOPPED: &str =
@@ -289,7 +295,9 @@ fn run(
             profile.claude_account = Some(billing);
             profile.billing = Some(std::sync::Arc::downgrade(&state.quota));
             profile.token_sink = Some(state.quota.token_sink());
-            Proposal::prepare(&bin, &profile).map_err(|_| PROVIDER)
+            Proposal::prepare(&bin, &profile)
+                .map(|locator| (locator, bin, profile))
+                .map_err(|_| PROVIDER)
         };
         drop(send.send(prepare()));
     });
@@ -297,7 +305,7 @@ fn run(
         .ok_or("No chart shared. Bring a secure Safari or Chrome page forward and select just the chart and its labels.")?;
     let root = state.data_dir.join("engine-state");
     let started = std::time::Instant::now();
-    let provider = loop {
+    let (provider, bin, profile) = loop {
         if !current() {
             return Err(STOPPED.into());
         }
@@ -309,34 +317,24 @@ fn run(
             _ => return Err(PROVIDER.into()),
         }
     };
+    // The reader warms without an image during location and review. No
+    // provider conversation, turn history or requested label is reused.
+    let reader = Proposal::prepare(&bin, &profile).map_err(|_| PROVIDER)?;
     let work = || -> Result<Value, String> {
         let job = Job::register(&root, state.reader.snapshot().ledger(), &binding, turn)
             .map_err(|e| e.0)?;
         let point = provider.locate(task, &crop.png, (crop.width, crop.height), || {
             !current() || !job.live(state.reader.snapshot().ledger())
         });
-        let labels: Option<Vec<String>> = if current() {
-            take(unsafe { rv_labels(native.0) })
-        } else {
-            None
-        };
-        let (point, labels) = match (point, labels) {
-            (Ok(p), Some(labels)) => (p, labels),
-            (r, _) => {
+        let point = match point {
+            Ok(p) => p,
+            Err(e) => {
                 job.interrupted().map_err(|e| e.0)?;
-                return Err(r.err().unwrap_or(STOPPED).into());
+                return Err(e.into());
             }
         };
-        let review = Review::new(
-            job,
-            state.reader.snapshot().ledger(),
-            point,
-            task,
-            crop.site,
-            labels,
-            None,
-        )
-        .map_err(|e| e.0)?;
+        let review = Review::new(job, state.reader.snapshot().ledger(), point, crop.site)
+            .map_err(|e| e.0)?;
         let subject = CString::new(review.subject()).map_err(|_| STOPPED)?;
         eprintln!(
             "[richvision] chart proposal ready in {} ms",
@@ -360,7 +358,31 @@ fn run(
             .allow_once(
                 current,
                 &state.reader,
-                |x, y, live| checked(live, |c, p| take(unsafe { rv_read(native.0, x, y, c, p) })),
+                |point, live| {
+                    let tip: Sample = checked(live, |c, p| {
+                        take(unsafe { rv_read(native.0, point.x, point.y, c, p) })
+                    })?;
+                    progress("checking");
+                    let reading = reader.read(
+                        point,
+                        &tip.png,
+                        (crop.width, crop.height),
+                        || !live(),
+                        |x, y, literal| {
+                            live()
+                                && CString::new(literal).is_ok_and(|text| unsafe {
+                                    rv_confirm(native.0, x, y, text.as_ptr())
+                                })
+                        },
+                    );
+                    if reading.is_none() && live() {
+                        let png = CString::new(tip.png).ok()?;
+                        checked(live, |c, p| unsafe {
+                            rv_unclear(native.0, png.as_ptr(), c, p)
+                        });
+                    }
+                    reading
+                },
                 |s, live| {
                     progress("writing");
                     CString::new(s).is_ok_and(|text| {

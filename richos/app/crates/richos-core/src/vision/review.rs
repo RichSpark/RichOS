@@ -10,11 +10,7 @@ use crate::{
 pub struct Review {
     job: Job,
     point: Point,
-    heading: String,
-    request: String,
     site: String,
-    labels: Vec<String>,
-    currency: Option<String>,
 }
 
 impl Review {
@@ -24,10 +20,7 @@ impl Review {
         job: Job,
         ledger: &Ledger,
         point: Point,
-        request: &str,
         site: String,
-        labels: Vec<String>,
-        currency: Option<String>,
     ) -> Result<Self, AssignmentError> {
         if site.len() > 253
             || site.split('.').any(|part| {
@@ -39,8 +32,6 @@ impl Review {
                         .bytes()
                         .any(|c| !c.is_ascii_alphanumeric() && c != b'-')
             })
-            || !super::reading::has_label(&labels, &point.period)
-            || !super::reading::has_label(&labels, &point.series)
         {
             job.interrupted()?;
             return Err(AssignmentError(
@@ -51,22 +42,14 @@ impl Review {
             job.interrupted()?;
             return Err(err);
         }
-        Ok(Self {
-            job,
-            heading: point.requested_label(request, &labels),
-            request: request.to_owned(),
-            point,
-            site,
-            labels,
-            currency,
-        })
+        Ok(Self { job, point, site })
     }
 
     pub fn job(&self) -> &Job {
         &self.job
     }
     pub fn subject(&self) -> String {
-        format!("{} · {}", self.heading, self.point.period)
+        format!("{} · {}", self.point.series, self.point.period)
     }
     pub fn point(&self) -> &Point {
         &self.point
@@ -84,7 +67,7 @@ impl Review {
         self,
         current: impl Fn() -> bool,
         reader: &SpineReader,
-        sample: impl FnOnce(u32, u32, &dyn Fn() -> bool) -> Option<Vec<String>>,
+        sample: impl FnOnce(&Point, &dyn Fn() -> bool) -> Option<Reading>,
         create_and_verify: impl FnOnce(&str, &dyn Fn() -> bool) -> bool,
     ) -> Result<(String, Reading), AssignmentError> {
         let stopped = || AssignmentError("The chart is no longer current.".into());
@@ -97,21 +80,11 @@ impl Review {
             if !live() {
                 return Err(stopped());
             }
-            let after = sample(self.point.x, self.point.y, &live).ok_or_else(stopped)?;
-            let r = Reading::verify(
-                &self.point,
-                (
-                    &self.heading,
-                    &self.point.period,
-                    self.currency.as_deref(),
-                ),
-                &self.labels,
-                &after,
-            )
-            .filter(|r| r.matches_year(&self.request))
-            .ok_or_else(|| {
-                AssignmentError("I couldn’t confirm the series and amount together. Can you show a tooltip with both? No draft was started.".into())
-            })?;
+            let r = sample(&self.point, &live)
+                .filter(|r|r.series==self.point.series && r.period==self.point.period)
+                .ok_or_else(|| if live() {
+                    AssignmentError("I couldn’t verify the tooltip. Which series and period did you mean? No draft was started.".into())
+                } else {stopped()})?;
             if !live() {
                 return Err(stopped());
             }
@@ -156,7 +129,15 @@ mod tests {
 
     #[test]
     fn review_binds_site_period_subject_and_one_new_draft() {
-        for case in ["ok", "site", "label", "currency", "stop", "lost", "expired"] {
+        for case in [
+            "ok",
+            "site",
+            "label",
+            "uncertain",
+            "stop",
+            "lost",
+            "expired",
+        ] {
             let root = std::env::temp_dir().join(crate::util::new_id("chart-review"));
             std::fs::create_dir_all(&root).unwrap();
             let state = root.join("engine-state");
@@ -180,19 +161,7 @@ mod tests {
             } else {
                 "sales.example.org"
             };
-            let mut before = vec!["West".to_string(), "Q4".to_string()];
-            if case == "label" {
-                before.pop();
-            }
-            let review = Review::new(
-                job,
-                &ledger,
-                point,
-                "West Q4",
-                site.into(),
-                before,
-                Some("USD".into()),
-            );
+            let review = Review::new(job, &ledger, point, site.into());
             let mut spine = Spine::new(ledger);
             let reader = spine.reader();
             let moved = Cell::new(0);
@@ -201,8 +170,8 @@ mod tests {
                 card.allow_once(
                     || case != "expired",
                     &reader,
-                    |x, y, live| {
-                        assert_eq!((x, y), (40, 15));
+                    |point, live| {
+                        assert_eq!((point.x, point.y), (40, 15));
                         assert!(live());
                         moved.set(moved.get() + 1);
                         if case == "stop" {
@@ -210,12 +179,16 @@ mod tests {
                                 .unwrap();
                             assert!(!live());
                         }
-                        let tip = if case == "currency" {
-                            "West Q4 EUR 4200"
-                        } else {
-                            "West Q4 USD 4200"
-                        };
-                        Some(vec!["West".into(), "Q4".into(), tip.into()])
+                        if case == "uncertain" {
+                            return None;
+                        }
+                        Some(Reading {
+                            series: if case == "label" { "East" } else { "West" }.into(),
+                            period: "Q4".into(),
+                            amount: "4200".into(),
+                            displayed: "USD 4200".into(),
+                            currency: "USD".into(),
+                        })
                     },
                     |text, live| {
                         assert!(live());
@@ -231,10 +204,7 @@ mod tests {
                 assert_eq!(read.period, "Q4");
                 assert!(text.contains(&read.displayed));
             }
-            assert_eq!(
-                moved.get(),
-                i32::from(!matches!(case, "site" | "label" | "expired"))
-            );
+            assert_eq!(moved.get(), i32::from(!matches!(case, "site" | "expired")));
             assert_eq!(written.get(), i32::from(matches!(case, "ok" | "lost")));
             let row = crate::assignment::read(&state, "company", &thread, &id).unwrap();
             assert!(!row.accepts_input());

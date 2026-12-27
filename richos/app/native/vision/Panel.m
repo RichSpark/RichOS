@@ -232,7 +232,8 @@ static NSPanel *panel(void) {
     [_spot orderOut:nil];
     _spot = nil;
 }
-- (void)pointAt:(CGRect)rect {
+- (CGWindowID)pointAt:(CGRect)rect {
+    __block CGWindowID window = 0;
     dispatch_sync(dispatch_get_main_queue(), ^{
         [self hideSpot];
         if (!self.control.live) return;
@@ -259,6 +260,7 @@ static NSPanel *panel(void) {
         self->_spot.contentView = view;
         [self->_spot setFrame:box display:YES];
         [self->_spot orderFrontRegardless];
+        window = (CGWindowID)self->_spot.windowNumber;
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
             self->_animation = [NSTimer scheduledTimerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer) {
                 view.needsDisplay = YES;
@@ -266,6 +268,7 @@ static NSPanel *panel(void) {
             }];
         }
     });
+    return window;
 }
 
 - (void)close {

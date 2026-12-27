@@ -11,6 +11,6 @@ API_AVAILABLE(macos(14.0))
           whileCurrent:(BOOL (^)(void))current;
 @property (readonly) NSData *png;
 - (BOOL)matchesPreview;
-- (NSArray<NSString *> *)labels;
-- (NSArray<NSString *> *)readAt:(CGPoint)pixel using:(RVControl *)control sampled:(void (^)(CGPoint))sampled;
+- (NSData *)readAt:(CGPoint)pixel using:(RVControl *)control pointing:(CGWindowID (^)(CGPoint))pointing;
+- (BOOL)confirm:(NSString *)amount at:(CGPoint)point;
 @end

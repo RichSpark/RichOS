@@ -1,11 +1,11 @@
 //! A proposed chart point and an independent comparison of the local text.
-pub mod form;
 pub(crate) mod calls;
+pub mod form;
 mod reading;
 mod review;
-pub use review::Review;
 use crate::{engine_profile::EngineProfile, request_classifier::Provider};
 pub use reading::Reading;
+pub use review::Review;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -77,14 +77,45 @@ impl Proposal {
         size: (u32, u32),
         canceled: impl Fn() -> bool,
     ) -> Result<Point, &'static str> {
+        if task.trim().is_empty() || task.len() > 4096 {
+            return Err(UNAVAILABLE);
+        }
         let (width, height) = size;
+        let data = json!({"request":task,"width":width,"height":height});
+        let raw = self.image(png_base64, size, data, canceled)?;
+        point(&raw, width, height)
+    }
+
+    /// Use a separate, single-turn, tool-free process. The question and
+    /// first answer never travel to the independent reader.
+    pub fn read(
+        self,
+        point: &Point,
+        png: &str,
+        size: (u32, u32),
+        canceled: impl Fn() -> bool,
+        confirm: impl FnOnce(u32, u32, &str) -> bool,
+    ) -> Option<Reading> {
+        let data = json!({"pointer":{"x":point.x,"y":point.y},"width":size.0,"height":size.1});
+        let raw = self.image(png, size, data, &canceled).ok()?;
+        if canceled() {
+            return None;
+        }
+        Reading::checked(&raw, point, size, confirm)
+    }
+
+    fn image(
+        self,
+        png_base64: &str,
+        size: (u32, u32),
+        data: Value,
+        canceled: impl Fn() -> bool,
+    ) -> Result<String, &'static str> {
         if canceled()
-            || task.trim().is_empty()
-            || task.len() > 4096
             || png_base64.is_empty()
             || png_base64.len() > 6 * 1024 * 1024
-            || width < 3
-            || height < 3
+            || size.0 < 3
+            || size.1 < 3
         {
             return Err(UNAVAILABLE);
         }
@@ -92,7 +123,7 @@ impl Proposal {
         let mut live = self.0;
         let request = json!({"type":"user","message":{"role":"user","content":[
             {"type":"image","source":{"type":"base64","media_type":"image/png","data":png_base64}},
-            {"type":"text","text":json!({"request":task,"width":width,"height":height}).to_string()}
+            {"type":"text","text":data.to_string()}
         ]}});
         let result = live.exchange(
             request.to_string(),
@@ -101,7 +132,7 @@ impl Proposal {
             response,
         );
         let answer = match result {
-            Ok(raw) if live.verified_empty_tools && !canceled() => point(&raw, width, height),
+            Ok(raw) if live.verified_empty_tools && !canceled() => Ok(raw),
             _ => Err(UNAVAILABLE),
         };
         crate::request_classifier::visual_timing(answer.is_ok(), started.elapsed());
@@ -151,9 +182,14 @@ assert sys.argv[sys.argv.index('--tools')+1]==''
 assert '--no-session-persistence' in sys.argv and '--strict-mcp-config' in sys.argv
 parts=json.loads(sys.stdin.readline())['message']['content']
 assert len(parts)==2 and len(parts[0]['source']['data'])==80000
-assert json.loads(parts[1]['text'])=={'width':800,'height':440,'request':'read Q4'}
+data=json.loads(parts[1]['text'])
+if 'pointer' in data:
+    assert data=={'width':800,'height':440,'pointer':{'x':405,'y':125}}
+else:
+    assert data=={'width':800,'height':440,'request':'read Q4'}
 print(json.dumps(dict(type='system',subtype='init',tools=TOOLS,mcp_servers=SERVERS)),flush=True)
 text=json.dumps(dict(x=405,y=125,series='Sales',period='Q4'))
+if 'pointer' in data: text=json.dumps(dict(x=380,y=115,series='Sales',period='Q4',displayed='1,437'))
 print(json.dumps(dict(type='assistant',message=dict(model='ACTUAL',content=[dict(type='text',text=text)]))),flush=True)
 print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False,result=text)),flush=True)
 "#.replace("TOOLS", tools).replace("SERVERS", servers).replace("ACTUAL",actual);
@@ -168,7 +204,18 @@ print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False
                 )
             };
             assert_eq!(run(true), Err(UNAVAILABLE));
-            assert_eq!(run(false).is_ok(), success);
+            let located = run(false);
+            assert_eq!(located.is_ok(), success);
+            if let Ok(point) = located {
+                let read = Proposal::prepare(&bin, &profile).unwrap().read(
+                    &point,
+                    &"a".repeat(80000),
+                    (800, 440),
+                    || false,
+                    |x, y, t| (x, y, t) == (380, 115, "1,437"),
+                );
+                assert_eq!(read.unwrap().displayed, "1,437");
+            }
             let diagnostics = crate::request_classifier::recent_routing_timings().unwrap();
             assert!(diagnostics.contains("RichVision proposal"));
             assert!(!diagnostics.contains("read Q4"));
