@@ -174,8 +174,28 @@ static NSRunningApplication *startTextEdit(BOOL (^current)(void), double deadlin
 - (BOOL)reveal {
     if (!_created || _textEdit.terminated || ![windows(_app) containsObject:_created] ||
         ![readValue(_area,kAXWindowAttribute) isEqual:_created] ||
-        ![draftArea(_created,_verified) isEqual:_area]) return NO;
-    return AXUIElementPerformAction((__bridge AXUIElementRef)_created,kAXRaiseAction) == kAXErrorSuccess
-        && [_textEdit activateWithOptions:0];
+        ![draftArea(_created,_verified) isEqual:_area]) {
+        fprintf(stderr,"[richvision] original draft could not be verified\n");
+        return NO;
+    }
+    // Raising the window and asking to activate the app are requests.
+    // Check which document actually came forward before reporting success.
+    AXUIElementRef window = (__bridge AXUIElementRef)_created;
+    if (AXUIElementPerformAction(window,kAXRaiseAction) != kAXErrorSuccess) return NO;
+    if (![readValue(_app,kAXMainWindowAttribute) isEqual:_created]) {
+        AXUIElementSetAttributeValue(window,kAXMainAttribute,kCFBooleanTrue);
+        if (![readValue(_app,kAXMainWindowAttribute) isEqual:_created]) return NO;
+    }
+    AXError result = AXUIElementSetAttributeValue((__bridge AXUIElementRef)_app,
+                                                  kAXFrontmostAttribute,kCFBooleanTrue);
+    double until = NSProcessInfo.processInfo.systemUptime + 1.5;
+    do {
+        if (_textEdit.terminated) return NO;
+        if ([readValue(_app,kAXFrontmostAttribute) isEqual:@YES])
+            return [readValue(_app,kAXFocusedWindowAttribute) isEqual:_created];
+        usleep(50000);
+    } while (NSProcessInfo.processInfo.systemUptime < until);
+    fprintf(stderr,"[richvision] TextEdit activation unconfirmed (%d)\n",result);
+    return NO;
 }
 @end
