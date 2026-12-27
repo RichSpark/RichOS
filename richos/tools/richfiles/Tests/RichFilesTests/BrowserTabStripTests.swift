@@ -99,6 +99,18 @@ final class BrowserTabStripTests: XCTestCase {
         XCTAssertEqual(strip.place(0).width, 210, "a tab keeps its name's width (plus 1, as the round measures)")
     }
 
+    /// Found with the empty List columns of 2026-12-27: while the tabs fit, the strip never came to rest, so an
+    /// idle window redrew 60 times a second and kept a whole core busy.
+    func testTheStripComesToRest() {
+        for count in [1, 2, 14] {
+            let strip = Strip(count: count, width: Self.narrow, selected: 0)
+            XCTAssertEqual(strip.frame.overflow, count == 14)
+            var frames = 0
+            while strip.layout.step(milliseconds: 16), frames < 600 { frames += 1 }
+            XCTAssertLessThan(frames, 600, "\(count) tabs: still moving after 600 frames")
+        }
+    }
+
     func testHisEightTabsAtHisWidthShowTheSelectedTabWhole() {
         // His screenshot: "gohighlevel", the last of eight, selected and cut through its name and close button.
         let strip = Strip(count: 8, width: Self.wide - 60)
