@@ -106,9 +106,10 @@ int rv_destination(void *ctx) {
                 text:@"No document until you approve the chart. Esc to interrupt"];
         }
         if (!job.control.live) return -1;
-        job.draft = [RVDraft prepare];
-        if (!job.draft) return 0;
         BOOL (^live)(void) = ^BOOL { return job.control.live; };
+        job.draft = [RVDraft prepareWhile:live];
+        if (!live()) return -1;
+        if (!job.draft) return 0;
         OSStatus status = [job.draft permissionAsking:NO];
         if (status == errAEEventWouldRequireUserConsent && live()) {
             NSInteger choice = [job.panel ask:@"Create drafts in TextEdit?"
@@ -129,6 +130,7 @@ int rv_destination(void *ctx) {
             });
             return -2;
         }
+        if (status != noErr) fprintf(stderr,"[richvision] TextEdit permission check %d\n",(int)status);
         return status == noErr ? 1 : 0;
     }
 }

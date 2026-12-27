@@ -54,7 +54,7 @@ static id draftArea(id window, NSString *contents) {
 
 // A launch event (ascr/noop) starts TextEdit without the usual
 // untitled document or file chooser. Never reopen or dismiss a dialog.
-static NSRunningApplication *startTextEdit(void) {
+static NSRunningApplication *startTextEdit(BOOL (^current)(void), double deadline) {
     NSWorkspaceOpenConfiguration *options = [NSWorkspaceOpenConfiguration configuration];
     options.activates = NO;
     options.addsToRecentItems = NO;
@@ -69,15 +69,22 @@ static NSRunningApplication *startTextEdit(void) {
             if (!error) started = app;
             dispatch_semaphore_signal(done);
         }];
-    if (dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC))) return nil;
+    while (dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC))) {
+        if (!current() || NSProcessInfo.processInfo.systemUptime >= deadline) return nil;
+    }
     return started;
 }
 
-+ (instancetype)prepare {
++ (instancetype)prepareWhile:(BOOL (^)(void))current {
     if (NSThread.isMainThread || !AXIsProcessTrusted()) return nil;
     NSArray *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.TextEdit"];
     if (apps.count > 1) return nil;
-    NSRunningApplication *target = apps.firstObject ?: startTextEdit();
+    // LaunchServices can return a process before TextEdit has registered
+    // its accessibility server. Use one deadline for both stages of a cold
+    // launch. A valid empty window list is ready; a missing list is not.
+    double started = NSProcessInfo.processInfo.systemUptime;
+    double ready = started + (apps.count ? 3 : 12);
+    NSRunningApplication *target = apps.firstObject ?: startTextEdit(current,ready);
     if (![target.bundleURL.path isEqual:@"/System/Applications/TextEdit.app"] || target.terminated) {
         fprintf(stderr,"[richvision] TextEdit identity unavailable\n");
         return nil;
@@ -88,11 +95,17 @@ static NSRunningApplication *startTextEdit(void) {
     if (!app) return nil;
     AXUIElementSetMessagingTimeout(app, 1.5);
     draft->_app = CFBridgingRelease(app);
-    double ready = NSProcessInfo.processInfo.systemUptime + 3;
-    while (!windows(draft->_app)) {
-        if (target.terminated || NSProcessInfo.processInfo.systemUptime >= ready) return nil;
+    for (;;) {
+        if (target.terminated || !current()) return nil;
+        if (NSProcessInfo.processInfo.systemUptime >= ready) {
+            fprintf(stderr,"[richvision] TextEdit window list unavailable or blocked\n");
+            return nil;
+        }
+        if (windows(draft->_app)) break;
         usleep(80000);
     }
+    if (!apps.count) fprintf(stderr,"[richvision] TextEdit ready after %.3fs\n",
+        NSProcessInfo.processInfo.systemUptime - started);
     draft->_target = [NSAppleEventDescriptor descriptorWithProcessIdentifier:target.processIdentifier];
     return draft->_target ? draft : nil;
 }

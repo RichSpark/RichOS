@@ -24,7 +24,7 @@
 // Hold this exact TextEdit instance across the review. No Activate, typing,
 // pasteboard, modal dismissal or file operation. Never retry creation.
 @interface RVDraft : NSObject
-+ (instancetype)prepare;
++ (instancetype)prepareWhile:(BOOL (^)(void))current;
 - (OSStatus)permissionAsking:(BOOL)ask;
 - (BOOL)reveal;
 - (BOOL)write:(NSString *)contents whileCurrent:(BOOL (^)(void))current;
