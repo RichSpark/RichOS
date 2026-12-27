@@ -27,7 +27,7 @@ pub(crate) struct Live {
     pub(crate) quota_limit: Option<crate::claude_accounts::UsageLimit>,
     pub(crate) initialized_at: Option<Instant>,
     pub(crate) verified_empty_tools: bool,
-    visual_alias: Option<crate::config::ModelChoice>,
+    visual: bool,
 }
 impl Drop for Live {
     fn drop(&mut self) {
@@ -272,9 +272,10 @@ impl Provider {
     // The app and the visual reply schema ship together, even on an older installed engine.
     pub(crate) fn visual(mut self, standing: &str) -> Result<Live,String> {
         self.profile.meetings_corpus = None;
-        let model = self.profile.lease_models.rich;
-        let mut live = self.private_text(Some(model.cli_alias())).launch(standing)?;
-        live.visual_alias = Some(model);
+        // The locator is a separate tool-free helper like the title writer.
+        // This does not change the user's model for either conversation role.
+        let mut live = self.private_text(Some("sonnet")).launch(standing)?;
+        live.visual = true;
         Ok(live)
     }
 
@@ -354,7 +355,7 @@ impl Provider {
             None
         };
         Ok(Live {child,input:Some(input),frames,readers:vec![writer,reader],
-            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,quota_limit:None,initialized_at:None,verified_empty_tools:false,visual_alias:None})
+            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,quota_limit:None,initialized_at:None,verified_empty_tools:false,visual:false})
     }
 
 }
@@ -394,20 +395,17 @@ impl Live {
             }
             if self.private_text && frame["type"]=="system" && frame["subtype"]=="init" {
                 self.verified_empty_tools = frame["tools"] == json!([]) && frame["mcp_servers"] == json!([]);
-                if self.visual_alias.is_some() && (!self.verified_empty_tools || self.initialized_at.is_some()) {
+                if self.visual && (!self.verified_empty_tools || self.initialized_at.is_some()) {
                     return Err("Invalid visual provider initialization".into());
                 }
                 self.initialized_at.get_or_insert_with(Instant::now);
             }
             if frame["type"]=="assistant" {
-                // The CLI resolves Settings aliases to versioned names. Pin the first
-                // matching answer for the rest of this exchange, with no fallback.
-                if let Some(choice) = self.visual_alias.filter(|_| !model_seen) {
-                    use crate::{config::ModelChoice, spend::Family};
+                // Resolve the helper alias once, then pin the exact model.
+                if self.visual && !model_seen {
                     let name = frame["message"]["model"].as_str().unwrap_or_default();
-                    if !self.verified_empty_tools || !matches!((choice, crate::spend::family(name)),
-                        (ModelChoice::Fable, Some((Family::Fable, _))) |
-                        (ModelChoice::Opus, Some((Family::Opus, _)))) {
+                    if !self.verified_empty_tools ||
+                        !matches!(crate::spend::family(name), Some((crate::spend::Family::Sonnet,_))) {
                         return Err("Unexpected visual provider".into());
                     }
                     self.model = Some(name.to_owned());

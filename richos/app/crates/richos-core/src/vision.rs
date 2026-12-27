@@ -1,7 +1,7 @@
 //! A proposed chart point and an independent comparison of the local text.
 mod reading;
-pub use reading::Reading;
 use crate::{engine_profile::EngineProfile, request_classifier::Provider};
+pub use reading::Reading;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -51,46 +51,58 @@ fn response(frame: &Value) -> Result<String, String> {
         .ok_or_else(|| UNAVAILABLE.into())
 }
 
-/// The caller owns consent, the source revision and any later review. A coordinate
-/// is relative to this exact PNG and cannot confer permission to move the pointer.
-pub fn locate(
-    bin: &Path,
-    profile: &EngineProfile,
-    task: &str,
-    png_base64: &str,
-    size: (u32, u32),
-    canceled: impl Fn() -> bool,
-) -> Result<Point, &'static str> {
-    let (width, height) = size;
-    if canceled()
-        || task.trim().is_empty()
-        || task.len() > 4096
-        || png_base64.is_empty()
-        || png_base64.len() > 6 * 1024 * 1024
-        || width < 3
-        || height < 3
-    {
-        return Err(UNAVAILABLE);
+/// Start only when a person chooses a chart. This process has no image,
+/// request or tools. Dropping it cancels the launch. Consume it on the
+/// corresponding Send so two selections never share provider history.
+pub struct Proposal(crate::request_classifier::Live);
+
+impl Proposal {
+    pub fn prepare(bin: &Path, profile: &EngineProfile) -> Result<Self, &'static str> {
+        Provider::new(bin, profile, "app/vision.md", "vision")
+            .visual(INSTRUCTIONS)
+            .map(Self)
+            .map_err(|_| UNAVAILABLE)
     }
-    let started = Instant::now();
-    let provider = Provider::new(bin, profile, "app/vision.md", "vision");
-    let mut live = provider.visual(INSTRUCTIONS).map_err(|_| UNAVAILABLE)?;
-    let request = json!({"type":"user","message":{"role":"user","content":[
-        {"type":"image","source":{"type":"base64","media_type":"image/png","data":png_base64}},
-        {"type":"text","text":json!({"request":task,"width":width,"height":height}).to_string()}
-    ]}});
-    let result = live.exchange(
-        request.to_string(),
-        started + Duration::from_secs(20),
-        &canceled,
-        response,
-    );
-    let answer = match result {
-        Ok(raw) if live.verified_empty_tools && !canceled() => point(&raw, width, height),
-        _ => Err(UNAVAILABLE),
-    };
-    crate::request_classifier::visual_timing(answer.is_ok(), started.elapsed());
-    answer
+
+    /// The host checks the recipient and the selected revision before Send.
+    /// A point relative to this PNG gives no authority to move the pointer.
+    pub fn locate(
+        self,
+        task: &str,
+        png_base64: &str,
+        size: (u32, u32),
+        canceled: impl Fn() -> bool,
+    ) -> Result<Point, &'static str> {
+        let (width, height) = size;
+        if canceled()
+            || task.trim().is_empty()
+            || task.len() > 4096
+            || png_base64.is_empty()
+            || png_base64.len() > 6 * 1024 * 1024
+            || width < 3
+            || height < 3
+        {
+            return Err(UNAVAILABLE);
+        }
+        let started = Instant::now();
+        let mut live = self.0;
+        let request = json!({"type":"user","message":{"role":"user","content":[
+            {"type":"image","source":{"type":"base64","media_type":"image/png","data":png_base64}},
+            {"type":"text","text":json!({"request":task,"width":width,"height":height}).to_string()}
+        ]}});
+        let result = live.exchange(
+            request.to_string(),
+            started + Duration::from_secs(20),
+            &canceled,
+            response,
+        );
+        let answer = match result {
+            Ok(raw) if live.verified_empty_tools && !canceled() => point(&raw, width, height),
+            _ => Err(UNAVAILABLE),
+        };
+        crate::request_classifier::visual_timing(answer.is_ok(), started.elapsed());
+        answer
+    }
 }
 
 #[cfg(test)]
@@ -121,15 +133,16 @@ mod tests {
     #[test]
     fn single_image_exchange_requires_empty_tools_and_no_servers() {
         for (tools, servers, chosen, actual, success) in [
-            ("[]", "[]", "fable", "claude-fable-5-2", true),
-            ("[]", "[]", "opus", "claude-opus-5-5", true),
+            ("[]", "[]", "fable", "claude-sonnet-5-6", true),
+            ("[]", "[]", "opus", "claude-sonnet-5-6", true),
+            ("[]", "[]", "fable", "claude-fable-5-2", false),
             ("[]", "[]", "fable", "claude-opus-5-5", false),
-            ("['Write']", "[]", "fable", "claude-fable-5-2", false),
-            ("[]", "[{}]", "fable", "claude-fable-5-2", false),
-            ("None", "[]", "fable", "claude-fable-5-2", false),
+            ("['Write']", "[]", "fable", "claude-sonnet-5-6", false),
+            ("[]", "[{}]", "fable", "claude-sonnet-5-6", false),
+            ("None", "[]", "fable", "claude-sonnet-5-6", false),
         ] {
             let body = r#"
-assert sys.argv[sys.argv.index('--model')+1]=='CHOSEN'
+assert sys.argv[sys.argv.index('--model')+1]=='sonnet'
 assert sys.argv[sys.argv.index('--tools')+1]==''
 assert '--no-session-persistence' in sys.argv and '--strict-mcp-config' in sys.argv
 parts=json.loads(sys.stdin.readline())['message']['content']
@@ -139,13 +152,11 @@ print(json.dumps(dict(type='system',subtype='init',tools=TOOLS,mcp_servers=SERVE
 text=json.dumps(dict(x=405,y=125,series='Sales',period='Q4'))
 print(json.dumps(dict(type='assistant',message=dict(model='ACTUAL',content=[dict(type='text',text=text)]))),flush=True)
 print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False,result=text)),flush=True)
-"#.replace("TOOLS", tools).replace("SERVERS", servers).replace("CHOSEN",chosen).replace("ACTUAL",actual);
+"#.replace("TOOLS", tools).replace("SERVERS", servers).replace("ACTUAL",actual);
             let (root, bin, mut profile, _) = crate::request_classifier::tests::fixture(&body);
             profile.lease_models.rich = crate::config::ModelChoice::parse(chosen).unwrap();
             let run = |stop| {
-                locate(
-                    &bin,
-                    &profile,
+                Proposal::prepare(&bin, &profile).unwrap().locate(
                     "read Q4",
                     &"a".repeat(80000),
                     (800, 440),
