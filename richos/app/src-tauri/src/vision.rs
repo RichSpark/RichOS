@@ -395,8 +395,7 @@ fn run(
             .map(|(value, read)| {
                 json!({
                     "detail":value, "series":read.series, "period":read.period,
-                    "amount":read.amount, "displayed":read.displayed,
-                    "currency":read.currency, "site":site
+                    "displayed":read.displayed, "site":site
                 })
             })
             .map_err(|e| e.0)

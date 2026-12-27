@@ -185,9 +185,7 @@ mod tests {
                         Some(Reading {
                             series: if case == "label" { "East" } else { "West" }.into(),
                             period: "Q4".into(),
-                            amount: "4200".into(),
                             displayed: "USD 4200".into(),
-                            currency: "USD".into(),
                         })
                     },
                     |text, live| {

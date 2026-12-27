@@ -57,7 +57,7 @@ async function main() {
     let raised = false;
     fake.RichBridge = { async invoke(name) {
       calls.push(name);
-      return name === "vision_chart" ? {series:"North",period:"Q4",amount:"25",displayed:"USD 25",currency:"USD",site:"sales.example.org"} : raised;
+      return name === "vision_chart" ? {series:"North",period:"Q4",displayed:"USD 25",site:"sales.example.org"} : raised;
     }};
     function render(turnId) {
       const nodes = {};
@@ -78,13 +78,25 @@ async function main() {
     assert.doesNotMatch(next[""].textContent, /bring that draft forward/);
     assert.deepEqual(calls, ["vision_chart","vision_open_draft","vision_open_draft"]);
     fake.RichBridge.invoke = async () => ({series:"Acquisitions by year",period:"2013",
-      amount:"25",displayed:"25",currency:"",site:"sales.example.org"});
+      displayed:"25",site:"sales.example.org"});
     const latest = render("draft2");
     await latest["Choose chart"].onclick();
     assert.equal(next["Open draft"].hidden, true);
     assert.equal(latest["Open draft"].hidden, false);
     assert.match(latest[""].textContent, /Acquisitions by year for 2013: 25\./);
     assert.doesNotMatch(latest[""].textContent, /Currency|Not shown/);
+    for (const [displayed, amount, currency] of [
+      ["<5","<5"], ["~48,242","~48,242"], ["#3","#3"], ["XYZ 4","XYZ 4"],
+      ["USD 25","25","USD"], ["-$1,234","-1,234","$"], ["(€123)","(123)","€"]
+    ]) {
+      fake.RichBridge.invoke = async () => ({series:"West",period:"Q2",displayed,site:"sales.example.org"});
+      const receipt = render("value-" + displayed);
+      await receipt["Choose chart"].onclick();
+      const text = receipt[""].textContent;
+      assert(text.includes("Amount" + amount), text);
+      if (currency) assert(text.includes("Currency" + currency), text);
+      else assert.doesNotMatch(text, /Currency/);
+    }
   });
   await run.check("only offer Learn spelling corrections when RichScribe draws it", async () => {
     for (const enabled of [false,true]) {

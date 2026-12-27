@@ -485,8 +485,14 @@
     node(sentence,"","strong",read.displayed);
     node(sentence,"","span",". It’s in a new TextEdit draft.");
     const box = card(result,"rv-done");
-    facts(box,[["Period",read.period],["Amount",read.amount],
-      ...(read.currency ? [["Currency",read.currency]] : []),
+    // The draft and sentence keep the exact printed value. Only the
+    // receipt splits a recognizable leading currency into its own row.
+    const prefix = /^(\(?[+−-]?\s*)(\p{Sc}|[A-Z]{3})\s*(?=\p{Nd})/u.exec(read.displayed);
+    const currency = prefix && (prefix[2].length === 1 || Intl.supportedValuesOf?.("currency").includes(prefix[2]))
+      ? prefix[2] : "";
+    const amount = currency ? prefix[1] + read.displayed.slice(prefix[0].length) : read.displayed;
+    facts(box,[["Period",read.period],["Amount",amount],
+      ...(currency ? [["Currency",currency]] : []),
       ["Source",read.site + " · " + read.series],["Checked","I checked the figure on the tooltip and read back the new draft."]]);
     if (task === latestDraft) node(box, "rv-acts","p").appendChild(open);
     node(box,"rv-foot","p","I didn’t edit any other document. The draft is unsaved. Keeping it is up to you.");

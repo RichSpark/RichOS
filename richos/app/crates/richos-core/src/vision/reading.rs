@@ -18,8 +18,6 @@ struct Tooltip {
 pub struct Reading {
     pub series: String,
     pub period: String,
-    pub currency: String,
-    pub amount: String,
     pub displayed: String,
 }
 
@@ -41,46 +39,17 @@ impl Reading {
         {
             return None;
         }
-        let (currency, amount) = value(&tip.displayed)?;
-        if !confirm(tip.x, tip.y, &tip.displayed) {
+        // Durations, ratios and units have no common number format.
+        // Require a figure and verify the complete literal on screen.
+        if !tip.displayed.chars().any(char::is_numeric) || !confirm(tip.x, tip.y, &tip.displayed) {
             return None;
         }
         Some(Self {
             series: tip.series,
             period: tip.period,
-            currency: currency.to_owned(),
-            amount,
             displayed: tip.displayed,
         })
     }
-}
-
-// The full literal is verified against pixels and copied unchanged to
-// TextEdit. Split off a leading currency for the receipt only. A unit or
-// scale word is part of the value, regardless of the language or locale.
-fn value(text: &str) -> Option<(&str, String)> {
-    let (open, close) = (text.starts_with('('), text.ends_with(')'));
-    if open != close {
-        return None;
-    }
-    let inner = if open { &text[1..text.len() - 1] } else { text };
-    let first = inner.find(char::is_numeric)?;
-    let last = inner.rfind(char::is_numeric)?;
-    if inner[first..last].chars().any(|c| {
-        !c.is_numeric() && !c.is_whitespace() && !matches!(c, '.' | ',' | '\'' | '’')
-    }) {
-        return None;
-    }
-    let prefix = inner[..first].trim();
-    let currency = prefix.trim_start_matches(['-', '−', '+']).trim();
-    if currency.is_empty()
-        || !(currency.ends_with('$')
-            || (currency.len() == 3 && currency.bytes().all(|c| c.is_ascii_uppercase()))
-            || (currency.chars().count() == 1 && !currency.starts_with(char::is_alphanumeric)))
-    {
-        return Some(("", text.to_owned()));
-    }
-    Some((currency, text.replacen(currency, "", 1).replace("( ", "(").trim().to_owned()))
 }
 
 #[cfg(test)]
@@ -119,8 +88,7 @@ mod tests {
             (x, y, t) == (40, 10, "-$1,234")
         })
         .unwrap();
-        assert_eq!(good.currency, "$");
-        assert_eq!(good.amount, "-1,234");
+        assert_eq!(good.displayed, "-$1,234");
     }
 
     #[test]
@@ -130,6 +98,13 @@ mod tests {
             ("Sales", "Q3", "48,242"),
             ("Sales", "Q3", "48,242 units"),
             ("Sales", "Q3", "38 hours"),
+            ("Sales", "Q3", "1m 23s"),
+            ("Sales", "Q3", "2h 30m"),
+            ("Sales", "Q3", "2:35"),
+            ("Sales", "Q3", "4.5/5"),
+            ("Sales", "Q3", "1,234 m²"),
+            ("Sales", "Q3", "1,234 tCO2e"),
+            ("Sales", "Q3", "48,242 (thousands)"),
             ("Sales", "Q3", "$1.2 million"),
             ("Sales", "Q3", "($1,234)"),
             ("Sales", "Q3", "1 234,50 tonnes"),
