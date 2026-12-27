@@ -81,6 +81,7 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *image, NSArray<NSString 
 }
 
 + (instancetype)select:(CGWindowID)window owner:(pid_t)pid region:(CGRect)region
+               webArea:(AXUIElementRef)area inWindow:(AXUIElementRef)browserWindow
           whileCurrent:(BOOL (^)(void))current {
     if (NSThread.isMainThread || !current || !current() || !CGPreflightScreenCaptureAccess() ||
         CGRectIsInfinite(region) || CGRectIsNull(region) || !CGRectEqualToRect(CGRectIntegral(region),region) ||
@@ -89,7 +90,6 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *image, NSArray<NSString 
     chart->_browser = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     NSString *bundle = chart->_browser.bundleIdentifier;
     if (!bundle || ![@[@"com.apple.Safari", @"com.google.Chrome"] containsObject:bundle]) return nil;
-    chart->_current = [current copy];
     chart->_region = region;
     SCShareableContent *list = sources();
     for (SCWindow *candidate in list.windows) {
@@ -103,13 +103,20 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *image, NSArray<NSString 
         }
     }
     if (!chart->_source || !chart->_display || !current()) return nil;
+    RVPage *page = [RVPage bind:area window:browserWindow owner:pid frame:chart->_source.frame region:region];
+    if (!page || !current()) return nil;
+    chart->_current = ^BOOL { return current() && [page current]; };
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:chart->_source];
     chart->_scale = filter.pointPixelScale;
     chart->_selection = capture(filter, CGRectOffset(region,-chart->_source.frame.origin.x,-chart->_source.frame.origin.y), YES);
-    return chart->_selection && current() ? chart : nil;
+    return chart->_selection && chart->_current() ? chart : nil;
 }
 
-- (NSData *)png { return [_selection representationUsingType:NSBitmapImageFileTypePNG properties:@{}]; }
+- (NSData *)png {
+    if (!_current()) return nil;
+    NSData *data = [_selection representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    return _current() ? data : nil;
+}
 - (NSArray<NSString *> *)labels {
     if (!_current()) return nil;
     if (!_labels) _labels = recognize(_selection,nil);
