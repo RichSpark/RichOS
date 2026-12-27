@@ -18,7 +18,7 @@ extern "C" {
     fn rv_stop() -> bool;
     fn rv_end(job: Handle);
     fn rv_live(job: Handle) -> bool;
-    fn rv_destination(job: Handle) -> bool;
+    fn rv_destination(job: Handle) -> i32;
     fn rv_select(job: Handle, check: Check, data: Handle) -> *mut c_char;
     fn rv_labels(job: Handle) -> *mut c_char;
     fn rv_review(job: Handle, subject: *const c_char, check: Check, data: Handle) -> i32;
@@ -122,8 +122,11 @@ fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
         return Err("No chart shared. Finish any other visual task and check the permissions for RichOS. Choose the chart again when you’re ready.".into());
     }
     let native = Native(handle);
-    if !unsafe { rv_destination(native.0) } {
-        return Err("Open TextEdit and close any dialogs, then select the chart again. No draft was started.".into());
+    match unsafe { rv_destination(native.0) } {
+        1 => {}
+        -1 => return Err("Canceled. No chart shared or draft started.".into()),
+        -2 => return Err("TextEdit Automation access is off. No chart shared or draft started.".into()),
+        _ => return Err("Open TextEdit and close any dialogs, then select the chart again. No draft was started.".into()),
     }
     let account = state.quota.billing_account();
     let bin = state.claude_bin.lock().unwrap().clone();

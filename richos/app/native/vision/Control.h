@@ -3,6 +3,8 @@
 // Owned by the native chart operation. Never exported to a web view or MCP.
 // The host checks the job and the exact browser target before every effect.
 @interface RVControl : NSObject
+// Stop clears the controls even if another app is still answering.
+@property(atomic,copy) void (^onStop)(void);
 + (instancetype)begin;
 + (BOOL)explaining;
 + (void)explainIfIdle:(void (^)(void))show;
@@ -17,9 +19,10 @@
 @end
 
 // Hold this exact TextEdit instance across the review. No Activate, typing,
-// pasteboard, modal dismissal or file operation. Never retry a menu press.
+// pasteboard, modal dismissal or file operation. Never retry creation.
 @interface RVDraft : NSObject
 + (instancetype)prepare;
+- (OSStatus)permissionAsking:(BOOL)ask;
 - (BOOL)reveal;
 - (BOOL)write:(NSString *)contents whileCurrent:(BOOL (^)(void))current;
 @end

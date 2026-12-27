@@ -38,6 +38,9 @@
   Access also requires NSCalendarsFullAccessUsageDescription in Info.plist
   and the user granting Calendar access on their Mac.
 
+  WHY AUTOMATION. RichVision requests permission for TextEdit only,
+  to create a new document with its contents in one operation.
+
   WHY NOTHING ELSE. Every added entitlement widens what the app is permitted to do
   and what Apple scrutinizes at notarization, so this list stays at what is
   demonstrably needed rather than what might be. Deliberately absent:
@@ -75,6 +78,8 @@
 <plist version="1.0">
   <dict>
     <key>com.apple.security.personal-information.calendars</key>
+    <true/>
+    <key>com.apple.security.automation.apple-events</key>
     <true/>
     <key>com.apple.security.device.audio-input</key>
     <true/>

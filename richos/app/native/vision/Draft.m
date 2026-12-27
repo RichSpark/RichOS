@@ -24,25 +24,7 @@ static NSArray *windows(id app) {
     return all;
 }
 
-// A localized File / New is still TextEdit's unmodified Command-N menu
-// item. Read that attribute only to identify the item. No shortcut is sent.
-static id newItem(id app) {
-    id found = nil;
-    for (id menu in readValue(readValue(app, kAXMenuBarAttribute), kAXChildrenAttribute)) {
-        for (id list in readValue(menu, kAXChildrenAttribute)) {
-            for (id item in readValue(list, kAXChildrenAttribute)) {
-                if (![readValue(item, kAXMenuItemCmdCharAttribute) isEqual:@"N"] ||
-                    ![readValue(item, kAXMenuItemCmdModifiersAttribute) isEqual:@0]) continue;
-                if (found || ![readValue(item, kAXEnabledAttribute) isEqual:@YES] ||
-                    ![readValue(item, kAXRoleAttribute) isEqual:@"AXMenuItem"]) return nil;
-                found = item;
-            }
-        }
-    }
-    return found;
-}
-
-static id blankArea(id window) {
+static id draftArea(id window, NSString *contents) {
     CFTypeRef document = NULL;
     AXError error = AXUIElementCopyAttributeValue((__bridge AXUIElementRef)window, kAXDocumentAttribute, &document);
     if (document) { CFRelease(document); return nil; }
@@ -53,7 +35,7 @@ static id blankArea(id window) {
         if (![readValue(scroll, kAXRoleAttribute) isEqual:@"AXScrollArea"]) continue;
         for (id area in readValue(scroll, kAXChildrenAttribute)) {
             if (![readValue(area, kAXRoleAttribute) isEqual:@"AXTextArea"]) continue;
-            if (found || ![readValue(area, kAXValueAttribute) isEqual:@""]) return nil;
+            if (found || ![readValue(area, kAXValueAttribute) isEqual:contents]) return nil;
             found = area;
         }
     }
@@ -62,7 +44,8 @@ static id blankArea(id window) {
 
 @implementation RVDraft {
     NSRunningApplication *_textEdit;
-    id _app, _newCommand;
+    id _app;
+    NSAppleEventDescriptor *_target;
     BOOL _used;
     id _created;
     id _area;
@@ -84,20 +67,16 @@ static id blankArea(id window) {
     draft->_textEdit = target;
     AXUIElementRef app = AXUIElementCreateApplication(target.processIdentifier);
     if (!app) return nil;
-    // TextEdit can synchronously create and lay out the window before
-    // returning from AXPress. A timeout is ambiguous and cannot be retried.
     AXUIElementSetMessagingTimeout(app, 1.5);
     draft->_app = CFBridgingRelease(app);
-    // Read the destination before any capture. AX can initially have no
-    // menu while the app is starting. We never retry an input operation.
-    NSArray *initial = windows(draft->_app);
-    id menu = newItem(draft->_app);
-    if (!initial || !menu) {
-        fprintf(stderr,"[richvision] TextEdit windows=%d new=%d\n", initial!=nil, menu!=nil);
-        return nil;
-    }
-    draft->_newCommand = menu;
-    return draft;
+    if (!windows(draft->_app)) return nil;
+    draft->_target = [NSAppleEventDescriptor descriptorWithProcessIdentifier:target.processIdentifier];
+    return draft->_target ? draft : nil;
+}
+
+- (OSStatus)permissionAsking:(BOOL)ask {
+    if (_textEdit.terminated) return procNotFound;
+    return AEDeterminePermissionToAutomateTarget(_target.aeDesc, kAECoreSuite, kAECreateElement, ask);
 }
 
 - (BOOL)write:(NSString *)contents whileCurrent:(BOOL (^)(void))current {
@@ -106,92 +85,50 @@ static id blankArea(id window) {
         if (_used) return NO;
         _used = YES;
     }
-    // Menu elements can be rebuilt while the review is up. The identity
-    // that must survive is the signed TextEdit process. Re-resolve its
-    // single enabled New command right before dispatch, never a document.
-    if (_textEdit.terminated) {
-        fprintf(stderr,"[richvision] destination quit before New\n");
+    // TextEdit.scriptSuite declares document.textStorage as 'ctxt'.
+    // Create with contents in one operation. No document selector, file
+    // path, second write or fallback to the user's active document.
+    NSAppleEventDescriptor *event = [NSAppleEventDescriptor appleEventWithEventClass:kAECoreSuite
+        eventID:kAECreateElement targetDescriptor:_target returnID:kAutoGenerateReturnID
+        transactionID:kAnyTransactionID];
+    [event setParamDescriptor:[NSAppleEventDescriptor descriptorWithTypeCode:cDocument]
+                   forKeyword:keyAEObjectClass];
+    NSAppleEventDescriptor *properties = [NSAppleEventDescriptor recordDescriptor];
+    [properties setDescriptor:[NSAppleEventDescriptor descriptorWithString:contents] forKeyword:'ctxt'];
+    [event setParamDescriptor:properties forKeyword:keyAEPropData];
+    if ([self permissionAsking:NO] != noErr) return NO;
+    NSArray *before = windows(_app);
+    if (!before || _textEdit.terminated || !current()) return NO;
+    NSError *error = nil;
+    NSAppleEventDescriptor *reply = [event sendEventWithOptions:NSAppleEventSendWaitForReply |
+        NSAppleEventSendNeverInteract | NSAppleEventSendDontRecord timeout:10 error:&error];
+    // Even a timeout can mean the document exists. Only read after send.
+    if (error || [reply paramDescriptorForKeyword:keyErrorNumber].int32Value ||
+        ![reply paramDescriptorForKeyword:keyDirectObject]) {
+        fprintf(stderr,"[richvision] TextEdit creation unconfirmed (%ld)\n",(long)error.code);
         return NO;
     }
-    // The window can be occluded for the whole review. AX sometimes
-    // answers with no menu at all while the process wakes. Recheck the
-    // exact preflight item first and bound any new read by the same clock.
-    id command = _newCommand;
-    NSArray *before = nil;
-    double readyBy = NSProcessInfo.processInfo.systemUptime + 3;
-    do {
-        if (_textEdit.terminated || !current()) return NO;
-        before = windows(_app);
-        if (before && [readValue(command,kAXRoleAttribute) isEqual:@"AXMenuItem"] &&
-            [readValue(command,kAXMenuItemCmdCharAttribute) isEqual:@"N"] &&
-            [readValue(command,kAXMenuItemCmdModifiersAttribute) isEqual:@0] &&
-            [readValue(command,kAXEnabledAttribute) isEqual:@YES]) break;
-        before = nil;
-        if (NSProcessInfo.processInfo.systemUptime >= readyBy) break;
-        usleep(50000);
-        command = newItem(_app);
-    } while (NSProcessInfo.processInfo.systemUptime < readyBy);
-    if (!before || _textEdit.terminated || NSProcessInfo.processInfo.systemUptime > readyBy || !current()) {
-        fprintf(stderr,"[richvision] stopped before New windows=%d\n",before!=nil);
-        return NO;
-    }
-    AXError pressed = AXUIElementPerformAction((__bridge AXUIElementRef)command, kAXPressAction);
-    if (pressed != kAXErrorSuccess) {
-        fprintf(stderr,"[richvision] TextEdit New unconfirmed (%d)\n",pressed);
-        return NO;
-    }
-    double until = NSProcessInfo.processInfo.systemUptime + 3;
+    double until = NSProcessInfo.processInfo.systemUptime + 5;
     id added = nil;
     do {
-        if (_textEdit.terminated || !current()) {
-            fprintf(stderr,"[richvision] stopped after New\n");
-            return NO;
-        }
-        // AXPress can return during layout when TextEdit exposes no
-        // windows or the new one has no subrole or children yet. Observe
-        // the identities first. Never press New again or swap candidates.
-        NSArray *after = readValue(_app,kAXWindowsAttribute);
-        if (!after || ([after isKindOfClass:NSArray.class] && !after.count)) {
-            if (added) return NO;
-            usleep(30000);
-            continue;
-        }
-        if (![after isKindOfClass:NSArray.class] || after.count > 64 || !includesAll(after,before)) {
-            fprintf(stderr,"[richvision] TextEdit original window missing after New\n");
-            return NO;
-        }
-        NSMutableArray *extra = after.mutableCopy;
-        [extra removeObjectsInArray:before];
-        if (extra.count > 1 || (added && ![added isEqual:extra.firstObject])) {
-            fprintf(stderr,"[richvision] ambiguous window count after New\n");
-            return NO;
-        }
-        if (extra.count == 1 && after.count == before.count + 1) {
-            added = extra.firstObject;
-            id field = blankArea(added);
-            if (field) {
-                NSArray *final = windows(_app);
-                if (_textEdit.terminated || !final || final.count != after.count ||
-                    !includesAll(final,after) ||
-                    ![blankArea(added) isEqual:field] || NSProcessInfo.processInfo.systemUptime > until || !current()) {
-                    fprintf(stderr,"[richvision] blank document changed or approval ended\n");
-                    return NO;
-                }
-                AXError set = AXUIElementSetAttributeValue((__bridge AXUIElementRef)field, kAXValueAttribute,
-                                                            (__bridge CFStringRef)contents);
-                BOOL verified = set == kAXErrorSuccess && current() && !_textEdit.terminated
-                    && [readValue(field, kAXValueAttribute) isEqual:contents] && [windows(_app) containsObject:added];
-                if (verified) {
-                    _created = added;
-                    _area = field;
-                    _verified = [contents copy];
-                } else fprintf(stderr,"[richvision] TextEdit value unconfirmed (%d)\n",set);
-                return verified;
+        if (_textEdit.terminated || !current()) return NO;
+        NSArray *after = windows(_app);
+        if (after) {
+            if (!includesAll(after,before) || after.count > before.count + 1 ||
+                (added && ![after containsObject:added])) return NO;
+            for (id window in after) if (![before containsObject:window]) added = window;
+            id field = added ? draftArea(added, contents) : nil;
+            if (field && [readValue(field,kAXWindowAttribute) isEqual:added] &&
+                !_textEdit.terminated && current()) {
+                _created = added;
+                _area = field;
+                _verified = [contents copy];
+                return YES;
             }
         }
-        usleep(30000);
+        usleep(50000);
     } while (NSProcessInfo.processInfo.systemUptime < until);
-    fprintf(stderr,"[richvision] TextEdit no isolated blank field\n");
+    fprintf(stderr,"[richvision] TextEdit readback unavailable\n");
     return NO;
 }
 
@@ -200,7 +137,7 @@ static id blankArea(id window) {
 - (BOOL)reveal {
     if (!_created || _textEdit.terminated || ![windows(_app) containsObject:_created] ||
         ![readValue(_area,kAXWindowAttribute) isEqual:_created] ||
-        ![readValue(_area,kAXValueAttribute) isEqual:_verified]) return NO;
+        ![draftArea(_created,_verified) isEqual:_area]) return NO;
     return AXUIElementPerformAction((__bridge AXUIElementRef)_created,kAXRaiseAction) == kAXErrorSuccess
         && [_textEdit activateWithOptions:0];
 }

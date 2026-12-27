@@ -36,7 +36,11 @@ bool rv_stop(void) {
 
 static double clockNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 
-- (void)stop { atomic_store(&_phase, Stopped); }
+- (void)stop {
+    if (atomic_exchange(&_phase, Stopped) == Stopped) return;
+    void (^clear)(void) = self.onStop;
+    if (clear) dispatch_async(dispatch_get_main_queue(),clear);
+}
 - (void)stopAll {
     atomic_store(&_emergency, true);
     [self stop];

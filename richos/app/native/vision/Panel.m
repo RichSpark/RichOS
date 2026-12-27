@@ -158,6 +158,7 @@ static NSTextField *label(NSString *text, CGFloat width, BOOL title) {
 
 - (void)show:(NSString *)title text:(NSString *)text preview:(NSData *)image buttons:(NSArray<NSString *> *)buttons {
     [self clear];
+    if (_control && !_control.live) return;
     atomic_store(&_choice,0);
     NSStackView *stack = [NSStackView stackViewWithViews:@[]];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -311,5 +312,8 @@ static NSTextField *label(NSString *text, CGFloat width, BOOL title) {
     });
 }
 
-- (void)close { dispatch_sync(dispatch_get_main_queue(), ^{ [self hideSpot]; [self clear]; }); }
+- (void)close {
+    if (NSThread.isMainThread) { [self hideSpot]; [self clear]; }
+    else dispatch_sync(dispatch_get_main_queue(), ^{ [self close]; });
+}
 @end

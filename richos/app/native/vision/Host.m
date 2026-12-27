@@ -30,7 +30,7 @@ static void explain(RVPanel *panel, BOOL screen) {
     NSString *title = nil, *reason = nil;
     if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) {
         title = @"Accessibility";
-        reason = screen ? @"RichOS needs Accessibility to check the selected window, move the pointer once and write the new TextEdit draft." :
+        reason = screen ? @"RichOS needs Accessibility to check the selected window, move the pointer once and verify the new TextEdit draft." :
             @"RichOS needs Accessibility to check the selected window and enter only the two fields you approve.";
     } else if (screen && !CGPreflightScreenCaptureAccess()) {
         title = @"Screen Recording";
@@ -75,6 +75,8 @@ void *rv_begin(const char *company, const char *task) {
             return NULL;
         }
         job.panel.control = job.control;
+        __weak RVPanel *panel = job.panel;
+        job.control.onStop = ^{ [panel close]; };
         return (__bridge_retained void *)job;
     }
 }
@@ -92,12 +94,34 @@ bool rv_live(void *ctx) {
     @autoreleasepool { return [(__bridge RVWork *)ctx control].live; }
 }
 
-bool rv_destination(void *ctx) {
+int rv_destination(void *ctx) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
-        if (!job.control.live) return false;
+        if (!job.control.live) return -1;
         job.draft = [RVDraft prepare];
-        return job.draft && job.control.live;
+        if (!job.draft) return 0;
+        BOOL (^live)(void) = ^BOOL { return job.control.live; };
+        OSStatus status = [job.draft permissionAsking:NO];
+        if (status == errAEEventWouldRequireUserConsent && live()) {
+            NSInteger choice = [job.panel ask:@"Create drafts in TextEdit?"
+                text:@"macOS will ask to let RichOS control TextEdit. RichVision uses this to create one new, unsaved document after you review the chart and choose Allow once."
+                preview:nil buttons:@[@"Continue",@"Cancel"] while:live];
+            [job.panel close];
+            if (choice != 1 || !live()) return -1;
+            status = [job.draft permissionAsking:YES];
+        }
+        if (!live()) return -1;
+        if (status == errAEEventNotPermitted) {
+            NSInteger choice = [job.panel ask:@"TextEdit access is off"
+                text:@"To create a draft, enable TextEdit under RichOS in Privacy & Security › Automation. You can still use a RichGlance picture to ask about the chart."
+                preview:nil buttons:@[@"Open System Settings",@"Cancel"] while:live];
+            if (choice == 1 && live()) dispatch_async(dispatch_get_main_queue(), ^{
+                [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:
+                    @"x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"]];
+            });
+            return -2;
+        }
+        return status == noErr ? 1 : 0;
     }
 }
 
