@@ -15,7 +15,8 @@ type Handle = *mut c_void;
 type Check = extern "C" fn(Handle) -> bool;
 extern "C" {
     fn rv_begin(company: *const c_char, task: *const c_char, screen: bool) -> Handle;
-    fn rv_form_review(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> i32;
+    fn rv_form_select(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> bool;
+    fn rv_form_review(job: Handle, check: Check, data: Handle) -> i32;
     fn rv_enter_field(job: Handle, index: u32, check: Check, data: Handle) -> i32;
     fn rv_stop() -> bool;
     fn rv_end(job: Handle);
@@ -145,6 +146,15 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
         let encoded = CString::new(serde_json::to_string(proposal).map_err(|_| STOPPED)?)
             .map_err(|_| STOPPED)?;
         let root = state.data_dir.join("engine-state");
+        // A missed drag has no effect and spends no grant. Only register
+        // the job once both controls have been identified, before review.
+        let selecting = || (unsafe { rv_live(native.0) })
+            && state.reader.snapshot().active_binding() == Some(&binding);
+        if !checked(&selecting, |c, p| unsafe {
+            rv_form_select(native.0, encoded.as_ptr(), c, p)
+        }) {
+            return Err("Nothing entered. Choose the record again with its heading and both fields visible. Check the old values.".into());
+        }
         let job = Job::register_form(&root, state.reader.snapshot().ledger(), &binding, turn)
             .map_err(|e| e.0)?;
         let apply = || -> Result<Option<String>, String> {
@@ -157,14 +167,14 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
             job.form_review(state.reader.snapshot().ledger())
                 .map_err(|e| e.0)?;
             let choice = checked(&current, |c, p| unsafe {
-                rv_form_review(native.0, encoded.as_ptr(), c, p)
+                rv_form_review(native.0, c, p)
             });
             if choice == 3 {return Ok(Some(proposal.draft()));}
             if choice != 1 {
                 return Err(match choice {
                     2 => "Send the corrected request. I haven’t entered either value.",
                     0 => "I haven’t entered either value.",
-                    _ => "I couldn’t confirm one record with both exact fields. Keep the heading and fields visible in the selected area and check the old values."
+                    _ => "I haven’t entered either value."
                 }.into());
             }
             for index in 0..2 {
