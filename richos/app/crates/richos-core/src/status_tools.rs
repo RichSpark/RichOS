@@ -121,6 +121,7 @@ fn read_scope(path: &Path) -> Result<StatusToolScope, String> {
 pub fn tools() -> Value {
     json!({"tools":[
         crate::control_guide::tool(),
+        crate::vision::form::tool(),
         {"name":crate::system_resources::TOOL,
          "description":"Read the Mac's current CPU, RAM, memory pressure, swap and last minute of samples. Consult when current host resources matter. Reads the shared one-second sampler immediately; never starts a measurement. Check status and age_ms before relying on a reading. Observations only; this tool changes nothing.",
          "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
@@ -208,13 +209,17 @@ pub fn call(
     name: &str,
     arguments: Value,
 ) -> Result<Value, String> {
-    if name == crate::control_guide::TOOL {
+    if name == crate::control_guide::TOOL || name == crate::vision::form::TOOL {
         let scope = read_scope(scope_path)?;
         let sender = std::fs::read(scope_path.with_extension("session.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<crate::session_tools::Session>(&bytes).ok());
         if !sender.is_some_and(|s| s.role == "rich" && s.thread_id == scope.thread_id
             && s.entity_id == scope.entity_id && s.instruction.is_some()) {
             return Err("No current conversation for this setting.".into());
+        }
+        if name == crate::vision::form::TOOL {
+            let proposal = crate::vision::form::proposal(arguments).ok_or("Use two distinct address fields with their old and new values.")?;
+            return Ok(json!(proposal));
         }
         return crate::control_guide::offer(arguments);
     }
@@ -853,7 +858,7 @@ mod tests {
         // Direct session reads are read-only; peer send has a separate host-bound contract.
         let listed = tools();
         let listed = listed["tools"].as_array().unwrap();
-        let read_only = [crate::control_guide::TOOL, crate::system_resources::TOOL, crate::suite_memory::TOOL, LOOK_TOOL_NAME, LIVE_MEETING_TOOL, "sessions", "transcript"];
+        let read_only = [crate::vision::form::TOOL, crate::control_guide::TOOL, crate::system_resources::TOOL, crate::suite_memory::TOOL, LOOK_TOOL_NAME, LIVE_MEETING_TOOL, "sessions", "transcript"];
         let peer_tools = ["send", "delegate", crate::codex_bridge::TOOL];
         // Rich's two call-filing tools act through the app; the company and conversation they
         // act in are the host's, never an argument.

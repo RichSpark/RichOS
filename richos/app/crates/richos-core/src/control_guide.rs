@@ -12,6 +12,8 @@ pub struct Target {
     pub id: String,
     pub panel: String,
     pub selector: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub form: Option<crate::vision::form::Form>,
 }
 
 fn controls() -> &'static BTreeMap<String, [String; 3]> {
@@ -58,7 +60,18 @@ pub(crate) fn offer(arguments: Value) -> Result<Value, String> {
     Ok(json!({"id":id}))
 }
 
+pub(crate) fn form_target(payload:&Value)->Option<Target>{
+    let form=crate::vision::form::proposal(serde_json::from_str(result_text(payload)?).ok()?)?;
+    Some(Target{id:"review-form".into(),panel:"form".into(),selector:String::new(),form:Some(form)})
+}
+
 pub(crate) fn target(payload: &Value) -> Option<Target> {
+    let raw=result_text(payload)?;
+    let Offer { id } = serde_json::from_str(raw).ok()?;
+    lookup(&id)
+}
+
+fn result_text(payload:&Value)->Option<&str> {
     let block = &payload["block"];
     if block["type"] != "tool_result" || block["is_error"].as_bool().unwrap_or(false) {
         return None;
@@ -69,8 +82,7 @@ pub(crate) fn target(payload: &Value) -> Option<Target> {
         None => content.as_str()?,
         _ => return None,
     };
-    let Offer { id } = serde_json::from_str(raw).ok()?;
-    lookup(&id)
+    Some(raw)
 }
 
 pub(crate) fn location(id: &str) -> Option<&'static str> {
@@ -79,7 +91,7 @@ pub(crate) fn location(id: &str) -> Option<&'static str> {
 
 pub(crate) fn lookup(id: &str) -> Option<Target> {
     if id == "select-chart" {
-        return Some(Target { id:id.into(), panel:"chart".into(), selector:String::new() });
+        return Some(Target { id:id.into(), panel:"chart".into(), selector:String::new(), form:None });
     }
     let id = id.to_owned();
     let [panel, selector, _] = controls().get(&id)?.clone();
@@ -87,6 +99,7 @@ pub(crate) fn lookup(id: &str) -> Option<Target> {
         id,
         panel,
         selector,
+        form: None,
     })
 }
 
