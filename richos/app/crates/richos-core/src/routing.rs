@@ -5,24 +5,33 @@ use std::{io::BufRead,path::Path};
 
 /// Only a visible user delivery may be classified. Peer reports and hidden preparation
 /// cannot recursively delegate the original request back to Stu.
-fn user_delivery(scope:&StatusToolScope,delivery:&str,instruction:&UserInstruction)->Result<bool,String> {
+fn user_delivery(scope:&StatusToolScope,delivery:&str,instruction:&UserInstruction)->Result<Option<bool>,String> {
     let prefix=format!("ledger:{}:",scope.thread_id);
     let mut current=instruction.ledger_ref.strip_prefix(&prefix).ok_or("Invalid original request reference")?.to_string();
     let file=std::fs::File::open(scope.state_root.parent().ok_or("Missing app data")?.join("conversation-ledger.jsonl")).map_err(|e|e.to_string())?;
     let mut found=false;
+    let mut phone=false;
     for line in std::io::BufReader::new(file).lines() {
         let line=line.map_err(|e|e.to_string())?;
         let Ok(row)=serde_json::from_str::<Value>(&line) else {continue};
         if row["event"]=="PromptReceived" && row["turn_id"]==current {
+            // A phone typed message is also Source::Text. Ordinary installs
+            // retain its client ID even when channel is omitted.
+            phone=row["client_id"].is_string() || row["voice_note"]==true || row["channel"]=="phone";
             found=row["entity_id"]==scope.entity_id && row["thread_id"]==scope.thread_id
                 && matches!(row["source"].as_str(),Some("text"|"jam"));
         }
         if found && row["event"]=="TurnReplayed" && row["turn_id"]==current {
             current=row["by_turn_id"].as_str().ok_or("Invalid continuation identity")?.to_string();
         }
-        if found && current==delivery {return Ok(true)}
+        if found && current==delivery {return Ok(Some(phone))}
     }
-    Ok(false)
+    Ok(None)
+}
+
+pub(crate) fn desktop_request(scope:&StatusToolScope, instruction:&UserInstruction)->bool {
+    let Some((_,turn))=instruction.ledger_ref.rsplit_once(':') else { return false };
+    matches!(user_delivery(scope,turn,instruction),Ok(Some(false)))
 }
 
 /// The classifier supplies a choice only. All dispatch uses `session_tools::delegate`.
@@ -35,7 +44,7 @@ pub fn route(scope_path:&Path,scope:&StatusToolScope,active:&ToolScope,session:&
         || session!=sender.session_id || active.binding.session_id!=sender.session_id
         || active.binding.entity_id!=scope.entity_id || active.binding.thread_id!=scope.thread_id {return Ok(None)}
     let Some(instruction)=sender.instruction.as_ref() else {return Ok(None)};
-    if !user_delivery(scope,&active.binding.turn_id,instruction)? {return Ok(None)}
+    let Some(phone)=user_delivery(scope,&active.binding.turn_id,instruction)? else {return Ok(None)};
     let original=crate::work_host::verified_instruction(&scope.state_root,&scope.entity_id,&scope.thread_id,
         &instruction.ledger_ref,&instruction.sha256).map_err(str::to_string)?;
     let mut choice="already_saved".to_string();
@@ -48,10 +57,12 @@ pub fn route(scope_path:&Path,scope:&StatusToolScope,active:&ToolScope,session:&
     let saved=session_tools::saved_handoff(scope,instruction)?;
     let mut receipt=json!({"event":"execution_routing","owner":if saved.is_some(){"stu"}else{"rich"},
         "classifier":choice,"handoff_saved":saved.is_some(),"instruction_ledger_ref":instruction.ledger_ref});
+    if phone {receipt["surface"]=json!("phone");}
     if saved.is_none() {
         if let Some(id)=crate::control_guide::routed(&choice) {
             receipt["classifier"]=json!("rich");
-            receipt["show_control"]=json!(id);
+            if !phone {receipt["show_control"]=json!(id);}
+            receipt["setting_path"]=json!(crate::control_guide::location(id));
         }
     }
     Ok(Some(receipt))
@@ -79,6 +90,27 @@ mod tests {
             bridge:EcsBridge {python:root.join("python"),component:root.join("ecs"),state_root:root.join("state")},
             binding:Binding {entity_id:entity.to_string(),thread_id:thread,session_id:"native-rich".into(),turn_id:turn,audience:"rich".into(),revision:1}};
         (path,scope,active,ledger,b)
+    }
+    #[test]
+    fn phone_keeps_the_location_without_a_mac_button() {
+        let (path,scope,active,_ledger,_)=fixture();
+        let classify=||route(&path,&scope,&active,"native-rich",CONTEXT,|_,_|Ok("show_control:richscribe-automatic-cleanup".into())).unwrap().unwrap();
+        let desktop=classify();
+        assert_eq!(desktop["show_control"],"richscribe-automatic-cleanup");
+        let ledger=path.with_file_name("conversation-ledger.jsonl");
+        let mut lines=String::new();
+        for line in std::fs::read_to_string(&ledger).unwrap().lines() {
+            let mut row:Value=serde_json::from_str(line).unwrap();
+            if row["event"]=="PromptReceived" {row["client_id"]=json!("phone-1");}
+            lines.push_str(&row.to_string());
+            lines.push('\n');
+        }
+        std::fs::write(ledger,lines).unwrap();
+        let phone=classify();
+        assert_eq!(phone["surface"],"phone");
+        assert_eq!(phone["setting_path"],desktop["setting_path"]);
+        assert!(phone.get("show_control").is_none());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
     #[test]
     fn fallback_never_dispatches_but_a_saved_handoff_survives_failure_and_restart() {

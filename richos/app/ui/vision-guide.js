@@ -72,6 +72,27 @@
     return { sheet, ...control };
   }
 
+  function controlName(button, id) {
+    const name = button.getAttribute("aria-label") || button.querySelector(".set-name")?.innerText;
+    if (name) return name.trim();
+    const ids = button.getAttribute("aria-labelledby") || "";
+    const parts = ids.trim().split(/\s+/).filter(Boolean).map(key => {
+      const part = button.ownerDocument.getElementById(key);
+      if (!part) return "";
+      const copy = part.cloneNode(true);
+      copy.querySelectorAll(".md-state,.set-row-state,[hidden],[aria-hidden=true]").forEach(n => n.remove());
+      return copy.textContent.trim();
+    }).filter(Boolean);
+    return parts.join(" · ") || button.labels?.[0]?.innerText || button.querySelector(".ef-label")?.innerText ||
+      button.innerText || id.replaceAll("-", " ");
+  }
+
+  function visibleBottom(view, button, bottom) {
+    const foot = view.querySelector(".sm-foot");
+    if (!foot || foot.contains(button) || !foot.getClientRects().length) return bottom;
+    return Math.min(bottom, foot.getBoundingClientRect().top);
+  }
+
   function position(button, bounds, width) {
     if (!button.isConnected) return null;
     const target = button.getBoundingClientRect();
@@ -187,12 +208,10 @@
       layer.hidden = false;
       const { button, on } = current;
       const scale = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
-      const name = button.getAttribute("aria-label") || button.labels?.[0]?.innerText ||
-        document.getElementById(button.getAttribute("aria-labelledby"))?.innerText ||
-        button.innerText || spec.id.replaceAll("-", " ");
+      const name = controlName(button, spec.id);
       const view = button.closest(".dict-body, #set-menu") || sheet;
       const box = view.getBoundingClientRect(), rect = button.getBoundingClientRect();
-      const bounds = { left: 0, right: innerWidth, top: Math.max(box.top, 0), bottom: Math.min(box.bottom, innerHeight) };
+      const bounds = { left: 0, right: innerWidth, top: Math.max(box.top, 0), bottom: visibleBottom(view, button, Math.min(box.bottom, innerHeight)) };
       const up = rect.top < bounds.top;
       const away = up || rect.bottom > bounds.bottom;
       const pos = !away && position(button, bounds, 96 * scale);
@@ -372,6 +391,14 @@
     if (!spec) return;
     if (spec.panel === "request") return requestCapture(lane);
     if (spec.panel === "capture") return capture(lane, spec, user);
+    if (spec.panel === "settings") {
+      // The menu itself stays closed until a press. Check the current
+      // installation's mounted rows without opening or changing anything.
+      const menu = document.getElementById("set-menu");
+      const rows = menu?.querySelectorAll(spec.selector);
+      if (rows?.length !== 1 || rows[0].disabled || rows[0].matches("[hidden]") ||
+          rows[0].parentElement?.closest("#set-menu [hidden]")) return;
+    }
     const show = node(lane, "vision-show", "button", "Show me");
     show.type = "button";
     show.onclick = async () => {
@@ -382,11 +409,13 @@
       if (serial !== request) return;
       if (current) guide(spec, current.sheet, current.on, from);
       else {
-        show.textContent = "That control isn’t available here.";
-        show.disabled = true;
+        const status = document.createElement("span");
+        status.setAttribute("role","status");
+        status.textContent = "That control isn’t available here.";
+        show.replaceWith(status);
       }
     };
   }
 
-  window.RichVisionGuide = { find, position, place, reveal, offered, offer, draw };
+  window.RichVisionGuide = { find, position, place, reveal, offered, offer, draw, controlName, visibleBottom };
 })();

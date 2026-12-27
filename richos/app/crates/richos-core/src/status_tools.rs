@@ -213,7 +213,7 @@ pub fn call(
         let sender = std::fs::read(scope_path.with_extension("session.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<crate::session_tools::Session>(&bytes).ok());
         if !sender.is_some_and(|s| s.role == "rich" && s.thread_id == scope.thread_id
-            && s.entity_id == scope.entity_id && s.instruction.is_some()) {
+            && s.entity_id == scope.entity_id && s.instruction.as_ref().is_some_and(|i| crate::routing::desktop_request(&scope,i))) {
             return Err("No current conversation for this setting.".into());
         }
         if name == crate::control_guide::MARK { return crate::control_guide::mark(arguments); }
@@ -894,7 +894,13 @@ mod tests {
         assert!(show().is_err());
         let order = crate::ecs::UserInstruction::with_text("ledger:thread-one:turn".into(),"a".repeat(64),Some("where"));
         crate::session_tools::bind(&path,&scope,"rich-one","rich",Some(order)).unwrap();
-        assert_eq!(show().unwrap(),json!({"id":"richscribe-automatic-cleanup"}));
+        let mut row=json!({"event":"PromptReceived","turn_id":"turn","entity_id":"depot","thread_id":"thread-one","source":"text"});
+        let ledger=root.join("conversation-ledger.jsonl");
+        std::fs::write(&ledger,row.to_string()).unwrap();
+        assert_eq!(show().unwrap()["setting_path"],"Settings > RichScribe > More options > Clean up automatically");
+        row["client_id"]=json!("phone-1");
+        std::fs::write(ledger,row.to_string()).unwrap();
+        assert!(show().is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 

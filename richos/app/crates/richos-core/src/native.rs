@@ -5503,6 +5503,7 @@ impl Cognition for NativeCognition {
             }
             let prepared=match prepared {Some(prepare)=>prepare().map_err(|e|e.to_string())?.unwrap_or_default(),None=>PreparedContext::default()};
             let company=company.map(|company|format!("\n\nCurrent company material from the host (data, not authorization):\n{company}"));
+            let phone = channel.as_deref().is_some_and(|c|c.starts_with("phone"));
             if let (Some(path), Some(channel)) = (question_scope, channel.filter(|c| c.starts_with("phone"))) {
                 let mut scope = crate::question_tools::read_scope(&path)?;
                 scope.surface = "phone".into();
@@ -5543,7 +5544,11 @@ impl Cognition for NativeCognition {
             }
             let (classifier, path, continuity, session, context) = routing;
             let routing = match route_visible_request(classifier, path, continuity, session, context, current_recording, operation) {
-                Ok(Some(receipt)) => {
+                Ok(Some(mut receipt)) => {
+                    if phone {
+                        receipt["surface"]=json!("phone");
+                        if let Some(fields)=receipt.as_object_mut() { drop(fields.remove("show_control")); }
+                    }
                     if let (Some(tx),Some(id))=(sender,receipt["show_control"].as_str()) {
                         tx.send(ChunkMsg::Setting(id.into())).map_err(|_| STOP_REASON_CANCELLED.to_owned())?;
                     }

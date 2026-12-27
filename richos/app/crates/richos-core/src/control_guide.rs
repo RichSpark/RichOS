@@ -1,5 +1,4 @@
-//! A conversation may offer a known setting. The only possible tool result
-//! is its ID. The panel and selector always come from the current build.
+//! A conversation may offer a known setting by ID and describe its path. The panel and selector always come from the current build.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -18,8 +17,8 @@ pub struct Target {
     pub line: Option<String>,
 }
 
-fn controls() -> &'static BTreeMap<String, [String; 2]> {
-    static TABLE: OnceLock<BTreeMap<String, [String; 2]>> = OnceLock::new();
+fn controls() -> &'static BTreeMap<String, [String; 3]> {
+    static TABLE: OnceLock<BTreeMap<String, [String; 3]>> = OnceLock::new();
     TABLE.get_or_init(|| {
         serde_json::from_str(include_str!("../../../ui/vision-controls.json"))
             .expect("shipped settings table")
@@ -56,7 +55,7 @@ pub(crate) fn offer(arguments: Value) -> Result<Value, String> {
     if !controls().contains_key(&id) {
         return Err("Unknown setting.".into());
     }
-    Ok(json!({"id":id}))
+    Ok(json!({"id":id,"setting_path":location(&id)}))
 }
 
 pub(crate) fn mark_tool() -> Value {
@@ -92,7 +91,11 @@ pub(crate) fn mark_target(payload:&Value)->Option<Target>{
 }
 
 pub(crate) fn target(payload:&Value)->Option<Target>{
-    let Offer {id}=serde_json::from_str(result_text(payload)?).ok()?;
+    let raw = result_text(payload)?;
+    // Old receipts only have the ID. Never use a returned path for navigation.
+    let mut reply:Value=serde_json::from_str(raw).ok()?;
+    drop(reply.as_object_mut()?.remove("setting_path"));
+    let Offer { id } = serde_json::from_value(reply).ok()?;
     lookup(&id)
 }
 
@@ -110,9 +113,13 @@ fn result_text(payload: &Value) -> Option<&str> {
     Some(raw)
 }
 
+pub(crate) fn location(id: &str) -> Option<&'static str> {
+    controls().get(id).map(|entry| entry[2].as_str())
+}
+
 pub(crate) fn lookup(id: &str) -> Option<Target> {
     let id = id.to_owned();
-    let [panel, selector] = controls().get(&id)?.clone();
+    let [panel, selector, _] = controls().get(&id)?.clone();
     Some(Target {
         id,
         panel,
@@ -127,9 +134,12 @@ mod tests {
 
     #[test]
     fn control_ids_only_and_no_action_parameters() {
+        assert_eq!(location("richscribe-automatic-cleanup"), Some("Settings > RichScribe > More options > Clean up automatically"));
+        assert_eq!(location("unknown"), None);
         let ids = &tool()["inputSchema"]["properties"]["id"]["enum"];
         for id in ids.as_array().unwrap() {
             let reply = offer(json!({"id":id})).unwrap();
+            assert!(reply["setting_path"].as_str().unwrap().contains(" > "));
             let payload = json!({"block":{"type":"tool_result","content":[{"type":"text","text":reply.to_string()}]}});
             assert_eq!(target(&payload).unwrap().id, id.as_str().unwrap());
         }
