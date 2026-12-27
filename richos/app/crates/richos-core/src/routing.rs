@@ -52,6 +52,7 @@ pub fn route(scope_path:&Path,scope:&StatusToolScope,active:&ToolScope,session:&
         if let Some(id)=crate::control_guide::routed(&choice) {
             receipt["classifier"]=json!("rich");
             receipt["show_control"]=json!(id);
+            receipt["setting_path"]=json!(crate::control_guide::location(id));
         }
     }
     Ok(Some(receipt))
