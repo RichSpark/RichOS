@@ -42,7 +42,7 @@
   "report-bug": ["settings", "#bug-btn", "Settings > Bust a bug!"],
   "request-feature": ["settings", "#idea-btn", "Settings > Request a feature"],
   "richscribe-dictate": ["richscribe", "#dict-switch", "Settings > RichScribe > Dictate in any app"],
-  "richscribe-shortcut": ["richscribe", "#dict-capture", "Settings > RichScribe > RichScribe key"],
+  "richscribe-shortcut": ["richscribe", "#dict-capture", "Settings > RichScribe > Your key"],
   "richscribe-accuracy": ["richscribe", "[aria-labelledby='dict-acc-h']", "Settings > RichScribe > Accuracy"],
   "richscribe-vocabulary": ["richscribe", "[data-act='voc-add']", "Settings > RichScribe > Vocabulary > Add spelling"],
   "richscribe-more": ["richscribe", "[data-act='voc-more']", "Settings > RichScribe > More options"],

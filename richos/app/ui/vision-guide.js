@@ -99,7 +99,12 @@
     if (!target.width || !target.height || target.left < bounds.left ||
         target.top < bounds.top || target.bottom > bounds.bottom || target.right > bounds.right) return null;
     const doc = button.ownerDocument;
-    const hit = doc.elementFromPoint(target.left + target.width / 2, target.top + target.height / 2);
+    const x = target.left + target.width / 2, y = target.top + target.height / 2;
+    // The docked note still sits at its previous location during a scroll.
+    // Ignore only our overlay. Any other covering element invalidates the mark.
+    const hit = doc.elementsFromPoint
+      ? doc.elementsFromPoint(x, y).find(el => !el.closest(".vision-layer"))
+      : doc.elementFromPoint(x, y);
     if (!hit || !button.contains(hit) && hit.closest?.("label")?.control !== button) return null;
     const row = button.closest(".dict-body, #set-menu, #stage-header");
     if (!row) return null;
@@ -157,7 +162,10 @@
 
   let dismiss, request = 0;
   function guide(spec, sheet, initial, from) {
-    const layer = node(document.body, "vision-layer");
+    // Settings has its own stacking context above every window. Paint its
+    // guide beside the menu there. Ordinary guides stay below Bust a bug.
+    const host = spec.panel === "settings" ? sheet.closest(".settings") : null;
+    const layer = node(host || document.body, "vision-layer");
     const ring = node(layer, "vision-mark");
     const eye = node(layer, "vision-tip");
     const line = node(layer, "vision-line");
