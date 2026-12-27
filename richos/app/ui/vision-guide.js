@@ -301,8 +301,10 @@
       if (serial !== request) return;
       if (current) guide(spec, current.sheet, current.on, from);
       else {
-        show.textContent = "That control isn’t available here.";
-        show.disabled = true;
+        const status = document.createElement("span");
+        status.setAttribute("role","status");
+        status.textContent = "That control isn’t available here.";
+        show.replaceWith(status);
       }
     };
   }

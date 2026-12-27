@@ -896,7 +896,7 @@ mod tests {
         let mut row=json!({"event":"PromptReceived","turn_id":"turn","entity_id":"depot","thread_id":"thread-one","source":"text"});
         let ledger=root.join("conversation-ledger.jsonl");
         std::fs::write(&ledger,row.to_string()).unwrap();
-        assert_eq!(show().unwrap(),json!({"id":"richscribe-automatic-cleanup"}));
+        assert_eq!(show().unwrap()["setting_path"],"Settings > RichScribe > More options > Clean up automatically");
         row["client_id"]=json!("phone-1");
         std::fs::write(ledger,row.to_string()).unwrap();
         assert!(show().is_err());

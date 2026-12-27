@@ -1,5 +1,4 @@
-//! A conversation may offer a known setting. The only possible tool result
-//! is its ID. The panel and selector always come from the current build.
+//! A conversation may offer a known setting by ID and describe its path. The panel and selector always come from the current build.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -52,7 +51,7 @@ pub(crate) fn offer(arguments: Value) -> Result<Value, String> {
     if !controls().contains_key(&id) {
         return Err("Unknown setting.".into());
     }
-    Ok(json!({"id":id}))
+    Ok(json!({"id":id,"setting_path":location(&id)}))
 }
 
 pub(crate) fn target(payload: &Value) -> Option<Target> {
@@ -66,7 +65,10 @@ pub(crate) fn target(payload: &Value) -> Option<Target> {
         None => content.as_str()?,
         _ => return None,
     };
-    let Offer { id } = serde_json::from_str(raw).ok()?;
+    // Old receipts only have the ID. Never use a returned path for navigation.
+    let mut reply:Value=serde_json::from_str(raw).ok()?;
+    drop(reply.as_object_mut()?.remove("setting_path"));
+    let Offer { id } = serde_json::from_value(reply).ok()?;
     lookup(&id)
 }
 
@@ -95,6 +97,7 @@ mod tests {
         let ids = &tool()["inputSchema"]["properties"]["id"]["enum"];
         for id in ids.as_array().unwrap() {
             let reply = offer(json!({"id":id})).unwrap();
+            assert!(reply["setting_path"].as_str().unwrap().contains(" > "));
             let payload = json!({"block":{"type":"tool_result","content":[{"type":"text","text":reply.to_string()}]}});
             assert_eq!(target(&payload).unwrap().id, id.as_str().unwrap());
         }
