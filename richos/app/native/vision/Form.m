@@ -6,6 +6,12 @@ static id attr(id element, CFStringRef name) {
     return CFBridgingRelease(value);
 }
 
+// Log only the stage of refusal. Never log text, a URL or an AX object.
+static id unavailable(const char *reason) {
+    fprintf(stderr,"[richvision] form check: %s\n", reason);
+    return nil;
+}
+
 static CGRect bounds(id element) {
     id p = attr(element,kAXPositionAttribute), s = attr(element,kAXSizeAttribute);
     CGRect rect;
@@ -29,20 +35,22 @@ static BOOL inside(id element, CGRect region) {
 
 - (NSArray *)resolve:(NSUInteger)completed checking:(NSUInteger)count {
     if (![self->_target current] ||
-        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _target.pid) return nil;
+        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _target.pid) return unavailable("window or tab");
     NSMutableArray *stack = [NSMutableArray arrayWithObject:_target.web];
     NSMutableDictionary *matches = [NSMutableDictionary new];
     id heading = nil;
     NSUInteger seen = 0;
-    double end = NSProcessInfo.processInfo.systemUptime + .6;
+    // Before approval a background browser can be waking up. The
+    // independent two-second input deadline still applies after Allow.
+    double end = NSProcessInfo.processInfo.systemUptime + (_bound ? .6 : 2);
     while (stack.count) {
         id element = stack.lastObject;
         [stack removeLastObject];
-        if (++seen > 512 || NSProcessInfo.processInfo.systemUptime > end) return nil;
+        if (++seen > 512 || NSProcessInfo.processInfo.systemUptime > end) return unavailable("read limit");
         NSString *role = attr(element,kAXRoleAttribute);
         if (!role || ([role isEqual:@"AXWebArea"] && element != _target.web) ||
             [role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"] ||
-            [attr(element,kAXSubroleAttribute) isEqual:@"AXSecureTextField"]) return nil;
+            [attr(element,kAXSubroleAttribute) isEqual:@"AXSecureTextField"]) return unavailable("sheet, frame or secure control");
         if ([role isEqual:@"AXHeading"] && inside(element,_target.region)) {
             NSString *title = attr(element,kAXTitleAttribute);
             if (!title.length) title = attr(element,kAXDescriptionAttribute);
@@ -51,7 +59,7 @@ static BOOL inside(id element, CGRect region) {
                 if (children.count == 1 && [attr(children.firstObject,kAXRoleAttribute) isEqual:@"AXStaticText"])
                     title = attr(children.firstObject,kAXValueAttribute);
             }
-            if (heading || ![title isEqual:_record]) return nil;
+            if (heading || ![title isEqual:_record]) return unavailable("record heading");
             heading = element;
         }
         if ([role isEqual:@"AXTextField"]) {
@@ -64,20 +72,20 @@ static BOOL inside(id element, CGRect region) {
                     ![attr(element,kAXEnabledAttribute) isEqual:@YES] ||
                     ![attr(element,kAXWindowAttribute) isEqual:_target.window] ||
                     AXUIElementIsAttributeSettable((__bridge AXUIElementRef)element,kAXValueAttribute,&writable) ||
-                    !writable) return nil;
+                    !writable) return unavailable("ambiguous or unavailable field");
                 matches[label] = element;
             }
         }
         NSArray *children = attr(element,kAXChildrenAttribute);
-        if (![children isKindOfClass:NSArray.class] || seen+stack.count+children.count > 512) return nil;
+        if (![children isKindOfClass:NSArray.class] || seen+stack.count+children.count > 512) return unavailable("incomplete tree");
         [stack addObjectsFromArray:children];
     }
-    if (!heading || matches.count != 2 || !_target.current) return nil;
+    if (!heading || matches.count != 2 || !_target.current) return unavailable("missing controls or changed page");
     NSMutableArray *result = [NSMutableArray new];
     for (NSDictionary *field in _fields) {
         id element = matches[field[@"name"]];
         NSString *expected = field[result.count < completed ? @"to" : @"from"];
-        if (result.count < count && ![attr(element,kAXValueAttribute) isEqual:expected]) return nil;
+        if (result.count < count && ![attr(element,kAXValueAttribute) isEqual:expected]) return unavailable("unexpected field value");
         [result addObject:element];
     }
     [result addObject:heading];
@@ -130,7 +138,10 @@ static BOOL inside(id element, CGRect region) {
         AXUIElementSetAttributeValue(element,kAXSelectedTextRangeAttribute,(__bridge CFTypeRef)selection)) return RVNotEntered;
     until = NSProcessInfo.processInfo.systemUptime + .3;
     while (![attr(field,kAXSelectedTextAttribute) isEqual:old]) {
-        if (!live() || NSProcessInfo.processInfo.systemUptime > until) return RVNotEntered;
+        if (!live() || NSProcessInfo.processInfo.systemUptime > until) {
+            fprintf(stderr,"[richvision] field %lu selection not confirmed\n",index);
+            return RVNotEntered;
+        }
         usleep(10000);
     }
     CGRect rect = bounds(field);

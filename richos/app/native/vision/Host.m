@@ -244,7 +244,10 @@ int rv_form_review(void *ctx, const char *proposal, RVLive live, void *caller) {
         if (response != 1 || ![job.panel selectArea:check]) return -1;
         [job.panel progress:@"Checking the two fields" text:@"Only on this Mac · Esc to interrupt"];
         job.target = [RVSelection bind:job.panel.region owner:job.panel.pid live:job.control];
-        if (!job.target || !check()) return -1;
+        if (!job.target || !check()) {
+            fprintf(stderr,"[richvision] form window unavailable before review\n");
+            return -1;
+        }
         job.form = [RVForm bind:job.target proposal:edit];
         if (!job.form || !check()) return -1;
         NSMutableString *summary = [NSMutableString stringWithFormat:@"%@\n%@\n",source(job),edit[@"record"]];

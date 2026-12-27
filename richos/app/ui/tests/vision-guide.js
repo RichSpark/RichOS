@@ -37,6 +37,10 @@ async function main() {
     assert.deepEqual(calls, ["vision_chart","vision_stop"]);
     assert.equal(next.Stop.hidden, true);
     assert.equal(next["Open draft"].hidden, true);
+    fake.RichVisionGuide.restore("thread", [{ chartTurn:"offer", turnRef:"ledger:thread:offer",
+      state:"interrupted", detail:"Generic recovery" }]);
+    assert.equal(next[""].textContent, "Stopped");
+    assert.equal(next["Choose chart"].hidden, true);
   });
   await run.check("the fixed foot clips scrolling controls but never clips itself", async () => {
     const pinned = {};
