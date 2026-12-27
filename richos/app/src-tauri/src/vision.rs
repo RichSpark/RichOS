@@ -187,10 +187,11 @@ fn run(
         ));
     };
     if form {
-        let proposal =
-            offer.form.as_ref().filter(|f| f.matches(task)).ok_or(
-                "Name the record, both fields and their old and new values in one message.",
-            )?;
+        let proposal = offer
+            .form
+            .as_ref()
+            .filter(|f| f.matches(task))
+            .ok_or("Name each field and its new value in one message.")?;
         let encoded = CString::new(serde_json::to_string(proposal).map_err(|_| STOPPED)?)
             .map_err(|_| STOPPED)?;
         let root = state.data_dir.join("engine-state");
@@ -203,12 +204,18 @@ fn run(
         if !checked(&selecting, |c, p| unsafe {
             rv_form_select(native.0, encoded.as_ptr(), c, p)
         }) {
-            return Err("Nothing entered. Choose the record again with its heading and both fields visible. Check the old values.".into());
+            return Err("Nothing entered. Select the labeled text fields and any heading you named. I can’t set menus or checkboxes yet.".into());
         }
-        let job = Job::register_form(&root, state.reader.snapshot().ledger(), &binding, turn)
-            .map_err(|e| e.0)?;
-        let apply = || -> Result<Option<String>, String> {
-            let current = || {
+        let mut job = Job::register_form(
+            &root,
+            state.reader.snapshot().ledger(),
+            &binding,
+            turn,
+            proposal.count(),
+        )
+        .map_err(|e| e.0)?;
+        let mut apply = || -> Result<Option<String>, String> {
+            let current = |job: &Job| {
                 let now = state.reader.snapshot();
                 (unsafe { rv_live(native.0) })
                     && now.active_binding() == Some(&binding)
@@ -216,41 +223,39 @@ fn run(
             };
             job.form_review(state.reader.snapshot().ledger())
                 .map_err(|e| e.0)?;
-            let choice = checked(&current, |c, p| unsafe { rv_form_review(native.0, c, p) });
-            if choice == 3 {
-                return Ok(Some(proposal.draft()));
+            let choice = checked(&|| current(&job), |c, p| unsafe {
+                rv_form_review(native.0, c, p)
+            });
+            match choice {
+                1 => progress("filling"),
+                3 => return Ok(Some(proposal.draft())),
+                2 => return Err("Send the corrected request. I haven’t entered anything.".into()),
+                _ => return Err("I haven’t entered anything.".into()),
             }
-            if choice != 1 {
-                return Err(match choice {
-                    2 => "Send the corrected request. I haven’t entered either value.",
-                    0 => "I haven’t entered either value.",
-                    _ => "I haven’t entered either value.",
-                }
-                .into());
-            }
-            progress("filling");
-            for index in 0..2 {
-                if !current() {
+            for index in 0..proposal.count() {
+                if !current(&job) {
                     return Err(if index == 0 {
-                        "Stopped before editing."
+                        "Stopped before editing.".into()
                     } else {
-                        "Stopped after verifying the first change. Check it before continuing."
-                    }
-                    .into());
+                        format!(
+                            "Stopped after verifying {index} of {} changes.",
+                            proposal.count()
+                        )
+                    });
                 }
                 job.before_field(state.reader.snapshot().ledger(), index)
                     .map_err(|e| e.0)?;
-                let verified = checked(&current, |c, p| unsafe {
+                let verified = checked(&|| current(&job), |c, p| unsafe {
                     rv_enter_field(native.0, index as u32, c, p)
                 });
-                // RVEntry reports whether the paired insertion was dispatched.
-                match (verified, index) {
-                    (1, _) => {}
-                    (2, 0) => return Err("I verified the first change. The second field changed on the page, so I left it alone.".into()),
-                    (0, 0) => return Err("I stopped before entering either value. Check the record before trying again.".into()),
-                    (0, _) => return Err("I verified the first change and stopped before entering the second.".into()),
-                    (_, 0) => return Err("Check the first field. I couldn’t verify its new value. I didn’t touch the second.".into()),
-                    _ => return Err("I verified the first field. Check the second before continuing.".into()),
+                // Only the count and user-provided label leave the native review.
+                let total = proposal.count();
+                match verified {
+                    1 => {}
+                    2 => return Err(format!("I verified {} of {total} changes. A later field changed on the page, so I stopped.", index+1)),
+                    0 if index==0 => return Err("I stopped before editing. Check the record before trying again.".into()),
+                    0 => return Err(format!("I verified {index} of {total} changes. I stopped before editing “{}”.",proposal.label(index))),
+                    _ => return Err(format!("I verified {index} of {total} changes. Check “{}” before continuing.",proposal.label(index))),
                 }
             }
             Ok(None)

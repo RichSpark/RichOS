@@ -26,96 +26,165 @@ static BOOL inside(id element, CGRect region) {
     return !CGRectIsEmpty(rect) && CGRectContainsRect(region,rect);
 }
 
+static NSString *label(id element) {
+    id name = attr(element,kAXTitleAttribute);
+    if (![name isKindOfClass:NSString.class] || ![name length]) name = attr(element,kAXDescriptionAttribute);
+    return [name isKindOfClass:NSString.class] ? name : nil;
+}
+
+static NSString *headingText(id element) {
+    NSString *text = label(element);
+    if (text.length) return text;
+    NSArray *children = attr(element,kAXChildrenAttribute);
+    if (children.count != 1 || ![attr(children.firstObject,kAXRoleAttribute) isEqual:@"AXStaticText"]) return nil;
+    id title = attr(children.firstObject,kAXValueAttribute);
+    return [title isKindOfClass:NSString.class] ? title : nil;
+}
+
+static BOOL sameName(NSString *a, NSString *b) {
+    return a.length && b.length && [a caseInsensitiveCompare:b] == NSOrderedSame;
+}
+
+static BOOL editable(id element, NSString *name, RVSelection *target) {
+    Boolean writable = false;
+    return [attr(element,kAXRoleAttribute) isEqual:@"AXTextField"] &&
+        ![attr(element,kAXSubroleAttribute) isEqual:@"AXSecureTextField"] &&
+        ![attr(element,CFSTR("AXProtectedContent")) isEqual:@YES] &&
+        sameName(label(element),name) && inside(element,target.region) &&
+        [attr(element,kAXEnabledAttribute) isEqual:@YES] &&
+        [attr(element,kAXWindowAttribute) isEqual:target.window] &&
+        !AXUIElementIsAttributeSettable((__bridge AXUIElementRef)element,kAXValueAttribute,&writable) && writable;
+}
+
+static BOOL selected(id field, NSString *old) {
+    id value = attr(field,kAXSelectedTextRangeAttribute);
+    CFRange range;
+    return value && CFGetTypeID((__bridge CFTypeRef)value)==AXValueGetTypeID() &&
+        AXValueGetValue((__bridge AXValueRef)value,kAXValueCFRangeType,&range) &&
+        range.location==0 && range.length==(CFIndex)old.length &&
+        (!old.length || [attr(field,kAXSelectedTextAttribute) isEqual:old]);
+}
+
 @implementation RVForm {
     RVSelection *_target;
-    NSArray *_fields, *_bound;
-    NSString *_record;
+    NSArray *_fields, *_bound, *_originals, *_frames;
+    id _heading;
     NSUInteger _attempts;
 }
 
-- (NSArray *)resolve:(NSUInteger)completed checking:(NSUInteger)count {
-    if (![self->_target current] ||
-        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _target.pid) return unavailable("window or tab");
-    NSMutableArray *stack = [NSMutableArray arrayWithObject:_target.web];
+// Discover labels once. Never read values of unrelated controls, use
+// coordinates to type, or resolve a replacement element after approval.
++ (instancetype)bind:(RVSelection *)target proposal:(NSDictionary *)proposal
+               panel:(RVPanel *)panel live:(BOOL (^)(void))live {
+    NSArray *fields = proposal[@"fields"];
+    NSString *record = proposal[@"record"];
+    if (!target || fields.count < 1 || fields.count > 6 || !live() || !target.current) return nil;
+    if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != target.pid) return nil;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:target.web];
     NSMutableDictionary *matches = [NSMutableDictionary new];
+    for (NSDictionary *field in fields) matches[field[@"name"]] = [NSMutableArray new];
     id heading = nil;
-    NSMutableArray *other = [NSMutableArray array];
     NSUInteger seen = 0;
-    // Before approval a background browser can be waking up. The
-    // independent two-second input deadline still applies after Allow.
-    double end = NSProcessInfo.processInfo.systemUptime + (_bound ? .6 : 2);
+    double end = NSProcessInfo.processInfo.systemUptime + 3;
     while (stack.count) {
         id element = stack.lastObject;
         [stack removeLastObject];
-        if (++seen > 512 || NSProcessInfo.processInfo.systemUptime > end) return unavailable("read limit");
+        if (++seen > 1024 || NSProcessInfo.processInfo.systemUptime > end || (seen%32==0 && !live()))
+            return unavailable("read limit");
         NSString *role = attr(element,kAXRoleAttribute);
-        if (!role || ([role isEqual:@"AXWebArea"] && element != _target.web) ||
+        if (!role || ([role isEqual:@"AXWebArea"] && element != target.web) ||
             [role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"] ||
-            [attr(element,kAXSubroleAttribute) isEqual:@"AXSecureTextField"]) return unavailable("sheet, frame or secure control");
-        if ([role isEqual:@"AXHeading"] && inside(element,_target.region)) {
-            NSString *title = attr(element,kAXTitleAttribute);
-            if (!title.length) title = attr(element,kAXDescriptionAttribute);
-            if (!title.length) {
-                NSArray *children = attr(element,kAXChildrenAttribute);
-                if (children.count == 1 && [attr(children.firstObject,kAXRoleAttribute) isEqual:@"AXStaticText"])
-                    title = attr(children.firstObject,kAXValueAttribute);
-            }
-            if (heading || ![title isEqual:_record]) return unavailable("record heading");
+            [attr(element,kAXSubroleAttribute) isEqual:@"AXSecureTextField"])
+            return unavailable("sheet, frame or secure control");
+        if ([role isEqual:@"AXHeading"] && inside(element,target.region)) {
+            if (heading || (record && !sameName(headingText(element),record))) return unavailable("record heading");
             heading = element;
         }
-        if ([role isEqual:@"AXTextField"]) {
-            NSString *label = attr(element,kAXTitleAttribute);
-            if (!label.length) label = attr(element,kAXDescriptionAttribute);
-            if (!_bound && inside(element,_target.region) && label.length && label.length <= 64 &&
-                ![label isEqual:_fields[0][@"name"]] && ![label isEqual:_fields[1][@"name"]] && other.count < 3) {
-                NSString *value = attr(element,kAXValueAttribute);
-                if ([value isKindOfClass:NSString.class] && value.length && value.length <= 80)
-                    [other addObject:@[label,value,@"Left as it is"]];
-            }
-            for (NSDictionary *field in _fields) {
-                if (![label isEqual:field[@"name"]]) continue;
-                Boolean writable = false;
-                if (matches[label] || !inside(element,_target.region) ||
-                    ![attr(element,kAXEnabledAttribute) isEqual:@YES] ||
-                    ![attr(element,kAXWindowAttribute) isEqual:_target.window] ||
-                    AXUIElementIsAttributeSettable((__bridge AXUIElementRef)element,kAXValueAttribute,&writable) ||
-                    !writable) return unavailable("ambiguous or unavailable field");
-                matches[label] = element;
-            }
+        if ([role isEqual:@"AXTextField"] && inside(element,target.region)) {
+            NSString *title = label(element);
+            for (NSString *name in matches) if (sameName(title,name)) [matches[name] addObject:element];
         }
         NSArray *children = attr(element,kAXChildrenAttribute);
-        if (![children isKindOfClass:NSArray.class] || seen+stack.count+children.count > 512) return unavailable("incomplete tree");
+        if (![children isKindOfClass:NSArray.class] || seen+stack.count+children.count > 1024)
+            return unavailable("incomplete tree");
         [stack addObjectsFromArray:children];
     }
-    if (!heading || matches.count != 2 || !_target.current) return unavailable("missing controls or changed page");
-    NSMutableArray *result = [NSMutableArray new];
-    for (NSDictionary *field in _fields) {
-        id element = matches[field[@"name"]];
-        NSString *expected = field[result.count < completed ? @"to" : @"from"];
-        if (result.count < count && ![attr(element,kAXValueAttribute) isEqual:expected]) return unavailable("unexpected field value");
-        [result addObject:element];
-    }
-    if (!_bound) _untouched = [other copy];
-    [result addObject:heading];
-    return result;
-}
-
-+ (instancetype)bind:(RVSelection *)target proposal:(NSDictionary *)proposal {
+    if ((record && !heading) || !target.current || !live()) return unavailable("missing record or changed page");
     RVForm *form = [RVForm new];
     form->_target = target;
-    form->_fields = proposal[@"fields"];
-    form->_record = proposal[@"record"];
-    if (!target || form->_fields.count != 2 || !form->_record.length) return nil;
-    form->_bound = [form resolve:0 checking:2];
-    return form->_bound ? form : nil;
+    form->_fields = fields;
+    form->_heading = heading;
+    form->_record = [headingText(heading) copy];
+    if (record && !sameName(form.record,record)) return nil;
+    if (heading && (!form.record.length || form.record.length>160)) return unavailable("unreadable record");
+    NSMutableArray *frames = [NSMutableArray new];
+    NSMutableArray *bound = [NSMutableArray new], *originals = [NSMutableArray new], *rows = [NSMutableArray new];
+    for (NSDictionary *field in fields) {
+        NSString *name = field[@"name"];
+        NSArray *options = matches[name];
+        if (!options.count || options.count>2 || !live()) return unavailable("missing or ambiguous field");
+        for (id candidate in options)
+            if (!editable(candidate,name,target)) return unavailable("unavailable field");
+        id element = options.firstObject;
+        NSString *display = label(element);
+        if (options.count == 2) {
+            CGRect a=bounds(element), b=bounds(options.lastObject);
+            if (CGRectIsEmpty(a) || CGRectIsEmpty(b) || CGRectIntersectsRect(a,b)) return unavailable("overlapping fields");
+            BOOL vertical = CGRectGetMaxY(a)<=CGRectGetMinY(b) || CGRectGetMaxY(b)<=CGRectGetMinY(a);
+            BOOL first = vertical ? a.origin.y < b.origin.y : a.origin.x < b.origin.x;
+            NSString *one = vertical ? @"1 · Upper" : @"1 · Left";
+            NSString *two = vertical ? @"2 · Lower" : @"2 · Right";
+            NSInteger pick = [panel ask:[NSString stringWithFormat:@"Which “%@” field?",name]
+                text:@"Two fields have this name. Choose one to review. Nothing has been entered."
+                preview:nil buttons:@[one,two,@"Cancel"] while:live];
+            if ((pick!=1 && pick!=2) || !live() || !target.current ||
+                !CGRectEqualToRect(a,bounds(element)) || !CGRectEqualToRect(b,bounds(options.lastObject))) return nil;
+            element = ((pick==1)==first) ? element : options.lastObject;
+            display = [NSString stringWithFormat:@"%@\n%@",label(element),pick==1?one:two];
+            [panel progress:@"Checking the selection" text:@"Only on this Mac · Esc to interrupt"];
+        }
+        if (!display.length || !editable(element,name,target)) return unavailable("changed control");
+        NSString *now = attr(element,kAXValueAttribute);
+        if (![now isKindOfClass:NSString.class] || now.length>160 ||
+            [now rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)
+            return unavailable("unreadable value");
+        if ([now isEqual:field[@"to"]]) return unavailable("already set");
+        NSString *shown = now.length ? now : @"(empty)";
+        if (field[@"from"] && ![now isEqual:field[@"from"]])
+            shown = [NSString stringWithFormat:@"%@\nYou said “%@”",shown,field[@"from"]];
+        [rows addObject:@[display,shown,field[@"to"]]];
+        [frames addObject:[NSValue valueWithRect:bounds(element)]];
+        [bound addObject:element];
+        [originals addObject:now];
+    }
+    form->_bound = [bound copy];
+    form->_frames = [frames copy];
+    form->_originals = [originals copy];
+    form->_rows = [rows copy];
+    return live() && [form currentAfter:0] ? form : nil;
+}
+
+- (BOOL)verify:(NSUInteger)completed checking:(NSUInteger)count {
+    if (!_target.current || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _target.pid)
+        return NO;
+    if (_heading && (!inside(_heading,_target.region) || ![headingText(_heading) isEqual:_record])) return NO;
+    for (NSUInteger i=0;i<count;i++) {
+        id element = _bound[i];
+        NSString *expected = i < completed ? _fields[i][@"to"] : _originals[i];
+        if (!editable(element,_fields[i][@"name"],_target) || !CGRectEqualToRect(bounds(element),[_frames[i] rectValue]) ||
+            ![attr(element,kAXValueAttribute) isEqual:expected])
+            return NO;
+    }
+    return YES;
 }
 
 - (BOOL)currentAfter:(NSUInteger)completed {
-    return [_bound isEqual:[self resolve:completed checking:2]];
+    return [self verify:completed checking:_bound.count];
 }
 
+
 - (RVEntry)enter:(NSUInteger)index using:(RVControl *)control point:(void (^)(CGRect))point live:(BOOL (^)(void))live {
-    if (!live || index >= 2 || index != _attempts || !live()) {
+    if (!live || index >= _bound.count || index != _attempts || !live()) {
         fprintf(stderr,"[richvision] field %lu inactive before check\n",index);
         return RVNotEntered;
     }
@@ -126,7 +195,7 @@ static BOOL inside(id element, CGRect region) {
     }
     id field = _bound[index];
     AXUIElementRef element = (__bridge AXUIElementRef)field;
-    NSString *old = _fields[index][@"from"];
+    NSString *old = _originals[index];
     NSString *value = _fields[index][@"to"];
     // WebKit can acknowledge AXValue on an unfocused input without
     // editing it. On a focused input it can emit a save for an empty
@@ -143,7 +212,7 @@ static BOOL inside(id element, CGRect region) {
     if (!selection || ![self currentAfter:index] || !live() ||
         AXUIElementSetAttributeValue(element,kAXSelectedTextRangeAttribute,(__bridge CFTypeRef)selection)) return RVNotEntered;
     until = NSProcessInfo.processInfo.systemUptime + .3;
-    while (![attr(field,kAXSelectedTextAttribute) isEqual:old]) {
+    while (!selected(field,old)) {
         if (!live() || NSProcessInfo.processInfo.systemUptime > until) {
             fprintf(stderr,"[richvision] field %lu selection not confirmed\n",index);
             return RVNotEntered;
@@ -157,7 +226,7 @@ static BOOL inside(id element, CGRect region) {
     if (![control replaceSelection:value process:_target.pid verified:^BOOL {
         return [self currentAfter:index] && live() && CGRectEqualToRect(bounds(field),rect) &&
             [attr(field,kAXFocusedAttribute) isEqual:@YES] &&
-            [attr(field,kAXSelectedTextAttribute) isEqual:old];
+            selected(field,old);
     }]) {
         fprintf(stderr,"[richvision] field %lu stopped before insertion, armed=%d after %.3fs\n",
             index,control.readyForEntry,NSProcessInfo.processInfo.systemUptime-started);
@@ -171,9 +240,10 @@ static BOOL inside(id element, CGRect region) {
         if ([seen isEqual:value]) {
             // The page may update a later field as soon as the first saves.
             // Verify the edited value independently, then stop on conflict.
-            if (![_bound isEqual:[self resolve:index+1 checking:index+1]] || !live()) return RVUnconfirmed;
-            if (index == 0 && ![attr(_bound[1],kAXValueAttribute) isEqual:_fields[1][@"from"]])
-                return RVConflict;
+            if (![self verify:index+1 checking:index+1] || !live()) return RVUnconfirmed;
+            for (NSUInteger i=index+1;i<_bound.count;i++)
+                if (!editable(_bound[i],_fields[i][@"name"],_target) ||
+                    ![attr(_bound[i],kAXValueAttribute) isEqual:_originals[i]]) return RVConflict;
             return RVEntered;
         }
         if (![seen isEqual:old] || ![attr(field,kAXFocusedAttribute) isEqual:@YES]) break;

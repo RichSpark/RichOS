@@ -182,7 +182,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 // keyboard post, shortcut, clipboard or character loop. Construct and
 // validate both events before sending either. Never hold a key on return.
 - (BOOL)replaceSelection:(NSString *)value process:(pid_t)pid verified:(BOOL (^)(void))verified {
-    // The reviewed address permits 80 Unicode scalars. Reserve both
+    // The reviewed value permits 80 Unicode scalars. Reserve both
     // UTF-16 code units for each. Never split a value into partial saves.
     enum { capacity = 2 * 80 };
     if (!verified || !self.readyForEntry || pid <= 0 || !value.length || value.length > capacity ||

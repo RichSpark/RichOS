@@ -1,90 +1,143 @@
-//! Propose two ordinary address edits from the original message. No selectors,
-//! coordinates, live values or permissions travel through the tool.
+//! Only the proposed text from the current request crosses the tool boundary.
+//! The Mac identifies the selected controls and keeps their actual values local.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub(crate) const TOOL: &str = "review_form";
 pub(crate) const QUALIFIED: &str = "mcp__richos_status__review_form";
-const LABELS: &[&str] = &[
-    "City",
-    "Postcode",
-    "Postal code",
-    "ZIP code",
-    "County",
-    "State",
-    "Province",
-    "Country",
-    "Town",
-    "Address",
-    "Address line 1",
-    "Address line 2",
-];
+pub const MAX_FIELDS: usize = 6;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
     name: String,
-    from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
     to: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Form {
-    record: String,
-    fields: [Field; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record: Option<String>,
+    fields: Vec<Field>,
 }
 
+// One visible line and one insertion. Invisible direction changes could
+// disguise the reviewed value. Ordinary punctuation is retained verbatim.
 fn text(s: &str) -> bool {
-    !s.is_empty()
-        && s.trim() == s
-        && s.chars().count() <= 80
-        && s.chars()
-            .all(|c| c.is_alphanumeric() || " .,'’&/-#".contains(c))
+    !s.is_empty() && s.trim() == s && s.chars().count() <= 80 &&
+        !s.chars().any(|c| c.is_control() || matches!(c, '\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'))
 }
+
+// Additional protection for pages that incorrectly expose credentials
+// as ordinary text. The native check also rejects secure and non-text roles.
+fn sensitive(s: &str) -> bool {
+    let key: String = s
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    key.is_empty()
+        || matches!(
+            key.as_str(),
+            "pin" | "cvv" | "cvc" | "otp" | "iban" | "ssn" | "selector"
+        )
+        || [
+            "password",
+            "passwort",
+            "passcode",
+            "passphrase",
+            "secret",
+            "token",
+            "apikey",
+            "privatekey",
+            "securitycode",
+            "verificationcode",
+            "onetimecode",
+            "cardnumber",
+            "creditcard",
+            "kartennummer",
+            "accountnumber",
+            "routingnumber",
+            "sicherheitscode",
+            "kennwort",
+            "motdepasse",
+            "contraseña",
+            "senha",
+            "пароль",
+            "密码",
+            "パスワード",
+        ]
+        .iter()
+        .any(|part| key.contains(part))
+}
+
+fn mentions(original: &str, s: &str) -> bool {
+    original.match_indices(s).any(|(start, part)| {
+        !original[..start]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+            && !original[start + part.len()..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric)
+    })
+}
+
 impl Form {
+    pub fn count(&self) -> usize {
+        self.fields.len()
+    }
+    pub fn label(&self, index: usize) -> &str {
+        &self.fields[index].name
+    }
     fn valid(&self) -> bool {
-        text(&self.record)
-            && self.fields[0].name != self.fields[1].name
-            && self.fields.iter().all(|f| {
-                LABELS.contains(&f.name.as_str()) && text(&f.from) && text(&f.to) && f.to != f.from
+        (1..=MAX_FIELDS).contains(&self.count())
+            && self.record.as_deref().is_none_or(text)
+            && self.fields.iter().enumerate().all(|(i, f)| {
+                text(&f.name)
+                    && !sensitive(&f.name)
+                    && text(&f.to)
+                    && f.from.as_deref().is_none_or(text)
+                    && !self.fields[..i]
+                        .iter()
+                        .any(|p| p.name.to_lowercase() == f.name.to_lowercase())
             })
     }
+
     pub fn draft(&self) -> String {
-        let [a,b] = &self.fields;
-        format!("{} · Draft only. Nothing entered.\n{}  {} → {}\n{}  {} → {}",
-            self.record,a.name,a.from,a.to,b.name,b.from,b.to)
+        let mut draft = format!(
+            "{} · Draft only. Nothing entered.",
+            self.record.as_deref().unwrap_or("Selected form")
+        );
+        for field in &self.fields {
+            draft.push_str(&format!("\n{} → {}", field.name, field.to));
+        }
+        draft
     }
+
     pub fn matches(&self, request: &str) -> bool {
         let original = request.to_lowercase();
-        let contains = |s: &str| {
-            original
-                .match_indices(&s.to_lowercase())
-                .any(|(start, part)| {
-                    !original[..start]
-                        .chars()
-                        .next_back()
-                        .is_some_and(char::is_alphanumeric)
-                        && !original[start + part.len()..]
-                            .chars()
-                            .next()
-                            .is_some_and(char::is_alphanumeric)
-                })
-        };
+        let label = |s: &str| mentions(&original, &s.to_lowercase());
         self.valid()
-            && contains(&self.record)
-            && self
-                .fields
-                .iter()
-                .all(|f| contains(&f.name) && contains(&f.from) && contains(&f.to))
+            && self.record.as_deref().is_none_or(label)
+            && self.fields.iter().all(|f| {
+                label(&f.name)
+                    && f.from.as_deref().is_none_or(|s| mentions(request, s))
+                    && mentions(request, &f.to)
+            })
     }
 }
 
 pub(crate) fn tool() -> Value {
     let value = json!({"type":"string","minLength":1,"maxLength":80});
-    json!({"name":TOOL,"description":"Offer a local review for two address field changes explicitly named in the current user message. Copy the record, both labels and both old and new values verbatim. No form access, typing, saving or submission.",
-    "inputSchema":{"type":"object","required":["record","fields"],"additionalProperties":false,"properties":{
-        "record":value,"fields":{"type":"array","minItems":2,"maxItems":2,"items":{
-            "type":"object","required":["name","from","to"],"additionalProperties":false,
-            "properties":{"name":{"type":"string","enum":LABELS},"from":value,"to":value}
+    json!({"name":TOOL,"description":"Offer one local review of changes to one to six ordinary text fields on the selected page. Copy the labels and new values verbatim from this message. Include a record heading and previous values only when the person supplied them. No secret fields, menus, checkboxes, buttons or submission. This tool cannot read or change a form.",
+    "inputSchema":{"type":"object","required":["fields"],"additionalProperties":false,"properties":{
+        "record":value,"fields":{"type":"array","minItems":1,"maxItems":MAX_FIELDS,"items":{
+            "type":"object","required":["name","to"],"additionalProperties":false,
+            "properties":{"name":value,"from":value,"to":value}
         }}}},
     "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}})
 }
@@ -99,6 +152,35 @@ pub(crate) fn proposal(input: Value) -> Option<Form> {
 mod tests {
     use super::*;
     #[test]
+    fn one_to_six_named_fields_without_old_values() {
+        let fields = json!([
+            {"name":"Telefon","to":"+49 (30) 123-4567"},
+            {"name":"E-Mail","to":"a+b@example.org"},
+            {"name":"Zahlungsziel","to":"Net 14"},
+            {"name":"Datum","to":"25.12.2026"},
+            {"name":"会社名","to":"東方株式会社"},
+            {"name":"Reference","to":"A & B / № 5: (test)"}
+        ]);
+        let request="Telefon +49 (30) 123-4567, E-Mail a+b@example.org, Zahlungsziel Net 14, Datum 25.12.2026, 会社名 東方株式会社, Reference A & B / № 5: (test)";
+        let list = fields.as_array().unwrap();
+        for n in 1..=6 {
+            let form = proposal(json!({"fields":&list[..n]})).unwrap();
+            assert_eq!(form.count(), n);
+            assert!(form.matches(request));
+            assert!(!form.matches(&request.replace("4567", "45670")));
+            assert!(!form.matches(&request.replace("Telefon", "Fax")));
+            assert!(!form.draft().contains("null"));
+        }
+        let mut seven = list.clone();
+        seven.push(json!({"name":"Extra","to":"Add"}));
+        assert!(proposal(json!({"fields":seven})).is_none());
+        assert!(proposal(json!({"fields":[]})).is_none());
+        for to in ["", "a\nb", "text\u{202e}edit", "   "] {
+            assert!(proposal(json!({"fields":[{"name":"Name","to":to}]})).is_none());
+        }
+    }
+
+    #[test]
     fn form_cannot_name_a_secret_action_or_unrequested_value() {
         let request="On Atlas's supplier record change City from Leeds to York and Postcode from LS1 1AA to YO1 7AA.";
         let mut pair = json!({"record":"Atlas","fields":[{"name":"City","from":"Leeds","to":"York"},{"name":"Postcode","from":"LS1 1AA","to":"YO1 7AA"}]});
@@ -106,12 +188,22 @@ mod tests {
         assert!(valid.matches(request));
         assert!(!valid.matches(&request.replace("York", "Yorkshire")));
         assert!(!valid.matches(&request.replace("Atlas", "Another")));
-        for name in ["Password", "Token", "City", "Card number", "selector"] {
+        for name in [
+            "Password",
+            "Token",
+            "city",
+            "Card number",
+            "selector",
+            "Passwort",
+            "API key",
+            "Passcode",
+        ] {
             pair["fields"][1]["name"] = json!(name);
             assert!(proposal(pair.clone()).is_none());
         }
         let mut street = json!(valid);
-        street["fields"][0] = json!({"name":"Address","from":"2 Main Street","to":"245 North Wellington Boulevard"});
+        street["fields"][0] =
+            json!({"name":"Address","from":"2 Main Street","to":"245 North Wellington Boulevard"});
         let question = "On Atlas change Address from 2 Main Street to 245 North Wellington Boulevard and Postcode from LS1 1AA to YO1 7AA.";
         assert!(proposal(street.clone()).unwrap().matches(question));
         street["fields"][0]["to"] = json!("x".repeat(81));
