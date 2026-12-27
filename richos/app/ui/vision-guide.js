@@ -220,8 +220,11 @@
           line.style.transform = "rotate(" + Math.atan2(dy, dx) + "rad)";
         }
       }
+      // Prefer the unused side of the sheet over the setting’s explanation.
+      const room = innerWidth - rect.right - 28;
+      note.style.maxWidth = !away && room >= 300 * scale ? Math.min(room, 440 * scale) + "px" : "";
       const w = note.offsetWidth, h = note.offsetHeight;
-      const left = Math.min(innerWidth - w - 8, Math.max(8, rect.right - w));
+      const left = !away && room >= w ? rect.right + 14 : Math.min(innerWidth - w - 8, Math.max(8, rect.right - w));
       const below = away ? bounds.top + 6 : Math.max(rect.bottom, pos.eye.top + pos.eye.height) + 16;
       const above = away ? bounds.bottom - h - 6 : Math.min(rect.top, pos.eye.top) - h - 16;
       const y = (away ? up : below + h < innerHeight - 6) ? below : above;
