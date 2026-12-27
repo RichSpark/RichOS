@@ -327,6 +327,9 @@
     };
     button.onclick = async () => {
       if (task.running || task.complete || task.registered) return;
+      // A fresh selection supersedes a preflight refusal or cancellation.
+      // Never leave "No chart shared" visible after a subsequent Send.
+      task.status = "";
       task.running = true;
       paint();
       try {
