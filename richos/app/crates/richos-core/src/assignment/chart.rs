@@ -278,6 +278,15 @@ impl Job {
         }
     }
 
+    pub fn keep_draft(self, ledger:&Ledger, text:&str) -> Result<(), Error> {
+        if self.prefix != FORM {return Err(Error(UNAVAILABLE.into()));}
+        let detail = text.replace('\n', " · ");
+        let status = if detail.chars().count()<=160 { detail.as_str() } else {
+            "Draft in this conversation only. I didn’t enter either value."
+        };
+        self.transition(ledger,State::Blocked,State::Settled,status)
+    }
+
     pub fn form_complete(self, ledger: &Ledger) -> Result<&'static str, Error> {
         if self.prefix != FORM {
             return Err(Error(UNAVAILABLE.into()));

@@ -95,13 +95,25 @@ static BOOL inside(id element, CGRect region) {
 }
 
 - (BOOL)enter:(NSUInteger)index live:(BOOL (^)(void))live {
-    if (!live || index >= 2 || index != _attempts || !live() || ![self currentAfter:index]) return NO;
+    if (!live || index >= 2 || index != _attempts || !live()) {
+        fprintf(stderr,"[richvision] field %lu inactive before check\n",index);
+        return NO;
+    }
+    if (![self currentAfter:index]) {
+        fprintf(stderr,"[richvision] field %lu lost original controls\n",index);
+        return NO;
+    }
     id field = _bound[index];
     NSString *value = _fields[index][@"to"];
-    if (!live()) return NO;
+    if (!live()) {
+        fprintf(stderr,"[richvision] field %lu inactive before write\n",index);
+        return NO;
+    }
     _attempts++;
     AXError err = AXUIElementSetAttributeValue((__bridge AXUIElementRef)field,kAXValueAttribute,
                                               (__bridge CFStringRef)value);
-    return err == kAXErrorSuccess && live() && [self currentAfter:index+1];
+    BOOL verified = err == kAXErrorSuccess && live() && [self currentAfter:index+1];
+    if (!verified) fprintf(stderr,"[richvision] field %lu unconfirmed (AX %d)\n",index,err);
+    return verified;
 }
 @end

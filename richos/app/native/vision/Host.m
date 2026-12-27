@@ -225,14 +225,14 @@ int rv_form_review(void *ctx, const char *proposal, RVLive live, void *caller) {
         for (NSDictionary *field in edit[@"fields"]) {
             [summary appendFormat:@"\n%@  ·  %@ → %@",field[@"name"],field[@"from"],field[@"to"]];
         }
-        [summary appendString:@"\n\nAllow both edits including any immediate saving by this site. I won’t press Save or Submit. For a draft only, cancel and keep the values in chat. Esc interrupts. Press twice within one second to stop everything."];
+        [summary appendString:@"\n\nThis page may save these changes immediately. Allow once includes saving both values. I won’t press Save or Submit. For a draft only, choose Keep in RichOS. Esc interrupts. Press twice within one second to stop everything."];
         NSInteger choice = [job.panel ask:@"Review before Rich fills these fields" text:summary
-            preview:nil buttons:@[@"Allow once",@"Change",@"Cancel"] while:check];
+            preview:nil buttons:@[@"Allow once",@"Keep in RichOS",@"Change",@"Cancel"] while:check];
         if (choice == 1 && job.control.readyForEntry && check()) {
             [job.panel progress:@"Filling two fields" text:@"Esc to interrupt"];
             return 1;
         }
-        return choice == 2 ? 2 : 0;
+        return choice == 2 ? 3 : choice == 3 ? 2 : 0;
     }
 }
 

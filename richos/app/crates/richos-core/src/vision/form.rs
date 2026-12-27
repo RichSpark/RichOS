@@ -48,6 +48,11 @@ impl Form {
                 LABELS.contains(&f.name.as_str()) && text(&f.from) && text(&f.to) && f.to != f.from
             })
     }
+    pub fn draft(&self) -> String {
+        let [a,b] = &self.fields;
+        format!("{} · Draft only. Nothing entered.\n{}  {} → {}\n{}  {} → {}",
+            self.record,a.name,a.from,a.to,b.name,b.from,b.to)
+    }
     pub fn matches(&self, request: &str) -> bool {
         let original = request.to_lowercase();
         let contains = |s: &str| {

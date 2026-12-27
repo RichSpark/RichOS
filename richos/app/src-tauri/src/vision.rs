@@ -146,7 +146,7 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
         let root = state.data_dir.join("engine-state");
         let job = Job::register_form(&root, state.reader.snapshot().ledger(), &binding, turn)
             .map_err(|e| e.0)?;
-        let apply = || -> Result<(), String> {
+        let apply = || -> Result<Option<String>, String> {
             let current = || {
                 let now = state.reader.snapshot();
                 (unsafe { rv_live(native.0) })
@@ -158,6 +158,7 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
             let choice = checked(&current, |c, p| unsafe {
                 rv_form_review(native.0, encoded.as_ptr(), c, p)
             });
+            if choice == 3 {return Ok(Some(proposal.draft()));}
             if choice != 1 {
                 return Err(match choice {
                     2 => "Send the corrected request. I haven’t entered either value.",
@@ -184,11 +185,18 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
                         else {"I verified the first field. Check the second before continuing."}.into());
                 }
             }
-            Ok(())
+            Ok(None)
         };
-        if let Err(reason) = apply() {
-            job.interrupted().map_err(|e| e.0)?;
-            return Err(reason);
+        match apply() {
+            Ok(Some(draft)) => {
+                job.keep_draft(state.reader.snapshot().ledger(), &draft).map_err(|e| e.0)?;
+                return Ok(draft);
+            }
+            Ok(None) => {}
+            Err(reason) => {
+                job.interrupted().map_err(|e| e.0)?;
+                return Err(reason);
+            }
         }
         return job
             .form_complete(state.reader.snapshot().ledger())
