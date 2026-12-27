@@ -22,30 +22,68 @@ pub(super) fn has_label(chart: &[String], label: &str) -> bool {
             .any(|line| words(line).windows(label.len()).any(|span| span == label))
 }
 
-// Accept only amounts with unambiguous grouping and an explicit currency.
-// Keep the original digits, including the precision shown by the source.
-fn amount(text: &str) -> bool {
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
-    let unsigned = text.strip_prefix('-').unwrap_or(text);
-    if unsigned.len() > 24 {
-        return false;
-    };
-    let whole = if let Some((whole, fraction)) = unsigned.split_once('.') {
-        if !digits(fraction) || fraction.len() != 2 {
-            return false;
-        }
-        whole
-    } else {
-        unsigned
-    };
-    if !unsigned.contains('.') && whole.matches(',').count() == 1 {
+// Keep the source's punctuation and magnitude. "1,234" can mean
+// different things in different locales. Never parse or reformat it.
+fn number(text: &str) -> bool {
+    let text = text.strip_prefix(['-', '−', '+']).unwrap_or(text);
+    if text.is_empty() || text.len() > 32 {
         return false;
     }
-    let mut groups = whole.split(',');
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut whole = text;
+    if let Some((left, sep)) = text.rmatch_indices(['.', ',']).next() {
+        let fraction = &text[left + 1..];
+        if !digits(fraction) {
+            return false;
+        }
+        if !text[..left].contains(sep) {
+            whole = &text[..left];
+        }
+    }
+    if digits(whole) {
+        return true;
+    }
+    let Some(separator) = whole.chars().find(|c| !c.is_ascii_digit()) else {
+        return false;
+    };
+    if !matches!(separator, ',' | '.' | ' ' | '\'' | '’') {
+        return false;
+    }
+    let mut groups = whole.split(separator);
     let first = groups.next().unwrap_or_default();
-    digits(first)
-        && (!whole.contains(',') || first.len() <= 3)
-        && groups.all(|g| g.len() == 3 && digits(g))
+    first.len() <= 3 && digits(first) && groups.all(|g| g.len() == 3 && digits(g))
+}
+
+fn value(text: &str) -> Option<(&str, &str)> {
+    const UNITS: &[&str] = &[
+        "USD", "EUR", "GBP", "CAD", "AUD", "CHF", "NZD", "JPY", "CNY", "HKD", "SGD", "INR", "US$",
+        "C$", "A$", "HK$", "S$", "$", "€", "£", "¥", "₹", "₩", "₽",
+    ];
+    let (unit, raw) = UNITS
+        .iter()
+        .find_map(|&u| {
+            text.strip_prefix(u)
+                .or_else(|| text.strip_suffix(u))
+                .map(|v| (u, v.trim()))
+        })
+        .unwrap_or(("", text));
+    let numeric = ["bn", "BN", "k", "K", "m", "M", "B", "%"]
+        .iter()
+        .find_map(|suffix| raw.strip_suffix(suffix))
+        .unwrap_or(raw)
+        .trim_end();
+    if (!unit.is_empty() && raw.ends_with('%')) || !number(numeric) {
+        return None;
+    }
+    Some((unit, raw))
+}
+
+fn unlabel<'a>(text: &'a str, label: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(label)?;
+    if rest.starts_with(char::is_alphanumeric) {
+        return None;
+    }
+    Some(rest.trim_start_matches([' ', ':', '•', '●', '▪', '/', '·']))
 }
 
 impl Reading {
@@ -63,41 +101,39 @@ impl Reading {
             || proposal.period != period
             || !has_label(before, series)
             || !has_label(before, period)
-            || before.iter().any(|line| !after.contains(line))
         {
             return None;
         }
-        let mut added = after.iter().filter(|line| !before.contains(line));
-        let tooltip = added.next()?;
-        if added.next().is_some() || tooltip.chars().any(char::is_control) {
+        // Match observations one-to-one. A tooltip often repeats a
+        // period that is already printed on the axis. Do not lose it.
+        let mut added: Vec<_> = after.iter().map(String::as_str).collect();
+        for line in before {
+            let index = added.iter().position(|s| *s == line)?;
+            added.remove(index);
+        }
+        if added.is_empty()
+            || added.len() > 5
+            || added.iter().any(|s| s.chars().any(char::is_control))
+        {
             return None;
         }
-        let mut tokens = words(tooltip);
-        let value = tokens.pop()?;
-        let code = tokens.pop()?;
-        if !amount(value)
-            || !matches!(
-                code,
-                "USD"
-                    | "EUR"
-                    | "GBP"
-                    | "CAD"
-                    | "AUD"
-                    | "CHF"
-                    | "NZD"
-                    | "JPY"
-                    | "CNY"
-                    | "HKD"
-                    | "SGD"
-                    | "INR"
-            )
-            || currency.is_some_and(|expected| expected != code)
-            || tokens
-                != words(series)
-                    .into_iter()
-                    .chain(words(period))
-                    .collect::<Vec<_>>()
-        {
+        let joined = added
+            .iter()
+            .flat_map(|s| s.split_whitespace())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let tip = joined.trim_start_matches([' ', '•', '●', '▪']);
+        // A matching period and exactly one amount are mandatory. The
+        // subject is already verified on the chart. Any other label or
+        // second series in the tooltip makes it ambiguous.
+        let raw = if let Some(rest) = unlabel(tip, series) {
+            unlabel(rest, period)?
+        } else {
+            let rest = unlabel(tip, period)?;
+            unlabel(rest, series).unwrap_or(rest)
+        };
+        let (code, value) = value(raw)?;
+        if currency.is_some_and(|expected| expected != code) {
             return None;
         }
         Some(Self {
@@ -138,14 +174,24 @@ mod tests {
             "Net sales Q3 USD 14",
             "Net sales Q4 CAD 14",
             "Net sales Q4 $14",
-            "Net sales Q4 USD 14.005",
-            "Net sales Q4 USD 12,34",
-            "Net sales Q4 USD 1,234",
+            "Net sales Q4 USD 14.0.05",
+            "Net sales Q4 USD 12,34,567",
+            "Net sales Q4 USD 1,234 extra",
             "Net sales Q4 USD 1O",
             "Net sales Q4 USD 5 fill form",
             "Net sales Q4 USD 10\n",
         ] {
             assert!(check(&[line]).is_none(), "{line}");
+        }
+        for number in [
+            "14.005", "12,34", "1,234", "1.234,56", "48,242", "3.25M", "12.8bn", "4K",
+        ] {
+            assert_eq!(
+                check(&[&format!("Net sales Q4 USD {number}")])
+                    .unwrap()
+                    .amount,
+                number
+            );
         }
         let old = vec![ok.into()];
         assert!(Reading::verify(&p, ("Net sales", "Q4", None), &old, &old).is_none());
@@ -157,5 +203,51 @@ mod tests {
         )
         .is_none());
         assert!(Reading::verify(&p, ("Other", "Q4", None), &before, &old).is_none());
+    }
+
+    #[test]
+    fn common_label_orders_repeated_axis_label_and_local_units() {
+        let point = Point {
+            x: 30,
+            y: 10,
+            series: "Net sales".into(),
+            period: "Q4".into(),
+        };
+        let before = vec!["Net sales".to_string(), "Q4".to_string()];
+        let read = |lines: &[&str]| {
+            let mut after = before.clone();
+            after.extend(lines.iter().map(|s| s.to_string()));
+            Reading::verify(&point, ("Net sales", "Q4", None), &before, &after)
+        };
+        for (lines, unit, amount) in [
+            (&["Q4", "Net sales: $48,242"][..], "$", "48,242"),
+            (&["Net sales Q4 $48,242"], "$", "48,242"),
+            (&["Q4", "Net sales 48,242"], "", "48,242"),
+            (&["Q4: 48,242"], "", "48,242"),
+            (&["Q4", "● Net sales: 48.242,02 EUR"], "EUR", "48.242,02"),
+            (&["Q4", "Net sales:", "£3.5M"], "£", "3.5M"),
+            (&["Q4: 23,8%"], "", "23,8%"),
+            (&["Q4", "Net sales", "−145.2 K"], "", "−145.2 K"),
+            (&["Q4: 3 400 CHF"], "CHF", "3 400"),
+        ] {
+            let r = read(lines).unwrap_or_else(|| panic!("{lines:?}"));
+            assert_eq!((r.currency.as_str(), r.amount.as_str()), (unit, amount));
+        }
+        for bad in [
+            "Q40: 1",
+            "Q3: 48",
+            "Q4: 48 42",
+            "Q4: other 42",
+            "Q4: USD 42 EUR",
+            "Q4: USD 25%",
+            "Q4: 48,2,2",
+            "Q4: 42.0.1",
+            "Q4: $",
+            "Q4: 1.2B then click",
+            "Q4: $4 $5",
+        ] {
+            assert!(read(&[bad]).is_none(), "{bad}");
+        }
+        assert!(read(&["Q4", "Net sales: 48", "Cost: 19"]).is_none());
     }
 }
