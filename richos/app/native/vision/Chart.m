@@ -234,6 +234,16 @@ static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGP
     return NO;
 }
 
+// Mouse jitter is tolerated during the handoff. A second observation
+// requires the pointer to be on the very same pixel.
+static BOOL atHover(CGPoint point) {
+    CGEventRef event = CGEventCreate(NULL);
+    if (!event) return NO;
+    CGPoint actual = CGEventGetLocation(event);
+    CFRelease(event);
+    return CGPointEqualToPoint(actual, point);
+}
+
 // Never OCR or share the composited sample. It exists only to reject
 // covering windows and system overlays before accepting the window crop.
 - (NSBitmapImageRep *)visible:(CGPoint)point control:(RVControl *)control
@@ -256,29 +266,42 @@ static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGP
     CGRect rect = CGRectOffset(_region,-window.frame.origin.x,-window.frame.origin.y);
     NSBitmapImageRep *image = capture(filter,rect,YES);
     if (!image || !control.live || !_current()) return nil;
-    if (before) {
-        // A tooltip can fade in. Wait for two identical changed window
-        // frames before comparing the visible screen. Never move again.
-        NSData *last = pixels(image);
+    // Only the passive cue with our exact PID and window ID may be
+    // omitted from the occlusion check. Never exclude a whole app.
+    SCContentFilter *screen = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:cue ? @[cue] : @[]];
+    CGRect local = CGRectOffset(_region,-display.frame.origin.x,-display.frame.origin.y);
+    NSData *last = pixels(image);
+    if (!last) return nil;
+    if (!before) {
+        if (![last isEqual:pixels(capture(screen,local,NO))] || !control.live || !_current()) return nil;
+    } else {
+        // A tooltip can fade in and the display can lag the window.
+        // Give the compositor one more frame inside the original budget.
+        // Never issue another move, accept a different tip or send the screen.
         double deadline = NSProcessInfo.processInfo.systemUptime + 1.5;
+        BOOL rechecking = NO;
         for (;;) {
             usleep(60000);
-            if (!last || !control.live || !_current() || ![self foreground:point] ||
+            if (!control.live || !_current() || ![self foreground:point] ||
                 NSProcessInfo.processInfo.systemUptime >= deadline) return nil;
             image = capture(filter,rect,YES);
             NSData *next = pixels(image);
             if (!next || !control.live || !_current() ||
                 NSProcessInfo.processInfo.systemUptime >= deadline) return nil;
-            if ([last isEqual:next] && ![next isEqual:before]) break;
-            last = next;
+            if (![last isEqual:next] || [next isEqual:before]) {
+                if (rechecking) return nil;
+                last = next;
+                continue;
+            }
+            NSData *shown = pixels(capture(screen,local,NO));
+            if (!control.live || !_current() || (rechecking && !atHover(point)) ||
+                NSProcessInfo.processInfo.systemUptime >= deadline) return nil;
+            if ([last isEqual:shown]) break;
+            if (rechecking || !atHover(point)) return nil;
+            fprintf(stderr,"[richvision] rechecking tooltip visibility\n");
+            rechecking = YES;
         }
     }
-    // Only the passive cue with our exact PID and window ID may be
-    // omitted from the occlusion check. Never exclude a whole app.
-    SCContentFilter *screen = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:cue ? @[cue] : @[]];
-    CGRect local = CGRectOffset(_region,-display.frame.origin.x,-display.frame.origin.y);
-    NSData *shown = pixels(capture(screen,local,NO));
-    if (!shown || ![shown isEqual:pixels(image)] || !control.live || !_current()) return nil;
     return [self foreground:point] ? image : nil;
 }
 
