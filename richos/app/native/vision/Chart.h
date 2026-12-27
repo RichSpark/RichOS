@@ -10,6 +10,7 @@ API_AVAILABLE(macos(14.0))
                webArea:(AXUIElementRef)area inWindow:(AXUIElementRef)browserWindow
           whileCurrent:(BOOL (^)(void))current;
 @property (readonly) NSData *png;
+- (BOOL)matchesPreview;
 - (NSArray<NSString *> *)labels;
 - (NSArray<NSString *> *)readAt:(CGPoint)pixel using:(RVControl *)control;
 @end

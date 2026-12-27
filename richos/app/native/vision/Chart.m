@@ -117,6 +117,17 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *image, NSArray<NSString 
     NSData *data = [_selection representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
     return _current() ? data : nil;
 }
+// The preview is immutable. Recheck the exact window crop when the person
+// presses Send. A new pixel is never substituted into the approved payload.
+- (BOOL)matchesPreview {
+    if (!_current() || !CGPreflightScreenCaptureAccess()) return NO;
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:_source];
+    if (filter.pointPixelScale != _scale) return NO;
+    CGRect rect = CGRectOffset(_region,-_source.frame.origin.x,-_source.frame.origin.y);
+    NSData *current = pixels(capture(filter,rect,YES));
+    return current && [current isEqual:pixels(_selection)] && _current();
+}
+
 - (NSArray<NSString *> *)labels {
     if (!_current()) return nil;
     if (!_labels) _labels = recognize(_selection,nil);

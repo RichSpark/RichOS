@@ -75,10 +75,10 @@ char *rv_select(void *ctx, RVLive live, void *caller) {
             job.chart = [job.target chart:job.control];
             NSData *data = job.chart.png;
             if (!data || data.length > 4500000 || !check()) return NULL;
-            NSString *message = [NSString stringWithFormat:@"%@\n%@\n\nOnly the selected chart and your request go to Anthropic. They can remain in provider records and the Mac session transcript. The tooltip is read locally. Nothing moves until you allow it.",source(job),job.task];
+            NSString *message = [NSString stringWithFormat:@"%@\n%@\n\nOnly the selected chart and your request go to Anthropic. They and the result can remain in provider records and the Mac session transcript. The tooltip is read locally. Nothing moves until you allow it.",source(job),job.task];
             response = [job.panel ask:@"Share this chart?" text:message preview:data
                   buttons:@[@"Send",@"Cancel"] while:check];
-            if (response != 1 || !check() || ![job.chart.png isEqual:data]) return NULL;
+            if (response != 1 || !check() || ![job.chart matchesPreview] || !check()) return NULL;
             [job.panel progress:@"Finding the point" text:[source(job) stringByAppendingString:@" · Anthropic · Esc to interrupt"]];
             return json(@{@"png":[data base64EncodedStringWithOptions:0],
                 @"site":job.target.site, @"width":@(job.panel.region.size.width),
