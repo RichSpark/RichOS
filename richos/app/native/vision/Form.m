@@ -85,6 +85,7 @@ static BOOL selected(id field, NSString *old) {
     NSMutableDictionary *matches = [NSMutableDictionary new];
     for (NSDictionary *field in fields) matches[field[@"name"]] = [NSMutableArray new];
     id heading = nil;
+    NSMutableArray *headings = [NSMutableArray new];
     NSUInteger seen = 0;
     double end = NSProcessInfo.processInfo.systemUptime + 3;
     while (stack.count) {
@@ -98,8 +99,8 @@ static BOOL selected(id field, NSString *old) {
             [attr(element,kAXSubroleAttribute) isEqual:@"AXSecureTextField"])
             return unavailable("sheet, frame or secure control");
         if ([role isEqual:@"AXHeading"] && inside(element,target.region)) {
-            if (heading) return unavailable("multiple record headings");
-            heading = element;
+            [headings addObject:element];
+            if (!heading || bounds(element).origin.y < bounds(heading).origin.y) heading = element;
         }
         if ([role isEqual:@"AXTextField"] && inside(element,target.region)) {
             NSString *title = label(element);
@@ -109,6 +110,21 @@ static BOOL selected(id field, NSString *old) {
         if (![children isKindOfClass:NSArray.class] || seen+stack.count+children.count > 1024)
             return unavailable("incomplete tree");
         [stack addObjectsFromArray:children];
+    }
+    // An h1 above Contact and Billing is one record. Two peer headings
+    // may identify different records. Do not silently choose either.
+    if (headings.count > 1) {
+        id level = attr(heading,kAXValueAttribute);
+        CGRect title = bounds(heading);
+        if (![level isKindOfClass:NSNumber.class] || [level integerValue] < 1 || CGRectIsEmpty(title))
+            return unavailable("unclear record title");
+        for (id other in headings) {
+            if (other == heading) continue;
+            id child = attr(other,kAXValueAttribute);
+            if (![child isKindOfClass:NSNumber.class] || [child integerValue] <= [level integerValue] ||
+                CGRectGetMinY(bounds(other)) < CGRectGetMaxY(title))
+                return unavailable("multiple record headings");
+        }
     }
     if (!target.current || !live()) return unavailable("changed page");
     RVForm *form = [RVForm new];
