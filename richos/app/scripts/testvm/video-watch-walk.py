@@ -294,8 +294,12 @@ class VideoWatchWalk(command_walk.CommandWalk):
         reader = self.payload + '/RichOS.app/Contents/MacOS/richos-tauri'
         if any(l['reader'] != reader or l['eager'] for l in leases):
             raise StepFailed(f'unexpected speech lookup on provider lease: {leases}')
-        model = guest(self.vm, 'HOME=' + shlex.quote(self.home) + ' ' + shlex.quote(reader)
-                      + ' --speech-model', 180).strip()
+        # A provider gets the packaged decoder on PATH. A new SSH shell
+        # on a clean guest has no whisper-cli until we supply that path.
+        runtime = self.payload + '/engine/runtime/bin'
+        model = guest(self.vm, 'HOME=' + shlex.quote(self.home)
+                      + ' PATH=' + shlex.quote(runtime) + ':"$PATH" '
+                      + shlex.quote(reader) + ' --speech-model', 180).strip()
         if not model.endswith('/' + LARGE):
             raise StepFailed(f'did not resolve the verified transcription model: {model}')
         return {'leases': leases, 'model': model}
