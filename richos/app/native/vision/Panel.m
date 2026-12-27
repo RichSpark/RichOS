@@ -247,6 +247,7 @@ static NSTextField *label(NSString *text, CGFloat width, BOOL title) {
             atomic_store(&self->_choice,-1);
             return;
         }
+        [self.control watchSelectionDisplay];
         self->_overlays = [NSMutableArray array];
         for (NSScreen *screen in NSScreen.screens) {
             NSPanel *window = panel();

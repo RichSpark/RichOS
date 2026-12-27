@@ -11,6 +11,7 @@
 - (BOOL)replaceSelection:(NSString *)value process:(pid_t)pid verified:(BOOL (^)(void))verified;
 + (BOOL)explaining;
 + (void)explainIfIdle:(void (^)(void))show;
+- (void)watchSelectionDisplay;
 - (BOOL)live;
 - (BOOL)allowOnce;
 - (BOOL)hover:(CGPoint)point inRegion:(CGRect)region;

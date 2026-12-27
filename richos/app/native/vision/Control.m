@@ -47,7 +47,10 @@ static double clockNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     [self stop];
 }
 - (BOOL)emergency { return atomic_load(&_emergency); }
-- (void)revoke:(NSNotification *)note { (void)note; [self stop]; }
+- (void)revoke:(NSNotification *)note {
+    fprintf(stderr,"[richvision] interrupted by %s\n",note.name.UTF8String);
+    [self stop];
+}
 
 static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
     (void)proxy;
@@ -137,13 +140,18 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
         }
         [NSDistributedNotificationCenter.defaultCenter addObserver:value selector:@selector(revoke:)
             name:@"com.apple.screenIsLocked" object:nil];
-        [NSNotificationCenter.defaultCenter addObserver:value selector:@selector(revoke:)
-            name:NSApplicationDidChangeScreenParametersNotification object:nil];
         CFRunLoopAddSource(CFRunLoopGetMain(), value->_source, kCFRunLoopCommonModes);
         CGEventTapEnable(value->_tap, true);
         if (![value live]) { [value finish]; return nil; }
         return value;
     }
+}
+
+// Launching TextEdit can change the Dock and post a screen notification.
+// Bind geometry only when we start drawing the selector, through completion.
+- (void)watchSelectionDisplay {
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(revoke:)
+        name:NSApplicationDidChangeScreenParametersNotification object:nil];
 }
 
 - (BOOL)live {
