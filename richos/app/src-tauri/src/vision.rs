@@ -96,6 +96,17 @@ fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
                 && t.user_text.len() <= 4096
         })
         .ok_or(STOPPED)?;
+    // Resolve the same last public offer as the visible lane. The webview
+    // supplies only the identity of the original Mac turn, never the tool
+    // parameters or a setting that could escalate into a live action.
+    use richos_core::timeline::{TimelineItem,ViewMode};
+    let timeline = view.timeline(thread).map_err(|_|STOPPED)?;
+    let visible = timeline.view(ViewMode::Ceo);
+    let offer = visible.items().iter().rev().find_map(|item| match item {
+        TimelineItem::Activity{show_control:Some(target),..} if item.turn_id()==turn => Some(target),
+        _ => None,
+    }).ok_or(STOPPED)?;
+    if offer.panel!="chart" {return Err(STOPPED.into());}
     let task = original.user_text.as_str();
     let company = &view
         .entity_registry()
