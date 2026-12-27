@@ -11,7 +11,7 @@
 .rv-eye.is-blinking .rv-s0{animation-name:rv-c0}.rv-eye.is-blinking .rv-s1{animation-name:rv-c1}.rv-eye.is-blinking .rv-s2{animation-name:rv-c2}
 @media (prefers-reduced-motion:reduce){.rv-eye.is-blinking .rv-up,.rv-eye.is-blinking .rv-low,.rv-eye.is-blinking .rv-lid,.rv-eye.is-blinking .rv-s0,.rv-eye.is-blinking .rv-s1,.rv-eye.is-blinking .rv-s2{animation:none}}
 
-.vision-layer { position:fixed; inset:0; z-index:2147483600; pointer-events:none; }
+.vision-layer { position:fixed; inset:0; z-index:297; pointer-events:none; }
 .vision-layer [hidden] { display:none !important }
 .vision-mark,.vision-tip,.vision-line,.vision-note { position:absolute; box-sizing:border-box }
 .vision-mark { border:3px solid var(--gold); border-radius:10px; box-shadow:0 0 0 1px var(--card), inset 0 0 0 1px var(--card) }

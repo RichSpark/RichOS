@@ -162,7 +162,10 @@
 
   let dismiss, request = 0;
   function guide(spec, sheet, initial, from) {
-    const layer = node(document.body, "vision-layer");
+    // Settings has its own stacking context above every window. Paint its
+    // guide beside the menu there. Ordinary guides stay below Bust a bug.
+    const host = spec.panel === "settings" ? sheet.closest(".settings") : null;
+    const layer = node(host || document.body, "vision-layer");
     const ring = node(layer, "vision-mark");
     const eye = node(layer, "vision-tip");
     const line = node(layer, "vision-line");
