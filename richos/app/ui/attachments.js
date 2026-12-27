@@ -122,6 +122,20 @@
     item.image = null;
   }
 
+  // Record only which disclosure was accepted. A new recipient or
+  // changed terms restore the full explanation. A preview or a removed
+  // attachment never counts as a Send.
+  const pictureTerms = "richos.pictureTerms";
+  function explainPictures(disclosure, visible) {
+    disclosure.hidden = !visible;
+    if (!visible) return;
+    const terms = disclosure.querySelector("span");
+    if (!terms) return;
+    terms.hidden = false;
+    try { terms.hidden = localStorage.getItem(pictureTerms) === disclosure.textContent; }
+    catch { /* Private storage off. Keep the full explanation visible. */ }
+  }
+
   // ---- the tray -------------------------------------------------------------------------
 
   // Preview the checked bytes that Send will use, never an editor thumbnail,
@@ -256,7 +270,7 @@
     window.RichRedraw.rows(list, items.map(chip), row => row.dataset.seq, () => { dirty = true; render(); });
     list.hidden = items.length === 0;
     const disclosure = el("picture-sharing");
-    if (disclosure) disclosure.hidden = !items.some(i => i.picture);
+    if (disclosure) explainPictures(disclosure, items.some(i => i.picture));
     list.setAttribute("aria-label", items.length === 1 ? "1 file attached" : items.length + " files attached");
     if (hint) {
       hint.hidden = !(dragging && key);
@@ -594,6 +608,11 @@
     sent(key, draftId) {
       const tray = trays.get(key);
       if (!tray) return;
+      const disclosure = el("picture-sharing");
+      if (disclosure && tray.items.some(i => i.draftId === draftId && i.picture)) {
+        try { localStorage.setItem(pictureTerms, disclosure.textContent); }
+        catch { /* The next Send will explain again. */ }
+      }
       tray.items.filter(i => i.draftId === draftId).forEach(releaseThumb);
       tray.items = tray.items.filter(i => i.draftId !== draftId);
       if (!tray.items.length) trays.delete(key);
