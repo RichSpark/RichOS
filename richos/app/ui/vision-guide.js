@@ -99,7 +99,12 @@
     if (!target.width || !target.height || target.left < bounds.left ||
         target.top < bounds.top || target.bottom > bounds.bottom || target.right > bounds.right) return null;
     const doc = button.ownerDocument;
-    const hit = doc.elementFromPoint(target.left + target.width / 2, target.top + target.height / 2);
+    const x = target.left + target.width / 2, y = target.top + target.height / 2;
+    // The docked note still sits at its previous location during a scroll.
+    // Ignore only our overlay. Any other covering element invalidates the mark.
+    const hit = doc.elementsFromPoint
+      ? doc.elementsFromPoint(x, y).find(el => !el.closest(".vision-layer"))
+      : doc.elementFromPoint(x, y);
     if (!hit || !button.contains(hit) && hit.closest?.("label")?.control !== button) return null;
     const row = button.closest(".dict-body, #set-menu, #stage-header");
     if (!row) return null;
@@ -308,9 +313,20 @@
     result.setAttribute("role", "status");
     const open = node(lane, "vision-show", "button", "Open draft");
     open.type = "button";
+    const stop = node(lane, "vision-show vision-stop", "button", "Stop");
+    stop.type = "button";
+    stop.onclick = async () => {
+      if (!task.running) return;
+      const ended = await window.RichBridge.invoke("vision_stop", {}).catch(() => false);
+      if (!ended && task.running) {
+        task.status = "Use the floating Stop button or press Esc.";
+        task.paint.deref()?.();
+      }
+    };
     function paint() {
       result.textContent = task.status || "";
-      button.hidden = !!task.complete || !!task.registered;
+      stop.hidden = !task.running;
+      button.hidden = !!task.running || !!task.complete || !!task.registered;
       button.disabled = !!task.running;
       open.hidden = !task.verified;
     }
@@ -327,6 +343,9 @@
     };
     button.onclick = async () => {
       if (task.running || task.complete || task.registered) return;
+      // A fresh selection supersedes a preflight refusal or cancellation.
+      // Never leave "No chart shared" visible after a subsequent Send.
+      task.status = "RichVision · Esc interrupts. Press twice within one second to stop all visual work.";
       task.running = true;
       paint();
       try {

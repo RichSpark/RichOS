@@ -1,6 +1,86 @@
 #import "Panel.h"
 #import <stdatomic.h>
 
+// Round 170 artwork in its original 290 by 162 coordinates. Keep the original
+// orientation on both sides. Only the glance and the corner anchor change.
+@interface RVSpot : NSView
+@property(nonatomic) NSRect ring;
+@property(nonatomic) BOOL right;
+@property(nonatomic) CGFloat width;
+@property(nonatomic) double started;
+@property(nonatomic) NSPoint origin;
+@end
+
+@implementation RVSpot
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isAccessibilityElement { return NO; }
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    CGFloat elapsed = NSProcessInfo.processInfo.systemUptime - _started;
+    BOOL still = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    CGFloat t = still ? 1 : MIN(1,elapsed/.5);
+    CGFloat travel = t*t*(3-2*t);
+    CGFloat blink = still ? 1 : 1-.9*MAX(0,1-fabs(elapsed-.69)/.095);
+    NSBezierPath *border = [NSBezierPath bezierPathWithRoundedRect:_ring xRadius:10 yRadius:10];
+    [NSColor.whiteColor setStroke];
+    border.lineWidth = 5;
+    [border stroke];
+    [[NSColor colorWithRed:.59 green:.44 blue:.08 alpha:1] setStroke];
+    border.lineWidth = 2.5;
+    [border stroke];
+    if (!still && elapsed >= .38 && elapsed < .8) {
+        CGFloat pulse = (elapsed-.38)/.42;
+        CGFloat pad = 3 + pulse*24;
+        NSBezierPath *attention = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(_ring,-pad,-pad)
+            xRadius:10+pad yRadius:10+pad];
+        [[NSColor.labelColor colorWithAlphaComponent:.72*(1-pulse)] setStroke];
+        attention.lineWidth = 3;
+        [attention stroke];
+    }
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *tr = [NSAffineTransform transform];
+    CGFloat tip = _right ? NSMinX(_ring)-3 : NSMaxX(_ring)+3;
+    [tr translateXBy:tip*travel+_origin.x*(1-travel)
+                 yBy:NSMidY(_ring)*travel+_origin.y*(1-travel)];
+    CGFloat scale = _width*(1.5-.5*travel)/290;
+    [tr scaleXBy:scale yBy:scale*blink];
+    [tr translateXBy:(_right ? -594 : -304) yBy:-127];
+    [tr concat];
+    NSBezierPath *eye = [NSBezierPath bezierPath];
+    [eye moveToPoint:NSMakePoint(449,208)];
+    [eye curveToPoint:NSMakePoint(314.9,138.5) controlPoint1:NSMakePoint(403.8,208) controlPoint2:NSMakePoint(358.7,184.6)];
+    [eye lineToPoint:NSMakePoint(304,127)];
+    [eye lineToPoint:NSMakePoint(314.9,115.5)];
+    [eye curveToPoint:NSMakePoint(449,46) controlPoint1:NSMakePoint(358.7,69.4) controlPoint2:NSMakePoint(403.8,46)];
+    [eye curveToPoint:NSMakePoint(583.1,115.5) controlPoint1:NSMakePoint(494.2,46) controlPoint2:NSMakePoint(539.3,69.4)];
+    [eye lineToPoint:NSMakePoint(594,127)];
+    [eye lineToPoint:NSMakePoint(583.1,138.5)];
+    [eye curveToPoint:NSMakePoint(449,208) controlPoint1:NSMakePoint(539.3,184.6) controlPoint2:NSMakePoint(494.2,208)];
+    [eye closePath];
+    for (NSUInteger i=0;i<2;i++) {
+        [NSGraphicsContext saveGraphicsState];
+        NSRectClip(NSMakeRect(280,i ? 127 : 0,340,127));
+        [(i ? NSColor.blackColor : NSColor.whiteColor) setStroke];
+        eye.lineWidth = 12;
+        [eye stroke];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    [eye moveToPoint:NSMakePoint(350.8,127)];
+    [eye curveToPoint:NSMakePoint(449,174.5) controlPoint1:NSMakePoint(384.1,158.5) controlPoint2:NSMakePoint(417.1,174.5)];
+    [eye curveToPoint:NSMakePoint(547.2,127) controlPoint1:NSMakePoint(481,174.5) controlPoint2:NSMakePoint(514,158.5)];
+    [eye curveToPoint:NSMakePoint(449,79.5) controlPoint1:NSMakePoint(514,95.5) controlPoint2:NSMakePoint(481,79.5)];
+    [eye curveToPoint:NSMakePoint(350.8,127) controlPoint1:NSMakePoint(417,79.5) controlPoint2:NSMakePoint(384,95.5)];
+    [eye closePath];
+    eye.windingRule = NSWindingRuleEvenOdd;
+    [eye appendBezierPathWithOvalInRect:NSMakeRect(449-39.1+(_right ? 26 : -26)*travel,127-39.1,78.2,78.2)];
+    NSGradient *gold = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithRed:.565 green:.412 blue:.059 alpha:1]
+        endingColor:[NSColor colorWithRed:.627 green:.471 blue:.086 alpha:1]];
+    [gold drawInBezierPath:eye angle:-36];
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
 @interface RVDrag : NSView
 @property(nonatomic) NSPoint start;
 @property(nonatomic) NSRect box;
@@ -55,7 +135,8 @@ static NSTextField *label(NSString *text, CGFloat width, BOOL title) {
 }
 
 @implementation RVPanel {
-    NSPanel *_card;
+    NSPanel *_card, *_spot;
+    NSTimer *_animation;
     NSMutableArray<NSPanel *> *_overlays;
     atomic_long _choice;
     NSRect _screenArea;
@@ -82,32 +163,44 @@ static NSTextField *label(NSString *text, CGFloat width, BOOL title) {
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = 10;
-    stack.edgeInsets = NSEdgeInsetsMake(16,18,16,18);
-    CGFloat width = buttons.count > 1 ? 380 : 300;
-    [stack addArrangedSubview:label(title,width,YES)];
-    [stack addArrangedSubview:label(_company,width,NO)];
+    BOOL working = buttons.count == 1 && [buttons.firstObject isEqual:@"Stop"];
+    stack.edgeInsets = working ? NSEdgeInsetsMake(9,13,9,13) : NSEdgeInsetsMake(16,18,16,18);
+    CGFloat width = working ? 300 : 400;
+    NSStackView *copy = [NSStackView stackViewWithViews:@[]];
+    copy.orientation = NSUserInterfaceLayoutOrientationVertical;
+    copy.alignment = NSLayoutAttributeLeading;
+    copy.spacing = working ? 3 : 8;
+    [copy addArrangedSubview:label(title,width,YES)];
+    if (!working) [copy addArrangedSubview:label(_company,width,NO)];
     if (image) {
         NSImageView *preview = [NSImageView imageViewWithImage:[[NSImage alloc] initWithData:image]];
         preview.imageScaling = NSImageScaleProportionallyUpOrDown;
         [preview.widthAnchor constraintEqualToConstant:width].active = YES;
         [preview.heightAnchor constraintEqualToConstant:148].active = YES;
-        [stack addArrangedSubview:preview];
+        [copy addArrangedSubview:preview];
     }
-    [stack addArrangedSubview:label(text,width,NO)];
+    [copy addArrangedSubview:label(text,width,NO)];
+    if (!working) [stack addArrangedSubview:copy];
     NSStackView *row = [NSStackView stackViewWithViews:@[]];
+    if (working) [row addArrangedSubview:copy];
     NSInteger index = 0;
     for (NSString *name in buttons) {
         NSButton *b = [NSButton buttonWithTitle:name target:self action:@selector(choose:)];
         b.tag = ++index;
         b.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
         b.controlSize = NSControlSizeLarge;
+        if (working || index == 1) {
+            b.bezelColor = working ? [NSColor colorWithRed:.09 green:.11 blue:.16 alpha:1]
+                                   : [NSColor colorWithRed:.64 green:.49 blue:.16 alpha:1];
+            b.contentTintColor = working ? NSColor.whiteColor : NSColor.blackColor;
+        }
         [row addArrangedSubview:b];
     }
     [stack addArrangedSubview:row];
     NSSize size = stack.fittingSize;
     NSRect screen = NSScreen.mainScreen.visibleFrame;
     for (NSScreen *candidate in NSScreen.screens) if (NSIntersectsRect(_screenArea,candidate.frame)) screen = candidate.visibleFrame;
-    NSRect box = NSMakeRect(NSMaxX(screen)-size.width-14,NSMaxY(screen)-size.height-14,size.width,size.height);
+    NSRect box = NSMakeRect(NSMaxX(screen)-size.width-14,NSMaxY(screen)-size.height-MIN(92,MAX(14,NSHeight(screen)-size.height-14)),size.width,size.height);
     if (NSIntersectsRect(box,_screenArea)) box.origin.x = NSMinX(screen)+14;
     if (NSIntersectsRect(box,_screenArea)) box.origin.y = NSMinY(screen)+14;
     if (NSIntersectsRect(box,_screenArea)) box.origin.x = NSMaxX(screen)-size.width-14;
@@ -176,5 +269,47 @@ static NSTextField *label(NSString *text, CGFloat width, BOOL title) {
     return [self wait:current] == 1 && _region.size.width > 8 && _region.size.height > 8;
 }
 
-- (void)close { dispatch_sync(dispatch_get_main_queue(), ^{ [self clear]; }); }
+- (void)hideSpot {
+    [_animation invalidate];
+    _animation = nil;
+    [_spot orderOut:nil];
+    _spot = nil;
+}
+- (void)pointAt:(CGRect)rect {
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        [self hideSpot];
+        if (!self.control.live) return;
+        NSRect mark = rect;
+        mark.origin.y = NSMaxY(NSScreen.screens.firstObject.frame)-NSMaxY(mark);
+        NSRect screen = NSZeroRect;
+        for (NSScreen *candidate in NSScreen.screens)
+            if (NSContainsRect(candidate.frame,mark)) screen = candidate.visibleFrame;
+        if (NSIsEmptyRect(screen)) return;
+        NSRect ring = NSInsetRect(mark,-4,-4);
+        CGFloat room = NSMaxX(screen)-NSMaxX(ring);
+        CGFloat left = NSMinX(ring)-NSMinX(screen);
+        BOOL right = room < 92 && left > room;
+        CGFloat w = (right ? left : room) >= 92 ? 84 : 56;
+        NSRect box = NSIntersectionRect(screen,NSInsetRect(ring,-150,-60));
+        RVSpot *view = [[RVSpot alloc] initWithFrame:NSMakeRect(0,0,box.size.width,box.size.height)];
+        view.width = w;
+        view.right = right;
+        view.ring = NSMakeRect(NSMinX(ring)-NSMinX(box),NSMaxY(box)-NSMaxY(ring),NSWidth(ring),NSHeight(ring));
+        view.origin = NSMakePoint(NSMidX(view.ring),NSMidY(view.ring));
+        view.started = NSProcessInfo.processInfo.systemUptime;
+        self->_spot = panel();
+        self->_spot.ignoresMouseEvents = YES;
+        self->_spot.contentView = view;
+        [self->_spot setFrame:box display:YES];
+        [self->_spot orderFrontRegardless];
+        if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+            self->_animation = [NSTimer scheduledTimerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer) {
+                view.needsDisplay = YES;
+                if (NSProcessInfo.processInfo.systemUptime-view.started >= .82) [timer invalidate];
+            }];
+        }
+    });
+}
+
+- (void)close { dispatch_sync(dispatch_get_main_queue(), ^{ [self hideSpot]; [self clear]; }); }
 @end

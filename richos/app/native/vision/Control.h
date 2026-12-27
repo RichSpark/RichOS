@@ -6,6 +6,7 @@
 + (instancetype)begin;
 + (instancetype)beginWithScreen:(BOOL)screen;
 - (BOOL)readyForEntry;
++ (BOOL)explaining;
 + (void)explainIfIdle:(void (^)(void))show;
 - (BOOL)live;
 - (BOOL)allowOnce;

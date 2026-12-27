@@ -17,6 +17,7 @@ extern "C" {
     fn rv_begin(company: *const c_char, task: *const c_char, screen: bool) -> Handle;
     fn rv_form_review(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> i32;
     fn rv_enter_field(job: Handle, index: u32, check: Check, data: Handle) -> bool;
+    fn rv_stop() -> bool;
     fn rv_end(job: Handle);
     fn rv_live(job: Handle) -> bool;
     fn rv_destination(job: Handle) -> bool;
@@ -312,6 +313,12 @@ fn run(app: &AppHandle, thread: &str, turn: &str, form: bool) -> Result<String, 
             .map_err(|e| e.0)
     };
     work()
+}
+
+// Revocation only. Stop never needs a live account, company or model.
+#[richos_command::command]
+pub fn vision_stop(window: tauri::WebviewWindow) -> bool {
+    window.label() == "main" && unsafe { rv_stop() }
 }
 
 #[richos_command::command]
