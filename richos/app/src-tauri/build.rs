@@ -62,7 +62,7 @@ fn main() {
             .compile("richos_chat_notifications");
         println!("cargo::rerun-if-changed=../native/vision");
         cc::Build::new()
-            .files(["../native/vision/Control.m", "../native/vision/Draft.m"])
+            .files(["../native/vision/Control.m", "../native/vision/Draft.m", "../native/vision/Chart.m"])
             .flag("-fobjc-arc")
             .compile("richvision");
         println!("cargo::rerun-if-changed=../native/calendar/events.m");
@@ -70,7 +70,7 @@ fn main() {
             .file("../native/calendar/events.m")
             .flag("-fobjc-arc")
             .compile("richbrief_calendar");
-        for framework in ["EventKit", "UserNotifications", "AppKit", "AudioToolbox", "AVFoundation", "CoreAudio", "CoreMedia", "CoreVideo", "ImageIO", "QuartzCore", "VideoToolbox"] {
+        for framework in ["EventKit", "UserNotifications", "AppKit", "AudioToolbox", "AVFoundation", "CoreAudio", "CoreMedia", "CoreVideo", "ImageIO", "QuartzCore", "ScreenCaptureKit", "Vision", "VideoToolbox"] {
             println!("cargo::rustc-link-lib=framework={framework}");
         }
     }

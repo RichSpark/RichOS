@@ -1,0 +1,13 @@
+#import "Control.h"
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+
+// Geometry is in global Quartz points. One image pixel per point, even
+// on Retina. Require a single display and reject any scale or frame change.
+API_AVAILABLE(macos(14.0))
+@interface RVChart : NSObject
++ (instancetype)select:(CGWindowID)window owner:(pid_t)pid region:(CGRect)region
+          whileCurrent:(BOOL (^)(void))current;
+@property (readonly) NSData *png;
+- (NSArray<NSString *> *)labels;
+- (NSArray<NSString *> *)readAt:(CGPoint)pixel using:(RVControl *)control;
+@end
