@@ -14,8 +14,8 @@ pub struct Target {
     pub selector: String,
 }
 
-fn controls() -> &'static BTreeMap<String, [String; 2]> {
-    static TABLE: OnceLock<BTreeMap<String, [String; 2]>> = OnceLock::new();
+fn controls() -> &'static BTreeMap<String, [String; 3]> {
+    static TABLE: OnceLock<BTreeMap<String, [String; 3]>> = OnceLock::new();
     TABLE.get_or_init(|| {
         serde_json::from_str(include_str!("../../../ui/vision-controls.json"))
             .expect("shipped settings table")
@@ -70,9 +70,13 @@ pub(crate) fn target(payload: &Value) -> Option<Target> {
     lookup(&id)
 }
 
+pub(crate) fn location(id: &str) -> Option<&'static str> {
+    controls().get(id).map(|entry| entry[2].as_str())
+}
+
 pub(crate) fn lookup(id: &str) -> Option<Target> {
     let id = id.to_owned();
-    let [panel, selector] = controls().get(&id)?.clone();
+    let [panel, selector, _] = controls().get(&id)?.clone();
     Some(Target {
         id,
         panel,
@@ -86,6 +90,8 @@ mod tests {
 
     #[test]
     fn control_ids_only_and_no_action_parameters() {
+        assert_eq!(location("richscribe-automatic-cleanup"), Some("Settings > RichScribe > More options > Clean up automatically"));
+        assert_eq!(location("unknown"), None);
         let ids = &tool()["inputSchema"]["properties"]["id"]["enum"];
         for id in ids.as_array().unwrap() {
             let reply = offer(json!({"id":id})).unwrap();
