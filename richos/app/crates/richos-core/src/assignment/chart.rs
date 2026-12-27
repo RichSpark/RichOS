@@ -203,7 +203,7 @@ impl Job {
         )
         .map(|_| ())
     }
-    pub fn ready(&self, ledger: &Ledger) -> Result<(), Error> {
+    pub(crate) fn ready(&self, ledger: &Ledger) -> Result<(), Error> {
         self.transition(
             ledger,
             State::Registered,
@@ -211,13 +211,13 @@ impl Job {
             "Waiting for you to review the chart and draft.",
         )
     }
-    pub fn before_hover(&self, ledger: &Ledger) -> Result<(), Error> {
+    pub(crate) fn before_hover(&self, ledger: &Ledger) -> Result<(), Error> {
         self.transition(ledger, State::Blocked, State::Preparing, MOVING)
     }
-    pub fn before_creation(&self, ledger: &Ledger) -> Result<(), Error> {
+    pub(crate) fn before_creation(&self, ledger: &Ledger) -> Result<(), Error> {
         self.transition(ledger, State::Preparing, State::Running, CREATING)
     }
-    pub fn verified(self, ledger: &Ledger, detail: &str) -> Result<(), Error> {
+    pub(crate) fn verified(self, ledger: &Ledger, detail: &str) -> Result<(), Error> {
         self.transition(ledger, State::Running, State::Settled, detail)
     }
 }

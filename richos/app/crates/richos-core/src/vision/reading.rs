@@ -14,7 +14,7 @@ fn words(line: &str) -> Vec<&str> {
     line.split_whitespace().collect()
 }
 
-fn has_label(chart: &[String], label: &str) -> bool {
+pub(super) fn has_label(chart: &[String], label: &str) -> bool {
     let label = words(label);
     !label.is_empty()
         && chart
