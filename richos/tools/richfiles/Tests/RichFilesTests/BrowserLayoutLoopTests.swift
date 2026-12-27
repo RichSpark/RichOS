@@ -257,12 +257,13 @@ final class BrowserLayoutLoopTests: XCTestCase {
 
         func settle(_ what: String, until done: () -> Bool = { true }) throws {
             let deadline = Date().addingTimeInterval(10)
+            // The model changes first and the rows are drawn after it, so the turns are counted from then.
             var turns = 0
-            while turns < 40 || !done() {
+            while turns < 40 {
                 window.layoutIfNeeded()
                 window.displayIfNeeded()
                 RunLoop.main.run(until: Date().addingTimeInterval(0.005))
-                turns += 1
+                turns = done() ? turns + 1 : 0
                 if Date() > deadline { XCTFail("timed out: \(what)"); throw CancellationError() }
             }
         }
@@ -320,9 +321,12 @@ final class BrowserLayoutLoopTests: XCTestCase {
         let downloads = ["RichGlance2v2.svg", "RichGlance2-icon.svg", "RichGlance2-icon.png"]
         for (index, name) in downloads.enumerated() { try add(name, minute: 200 + index) }
         let before = try list().contentView.bounds.minX
+        try settle("three files another app adds") { model.entries.count == 193 }
+        XCTAssertEqual(model.entries.map(\.name), screenshots + downloads, "the newest files are the last ones")
+        XCTAssertEqual(try list().contentView.bounds.minX, before, accuracy: 1, "new files keep the place")
+        try check("three files another app added")
         XCTAssertTrue(workspace.perform(.refresh))
         try settle("refresh") { !model.busy && model.entries.count == 193 }
-        XCTAssertEqual(model.entries.map(\.name), screenshots + downloads, "the newest files are the last ones")
         XCTAssertEqual(try list().contentView.bounds.minX, before, accuracy: 1, "a reload keeps the place")
         try check("reloaded with three new files")
         try scroll(to: end())

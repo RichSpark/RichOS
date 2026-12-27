@@ -9,7 +9,7 @@ public enum FileKind: Equatable, Sendable {
     case other
 }
 
-public struct FileEntry: Sendable, Identifiable {
+public struct FileEntry: Sendable, Identifiable, Equatable {
     public var id: URL { url }
     public let url: URL
     public let identity: FileIdentity

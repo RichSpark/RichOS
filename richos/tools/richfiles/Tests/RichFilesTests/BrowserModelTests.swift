@@ -90,6 +90,43 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertEqual(model.selection.scrollRequest?.item, ordered[0].id)
     }
 
+    /// The CEO's case of 2026-12-27: he downloads to the Desktop while RichFiles shows it.
+    @MainActor
+    func testAnOpenFolderShowsWhatOtherAppsChangeWithoutARefresh() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("RichFilesWatch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["a.txt", "b.txt"] { try Data().write(to: root.appendingPathComponent(name)) }
+        let model = BrowserModel(start: root)
+        func until(_ names: [String], line: UInt = #line) async throws {
+            let deadline = Date().addingTimeInterval(10)
+            while Set(model.entries.map(\.name)) != Set(names) || model.busy {
+                guard Date() < deadline else {
+                    return XCTFail("shows \(model.entries.map(\.name)), expected \(names)", line: line)
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        try await until(["a.txt", "b.txt"])
+        model.selected = Set(model.entries.map(\.url))
+        var restarted = false
+        let watching = model.$busy.dropFirst().sink { if $0 { restarted = true } }
+        defer { watching.cancel() }
+
+        let partial = root.appendingPathComponent("c.png.crdownload")
+        try Data("x".utf8).write(to: partial)
+        try await until(["a.txt", "b.txt", "c.png.crdownload"])
+        try FileManager.default.moveItem(at: partial, to: root.appendingPathComponent("c.png"))
+        try await until(["a.txt", "b.txt", "c.png"])
+        XCTAssertEqual(Set(model.selected.map(\.lastPathComponent)), ["a.txt", "b.txt"], "the selection stays")
+        try FileManager.default.removeItem(at: root.appendingPathComponent("b.txt"))
+        try await until(["a.txt", "c.png"])
+        XCTAssertEqual(model.selected.map(\.lastPathComponent), ["a.txt"])
+        XCTAssertEqual(model.status, "2 items")
+        XCTAssertFalse(restarted, "the rows on screen stay until the new listing replaces them")
+    }
+
     func testCustomShortcutsKeepSystemKeysAndOtherActionsAvailable() throws {
         XCTAssertEqual(BrowserShortcut("Ctrl+L").flatMap { BrowserShortcut.preset(true)[$0] }, .address)
         XCTAssertEqual(BrowserShortcut("Command+L").flatMap { BrowserShortcut.preset(false)[$0] }, .address)
