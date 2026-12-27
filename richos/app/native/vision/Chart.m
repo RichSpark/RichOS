@@ -182,7 +182,7 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *image, NSArray<NSString 
     return [self foreground:point] ? image : nil;
 }
 
-- (NSArray<NSString *> *)readAt:(CGPoint)pixel using:(RVControl *)control {
+- (NSArray<NSString *> *)readAt:(CGPoint)pixel using:(RVControl *)control sampled:(void (^)(CGPoint))sampled {
     CGPoint point = CGPointMake(_region.origin.x+pixel.x, _region.origin.y+pixel.y);
     if (!_labels || !CGRectContainsPoint(_region, point)) return nil;
     NSBitmapImageRep *check = [self visible:point control:control];
@@ -194,6 +194,9 @@ static NSArray<NSString *> *recognize(NSBitmapImageRep *image, NSArray<NSString 
         if (!tip) return nil;
         if ([pixels(check) isEqual:pixels(tip)]) continue;
         if (![control releasePointer]) return nil;
+        // No overlay can enter the selected pixels or block the hit test.
+        // The pointer is free already, even if recognition takes time.
+        sampled(point);
         NSArray *labels = recognize(tip,_labels);
         return control.live && _current() ? labels : nil;
     }

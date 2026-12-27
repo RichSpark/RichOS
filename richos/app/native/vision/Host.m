@@ -159,9 +159,11 @@ char *rv_read(void *ctx, uint32_t x, uint32_t y, RVLive live, void *caller) {
             RVWork *job = (__bridge RVWork *)ctx;
             [job.panel progress:@"Rich has the pointer" text:[source(job) stringByAppendingString:@" · Esc to interrupt"]];
             if (!live(caller) || !job.control.live) return NULL;
-            NSArray *lines = [job.chart readAt:CGPointMake(x,y) using:job.control];
+            NSArray *lines = [job.chart readAt:CGPointMake(x,y) using:job.control sampled:^(CGPoint point) {
+                [job.panel pointAt:CGRectMake(point.x-7,point.y-7,14,14)];
+                [job.panel progress:@"Checking the total" text:@"Pointer released · Esc to interrupt"];
+            }];
             if (!lines || !live(caller) || !job.control.live) return NULL;
-            [job.panel progress:@"Checking the total" text:@"Pointer released · Esc to interrupt"];
             return json(lines);
         }
         return NULL;

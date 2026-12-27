@@ -12,5 +12,5 @@ API_AVAILABLE(macos(14.0))
 @property (readonly) NSData *png;
 - (BOOL)matchesPreview;
 - (NSArray<NSString *> *)labels;
-- (NSArray<NSString *> *)readAt:(CGPoint)pixel using:(RVControl *)control;
+- (NSArray<NSString *> *)readAt:(CGPoint)pixel using:(RVControl *)control sampled:(void (^)(CGPoint))sampled;
 @end

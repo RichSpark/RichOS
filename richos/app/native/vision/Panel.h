@@ -11,5 +11,6 @@
           while:(BOOL (^)(void))current;
 - (BOOL)selectArea:(BOOL (^)(void))current;
 - (void)progress:(NSString *)title text:(NSString *)text;
+- (void)pointAt:(CGRect)rect;
 - (void)close;
 @end
