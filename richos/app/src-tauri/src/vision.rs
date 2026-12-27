@@ -107,7 +107,7 @@ fn run(app: &AppHandle, thread: &str, turn: &str) -> Result<String, String> {
     let text = CString::new(task).map_err(|_| STOPPED)?;
     let handle = unsafe { rv_begin(name.as_ptr(), text.as_ptr()) };
     if handle.is_null() {
-        return Err("I couldn’t enable global Stop. Check Accessibility, Input Monitoring and Screen Recording for RichOS. Finish any other visual task first.".into());
+        return Err("No chart shared. Finish any other visual task and check the permissions for RichOS. Choose the chart again when you’re ready.".into());
     }
     let native = Native(handle);
     if !unsafe { rv_destination(native.0) } {

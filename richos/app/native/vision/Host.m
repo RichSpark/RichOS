@@ -24,6 +24,44 @@ static NSString *source(RVWork *job) {
     return [NSString stringWithFormat:@"%@ · %@",job.target.browser,job.target.site];
 }
 
+// No prompt at launch. One missing permission per deliberate request,
+// never retry work after Settings opens or after a permission changes.
+static void explain(RVPanel *panel, BOOL screen) {
+    NSString *title = nil, *reason = nil;
+    if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) {
+        title = @"Accessibility";
+        reason = screen ? @"RichOS needs Accessibility to check the selected window, move the pointer once and write the new TextEdit draft." :
+            @"RichOS needs Accessibility to check the selected window and enter only the two fields you approve.";
+    } else if (screen && !CGPreflightScreenCaptureAccess()) {
+        title = @"Screen Recording";
+        reason = @"RichOS needs Screen Recording to preview the selected chart and read its tooltip. You choose what to share.";
+    } else if (!CGPreflightListenEventAccess()) {
+        title = @"Input Monitoring";
+        reason = @"RichOS needs to detect Escape and your own input to stop immediately. No keystrokes are saved.";
+    } else return;
+    NSInteger result = [panel ask:title text:[reason stringByAppendingString:
+        @" You can also send a cropped RichGlance picture for help without giving control."]
+        preview:nil buttons:@[@"Open System Settings",@"Cancel"] while:^BOOL {return YES;}];
+    [panel close];
+    if (result != 1) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *pane;
+        if ([title isEqual:@"Accessibility"]) {
+            NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES};
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+            pane = @"Privacy_Accessibility";
+        } else if ([title isEqual:@"Screen Recording"]) {
+            CGRequestScreenCaptureAccess();
+            pane = @"Privacy_ScreenCapture";
+        } else {
+            CGRequestListenEventAccess();
+            pane = @"Privacy_ListenEvent";
+        }
+        NSString *url = [@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:pane];
+        [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]];
+    });
+}
+
 void *rv_begin(const char *company, const char *task) {
     @autoreleasepool {
         if (NSThread.isMainThread || !company || !task) return NULL;
@@ -32,7 +70,10 @@ void *rv_begin(const char *company, const char *task) {
         job.panel = [RVPanel new];
         job.panel.company = [NSString stringWithUTF8String:company];
         job.control = [RVControl begin];
-        if (!job.control) return NULL;
+        if (!job.control) {
+            [RVControl explainIfIdle:^{ explain(job.panel,YES); }];
+            return NULL;
+        }
         job.panel.control = job.control;
         return (__bridge_retained void *)job;
     }

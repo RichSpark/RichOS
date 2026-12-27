@@ -19,6 +19,7 @@ typedef enum { Waiting, Armed, Sent, Delivered, Released, Stopped } Phase;
     atomic_bool _emergency;
 }
 static RVControl *owner;
+static BOOL asking;
 
 static double clockNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 
@@ -62,10 +63,19 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     return event;
 }
 
++ (void)explainIfIdle:(void (^)(void))show {
+    @synchronized (RVControl.class) {
+        if (owner || asking) return;
+        asking = YES;
+    }
+    show();
+    @synchronized (RVControl.class) { asking = NO; }
+}
+
 + (instancetype)begin {
     if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess() || !CGPreflightScreenCaptureAccess()) return nil;
     @synchronized (RVControl.class) {
-        if (owner) return nil;
+        if (owner || asking) return nil;
         RVControl *value = [RVControl new];
         atomic_init(&value->_phase, Waiting);
         atomic_init(&value->_emergency, false);
