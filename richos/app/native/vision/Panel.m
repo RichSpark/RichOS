@@ -1,8 +1,8 @@
 #import "Panel.h"
 #import <stdatomic.h>
 
-// Round 170 artwork in its original 290 by 162 coordinates. The tip is
-// the transform anchor. Mirroring changes which corner points at the ring.
+// Round 170 artwork in its original 290 by 162 coordinates. Keep the original
+// orientation on both sides. Only the glance and the corner anchor change.
 @interface RVSpot : NSView
 @property(nonatomic) NSRect ring;
 @property(nonatomic) BOOL right;
@@ -29,14 +29,23 @@
     [[NSColor colorWithRed:.59 green:.44 blue:.08 alpha:1] setStroke];
     border.lineWidth = 2.5;
     [border stroke];
+    if (!still && elapsed >= .38 && elapsed < .8) {
+        CGFloat pulse = (elapsed-.38)/.42;
+        CGFloat pad = 3 + pulse*24;
+        NSBezierPath *attention = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(_ring,-pad,-pad)
+            xRadius:10+pad yRadius:10+pad];
+        [[NSColor.labelColor colorWithAlphaComponent:.72*(1-pulse)] setStroke];
+        attention.lineWidth = 3;
+        [attention stroke];
+    }
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *tr = [NSAffineTransform transform];
     CGFloat tip = _right ? NSMinX(_ring)-3 : NSMaxX(_ring)+3;
     [tr translateXBy:tip*travel+_origin.x*(1-travel)
                  yBy:NSMidY(_ring)*travel+_origin.y*(1-travel)];
     CGFloat scale = _width*(1.5-.5*travel)/290;
-    [tr scaleXBy:_right ? -scale : scale yBy:scale*blink];
-    [tr translateXBy:-304 yBy:-127];
+    [tr scaleXBy:scale yBy:scale*blink];
+    [tr translateXBy:(_right ? -594 : -304) yBy:-127];
     [tr concat];
     NSBezierPath *eye = [NSBezierPath bezierPath];
     [eye moveToPoint:NSMakePoint(449,208)];
@@ -64,7 +73,7 @@
     [eye curveToPoint:NSMakePoint(350.8,127) controlPoint1:NSMakePoint(417,79.5) controlPoint2:NSMakePoint(384,95.5)];
     [eye closePath];
     eye.windingRule = NSWindingRuleEvenOdd;
-    [eye appendBezierPathWithOvalInRect:NSMakeRect(449-39.1-26*travel,127-39.1,78.2,78.2)];
+    [eye appendBezierPathWithOvalInRect:NSMakeRect(449-39.1+(_right ? 26 : -26)*travel,127-39.1,78.2,78.2)];
     NSGradient *gold = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithRed:.565 green:.412 blue:.059 alpha:1]
         endingColor:[NSColor colorWithRed:.627 green:.471 blue:.086 alpha:1]];
     [gold drawInBezierPath:eye angle:-36];
@@ -154,32 +163,44 @@ static NSTextField *label(NSString *text, CGFloat width, BOOL title) {
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = 10;
-    stack.edgeInsets = NSEdgeInsetsMake(16,18,16,18);
-    CGFloat width = buttons.count > 1 ? 380 : 300;
-    [stack addArrangedSubview:label(title,width,YES)];
-    [stack addArrangedSubview:label(_company,width,NO)];
+    BOOL working = buttons.count == 1 && [buttons.firstObject isEqual:@"Stop"];
+    stack.edgeInsets = working ? NSEdgeInsetsMake(9,13,9,13) : NSEdgeInsetsMake(16,18,16,18);
+    CGFloat width = working ? 300 : 400;
+    NSStackView *copy = [NSStackView stackViewWithViews:@[]];
+    copy.orientation = NSUserInterfaceLayoutOrientationVertical;
+    copy.alignment = NSLayoutAttributeLeading;
+    copy.spacing = working ? 3 : 8;
+    [copy addArrangedSubview:label(title,width,YES)];
+    if (!working) [copy addArrangedSubview:label(_company,width,NO)];
     if (image) {
         NSImageView *preview = [NSImageView imageViewWithImage:[[NSImage alloc] initWithData:image]];
         preview.imageScaling = NSImageScaleProportionallyUpOrDown;
         [preview.widthAnchor constraintEqualToConstant:width].active = YES;
         [preview.heightAnchor constraintEqualToConstant:148].active = YES;
-        [stack addArrangedSubview:preview];
+        [copy addArrangedSubview:preview];
     }
-    [stack addArrangedSubview:label(text,width,NO)];
+    [copy addArrangedSubview:label(text,width,NO)];
+    if (!working) [stack addArrangedSubview:copy];
     NSStackView *row = [NSStackView stackViewWithViews:@[]];
+    if (working) [row addArrangedSubview:copy];
     NSInteger index = 0;
     for (NSString *name in buttons) {
         NSButton *b = [NSButton buttonWithTitle:name target:self action:@selector(choose:)];
         b.tag = ++index;
         b.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
         b.controlSize = NSControlSizeLarge;
+        if (working || index == 1) {
+            b.bezelColor = working ? [NSColor colorWithRed:.09 green:.11 blue:.16 alpha:1]
+                                   : [NSColor colorWithRed:.64 green:.49 blue:.16 alpha:1];
+            b.contentTintColor = working ? NSColor.whiteColor : NSColor.blackColor;
+        }
         [row addArrangedSubview:b];
     }
     [stack addArrangedSubview:row];
     NSSize size = stack.fittingSize;
     NSRect screen = NSScreen.mainScreen.visibleFrame;
     for (NSScreen *candidate in NSScreen.screens) if (NSIntersectsRect(_screenArea,candidate.frame)) screen = candidate.visibleFrame;
-    NSRect box = NSMakeRect(NSMaxX(screen)-size.width-14,NSMaxY(screen)-size.height-14,size.width,size.height);
+    NSRect box = NSMakeRect(NSMaxX(screen)-size.width-14,NSMaxY(screen)-size.height-MIN(92,MAX(14,NSHeight(screen)-size.height-14)),size.width,size.height);
     if (NSIntersectsRect(box,_screenArea)) box.origin.x = NSMinX(screen)+14;
     if (NSIntersectsRect(box,_screenArea)) box.origin.y = NSMinY(screen)+14;
     if (NSIntersectsRect(box,_screenArea)) box.origin.x = NSMaxX(screen)-size.width-14;
