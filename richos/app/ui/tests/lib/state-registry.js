@@ -108,6 +108,7 @@ module.exports = [
   {"s": "I stopped before entering either value. Check the record before trying again.", "c": "INFORMATIONAL", "why": "The operation has ended. Reports the verified changes and any values left alone in the browser."},
   {"s": "I verified the first change and stopped before entering the second.", "c": "INFORMATIONAL", "why": "The operation has ended. Reports the verified changes and any values left alone in the browser."},
   {"s": "I verified the first change. The second field changed on the page, so I left it alone.", "c": "INFORMATIONAL", "why": "The operation has ended. Reports the verified changes and any values left alone in the browser."},
+  { s: "Nothing entered. Choose the record again with its heading and both fields visible. Check the old values.", c: "ACTIONABLE", control: ".vision-show", fixture: null, why: "The unchanged Choose record offer is still available after a missed selection." },
   { s: "Since you were last here", c: "INFORMATIONAL", why: "Marks the first unread activity in the conversation." },
   {"s": "Stopped before editing.", "c": "INFORMATIONAL", "why": "Reports what was attempted and which values to inspect in the original browser."},
   {"s": "Send the corrected request. I haven’t entered either value.", "c": "ACTIONABLE", "control": "#input", "fixture": null, "why": "The same conversation accepts a corrected instruction after reviewing the fields or permissions."},

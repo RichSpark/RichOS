@@ -110,6 +110,12 @@ mod tests {
             pair["fields"][1]["name"] = json!(name);
             assert!(proposal(pair.clone()).is_none());
         }
+        let mut street = json!(valid);
+        street["fields"][0] = json!({"name":"Address","from":"2 Main Street","to":"245 North Wellington Boulevard"});
+        let question = "On Atlas change Address from 2 Main Street to 245 North Wellington Boulevard and Postcode from LS1 1AA to YO1 7AA.";
+        assert!(proposal(street.clone()).unwrap().matches(question));
+        street["fields"][0]["to"] = json!("x".repeat(81));
+        assert!(proposal(street).is_none());
         let mut extra = json!(valid);
         extra["submit"] = json!(true);
         assert!(proposal(extra).is_none());
