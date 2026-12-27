@@ -8,7 +8,6 @@ use std::{
 };
 
 const INSTRUCTIONS: &str = include_str!("../../../../engine/app/vision.md");
-const MODEL: &str = "claude-sonnet-5-6";
 const UNAVAILABLE: &str = "I couldn’t check that chart. Nothing was changed.";
 const UNCLEAR: &str =
     "I couldn’t identify a single data point. Try a crop with the title and labels visible.";
@@ -72,7 +71,7 @@ pub fn locate(
         return Err(UNAVAILABLE);
     }
     let started = Instant::now();
-    let provider = Provider::new(bin, profile, "app/vision.md", "vision").private_text(Some(MODEL));
+    let provider = Provider::new(bin, profile, "app/vision.md", "vision");
     let mut live = provider.visual(INSTRUCTIONS).map_err(|_| UNAVAILABLE)?;
     let request = json!({"type":"user","message":{"role":"user","content":[
         {"type":"image","source":{"type":"base64","media_type":"image/png","data":png_base64}},
@@ -119,13 +118,16 @@ mod tests {
 
     #[test]
     fn single_image_exchange_requires_empty_tools_and_no_servers() {
-        for (tools, servers, success) in [
-            ("[]", "[]", true),
-            ("['Write']", "[]", false),
-            ("[]", "[{}]", false),
-            ("None", "[]", false),
+        for (tools, servers, chosen, actual, success) in [
+            ("[]", "[]", "fable", "claude-fable-5-2", true),
+            ("[]", "[]", "opus", "claude-opus-5-5", true),
+            ("[]", "[]", "fable", "claude-opus-5-5", false),
+            ("['Write']", "[]", "fable", "claude-fable-5-2", false),
+            ("[]", "[{}]", "fable", "claude-fable-5-2", false),
+            ("None", "[]", "fable", "claude-fable-5-2", false),
         ] {
             let body = r#"
+assert sys.argv[sys.argv.index('--model')+1]=='CHOSEN'
 assert sys.argv[sys.argv.index('--tools')+1]==''
 assert '--no-session-persistence' in sys.argv and '--strict-mcp-config' in sys.argv
 parts=json.loads(sys.stdin.readline())['message']['content']
@@ -133,10 +135,11 @@ assert len(parts)==2 and len(parts[0]['source']['data'])==80000
 assert json.loads(parts[1]['text'])=={'width':800,'height':440,'request':'read Q4'}
 print(json.dumps(dict(type='system',subtype='init',tools=TOOLS,mcp_servers=SERVERS)),flush=True)
 text=json.dumps(dict(x=405,y=125,series='Sales',period='Q4'))
-print(json.dumps(dict(type='assistant',message=dict(model='claude-sonnet-5-6',content=[dict(type='text',text=text)]))),flush=True)
+print(json.dumps(dict(type='assistant',message=dict(model='ACTUAL',content=[dict(type='text',text=text)]))),flush=True)
 print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False,result=text)),flush=True)
-"#.replace("TOOLS", tools).replace("SERVERS", servers);
-            let (root, bin, profile, _) = crate::request_classifier::tests::fixture(&body);
+"#.replace("TOOLS", tools).replace("SERVERS", servers).replace("CHOSEN",chosen).replace("ACTUAL",actual);
+            let (root, bin, mut profile, _) = crate::request_classifier::tests::fixture(&body);
+            profile.lease_models.rich = crate::config::ModelChoice::parse(chosen).unwrap();
             let run = |stop| {
                 locate(
                     &bin,
