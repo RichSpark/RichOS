@@ -280,8 +280,6 @@
 [richos] classifier cleanup failed: {}
 [richos] classifier reader ended unexpectedly
 [richos] classifier stop failed: {}
-[richos] classifier unavailable: {}
-[richos] classifier warm and ready
 [richos] claude accounts: a line's buttons could not be recorded ({})
 [richos] claude accounts: a new account's chats could not be linked to the shared records ({})
 [richos] claude accounts: a notice could not be written ({})
