@@ -83,6 +83,15 @@ static NSURL *findApplication(NSString *name) {
     return matches.count==1 ? matches.anyObject : nil;
 }
 
+static BOOL chatApp(NSString *bundle) {
+    return [@[@"com.apple.mobilesms",@"com.apple.ichat",@"com.tinyspeck.slackmacgap",
+           @"net.whatsapp.whatsapp",@"net.whatsapp.whatsappsmb",@"com.microsoft.teams",
+           @"com.microsoft.teams2",@"ru.keepcoder.telegram",@"com.tdesktop.telegram",
+           @"org.whispersystems.signal-desktop",@"com.hnc.discord",@"com.discord.discord",
+           @"com.facebook.archon",@"com.facebook.archon.developerid"]
+            containsObject:bundle.lowercaseString];
+}
+
 static BOOL prohibited(NSString *bundle) {
     if (!bundle.length || [bundle isEqual:NSBundle.mainBundle.bundleIdentifier]) return YES;
     return [@[@"com.apple.Terminal",@"com.googlecode.iterm2",@"com.apple.ScriptEditor2",
@@ -487,13 +496,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     BOOL command=(flags & kCGEventFlagMaskCommand)!=0;
     // In a chat Return can send even with modifiers. Use the visible
     // Send button with a review. A newline is always available via type.
-    if (code.unsignedShortValue==36 &&
-        [@[@"com.apple.mobilesms",@"com.apple.ichat",@"com.tinyspeck.slackmacgap",
-           @"net.whatsapp.whatsapp",@"net.whatsapp.whatsappsmb",@"com.microsoft.teams",
-           @"com.microsoft.teams2",@"ru.keepcoder.telegram",@"com.tdesktop.telegram",
-           @"org.whispersystems.signal-desktop",@"com.hnc.discord",@"com.discord.discord",
-           @"com.facebook.archon",@"com.facebook.archon.developerid"]
-            containsObject:_owner.bundleIdentifier.lowercaseString]) return NO;
+    if (code.unsignedShortValue==36 && chatApp(_owner.bundleIdentifier)) return NO;
     // Global session controls are never app shortcuts.
     BOOL option=(flags & kCGEventFlagMaskAlternate)!=0;
     BOOL control=(flags & kCGEventFlagMaskControl)!=0;
@@ -520,11 +523,14 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
     if (!_focus || ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)]) return NO;
-    // AppKit can interpret a single Unicode newline as Return. Split
-    // before chunking so even a trailing line break is Shift-Return.
-    text=[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
-    NSMutableCharacterSet *breaks=NSCharacterSet.newlineCharacterSet.mutableCopy;
-    [breaks addCharactersInString:@"\t"];
+    // In a browser keep newlines in the text payload. AppKit can treat
+    // an isolated newline as Return in chat. Only shift it in chat.
+    // In a spreadsheet Shift-Return would move up and overwrite data.
+    text=[[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
+          stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    NSMutableCharacterSet *breaks=[NSMutableCharacterSet characterSetWithCharactersInString:@"\t"];
+    if (!_web) [breaks formUnionWithCharacterSet:NSCharacterSet.newlineCharacterSet];
+    CGEventFlags newline=chatApp(_owner.bundleIdentifier) ? kCGEventFlagMaskShift : 0;
     NSUInteger i=0;
     while (i<text.length) {
         if (!current() || ![self sameWindow]) return NO;
@@ -532,7 +538,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         if ([breaks characterIsMember:c]) {
             if (c=='\t') {
                 if (![self key:@"tab" string:nil current:current]) return NO;
-            } else if (![_control sendKey:36 flags:kCGEventFlagMaskShift text:nil
+            } else if (![_control sendKey:36 flags:newline text:nil
                                       pid:_owner.processIdentifier current:current]) return NO;
             i++;
             continue;
