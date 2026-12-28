@@ -11272,13 +11272,15 @@ struct Factory {
     completed: Sender<()>,
     scheduled: Arc<AtomicU64>,
     observed: Option<Sender<()>>,
+    hold_original: Mutex<Option<Receiver<()>>>,
 }
-struct Lease { client: NativeClient, started: Sender<()>, completed: Sender<()>, scheduled: Arc<AtomicU64>, observed: Option<Sender<()>> }
+struct Lease { hold_original: Option<Receiver<()>>, client: NativeClient, started: Sender<()>, completed: Sender<()>, scheduled: Arc<AtomicU64>, observed: Option<Sender<()>> }
 struct LiveInput { inner: Arc<dyn TurnCancel>, completed: Sender<()> }
 impl LeaseFactory for Factory {
     fn spawn(&self) -> Result<Box<dyn Cognition>, CognitionError> { unreachable!() }
     fn spawn_work(&self, _: &crate::entity::ThreadBinding) -> Result<Box<dyn Cognition>, CognitionError> {
         Ok(Box::new(Lease {
+            hold_original: self.hold_original.lock().unwrap().take(),
             client: NativeClient::spawn(&self.root.join("provider"), &self.root,
                 &self.skills.join("agents/rich.md"), &self.skills)?,
             started: self.started.clone(), completed: self.completed.clone(), scheduled:self.scheduled.clone(), observed:self.observed.clone(),
@@ -11320,6 +11322,7 @@ impl Cognition for Lease {
         started().map_err(CognitionError::Protocol)?;
         self.scheduled.fetch_add(1,Ordering::SeqCst);
         let reply=self.client.enqueue_prompt(input,None)?;
+        let hold_original=self.hold_original.take();
         let entered=self.started.clone();let completed=self.completed.clone();
         Ok(crate::cognition::PendingReply::new(move |on| {
             let result=reply.wait(&mut |item| {
@@ -11327,6 +11330,10 @@ impl Cognition for Lease {
                 on(item);
                 if original {let _=entered.send(());}
             });
+            if let Some(resume) = hold_original {
+                // load-bound: hang guard only. Both later callbacks must finish first.
+                resume.recv_timeout(Duration::from_secs(10)).expect("original reply not released");
+            }
             let _=completed.send(());
             result.map_err(CognitionError::from)
         }))
@@ -11360,7 +11367,12 @@ fn live_native_results_retain_failed_input_report_once_and_recover_once() {
                 let (began, started) = channel();
                 let (done, completed) = channel();
                 let scheduled = Arc::new(AtomicU64::new(0));
+                // The reader can complete the next turn before the worker consumes
+                // the original end_turn. Force that order for two folded corrections.
+                let delayed = inputs == 2 && output == "text" && result["stop_reason"] == "max_tokens";
+                let (resume, hold) = channel();
                 let host = WorkHost::new(&scope.state_root, Box::new(Factory {
+                    hold_original:Mutex::new(delayed.then_some(hold)),
                     root:root.clone(), skills:skills.clone(), started:began.clone(), completed:done.clone(), scheduled:scheduled.clone(), observed:None,
                 }), Arc::new(SilentNotifier));
                 crate::session_tools::send(&status, &scope, json!({"text":"Original input"})).unwrap();
@@ -11377,9 +11389,10 @@ fn live_native_results_retain_failed_input_report_once_and_recover_once() {
                     assert!(host.wait_for_completed(1, Duration::from_secs(10)));
                     host.shutdown();
                 }
-                for _ in 0..(inputs + usize::from(!quit)) {
+                for index in 0..(inputs + usize::from(!quit)) {
                     // load-bound: hang guard only; callback completion proves the durable outcome was written.
                     completed.recv_timeout(Duration::from_secs(10)).expect("live result did not complete");
+                    if delayed && index + 1 == inputs { resume.send(()).unwrap(); }
                 }
                 assert!(host.wait_for_completed(scheduled.load(Ordering::SeqCst), Duration::from_secs(10)), "original result did not complete");
                 // Repeated desktop notifications cannot submit a received input again.
@@ -11404,6 +11417,7 @@ fn live_native_results_retain_failed_input_report_once_and_recover_once() {
                     std::fs::write(root.join("config.json"), r#"{"recover":true}"#).unwrap();
                     let scheduled = Arc::new(AtomicU64::new(0));
                     let recovered = WorkHost::new(&scope.state_root, Box::new(Factory {
+                        hold_original:Mutex::new(None),
                         root:root.clone(), skills, started:began, completed:done, scheduled:scheduled.clone(), observed:None,
                     }), Arc::new(SilentNotifier));
                     recovered.wake_messages(&binding);
@@ -11486,6 +11500,7 @@ while True:read()
         let (done,completed) = channel();
         let (observed,observations) = channel();
         let host = WorkHost::new(&scope.state_root,Box::new(Factory {
+            hold_original:Mutex::new(None),
             root:root.clone(),skills,started:began,completed:done,scheduled:Arc::new(AtomicU64::new(0)),observed:Some(observed),
         }),Arc::new(SilentNotifier));
         crate::session_tools::send(&status,&scope,json!({"text":"Original input"})).unwrap();
@@ -11586,6 +11601,7 @@ while True:
         let (began,started) = channel();
         let (done,completed) = channel();
         let host = WorkHost::new(&scope.state_root,Box::new(Factory {
+            hold_original:Mutex::new(None),
             root:root.clone(),skills,started:began,completed:done,scheduled:Arc::new(AtomicU64::new(0)),observed:None,
         }),Arc::new(SilentNotifier));
         let clock = Arc::new(NoWait::default());
@@ -11682,6 +11698,7 @@ while True:
     let (began,_started) = channel();
     let (done,completed) = channel();
     let host = WorkHost::new(&scope.state_root,Box::new(Factory {
+        hold_original:Mutex::new(None),
         root:root.clone(),skills,started:began,completed:done,scheduled:Arc::new(AtomicU64::new(0)),observed:None,
     }),Arc::new(SilentNotifier));
     let clock = Arc::new(NoWait::default());
@@ -11756,6 +11773,7 @@ while True:
         let (done,completed) = channel();
         let (seen,observed) = channel();
         let host = WorkHost::new(&scope.state_root,Box::new(Factory {
+            hold_original:Mutex::new(None),
             root:root.clone(),skills,started:began,completed:done,scheduled:Arc::new(AtomicU64::new(0)),observed:Some(seen),
         }),Arc::new(SilentNotifier));
         let clock = Arc::new(NoWait::default());
