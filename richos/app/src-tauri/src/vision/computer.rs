@@ -67,6 +67,24 @@ pub(crate) fn holds_session(binding: &ThreadBinding) -> bool {
     })
 }
 
+// Authorized work follows the original turn while the person browses
+// other companies. New instructions still require the original chat.
+fn job_live(view: &impl SpineView, binding: &ThreadBinding, id: &str) -> bool {
+    view.entity_registry().contains(binding.entity_id())
+        && view
+            .ledger()
+            .thread_turn_scoped(binding, id)
+            .ok()
+            .flatten()
+            .is_some_and(|t| {
+                matches!(t.state, TurnState::InFlight | TurnState::Completed)
+                    && !t.quarantined
+                    && !t.pressed
+                    && t.stop_requested_at.is_none()
+                    && t.superseded_by.is_none()
+            })
+}
+
 fn interactive(source: Source, state: TurnState) -> bool {
     matches!(source, Source::Text | Source::Jam) && state == TurnState::InFlight
 }
@@ -154,26 +172,7 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
                     // Only this approved job can act while Rich answers elsewhere.
                     let live = || {
                         let view = reader.snapshot();
-                        access.is_live()
-                            // A different chat cannot use this grant. Switching
-                            // tabs in the same company does not revoke the job.
-                            && view.active_binding().is_some_and(|b| b.entity_id()==access.binding().entity_id())
-                            && view
-                                .ledger()
-                                .thread_turns_scoped(&binding)
-                                .is_ok_and(|turns| {
-                                    turns.iter().any(|t| {
-                                        t.id == id
-                                            && matches!(
-                                                t.state,
-                                                TurnState::InFlight | TurnState::Completed
-                                            )
-                                            && !t.quarantined
-                                            && !t.pressed
-                                            && t.stop_requested_at.is_none()
-                                            && t.superseded_by.is_none()
-                                    })
-                                })
+                        access.is_live() && job_live(view.as_ref(), &binding, &id)
                     };
                     run(message, calls, &company, &task, &access, &counter, live);
                     drop(running);
@@ -487,6 +486,7 @@ mod tests {
     #[test]
     fn returning_to_the_original_conversation_uses_its_current_revision() {
         use richos_core::{
+            cognition::MockLeaseFactory,
             entity::{Entity, EntityId, EntityRegistry},
             ledger::Ledger,
             spine::Spine,
@@ -495,20 +495,34 @@ mod tests {
         let mut spine = Spine::new(Ledger::open(&file).unwrap());
         let entity = EntityId::parse("example").unwrap();
         spine.set_entity_registry(
-            EntityRegistry::new(vec![Entity::new(
-                "example",
-                "Example",
-                &["/fixture/example"],
-            )
-            .unwrap()])
+            EntityRegistry::new(vec![
+                Entity::new("example", "Example", &["/fixture/example"]).unwrap(),
+                Entity::new("other", "Other", &["/fixture/other"]).unwrap(),
+            ])
             .unwrap(),
         );
         let a = spine.create_thread("Original", &entity).unwrap();
         spine.switch_thread(&a).unwrap();
         let original = spine.active_binding().unwrap().clone();
-        let b = spine.create_thread("Other", &entity).unwrap();
+        spine.set_lease_factory(Box::new(MockLeaseFactory::new(vec!["ok"])));
+        spine
+            .submit_prompt_to(&a, "Look at the schedule", Source::Text)
+            .unwrap();
+        let id = spine
+            .ledger()
+            .thread_turns_scoped(&original)
+            .unwrap()
+            .last()
+            .unwrap()
+            .id
+            .clone();
+        let b = spine
+            .create_thread("Other", &EntityId::parse("other").unwrap())
+            .unwrap();
         spine.switch_thread(&b).unwrap();
         assert!(!same_chat(&original, spine.active_binding().unwrap()));
+        assert!(job_live(&spine, &original, &id));
+        assert!(!job_live(&spine, spine.active_binding().unwrap(), &id));
         spine.switch_thread(&a).unwrap();
         let current = spine.active_binding().unwrap();
         assert_ne!(current, &original);
