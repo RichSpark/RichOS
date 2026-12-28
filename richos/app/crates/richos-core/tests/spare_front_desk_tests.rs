@@ -230,6 +230,67 @@ fn a_new_chat_written_while_another_conversation_works_has_its_session_before_se
     std::fs::remove_file(path).unwrap();
 }
 
+/// Holds a session's start until the test lets it go and counts the starts.
+struct SlowStart {
+    started: std::sync::atomic::AtomicUsize,
+    go: std::sync::Mutex<std::sync::mpsc::Receiver<bool>>,
+    inner: MockLeaseFactory,
+}
+impl richos_core::cognition::LeaseFactory for SlowStart {
+    fn spawn(&self) -> Result<Box<dyn richos_core::cognition::Cognition>, richos_core::cognition::CognitionError> { self.inner.spawn() }
+    fn spawn_scoped(&self, binding: &richos_core::entity::ThreadBinding, control: &richos_core::steering::ConversationControl)
+        -> Result<Box<dyn richos_core::cognition::Cognition>, richos_core::cognition::CognitionError> {
+        self.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if !self.go.lock().unwrap().recv().unwrap() {
+            return Err(richos_core::cognition::CognitionError::Io("the start failed".into()));
+        }
+        self.inner.spawn_scoped(binding, control)
+    }
+}
+
+#[test]
+fn a_chat_sent_while_its_session_starts_waits_for_that_one() {
+    use std::sync::{atomic::Ordering, mpsc, Arc};
+    for works in [true, false] {
+        let (path, lock) = draft_spine("pasted");
+        let (release, go) = mpsc::channel();
+        let factory = Arc::new(SlowStart { started: Default::default(), go: Mutex::new(go), inner: MockLeaseFactory::new(vec!["On it!"]) });
+        struct Shared(Arc<SlowStart>);
+        impl richos_core::cognition::LeaseFactory for Shared {
+            fn spawn(&self) -> Result<Box<dyn richos_core::cognition::Cognition>, richos_core::cognition::CognitionError> { self.0.spawn() }
+            fn spawn_scoped(&self, b: &richos_core::entity::ThreadBinding, c: &richos_core::steering::ConversationControl)
+                -> Result<Box<dyn richos_core::cognition::Cognition>, richos_core::cognition::CognitionError> { self.0.spawn_scoped(b, c) }
+        }
+        let company = femcboost();
+        lock.lock().unwrap().set_lease_factory(Box::new(Shared(factory.clone())));
+        lock.lock().unwrap().detach_conversation_io();
+        let plan = lock.lock().unwrap().new_chat_spare(&company, DraftState::Writing, true, 0).unwrap();
+        let shared = Arc::new(lock);
+        let warming = { let shared = shared.clone(); std::thread::spawn(move || plan.finish(&shared)) };
+        while factory.started.load(Ordering::SeqCst) == 0 { std::thread::yield_now(); }
+        // Pasted and sent while Claude Code still starts.
+        let thread = {
+            let mut spine = shared.lock().unwrap();
+            let thread = spine.create_thread("First message", &company).unwrap();
+            spine.switch_thread(&thread).unwrap();
+            spine.submit_prompt("First message", richos_core::ledger::Source::Text).unwrap();
+            thread
+        };
+        let sending = { let shared = shared.clone(); std::thread::spawn(move || richos_core::spine::drive_shared_turns(&shared).unwrap()) };
+        release.send(works).unwrap();
+        if !works { release.send(true).unwrap(); } // The message then starts a session of its own.
+        warming.join().unwrap();
+        sending.join().unwrap();
+        let spine = shared.lock().unwrap();
+        assert_eq!(factory.started.load(Ordering::SeqCst), if works { 1 } else { 2 });
+        assert_eq!(spine.ledger().thread_turns(&thread).unwrap()[0].assistant_text, "On it!");
+        assert!(spine.front_desk_is_resident(&thread));
+        assert!(spine.spare_front_desk_reserved_thread().is_none(), "the session belongs to the chat that was sent");
+        drop(spine);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
 #[test]
 fn the_new_chat_on_screen_keeps_its_session_from_another_companys_preparation() {
     use richos_core::spine::ready_a_spare_front_desk_without_the_spine as prepare_ahead;

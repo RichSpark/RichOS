@@ -9048,8 +9048,8 @@ mod send_wait_tests {
     /// Send this whole slice exists to stop making him wait for. The version that does that
     /// compiles, passes every behavioral test in `richos-core`, and is the defect.
     ///
-    /// The `drop(spine)` is therefore load-bearing and not tidiness: `ready_a_spare_front_desk`
-    /// spawns a thread whose first act is `state.spine.lock()`, and the lock would otherwise be
+    /// The `drop(spine)` is therefore load-bearing and not tidiness: `ready_the_next_spare`
+    /// spawns a thread that ends in `state.spine.lock()`, and the lock would otherwise be
     /// held until the end of the function.
     ///
     /// The needles are assembled rather than written for the reason `lease_gate_tests` gives:
@@ -9062,7 +9062,7 @@ mod send_wait_tests {
         let body = &SOURCE[start..end];
 
         let release = concat!("drop(", "spine)");
-        let ask = concat!("ready_a_spare_front_", "desk(&app");
+        let ask = concat!("ready_the_next_", "spare(&app");
         let release_at = body.find(release).expect(
             "create_thread_in must let go of the spine explicitly — the guard lives to the end \
              of the function otherwise",

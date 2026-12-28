@@ -1406,20 +1406,20 @@ impl Service {
     }
     /// An empty New Chat is speculative. Use only a current reading for the subscription
     /// a lease would actually use. Never probe sign-in, refresh or spend API credits here.
-    /// Someone who is `writing` is about to send, and Send itself does not wait for a
-    /// reading: a missing or old one must not leave the whole start of Claude Code for
-    /// after Send. Anything a reading does say against it still holds.
+    /// Someone who is `writing` is about to send, so the rule is the one Send has: only a hold,
+    /// a reached limit or a signed-out account stops it. A missing, old or expired reading
+    /// must not leave the whole start of Claude Code for after Send.
     pub fn can_prepare_draft(&self, writing: bool) -> bool {
         let now = crate::util::now_millis();
         let view = self.view_at(now);
         let account = self.lease_account();
-        let current = view.signed_in == Some(true) && view.state == State::Fresh && !view.windows.is_empty();
+        let current = view.signed_in == Some(true) && view.state == State::Fresh && !view.windows.is_empty()
+            && view.windows.iter().all(|w| w.used_percent < 100. && w.resets_at.is_none_or(|at| at > now));
         (current || writing && view.signed_in != Some(false))
             && view.in_use.is_some_and(|shown| shown.id == account.id)
             && view.moving.is_none() && view.api_credits.selected.is_none()
             && view.admission.allows_work() && view.held_until.is_none()
             && self.accounts.limited_until(&account.id).is_none_or(|until| until <= now)
-            && view.windows.iter().all(|w| w.used_percent < 100. && w.resets_at.is_none_or(|at| at > now))
             && view.accounts.iter().all(|a| !a.in_use || a.exhausted_until.is_none())
     }
 
@@ -2649,9 +2649,9 @@ pub(crate) mod tests {
         assert!(!service.can_prepare_draft(false));
         assert!(service.can_prepare_draft(true), "a message being written waits for no reading");
         let now = crate::util::now_millis();
-        let check = |signed_in, used, checked_at| {
+        let check = |signed_in, used, checked_at, resets_at| {
             let mut reading = snapshot(used, 60_000);
-            reading.windows[0].resets_at = Some(now + 60_000);
+            reading.windows[0].resets_at = Some(resets_at);
             reading.signed_in = signed_in;
             reading.checked_at = Some(checked_at);
             *service.snapshot.lock().unwrap() = reading;
@@ -2659,11 +2659,16 @@ pub(crate) mod tests {
         };
         service.policy.lock().unwrap().enabled = false;
         // (an empty New Chat, a message being written)
-        assert_eq!(check(None, 20., now), (false, true));
-        assert_eq!(check(Some(false), 20., now), (false, false));
-        assert_eq!(check(Some(true), 100., now), (false, false));
-        assert_eq!(check(Some(true), 20., now - 86_400_000), (false, true));
-        assert_eq!(check(Some(true), 20., now), (true, true));
+        let later = now + 60_000;
+        assert_eq!(check(None, 20., now, later), (false, true));
+        assert_eq!(check(Some(false), 20., now, later), (false, false));
+        assert_eq!(check(Some(true), 20., now - 86_400_000, later), (false, true));
+        assert_eq!(check(Some(true), 20., now, now - 1), (false, true), "an expired reading holds no message either");
+        assert_eq!(check(Some(true), 20., now, later), (true, true));
+        // Send goes out at 100 % too while pausing is off. A hold stops both.
+        assert_eq!(check(Some(true), 100., now, now + 7_200_000), (false, true));
+        service.policy.lock().unwrap().enabled = true;
+        assert_eq!(check(Some(true), 100., now, now + 7_200_000), (false, false));
     }
 
     #[test]

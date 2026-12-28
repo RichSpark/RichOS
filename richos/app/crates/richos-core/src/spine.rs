@@ -89,6 +89,15 @@ pub struct SparePlan {
     factory: std::sync::Arc<dyn crate::cognition::LeaseFactory>,
     control: crate::steering::ConversationControl,
     started: std::time::Instant,
+    desk: Desk,
+}
+
+/// The preparation under way. A chat sent before it is over takes it along with its thread id
+/// ([`Spine::create_thread`]) and its delivery waits at the desk for the session starting there.
+struct StartingSpare {
+    entity: EntityId,
+    reserved: String,
+    desk: Desk,
 }
 
 pub fn ready_a_spare_front_desk_without_the_spine(spine:&std::sync::Mutex<Spine>,entity:&EntityId)->SpareReady {
@@ -100,10 +109,18 @@ impl SparePlan {
     /// Connect without holding the spine. Edits while connecting update the same reservation.
     /// A chat someone began to write at another company meanwhile gets its own session next.
     pub fn finish(self, spine: &std::sync::Mutex<Spine>) -> SpareReady {
-        let verdict = match self.factory.spawn_scoped(&self.binding, &self.control) {
-            Ok(lease) => spine.lock().unwrap().install_the_spare(self, lease),
-            Err(error) => spine.lock().unwrap().abandon_a_spare(self, error.to_string()),
+        // Held for the whole start: a chat that took this preparation along waits here.
+        let desk = self.desk.clone();
+        let mut slot = desk.lock().unwrap();
+        let verdict = if slot.is_some() {
+            SpareReady::AlreadyReady // Its message came to the desk first and started the session.
+        } else {
+            match self.factory.spawn_scoped(&self.binding, &self.control) {
+                Ok(lease) => spine.lock().unwrap().install_the_spare(self, lease, &mut slot),
+                Err(error) => spine.lock().unwrap().abandon_a_spare(self, error.to_string()),
+            }
         };
+        drop(slot);
         let waiting = spine.lock().unwrap().waiting_draft();
         if let Some(plan) = waiting { plan.finish(spine); }
         verdict
@@ -149,6 +166,10 @@ pub enum SpareReady {
     NotReady(String),
 }
 
+/// Where one thread's session stands. A delivery or a preparation holds it while it works on the
+/// session and may take the spine's mutex meanwhile. So nothing waits for it under that mutex.
+type Desk = std::sync::Arc<std::sync::Mutex<Option<Box<dyn Cognition>>>>;
+
 /// **ONE THREAD'S FRONT DESK, PARKED WHILE ANOTHER THREAD IS SPEAKING** — the CEO's Two
 /// Riches page: *"each conversation thread always holds one front desk Rich and one
 /// back-end Rich"*, and *"each conversation thread in the app can go forever."*
@@ -164,7 +185,7 @@ pub enum SpareReady {
 /// how much context a session has used.
 #[derive(Default)]
 struct Resident {
-    lease: std::sync::Arc<std::sync::Mutex<Option<Box<dyn Cognition>>>>,
+    lease: Desk,
     upstream_budget: crate::upstream::RetryBudget,
     context_usage: Option<ContextUsage>,
     parked_at_ms: u64,
@@ -808,7 +829,7 @@ pub struct Spine {
     /// is DOWN** — see [`ready_a_spare_front_desk_without_the_spine`]. The slot is reserved by
     /// step 1 and released by step 5, so a second ask arriving in the gap is answered
     /// `AlreadyReady` instead of spawning a second child for one slot.
-    spare_in_flight: Option<EntityId>,
+    spare_in_flight: Option<StartingSpare>,
     open_draft: Option<OpenDraft>,
     /// Only a reservation made by New Chat has an idle clock.
     draft_spare: Option<DraftSpare>,
@@ -1457,7 +1478,7 @@ impl Spine {
     pub fn ready_a_spare_front_desk(&mut self,entity:&EntityId)->SpareReady {
         if self.is_turn_in_progress() { return SpareReady::TurnInProgress; }
         let plan=match self.begin_a_spare(entity) {Ok(plan)=>plan,Err(verdict)=>return verdict};
-        match self.spawn_a_spare_here(&plan) {Ok(lease)=>self.install_the_spare(plan,lease),Err(error)=>self.abandon_a_spare(plan,error.to_string())}
+        match self.spawn_a_spare_here(&plan) {Ok(lease)=>self.install_the_spare(plan,lease,&mut None),Err(error)=>self.abandon_a_spare(plan,error.to_string())}
     }
 
     // -----------------------------------------------------------------------------------
@@ -1519,7 +1540,8 @@ impl Spine {
             &reserved,
             self.ledger.take_revision(),
         );
-        self.spare_in_flight = Some(entity.clone());
+        let desk = Desk::default();
+        self.spare_in_flight = Some(StartingSpare { entity: entity.clone(), reserved: reserved.clone(), desk: desk.clone() });
         Ok(SparePlan {
             entity: entity.clone(),
             binding,
@@ -1527,6 +1549,7 @@ impl Spine {
             reserved,
             factory: self.lease_factory.as_ref().unwrap().clone(),
             started: std::time::Instant::now(),
+            desk,
         })
     }
 
@@ -1545,7 +1568,7 @@ impl Spine {
             return None;
         }
         if draft == DraftState::Left || !can_start { return None; }
-        if self.spare_in_flight.as_ref().is_some_and(|other| other != entity) {
+        if self.spare_in_flight.as_ref().is_some_and(|other| &other.entity != entity) {
             self.open_draft.as_mut()?.waits = true;
             return None;
         }
@@ -1575,18 +1598,30 @@ impl Spine {
 
 
 
-    fn install_the_spare(&mut self,plan:SparePlan,lease:Box<dyn Cognition>)->SpareReady {
-        self.spare_in_flight=None;
+    /// Is `plan` still the preparation under way, or has a sent chat taken it along?
+    fn still_a_spare(&self, plan: &SparePlan) -> bool {
+        self.spare_in_flight.as_ref().is_some_and(|starting| starting.reserved == plan.reserved)
+    }
+
+    fn install_the_spare(&mut self,plan:SparePlan,lease:Box<dyn Cognition>,slot:&mut Option<Box<dyn Cognition>>)->SpareReady {
         // A waiting spare is already live and receives the same Settings control.
         plan.control.set_cancel(lease.cancel_handle());
         plan.control.set_lease_session(Some(lease.session_id().to_string()));
-        self.spare=Some(SpareFrontDesk{lease,entity:plan.entity,reserved_thread:plan.reserved});
+        if self.still_a_spare(&plan) {
+            self.spare_in_flight=None;
+            self.spare=Some(SpareFrontDesk{lease,entity:plan.entity,reserved_thread:plan.reserved});
+        } else {
+            *slot=Some(lease);
+        }
         SpareReady::Ready{millis:plan.started.elapsed().as_millis() as u64}
     }
 
-    fn abandon_a_spare(&mut self,_plan:SparePlan,why:String)->SpareReady {
-        self.spare_in_flight=None;
-        self.draft_spare = None;
+    fn abandon_a_spare(&mut self,plan:SparePlan,why:String)->SpareReady {
+        // A chat that took it along finds its desk empty and opens its own session.
+        if self.still_a_spare(&plan) {
+            self.spare_in_flight=None;
+            self.draft_spare = None;
+        }
         SpareReady::NotReady(why)
     }
 
@@ -2094,6 +2129,7 @@ impl Spine {
             Some(spare) if &spare.entity == entity_id => Some(spare.reserved_thread.clone()),
             _ => None,
         };
+        let starting = adopted.is_none().then(|| self.spare_in_flight.take_if(|spare| &spare.entity == entity_id)).flatten();
         let id = match adopted {
             // **THE ID IS SPENT BEFORE THE DESK IS FILED, AND THE ORDER MATTERS.** If the
             // append fails the spare is still standing, unspent and re-usable by the next
@@ -2112,7 +2148,18 @@ impl Spine {
                 // The common restore path registers live controls and enforces the cap.
                 id
             }
-            None => self.ledger.create_thread(title, entity_id)?,
+            None => match starting {
+                Some(starting) => {
+                    let id = match self.ledger.create_thread_with_reserved_id(&starting.reserved, title, entity_id) {
+                        Ok(id) => id,
+                        Err(error) => { self.spare_in_flight = Some(starting); return Err(error.into()); }
+                    };
+                    self.draft_spare = None;
+                    self.restore_front_desk(&id, Resident { lease: starting.desk, parked_at_ms: now_millis(), ..Default::default() });
+                    id
+                }
+                None => self.ledger.create_thread(title, entity_id)?,
+            },
         };
         if self.active.is_none() {
             self.activate(&id)?;
