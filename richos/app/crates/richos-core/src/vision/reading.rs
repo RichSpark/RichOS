@@ -7,6 +7,7 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tooltip {
+    multiple: bool,
     #[serde(deserialize_with = "super::heading")]
     title: String,
     #[serde(deserialize_with = "super::label")]
@@ -22,6 +23,7 @@ struct Tooltip {
 
 #[derive(Debug, PartialEq)]
 pub struct Reading {
+    pub(super) multiple: bool,
     pub series: String,
     pub period: String,
     pub line: String,
@@ -39,6 +41,13 @@ impl Reading {
             return Err("reader abstained");
         }
         let mut tip: Tooltip = serde_json::from_str(raw).map_err(|_| "reader unclear")?;
+        // Neighboring charts can share every legend entry and category.
+        // Either observer can require the extra check. A single chart
+        // with a legend does not depend on transcribing its heading.
+        let multiple = point.multiple || tip.multiple;
+        if multiple && (point.title.is_empty() || point.title != tip.title) {
+            return Err("reader chart mismatch");
+        }
         // A shared title never excuses two different legend entries.
         // A single printed name can sit where either label normally goes.
         // Only allow a change of source if neither saw another name.
@@ -75,6 +84,7 @@ impl Reading {
             return Err("local check refused");
         }
         Ok(Self {
+            multiple,
             series: point.series().to_owned(),
             period: tip.period,
             line: tip.line,
@@ -91,13 +101,14 @@ mod tests {
     #[test]
     fn adjacent_bars_missing_identity_or_other_period_cannot_supply_the_amount() {
         let point = Point {
+            multiple: false,
             x: 10,
             y: 30,
             title: "Quarterly".into(),
             legend: "Net sales".into(),
             period: "Q2".into(),
         };
-        let tip = json!({"x":40,"y":10,"title":"Quarterly","legend":"Net sales","period":"Q2","line":"Net sales: -$1,234 (+12% vs Q3)","displayed":"-$1,234"});
+        let tip = json!({"multiple":false,"x":40,"y":10,"title":"Quarterly","legend":"Net sales","period":"Q2","line":"Net sales: -$1,234 (+12% vs Q3)","displayed":"-$1,234"});
         for (key, other) in [
             ("legend", json!("Costs")),
             ("legend", json!("")),
@@ -152,15 +163,45 @@ mod tests {
     }
 
     #[test]
+    fn either_observer_can_distinguish_adjacent_charts_with_the_same_legend() {
+        let mut target = Point {
+            multiple: false,
+            x: 20,
+            y: 30,
+            title: "US".into(),
+            legend: "Revenue".into(),
+            period: "Q3".into(),
+        };
+        for (first, second) in [(false, false), (true, false), (false, true), (true, true)] {
+            target.multiple = first;
+            for title in ["Canada", "", "US"] {
+                let tip = json!({"multiple":second,"x":25,"y":12,"title":title,"legend":"Revenue",
+                    "period":"Q3","line":"Q3: 530","displayed":"530"});
+                let expected = title == "US" || !(first || second);
+                let result =
+                    Reading::checked(&tip.to_string(), &target, (80, 100), |_, _, _, _| {
+                        assert!(expected);
+                        true
+                    });
+                assert_eq!(result.is_ok(), expected);
+                if let Ok(read) = result {
+                    assert_eq!(read.multiple, first || second);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tooltip_may_use_a_short_name_but_the_chart_identity_must_match() {
         let mut target = Point {
+            multiple: false,
             x: 40,
             y: 30,
             title: "East / Monthly sales".into(),
             legend: String::new(),
             period: "May".into(),
         };
-        let mut tip = json!({"x":60,"y":10,"title":target.title,"legend":"","period":"May",
+        let mut tip = json!({"multiple":false,"x":60,"y":10,"title":target.title,"legend":"","period":"May",
                             "line":"East May USD 120","displayed":"USD 120"});
         tip["title"] = json!("East   /   Monthly sales");
         let reading = Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, row, value| {
@@ -207,13 +248,14 @@ mod tests {
     fn a_lone_printed_name_can_be_attributed_to_either_source() {
         for (title, legend) in [("Orders", ""), ("", "Orders")] {
             let target = Point {
+                multiple: false,
                 x: 40,
                 y: 30,
                 title: title.into(),
                 legend: legend.into(),
                 period: "May".into(),
             };
-            let mut tip = json!({"x":60,"y":10,"title":legend,"legend":title,"period":"May",
+            let mut tip = json!({"multiple":false,"x":60,"y":10,"title":legend,"legend":title,"period":"May",
                                 "line":"Orders: 15","displayed":"15"});
             let read =
                 Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, _, a| a == "15")
@@ -259,8 +301,9 @@ mod tests {
             ("Net sales", "Q2", "43.6%"),
         ] {
             let raw =
-                json!({"x":85,"y":42,"title":"","legend":name,"period":period,"line":amount,"displayed":amount}).to_string();
+                json!({"multiple":false,"x":85,"y":42,"title":"","legend":name,"period":period,"line":amount,"displayed":amount}).to_string();
             let point = Point {
+                multiple: false,
                 x: 50,
                 y: 32,
                 title: String::new(),

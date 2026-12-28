@@ -97,9 +97,16 @@ impl Review {
             if !live() {
                 return Err(stopped());
             }
+            // Preserve the identifying title when copying a figure from
+            // one of several charts. Never truncate it in the draft.
+            let source = if r.multiple && self.point.title != r.series {
+                format!("{} · {}", self.point.title, r.series)
+            } else {
+                r.series.clone()
+            };
             let text = format!(
-                "{} · {} · {}\nFrom {}",
-                r.series, r.period, r.displayed, self.site
+                "{source} · {} · {}\nFrom {}",
+                r.period, r.displayed, self.site
             );
             // The assignment detail is capped at 160 characters. Never
             // write a value whose source would be lost from the receipt.
@@ -140,6 +147,7 @@ mod tests {
     fn review_binds_site_period_subject_and_one_new_draft() {
         for case in [
             "ok",
+            "multiple",
             "site",
             "label",
             "uncertain",
@@ -160,6 +168,7 @@ mod tests {
             let job = Job::register(&state, &ledger, &binding, &turn).unwrap();
             let id = job.id().to_owned();
             let point = Point {
+                multiple: false,
                 x: 40,
                 y: 15,
                 title: "Quarterly sales".into(),
@@ -194,6 +203,7 @@ mod tests {
                             return None;
                         }
                         Some(Reading {
+                            multiple: case == "multiple",
                             series: if case == "label" { "East" } else { "West" }.into(),
                             period: "Q4".into(),
                             line: "Sales: USD 4200".into(),
@@ -202,20 +212,31 @@ mod tests {
                     },
                     |text, live| {
                         assert!(live());
-                        assert_eq!(text, "West · Q4 · USD 4200\nFrom sales.example.org");
+                        let prefix = if case == "multiple" {
+                            "Quarterly sales · "
+                        } else {
+                            ""
+                        };
+                        assert_eq!(
+                            text,
+                            format!("{prefix}West · Q4 · USD 4200\nFrom sales.example.org")
+                        );
                         written.set(written.get() + 1);
                         case != "lost"
                     },
                 )
             });
-            assert_eq!(result.is_ok(), case == "ok", "{case}");
+            assert_eq!(result.is_ok(), matches!(case, "ok" | "multiple"), "{case}");
             if let Ok((text, read)) = &result {
                 assert_eq!(read.displayed, "USD 4200");
                 assert_eq!(read.period, "Q4");
                 assert!(text.contains(&read.displayed));
             }
             assert_eq!(moved.get(), i32::from(!matches!(case, "site" | "expired")));
-            assert_eq!(written.get(), i32::from(matches!(case, "ok" | "lost")));
+            assert_eq!(
+                written.get(),
+                i32::from(matches!(case, "ok" | "multiple" | "lost"))
+            );
             let row = crate::assignment::read(&state, "company", &thread, &id).unwrap();
             assert!(!row.accepts_input());
             if case == "lost" {

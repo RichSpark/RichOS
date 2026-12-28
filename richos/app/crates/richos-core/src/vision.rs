@@ -52,6 +52,7 @@ fn chart_label<E: serde::de::Error>(text: String, limit: usize) -> Result<String
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Point {
+    multiple: bool,
     pub x: u32,
     pub y: u32,
     #[serde(deserialize_with = "heading")]
@@ -80,6 +81,7 @@ fn point(raw: &str, width: u32, height: u32) -> Result<Point, &'static str> {
         || p.y == 0
         || p.x >= width.saturating_sub(1)
         || p.y >= height.saturating_sub(1)
+        || (p.multiple && p.title.is_empty())
         || p.series().is_empty()
         || p.series().len() > 128
         || p.period.is_empty()
@@ -239,8 +241,7 @@ mod tests {
     #[test]
     fn a_wrapped_heading_does_not_override_a_printed_legend() {
         let title = "Monthly orders across regions ".repeat(8) + "\nfor this year";
-        let mut raw =
-            serde_json::json!({"title":title,"legend":"West","period":"May","x":12,"y":22});
+        let mut raw = serde_json::json!({"multiple":false,"title":title,"legend":"West","period":"May","x":12,"y":22});
         let target = point(&raw.to_string(), 50, 50).unwrap();
         assert_eq!(target.series(), "West");
         assert!(target.title.ends_with("regions for this year"));
@@ -250,13 +251,15 @@ mod tests {
 
     #[test]
     fn only_one_interior_point_and_plain_labels() {
-        let valid = r#"{"x":26,"y":40,"title":"","legend":"Sales","period":"Q4"}"#;
+        let valid = r#"{"multiple":false,"x":26,"y":40,"title":"","legend":"Sales","period":"Q4"}"#;
         assert!(point(valid, 28, 42).is_ok());
         assert!(point(valid, 27, 42).is_err());
         assert!(point(valid, 28, 41).is_err());
         for raw in [
             "{}",
             "[]",
+            &valid.replace("false", "true"),
+            &valid.replace("multiple", "other"),
             &valid.replace("26", "-1"),
             &valid.replace("26", "0"),
             &valid.replace("26", "2.5"),
@@ -294,8 +297,8 @@ if 'pointer' in data:
 else:
     assert data=={'width':800,'height':440,'request':'read Q4'}
 print(json.dumps(dict(type='system',subtype='init',tools=TOOLS,mcp_servers=SERVERS)),flush=True)
-text=json.dumps(dict(x=405,y=125,title='',legend='Sales',period='Q4'))
-if 'pointer' in data: text=json.dumps(dict(x=380,y=115,title='',legend='Sales',period='Q4',line='Sales: 1,437',displayed='1,437'))
+text=json.dumps(dict(x=405,y=125,multiple=False,title='',legend='Sales',period='Q4'))
+if 'pointer' in data: text=json.dumps(dict(x=380,y=115,multiple=False,title='',legend='Sales',period='Q4',line='Sales: 1,437',displayed='1,437'))
 print(json.dumps(dict(type='assistant',message=dict(model='ACTUAL',content=[dict(type='text',text=text)]))),flush=True)
 print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False,result=text)),flush=True)
 "#.replace("TOOLS", tools).replace("SERVERS", servers).replace("ACTUAL",actual);
