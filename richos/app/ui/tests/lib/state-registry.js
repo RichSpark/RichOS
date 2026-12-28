@@ -4163,6 +4163,8 @@ module.exports = [
   { s: "Your onboarding is started.", c: "ACTIONABLE", control: "#first-run-start", fixture: "first-run-partial", why: "Saved partial answers have a Resume control in the same panel." },
   { s: "What you've shared is kept, so we can pick up where we stopped.", c: "ACTIONABLE", control: "#first-run-start", fixture: "first-run-partial", why: "Explains that resuming keeps what he already shared, beside the Resume control." },
 
+  {"s": "Could not write to Pictures/RichVision.", "c": "NOT-RENDERED", "why": "A failed save returns a tool result to the computer session so it can report the missing file."},
+  {"s": "No home folder.", "c": "NOT-RENDERED", "why": "Only the computer session receives this detail when a local picture has no destination."},
   {"s": "Another step is running. Wait for its result before continuing.", "c": "NOT-RENDERED", "why": "The job worker refuses concurrent MCP tool calls. Only the requesting model receives the error."},
   {"s":"RichVision paused. You have control. Choose Continue on the Mac or tell Rich to continue.","c":"NOT-RENDERED","why":"Inbox notice sent to Rich. The native panel shows Continue and Stop and a reply in chat can resume the paused job."},
   {"s":"The job is still paused. The person has control and needs to continue it.","c":"NOT-RENDERED","why":"Tool result to Rich when a takeover prevents a context answer. The person retains the pause controls."},

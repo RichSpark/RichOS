@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 pub const SERVER: &str = "richos_vision";
 
-const BEGIN: &str = "Do a job on the Mac across apps and pages. Name all required apps as installed or Default browser. The Mac already has the original request. Add only essential context from this conversation. One approval starts the job and a separate receipt arrives here. Never start another copy or use other tools to work around a stop.";
+const BEGIN: &str = "Do a job on the Mac across apps and pages. Name all required apps as installed or Default browser. You can save requested window screenshots as PNGs in Pictures/RichVision and this chat’s Output. The Mac already has the original request. Add only essential context from this conversation. One approval starts the job and a separate receipt arrives here. Never start another copy or use other tools to work around a stop.";
 
 pub(crate) fn conversation() -> Value {
     let mut list = tools();
@@ -46,6 +46,12 @@ pub fn tools() -> Value {
     add("ask","Pause for a genuinely missing decision or for the person to sign in privately. Give one short question. Never ask for a password. Wait for their answer and a fresh observation here.",json!({"text":string}),true);
     add("window","Bring one of this approved app's other visible windows to the front. Use its number from other_windows in the latest frame.",json!({"number":{"type":"integer","minimum":1,"maximum":64}}),true);
     add("screenshot","Only while the app is visibly loading or no picture is available, wait briefly and look again. Do not request a second picture after an ordinary action. Every action already returns a fresh view. Use only its frame number for the next action. Coordinates are pixels from top left. Check the destination before reporting success.",json!({}),false);
+    add(
+        "save_picture",
+        "Only when the person asked for screenshots. Save this exact approved window frame as a local PNG in Pictures/RichVision and the original chat's Output. Use only letters, digits, spaces, hyphens or underscores for the title. Never use developer tools or system screenshot shortcuts. Check the subject, zoom, scale and attribution before saving. Never save secrets or unrelated content. For Street View give live links with viewpoint, heading, pitch and field of view instead of screenshots or measurements and explain why. Keep using this frame. Report the count and returned paths.",
+        json!({"title":{"type":"string","minLength":1,"maxLength":80}}),
+        true,
+    );
     add("open","Activate an app by name or open an HTTPS page for this job in an approved browser. If the job genuinely needs one more app, opening it by name requests permission for that app first. Never execute code or open a download.",json!({"text":string}),true);
     add(
         "left_click",
@@ -150,6 +156,13 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
             "coordinate" | "start_coordinate" => v.as_array().is_some_and(|a| {
                 a.len() == 2 && a.iter().all(|n| n.as_u64().is_some_and(|n| n < 4096))
             }),
+            "title" => v.as_str().is_some_and(|s| {
+                s.chars().count() <= 80
+                    && s.trim() == s
+                    && s.chars().any(char::is_alphanumeric)
+                    && s.chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+            }),
             "number" => v.as_u64().is_some_and(|n| (1..=64).contains(&n)),
             "frame" => v.as_u64().is_some_and(|n| n > 0),
             "kind" | "scroll_direction" => d["enum"].as_array().unwrap().contains(v),
@@ -216,6 +229,28 @@ mod tests {
         assert!(request("window", json!({"frame":12,"number":1})).is_ok());
         assert!(request("window", json!({"frame":12,"number":0})).is_err());
         assert!(request("window", json!({"number":4})).is_err());
+    }
+
+    #[test]
+    fn pictures_name_a_frame_and_a_title_never_a_path() {
+        let save = |args| request("save_picture", args);
+        assert!(save(json!({"frame":3,"title":"Hall façade - north 2"})).is_ok());
+        assert!(save(json!({"title":"North"})).is_err());
+        assert!(save(json!({"title":"North","frame":0})).is_err());
+        assert!(save(json!({"title":"North","frame":1,"path":"other"})).is_err());
+        for title in [
+            "",
+            " ",
+            "-",
+            "..",
+            "/a",
+            "a:b",
+            "a.png",
+            "a\nb",
+            &"a".repeat(81),
+        ] {
+            assert!(save(json!({"title":title,"frame":1})).is_err());
+        }
     }
 
     #[test]
