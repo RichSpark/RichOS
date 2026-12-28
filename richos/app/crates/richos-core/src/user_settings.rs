@@ -124,7 +124,8 @@ pub fn standing_plugin(folder: &Path, shipped: &Path, root: &Path) -> Result<Pat
         let definition = root.join("agents").join(name);
         configure_memory(&definition)?;
         if name == RICH && custom {
-            add_continuity_to_custom_rich(shipped, &definition)?;
+            add_host_section(shipped, &definition, "\n## Executive continuity\n")?;
+            add_host_section(shipped, &definition, "\n## Visual computer use\n")?;
         }
         if let Some(own) = &own {
             use std::io::Write;
@@ -138,16 +139,15 @@ pub fn standing_plugin(folder: &Path, shipped: &Path, root: &Path) -> Result<Pat
 
 /// Older user copies keep their own wording. The generated lease also needs
 /// the current host instructions for capturing and delivering executive work.
-fn add_continuity_to_custom_rich(shipped: &Path, definition: &Path) -> Result<(), RuntimeError> {
+fn add_host_section(shipped: &Path, definition: &Path, start: &str) -> Result<(), RuntimeError> {
     use std::io::Write;
-    const START: &str = "\n## Executive continuity\n";
     let Some(standard) = read_optional(&shipped.join("agents").join(RICH))? else { return Ok(()) };
-    let Some((_, remainder)) = standard.split_once(START) else { return Ok(()) };
+    let Some((_, remainder)) = standard.split_once(start) else { return Ok(()) };
     let body = remainder.split("\n## ").next().unwrap_or_default().trim_end();
     if body.is_empty() {
         return Ok(());
     }
-    let section = format!("{START}{body}");
+    let section = format!("{start}{body}");
     let copy = std::fs::read_to_string(definition).map_err(|e| RuntimeError(e.to_string()))?;
     if !copy.contains(&section) {
         std::fs::OpenOptions::new().append(true).open(definition)
