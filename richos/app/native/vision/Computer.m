@@ -122,10 +122,10 @@ static NSArray *labels(id root, CGRect region, double scale) {
     return out;
 }
 
-// Verify the actual destination separately from the small list of hints
-// sent with the picture. An inbox row or a subject label is not a recipient.
-// Frontmost sheets and newly added compose controls usually come last.
-static id destination(id window, CGRect region, NSString *target) {
+// A committed address can be a link, button or static label. Search
+// independently of the short hint list. Exclude unrelated inbox rows
+// and dialogs. Require the same visible element after the decision.
+static id destination(id window, CGRect region, NSString *target, CGPoint point, BOOL mail) {
     NSMutableArray *stack=[NSMutableArray arrayWithObject:window];
     double end=NSProcessInfo.processInfo.systemUptime+1.;
     for (int i=0;stack.count && i<1500 && NSProcessInfo.processInfo.systemUptime<end;i++) {
@@ -136,11 +136,14 @@ static id destination(id window, CGRect region, NSString *target) {
         CGRect frame=frameOf(item);
         if (!CGRectIsEmpty(frame) && !CGRectIntersectsRect(region,frame)) continue;
         if (secure(item)) return nil;
-        if ([@[@"AXTextField",@"AXComboBox",@"AXTokenField",@"AXToken"] containsObject:role] &&
-            !CGRectIsEmpty(frame) && CGRectContainsRect(region,frame)) {
-            id value=attr(item,kAXValueAttribute);
-            if (![value isKindOfClass:NSString.class] || ![value length]) value=attr(item,kAXTitleAttribute);
-            if ([value isEqual:target]) return item;
+        if (!CGRectIsEmpty(frame)) {
+            if (!CGRectContainsPoint(frame,point) &&
+                ([role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"] ||
+                 (mail && [role isEqual:@"AXRow"]))) continue;
+            if (CGRectContainsRect(region,frame) &&
+                ([target isEqual:attr(item,kAXValueAttribute)] ||
+                 [target isEqual:attr(item,kAXTitleAttribute)] ||
+                 [target isEqual:attr(item,kAXDescriptionAttribute)])) return item;
         }
         for (id child in attr(item,kAXChildrenAttribute)) {
             if (stack.count>=1500) break;
@@ -647,13 +650,14 @@ static id destination(id window, CGRect region, NSString *target) {
                     // For a batch, later drafts will not have a new preview.
                     // Match a visible destination, never just a Send button or a
                     // claim from the model. A missing destination stops the batch.
+                    BOOL mail=[step[@"kind"] isEqual:@"mail"];
                     id field=nil;
                     NSString *target=effects.firstObject[@"target"];
                     if (effects.count>1 || _remaining.count) {
-                        field=destination(_window,_region,target);
+                        field=destination(_window,_region,target,point,mail);
                         if (!field) {
                             _remaining=nil;
-                            return [self refused:@"No click. Show the actual destination field. Use its exact visible address or contact name for a new review. Never repeat a sent item." current:current];
+                            return [self refused:@"No click. Show the destination. Use its exact visible address, name or item label for a new review. Never repeat a sent item." current:current];
                         }
                     }
                     if (!_remaining.count) {
@@ -668,7 +672,7 @@ static id destination(id window, CGRect region, NSString *target) {
                         return [self refused:@"No click. The approved list changed. Verify the remaining items before a new review." current:current];
                     }
                     if (![self sameWindow] || ![before isEqual:labels(_window,_region,_scale)] ||
-                        (field && ![field isEqual:destination(_window,_region,target)]) ||
+                        (field && ![field isEqual:destination(_window,_region,target,point,mail)]) ||
                         ![self point:step[@"coordinate"] image:[self capture] result:&point]) {
                         _image=nil;
                         _remaining=nil;
