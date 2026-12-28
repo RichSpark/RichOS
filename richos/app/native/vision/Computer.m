@@ -542,6 +542,16 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     // Shift-Return avoids sending drafts but moves up in spreadsheets.
     text=[[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
           stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    // Return can submit a one-line form or move a spreadsheet selection.
+    // Ignore trailing breaks there and refuse a list before editing any cell.
+    if (_web && [attr(_focus,kAXRoleAttribute) isEqual:@"AXTextField"]) {
+        NSCharacterSet *lines=NSCharacterSet.newlineCharacterSet;
+        NSUInteger end=[text rangeOfCharacterFromSet:lines].location;
+        if (end!=NSNotFound) {
+            if ([[text substringFromIndex:end] rangeOfCharacterFromSet:lines.invertedSet].location!=NSNotFound) return NO;
+            text=[text substringToIndex:end];
+        }
+    }
     NSMutableCharacterSet *breaks=[NSMutableCharacterSet characterSetWithCharactersInString:@"\t"];
     [breaks formUnionWithCharacterSet:NSCharacterSet.newlineCharacterSet];
     CGEventFlags newline=(_web || chatApp(_owner.bundleIdentifier)) ? kCGEventFlagMaskShift : 0;

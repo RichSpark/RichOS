@@ -73,7 +73,7 @@ pub fn tools() -> Value {
     );
     add(
         "type",
-        "Type in the focused editor. Line breaks are text. Tabs press Tab. No secrets or external effects.",
+        "Type in the focused editor. Browser line breaks use Shift-Return in multiline fields. In a web spreadsheet, type one cell at a time and use key Return or Tab to move. Tabs press Tab. No secrets or external effects.",
         json!({"text":string}),
         true,
     );
