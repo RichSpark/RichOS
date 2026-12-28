@@ -5,7 +5,8 @@
 //! `scripts/scratch-reaper.sh --apply --app <data folder>` (`scratch-reaper.py` `scan_app`), with
 //! its liveness proof, its four walls, its open-file check and its deletion log. This module only
 //! says WHEN: at start (what an earlier run left, so a crash or a force-quit is covered by the
-//! next start), when the work host has nothing left to do (a job settled), and at quit.
+//! next start), when the work host has nothing left to do (a job settled), and at quit. An
+//! update's quit leaves it to the start that follows at once.
 //!
 //! **Only the app's places.** The app scope plans what the app itself left behind and nothing
 //! else; the machine's other arms (Codex worktrees, Docker, another program's temporary files)

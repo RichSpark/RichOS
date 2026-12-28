@@ -124,12 +124,14 @@
 #           the blank frames between; a film with no content after the motion exits 1; a film of
 #           another size exits 2. SF1 richdesktop-sweep-film.py refuses a path that is no app, exit 2,
 #           before it touches any guest
+#   RT1-RT2 ring-turns: a drawn closing ring that turns after the number exits 0; one that turns and
+#           then stands still for half a second exits 1 and says for how long
 #   DK      desk.swift with simulated windows, hardware events and focus changes
 #   X1      the committed fixtures still match their generator
 #
 # run-tests: no-host-screen: its only capture/keystroke references are the strings it asserts those two tools REFUSE to act on, and its frames are committed PNG fixtures
 # run-tests: inputs richos/app/scripts/qa.test.sh richos/app/scripts/qa richos/app/scripts/testvm/richdesktop-sweep-film.py richos/mobile/conformance/vectors/fingerprint.json richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
-# run-tests: covers richos/app/scripts/qa/desk.swift richos/app/scripts/qa/test/desk-fixture.swift richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/mockup-shot.js richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/connect-probe.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/prompt-cache.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/answer-owners.py richos/app/scripts/qa/answer-owners.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/app/scripts/qa/palette-rows.py richos/app/scripts/qa/code-identities.py richos/app/scripts/qa/sweep-reveal-frames.py richos/app/scripts/testvm/richdesktop-sweep-film.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
+# run-tests: covers richos/app/scripts/qa/ring-turns.py richos/app/scripts/qa/desk.swift richos/app/scripts/qa/test/desk-fixture.swift richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/mockup-shot.js richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/connect-probe.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/prompt-cache.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/answer-owners.py richos/app/scripts/qa/answer-owners.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/app/scripts/qa/palette-rows.py richos/app/scripts/qa/code-identities.py richos/app/scripts/qa/sweep-reveal-frames.py richos/app/scripts/testvm/richdesktop-sweep-film.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -180,7 +182,7 @@ python3 -c 'import PIL' >/dev/null 2>&1 && HAVE_PIL=1
 echo ""
 echo "=== H. every tool answers for itself ==="
 for t in contrast.py beside.py frame.py redact.py timeline.py ocr-gate.sh ocr-find.sh \
-         ocr-watch.sh wait-for.sh phone-client.mjs connect-probe.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py prompt-cache.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py pointer-stops.py palette-rows.py code-identities.py sweep-reveal-frames.py mockup-shot.js fixtures/make-fixtures.py; do
+         ocr-watch.sh wait-for.sh phone-client.mjs connect-probe.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py prompt-cache.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py pointer-stops.py palette-rows.py code-identities.py sweep-reveal-frames.py ring-turns.py mockup-shot.js fixtures/make-fixtures.py; do
   if [ ! -x "$QA/$t" ]; then
     bad "H $t is executable" "not present or not executable at $QA/$t"
     continue
@@ -2277,6 +2279,39 @@ fi
 mkdir -p "$TMP/not-an-app"
 run python3 "$DIR/testvm/richdesktop-sweep-film.py" no-such-vm --app "$TMP/not-an-app" --out "$TMP/sf"
 expect "SF1 richdesktop-sweep-film.py refuses a path that is no app, before any guest" 2 "not an app bundle"
+
+echo ""
+echo "=== RT. ring-turns: the restart notice's ring in a film ==="
+if [ "$HAVE_PIL" = 1 ] && command -v ffmpeg >/dev/null 2>&1; then
+  # Ten pictures a second: five with the number, then the closing arc 45 degrees on in each. In the
+  # second film the last five pictures repeat the one before them.
+  python3 - "$TMP/ring" <<'PY'
+import sys
+from pathlib import Path
+from PIL import Image, ImageDraw
+out = Path(sys.argv[1])
+def frame(turn):
+    im = Image.new("RGB", (200, 200), "white"); d = ImageDraw.Draw(im); box = (36, 36, 164, 164)
+    d.ellipse(box, outline="#6b7280", width=6)
+    if turn is None:
+        d.rectangle((92, 70, 108, 130), fill="#0c1322")
+    else:
+        d.arc(box, turn, turn + 98, fill="#97752f", width=10)
+    return im
+for name, turns in (("a", range(10)), ("b", [0, 1, 2, 3, 4] + [4] * 5)):
+    (out / name).mkdir(parents=True)
+    for n, turn in enumerate([None] * 5 + [45 * t for t in turns]):
+        frame(turn).save(out / name / f"f{n:03d}.png")
+PY
+  ffmpeg -loglevel error -framerate 10 -i "$TMP/ring/a/f%03d.png" -c:v png "$TMP/ring/a.mov"
+  ffmpeg -loglevel error -framerate 10 -i "$TMP/ring/b/f%03d.png" -c:v png "$TMP/ring/b.mov"
+  run python3 "$QA/ring-turns.py" "$TMP/ring/a.mov" --ring 100,100,62
+  expect "RT1 a ring that turns in every closing picture" 0 "10 closing pictures, 0 stood still"
+  run python3 "$QA/ring-turns.py" "$TMP/ring/b.mov" --ring 100,100,62
+  expect "RT2 a ring that stops exits 1 and says for how long" 1 "10 closing pictures, 5 stood still, longest 0.5 s without a turn"
+else
+  skip "RT1-RT2 ring-turns" "Pillow or ffmpeg is not installed, so no film can be made or read here."
+fi
 
 echo ""
 echo "=== DK. desk.swift with simulated windows and an in-memory event sink ==="
