@@ -428,6 +428,18 @@ fn run(
         let Some(mut result) = result else {
             return;
         };
+        if initial && result[0]["unavailable"] == true {
+            // No card was offered. Release the native job before permitting
+            // a corrected app list on the same turn. Cancel never comes here.
+            drop(native);
+            if let Ok(mut slot) = OWNER.lock() {
+                *slot = None;
+            }
+            let _sent = call
+                .reply
+                .send(Err(result[0]["text"].as_str().unwrap_or(ENDED).into()));
+            return;
+        }
         if result[0]["sign_in"] == true {
             // Hold the call, never the picture. A reply after Continue
             // is a new observation, not a repeat of the interrupted action.

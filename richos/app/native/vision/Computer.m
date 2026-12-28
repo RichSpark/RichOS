@@ -52,13 +52,35 @@ static NSURL *findApplication(NSString *name) {
     NSWorkspace *ws = NSWorkspace.sharedWorkspace;
     if ([name caseInsensitiveCompare:@"Default browser"]==NSOrderedSame)
         return [ws URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]];
-    if ([name isEqual:@"Finder"]) return [ws URLForApplicationWithBundleIdentifier:@"com.apple.finder"];
-    for (NSString *base in @[@"/System/Applications",@"/Applications",@"/System/Applications/Utilities",
-                              [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]]) {
-        NSString *path = [[base stringByAppendingPathComponent:name] stringByAppendingPathExtension:@"app"];
-        if ([NSFileManager.defaultManager fileExistsAtPath:path]) return [NSURL fileURLWithPath:path isDirectory:YES];
+    NSString *key=name.lowercaseString;
+    if ([key isEqual:@"finder"]) return [ws URLForApplicationWithBundleIdentifier:@"com.apple.finder"];
+    NSString *full=@{@"chrome":@"Google Chrome",@"vs code":@"Visual Studio Code",@"zoom":@"zoom.us"}[key] ?: name;
+    NSArray *roots=@[@"/System/Applications",@"/Applications",@"/System/Applications/Utilities",
+                     [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]];
+    NSFileManager *files=NSFileManager.defaultManager;
+    for (NSString *base in roots) {
+        NSString *path=[[base stringByAppendingPathComponent:full] stringByAppendingPathExtension:@"app"];
+        if ([files fileExistsAtPath:path]) return [NSURL fileURLWithPath:path isDirectory:YES];
     }
-    return nil;
+    // Prefer an exact name. A fragment must identify just one app.
+    NSMutableSet *exact=[NSMutableSet set], *partial=[NSMutableSet set];
+    for (NSString *base in roots) {
+        for (NSString *file in [files contentsOfDirectoryAtPath:base error:nil]) {
+            if (![file.pathExtension isEqual:@"app"] || [file hasPrefix:@"."]) continue;
+            NSURL *url=[NSURL fileURLWithPath:[base stringByAppendingPathComponent:file] isDirectory:YES];
+            NSBundle *app=[NSBundle bundleWithURL:url];
+            if (!app.bundleIdentifier) continue;
+            for (NSString *label in @[file.stringByDeletingPathExtension,
+                   [app objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"",
+                   [app objectForInfoDictionaryKey:@"CFBundleName"] ?: @""]) {
+                if (![label isKindOfClass:NSString.class]) continue;
+                if ([label caseInsensitiveCompare:name]==NSOrderedSame) [exact addObject:url];
+                else if (key.length>=3 && [label localizedCaseInsensitiveContainsString:name]) [partial addObject:url];
+            }
+        }
+    }
+    NSSet *matches=exact.count ? exact : partial;
+    return matches.count==1 ? matches.anyObject : nil;
 }
 
 static BOOL prohibited(NSString *bundle) {
@@ -148,6 +170,7 @@ static id destination(id window, CGRect region, NSString *target) {
     NSString *_kind;
     NSBitmapImageRep *_image;
     BOOL _covered, _protected;
+    NSString *_unavailable;
 }
 
 - (void)dealloc {
@@ -174,7 +197,10 @@ static id destination(id window, CGRect region, NSString *target) {
     NSMutableArray *display = [NSMutableArray array];
     for (NSString *name in request[@"apps"]) {
         NSURL *url = findApplication(name).URLByResolvingSymlinksInPath;
-        if (!url || prohibited([NSBundle bundleWithURL:url].bundleIdentifier)) return NO;
+        if (!url || prohibited([NSBundle bundleWithURL:url].bundleIdentifier)) {
+            _unavailable=name;
+            return NO;
+        }
         apps[name]=url;
         [display addObject:url.lastPathComponent.stringByDeletingPathExtension];
     }
@@ -558,7 +584,11 @@ static id destination(id window, CGRect region, NSString *target) {
     NSString *action=step[@"action"], *text=step[@"text"];
     if ([action isEqual:@"begin"]) {
         if (_apps) return [self refresh:current];
-        if (![self approve:step panel:panel task:task current:current]) return nil;
+        if (![self approve:step panel:panel task:task current:current]) {
+            if (!_unavailable) return nil;
+            NSString *reason=[NSString stringWithFormat:@"Cannot identify an available app named “%@”. No approval requested. Correct the app list and call begin again.",_unavailable];
+            return @[@{@"unavailable":@YES,@"text":reason}];
+        }
         if (![self open:[step[@"apps"] firstObject] current:current])
             return [self refused:@"The app did not open. Check the current view or open another approved app." current:current];
         usleep(400000);
@@ -590,7 +620,7 @@ static id destination(id window, CGRect region, NSString *target) {
             if (!_apps[text] && ![text containsString:@":"]) {
                 NSURL *app=findApplication(text).URLByResolvingSymlinksInPath;
                 if (_apps.count>=6 || !app || prohibited([NSBundle bundleWithURL:app].bundleIdentifier))
-                    return note(@"That app is unavailable. Use an approved app or finish.");
+                    return [self refused:[NSString stringWithFormat:@"Cannot add “%@”. Use an approved app or finish.",text] current:current];
                 if ([_apps.allValues containsObject:app])
                     text=[_apps allKeysForObject:app].firstObject;
                 else if (![self approve:@{@"apps":@[text]} panel:panel task:task current:current])
