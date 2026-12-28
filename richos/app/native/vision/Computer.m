@@ -166,7 +166,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
     card.kicker=nil;
     BOOL explain=![NSUserDefaults.standardUserDefaults boolForKey:@"RichVisionDisclosureShown"];
     card.rows=@[@[@"Company",card.company],@[@"Your request",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
-        @[@"Goes to",explain ? @"Anthropic · pictures and text from windows, tabs and menus in these apps. They can remain in the local transcript. Edits may autosave." : @"Anthropic · pictures and text from these apps"]];
+        @[@"Goes to",explain ? @"Anthropic · pictures and text from windows, tabs and menus in these apps. The written result stays in chat. Edits may autosave." : @"Anthropic · pictures and text from these apps"]];
     card.foot=@"I can read, type and save. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
     NSInteger reply=[panel ask:(extra ? @"Let Rich use this app too?" : @"Let Rich use your Mac for this job?") text:@"Use the Mac again to take over."
         preview:nil buttons:@[@"Allow once",@"Cancel"] while:current];

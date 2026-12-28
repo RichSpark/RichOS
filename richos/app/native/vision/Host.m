@@ -34,11 +34,11 @@ static void explain(RVPanel *panel, BOOL screen) {
     NSString *title = nil, *reason = nil;
     if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) {
         title = @"Accessibility";
-        reason = screen ? @"RichOS needs Accessibility to check the selected window, move the pointer once and verify the new TextEdit draft." :
+        reason = screen ? @"RichOS needs Accessibility to check controls and use the pointer and keyboard for the job you approve." :
             @"RichOS needs Accessibility to check the selected window and enter only the fields you approve.";
     } else if (screen && !CGPreflightScreenCaptureAccess()) {
         title = @"Screen Recording";
-        reason = @"RichOS needs Screen Recording to preview the selected chart and read its tooltip. You choose what to share.";
+        reason = @"RichOS needs Screen Recording to see the window or area you approve.";
     } else if (!CGPreflightListenEventAccess()) {
         title = @"Input Monitoring";
         reason = @"RichOS needs to detect Escape and your own input to stop immediately. No keystrokes are saved.";
