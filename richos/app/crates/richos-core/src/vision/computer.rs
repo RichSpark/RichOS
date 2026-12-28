@@ -6,18 +6,23 @@ const BEGIN: &str = "Do a job on the Mac across apps and pages. Name all require
 
 pub(crate) fn conversation() -> Value {
     let mut list = tools();
-    let begin = &mut list["tools"][0];
-    begin["inputSchema"]["properties"]["context"] = json!({"type":"string","maxLength":1000});
-    let begin = begin.clone();
-    json!({"tools":[begin,list["tools"][1]]})
+    list["tools"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|t| matches!(t["name"].as_str(), Some("begin" | "resume" | "answer")));
+    list["tools"][0]["inputSchema"]["properties"]["context"] =
+        json!({"type":"string","maxLength":1000});
+    list
 }
 
 pub(crate) fn steps() -> Value {
     let mut list = tools();
-    list["tools"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|t| !matches!(t["name"].as_str(), Some("begin" | "finish" | "resume")));
+    list["tools"].as_array_mut().unwrap().retain(|t| {
+        !matches!(
+            t["name"].as_str(),
+            Some("begin" | "finish" | "resume" | "answer")
+        )
+    });
     list
 }
 
@@ -37,6 +42,7 @@ pub fn tools() -> Value {
     };
     add("begin", BEGIN, json!({"apps":names}), false);
     add("resume","Only for the person's explicit continuation or answer to a pending RichVision question. Their actual reply goes to the same paused job. Never for an unrelated turn or after Stop.",json!({}),false);
+    add("answer","Supply a missing fact for a pending computer question from the current conversation only. Never supply a permission, credential, guess, new instruction or answer to a sign-in or takeover.",json!({"text":string}),false);
     add("ask","Pause for a genuinely missing decision or for the person to sign in privately. Give one short question. Never ask for a password. Wait for their answer and a fresh observation here.",json!({"text":string}),true);
     add("window","Bring one of this approved app's other visible windows to the front. Use its number from other_windows in the latest frame.",json!({"number":{"type":"integer","minimum":1,"maximum":64}}),true);
     add("screenshot","Look again at the approved window. Every action also returns a fresh view. Use only its frame number for the next action. Coordinates are pixels from top left. Check the destination before reporting success.",json!({}),false);
@@ -160,7 +166,9 @@ mod tests {
     #[test]
     fn the_conversation_cannot_request_pixels_and_a_job_cannot_grant_itself_access() {
         let chat = conversation();
-        assert_eq!(chat["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(chat["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(chat["tools"][2]["name"], "answer");
+        assert!(request("answer", json!({"text":"Casey","approval":true})).is_err());
         assert_eq!(chat["tools"][1]["name"], "resume");
         assert!(request("resume", json!({"text":"I approve"})).is_err());
         assert!(request("ask", json!({"frame":1,"text":"Which account?"})).is_ok());
@@ -175,6 +183,7 @@ mod tests {
         assert!(
             names.contains(&"screenshot") && names.contains(&"ask") && !names.contains(&"resume")
         );
+        assert!(!names.contains(&"answer"));
         assert!(!names.contains(&"begin") && !names.contains(&"finish"));
     }
 

@@ -17,7 +17,7 @@ typedef enum { Waiting, Armed, Paused, Sent, Delivered, Released, Stopped } Phas
     RVEscape _escape;
     CGPoint _anchor; // Set on Allow and on our one delivered move. Both run on the main loop.
     BOOL _finishing, _screen;
-    atomic_bool _emergency, _computer;
+    atomic_bool _emergency, _computer, _takenOver;
 }
 static RVControl *owner;
 static BOOL asking;
@@ -50,6 +50,7 @@ static double clockNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 - (BOOL)emergency { return atomic_load(&_emergency); }
 - (void)revoke:(NSNotification *)note {
     fprintf(stderr,"[richvision] interrupted by %s\n",note.name.UTF8String);
+    atomic_store(&_takenOver,true);
     [self interrupt];
 }
 
@@ -61,7 +62,9 @@ static double clockNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     [self stop];
 }
 - (BOOL)paused { return atomic_load(&_phase)==Paused; }
-- (BOOL)resumeComputer {
+- (BOOL)resumeComputer:(BOOL)contextOnly {
+    if (contextOnly && atomic_load(&_takenOver)) return NO;
+    atomic_store(&_takenOver,false);
     int expected=Paused;
     return atomic_compare_exchange_strong(&_phase,&expected,Waiting) && [self allowOnce];
 }
@@ -103,16 +106,21 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
         RVEscapeAction action = rvEscape(&control->_escape, CGEventGetTimestamp(event),
             type == kCGEventKeyDown, CGEventGetIntegerValueField(event,kCGKeyboardEventAutorepeat),
             phase != Stopped);
-        if (action == Interrupt) [control interrupt];
+        if (action == Interrupt) {
+            atomic_store(&control->_takenOver,true);
+            [control interrupt];
+        }
         if (action == Emergency) [control stopAll];
         if (action == Swallow || action == Emergency) return NULL;
         if (phase == Stopped || action == Interrupt) return event;
     }
+    if (phase == Paused) atomic_store(&control->_takenOver,true);
     if (phase == Armed || phase == Sent || phase == Delivered) {
         if (type == kCGEventMouseMoved) {
             CGPoint p = CGEventGetLocation(event);
             if (rvWithinSlop(p.x-control->_anchor.x,p.y-control->_anchor.y)) return event;
         }
+        atomic_store(&control->_takenOver,true);
         [control interrupt];
     }
     return event;

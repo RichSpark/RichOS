@@ -86,7 +86,7 @@ pub(crate) fn run(
     name: &str,
     mut args: Value,
 ) -> Result<Value, String> {
-    if name == "resume" {
+    if matches!(name, "resume" | "answer") {
         return computer_call(endpoint, "", name, args);
     }
     if name != "begin" {

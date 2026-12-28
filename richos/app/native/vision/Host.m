@@ -106,13 +106,13 @@ bool rv_pause(void *ctx, const char *question) {
     }
 }
 
-bool rv_resume(void *ctx, bool fromChat) {
+bool rv_resume(void *ctx, bool fromChat, bool contextOnly) {
     @autoreleasepool {
         if (@available(macOS 14.0,*)) {
             RVWork *job=(__bridge RVWork *)ctx;
             if (!fromChat && !job.panel.continueChosen) return false;
             __block BOOL ok=NO;
-            dispatch_sync(dispatch_get_main_queue(), ^{ ok=[job.control resumeComputer]; });
+            dispatch_sync(dispatch_get_main_queue(), ^{ ok=[job.control resumeComputer:contextOnly]; });
             if (!ok) return false;
             [job.computer keepAwake];
             [job.panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
