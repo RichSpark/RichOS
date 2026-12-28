@@ -112,7 +112,7 @@ mod tests {
         "richos_core::question_tools::run_stdio", "richos_core::quota::gate::run_cli",
         "richos_core::quota::reset_tools::run_stdio", "richos_core::quota::terminal::run",
         "richos_core::rich_files::run_stdio", "richos_core::runtime::remember_verified_at",
-        "richos_core::search_tools::run_computer_stdio",
+        "richos_core::search_tools::run_computer_stdio", "richos_core::search_tools::run_steps_stdio",
         "richos_core::search_tools::run_stdio", "richos_core::status_tools::run_stdio",
         // The saved pick and its opening's first picture (Sage's plan 2026-11-14, "the splash the
         // rules picked is playing within 380 ms of the click", section 5 item 5).
