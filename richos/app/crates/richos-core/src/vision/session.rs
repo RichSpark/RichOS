@@ -117,18 +117,37 @@ pub(crate) fn run(
                 .and_then(|()| input.flush())
                 .map_err(|_| OFFLINE)?;
             drop(input);
-            let receipt = rx
-                .recv_timeout(Duration::from_secs(900))
-                .map_err(|_| OFFLINE)?;
-            Ok(receipt)
+            // The Mac releases input independently on Stop, idle timeout
+            // or lease loss. Do not leave the provider thinking for 15 min.
+            loop {
+                match rx.recv_timeout(Duration::from_secs(4)) {
+                    Ok(text) => return Ok(text),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err(OFFLINE),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let state = computer_call(&endpoint, &job, "job_state", json!({}))
+                            .map_err(|_| OFFLINE)?;
+                        if state[0]["active"] != true {
+                            return Err(OFFLINE);
+                        }
+                    }
+                }
+            }
         })();
         let status = computer_call(&endpoint, &job, "finish", json!({}));
         let message = match (status, result) {
             (Ok(_), Ok(receipt)) => receipt,
-            (Err(_), _) => {
-                "RichVision stopped. Check the destination for any partial changes.".into()
+            (status, _) => {
+                let why = if status.is_err() {
+                    "RichVision stopped or timed out."
+                } else {
+                    "RichVision lost its computer session."
+                };
+                let seen = computer_call(&endpoint, &job, "job_state", json!({}))
+                    .ok()
+                    .and_then(|s| s[0]["seen"].as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                format!("{why} {seen} I can't confirm the final change. Check the destination before trying again.")
             }
-            (_, Err(reason)) => reason.into(),
         };
         if crate::session_tools::observe_vision(&scope, message).is_err() {
             eprintln!("[richvision] receipt delivery failed");

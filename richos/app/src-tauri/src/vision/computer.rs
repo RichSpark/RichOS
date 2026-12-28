@@ -30,6 +30,7 @@ struct Call {
 }
 struct Owner {
     running: Weak<()>,
+    seen: Arc<Mutex<Option<String>>>,
     grant: Weak<ConversationGrant>,
     turn: String,
     job: String,
@@ -106,6 +107,8 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
             }
             let running = Arc::new(());
             let weak = Arc::downgrade(&running);
+            let seen = Arc::new(Mutex::new(None));
+            let counter = seen.clone();
             let turn = current(view.as_ref(), grant).ok_or(ENDED)?;
             if same.is_some_and(|o| o.turn == turn.id) {
                 return Err(ENDED.into());
@@ -147,12 +150,13 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
                                     })
                                 })
                     };
-                    run(message, calls, &company, &task, &access, live);
+                    run(message, calls, &company, &task, &access, &counter, live);
                     drop(running);
                 })
                 .map_err(|_| "Could not start RichVision.")?;
             *slot = Some(Owner {
                 running: weak,
+                seen,
                 grant: Arc::downgrade(grant),
                 turn: turn.id.clone(),
                 job,
@@ -171,6 +175,11 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
             } else if name != "answer" && owner.job != job {
                 return Err(ENDED.into());
             }
+            if name == "job_state" {
+                return Ok(
+                    json!([{"active":owner.running.upgrade().is_some(),"seen":owner.seen.lock().ok().and_then(|seen|seen.clone())}]),
+                );
+            }
             owner.send.try_send(message).map_err(|e| match e {
                 mpsc::TrySendError::Disconnected(_) => ENDED,
                 mpsc::TrySendError::Full(_) => BUSY,
@@ -186,6 +195,7 @@ fn run(
     company: &str,
     task: &str,
     grant: &ConversationGrant,
+    seen: &Mutex<Option<String>>,
     live: impl Fn() -> bool,
 ) {
     let (Ok(company), Ok(task)) = (CString::new(company), CString::new(task)) else {
@@ -333,6 +343,23 @@ fn run(
         let Some(blocks) = result.as_array_mut() else {
             return;
         };
+        if blocks.iter().any(|b| b["type"] == "image") {
+            let app = blocks
+                .first()
+                .and_then(|v| v["text"].as_str())
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| {
+                    v["app"]
+                        .as_str()
+                        .map(|s| s.chars().take(80).collect::<String>())
+                });
+            if let (Some(app), Ok(mut last)) = (app, seen.lock()) {
+                *last = Some(format!(
+                    "Last observed app was {app} after {}.",
+                    call.request["action"]
+                ));
+            }
+        }
         if initial {
             blocks.insert(0,json!({"type":"text","text":format!("The person's original request: {}",task.to_string_lossy())}));
         }

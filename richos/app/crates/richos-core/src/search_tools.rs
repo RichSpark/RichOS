@@ -447,7 +447,7 @@ fn response(endpoint: &Path, request: Value, initialized: &mut bool, mode: Serve
             let answer = match mode {
                 Server::Search=>call(endpoint,name,args).map(|v|json!([{"type":"text","text":v.to_string()}])),
                 Server::Jobs(bin,scope)=>crate::vision::session::run(bin,scope,endpoint,name,args),
-                Server::Steps(job) if !matches!(name,"begin"|"finish"|"resume"|"answer")=>computer_call(endpoint,job,name,args),
+                Server::Steps(job) if !matches!(name,"begin"|"finish"|"resume"|"answer"|"job_state")=>computer_call(endpoint,job,name,args),
                 Server::Steps(_)=>Err("Job owns no approvals.".into()),
             };
             match answer {
@@ -481,7 +481,7 @@ pub(crate) fn computer_call(endpoint: &Path, job:&str, name: &str, args: Value) 
     let mut stream = UnixStream::connect(endpoint.socket).map_err(failure)?;
     // A foreground action can become a human pause. The owner still
     // releases idle input after 90 seconds without a tool call.
-    stream.set_read_timeout(Some(Duration::from_secs(390))).map_err(failure)?;
+    stream.set_read_timeout(Some(Duration::from_secs(if name=="job_state" {5} else {390}))).map_err(failure)?;
     writeln!(stream,"{}",json!({"token":endpoint.token,"vision":request})).map_err(failure)?;
     let mut line = String::new();
     BufReader::new(stream.take(4 * 1024 * 1024)).read_line(&mut line).map_err(failure)?;

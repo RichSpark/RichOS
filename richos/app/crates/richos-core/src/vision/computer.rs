@@ -89,6 +89,10 @@ pub fn tools() -> Value {
 }
 
 pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
+    // Private to the session supervisor. Never offered on either MCP surface.
+    if name == "job_state" && args == json!({}) {
+        return Ok(json!({"action":"job_state"}));
+    }
     let definitions = tools();
     let def = definitions["tools"]
         .as_array()
@@ -177,6 +181,7 @@ mod tests {
             names.contains(&"screenshot") && names.contains(&"ask") && !names.contains(&"resume")
         );
         assert!(!names.contains(&"wait") && !names.contains(&"answer"));
+        assert!(!names.contains(&"job_state"));
         assert!(!names.contains(&"begin") && !names.contains(&"finish"));
     }
 
