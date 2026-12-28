@@ -45,12 +45,28 @@ static BOOL sameName(NSString *a, NSString *b) {
     return a.length && b.length && [a caseInsensitiveCompare:b] == NSOrderedSame;
 }
 
+// Only ignore presentational suffixes during discovery. "Phone (work)"
+// and "Phone (home)" must stay distinct. Keep the full label for review.
+static BOOL named(NSString *title, NSString *name) {
+    if (sameName(title,name)) return YES;
+    NSCharacterSet *markers = [NSCharacterSet characterSetWithCharactersInString:@" *:：＊\u00a0"];
+    NSString *base = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    while (base.length && [markers characterIsMember:[base characterAtIndex:base.length-1]])
+        base = [base substringToIndex:base.length-1];
+    for (NSString *suffix in @[@"(optional)",@"(required)"]) {
+        if ([base.lowercaseString hasSuffix:suffix])
+            base = [[base substringToIndex:base.length-suffix.length]
+                stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    }
+    return sameName(base,name);
+}
+
 static BOOL editable(id element, NSString *name, RVSelection *target) {
     Boolean writable = false;
     return [attr(element,kAXRoleAttribute) isEqual:@"AXTextField"] &&
         ![attr(element,kAXSubroleAttribute) isEqual:@"AXSecureTextField"] &&
         ![attr(element,CFSTR("AXProtectedContent")) isEqual:@YES] &&
-        sameName(label(element),name) && inside(element,target.region) &&
+        [label(element) isEqual:name] && inside(element,target.region) &&
         [attr(element,kAXEnabledAttribute) isEqual:@YES] &&
         [attr(element,kAXWindowAttribute) isEqual:target.window] &&
         !AXUIElementIsAttributeSettable((__bridge AXUIElementRef)element,kAXValueAttribute,&writable) && writable;
@@ -67,7 +83,7 @@ static BOOL selected(id field, NSString *old) {
 
 @implementation RVForm {
     RVSelection *_target;
-    NSArray *_fields, *_bound, *_originals, *_frames;
+    NSArray *_fields, *_bound, *_originals, *_frames, *_labels;
     id _heading;
     NSString *_headingText;
     NSUInteger _attempts;
@@ -104,7 +120,7 @@ static BOOL selected(id field, NSString *old) {
         }
         if ([role isEqual:@"AXTextField"] && inside(element,target.region)) {
             NSString *title = label(element);
-            for (NSString *name in matches) if (sameName(title,name)) [matches[name] addObject:element];
+            for (NSString *name in matches) if (named(title,name)) [matches[name] addObject:element];
         }
         NSArray *children = attr(element,kAXChildrenAttribute);
         if (![children isKindOfClass:NSArray.class] || seen+stack.count+children.count > 1024)
@@ -140,16 +156,16 @@ static BOOL selected(id field, NSString *old) {
     // bind every write to what appeared on the card, never to a guess.
     if (heading && record && !sameName(form.recordRow,record))
         form->_recordRow = [NSString stringWithFormat:@"%@\nYou said “%@”",form.recordRow,record];
-    NSMutableArray *frames = [NSMutableArray new];
+    NSMutableArray *frames = [NSMutableArray new], *labels = [NSMutableArray new];
     NSMutableArray *bound = [NSMutableArray new], *originals = [NSMutableArray new], *rows = [NSMutableArray new];
     for (NSDictionary *field in fields) {
         NSString *name = field[@"name"];
         NSArray *options = matches[name];
         if (!options.count || options.count>2 || !live()) return unavailable("missing or ambiguous field");
         for (id candidate in options)
-            if (!editable(candidate,name,target)) return unavailable("unavailable field");
+            if (!editable(candidate,label(candidate),target)) return unavailable("unavailable field");
         id element = options.firstObject;
-        NSString *display = label(element);
+        NSString *position = nil;
         if (options.count == 2) {
             CGRect a=bounds(element), b=bounds(options.lastObject);
             if (CGRectIsEmpty(a) || CGRectIsEmpty(b) || CGRectIntersectsRect(a,b)) return unavailable("overlapping fields");
@@ -163,10 +179,15 @@ static BOOL selected(id field, NSString *old) {
             if ((pick!=1 && pick!=2) || !live() || !target.current ||
                 !CGRectEqualToRect(a,bounds(element)) || !CGRectEqualToRect(b,bounds(options.lastObject))) return nil;
             element = ((pick==1)==first) ? element : options.lastObject;
-            display = [NSString stringWithFormat:@"%@\n%@",label(element),pick==1?one:two];
+            position = pick==1 ? one : two;
             [panel progress:@"Checking the selection" text:@"Only on this Mac · Esc to interrupt"];
         }
-        if (!display.length || !editable(element,name,target)) return unavailable("changed control");
+        NSString *title = label(element);
+        if (!named(title,name) || title.length>160 || [bound containsObject:element] ||
+            [title rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound ||
+            !editable(element,title,target)) return unavailable("changed control");
+        [labels addObject:title];
+        NSString *display = position ? [NSString stringWithFormat:@"%@\n%@",title,position] : title;
         NSString *now = attr(element,kAXValueAttribute);
         if (![now isKindOfClass:NSString.class] || now.length>160 ||
             [now rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)
@@ -182,6 +203,7 @@ static BOOL selected(id field, NSString *old) {
     }
     form->_bound = [bound copy];
     form->_frames = [frames copy];
+    form->_labels = [labels copy];
     form->_originals = [originals copy];
     form->_rows = [rows copy];
     return live() && [form currentAfter:0] ? form : nil;
@@ -194,7 +216,7 @@ static BOOL selected(id field, NSString *old) {
     for (NSUInteger i=0;i<count;i++) {
         id element = _bound[i];
         NSString *expected = i < completed ? _fields[i][@"to"] : _originals[i];
-        if (!editable(element,_fields[i][@"name"],_target) || !CGRectEqualToRect(bounds(element),[_frames[i] rectValue]) ||
+        if (!editable(element,_labels[i],_target) || !CGRectEqualToRect(bounds(element),[_frames[i] rectValue]) ||
             ![attr(element,kAXValueAttribute) isEqual:expected])
             return NO;
     }
@@ -265,7 +287,7 @@ static BOOL selected(id field, NSString *old) {
             // Verify the edited value independently, then stop on conflict.
             if (![self verify:index+1 checking:index+1] || !live()) return RVUnconfirmed;
             for (NSUInteger i=index+1;i<_bound.count;i++)
-                if (!editable(_bound[i],_fields[i][@"name"],_target) ||
+                if (!editable(_bound[i],_labels[i],_target) ||
                     ![attr(_bound[i],kAXValueAttribute) isEqual:_originals[i]]) return RVConflict;
             if (index+1 < _bound.count && live()) [control verifiedField];
             return RVEntered;

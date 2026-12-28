@@ -38,9 +38,14 @@ fn sensitive(s: &str) -> bool {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect();
+    // Protect bare credentials even when a page marks them optional.
+    let key = key
+        .strip_suffix("optional")
+        .or_else(|| key.strip_suffix("required"))
+        .unwrap_or(&key);
     key.is_empty()
         || matches!(
-            key.as_str(),
+            key,
             "pin" | "cvv" | "cvc" | "otp" | "iban" | "ssn" | "selector"
         )
         || [
@@ -197,6 +202,8 @@ mod tests {
             "Security code",
             "API key",
             "Passcode",
+            "PIN (Optional)",
+            "CVV (Required) *",
         ] {
             pair["fields"][1]["name"] = json!(name);
             assert!(proposal(pair.clone()).is_none());
