@@ -38,6 +38,7 @@ pub fn tools() -> Value {
     add("begin", BEGIN, json!({"apps":names}), false);
     add("resume","Only for the person's explicit continuation or answer to a pending RichVision question. Their actual reply goes to the same paused job. Never for an unrelated turn or after Stop.",json!({}),false);
     add("ask","Pause for a genuinely missing decision or for the person to sign in privately. Give one short question. Never ask for a password. Wait for their answer and a fresh observation here.",json!({"text":string}),true);
+    add("window","Bring one of this approved app's other visible windows to the front. Use its number from other_windows in the latest frame.",json!({"number":{"type":"integer","minimum":1,"maximum":64}}),true);
     add("screenshot","Look again at the approved window. Every action also returns a fresh view. Use only its frame number for the next action. Coordinates are pixels from top left. Check the destination before reporting success.",json!({}),false);
     add("open","Activate an app by name or open an HTTPS page for this job in an approved browser. If the job genuinely needs one more app, opening it by name requests permission for that app first. Never execute code or open a download.",json!({"text":string}),true);
     add(
@@ -138,6 +139,7 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
             "coordinate" | "start_coordinate" => v.as_array().is_some_and(|a| {
                 a.len() == 2 && a.iter().all(|n| n.as_u64().is_some_and(|n| n < 4096))
             }),
+            "number" => v.as_u64().is_some_and(|n| (1..=64).contains(&n)),
             "frame" => v.as_u64().is_some_and(|n| (1..=512).contains(&n)),
             "duration" => v.as_f64().is_some_and(|n| (0.0..=3.0).contains(&n)),
             "kind" | "scroll_direction" => d["enum"].as_array().unwrap().contains(v),
@@ -196,6 +198,9 @@ mod tests {
         }
         assert!(request("type", json!({"frame":1,"text":"a\0b"})).is_err());
         assert!(request("run", json!({})).is_err());
+        assert!(request("window", json!({"frame":12,"number":1})).is_ok());
+        assert!(request("window", json!({"frame":12,"number":0})).is_err());
+        assert!(request("window", json!({"number":4})).is_err());
     }
 
     #[test]

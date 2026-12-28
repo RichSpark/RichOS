@@ -103,6 +103,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
 @implementation RVComputer {
     NSDictionary<NSString *, NSURL *> *_apps;
     NSSet<NSNumber *> *_visible;
+    NSArray<SCWindow *> *_otherWindows;
     NSRunningApplication *_owner;
     id _app, _window, _focus;
     BOOL _web;
@@ -229,16 +230,33 @@ static NSArray *labels(id root, CGRect region, double scale) {
     }
     if (!application || !current()) return NO;
     dispatch_semaphore_t ready=dispatch_semaphore_create(0);
-    __block BOOL ok=NO;
+    __block NSRunningApplication *launched=nil;
     void (^completed)(NSRunningApplication *,NSError *)=^(NSRunningApplication *app,NSError *error){
-        ok=app && !error;
+        if (!error) launched=app;
         dispatch_semaphore_signal(ready);
     };
+    BOOL cold=![[NSRunningApplication runningApplicationsWithBundleIdentifier:
+        [NSBundle bundleWithURL:application].bundleIdentifier] count];
     NSWorkspaceOpenConfiguration *options=NSWorkspaceOpenConfiguration.configuration;
     options.activates=YES;
     if (page) [NSWorkspace.sharedWorkspace openURLs:@[page] withApplicationAtURL:application configuration:options completionHandler:completed];
     else [NSWorkspace.sharedWorkspace openApplicationAtURL:application configuration:options completionHandler:completed];
-    return !dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)) && ok;
+    // A successful launch only hands us a process. On first use, the
+    // window can arrive much later. Wait locally, never reopen or send keys
+    // while the process starts. A running app can have no document at all.
+    double start=NSProcessInfo.processInfo.systemUptime;
+    while (dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC)))
+        if (!current() || NSProcessInfo.processInfo.systemUptime-start>30) return NO;
+    if (!launched || !current()) return NO;
+    if (page) return YES;
+    id targetApp=CFBridgingRelease(AXUIElementCreateApplication(launched.processIdentifier));
+    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)targetApp,.2);
+    while (current() && !launched.terminated) {
+        if (launched.active && activeWindow(targetApp)) return YES;
+        if (NSProcessInfo.processInfo.systemUptime-start>(!cold && launched.finishedLaunching ? 2. : 30.)) break;
+        usleep(100000);
+    }
+    return current() && !launched.terminated;
 }
 
 - (BOOL)sameWindow {
@@ -263,6 +281,18 @@ static NSArray *labels(id root, CGRect region, double scale) {
         [ids addObject:@(w.windowID)];
     }
     if (!main || (_windowID && ![ids isEqual:_visible])) return nil;
+    // List only same-process, on-screen document windows. No image of
+    // another window is taken until it has become the user's front window.
+    if (!_windowID) {
+        NSMutableArray *others=[NSMutableArray array];
+        for (SCWindow *w in sources.windows) {
+            if (w.owningApplication.processID!=_owner.processIdentifier || w.windowLayer!=0 ||
+                !w.isOnScreen || w.windowID==main.windowID || !w.title.length) continue;
+            [others addObject:w];
+            if (others.count==64) break;
+        }
+        _otherWindows=others.copy;
+    }
     _windowID=main.windowID;
     _visible=ids.copy;
     if (windows.count==1) {
@@ -323,7 +353,10 @@ static NSArray *labels(id root, CGRect region, double scale) {
     NSURL *url=[document isKindOfClass:NSString.class] ? [NSURL URLWithString:document] : nil;
     NSString *address=allowedURL(url) ? [[url.absoluteString componentsSeparatedByCharactersInSet:
         [NSCharacterSet characterSetWithCharactersInString:@"?#"]] firstObject] : @"";
-    NSString *info=jsonText(@{@"app":_owner.localizedName ?: @"",@"frame":@(++_frame),@"url":address,
+    NSMutableArray *others=[NSMutableArray array];
+    for (SCWindow *other in _otherWindows)
+        [others addObject:@[@(others.count+1),[other.title substringToIndex:MIN(other.title.length,(NSUInteger)180)]]];
+    NSString *info=jsonText(@{@"other_windows":others,@"app":_owner.localizedName ?: @"",@"frame":@(++_frame),@"url":address,
         @"size":@[@(w),@(h)],@"controls":controls});
     if (!info) return nil;
     return @[@{@"type":@"text",@"text":info},@{@"type":@"image",@"mimeType":@"image/jpeg",@"data":[jpeg base64EncodedStringWithOptions:0]}];
@@ -390,6 +423,12 @@ static NSArray *labels(id root, CGRect region, double scale) {
         else return NO;
     }
     BOOL command=(flags & kCGEventFlagMaskCommand)!=0;
+    // Global session controls are never app shortcuts.
+    BOOL option=(flags & kCGEventFlagMaskAlternate)!=0;
+    BOOL control=(flags & kCGEventFlagMaskControl)!=0;
+    BOOL shift=(flags & kCGEventFlagMaskShift)!=0;
+    if (command && (([key isEqual:@"q"] && (control || shift)) ||
+        (option && code.unsignedShortValue==53))) return NO;
     BOOL copy=command && ([key isEqual:@"c"] || [key isEqual:@"x"]);
     BOOL paste=command && [key isEqual:@"v"];
     if (paste && (!_copied || NSPasteboard.generalPasteboard.changeCount!=_copied)) return NO;
@@ -459,7 +498,22 @@ static NSArray *labels(id root, CGRect region, double scale) {
         if (!current()) return nil;
         if ([step[@"frame"] unsignedIntegerValue]!=_frame)
             return [self changed:current];
-        if ([action isEqual:@"open"]) {
+        if ([action isEqual:@"window"]) {
+            NSUInteger number=[step[@"number"] unsignedIntegerValue];
+            if (!number || number>_otherWindows.count || !_image || ![self sameWindow]) return [self changed:current];
+            SCWindow *other=_otherWindows[number-1];
+            id match=nil;
+            for (id candidate in attr(_app,kAXWindowsAttribute)) {
+                if ([candidate isEqual:_window] || [attr(candidate,kAXMinimizedAttribute) boolValue] ||
+                    !CGRectEqualToRect(frameOf(candidate),other.frame) ||
+                    ![attr(candidate,kAXTitleAttribute) isEqual:other.title]) continue;
+                if (match) return [self changed:current];
+                match=candidate;
+            }
+            if (!match || !current() || ![self sameWindow] ||
+                AXUIElementPerformAction((__bridge AXUIElementRef)match,kAXRaiseAction)!=kAXErrorSuccess)
+                return [self changed:current];
+        } else if ([action isEqual:@"open"]) {
             _image=nil;
             if (!_apps[text] && ![text containsString:@":"]) {
                 NSURL *app=findApplication(text).URLByResolvingSymlinksInPath;
