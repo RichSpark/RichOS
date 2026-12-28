@@ -1,6 +1,7 @@
 //! A proposed chart point and an independent comparison of the local text.
 mod answer;
 pub(crate) mod calls;
+pub mod computer;
 pub mod form;
 mod reading;
 mod review;

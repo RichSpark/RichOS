@@ -6244,6 +6244,8 @@ module.exports = [
 
   // Document search in the Tauri shell (search PRD v3.1; `src-tauri/src/doc_search.rs` and the
   // `--search-mcp` arm of main.rs). Two never reach a window, one is a tooltip, one cannot run.
+  {"s":"Missing conversation endpoint","c":"NOT-RENDERED","why":"The RichVision MCP process reports a missing lease argument only on stderr."},
+  {"s":"RichVision tool server: {error}","c":"NOT-RENDERED","why":"The helper reports its transport failure on stderr. No window displays this string."},
   {"s":"Missing search endpoint","c":"NOT-RENDERED","why":"The same shape as `Missing status scope`: the standalone search MCP process (`--search-mcp`, Rich's search_documents tool) reports this on stderr when launched without its endpoint argument. A child of the running app, given the argument by native.rs; it is not displayed in the app."},
   {"s":"Search tool server: {error}","c":"NOT-RENDERED","why":"The `--search-mcp` child's stderr line when its stdio loop fails, the same machinery half as `status tool server:`. It never reaches the window; Rich's tool call fails and he says so in his own words."},
   {"s":"RichOS's storage settings could not be read.","c":"INFORMATIONAL","why":"Document search cannot resolve its storage when the machine settings are unreadable. The folder status also reports the error and the old document grant is revoked. Existing company, thread and conversation navigation remains usable."},
