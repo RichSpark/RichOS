@@ -92,7 +92,7 @@ static BOOL chatApp(NSString *bundle) {
     return [@[@"com.apple.mobilesms",@"com.apple.ichat",@"com.tinyspeck.slackmacgap",
            @"net.whatsapp.whatsapp",@"net.whatsapp.whatsappsmb",@"com.microsoft.teams",
            @"com.microsoft.teams2",@"ru.keepcoder.telegram",@"com.tdesktop.telegram",
-           @"org.whispersystems.signal-desktop",@"com.hnc.discord",@"com.discord.discord",
+           @"us.zoom.xos",@"org.whispersystems.signal-desktop",@"com.hnc.discord",@"com.discord.discord",
            @"com.facebook.archon",@"com.facebook.archon.developerid"]
             containsObject:bundle.lowercaseString];
 }
@@ -537,12 +537,15 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
           stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
     NSMutableCharacterSet *breaks=[NSMutableCharacterSet characterSetWithCharactersInString:@"\t"];
     if (!_web) [breaks formUnionWithCharacterSet:NSCharacterSet.newlineCharacterSet];
-    CGEventFlags newline=chatApp(_owner.bundleIdentifier) ? kCGEventFlagMaskShift : 0;
+    CGEventFlags newline=(_web || chatApp(_owner.bundleIdentifier)) ? kCGEventFlagMaskShift : 0;
     NSUInteger i=0;
     while (i<text.length) {
         if (!current() || ![self sameWindow]) return NO;
         unichar c=[text characterAtIndex:i];
-        if ([breaks characterIsMember:c]) {
+        // A lone browser newline has no adjacent text to travel with.
+        BOOL alone=_web && [NSCharacterSet.newlineCharacterSet characterIsMember:c] &&
+            (i+1==text.length || [breaks characterIsMember:[text characterAtIndex:i+1]]);
+        if (alone || [breaks characterIsMember:c]) {
             if (c=='\t') {
                 if (![self key:@"tab" string:nil current:current]) return NO;
             } else if (![_control sendKey:36 flags:newline text:nil
@@ -553,6 +556,9 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         NSUInteger len=MIN((NSUInteger)16,text.length-i);
         NSRange r=[text rangeOfCharacterFromSet:breaks options:0 range:NSMakeRange(i,len)];
         if (r.location!=NSNotFound) len=r.location-i;
+        // Keep a browser line break with the text before it at a chunk boundary.
+        if (_web && len>1 && i+len<text.length &&
+            [NSCharacterSet.newlineCharacterSet characterIsMember:[text characterAtIndex:i+len]]) len--;
         if (len && CFStringIsSurrogateHighCharacter([text characterAtIndex:i+len-1])) len--;
         if (!len || ![self key:nil string:[text substringWithRange:NSMakeRange(i,len)] current:current]) return NO;
         i+=len;
