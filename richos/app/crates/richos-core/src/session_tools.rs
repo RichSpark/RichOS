@@ -199,6 +199,10 @@ pub(crate) fn observe_codex(scope:&StatusToolScope,text:&str)->Result<(),String>
     append(scope,"stu",&Message {bridge:None,handoff:false,from:"codex-watch".into(),text:text.into(),instruction:None,work:None})
 }
 
+pub(crate) fn observe_vision(scope:&StatusToolScope,text:String)->Result<(),String> {
+    append(scope,"rich",&Message {bridge:None,handoff:false,from:"richvision".into(),text,instruction:None,work:None})
+}
+
 pub(crate) fn observe_work_status(scope:&StatusToolScope,facts:Value)->Result<(),String> {
     append(scope,"rich",&Message {bridge:None,handoff:false,from:"work-status".into(),text:facts.to_string(),instruction:None,work:None})
 }

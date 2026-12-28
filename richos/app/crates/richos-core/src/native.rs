@@ -2510,6 +2510,8 @@ impl NativeClient {
             let mut config = mcp_config(executable, scope, assignments, status, continuity, continuity_tools, profile, role, bin);
             if let Some(endpoint) = search_endpoint.as_ref() {
                 search_server(&mut config, executable, role, Some(endpoint.path()));
+                config["mcpServers"][crate::vision::computer::SERVER]["args"] =
+                    json!(["--vision-mcp",endpoint.path(),bin,status]);
             }
             args.extend(["--strict-mcp-config".into(), "--mcp-config".into(), config.to_string()]);
         }

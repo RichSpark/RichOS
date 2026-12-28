@@ -2,6 +2,7 @@
 mod answer;
 pub(crate) mod calls;
 pub mod computer;
+pub(crate) mod session;
 pub mod form;
 mod reading;
 mod review;

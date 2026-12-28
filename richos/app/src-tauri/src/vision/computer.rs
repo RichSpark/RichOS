@@ -28,6 +28,7 @@ struct Call {
 struct Owner {
     grant: Weak<ConversationGrant>,
     turn: String,
+    job: String,
     send: SyncSender<Call>,
 }
 static OWNER: Mutex<Option<Owner>> = Mutex::new(None);
@@ -63,8 +64,13 @@ fn current<'a>(
 
 pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request: &Value) -> Reply {
     let view = reader.snapshot();
-    let turn = current(view.as_ref(), grant).ok_or(ENDED)?;
     let mut input = request.clone();
+    let job = input
+        .as_object_mut()
+        .and_then(|o| o.remove("job"))
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|s| s.len() == 36)
+        .ok_or(ENDED)?;
     let name = input
         .as_object_mut()
         .and_then(|o| o.remove("action"))
@@ -77,9 +83,10 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
         let mut slot = OWNER.lock().map_err(|_| ENDED)?;
         let same = slot
             .as_ref()
-            .filter(|o| o.turn == turn.id && o.grant.ptr_eq(&Arc::downgrade(grant)));
+            .filter(|o| o.grant.ptr_eq(&Arc::downgrade(grant)));
         if name == "begin" {
-            if same.is_some() {
+            let turn = current(view.as_ref(), grant).ok_or(ENDED)?;
+            if same.is_some_and(|o| o.turn == turn.id) {
                 return Err(ENDED.into());
             }
             let company = view
@@ -96,18 +103,42 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
             std::thread::Builder::new()
                 .name("richvision-job".into())
                 .spawn(move || {
-                    let live =
-                        || current(reader.snapshot().as_ref(), &access).is_some_and(|t| t.id == id);
+                    // The conversation is free to finish its acknowledgement.
+                    // Only this approved job can act while Rich answers elsewhere.
+                    let live = || {
+                        let view = reader.snapshot();
+                        access.is_live()
+                            && view.active_binding() == Some(access.binding())
+                            && view
+                                .ledger()
+                                .thread_turns_scoped(access.binding())
+                                .is_ok_and(|turns| {
+                                    turns.iter().any(|t| {
+                                        t.id == id
+                                            && matches!(
+                                                t.state,
+                                                TurnState::InFlight | TurnState::Completed
+                                            )
+                                            && !t.quarantined
+                                            && !t.pressed
+                                            && t.stop_requested_at.is_none()
+                                            && t.superseded_by.is_none()
+                                    })
+                                })
+                    };
                     run(message, calls, &company, &task, live);
                 })
                 .map_err(|_| "Could not start RichVision.")?;
             *slot = Some(Owner {
                 grant: Arc::downgrade(grant),
                 turn: turn.id.clone(),
+                job,
                 send,
             });
         } else {
-            let owner = same.ok_or("Begin a job first. If stopped, do not restart.")?;
+            let owner = same
+                .filter(|o| o.job == job)
+                .ok_or("Begin a job first. If stopped, do not restart.")?;
             owner.send.try_send(message).map_err(|e| match e {
                 mpsc::TrySendError::Disconnected(_) => ENDED,
                 mpsc::TrySendError::Full(_) => BUSY,
@@ -177,6 +208,13 @@ fn run(
         );
         if !active() {
             return;
+        }
+        let mut result = result;
+        if call.request["action"] == "begin" {
+            let Some(blocks) = result.as_array_mut() else {
+                return;
+            };
+            blocks.insert(0,json!({"type":"text","text":format!("The person's original request: {}",task.to_string_lossy())}));
         }
         let reply = if let Some(msg) = result["error"].as_str() {
             Err(msg.to_owned())

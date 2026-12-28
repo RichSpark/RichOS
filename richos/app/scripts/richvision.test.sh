@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run-tests: no-host-screen: in-memory form controls, pure amount matching, Escape transitions, native callback and selection decoding only
 # run-tests: inputs richos/app/scripts/richvision.test.sh richos/app/scripts/lib/cargo-cache-env.sh richos/app/src-tauri richos/app/crates richos/app/native/vision richos/app/ui/main.js richos/engine/app/vision.md
-# run-tests: covers richos/app/src-tauri/src/vision/computer.rs richos/app/src-tauri/src/vision.rs richos/app/native/vision/tests/escape.c richos/app/native/vision/tests/amount.m richos/app/native/vision/tests/form.m richos/app/native/vision/Form.m richos/app/native/vision/Amount.h richos/app/native/vision/Escape.h
+# run-tests: covers richos/app/crates/richos-core/src/vision/session.rs richos/app/crates/richos-core/src/vision/computer.rs richos/app/src-tauri/src/vision/computer.rs richos/app/src-tauri/src/vision.rs richos/app/native/vision/tests/escape.c richos/app/native/vision/tests/amount.m richos/app/native/vision/tests/form.m richos/app/native/vision/Form.m richos/app/native/vision/Amount.h richos/app/native/vision/Escape.h
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # shellcheck source=lib/cargo-cache-env.sh
@@ -16,3 +16,4 @@ clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit -framework ApplicationS
 "$scratch/form"
 node --check ui/main.js
 cargo test --manifest-path src-tauri/Cargo.toml --locked --bin richos-tauri vision::
+cargo test --locked -p richos-core --lib vision::session:: vision::computer::

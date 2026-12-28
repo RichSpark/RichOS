@@ -2892,9 +2892,15 @@ fn main() {
     // RICH'S DOCUMENT SEARCH (`richos-core`'s `search_tools.rs`): the same shape as the status
     // read below. It holds no index and no model; it carries each call to the running app's
     // search socket and returns the app's answer.
-    if first.as_deref() == Some(std::ffi::OsStr::new("--vision-mcp")) {
-        let result = args.next().ok_or_else(|| "Missing conversation endpoint".to_string())
-            .and_then(|endpoint| richos_core::search_tools::run_computer_stdio(Path::new(&endpoint)).map_err(|e| e.to_string()));
+    let steps = first.as_deref() == Some(std::ffi::OsStr::new("--vision-steps-mcp"));
+    if steps || first.as_deref() == Some(std::ffi::OsStr::new("--vision-mcp")) {
+        let result = match (args.next(),args.next(),args.next()) {
+            (Some(endpoint),Some(job),None) if steps =>
+                richos_core::search_tools::run_steps_stdio(Path::new(&endpoint), &job.to_string_lossy()).map_err(|e|e.to_string()),
+            (Some(endpoint),Some(bin),Some(scope)) if !steps =>
+                richos_core::search_tools::run_computer_stdio(Path::new(&endpoint),Path::new(&bin),Path::new(&scope)).map_err(|e|e.to_string()),
+            _=>Err("Missing conversation endpoint".to_string()),
+        };
         if let Err(error) = result {
             eprintln!("RichVision tool server: {error}");
             std::process::exit(1);
