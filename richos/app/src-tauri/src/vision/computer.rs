@@ -3,6 +3,7 @@
 use super::{checked, rv_begin, rv_live, take, Check, Handle, Native};
 use richos_core::{
     entity::ThreadBinding,
+    output::OutputStore,
     read_view::{SpineReader, SpineView},
     search_tools::ConversationGrant,
     Source, TurnState,
@@ -112,7 +113,12 @@ fn current<'a>(
         })
 }
 
-pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request: &Value) -> Reply {
+pub(crate) fn call(
+    reader: &SpineReader,
+    grant: &Arc<ConversationGrant>,
+    request: &Value,
+    output: &OutputStore,
+) -> Reply {
     let view = reader.snapshot();
     let mut input = request.clone();
     let job = input
@@ -161,6 +167,7 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
                 .clone();
             let (send, calls) = mpsc::sync_channel(0);
             let reader = reader.clone();
+            let output = output.clone();
             let access = grant.clone();
             let binding = view.active_binding().ok_or(ENDED)?.clone();
             let id = turn.id.clone();
@@ -174,7 +181,21 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
                         let view = reader.snapshot();
                         access.is_live() && job_live(view.as_ref(), &binding, &id)
                     };
-                    run(message, calls, &company, &task, &access, &counter, live);
+                    let pictures = Pictures {
+                        output,
+                        thread: binding.thread_id(),
+                        turn: &id,
+                        saved_frame: 0,
+                    };
+                    run(
+                        message,
+                        calls,
+                        (&company, &task),
+                        &access,
+                        &counter,
+                        pictures,
+                        live,
+                    );
                     drop(running);
                 })
                 .map_err(|_| "Could not start RichVision.")?;
@@ -239,13 +260,78 @@ impl Drop for Timing {
     }
 }
 
+struct Pictures<'a> {
+    output: OutputStore,
+    thread: &'a str,
+    turn: &'a str,
+    saved_frame: u64,
+}
+
+impl Pictures<'_> {
+    fn save(
+        &mut self,
+        frame: u64,
+        home: &std::path::Path,
+        title: &str,
+        data: &str,
+        live: impl Fn() -> bool,
+    ) -> Result<String, &'static str> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use richos_core::output::{Actor, WriteRow, WriteSource};
+        use std::io::Write;
+
+        const FAILED: &str = "Could not write to Pictures/RichVision.";
+        if self.saved_frame == frame {
+            return Err("This frame was already saved. Do not save it twice.");
+        }
+        let png = STANDARD.decode(data).map_err(|_| "Unreadable picture.")?;
+        let dir = home.join("Pictures/RichVision");
+        if !live() || dir.is_symlink() || home.join("Pictures").is_symlink() {
+            return Err(FAILED);
+        }
+        std::fs::create_dir_all(&dir).map_err(|_| FAILED)?;
+        // Private new file per picture, even for repeated titles. Drop the
+        // partial file on interruption or a failed write.
+        let mut file = tempfile::Builder::new()
+            .prefix(&format!("{title} - "))
+            .suffix(".png")
+            .tempfile_in(dir)
+            .map_err(|_| FAILED)?;
+        file.write_all(&png).map_err(|_| FAILED)?;
+        if !live() {
+            return Err("Interrupted.");
+        }
+        let (_, path) = file.keep().map_err(|_| FAILED)?;
+        self.saved_frame = frame;
+        let path = path.to_string_lossy();
+        let row = WriteRow::witnessed(
+            format!("app:{}:{path}", self.turn),
+            self.thread,
+            Some(self.turn),
+            &path,
+            Actor::Rich,
+            WriteSource::App,
+            richos_core::util::now_millis(),
+        );
+        let listed = self.output.append(self.thread, &[row]).is_ok();
+        Ok(format!(
+            "Saved {path}. {}",
+            if listed {
+                "Listed in Output."
+            } else {
+                "Could not list it in Output."
+            }
+        ))
+    }
+}
+
 fn run(
     call: Call,
     calls: mpsc::Receiver<Call>,
-    company: &str,
-    task: &str,
+    (company, task): (&str, &str),
     grant: &ConversationGrant,
     seen: &Mutex<Option<String>>,
+    mut pictures: Pictures<'_>,
     live: impl Fn() -> bool,
 ) {
     let mut timing = Timing {
@@ -446,6 +532,20 @@ fn run(
             next = Some(call);
             continue;
         }
+        // The native PNG never crosses the tool socket or reaches chat history.
+        if let Some(data) = result[0]["png"].as_str() {
+            let frame = call.request["frame"].as_u64().unwrap_or_default();
+            let title = call.request["title"].as_str().unwrap_or_default();
+            let saved = std::env::home_dir()
+                .ok_or("No home folder.")
+                .and_then(|home| {
+                    pictures.save(frame, &home, title, data, || {
+                        active() && !unsafe { rv_paused(raw) }
+                    })
+                });
+            let text = saved.unwrap_or_else(|reason| format!("Picture not saved. {reason}"));
+            result = json!([{"type":"text","text":text}]);
+        }
         let Some(blocks) = result.as_array_mut() else {
             return;
         };
@@ -483,6 +583,48 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_pictures_are_private_new_files_only_in_the_original_chat() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let home = tempfile::tempdir().unwrap();
+        let output = OutputStore::new(home.path().join("output"));
+        let mut job = Pictures {
+            output,
+            thread: "thr_photos",
+            turn: "turn_1",
+            saved_frame: 0,
+        };
+        let dir = home.path().join("Pictures/RichVision");
+        let mut save = |frame, active: fn() -> bool| {
+            job.save(frame, home.path(), "North roof", "aW1hZ2U=", active)
+        };
+        assert!(save(1, || false).is_err());
+        assert!(!dir.exists());
+        std::fs::write(home.path().join("Pictures"), b"blocked").unwrap();
+        assert!(save(1, || true).is_err());
+        std::fs::remove_file(home.path().join("Pictures")).unwrap();
+        for frame in 1..=2 {
+            assert!(save(frame, || true).unwrap().contains("Listed in Output"));
+            assert!(save(frame, || true).is_err());
+        }
+        let list = job.output.project(job.thread).unwrap();
+        assert_eq!(list.count, 2);
+        assert_eq!(list.missing, 0);
+        assert_eq!(job.output.project("thr_other").unwrap().count, 0);
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            assert!(path.starts_with(&dir));
+            assert_eq!(std::fs::read(&path).unwrap(), b"image");
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+        std::fs::rename(&dir, home.path().join("outside")).unwrap();
+        symlink(home.path().join("outside"), dir).unwrap();
+        assert!(job
+            .save(3, home.path(), "North roof", "aW1hZ2U=", || true)
+            .is_err());
+    }
+
     #[test]
     fn returning_to_the_original_conversation_uses_its_current_revision() {
         use richos_core::{

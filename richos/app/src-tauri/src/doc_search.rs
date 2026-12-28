@@ -1208,6 +1208,7 @@ impl ToolAnswer {
 }
 
 struct ScopedToolAnswer {
+    output: richos_core::output::OutputStore,
     service: Arc<DocumentSearch>,
     reader: SpineReader,
 }
@@ -1266,7 +1267,7 @@ fn refused_tool_search() -> serde_json::Value {
 
 impl richos_core::search_tools::SearchAnswer for ScopedToolAnswer {
     fn computer(&self, request: &serde_json::Value, grant: &Arc<richos_core::search_tools::ConversationGrant>) -> Result<serde_json::Value,String> {
-        crate::vision::computer::call(&self.reader, grant, request)
+        crate::vision::computer::call(&self.reader, grant, request, &self.output)
     }
 
     fn answer_for_conversation(&self, ask: &richos_core::search_tools::Ask, grant: &richos_core::search_tools::ConversationGrant) -> serde_json::Value {
@@ -1375,10 +1376,10 @@ fn answer_tool_search(active: &ActiveSearch, ask: &richos_core::search_tools::As
 
 /// Register the app's socket. Each Rich conversation lease must present its own
 /// host-issued endpoint. A socket failure leaves the palette unaffected.
-pub fn serve_tool(service: &Arc<DocumentSearch>, data_dir: &Path, reader: SpineReader) -> Option<richos_core::search_tools::SearchSocket> {
+pub fn serve_tool(service: &Arc<DocumentSearch>, data_dir: &Path, reader: SpineReader, output: richos_core::output::OutputStore) -> Option<richos_core::search_tools::SearchSocket> {
     use richos_core::search_tools as tools;
     let socket_path = tools::socket_path(data_dir);
-    match tools::SearchSocket::serve_conversations(std::sync::Arc::new(ScopedToolAnswer { service: service.clone(), reader }), &socket_path) {
+    match tools::SearchSocket::serve_conversations(std::sync::Arc::new(ScopedToolAnswer { service: service.clone(), reader, output }), &socket_path) {
         Ok(socket) => Some(socket),
         Err(e) => {
             eprintln!("[richos] document search: Rich's search tool is unavailable this launch ({e})");
@@ -1633,7 +1634,7 @@ mod tests {
             let thread = spine.create_thread(company, &id).unwrap();
             bindings.push(spine.ledger().thread_binding(&thread).unwrap());
         }
-        let tool = ScopedToolAnswer { service: service.clone(), reader: spine.reader() };
+        let tool = ScopedToolAnswer { service: service.clone(), reader: spine.reader(), output: richos_core::output::OutputStore::for_data_dir(&base) };
         let find = |i, live| tool.answer_scoped(&ask("silvercove", false, false), &bindings[i], &|| live);
         assert_eq!(find(0, true)["results"].as_array().unwrap().len(), 1);
         assert_eq!(find(0, true)["folder_scope"]["excluded_folders"], serde_json::json!(["archive"]));
