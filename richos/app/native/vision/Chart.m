@@ -19,11 +19,11 @@ SCShareableContent *rvSources(void) API_AVAILABLE(macos(14.0)) {
     return waitForFrame(ready) ? list : nil;
 }
 
-NSBitmapImageRep *rvCapture(SCContentFilter *filter, CGRect rect, BOOL window) API_AVAILABLE(macos(14.0)) {
+NSBitmapImageRep *rvCaptureAtScale(SCContentFilter *filter, CGRect rect, BOOL window, CGFloat scale) API_AVAILABLE(macos(14.0)) {
     SCStreamConfiguration *config = [SCStreamConfiguration new];
     config.sourceRect = rect;
-    config.width = (size_t)rect.size.width;
-    config.height = (size_t)rect.size.height;
+    config.width = (size_t)(rect.size.width * scale);
+    config.height = (size_t)(rect.size.height * scale);
     config.showsCursor = NO;
     if (window) config.ignoreShadowsSingleWindow = YES;
     __block NSBitmapImageRep *result;
@@ -36,6 +36,11 @@ NSBitmapImageRep *rvCapture(SCContentFilter *filter, CGRect rect, BOOL window) A
             dispatch_semaphore_signal(ready);
         }];
     return waitForFrame(ready) ? result : nil;
+}
+
+// Chart selections and their verification stay at one pixel per point.
+static NSBitmapImageRep *rvCapture(SCContentFilter *filter, CGRect rect, BOOL window) API_AVAILABLE(macos(14.0)) {
+    return rvCaptureAtScale(filter,rect,window,1);
 }
 
 static NSData *pixels(NSBitmapImageRep *image) {

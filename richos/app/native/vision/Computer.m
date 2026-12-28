@@ -232,7 +232,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         for (SCWindow *window in rvSources().windows) {
             if (window.owningApplication.processID!=getpid() || window.windowLayer!=0) continue;
             SCContentFilter *own=[[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
-            (void)rvCapture(own,CGRectMake(0,0,2,2),YES);
+            (void)rvCaptureAtScale(own,CGRectMake(0,0,2,2),YES,1);
             break;
         }
     }
@@ -373,12 +373,12 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _visible=ids.copy;
     if (windows.count==1) {
         SCContentFilter *filter=[[SCContentFilter alloc] initWithDesktopIndependentWindow:main];
-        return rvCapture(filter,(CGRect){CGPointZero,_box.size},YES);
+        return rvCaptureAtScale(filter,(CGRect){CGPointZero,_box.size},YES,filter.pointPixelScale);
     }
     for (SCDisplay *display in sources.displays) {
         if (!CGRectContainsRect(display.frame,_box)) continue;
         SCContentFilter *filter=[[SCContentFilter alloc] initWithDisplay:display includingWindows:windows];
-        return rvCapture(filter,CGRectOffset(_box,-display.frame.origin.x,-display.frame.origin.y),NO);
+        return rvCaptureAtScale(filter,CGRectOffset(_box,-display.frame.origin.x,-display.frame.origin.y),NO,filter.pointPixelScale);
     }
     return nil;
 }
@@ -449,12 +449,15 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 // Compare the area around a pointer target again just before dispatch.
 // No hash of an entire animated page and no stale coordinate retry.
 - (BOOL)matches:(NSBitmapImageRep *)fresh point:(CGPoint)p {
-    int x=(int)p.x, y=(int)p.y;
-    if (!fresh || !_image || x<0 || y<0 || x>=fresh.pixelsWide || y>=fresh.pixelsHigh ||
+    // Input and preview geometry use points. Only the two original bitmaps
+    // use backing pixels, including when this window is on a Retina display.
+    int x=(int)p.x, y=(int)p.y, width=(int)_box.size.width, height=(int)_box.size.height;
+    if (!fresh || !_image || x<0 || y<0 || x>=width || y>=height ||
         _image.pixelsWide!=fresh.pixelsWide || _image.pixelsHigh!=fresh.pixelsHigh) return NO;
-    for (int j=MAX(0,y-18);j<MIN(y+18,fresh.pixelsHigh);j+=2) {
-        for (int i=MAX(0,x-36);i<MIN(x+36,fresh.pixelsWide);i+=2) {
-            if (![[_image colorAtX:i y:j] isEqual:[fresh colorAtX:i y:j]]) return NO;
+    for (int j=MAX(0,y-18);j<MIN(y+18,height);j+=2) {
+        for (int i=MAX(0,x-36);i<MIN(x+36,width);i+=2) {
+            NSInteger px=i*fresh.pixelsWide/width, py=j*fresh.pixelsHigh/height;
+            if (![[_image colorAtX:px y:py] isEqual:[fresh colorAtX:px y:py]]) return NO;
         }
     }
     return YES;
