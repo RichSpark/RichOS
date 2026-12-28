@@ -1,5 +1,6 @@
 #import "Panel.h"
 #import "Form.h"
+#import "Computer.h"
 
 // One callback scoped to a synchronous native call. No retained Rust
 // references, AX objects, image paths or approval tokens in JavaScript.
@@ -11,6 +12,7 @@ typedef bool (*RVLive)(void *);
 @property(nonatomic,strong) RVChart *chart API_AVAILABLE(macos(14.0));
 @property(nonatomic,strong) RVDraft *draft;
 @property(nonatomic,strong) RVForm *form;
+@property(nonatomic,strong) RVComputer *computer API_AVAILABLE(macos(14.0));
 @property(nonatomic,copy) NSString *task;
 @end
 @implementation RVWork
@@ -83,6 +85,28 @@ void *rv_begin(const char *company, const char *task, bool screen, bool light, c
         __weak RVPanel *panel = job.panel;
         job.control.onStop = ^{ [panel close]; };
         return (__bridge_retained void *)job;
+    }
+}
+
+char *rv_computer(void *ctx, const char *input, RVLive live, void *caller) {
+    @autoreleasepool {
+        if (@available(macOS 14.0,*)) {
+            RVWork *job = (__bridge RVWork *)ctx;
+            if (!input || !live(caller)) return NULL;
+            NSData *data = [NSData dataWithBytes:input length:strlen(input)];
+            NSDictionary *request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (![request isKindOfClass:NSDictionary.class]) return NULL;
+            if (!job.computer && [request[@"action"] isEqual:@"begin"]) job.computer = [RVComputer new];
+            double expires = NSProcessInfo.processInfo.systemUptime + 75;
+            NSArray *result = [job.computer step:request panel:job.panel task:job.task current:^BOOL{
+                return NSProcessInfo.processInfo.systemUptime < expires && live(caller);
+            }];
+            if (!result || !live(caller)) return NULL;
+            NSData *encoded = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
+            NSString *answer = [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding];
+            return answer ? strdup(answer.UTF8String) : NULL;
+        }
+        return NULL;
     }
 }
 

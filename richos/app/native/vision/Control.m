@@ -17,7 +17,7 @@ typedef enum { Waiting, Armed, Sent, Delivered, Released, Stopped } Phase;
     RVEscape _escape;
     CGPoint _anchor; // Set on Allow and on our one delivered move. Both run on the main loop.
     BOOL _finishing, _screen;
-    atomic_bool _emergency;
+    atomic_bool _emergency, _computer;
 }
 static RVControl *owner;
 static BOOL asking;
@@ -58,6 +58,14 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     RVControl *control = (__bridge RVControl *)info;
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         [control stop];
+        return event;
+    }
+    if (atomic_load(&control->_computer) &&
+        CGEventGetIntegerValueField(event,kCGEventSourceUserData)==control->_tag) {
+        if (type == kCGEventKeyUp || type == kCGEventLeftMouseUp) return event;
+        if (atomic_load(&control->_phase)!=Armed) return NULL;
+        if (type == kCGEventMouseMoved || type == kCGEventLeftMouseDragged)
+            control->_anchor=CGEventGetLocation(event);
         return event;
     }
     if ((type == kCGEventKeyDown || type == kCGEventKeyUp) &&
@@ -256,6 +264,88 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 - (BOOL)releasePointer {
     int expected = Delivered;
     return [self live] && atomic_compare_exchange_strong(&_phase, &expected, Released);
+}
+
+- (BOOL)beginComputer {
+    if (![self live] || atomic_load(&_phase)!=Armed) return NO;
+    atomic_store(&_computer,true);
+    return YES;
+}
+
+- (BOOL)sendKey:(CGKeyCode)code flags:(CGEventFlags)flags text:(NSString *)text pid:(pid_t)pid
+         current:(BOOL (^)(void))current {
+    if (text.length>16 || !atomic_load(&_computer) || !current() || !self.live) return NO;
+    CGEventRef down=CGEventCreateKeyboardEvent(NULL,code,true),up=CGEventCreateKeyboardEvent(NULL,code,false);
+    BOOL sent=NO;
+    if (down && up) {
+        UniChar units[16];
+        if (text.length) [text getCharacters:units range:NSMakeRange(0,text.length)];
+        for (int i=0;i<2;i++) {
+            CGEventRef event=i?up:down;
+            CGEventSetFlags(event,flags);
+            CGEventSetIntegerValueField(event,kCGEventSourceUserData,_tag);
+            if (text.length) CGEventKeyboardSetUnicodeString(event,text.length,units);
+        }
+        if (current() && self.live && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==pid) {
+            CGEventPostToPid(pid,down);
+            CGEventPostToPid(pid,up);
+            sent=YES;
+            usleep(18000);
+        }
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    return sent;
+}
+
+- (void)postPointer:(CGEventRef)event {
+    CGEventSetIntegerValueField(event,kCGEventSourceUserData,_tag);
+    CGEventPost(kCGHIDEventTap,event);
+    CFRelease(event);
+}
+
+- (BOOL)pointer:(NSString *)action from:(CGPoint)start to:(CGPoint)end scroll:(int)dy current:(BOOL (^)(void))current {
+    if (!atomic_load(&_computer) || !current() || !self.live) return NO;
+    BOOL drag=[action isEqual:@"left_click_drag"];
+    CGPoint point=drag?start:end;
+    CGEventRef move=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,point,kCGMouseButtonLeft);
+    if (!move) return NO;
+    [self postPointer:move];
+    usleep(50000);
+    if (!current() || !self.live) return NO;
+    CGEventRef location=CGEventCreate(NULL);
+    if (!location) return NO;
+    CGPoint p=CGEventGetLocation(location);
+    CFRelease(location);
+    if (hypot(p.x-point.x,p.y-point.y)>2) return NO;
+    if ([action isEqual:@"mouse_move"]) return YES;
+    if ([action isEqual:@"scroll"]) {
+        CGEventRef scroll=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,1,dy);
+        if (!scroll) return NO;
+        [self postPointer:scroll];
+        return YES;
+    }
+    if (!drag && ![action isEqual:@"left_click"]) return NO;
+    CGEventRef down=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseDown,point,kCGMouseButtonLeft);
+    CGEventRef up=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseUp,point,kCGMouseButtonLeft);
+    if (!down || !up || !current() || !self.live) {
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+        return NO;
+    }
+    [self postPointer:down];
+    usleep(30000);
+    for (int i=1;drag && i<=10 && current() && self.live;i++) {
+        CGPoint next=CGPointMake(start.x+(end.x-start.x)*i/10.,start.y+(end.y-start.y)*i/10.);
+        CGEventRef event=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseDragged,next,kCGMouseButtonLeft);
+        if (!event) break;
+        [self postPointer:event];
+        point=next;
+        usleep(18000);
+    }
+    CGEventSetLocation(up,point);
+    [self postPointer:up];
+    return CGPointEqualToPoint(point,end) && self.live;
 }
 
 - (void)finish {

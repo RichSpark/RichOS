@@ -8,7 +8,7 @@ static BOOL waitForFrame(dispatch_semaphore_t ready) {
     return dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC)) == 0;
 }
 
-static SCShareableContent *sources(void) API_AVAILABLE(macos(14.0)) {
+SCShareableContent *rvSources(void) API_AVAILABLE(macos(14.0)) {
     __block SCShareableContent *list;
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
@@ -19,7 +19,7 @@ static SCShareableContent *sources(void) API_AVAILABLE(macos(14.0)) {
     return waitForFrame(ready) ? list : nil;
 }
 
-static NSBitmapImageRep *capture(SCContentFilter *filter, CGRect rect, BOOL window) API_AVAILABLE(macos(14.0)) {
+NSBitmapImageRep *rvCapture(SCContentFilter *filter, CGRect rect, BOOL window) API_AVAILABLE(macos(14.0)) {
     SCStreamConfiguration *config = [SCStreamConfiguration new];
     config.sourceRect = rect;
     config.width = (size_t)rect.size.width;
@@ -194,7 +194,7 @@ static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGP
     NSString *bundle = chart->_browser.bundleIdentifier;
     if (!bundle || ![@[@"com.apple.Safari", @"com.google.Chrome"] containsObject:bundle]) return nil;
     chart->_region = region;
-    SCShareableContent *list = sources();
+    SCShareableContent *list = rvSources();
     for (SCWindow *candidate in list.windows) {
         if (candidate.windowID == window && candidate.owningApplication.processID == pid &&
             candidate.windowLayer == 0 && CGRectContainsRect(candidate.frame, region)) chart->_source = candidate;
@@ -211,7 +211,7 @@ static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGP
     chart->_current = ^BOOL { return current() && [page current]; };
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:chart->_source];
     chart->_scale = filter.pointPixelScale;
-    chart->_selection = capture(filter, CGRectOffset(region,-chart->_source.frame.origin.x,-chart->_source.frame.origin.y), YES);
+    chart->_selection = rvCapture(filter, CGRectOffset(region,-chart->_source.frame.origin.x,-chart->_source.frame.origin.y), YES);
     return chart->_selection && chart->_current() ? chart : nil;
 }
 
@@ -227,7 +227,7 @@ static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGP
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:_source];
     if (filter.pointPixelScale != _scale) return NO;
     CGRect rect = CGRectOffset(_region,-_source.frame.origin.x,-_source.frame.origin.y);
-    NSData *current = pixels(capture(filter,rect,YES));
+    NSData *current = pixels(rvCapture(filter,rect,YES));
     return current && [current isEqual:pixels(_selection)] && _current();
 }
 
@@ -267,7 +267,7 @@ static BOOL atHover(CGPoint point) {
 - (NSBitmapImageRep *)visible:(CGPoint)point control:(RVControl *)control
                        after:(NSData *)before {
     if (!_current() || !control.live || ![self foreground:point]) return nil;
-    SCShareableContent *list = sources();
+    SCShareableContent *list = rvSources();
     SCWindow *window = nil, *cue = nil;
     SCDisplay *display = nil;
     for (SCWindow *candidate in list.windows) {
@@ -282,7 +282,7 @@ static BOOL atHover(CGPoint point) {
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
     if (filter.pointPixelScale != _scale) return nil;
     CGRect rect = CGRectOffset(_region,-window.frame.origin.x,-window.frame.origin.y);
-    NSBitmapImageRep *image = capture(filter,rect,YES);
+    NSBitmapImageRep *image = rvCapture(filter,rect,YES);
     if (!image || !control.live || !_current()) return nil;
     // Only the passive cue with our exact PID and window ID may be
     // omitted from the occlusion check. Never exclude a whole app.
@@ -291,7 +291,7 @@ static BOOL atHover(CGPoint point) {
     NSData *last = pixels(image);
     if (!last) return nil;
     if (!before) {
-        if (![last isEqual:pixels(capture(screen,local,NO))] || !control.live || !_current()) return nil;
+        if (![last isEqual:pixels(rvCapture(screen,local,NO))] || !control.live || !_current()) return nil;
     } else {
         // A tooltip can fade in and the display can lag the window.
         // Only the already delivered hover gets this settling time.
@@ -307,7 +307,7 @@ static BOOL atHover(CGPoint point) {
             usleep(60000);
             if (!control.live || !_current() || ![self foreground:point] ||
                 expired()) return nil;
-            image = capture(filter,rect,YES);
+            image = rvCapture(filter,rect,YES);
             NSData *next = pixels(image);
             if (!next || !control.live || !_current() ||
                 expired()) return nil;
@@ -318,7 +318,7 @@ static BOOL atHover(CGPoint point) {
                 last = next;
                 continue;
             }
-            NSData *shown = pixels(capture(screen,local,NO));
+            NSData *shown = pixels(rvCapture(screen,local,NO));
             if (!control.live || !_current() || (rechecking && !atHover(point)) ||
                 expired()) return nil;
             if ([last isEqual:shown]) break;
