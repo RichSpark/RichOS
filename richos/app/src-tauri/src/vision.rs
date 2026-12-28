@@ -23,7 +23,7 @@ extern "C" {
         icon: *const u8,
         len: usize,
     ) -> Handle;
-    fn rv_form_select(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> i32;
+    fn rv_form_select(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> *mut c_char;
     fn rv_form_review(job: Handle, check: Check, data: Handle) -> i32;
     fn rv_enter_field(job: Handle, index: u32, check: Check, data: Handle) -> i32;
     fn rv_stop() -> bool;
@@ -69,7 +69,7 @@ fn checked<T>(live: &dyn Fn() -> bool, call: impl FnOnce(Check, Handle) -> T) ->
     call(check, std::ptr::from_ref(&live).cast_mut().cast())
 }
 
-// Only a bit per row leaves the native review, never the old values.
+// A bit per row determines which controls need input.
 // Preserve the original row number for entry and the receipt. The job
 // counts only possible side effects, including after an interruption.
 fn edited_rows(mask: i32, count: usize) -> Option<Vec<usize>> {
@@ -209,15 +209,16 @@ fn run(
             (unsafe { rv_live(native.0) })
                 && state.reader.snapshot().active_binding() == Some(&binding)
         };
-        let mask = checked(&selecting, |c, p| unsafe {
-            rv_form_select(native.0, encoded.as_ptr(), c, p)
-        });
+        let (mask, record) = checked(&selecting, |c, p| unsafe {
+            take::<(i32, String)>(rv_form_select(native.0, encoded.as_ptr(), c, p))
+        })
+        .unwrap_or((-1, String::new()));
         let Some(edits) = edited_rows(mask, proposal.count()) else {
             return Err("Nothing entered. Select the labeled text fields for one record. I can’t set menus or checkboxes yet.".into());
         };
         let total = edits.len();
         if total == 0 {
-            return Ok(json!({"form":proposal,"edits":edits,"detail":"Nothing entered."}));
+            return Ok(json!({"form":proposal,"edits":edits,"record":record,"detail":"Nothing entered."}));
         }
         let mut job = Job::register_form(
             &root,

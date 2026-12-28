@@ -109,6 +109,8 @@ static BOOL selected(id field, NSString *old) {
     NSMutableDictionary *matches = [NSMutableDictionary new];
     for (NSDictionary *field in fields) matches[field[@"name"]] = [NSMutableArray new];
     NSMutableArray *headings = [NSMutableArray new];
+    NSMapTable *section = [NSMapTable strongToStrongObjectsMapTable];
+    NSUInteger primary = 0;
     NSUInteger seen = 0, visited = 0, forms = 0;
     double end = NSProcessInfo.processInfo.systemUptime + 3;
     while (stack.count) {
@@ -130,43 +132,27 @@ static BOOL selected(id field, NSString *old) {
         if (([role isEqual:@"AXForm"] || [subrole isEqual:@"AXLandmarkForm"]) && ++forms > 1)
             return unavailable("multiple forms");
         BOOL contained = !CGRectIsEmpty(rect) && CGRectContainsRect(target.region,rect);
-        if (contained && [role isEqual:@"AXHeading"]) [headings addObject:element];
+        if (contained && [role isEqual:@"AXHeading"]) {
+            if ([attr(element,kAXValueAttribute) isEqual:@1] && ++primary > 1)
+                return unavailable("multiple record headings");
+            [headings addObject:element];
+        }
         if (contained && [role isEqual:@"AXTextField"]) {
             NSString *title = label(element);
-            for (NSString *name in matches) if (named(title,name)) [matches[name] addObject:element];
+            for (NSString *name in matches) if (named(title,name)) {
+                [matches[name] addObject:element];
+                if (headings.count) [section setObject:headings.lastObject forKey:element];
+            }
         }
         NSArray *children = attr(element,kAXChildrenAttribute);
         if (![children isKindOfClass:NSArray.class])
             return unavailable("incomplete tree");
         for (id child in children.reverseObjectEnumerator) [stack addObject:child];
     }
-    // Preserve the page's reading order. Sibling sections such as Billing
-    // and Payment are common. Never silently select one of two record titles.
-    NSMutableArray *titles = [NSMutableArray new];
-    NSUInteger primary = 0;
-    BOOL identified = NO;
-    for (id heading in headings) {
-        if ([attr(heading,kAXValueAttribute) isEqual:@1] && ++primary > 1)
-            return unavailable("multiple record headings");
-        NSString *title = headingText(heading);
-        if (!title.length || title.length>160 ||
-            [title rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)
-            return unavailable("unreadable record");
-        [titles addObject:title];
-        if (sameName(title,record)) identified = YES;
-    }
     if (!target.current || !live()) return unavailable("changed page");
     RVForm *form = [RVForm new];
     form->_target = target;
     form->_fields = fields;
-    form->_headings = [headings copy];
-    form->_headingTexts = [titles copy];
-    if (titles.count) {
-        form->_recordRow = [titles componentsJoinedByString:@" · "];
-        if (form.recordRow.length > 160) return unavailable("record too long");
-        if (record && !identified)
-            form->_recordRow = [NSString stringWithFormat:@"%@\nYou said “%@”",form.recordRow,record];
-    }
     NSMutableArray *labels = [NSMutableArray new];
     NSMutableArray *bound = [NSMutableArray new], *originals = [NSMutableArray new], *rows = [NSMutableArray new];
     for (NSDictionary *field in fields) {
@@ -212,12 +198,52 @@ static BOOL selected(id field, NSString *old) {
         [bound addObject:element];
         [originals addObject:now];
     }
+    NSMutableOrderedSet *picked = [NSMutableOrderedSet orderedSet];
+    if (headings.count <= 3) [picked addObjectsFromArray:headings];
+    else {
+        // Google Forms marks every question as a heading. Keep the title
+        // and the section preceding each chosen field in reading order.
+        [picked addObject:headings.firstObject];
+        for (id field in bound) {
+            id heading = [section objectForKey:field];
+            if (heading) [picked addObject:heading];
+        }
+    }
+    [form bindHeadings:picked record:record];
     form->_bound = [bound copy];
     form->_labels = [labels copy];
     form->_originals = [originals copy];
     form->_rows = [rows copy];
     [form skipMatching];
     return live() && [form currentAfter:0] ? form : nil;
+}
+
+// Only the display copy is shortened, never the binding.
+- (void)bindHeadings:(NSOrderedSet *)picked record:(NSString *)record {
+    NSMutableArray *bound = [NSMutableArray new], *titles = [NSMutableArray new], *shown = [NSMutableArray new];
+    BOOL identified = NO;
+    NSUInteger limit = 160 / MAX(picked.count,1);
+    for (id heading in picked) {
+        NSString *title = headingText(heading);
+        if (!title.length) continue;
+        [bound addObject:heading];
+        [titles addObject:title];
+        NSString *line = [[title componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet]
+            componentsJoinedByString:@" "];
+        if (line.length > limit) {
+            NSRange range = [line rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,limit-1)];
+            line = [[line substringWithRange:range] stringByAppendingString:@"…"];
+        }
+        if (sameName(line,record)) identified = YES;
+        [shown addObject:line];
+    }
+    _headings = [bound copy];
+    _headingTexts = [titles copy];
+    if (shown.count) _recordRow = [shown componentsJoinedByString:@" · "];
+    if (record && !identified) {
+        NSString *requested = [NSString stringWithFormat:@"You said “%@”",record];
+        _recordRow = _recordRow ? [NSString stringWithFormat:@"%@\n%@",_recordRow,requested] : requested;
+    }
 }
 
 - (void)skipMatching {

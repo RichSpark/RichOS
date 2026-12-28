@@ -275,27 +275,29 @@ bool rv_create(void *ctx, const char *turn, const char *contents, RVLive live, v
 
 // Only the proposed changes in the current conversation can reach here.
 // No screenshot, hover, form submission or arbitrary typing.
-int rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller) {
+char *rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
         BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
-        if (!proposal || !check()) return -1;
+        if (!proposal || !check()) return NULL;
         NSDictionary *edit = [NSJSONSerialization JSONObjectWithData:
             [NSData dataWithBytes:proposal length:strlen(proposal)] options:0 error:nil];
-        if (!edit) return -1;
+        if (!edit) return NULL;
         NSInteger response = [job.panel ask:@"Choose the record" text:
             @"Bring Safari or Chrome forward. Drag around the fields and their heading if there is one. RichOS checks the fields on this Mac. No picture is taken."
             preview:nil buttons:@[@"Select area",@"Cancel"] while:check];
-        if (response != 1 || ![job.panel selectArea:check]) return -1;
+        if (response != 1 || ![job.panel selectArea:check]) return NULL;
         [job.panel progress:@"Checking the selected fields" text:@"Only on this Mac · Esc to interrupt"];
         job.target = [RVSelection bind:job.panel.region owner:job.panel.pid live:job.control];
         if (!job.target || !check()) {
             fprintf(stderr,"[richvision] form window unavailable before review\n");
-            return -1;
+            return NULL;
         }
         job.form = [RVForm bind:job.target proposal:edit panel:job.panel live:check];
-        if (!job.form || !check()) return -1;
-        return (int)job.form.editMask;
+        if (!job.form || !check()) return NULL;
+        // A no-op has no native approval card. Show the same record row
+        // in the local receipt. Never return old field values.
+        return json(@[@(job.form.editMask), job.form.editMask ? @"" : (job.form.recordRow ?: @"")]);
     }
 }
 

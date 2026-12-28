@@ -468,6 +468,7 @@
       const box = card(result, read.kept ? "rv-quiet" : "rv-done", read.kept ? "kept as a draft here" : "checked the form");
       node(box, "rv-lead", "p", read.kept ? "Kept here. Nothing was typed into the form." :
         read.edits.length ? "I checked each change on the page." : "All the requested values already match.");
+      if (read.record) node(box, "rv-note", "p", "Record · " + read.record);
       const table = node(box, "rv-fields", "table");
       const tr = node(table, "", "tr");
       for (const h of ["Field",read.kept ? "Draft" : "Is now","State"]) node(tr,"","th",h);
