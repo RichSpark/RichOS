@@ -133,7 +133,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
     card.kicker=@"Mac access";
     card.rows=@[@[@"Company",card.company],@[@"Your request",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
         @[@"Goes to",@"Anthropic · pictures and text from active windows, tabs and menus in these apps. They can remain in this conversation’s local transcript."]];
-    card.foot=@"I can read, type and save. Edits may autosave. I’ll hand back before sending, paying, deleting or signing in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
+    card.foot=@"I can read, type and save. Edits may autosave. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
     NSInteger reply=[panel ask:(extra ? @"Let Rich use this app too?" : @"Let Rich use your Mac for this job?") text:@"Use the Mac again to take over."
         preview:nil buttons:@[@"Allow once",@"Cancel"] while:current];
     if (reply!=1 || !current() || ![_control beginComputer]) return NO;
@@ -141,6 +141,30 @@ static NSArray *labels(id root, CGRect region, double scale) {
     [_control watchSelectionDisplay];
     card.rows=nil;
     card.foot=nil;
+    [panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+    return YES;
+}
+
+// Show the real button beside the proposed effect. Approval lives in
+// this call only. If the target changes, the grant dies with this step.
+- (BOOL)confirm:(NSString *)effect at:(CGPoint)point panel:(RVPanel *)panel
+           task:(NSString *)task current:(BOOL (^)(void))current {
+    CGRect crop=CGRectIntersection(CGRectMake(point.x-114,point.y-60,228,120),_region);
+    CGImageRef part=CGImageCreateWithImageInRect(_image.CGImage,
+        CGRectOffset(crop,-_region.origin.x,-_region.origin.y));
+    if (!part) return NO;
+    NSBitmapImageRep *target=[[NSBitmapImageRep alloc] initWithCGImage:part];
+    CGImageRelease(part);
+    NSData *png=[target representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    if (!png || ![_control pauseForApproval]) return NO;
+    RVCard *card=panel.content;
+    card.kicker=@"One action";
+    card.rows=@[@[@"Company",card.company],@[@"Request",task],@[@"App",_owner.localizedName ?: @""],
+                @[@"Action",effect]];
+    card.foot=@"Allow once clicks this control now. Cancel stops the job.";
+    NSInteger reply=[panel ask:@"Allow this action?" text:@"" preview:png
+                         buttons:@[@"Allow once",@"Cancel"] while:current];
+    if (reply!=1 || !current() || ![_control beginComputer]) return NO;
     [panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
     return YES;
 }
@@ -389,6 +413,17 @@ static NSArray *labels(id root, CGRect region, double scale) {
                 if (![self point:step[@"coordinate"] image:fresh result:&point] ||
                     (step[@"start_coordinate"] && ![self point:step[@"start_coordinate"] image:fresh result:&start]))
                     return [self changed:current];
+                if ([action isEqual:@"confirm_click"]) {
+                    NSArray *before=labels(_window,_region,_scale);
+                    if (!before || ![self confirm:step[@"effect"] at:point panel:panel task:task current:current])
+                        return nil;
+                    if (![self sameWindow] || ![before isEqual:labels(_window,_region,_scale)] ||
+                        ![self point:step[@"coordinate"] image:[self capture] result:&point]) {
+                        _image=nil;
+                        return note(@"The view changed during approval. Nothing clicked. Report the change.");
+                    }
+                    action=@"left_click";
+                }
                 int dy=55*[step[@"scroll_amount"] intValue]*([step[@"scroll_direction"] isEqual:@"down"] ? -1 : 1);
                 if (!current() || ![self sameWindow]) return nil;
                 ok=[_control pointer:action from:start to:point scroll:dy current:^BOOL{
