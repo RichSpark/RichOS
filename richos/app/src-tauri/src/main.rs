@@ -1861,7 +1861,8 @@ fn retire_idle_sessions(state: &AppState) {
     let questions = question_host::store(state);
     let engine_state = state.data_dir.join("engine-state");
     let work_is_open = |binding: &richos_core::entity::ThreadBinding| {
-        questions.pending_for_thread(binding.entity_id().as_str(), binding.thread_id()).unwrap_or(true)
+        vision::computer::holds_session(binding)
+            || questions.pending_for_thread(binding.entity_id().as_str(), binding.thread_id()).unwrap_or(true)
             || state.control.for_thread(binding.thread_id()).lease_session().is_some_and(|session| {
                 let view = richos_core::app_workers::status(&engine_state, Some(&session));
                 !richos_core::work_gate::workers(&view).0.permits_action()

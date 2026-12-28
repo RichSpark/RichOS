@@ -2,6 +2,7 @@
 //! socket supplies identity, never an approval. No native pointers cross threads.
 use super::{checked, rv_begin, rv_live, take, Check, Handle, Native};
 use richos_core::{
+    entity::ThreadBinding,
     read_view::{SpineReader, SpineView},
     search_tools::ConversationGrant,
     Source, TurnState,
@@ -45,6 +46,27 @@ fn can_continue(asking: bool, from_rich: bool) -> bool {
     asking || !from_rich
 }
 
+// The lease can outlive a tab switch. Only the ledger can issue the
+// current revision. Never reuse a stale revision to authorize a read.
+fn same_chat(a: &ThreadBinding, b: &ThreadBinding) -> bool {
+    a.person_id() == b.person_id()
+        && a.entity_id() == b.entity_id()
+        && a.thread_id() == b.thread_id()
+}
+
+pub(crate) fn holds_session(binding: &ThreadBinding) -> bool {
+    let Ok(slot) = OWNER.try_lock() else {
+        return true;
+    };
+    slot.as_ref().is_some_and(|owner| {
+        owner.running.upgrade().is_some()
+            && owner
+                .grant
+                .upgrade()
+                .is_some_and(|g| g.is_live() && same_chat(g.binding(), binding))
+    })
+}
+
 fn interactive(source: Source, state: TurnState) -> bool {
     matches!(source, Source::Text | Source::Jam) && state == TurnState::InFlight
 }
@@ -53,8 +75,8 @@ fn current<'a>(
     view: &'a impl SpineView,
     grant: &ConversationGrant,
 ) -> Option<&'a richos_core::ledger::Turn> {
-    let binding = grant.binding();
-    if !grant.is_live() || view.active_binding() != Some(binding) {
+    let binding = view.active_binding()?;
+    if !grant.is_live() || !same_chat(binding, grant.binding()) {
         return None;
     }
     view.ledger()
@@ -122,6 +144,7 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
             let (send, calls) = mpsc::sync_channel(0);
             let reader = reader.clone();
             let access = grant.clone();
+            let binding = view.active_binding().ok_or(ENDED)?.clone();
             let id = turn.id.clone();
             let task = turn.user_text.clone();
             std::thread::Builder::new()
@@ -137,7 +160,7 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
                             && view.active_binding().is_some_and(|b| b.entity_id()==access.binding().entity_id())
                             && view
                                 .ledger()
-                                .thread_turns_scoped(access.binding())
+                                .thread_turns_scoped(&binding)
                                 .is_ok_and(|turns| {
                                     turns.iter().any(|t| {
                                         t.id == id
@@ -452,6 +475,40 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn returning_to_the_original_conversation_uses_its_current_revision() {
+        use richos_core::{
+            entity::{Entity, EntityId, EntityRegistry},
+            ledger::Ledger,
+            spine::Spine,
+        };
+        let file = std::env::temp_dir().join(richos_core::util::new_id("vision-chat"));
+        let mut spine = Spine::new(Ledger::open(&file).unwrap());
+        let entity = EntityId::parse("example").unwrap();
+        spine.set_entity_registry(
+            EntityRegistry::new(vec![Entity::new(
+                "example",
+                "Example",
+                &["/fixture/example"],
+            )
+            .unwrap()])
+            .unwrap(),
+        );
+        let a = spine.create_thread("Original", &entity).unwrap();
+        spine.switch_thread(&a).unwrap();
+        let original = spine.active_binding().unwrap().clone();
+        let b = spine.create_thread("Other", &entity).unwrap();
+        spine.switch_thread(&b).unwrap();
+        assert!(!same_chat(&original, spine.active_binding().unwrap()));
+        spine.switch_thread(&a).unwrap();
+        let current = spine.active_binding().unwrap();
+        assert_ne!(current, &original);
+        assert!(same_chat(&original, current));
+        assert!(spine.ledger().thread_turns_scoped(current).is_ok());
+        drop(spine);
+        std::fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn support_receives_bounded_totals_without_job_content() {
         drop(Timing {
