@@ -33,49 +33,52 @@ fn text(s: &str) -> bool {
 // Additional protection for pages that incorrectly expose credentials
 // as ordinary text. The native check also rejects secure and non-text roles.
 fn sensitive(s: &str) -> bool {
-    let key: String = s
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
+    let lower = s.to_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
         .collect();
-    // Protect bare credentials even when a page marks them optional.
-    let key = key
-        .strip_suffix("optional")
-        .or_else(|| key.strip_suffix("required"))
-        .unwrap_or(&key);
-    key.is_empty()
-        || matches!(
-            key,
-            "pin" | "cvv" | "cvc" | "otp" | "iban" | "ssn" | "selector"
-        )
-        || [
-            "password",
-            "passwort",
-            "passcode",
-            "passphrase",
-            "secret",
-            "token",
-            "apikey",
-            "privatekey",
-            "securitycode",
-            "verificationcode",
-            "onetimecode",
-            "cardnumber",
-            "creditcard",
-            "kartennummer",
-            "accountnumber",
-            "routingnumber",
-            "sicherheitscode",
-            "kennwort",
-            "motdepasse",
-            "contraseña",
-            "senha",
-            "пароль",
-            "密码",
-            "パスワード",
-        ]
-        .iter()
-        .any(|part| key.contains(part))
+    // Match complete terms, including multiword labels such as "API key".
+    // Secretary is not a secret and shipping is not a PIN.
+    words.is_empty()
+        || (1..=3).any(|size| {
+            words.windows(size).any(|part| {
+                matches!(
+                    part.concat().as_str(),
+                    "pin"
+                        | "cvv"
+                        | "cvc"
+                        | "otp"
+                        | "iban"
+                        | "ssn"
+                        | "selector"
+                        | "password"
+                        | "passwort"
+                        | "passcode"
+                        | "passphrase"
+                        | "secret"
+                        | "token"
+                        | "apikey"
+                        | "privatekey"
+                        | "securitycode"
+                        | "verificationcode"
+                        | "onetimecode"
+                        | "cardnumber"
+                        | "creditcard"
+                        | "kartennummer"
+                        | "accountnumber"
+                        | "routingnumber"
+                        | "sicherheitscode"
+                        | "kennwort"
+                        | "motdepasse"
+                        | "contraseña"
+                        | "senha"
+                        | "пароль"
+                        | "密码"
+                        | "パスワード"
+                )
+            })
+        })
 }
 
 fn mentions(original: &str, s: &str) -> bool {
@@ -182,6 +185,29 @@ mod tests {
         assert!(proposal(json!({"fields":[]})).is_none());
         for to in ["", "a\nb", "text\u{202e}edit", "   "] {
             assert!(proposal(json!({"fields":[{"name":"Name","to":to}]})).is_none());
+        }
+    }
+
+    #[test]
+    fn distinguish_credential_terms_from_ordinary_job_titles() {
+        for name in [
+            "Secretary",
+            "Company secretary",
+            "Shipping address",
+            "Secretariat",
+        ] {
+            assert!(proposal(json!({"fields":[{"name":name,"to":"Ada"}]})).is_some());
+        }
+        for name in [
+            "Secret",
+            "Client secret",
+            "Name of API key",
+            "One-time code",
+            "PIN Required question",
+            "Credit card number",
+            "Security code (Optional)",
+        ] {
+            assert!(proposal(json!({"fields":[{"name":name,"to":"Ada"}]})).is_none());
         }
     }
 

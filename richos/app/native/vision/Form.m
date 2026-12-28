@@ -48,17 +48,26 @@ static BOOL sameName(NSString *a, NSString *b) {
 // Only ignore presentational suffixes during discovery. "Phone (work)"
 // and "Phone (home)" must stay distinct. Keep the full label for review.
 static BOOL named(NSString *title, NSString *name) {
-    if (sameName(title,name)) return YES;
+    if (!title.length || title.length > 160) return NO;
     NSCharacterSet *markers = [NSCharacterSet characterSetWithCharactersInString:@" *:：＊\u00a0"];
     NSString *base = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-    while (base.length && [markers characterIsMember:[base characterAtIndex:base.length-1]])
-        base = [base substringToIndex:base.length-1];
-    for (NSString *suffix in @[@"(optional)",@"(required)"]) {
-        if ([base.lowercaseString hasSuffix:suffix])
-            base = [[base substringToIndex:base.length-suffix.length]
-                stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    while (base.length) {
+        if (sameName(base,name)) return YES;
+        if ([markers characterIsMember:[base characterAtIndex:base.length-1]]) {
+            base = [base substringToIndex:base.length-1];
+            continue;
+        }
+        NSUInteger end = base.length;
+        for (NSString *suffix in @[@"(optional)",@"(required)",@" required question"]) {
+            if ([base.lowercaseString hasSuffix:suffix]) {
+                end -= suffix.length;
+                break;
+            }
+        }
+        if (end == base.length) break;
+        base = [base substringToIndex:end];
     }
-    return sameName(base,name);
+    return NO;
 }
 
 static BOOL editable(id element, NSString *name, RVSelection *target) {
