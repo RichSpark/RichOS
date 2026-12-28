@@ -184,7 +184,6 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSMutableArray<NSDictionary *> *_remaining;
     NSArray *_controls;
     pid_t _effectApp;
-    CGWindowID _mailWindow;
     NSString *_recipientRole;
     CGRect _recipientArea;
     NSString *_kind;
@@ -675,10 +674,9 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                             CGRect area=CGRectOffset(frameOf(field),-_region.origin.x,-_region.origin.y);
                             NSString *role=attr(field,kAXRoleAttribute);
                             if (!_remaining.count) {
-                                _mailWindow=_windowID;
                                 _recipientRole=role;
                                 _recipientArea=area;
-                            } else if (_mailWindow!=_windowID || ![_recipientRole isEqual:role] ||
+                            } else if (![_recipientRole isEqual:role] ||
                                        !CGRectIntersectsRect(area,_recipientArea)) field=nil;
                         }
                         if (!field) {
