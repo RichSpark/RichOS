@@ -475,6 +475,23 @@ class DesktopHooks(unittest.TestCase):
             if guard in registered and guard != "guard-pierce.sh":
                 self.assertGreaterEqual(timeout, registered[guard], guard)
 
+    def test_the_hook_compiles_its_modules_once_per_installation_and_never_into_the_engine(self):
+        """Some twenty modules were compiled again for every message and every tool: 0.43 s a call became
+        0.11 s (2026-12-28). A delivered file carries a fixed time, so a cache must not outlive its engine."""
+        folder = self.root / "state" / "hook-bytecode"
+        old = folder / "1" / "earlier-engine.pyc"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"stale")
+        before = {path: path.stat().st_mtime_ns for path in (ENGINE / "mega-lander").rglob("*.pyc")}
+        read = {"tool_name": "Read", "tool_input": {"file_path": str(self.coordination / "x")}}
+        self.assertEqual(self.hook("PreToolUse", tool_use_id="first", **read).returncode, 0)
+        self.assertFalse(old.exists(), "an earlier installation's modules are gone")
+        kept = {path: path.stat().st_mtime_ns for path in folder.rglob("workspaces*.pyc")}
+        self.assertEqual(len(kept), 1, kept)
+        self.assertEqual(self.hook("PreToolUse", tool_use_id="second", **read).returncode, 0)
+        self.assertEqual({path: path.stat().st_mtime_ns for path in folder.rglob("workspaces*.pyc")}, kept)
+        self.assertEqual({path: path.stat().st_mtime_ns for path in (ENGINE / "mega-lander").rglob("*.pyc")}, before)
+
     def test_a_leads_own_call_starts_the_lock_out_guard_only_when_it_has_something_to_say(self):
         """The guard is a shell and three Pythons, half a second in front of every tool Rich uses himself,
         the card for a job on the Mac among them (2026-12-28). A lead's verdict is read in this process;

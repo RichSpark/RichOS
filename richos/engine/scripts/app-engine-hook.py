@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -528,6 +529,22 @@ def runtime_before_stubs(environ=os.environ):
     environ["PATH"] = str(runtime) + os.pathsep + environ.get("PATH", "")
 
 
+def keep_compiled_modules():
+    """Keep the compiled form of the modules this hook loads beside the app's state. It compiled
+    some twenty of them again for every message and every tool, most of its own time. The engine's
+    folder stays as delivered (`-B`, runtime.rs). One folder per installation: a delivered file
+    carries a fixed time and could have the size of the one it replaces, so the hook's own change
+    time, set when it was installed, names the folder and an older one is removed."""
+    state = os.environ.get("RICHOS_APP_STATE")
+    if not state:
+        return
+    folder = Path(state) / "hook-bytecode"
+    mine = folder / str(os.stat(__file__).st_ctime_ns)
+    if folder.is_dir() and not mine.is_dir():
+        shutil.rmtree(folder, ignore_errors=True)
+    sys.pycache_prefix, sys.dont_write_bytecode = str(mine), False
+
+
 def main(stdin=sys.stdin, stdout=sys.stdout):
     runtime_before_stubs()
     payload = json.load(stdin)
@@ -559,6 +576,7 @@ def main(stdin=sys.stdin, stdout=sys.stdout):
 
 if __name__ == "__main__":
     try:
+        keep_compiled_modules()
         main()
     except Exception as error:
         print(f"RichOS desktop engine: {error}", file=sys.stderr)
