@@ -162,9 +162,9 @@ static RVComputer *make(NSString *bundle, NSString *name, id focus) {
     return c;
 }
 // What was typed, then the first words the worker reads.
-static NSArray *typed(NSString *role, NSString *value, double height, NSString *text) {
-    Node *box=node(role,CGRectMake(300,120,400,height),@{@"AXValue":value},nil);
-    RVComputer *c=make(@"com.apple.Safari",@"Safari",box);
+static NSArray *typed(NSArray *app, NSString *role, NSString *value, NSString *text) {
+    Node *box=node(role,CGRectMake(300,120,400,19),@{@"AXValue":value},nil);
+    RVComputer *c=make(app[0],app[1],box);
     go(c,@{@"action":@"screenshot"});
     NSArray *view=go(c,@{@"action":@"type",@"frame":@1,@"text":text});
     return @[[sent componentsJoinedByString:@""],view.firstObject[@"text"] ?: @""];
@@ -180,24 +180,27 @@ int main(void) { @autoreleasepool {
     check(asked && !late,@"the card stood before the screen check was over");
     held=NO;
 
-    // One line, with or without suggestions.
-    for (NSString *role in @[@"AXTextField",@"AXComboBox"]) for (NSString *value in @[@"",@"Hi"]) {
-        NSString *what=[NSString stringWithFormat:@"%@ holding \"%@\"",role,value];
-        NSArray *one=typed(role,value,19,@"casey@example.com\n");
-        check([one[0] isEqual:@"casey@example.com"] && ![one[1] hasPrefix:@"No input"],[what stringByAppendingString:@": the last break is left out"]);
-        NSArray *list=typed(role,value,19,@"OK\nOK\nReview");
-        check(![list[0] length] && [list[1] containsString:@"takes one line"] && [list[1] containsString:@"one line at a time"],
-              [what stringByAppendingString:@": a list is refused with the reason"]);
-        NSArray *alone=typed(role,value,19,@"\n");
-        check(![alone[0] length] && [alone[1] hasPrefix:@"No input sent. This field takes one line"],
-              [what stringByAppendingString:@": a break alone says nothing was sent"]);
-    }
-    // A message box keeps its paragraphs, whatever role it has.
+    NSArray *safari=@[@"com.apple.Safari",@"Safari"], *chrome=@[@"com.google.Chrome",@"Google Chrome"];
+    // The page says one line, in Chrome also about a field with suggestions.
+    for (NSArray *box in @[@[safari,@"AXTextField"],@[chrome,@"AXTextField"],@[chrome,@"AXComboBox"]])
+        for (NSString *value in @[@"",@"Hi"]) {
+            NSString *what=[NSString stringWithFormat:@"%@ %@ holding \"%@\"",box[0][1],box[1],value];
+            NSArray *one=typed(box[0],box[1],value,@"casey@example.com\n");
+            check([one[0] isEqual:@"casey@example.com"] && ![one[1] hasPrefix:@"No input"],[what stringByAppendingString:@": the last break is left out"]);
+            NSArray *list=typed(box[0],box[1],value,@"OK\nOK\nReview");
+            check(![list[0] length] && [list[1] containsString:@"takes one line"] && [list[1] containsString:@"one line at a time"],
+                  [what stringByAppendingString:@": a list is refused with the reason"]);
+            NSArray *alone=typed(box[0],box[1],value,@"\n");
+            check(![alone[0] length] && [alone[1] hasPrefix:@"No input sent. This field takes one line"],
+                  [what stringByAppendingString:@": a break alone says nothing was sent"]);
+        }
+    // A message box keeps its paragraphs, whatever Safari calls it. So does a
+    // field Safari says nothing certain about.
     NSString *letter=@"Hi Casey,\n\nAt 3 pm.", *whole=@"Hi Casey,<shift-return><shift-return>At 3 pm.";
-    for (NSArray *box in @[@[@"AXTextArea",@"",@18],@[@"AXTextArea",@"Hi",@18],@[@"AXComboBox",@"\n",@18],
-                           @[@"AXTextField",@"\n",@18],@[@"AXComboBox",@"Hi\n\n",@36],@[@"AXComboBox",@"",@96]])
-        check([typed(box[0],box[1],[box[2] doubleValue],letter)[0] isEqual:whole],
-              [NSString stringWithFormat:@"a message box reported as %@ keeps its paragraphs",box[0]]);
+    for (NSArray *box in @[@[safari,@"AXTextArea",@""],@[chrome,@"AXTextArea",@"Hi"],@[safari,@"AXTextField",@"\n"],
+                           @[safari,@"AXComboBox",@"\n"],@[safari,@"AXComboBox",@"Hi"],@[safari,@"AXComboBox",@""]])
+        check([typed(box[0],box[1],box[2],letter)[0] isEqual:whole],
+              [NSString stringWithFormat:@"%@ %@ holding \"%@\" keeps its paragraphs",box[0][1],box[1],box[2]]);
 
     // Browsers built on Chromium show their page fields only when asked.
     for (NSArray *app in @[@[@"com.google.Chrome",@"Google Chrome"],@[@"com.microsoft.edgemac",@"Microsoft Edge"],

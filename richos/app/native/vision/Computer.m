@@ -173,7 +173,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSArray<SCWindow *> *_otherWindows;
     NSRunningApplication *_owner;
     id _app, _window, _focus;
-    BOOL _web;
+    BOOL _web, _chromium;
     CGRect _box, _region;
     CGWindowID _windowID;
     NSUInteger _frame;
@@ -394,10 +394,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _app=CFBridgingRelease(ref);
     AXUIElementSetMessagingTimeout(ref,.2);
     // Ask Chromium browsers to expose page controls before reading focus.
-    BOOL chromium=[@[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac",
-                     @"company.thebrowser.Browser",@"com.vivaldi.Vivaldi"]
-                   containsObject:_owner.bundleIdentifier];
-    if (chromium &&
+    _chromium=[@[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac",
+                  @"company.thebrowser.Browser",@"com.vivaldi.Vivaldi"]
+                containsObject:_owner.bundleIdentifier];
+    if (_chromium &&
         ![attr(_app,CFSTR("AXEnhancedUserInterface")) isEqual:@YES])
         AXUIElementSetAttributeValue(ref,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
     _window=activeWindow(_app);
@@ -406,7 +406,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (!_window || CGRectIsEmpty(_box)) return note(@"No window yet. Wait or open an approved app.");
     if (secure(_focus)) return @[@{@"sign_in":@YES}];
     _windowID=0;
-    _web=chromium || [@[@"com.apple.Safari",@"org.mozilla.firefox"] containsObject:_owner.bundleIdentifier] ||
+    _web=_chromium || [@[@"com.apple.Safari",@"org.mozilla.firefox"] containsObject:_owner.bundleIdentifier] ||
         [_owner.bundleURL isEqual:[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]]];
     _region=_box;
     if (CGRectIsEmpty(_region) || _region.size.width>8192 || _region.size.height>8192) return nil;
@@ -537,17 +537,18 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return ok;
 }
 
-// Safari reports an editable message box as a combo box or text field too.
-// Only that one holds breaks, even when it is empty. An empty text area with
-// suggestions holds none and is known by its height. Unknown is one line.
+// What the page says about the field with the focus. A text field is one line
+// unless it holds a break, which Safari's plain-text message boxes do even when
+// they are empty. In a Chromium browser only a one-line input is a combo box.
+// Safari calls a message box with suggestions that too and says no more about
+// it, so there the text is typed as it is rather than refused.
 - (BOOL)oneLine {
     NSString *role=attr(_focus,kAXRoleAttribute);
-    BOOL combo=[role isEqual:@"AXComboBox"];
-    if (!_web || !(combo || [role isEqual:@"AXTextField"])) return NO;
+    if (_chromium && [role isEqual:@"AXComboBox"]) return YES;
+    if (!_web || ![role isEqual:@"AXTextField"]) return NO;
     id value=attr(_focus,kAXValueAttribute);
-    if ([value isKindOfClass:NSString.class] &&
-        [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location!=NSNotFound) return NO;
-    return !combo || frameOf(_focus).size.height<60;
+    return ![value isKindOfClass:NSString.class] ||
+        [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location==NSNotFound;
 }
 
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
