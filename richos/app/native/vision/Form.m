@@ -45,7 +45,7 @@ static BOOL sameName(NSString *a, NSString *b) {
     return a.length && b.length && [a caseInsensitiveCompare:b] == NSOrderedSame;
 }
 
-// Only ignore presentational suffixes during discovery. "Phone (work)"
+// Only ignore presentational markers during discovery. "Phone (work)"
 // and "Phone (home)" must stay distinct. Keep the full label for review.
 static NSString *trimMarkers(NSString *text) {
     NSCharacterSet *markers = [NSCharacterSet characterSetWithCharactersInString:@" *:：＊\u00a0"];
@@ -78,6 +78,31 @@ static BOOL named(NSString *title, NSString *name) {
 static NSString *placeholder(id element) {
     id hint = attr(element,CFSTR("AXPlaceholderValue"));
     return [hint isKindOfClass:NSString.class] ? hint : nil;
+}
+
+// A caption may live on any node, even one with a different title. Only
+// compare presentation text. If ruling out a collision would require reading
+// an unrelated control's value, leave the hint unbound.
+static BOOL excludesAttribute(id node, CFStringRef key, NSString *name) {
+    CFTypeRef value = NULL;
+    AXError result = AXUIElementCopyAttributeValue((__bridge AXUIElementRef)node,key,&value);
+    if (result) return result == kAXErrorNoValue || result == kAXErrorAttributeUnsupported;
+    id text = CFBridgingRelease(value);
+    if ([text isKindOfClass:NSNumber.class]) return YES;
+    return [text isKindOfClass:NSString.class] && !named(text,name);
+}
+
+static BOOL excludesName(id node, NSString *name, NSArray *candidates) {
+    if (!excludesAttribute(node,kAXTitleAttribute,name) ||
+        !excludesAttribute(node,kAXDescriptionAttribute,name)) return NO;
+    // Candidate values are checked for emptiness after the credential guard.
+    if ([candidates containsObject:node]) return YES;
+    NSString *role = attr(node,kAXRoleAttribute);
+    if ([role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"])
+        return [attr(node,kAXNumberOfCharactersAttribute) isEqual:@0];
+    if (![@[@"AXWebArea",@"AXGroup",@"AXForm",@"AXHeading",@"AXStaticText"] containsObject:role])
+        return NO;
+    return excludesAttribute(node,kAXValueAttribute,name);
 }
 
 static BOOL editable(id element, NSString *name, RVSelection *target) {
@@ -122,7 +147,7 @@ static BOOL selected(id field, NSString *old) {
         matches[field[@"name"]] = [NSMutableArray new];
         alternates[field[@"name"]] = [NSMutableArray new];
     }
-    NSMutableArray *otherControls = [NSMutableArray new];
+    NSMutableArray *selection = [NSMutableArray new];
     NSMutableArray *headings = [NSMutableArray new];
     NSMapTable *section = [NSMapTable strongToStrongObjectsMapTable];
     NSUInteger primary = 0, prefix = NSNotFound;
@@ -162,7 +187,8 @@ static BOOL selected(id field, NSString *old) {
                 else continue;
                 if (headings.count) [section setObject:@(headings.count-1) forKey:element];
             }
-        } else if (!CGRectIsEmpty(rect)) [otherControls addObject:element];
+        }
+        [selection addObject:element];
         NSArray *children = attr(element,kAXChildrenAttribute);
         if (![children isKindOfClass:NSArray.class])
             return unavailable("incomplete tree");
@@ -180,23 +206,20 @@ static BOOL selected(id field, NSString *old) {
         BOOL byHint = !options.count;
         if (byHint) {
             if (field[@"from"] || ![alternates[name] count]) return unavailable("no matching label");
-            // A label on a menu, lookup or other control owns the name
-            // even when we cannot edit it. Don't redirect to a hint.
-            for (id control in otherControls) {
+            for (id node in selection) {
                 if (NSProcessInfo.processInfo.systemUptime > end || !live()) return unavailable("read limit");
-                if (named(label(control),name)) return unavailable("label on another control");
+                if (!excludesName(node,name,alternates[name])) return unavailable("ambiguous placeholder");
             }
             // Never let a placeholder override a label or replace existing
             // text. Check the underlying label before reading even emptiness.
-            NSMutableArray *empty = [NSMutableArray new];
-            for (id candidate in alternates[name]) {
+            options = alternates[name];
+            for (id candidate in options) {
                 NSString *title = label(candidate) ?: @"";
                 if (title.length > 160 || [title rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
                     !safeLabel(title.UTF8String) || !editable(candidate,title,target))
                     return unavailable("unavailable placeholder");
-                if ([attr(candidate,kAXValueAttribute) isEqual:@""]) [empty addObject:candidate];
+                if (![attr(candidate,kAXValueAttribute) isEqual:@""]) return unavailable("placeholder not visible");
             }
-            options = empty;
         }
         if (!options.count || options.count>2 || !live()) return unavailable("missing or ambiguous field");
         for (id candidate in options)

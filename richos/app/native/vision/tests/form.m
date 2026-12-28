@@ -5,6 +5,7 @@
 
 static AXError copyTestValue(AXUIElementRef node, CFStringRef key, CFTypeRef *out) {
     id value = ((__bridge NSDictionary *)node)[(__bridge NSString *)key];
+    if (value == NSNull.null) return kAXErrorCannotComplete;
     if (!value) return kAXErrorNoValue;
     *out = CFBridgingRetain(value);
     return kAXErrorSuccess;
@@ -74,12 +75,37 @@ int main(void) {
             assert(!bindTest(@[control,other],pair[1],nil,NO));
             assert(!bindTest(@[other,control],pair[1],nil,NO));
         }
+        // A visible caption need not be associated with its control in HTML.
+        for (NSArray *item in @[@[@"Description",@"AXTextArea",@"Description",@""],
+                                 @[@"Company *",text,@"Company",@""],
+                                 @[@"Title",@"AXButton",@"Title",@"Job title"]]) {
+            NSMutableDictionary *caption = field(@"AXStaticText",@"",@"",10);
+            caption[@"AXValue"] = item[0];
+            NSMutableDictionary *control = field(item[1],@"",@"",45);
+            if ([item[1] isEqual:@"AXButton"]) control[@"AXValue"] = @"Mr";
+            NSDictionary *other = field(text,item[3],item[2],200);
+            assert(!bindTest(@[caption,control,other],item[2],nil,NO));
+            assert(!bindTest(@[other,caption],item[2],nil,NO));
+            caption[@"AXTitle"] = @"Other";
+            caption[@"AXDescription"] = item[0];
+            caption[@"AXValue"] = @"";
+            assert(!bindTest(@[caption,other],item[2],nil,NO));
+        }
+        NSMutableDictionary *note = field(@"AXGroup",@"Other",@"",30);
+        NSDictionary *empty = field(text,@"",@"City",70);
+        note[@"AXValue"] = NSNull.null;
+        assert(!bindTest(@[note,empty],@"City",nil,NO));
+        note[@"AXValue"] = @"City";
+        assert(!bindTest(@[note,empty],@"City",nil,NO));
+        note[@"AXValue"] = @"Place";
+        assert(bindTest(@[note,empty],@"City",nil,NO));
         NSMutableDictionary *city = field(text,@"",@"City",20);
         city[@"AXValue"] = @"Leeds";
         NSDictionary *other = field(text,@"",@"City",65);
         assert(!bindTest(@[city,other],@"City",@"Leeds",NO));
         assert(!bindTest(@[city],@"City",nil,NO));
         assert(!bindTest(@[field(text,@"Password",@"City",20)],@"City",nil,NO));
+        assert(!bindTest(@[city,other],@"City",nil,NO));
         city[@"AXValue"] = @"";
         assert(bindTest(@[city,other],@"City",nil,YES));
         NSDictionary *labeled = field(text,@"* City:",@"",100);
