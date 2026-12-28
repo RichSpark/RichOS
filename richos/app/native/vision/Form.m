@@ -47,16 +47,21 @@ static BOOL sameName(NSString *a, NSString *b) {
 
 // Only ignore presentational suffixes during discovery. "Phone (work)"
 // and "Phone (home)" must stay distinct. Keep the full label for review.
+static NSString *trimMarkers(NSString *text) {
+    NSCharacterSet *markers = [NSCharacterSet characterSetWithCharactersInString:@" *:：＊\u00a0"];
+    return [text stringByTrimmingCharactersInSet:markers];
+}
+
+static BOOL hinted(NSString *hint, NSString *name) {
+    return hint.length <= 160 && sameName(trimMarkers(hint),trimMarkers(name));
+}
+
 static BOOL named(NSString *title, NSString *name) {
     if (!title.length || title.length > 160) return NO;
-    NSCharacterSet *markers = [NSCharacterSet characterSetWithCharactersInString:@" *:：＊\u00a0"];
-    NSString *base = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    NSString *base = trimMarkers(title);
+    name = trimMarkers(name);
     while (base.length) {
         if (sameName(base,name)) return YES;
-        if ([markers characterIsMember:[base characterAtIndex:base.length-1]]) {
-            base = [base substringToIndex:base.length-1];
-            continue;
-        }
         NSUInteger end = base.length;
         for (NSString *suffix in @[@"(optional)",@"(required)",@" required question"]) {
             if ([base.lowercaseString hasSuffix:suffix]) {
@@ -65,7 +70,7 @@ static BOOL named(NSString *title, NSString *name) {
             }
         }
         if (end == base.length) break;
-        base = [base substringToIndex:end];
+        base = trimMarkers([base substringToIndex:end]);
     }
     return NO;
 }
@@ -117,6 +122,7 @@ static BOOL selected(id field, NSString *old) {
         matches[field[@"name"]] = [NSMutableArray new];
         alternates[field[@"name"]] = [NSMutableArray new];
     }
+    NSMutableArray *otherControls = [NSMutableArray new];
     NSMutableArray *headings = [NSMutableArray new];
     NSMapTable *section = [NSMapTable strongToStrongObjectsMapTable];
     NSUInteger primary = 0, prefix = NSNotFound;
@@ -152,11 +158,11 @@ static BOOL selected(id field, NSString *old) {
             NSString *hint = placeholder(element);
             for (NSString *name in matches) {
                 if (named(title,name)) [matches[name] addObject:element];
-                else if (sameName(hint,name)) [alternates[name] addObject:element];
+                else if (hinted(hint,name)) [alternates[name] addObject:element];
                 else continue;
                 if (headings.count) [section setObject:@(headings.count-1) forKey:element];
             }
-        }
+        } else if (!CGRectIsEmpty(rect)) [otherControls addObject:element];
         NSArray *children = attr(element,kAXChildrenAttribute);
         if (![children isKindOfClass:NSArray.class])
             return unavailable("incomplete tree");
@@ -173,6 +179,13 @@ static BOOL selected(id field, NSString *old) {
         NSArray *options = matches[name];
         BOOL byHint = !options.count;
         if (byHint) {
+            if (field[@"from"] || ![alternates[name] count]) return unavailable("no matching label");
+            // A label on a menu, lookup or other control owns the name
+            // even when we cannot edit it. Don't redirect to a hint.
+            for (id control in otherControls) {
+                if (NSProcessInfo.processInfo.systemUptime > end || !live()) return unavailable("read limit");
+                if (named(label(control),name)) return unavailable("label on another control");
+            }
             // Never let a placeholder override a label or replace existing
             // text. Check the underlying label before reading even emptiness.
             NSMutableArray *empty = [NSMutableArray new];
@@ -208,7 +221,7 @@ static BOOL selected(id field, NSString *old) {
         }
         NSString *title = label(element) ?: @"";
         NSString *hint = byHint ? placeholder(element) : @"";
-        if (byHint ? (!sameName(hint,name) || !safeLabel(title.UTF8String)) : !named(title,name))
+        if (byHint ? (!hinted(hint,name) || !safeLabel(title.UTF8String)) : !named(title,name))
             return unavailable("changed label");
         if (title.length>160 || [bound containsObject:element] ||
             [title rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound ||
