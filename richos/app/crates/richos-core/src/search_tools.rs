@@ -479,9 +479,11 @@ pub(crate) fn computer_call(endpoint: &Path, job:&str, name: &str, args: Value) 
     let endpoint = read_endpoint(endpoint)?;
     let failure = |_| "RichVision lost contact. An action may have run. Check before retrying.".to_string();
     let mut stream = UnixStream::connect(endpoint.socket).map_err(failure)?;
-    // A foreground action can become a human pause. The owner still
-    // releases idle input after 90 seconds without a tool call.
-    stream.set_read_timeout(Some(Duration::from_secs(if name=="job_state" {5} else {390}))).map_err(failure)?;
+    // The owner holds an action while the person reviews a card or
+    // takes control. Only the independent status probe has a deadline.
+    if name=="job_state" {
+        stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(failure)?;
+    }
     writeln!(stream,"{}",json!({"token":endpoint.token,"vision":request})).map_err(failure)?;
     let mut line = String::new();
     BufReader::new(stream.take(4 * 1024 * 1024)).read_line(&mut line).map_err(failure)?;

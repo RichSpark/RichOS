@@ -131,9 +131,8 @@ char *rv_computer(void *ctx, const char *input, RVLive live, void *caller) {
             NSDictionary *request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if (![request isKindOfClass:NSDictionary.class]) return NULL;
             if (!job.computer && [request[@"action"] isEqual:@"begin"]) job.computer = [RVComputer new];
-            double expires = NSProcessInfo.processInfo.systemUptime + 75;
             NSArray *result = [job.computer step:request panel:job.panel task:job.task current:^BOOL{
-                return !job.control.paused && NSProcessInfo.processInfo.systemUptime < expires && live(caller);
+                return !job.control.paused && live(caller);
             }];
             if (!result || !live(caller)) return NULL;
             NSData *encoded = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];

@@ -190,8 +190,7 @@ static NSPanel *panel(void) {
 }
 
 - (NSInteger)wait:(BOOL (^)(void))current {
-    double end = NSProcessInfo.processInfo.systemUptime + 180;
-    while (!atomic_load(&_choice) && NSProcessInfo.processInfo.systemUptime < end && current()) usleep(30000);
+    while (!atomic_load(&_choice) && current()) usleep(30000);
     NSInteger result = atomic_load(&_choice);
     return current() ? result : -1;
 }

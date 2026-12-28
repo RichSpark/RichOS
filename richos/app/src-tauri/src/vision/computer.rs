@@ -132,7 +132,9 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
                     let live = || {
                         let view = reader.snapshot();
                         access.is_live()
-                            && view.active_binding() == Some(access.binding())
+                            // A different chat cannot use this grant. Switching
+                            // tabs in the same company does not revoke the job.
+                            && view.active_binding().is_some_and(|b| b.entity_id()==access.binding().entity_id())
                             && view
                                 .ledger()
                                 .thread_turns_scoped(access.binding())
@@ -258,16 +260,15 @@ fn run(
     }
     let native = Native(raw);
     timing.state = "interrupted";
-    let started = Instant::now();
-    let active =
-        || started.elapsed() < Duration::from_secs(900) && live() && unsafe { rv_live(native.0) };
+    // No clock on a person's review, a pause or the overall job.
+    let active = || live() && unsafe { rv_live(native.0) };
     let mut next = Some(call);
     let mut idle = Instant::now();
     let mut resumed = None;
     let mut paused = None;
     // Keep at most one in-flight request. An interruption converts it to
     // observation only, including when a key or drag was partially delivered.
-    for _ in 0..512 {
+    loop {
         let mut call = loop {
             if !active() {
                 return;
@@ -289,14 +290,10 @@ fn run(
                 if grant.vision_question(notice).is_err() {
                     return;
                 }
-                timing.pauses += 1;
-                paused = Some((Instant::now(), question.is_some()));
+                timing.pauses = timing.pauses.saturating_add(1);
+                paused = Some(question.is_some());
             }
-            if let Some((since, needs_answer)) = paused {
-                if since.elapsed() > Duration::from_secs(300) {
-                    timing.state = "timeout";
-                    return;
-                }
+            if let Some(needs_answer) = paused {
                 if !needs_answer && unsafe { rv_resume(raw, false, false) } {
                     resumed = Some("The person chose Continue.".to_owned());
                     paused = None;
@@ -315,7 +312,7 @@ fn run(
             match calls.recv_timeout(Duration::from_millis(100)) {
                 Ok(c) if c.request["action"] == "resume" || c.request["action"] == "answer" => {
                     let from_rich = c.request["action"] == "answer";
-                    if paused.is_some_and(|(_, asking)| can_continue(asking, from_rich))
+                    if paused.is_some_and(|asking| can_continue(asking, from_rich))
                         && active()
                         && unsafe { rv_resume(raw, true, from_rich) }
                     {
@@ -328,10 +325,10 @@ fn run(
                         };
                         resumed = Some(format!("{source}: {}", c.request["text"]));
                         let _sent=c.reply.send(Ok(json!([{"type":"text","text":"Resumed the same job. Its result will arrive here."}])));
+                    } else if paused.is_some() {
+                        let _sent = c.reply.send(Err("The job is still paused. The person has control and needs to continue it.".into()));
                     } else {
-                        let _sent = c
-                            .reply
-                            .send(Err("There is no paused job to continue.".into()));
+                        let _sent = c.reply.send(Err("There is no paused job to continue.".into()));
                     }
                 }
                 Ok(c) if c.request["action"] == "finish" => break c,
@@ -370,7 +367,7 @@ fn run(
         let result: Option<Value> = checked(&active, |check, data| {
             take(unsafe { rv_computer(native.0, request.as_ptr(), check, data) })
         });
-        timing.steps += 1;
+        timing.steps = timing.steps.saturating_add(1);
         timing.native_ms += step.elapsed().as_millis();
         if initial && result.is_some() {
             timing.approval_and_first_view_ms = Some(timing.start.elapsed().as_millis());

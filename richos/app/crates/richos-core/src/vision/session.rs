@@ -64,7 +64,7 @@ fn launch(
         "--strict-mcp-config","--mcp-config",&config.to_string(),"--setting-sources","",
         "--no-session-persistence","--disable-slash-commands","--debug-file","/dev/null",
         "--settings",r#"{"disableAllHooks":true,"autoMemoryEnabled":false,"claudeMdExcludes":["**/CLAUDE.md","**/CLAUDE.local.md","**/.claude/rules/**"]}"#,
-        "--permission-mode","dontAsk","--max-turns","512"])
+        "--permission-mode","dontAsk"])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     OwnedChild::configure(&mut command);
     let mut child = command.spawn().map_err(|_| OFFLINE)?;
