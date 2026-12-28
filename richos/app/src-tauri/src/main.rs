@@ -5214,6 +5214,7 @@ fn main() {
                 });
             }
             if let tauri::RunEvent::Exit = event {
+                let mut times = updates::QuitTimes::begin(handle);
                 #[cfg(target_os = "macos")]
                 let quitting_for_update = handle.try_state::<updates::Updates>().is_some_and(|state|
                     state.quitting_for_update.load(std::sync::atomic::Ordering::Acquire));
@@ -5248,13 +5249,19 @@ fn main() {
                 // A meeting being recorded is finished and kept FIRST, before the quit's own
                 // two-second bound below starts: its files and its notes are his data
                 // (handover review rv-20261013T145354Z-da4ac5cf-c86a #1).
+                times.part("voice");
                 meetings::quit(handle);
+                #[cfg(debug_assertions)]
+                updates::slow_quit_for_a_test();
+                times.part("meetings");
                 #[cfg(target_os = "macos")]
                 if let Some(writing)=handle.try_state::<Arc<writing_host::Host>>() {writing.stop();}
+                times.part("writing");
                 if let Some(resources) = handle.try_state::<ResourceMonitor>() {
                     let monitor = resources.0.lock().unwrap_or_else(|e|e.into_inner()).take();
                     drop(monitor);
                 }
+                times.part("monitor");
                 if let Some(state) = handle.try_state::<AppState>() {
                     // **HE CHOSE "QUIT AND STOP THE WORK", SO THE WORK STOPS** (§7.4a): every
                     // open job records his Stop as the Stop button does, before anything below
@@ -5272,10 +5279,12 @@ fn main() {
                     // every lease's supervisor after them (reap gap 1.3(c)).
                     let quit_bound = std::time::Instant::now() + std::time::Duration::from_secs(2);
                     state.quota.shutdown();
+                    times.part("quota");
                     if let Some(socket) = &state.search_socket {
                         socket.close();
                     }
                     state.search.shutdown();
+                    times.part("search");
                     let _ = state.control.request_stop_all();
                     state.control.shutdown_leases();
                     // **The WORK lease is stopped BY NAME, because nothing else reaches it**
@@ -5288,12 +5297,14 @@ fn main() {
                     // above only if he chose to stop the work, and stays open otherwise;
                     // nothing becomes `settled` on the way out.
                     state.work.shutdown();
+                    times.part("work");
                     // **EVERY LEASE'S TOOL COMMANDS END WITH THE APP, by its supervisor's reap**
                     // (reap gap C1, 1.3(c)): each supervisor gets SIGTERM, ends its tool shells
                     // and background commands, and exits; one still running at the bound has its
                     // group killed as before. Waited for here, because destructors and detached
                     // threads are not guaranteed on this path.
                     let settled = richos_core::owned_process::SupervisedSet::process().settle(quit_bound);
+                    times.part("leases");
                     eprintln!("[richos] quit: {} lease(s) ended their tool commands; {} stopped at the bound.",
                               settled.leases, settled.escalated);
                     // **THE SECOND REVIEW'S WATCHERS END WITH THE APP** (slice 4): each stops the
@@ -5303,10 +5314,12 @@ fn main() {
                     if !watchers.is_empty() {
                         eprintln!("[richos] quit: the second review's watcher(s) {watchers:?} ended.");
                     }
+                    times.part("reviews");
                     // The Codex watcher too (gap X), reaped and its record removed.
                     if let Some(pid) = richos_core::codex_watch::stop_all() {
                         eprintln!("[richos] quit: the Codex watcher {pid} ended.");
                     }
+                    times.part("codex");
                     // **WHAT THIS RUN LEFT BEHIND GOES WITH IT** (CEO §54 addendum 2), after every
                     // lease above has ended, so their sessions are provably ended. Waited for, at
                     // most `app_cleanup::BOUND`: destructors and threads do not run past this arm.
@@ -5315,7 +5328,9 @@ fn main() {
                     if let Some(sweeper) = richos_core::app_cleanup::Sweeper::for_engine(&engine, &state.data_dir) {
                         sweeper.run(richos_core::app_cleanup::Moment::Quit).ok();
                     }
+                    times.part("sweep");
                     swearmeter_host::save_on_exit(&state);
+                    times.part("usage");
                 }
                 if let Some(launch) = handle.try_state::<Arc<Mutex<LaunchStore>>>() {
                     if let Err(error) = launch.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).note_clean_exit() {
@@ -5331,6 +5346,7 @@ fn main() {
                     // or inference can still use them. The kernel can reclaim them together
                     // with the worker threads once explicit application cleanup is complete.
                     handle.cleanup_before_exit();
+                    times.finish();
                     eprintln!("[richos] quit: application and runtime cleanup complete (status {exit_code}).");
                     // Tauri usually relaunches after the exit callback returns. On macOS
                     // this callback ends the process itself, so start the replacement here.

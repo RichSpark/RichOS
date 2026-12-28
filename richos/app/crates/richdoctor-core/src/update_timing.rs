@@ -3,6 +3,15 @@ use std::path::Path;
 
 pub(crate) const LOG: &str = "update-timing.log";
 
+/// The phase of [`QUIT_PARTS`]' rows.
+pub const QUIT: &str = "quit";
+/// The parts of an update's quit, in the order they are timed, and `total` (from the quit's
+/// request to the end of the process). `reached` is the request to the start of the cleanup.
+pub const QUIT_PARTS: [&str; 15] = [
+    "reached", "voice", "meetings", "writing", "monitor", "quota", "search", "work", "leases",
+    "reviews", "codex", "sweep", "usage", "runtime", "total",
+];
+
 pub fn record(
     root: &Path,
     at_ms: u64,

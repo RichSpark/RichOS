@@ -321,6 +321,8 @@ pub struct Updates {
     /// A relaunch notice is on screen; a second one must not start beside it.
     relaunching: AtomicBool,
     pub(crate) quitting_for_update: AtomicBool,
+    /// When this update asked RichOS to quit, for [`QuitTimes`].
+    quit_requested: Mutex<Option<Instant>>,
 }
 
 impl Updates {
@@ -573,6 +575,7 @@ pub fn init(app: &AppHandle) {
         operation: AtomicBool::new(false),
         relaunching: AtomicBool::new(false),
         quitting_for_update: AtomicBool::new(false),
+        quit_requested: Mutex::new(None),
     });
 }
 
@@ -618,6 +621,60 @@ fn timing(app: &AppHandle, view: &UpdateView, phase: &'static str, outcome: &'st
         richdoctor_core::update_timing::record(
             &state.data_dir, now_millis(), attempt, phase, outcome, elapsed_ms, env!("CARGO_PKG_VERSION"),
         );
+    }
+}
+
+/// **HOW LONG EACH PART OF AN UPDATE'S QUIT TAKES** (the CEO's Mac, 2026-12-28: 14.9 s, and no
+/// record of what took it). One row a part in the update timing log, names and milliseconds only.
+/// An ordinary quit records nothing.
+pub struct QuitTimes {
+    app: AppHandle,
+    view: Option<UpdateView>,
+    requested: Instant,
+    last: Instant,
+}
+
+impl QuitTimes {
+    pub fn begin(app: &AppHandle) -> Self {
+        let now = Instant::now();
+        let state = app.try_state::<Updates>().filter(|s| s.quitting_for_update.load(Ordering::Acquire));
+        let times = QuitTimes {
+            app: app.clone(),
+            requested: state.as_ref()
+                .and_then(|s| *s.quit_requested.lock().unwrap_or_else(|e| e.into_inner()))
+                .unwrap_or(now),
+            view: state.map(|s| s.snapshot()),
+            last: now,
+        };
+        times.took("reached", now - times.requested);
+        times
+    }
+
+    /// The part that ends now, timed from the end of the one before it.
+    pub fn part(&mut self, name: &'static str) {
+        self.took(name, self.last.elapsed());
+        self.last = Instant::now();
+    }
+
+    /// A part timed by its caller, because it ran beside another one.
+    pub fn took(&self, name: &'static str, elapsed: Duration) {
+        if let Some(view) = &self.view {
+            timing(&self.app, view, richdoctor_core::update_timing::QUIT, name, elapsed.as_millis() as u64);
+        }
+    }
+
+    pub fn finish(mut self) {
+        self.part("runtime");
+        self.took("total", self.requested.elapsed());
+    }
+}
+
+/// A debug build's quit can be made slow (`RICHOS_TEST_SLOW_QUIT_MS`), so the test VM can picture
+/// what the window shows while the cleanup holds the main thread. No release build reads it.
+#[cfg(debug_assertions)]
+pub fn slow_quit_for_a_test() {
+    if let Some(ms) = std::env::var("RICHOS_TEST_SLOW_QUIT_MS").ok().and_then(|v| v.parse().ok()) {
+        std::thread::sleep(Duration::from_millis(ms));
     }
 }
 
@@ -1432,6 +1489,7 @@ async fn relaunch_if_clear(app: &AppHandle) {
         );
         // The app's own quit path: every lease settles and the clean-exit marker is written.
         timing(&app, &notice, "restart_notice", "quit_requested", notice.phase_started.elapsed().as_millis() as u64);
+        *app.state::<Updates>().quit_requested.lock().expect("update quit time") = Some(Instant::now());
         app.state::<Updates>().quitting_for_update.store(true, Ordering::Release);
         app.exit(0);
         // Still here: the quit was declined (registered work appeared in the last instant and
