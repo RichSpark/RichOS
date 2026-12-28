@@ -93,6 +93,13 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
     if name == "job_state" && args == json!({}) {
         return Ok(json!({"action":"job_state"}));
     }
+    if name == "finish" && args.get("stats").is_some() {
+        let stats = &args["stats"];
+        if stats.is_null() || serde_json::from_value::<[Option<u64>; 5]>(stats.clone()).is_ok() {
+            return Ok(json!({"action":"finish","stats":stats}));
+        }
+        return Err("Invalid session totals.".into());
+    }
     let definitions = tools();
     let def = definitions["tools"]
         .as_array()

@@ -485,6 +485,10 @@ pub async fn bug_report_write(app: AppHandle, answer: String, screen: bug::Scree
             prompt.push_str(&timings);
         }
         if post == bug::Post::Bug {
+            if let Some(summary) = crate::vision::computer::recent() {
+                prompt.push_str("\n\nLatest RichVision job in this app session (ms and tokens)\n");
+                prompt.push_str(&summary);
+            }
             if let Some(media) = crate::output_files::recent_media_diagnostics() {
                 prompt.push_str("\n\nRecent media moment playback outcomes:\n");
                 prompt.push_str(&media);

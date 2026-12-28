@@ -189,6 +189,32 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
     rx.recv().map_err(|_| ENDED)?
 }
 
+// One bounded sample for Bust a bug. No content or job ID is retained.
+static LAST: Mutex<Option<String>> = Mutex::new(None);
+pub(crate) fn recent() -> Option<String> {
+    LAST.lock().ok()?.clone()
+}
+struct Timing {
+    start: Instant,
+    state: &'static str,
+    steps: u32,
+    pauses: u32,
+    native_ms: u128,
+    approval_and_first_view_ms: Option<u128>,
+    totals: Value,
+}
+impl Drop for Timing {
+    fn drop(&mut self) {
+        let summary=format!("{} elapsed={} approval_and_first_view={} native_including_approvals={} steps={} pauses={} [api_ms,input,cache_write,cache_read,output]={}",
+            self.state,self.start.elapsed().as_millis(),json!(self.approval_and_first_view_ms),
+            self.native_ms,self.steps,self.pauses,self.totals);
+        eprintln!("[richvision] {summary}");
+        if let Ok(mut slot) = LAST.lock() {
+            *slot = Some(summary);
+        }
+    }
+}
+
 fn run(
     call: Call,
     calls: mpsc::Receiver<Call>,
@@ -198,6 +224,15 @@ fn run(
     seen: &Mutex<Option<String>>,
     live: impl Fn() -> bool,
 ) {
+    let mut timing = Timing {
+        start: Instant::now(),
+        state: "not_started",
+        steps: 0,
+        pauses: 0,
+        native_ms: 0,
+        approval_and_first_view_ms: None,
+        totals: Value::Null,
+    };
     let (Ok(company), Ok(task)) = (CString::new(company), CString::new(task)) else {
         return;
     };
@@ -222,6 +257,7 @@ fn run(
         return;
     }
     let native = Native(raw);
+    timing.state = "interrupted";
     let started = Instant::now();
     let active =
         || started.elapsed() < Duration::from_secs(900) && live() && unsafe { rv_live(native.0) };
@@ -253,10 +289,12 @@ fn run(
                 if grant.vision_question(notice).is_err() {
                     return;
                 }
+                timing.pauses += 1;
                 paused = Some((Instant::now(), question.is_some()));
             }
             if let Some((since, needs_answer)) = paused {
                 if since.elapsed() > Duration::from_secs(300) {
+                    timing.state = "timeout";
                     return;
                 }
                 if !needs_answer && unsafe { rv_resume(raw, false, false) } {
@@ -270,6 +308,7 @@ fn run(
                     break c;
                 }
                 if idle.elapsed() > Duration::from_secs(90) {
+                    timing.state = "timeout";
                     return;
                 }
             }
@@ -308,6 +347,12 @@ fn run(
             return;
         }
         if call.request["action"] == "finish" {
+            timing.totals = call.request["stats"].take();
+            timing.state = if timing.totals.is_array() {
+                "receipt"
+            } else {
+                "session_lost"
+            };
             let _sent = call
                 .reply
                 .send(Ok(json!([{"type":"text","text":"Control released."}])));
@@ -325,6 +370,11 @@ fn run(
         let result: Option<Value> = checked(&active, |check, data| {
             take(unsafe { rv_computer(native.0, request.as_ptr(), check, data) })
         });
+        timing.steps += 1;
+        timing.native_ms += step.elapsed().as_millis();
+        if initial && result.is_some() {
+            timing.approval_and_first_view_ms = Some(timing.start.elapsed().as_millis());
+        }
         eprintln!(
             "[richvision] {} {} ms",
             call.request["action"],
@@ -376,6 +426,22 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn support_receives_bounded_totals_without_job_content() {
+        drop(Timing {
+            start: Instant::now(),
+            state: "receipt",
+            steps: 5,
+            pauses: 2,
+            native_ms: 65,
+            approval_and_first_view_ms: Some(42),
+            totals: json!([null, 2, 3, 4, 5]),
+        });
+        let summary = recent().unwrap();
+        assert!(summary.contains("steps=5 pauses=2") && summary.ends_with("[null,2,3,4,5]"));
+        assert!(summary.len() < 512);
+        assert!(include_str!("../bug_report.rs").contains("vision::computer::recent()"));
+    }
     #[test]
     fn context_can_answer_a_question_but_cannot_override_takeover() {
         assert!(can_continue(true, true));
