@@ -1109,5 +1109,16 @@
     "previous_tag": "v1.3.17-nightly.20261226.184",
     "previous_source": "7c67fdf41436e28d695aa8c61fbf04e89a41f9c2",
     "entry": "- Changed nothing you would notice: this build carries behind-the-scenes work only"
+  },
+  "v1.4.0-nightly.20261228.188": {
+    "schema": 1,
+    "tag": "v1.4.0-nightly.20261228.188",
+    "version": "1.4.0-nightly.20261228.188",
+    "channel": "nightly",
+    "source_commit": "d426ca5399b1df91f497a7ac5813d938871c4327",
+    "build_commit": "8ab4ce139f675feb61eb7275e60378c597e29b64",
+    "previous_tag": "v1.4.0-nightly.20261226.185",
+    "previous_source": "8cb922a50beddf1c358dfeeb33c2f7b1f369eb90",
+    "entry": "- Added Show me: ask Rich where a RichOS setting is, press Show me and RichOS takes you there and points at it without changing it; on your phone Rich tells you where to find it on your Mac\n- Added RichVision for bar charts: ask Rich to put one figure from a chart in Safari or Chrome into a new TextEdit draft, press Choose chart and follow the steps; with your okay he moves your pointer over the bar, reads the figure and writes it into a new document he leaves unsaved\n- Added RichVision for forms: tell Rich which fields of a form in Safari or Chrome to fill in and with what, such as a phone number and an email address, then press Choose record and follow the steps; with your okay he fills in one to six ordinary text fields and never presses Save, though the page may save by itself; menus and checkboxes are not possible yet\n- Added a way to stop RichVision at any moment: press Stop or Esc; moving the mouse takes your pointer back\n- Added marks on a screenshot you send from your Mac: ask where a button or a clause is and Rich's answer shows your picture with the exact words marked\n- Added checking a contract against your calls: send a picture of a passage, ask whether it matches what you agreed and Rich answers with the words from the call, which you can play\n- Added Look at it on every picture you attach, to check it before you send, with a note that Send shares it with Anthropic\n- Changed RichGlance's icon to a new one with a viewfinder, in the menu bar, in RichOS and on the app itself\n- Changed onboarding: before you share any links, Rich tells you what his team reads, that the text goes to Anthropic and that your LinkedIn account stays unchanged\n- Changed what Rich does in onboarding when two sources disagree about you or your company: he shows you both versions in one question card\n- Fixed the List view in RichFiles staying empty further to the right in a full folder, which could hide the newest files on a crowded Desktop\n- Fixed an open RichFiles folder not showing new files, such as a download or a screenshot, until you pressed Refresh; files renamed or removed in other apps now update by themselves too\n- Fixed RichFiles keeping your Mac's processor busy while you were not using it when only a few tabs were open\n- Fixed the first answer in a new chat coming later than it should and sometimes staying hidden until it was finished\n- Fixed Rich and Stu saying they could not hear a video or recording in a chat you started before RichOS had finished setting up speech recognition"
   }
 }
