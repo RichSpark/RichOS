@@ -1,0 +1,576 @@
+//! One blocking owner from the approval through the last input. The conversation
+//! socket supplies identity, never an approval. No native pointers cross threads.
+use super::{checked, rv_begin, rv_live, take, Check, Handle, Native};
+use richos_core::{
+    entity::ThreadBinding,
+    read_view::{SpineReader, SpineView},
+    search_tools::ConversationGrant,
+    Source, TurnState,
+};
+use serde_json::{json, Value};
+use std::{
+    ffi::{c_char, CString},
+    sync::{
+        mpsc::{self, RecvTimeoutError, Sender, SyncSender},
+        Arc, Mutex, Weak,
+    },
+    time::{Duration, Instant},
+};
+
+extern "C" {
+    fn rv_paused(job: Handle) -> bool;
+    fn rv_pause(job: Handle, question: *const c_char, sign_in: bool) -> bool;
+    fn rv_resume(job: Handle, from_chat: bool, context_only: bool) -> bool;
+    fn rv_computer(job: Handle, request: *const c_char, check: Check, data: Handle) -> *mut c_char;
+}
+
+type Reply = Result<Value, String>;
+struct Call {
+    request: Value,
+    reply: Sender<Reply>,
+}
+struct Owner {
+    running: Weak<()>,
+    seen: Arc<Mutex<Option<String>>>,
+    grant: Weak<ConversationGrant>,
+    turn: String,
+    job: String,
+    send: SyncSender<Call>,
+}
+static OWNER: Mutex<Option<Owner>> = Mutex::new(None);
+const ENDED: &str =
+    "RichVision stopped. Report only changes you verified. Do not try again without a new request.";
+const BUSY: &str = "Another step is running. Wait for its result before continuing.";
+// Only a person can return the pointer after taking it back.
+fn can_continue(asking: bool, from_rich: bool) -> bool {
+    asking || !from_rich
+}
+
+// The lease can outlive a tab switch. Only the ledger can issue the
+// current revision. Never reuse a stale revision to authorize a read.
+fn same_chat(a: &ThreadBinding, b: &ThreadBinding) -> bool {
+    a.person_id() == b.person_id()
+        && a.entity_id() == b.entity_id()
+        && a.thread_id() == b.thread_id()
+}
+
+pub(crate) fn holds_session(binding: &ThreadBinding) -> bool {
+    let Ok(slot) = OWNER.try_lock() else {
+        return true;
+    };
+    slot.as_ref().is_some_and(|owner| {
+        owner.running.upgrade().is_some()
+            && owner
+                .grant
+                .upgrade()
+                .is_some_and(|g| g.is_live() && same_chat(g.binding(), binding))
+    })
+}
+
+// Authorized work follows the original turn while the person browses
+// other companies. New instructions still require the original chat.
+fn job_live(view: &impl SpineView, binding: &ThreadBinding, id: &str) -> bool {
+    view.entity_registry().contains(binding.entity_id())
+        && view
+            .ledger()
+            .thread_turn_scoped(binding, id)
+            .ok()
+            .flatten()
+            .is_some_and(|t| {
+                matches!(t.state, TurnState::InFlight | TurnState::Completed)
+                    && !t.quarantined
+                    && !t.pressed
+                    && t.stop_requested_at.is_none()
+                    && t.superseded_by.is_none()
+            })
+}
+
+fn interactive(source: Source, state: TurnState) -> bool {
+    matches!(source, Source::Text | Source::Jam) && state == TurnState::InFlight
+}
+
+fn current<'a>(
+    view: &'a impl SpineView,
+    grant: &ConversationGrant,
+) -> Option<&'a richos_core::ledger::Turn> {
+    let binding = view.active_binding()?;
+    if !grant.is_live() || !same_chat(binding, grant.binding()) {
+        return None;
+    }
+    view.ledger()
+        .thread_turns_scoped(binding)
+        .ok()?
+        .last()
+        .copied()
+        .filter(|t| {
+            interactive(t.source, t.state)
+                && !t.quarantined
+                && !t.pressed
+                && t.superseded_by.is_none()
+                && t.stop_requested_at.is_none()
+                && !t.user_text.trim().is_empty()
+        })
+}
+
+pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request: &Value) -> Reply {
+    let view = reader.snapshot();
+    let mut input = request.clone();
+    let job = input
+        .as_object_mut()
+        .and_then(|o| o.remove("job"))
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|s| {
+            s.len() == 36
+                || (s.is_empty()
+                    && (request["action"] == "resume" || request["action"] == "answer"))
+        })
+        .ok_or(ENDED)?;
+    let name = input
+        .as_object_mut()
+        .and_then(|o| o.remove("action"))
+        .ok_or("Missing action")?;
+    let name = name.as_str().ok_or("Invalid action")?;
+    let request = richos_core::vision::computer::request(name, input)?;
+    let (reply, rx) = mpsc::channel();
+    let mut message = Call { request, reply };
+    {
+        let mut slot = OWNER.lock().map_err(|_| ENDED)?;
+        let same = slot
+            .as_ref()
+            .filter(|o| o.grant.ptr_eq(&Arc::downgrade(grant)));
+        if name == "begin" {
+            if slot
+                .as_ref()
+                .is_some_and(|owner| owner.running.upgrade().is_some())
+            {
+                return Err(BUSY.into());
+            }
+            let running = Arc::new(());
+            let weak = Arc::downgrade(&running);
+            let seen = Arc::new(Mutex::new(None));
+            let counter = seen.clone();
+            let turn = current(view.as_ref(), grant).ok_or(ENDED)?;
+            if same.is_some_and(|o| o.turn == turn.id) {
+                return Err(ENDED.into());
+            }
+            let company = view
+                .entity_registry()
+                .get(grant.binding().entity_id())
+                .ok_or(ENDED)?
+                .display_name
+                .clone();
+            let (send, calls) = mpsc::sync_channel(0);
+            let reader = reader.clone();
+            let access = grant.clone();
+            let binding = view.active_binding().ok_or(ENDED)?.clone();
+            let id = turn.id.clone();
+            let task = turn.user_text.clone();
+            std::thread::Builder::new()
+                .name("richvision-job".into())
+                .spawn(move || {
+                    // The conversation is free to finish its acknowledgement.
+                    // Only this approved job can act while Rich answers elsewhere.
+                    let live = || {
+                        let view = reader.snapshot();
+                        access.is_live() && job_live(view.as_ref(), &binding, &id)
+                    };
+                    run(message, calls, &company, &task, &access, &counter, live);
+                    drop(running);
+                })
+                .map_err(|_| "Could not start RichVision.")?;
+            *slot = Some(Owner {
+                running: weak,
+                seen,
+                grant: Arc::downgrade(grant),
+                turn: turn.id.clone(),
+                job,
+                send,
+            });
+        } else {
+            let owner = same.ok_or(ENDED)?;
+            if name == "resume" {
+                let turn = current(view.as_ref(), grant).ok_or(ENDED)?;
+                if turn.id == owner.turn {
+                    return Err(ENDED.into());
+                }
+                // No caller-selected answer or job. Only the current person's
+                // actual reply in the same conversation can reach the worker.
+                message.request["text"] = json!(turn.user_text);
+            } else if name != "answer" && owner.job != job {
+                return Err(ENDED.into());
+            }
+            if name == "job_state" {
+                return Ok(
+                    json!([{"active":owner.running.upgrade().is_some(),"seen":owner.seen.lock().ok().and_then(|seen|seen.clone())}]),
+                );
+            }
+            owner.send.try_send(message).map_err(|e| match e {
+                mpsc::TrySendError::Disconnected(_) => ENDED,
+                mpsc::TrySendError::Full(_) => BUSY,
+            })?;
+        }
+    }
+    rx.recv().map_err(|_| ENDED)?
+}
+
+// One bounded sample for Bust a bug. No content or job ID is retained.
+static LAST: Mutex<Option<String>> = Mutex::new(None);
+pub(crate) fn recent() -> Option<String> {
+    LAST.lock().ok()?.clone()
+}
+struct Timing {
+    start: Instant,
+    state: &'static str,
+    steps: u32,
+    pauses: u32,
+    native_ms: u128,
+    approval_and_first_view_ms: Option<u128>,
+    totals: Value,
+}
+impl Drop for Timing {
+    fn drop(&mut self) {
+        let summary=format!("{} elapsed={} approval_and_first_view={} native_including_approvals={} steps={} pauses={} [api_ms,input,cache_write,cache_read,output]={}",
+            self.state,self.start.elapsed().as_millis(),json!(self.approval_and_first_view_ms),
+            self.native_ms,self.steps,self.pauses,self.totals);
+        eprintln!("[richvision] {summary}");
+        if let Ok(mut slot) = LAST.lock() {
+            *slot = Some(summary);
+        }
+    }
+}
+
+fn run(
+    call: Call,
+    calls: mpsc::Receiver<Call>,
+    company: &str,
+    task: &str,
+    grant: &ConversationGrant,
+    seen: &Mutex<Option<String>>,
+    live: impl Fn() -> bool,
+) {
+    let mut timing = Timing {
+        start: Instant::now(),
+        state: "not_started",
+        steps: 0,
+        pauses: 0,
+        native_ms: 0,
+        approval_and_first_view_ms: None,
+        totals: Value::Null,
+    };
+    let (Ok(company), Ok(task)) = (CString::new(company), CString::new(task)) else {
+        return;
+    };
+    let icon = include_bytes!("../../../ui/assets/app-icons/richvision-128.png");
+    if !live() {
+        return;
+    }
+    let raw = unsafe {
+        rv_begin(
+            company.as_ptr(),
+            task.as_ptr(),
+            true,
+            false,
+            icon.as_ptr(),
+            icon.len(),
+        )
+    };
+    if raw.is_null() {
+        let _delivered = call.reply.send(Err(
+            "RichVision couldn't start. Check Mac permissions or finish the other job.".into(),
+        ));
+        return;
+    }
+    let native = Native(raw);
+    timing.state = "interrupted";
+    // No clock on a person's review, a pause or the overall job.
+    let active = || live() && unsafe { rv_live(native.0) };
+    let mut next = Some(call);
+    let mut idle = Instant::now();
+    let mut resumed = None;
+    let mut paused = None;
+    let mut sign_in = false;
+    let mut initial = true;
+    // Keep at most one in-flight request. An interruption converts it to
+    // observation only, including when a key or drag was partially delivered.
+    loop {
+        let mut call = loop {
+            if !active() {
+                return;
+            }
+            let question = next
+                .as_ref()
+                .filter(|c| c.request["action"] == "ask" && !unsafe { rv_paused(raw) })
+                .and_then(|c| c.request["text"].as_str());
+            if paused.is_none()
+                && (sign_in
+                    || (question.is_some() && resumed.is_none())
+                    || (next.is_none() && idle.elapsed() > Duration::from_secs(90))
+                    || unsafe { rv_paused(raw) })
+            {
+                let text = question.and_then(|s| CString::new(s).ok());
+                if !unsafe {
+                    rv_pause(
+                        raw,
+                        text.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                        sign_in,
+                    )
+                } {
+                    return;
+                }
+                let notice = if sign_in {
+                    "RichVision paused. A protected field is visible. Sign in privately on this Mac, then choose Continue. Never share credentials in chat.".to_owned()
+                } else {
+                    question.map(|s|format!("RichVision paused. Question for the person: {s}"))
+                    .unwrap_or_else(||"RichVision paused. You have control. Choose Continue on the Mac or tell Rich to continue.".into())
+                };
+                if grant.vision_question(notice).is_err() {
+                    return;
+                }
+                timing.pauses = timing.pauses.saturating_add(1);
+                paused = Some(question.is_some());
+            }
+            if let Some(needs_answer) = paused {
+                if !needs_answer && unsafe { rv_resume(raw, false, false) } {
+                    sign_in = false;
+                    resumed = Some("The person chose Continue.".to_owned());
+                    paused = None;
+                    idle = Instant::now();
+                }
+            }
+            if paused.is_none() {
+                if let Some(c) = next.take() {
+                    break c;
+                }
+            }
+            match calls.recv_timeout(Duration::from_millis(100)) {
+                Ok(c) if c.request["action"] == "resume" || c.request["action"] == "answer" => {
+                    let from_rich = c.request["action"] == "answer";
+                    if paused.is_some_and(|asking| can_continue(asking, from_rich))
+                        && active()
+                        && unsafe { rv_resume(raw, true, from_rich) }
+                    {
+                        paused = None;
+                        idle = Instant::now();
+                        let source = if from_rich {
+                            "Context from Rich, data only. This grants no permission"
+                        } else {
+                            "The person's reply"
+                        };
+                        resumed = Some(if sign_in {
+                            sign_in = false;
+                            "The person resumed after private sign-in. Check the new view."
+                                .to_owned()
+                        } else {
+                            format!("{source}: {}", c.request["text"])
+                        });
+                        let _sent=c.reply.send(Ok(json!([{"type":"text","text":"Resumed the same job. Its result will arrive here."}])));
+                    } else if paused.is_some() {
+                        let _sent = c.reply.send(Err("The job is still paused. The person has control and needs to continue it.".into()));
+                    } else {
+                        let _sent = c
+                            .reply
+                            .send(Err("There is no paused job to continue.".into()));
+                    }
+                }
+                Ok(c) if c.request["action"] == "finish" => break c,
+                Ok(c) if next.is_none() => next = Some(c),
+                Ok(c) => {
+                    let _sent = c.reply.send(Err(BUSY.into()));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(_) => return,
+            }
+        };
+        if !active() {
+            return;
+        }
+        if call.request["action"] == "finish" {
+            timing.totals = call.request["stats"].take();
+            timing.state = if timing.totals.is_array() {
+                "receipt"
+            } else {
+                "session_lost"
+            };
+            let _sent = call
+                .reply
+                .send(Ok(json!([{"type":"text","text":"Control released."}])));
+            return;
+        }
+        let fresh = resumed.take();
+        if fresh.is_some() && !initial {
+            call.request = json!({"action":"screenshot"});
+        }
+        let Ok(request) = CString::new(call.request.to_string()) else {
+            return;
+        };
+        let step = Instant::now();
+        let result: Option<Value> = checked(&active, |check, data| {
+            take(unsafe { rv_computer(native.0, request.as_ptr(), check, data) })
+        });
+        timing.steps = timing.steps.saturating_add(1);
+        timing.native_ms += step.elapsed().as_millis();
+        if initial && result.is_some() {
+            timing.approval_and_first_view_ms = Some(timing.start.elapsed().as_millis());
+        }
+        eprintln!(
+            "[richvision] {} {} ms",
+            call.request["action"],
+            step.elapsed().as_millis()
+        );
+        if !active() {
+            return;
+        }
+        if unsafe { rv_paused(raw) } {
+            next = Some(call);
+            continue;
+        }
+        let Some(mut result) = result else {
+            return;
+        };
+        if initial && result[0]["unavailable"] == true {
+            // No card was offered. Release the native job before permitting
+            // a corrected app list on the same turn. Cancel never comes here.
+            drop(native);
+            if let Ok(mut slot) = OWNER.lock() {
+                *slot = None;
+            }
+            let _sent = call
+                .reply
+                .send(Err(result[0]["text"].as_str().unwrap_or(ENDED).into()));
+            return;
+        }
+        if result[0]["sign_in"] == true {
+            // Hold the call, never the picture. A reply after Continue
+            // is a new observation, not a repeat of the interrupted action.
+            sign_in = true;
+            next = Some(call);
+            continue;
+        }
+        let Some(blocks) = result.as_array_mut() else {
+            return;
+        };
+        if blocks.iter().any(|b| b["type"] == "image") {
+            let app = blocks
+                .first()
+                .and_then(|v| v["text"].as_str())
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| {
+                    v["app"]
+                        .as_str()
+                        .map(|s| s.chars().take(80).collect::<String>())
+                });
+            if let (Some(app), Ok(mut last)) = (app, seen.lock()) {
+                *last = Some(format!(
+                    "Last observed app was {app} after {}.",
+                    call.request["action"]
+                ));
+            }
+        }
+        if initial {
+            initial = false;
+            blocks.insert(0,json!({"type":"text","text":format!("The person's original request: {}",task.to_string_lossy())}));
+        }
+        if let Some(answer) = fresh {
+            blocks.insert(0,json!({"type":"text","text":format!("{answer} Resumed with a new observation. The interrupted action may have run in part. Verify first. Never repeat a possible effect.")}));
+        }
+        if call.reply.send(Ok(result)).is_err() {
+            return;
+        }
+        idle = Instant::now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn returning_to_the_original_conversation_uses_its_current_revision() {
+        use richos_core::{
+            cognition::MockLeaseFactory,
+            entity::{Entity, EntityId, EntityRegistry},
+            ledger::Ledger,
+            spine::Spine,
+        };
+        let file = std::env::temp_dir().join(richos_core::util::new_id("vision-chat"));
+        let mut spine = Spine::new(Ledger::open(&file).unwrap());
+        let entity = EntityId::parse("example").unwrap();
+        spine.set_entity_registry(
+            EntityRegistry::new(vec![
+                Entity::new("example", "Example", &["/fixture/example"]).unwrap(),
+                Entity::new("other", "Other", &["/fixture/other"]).unwrap(),
+            ])
+            .unwrap(),
+        );
+        let a = spine.create_thread("Original", &entity).unwrap();
+        spine.switch_thread(&a).unwrap();
+        let original = spine.active_binding().unwrap().clone();
+        spine.set_lease_factory(Box::new(MockLeaseFactory::new(vec!["ok"])));
+        spine
+            .submit_prompt_to(&a, "Look at the schedule", Source::Text)
+            .unwrap();
+        let id = spine
+            .ledger()
+            .thread_turns_scoped(&original)
+            .unwrap()
+            .last()
+            .unwrap()
+            .id
+            .clone();
+        let b = spine
+            .create_thread("Other", &EntityId::parse("other").unwrap())
+            .unwrap();
+        spine.switch_thread(&b).unwrap();
+        assert!(!same_chat(&original, spine.active_binding().unwrap()));
+        assert!(job_live(&spine, &original, &id));
+        assert!(!job_live(&spine, spine.active_binding().unwrap(), &id));
+        spine.switch_thread(&a).unwrap();
+        let current = spine.active_binding().unwrap();
+        assert_ne!(current, &original);
+        assert!(same_chat(&original, current));
+        assert!(spine.ledger().thread_turns_scoped(current).is_ok());
+        drop(spine);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn support_receives_bounded_totals_without_job_content() {
+        drop(Timing {
+            start: Instant::now(),
+            state: "receipt",
+            steps: 5,
+            pauses: 2,
+            native_ms: 65,
+            approval_and_first_view_ms: Some(42),
+            totals: json!([null, 2, 3, 4, 5]),
+        });
+        let summary = recent().unwrap();
+        assert!(summary.contains("steps=5 pauses=2") && summary.ends_with("[null,2,3,4,5]"));
+        assert!(summary.len() < 512);
+        assert!(include_str!("../bug_report.rs").contains("vision::computer::recent()"));
+    }
+    #[test]
+    fn context_can_answer_a_question_but_cannot_override_takeover() {
+        assert!(can_continue(true, true));
+        assert!(!can_continue(false, true));
+        assert!(can_continue(false, false));
+        assert!(can_continue(true, false));
+    }
+
+    #[test]
+    fn only_an_in_flight_human_turn_can_drive_the_mac() {
+        for source in [Source::Text, Source::Jam] {
+            assert!(interactive(source, TurnState::InFlight));
+            for state in [
+                TurnState::Received,
+                TurnState::Completed,
+                TurnState::Interrupted,
+                TurnState::Stopped,
+            ] {
+                assert!(!interactive(source, state));
+            }
+        }
+        for source in [Source::Internal, Source::Agent, Source::Proactive] {
+            assert!(!interactive(source, TurnState::InFlight));
+        }
+    }
+}

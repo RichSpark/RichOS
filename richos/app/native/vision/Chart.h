@@ -1,6 +1,8 @@
 #import "Control.h"
 #import "Page.h"
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+SCShareableContent *rvSources(void) API_AVAILABLE(macos(14.0));
+NSBitmapImageRep *rvCapture(SCContentFilter *, CGRect, BOOL) API_AVAILABLE(macos(14.0));
 
 // Geometry is in global Quartz points. One image pixel per point, even
 // on Retina. Require a single display and reject any scale or frame change.

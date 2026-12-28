@@ -1,0 +1,747 @@
+#import "Computer.h"
+#import <ApplicationServices/ApplicationServices.h>
+#import <unistd.h>
+
+// Only the approved foreground window is sampled. No desktop, clipboard,
+// browser debugging port, provider credential or second model connection.
+static id attr(id item, CFStringRef key) {
+    CFTypeRef value = NULL;
+    if (!item || AXUIElementCopyAttributeValue((__bridge AXUIElementRef)item,key,&value)) return nil;
+    return CFBridgingRelease(value);
+}
+
+static CGRect frameOf(id item) {
+    id p = attr(item,kAXPositionAttribute), s = attr(item,kAXSizeAttribute);
+    CGRect box = CGRectZero;
+    if (p && s && CFGetTypeID((__bridge CFTypeRef)p)==AXValueGetTypeID() &&
+        CFGetTypeID((__bridge CFTypeRef)s)==AXValueGetTypeID() &&
+        AXValueGetValue((__bridge AXValueRef)p,kAXValueCGPointType,&box.origin) &&
+        AXValueGetValue((__bridge AXValueRef)s,kAXValueCGSizeType,&box.size)) return box;
+    return CGRectZero;
+}
+
+static BOOL secure(id item) {
+    return [attr(item,kAXSubroleAttribute) isEqual:@"AXSecureTextField"] ||
+        [attr(item,CFSTR("AXProtectedContent")) boolValue];
+}
+
+static id activeWindow(id app) {
+    id window=attr(app,kAXFocusedWindowAttribute);
+    if (window && !CGRectIsEmpty(frameOf(window)) && ![attr(window,kAXRoleAttribute) isEqual:@"AXMenu"]) return window;
+    return attr(app,kAXMainWindowAttribute);
+}
+
+static BOOL allowedURL(NSURL *url) {
+    return [url.scheme.lowercaseString isEqual:@"https"] && url.host.length &&
+        !url.user && !url.password && (!url.port || url.port.integerValue==443);
+}
+
+static NSArray *note(NSString *text) {
+    return @[@{@"type":@"text",@"text":text}];
+}
+
+static NSString *jsonText(id object) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
+    return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+}
+
+static NSURL *findApplication(NSString *name) {
+    if (!name.length || name.length>128 || [name hasPrefix:@"."] ||
+        [name rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/:\\"]].location!=NSNotFound ||
+        [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound) return nil;
+    NSWorkspace *ws = NSWorkspace.sharedWorkspace;
+    if ([name caseInsensitiveCompare:@"Default browser"]==NSOrderedSame)
+        return [ws URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]];
+    NSString *key=name.lowercaseString;
+    if ([key isEqual:@"finder"]) return [ws URLForApplicationWithBundleIdentifier:@"com.apple.finder"];
+    NSString *alias=@{@"chrome":@"Google Chrome",@"vs code":@"Visual Studio Code",@"zoom":@"zoom.us",
+        @"word":@"Microsoft Word",@"excel":@"Microsoft Excel",@"powerpoint":@"Microsoft PowerPoint",
+        @"outlook":@"Microsoft Outlook",@"teams":@"Microsoft Teams"}[key];
+    NSString *full=alias ?: name;
+    NSArray *roots=@[@"/System/Applications",@"/Applications",@"/System/Applications/Utilities",
+                     [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]];
+    NSFileManager *files=NSFileManager.defaultManager;
+    for (NSString *base in roots) {
+        NSString *path=[[base stringByAppendingPathComponent:full] stringByAppendingPathExtension:@"app"];
+        if ([files fileExistsAtPath:path]) return [NSURL fileURLWithPath:path isDirectory:YES];
+    }
+    // Prefer an exact name. A fragment must identify just one app.
+    NSMutableSet *exact=[NSMutableSet set], *words=[NSMutableSet set], *partial=[NSMutableSet set];
+    for (NSString *base in roots) {
+        for (NSString *file in [files contentsOfDirectoryAtPath:base error:nil]) {
+            if (![file.pathExtension isEqual:@"app"] || [file hasPrefix:@"."]) continue;
+            NSURL *url=[NSURL fileURLWithPath:[base stringByAppendingPathComponent:file] isDirectory:YES];
+            NSBundle *app=[NSBundle bundleWithURL:url];
+            if (!app.bundleIdentifier) continue;
+            for (NSString *label in @[file.stringByDeletingPathExtension,
+                   [app objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"",
+                   [app objectForInfoDictionaryKey:@"CFBundleName"] ?: @""]) {
+                if (![label isKindOfClass:NSString.class]) continue;
+                if ([label caseInsensitiveCompare:name]==NSOrderedSame) [exact addObject:url];
+                else if ([[label.lowercaseString componentsSeparatedByCharactersInSet:
+                           NSCharacterSet.alphanumericCharacterSet.invertedSet] containsObject:key]) [words addObject:url];
+                else if (!alias && key.length>=3 && [label localizedCaseInsensitiveContainsString:name]) [partial addObject:url];
+            }
+        }
+    }
+    NSSet *matches=exact.count ? exact : (words.count ? words : partial);
+    return matches.count==1 ? matches.anyObject : nil;
+}
+
+static BOOL chatApp(NSString *bundle) {
+    return [@[@"com.apple.mobilesms",@"com.apple.ichat",@"com.tinyspeck.slackmacgap",
+           @"net.whatsapp.whatsapp",@"net.whatsapp.whatsappsmb",@"com.microsoft.teams",
+           @"com.microsoft.teams2",@"ru.keepcoder.telegram",@"com.tdesktop.telegram",
+           @"us.zoom.xos",@"org.whispersystems.signal-desktop",@"com.hnc.discord",@"com.discord.discord",
+           @"com.facebook.archon",@"com.facebook.archon.developerid"]
+            containsObject:bundle.lowercaseString];
+}
+
+static BOOL prohibited(NSString *bundle) {
+    if (!bundle.length || [bundle isEqual:NSBundle.mainBundle.bundleIdentifier]) return YES;
+    return [@[@"com.apple.Terminal",@"com.googlecode.iterm2",@"com.apple.ScriptEditor2",
+            @"com.apple.Automator",@"com.apple.shortcuts",@"com.apple.systempreferences",
+            @"com.apple.Passwords",@"com.apple.keychainaccess",@"com.agilebits.onepassword7",
+            @"com.1password.1password",@"com.bitwarden.desktop",@"com.apple.SecurityAgent"] containsObject:bundle];
+}
+
+// Inspect visible labels only. The screenshot remains authoritative when controls are absent.
+static NSArray *labels(id root, CGRect region, double scale) {
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:root], *out = [NSMutableArray array];
+    double until = NSProcessInfo.processInfo.systemUptime + .25;
+    for (int i=0; stack.count && i<500 && out.count<64 && NSProcessInfo.processInfo.systemUptime<until; i++) {
+        id el = stack.lastObject;
+        [stack removeLastObject];
+        NSString *role = attr(el,kAXRoleAttribute);
+        if (!role || [role isEqual:@"AXToolbar"] || [role isEqual:@"AXMenuBar"]) continue;
+        CGRect rect = frameOf(el);
+        if (!CGRectIsEmpty(rect) && !CGRectIntersectsRect(rect,region)) continue;
+        if (secure(el)) return nil;
+        if ([@[@"AXButton",@"AXLink",@"AXStaticText",@"AXTextField",@"AXTextArea",@"AXCheckBox",
+               @"AXRadioButton",@"AXPopUpButton"] containsObject:role] && CGRectContainsRect(region,rect)) {
+            id text = attr(el,kAXTitleAttribute) ?: attr(el,kAXDescriptionAttribute);
+            if (![text isKindOfClass:NSString.class] || ![text length]) text = attr(el,kAXValueAttribute);
+            if ([text isKindOfClass:NSString.class] && [text length]) {
+                [out addObject:@[role,@(lround((CGRectGetMidX(rect)-region.origin.x)*scale)),
+                    @(lround((CGRectGetMidY(rect)-region.origin.y)*scale)),
+                    [text substringToIndex:MIN((NSUInteger)180,[text length])]]];
+            }
+        }
+        NSArray *children = attr(el,kAXChildrenAttribute);
+        for (id child in children.reverseObjectEnumerator) {
+            if (stack.count>=500) break;
+            [stack addObject:child];
+        }
+    }
+    return out;
+}
+
+// A committed address can be a link, button or static label. Search
+// independently of the short hint list. Exclude unrelated inbox rows
+// and dialogs. Require the same visible element after the decision.
+static id destination(id window, CGRect region, NSString *target, CGPoint point, BOOL mail) {
+    NSMutableArray *stack=[NSMutableArray arrayWithObject:window];
+    double end=NSProcessInfo.processInfo.systemUptime+1.;
+    for (int i=0;stack.count && i<1500 && NSProcessInfo.processInfo.systemUptime<end;i++) {
+        id item=stack.lastObject;
+        [stack removeLastObject];
+        NSString *role=attr(item,kAXRoleAttribute);
+        if (!role || [role isEqual:@"AXToolbar"] || [role isEqual:@"AXMenuBar"]) continue;
+        CGRect frame=frameOf(item);
+        if (!CGRectIsEmpty(frame) && !CGRectIntersectsRect(region,frame)) continue;
+        if (secure(item)) return nil;
+        if (!CGRectIsEmpty(frame)) {
+            if (!CGRectContainsPoint(frame,point) &&
+                ([role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"] ||
+                 (mail && [role isEqual:@"AXRow"]))) continue;
+            if (CGRectContainsRect(region,frame) &&
+                ([target isEqual:attr(item,kAXValueAttribute)] ||
+                 [target isEqual:attr(item,kAXTitleAttribute)] ||
+                 [target isEqual:attr(item,kAXDescriptionAttribute)])) return item;
+        }
+        for (id child in attr(item,kAXChildrenAttribute)) {
+            if (stack.count>=1500) break;
+            [stack addObject:child];
+        }
+    }
+    return nil;
+}
+
+@implementation RVComputer {
+    NSDictionary<NSString *, NSURL *> *_apps;
+    NSSet<NSNumber *> *_visible;
+    NSArray<SCWindow *> *_otherWindows;
+    NSRunningApplication *_owner;
+    id _app, _window, _focus;
+    BOOL _web;
+    CGRect _box, _region;
+    CGWindowID _windowID;
+    NSUInteger _frame;
+    double _scale;
+    RVControl *_control;
+    id _activity;
+    NSInteger _copied;
+    NSMutableArray<NSDictionary *> *_remaining;
+    NSArray *_controls;
+    pid_t _effectApp;
+    NSString *_recipientRole;
+    CGRect _recipientArea;
+    NSString *_kind;
+    NSBitmapImageRep *_image;
+    BOOL _covered, _protected;
+    NSString *_unavailable;
+}
+
+- (void)dealloc {
+    if (_activity) [NSProcessInfo.processInfo endActivity:_activity];
+}
+
+- (void)pause {
+    if (_activity) [NSProcessInfo.processInfo endActivity:_activity];
+    _activity=nil;
+    _image=nil;
+    _controls=nil;
+    _remaining=nil;
+    _copied=0;
+    _frame++;
+}
+- (void)keepAwake {
+    if (!_activity) _activity=[NSProcessInfo.processInfo beginActivityWithOptions:
+        NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled reason:@"RichVision is using the Mac"];
+}
+
+- (BOOL)approve:(NSDictionary *)request panel:(RVPanel *)panel task:(NSString *)task current:(BOOL (^)(void))current {
+    BOOL extra=_apps!=nil;
+    NSMutableDictionary *apps = extra ? _apps.mutableCopy : [NSMutableDictionary dictionary];
+    NSMutableArray *display = [NSMutableArray array];
+    for (NSString *name in request[@"apps"]) {
+        NSURL *url = findApplication(name).URLByResolvingSymlinksInPath;
+        if (!url || prohibited([NSBundle bundleWithURL:url].bundleIdentifier)) {
+            _unavailable=name;
+            return NO;
+        }
+        apps[name]=url;
+        [display addObject:url.lastPathComponent.stringByDeletingPathExtension];
+    }
+    _control=panel.control;
+    if (![_control prepareComputer]) return NO;
+    // Enumerating windows alone does not prompt on macOS 15. Exercise
+    // the capture path on RichOS itself before the user hands over input.
+    // Neither another app's pixels nor a model response are needed here.
+    if (!extra) {
+        for (SCWindow *window in rvSources().windows) {
+            if (window.owningApplication.processID!=getpid() || window.windowLayer!=0) continue;
+            SCContentFilter *own=[[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+            (void)rvCapture(own,CGRectMake(0,0,2,2),YES);
+            break;
+        }
+    }
+    RVCard *card=panel.content;
+    card.kicker=nil;
+    BOOL explain=![NSUserDefaults.standardUserDefaults boolForKey:@"RichVisionDisclosureShown"];
+    card.rows=@[@[@"Company",card.company],@[@"Your request",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
+        @[@"Goes to",explain ? @"Anthropic · pictures and text from windows, tabs and menus in these apps. The written result stays in chat. Edits may autosave." : @"Anthropic · pictures and text from these apps"]];
+    card.foot=@"I can read, type and save. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
+    panel.authorizing=extra;
+    NSInteger reply=[panel ask:(extra ? @"Let Rich use this app too?" : @"Let Rich use your Mac for this job?") text:@"Use the Mac again to take over."
+        preview:nil buttons:@[@"Allow once",@"Cancel"] while:current];
+    panel.authorizing=NO;
+    if (reply!=1 || !current() || ![_control beginComputer]) return NO;
+    if (explain) [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"RichVisionDisclosureShown"];
+    [self keepAwake];
+    _apps=apps.copy;
+    // Launching an application can resize the Dock. Each action already
+    // rechecks the frame, geometry and recipient, including after a move.
+    card.rows=nil;
+    card.foot=nil;
+    [panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+    return YES;
+}
+
+// Approve an explicit ordered list once. Each verified target consumes
+// the next item before dispatch. A change cannot spend a different item.
+- (BOOL)confirm:(NSArray<NSDictionary *> *)effects kind:(NSString *)kind
+          panel:(RVPanel *)panel current:(BOOL (^)(void))current {
+    // The draft or order is the preview. The button alone cannot tell a
+    // person what will be sent. Include the details as accessible text.
+    NSData *preview=[_image representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor:@.8}];
+    if (!preview || ![_control pauseForApproval]) return NO;
+    RVCard *card=panel.content;
+    BOOL batch=effects.count>1;
+    NSDictionary *choices=@{
+        @"mail":@[batch ? @"Send these emails?" : @"Send this email?",@"Send"],
+        @"send":@[batch ? @"Send these items?" : @"Send this item?",@"Send"],
+        @"pay":@[batch ? @"Make these payments?" : @"Make this payment?",@"Pay"],
+        @"buy":@[batch ? @"Place these orders?" : @"Place this order?",@"Buy"],
+        @"delete":@[batch ? @"Delete these items permanently?" : @"Delete this permanently?",@"Delete"]
+    };
+    NSArray *choice=choices[kind] ?: @[batch ? @"Allow these actions?" : @"Allow this action?",@"Allow once"];
+    NSMutableArray *rows=[NSMutableArray arrayWithObjects:@[@"Company",card.company],
+        @[@"App",_owner.localizedName ?: @""],nil];
+    for (NSDictionary *effect in effects)
+        [rows addObject:@[[kind isEqual:@"mail"] ? @"Email" : @"Action",
+            [NSString stringWithFormat:@"%@\n%@",effect[@"target"],effect[@"details"]]]];
+    card.rows=rows;
+    card.foot=batch ? @"This approves all listed actions. Rich checks each one before acting." : @"Cancel skips this action.";
+    panel.authorizing=YES;
+    NSInteger reply=[panel ask:choice[0] text:@"" preview:preview buttons:@[choice[1],@"Cancel"] while:current];
+    panel.authorizing=NO;
+    if (reply!=1 || !current() || ![_control beginComputer]) return NO;
+    card.rows=nil;
+    card.foot=nil;
+    [panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+    return YES;
+}
+
+- (BOOL)open:(NSString *)target current:(BOOL (^)(void))current {
+    NSURL *application = _apps[target], *page=nil;
+    if (!application) {
+        page=[NSURL URLWithString:target];
+        if (!allowedURL(page)) return NO;
+        for (NSString *key in _apps) {
+            NSURL *url=_apps[key];
+            if ([_owner.bundleURL.URLByResolvingSymlinksInPath isEqual:url] && _web) { application=url; break; }
+            if ([[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:page] isEqual:url]) application=url;
+        }
+    }
+    if (!application || !current()) return NO;
+    dispatch_semaphore_t ready=dispatch_semaphore_create(0);
+    __block NSRunningApplication *launched=nil;
+    void (^completed)(NSRunningApplication *,NSError *)=^(NSRunningApplication *app,NSError *error){
+        if (!error) launched=app;
+        dispatch_semaphore_signal(ready);
+    };
+    BOOL cold=![[NSRunningApplication runningApplicationsWithBundleIdentifier:
+        [NSBundle bundleWithURL:application].bundleIdentifier] count];
+    NSWorkspaceOpenConfiguration *options=NSWorkspaceOpenConfiguration.configuration;
+    options.activates=YES;
+    if (page) [NSWorkspace.sharedWorkspace openURLs:@[page] withApplicationAtURL:application configuration:options completionHandler:completed];
+    else [NSWorkspace.sharedWorkspace openApplicationAtURL:application configuration:options completionHandler:completed];
+    // A successful launch only hands us a process. On first use, the
+    // window can arrive much later. Wait locally, never reopen or send keys
+    // while the process starts. A running app can have no document at all.
+    double start=NSProcessInfo.processInfo.systemUptime;
+    while (dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC)))
+        if (!current() || NSProcessInfo.processInfo.systemUptime-start>30) return NO;
+    if (!launched || !current()) return NO;
+    if (page) return YES;
+    id targetApp=CFBridgingRelease(AXUIElementCreateApplication(launched.processIdentifier));
+    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)targetApp,.2);
+    while (current() && !launched.terminated) {
+        if (launched.active && activeWindow(targetApp)) return YES;
+        if (NSProcessInfo.processInfo.systemUptime-start>(!cold && launched.finishedLaunching ? 2. : 30.)) break;
+        usleep(100000);
+    }
+    return current() && !launched.terminated;
+}
+
+- (BOOL)sameWindow {
+    if (!_owner.active || _owner.terminated || ![_window isEqual:activeWindow(_app)] ||
+        !CGRectEqualToRect(_box,frameOf(_window)) || secure(attr(_app,kAXFocusedUIElementAttribute))) return NO;
+    return YES;
+}
+
+// Use a window filter even on a shared screen. A menu or sheet can be a
+// separate surface. Include only surfaces from the approved front process.
+- (NSBitmapImageRep *)capture {
+    if (![self sameWindow]) return nil;
+    SCShareableContent *sources=rvSources();
+    SCWindow *main=nil;
+    NSMutableArray *windows=[NSMutableArray array];
+    NSMutableSet *ids=[NSMutableSet set];
+    for (SCWindow *w in sources.windows) {
+        if (w.owningApplication.processID!=_owner.processIdentifier || !CGRectIntersectsRect(w.frame,_box)) continue;
+        if (!main && CGRectEqualToRect(w.frame,_box) && (!_windowID || _windowID==w.windowID)) main=w;
+        else if (w.windowLayer<=0) continue;
+        [windows addObject:w];
+        [ids addObject:@(w.windowID)];
+    }
+    if (!main || (_windowID && ![ids isEqual:_visible])) return nil;
+    // List only same-process, on-screen document windows. No image of
+    // another window is taken until it has become the user's front window.
+    if (!_windowID) {
+        NSMutableArray *others=[NSMutableArray array];
+        for (SCWindow *w in sources.windows) {
+            if (w.owningApplication.processID!=_owner.processIdentifier || w.windowLayer!=0 ||
+                !w.isOnScreen || w.windowID==main.windowID || !w.title.length) continue;
+            [others addObject:w];
+            if (others.count==64) break;
+        }
+        _otherWindows=others.copy;
+    }
+    _windowID=main.windowID;
+    _visible=ids.copy;
+    if (windows.count==1) {
+        SCContentFilter *filter=[[SCContentFilter alloc] initWithDesktopIndependentWindow:main];
+        return rvCapture(filter,(CGRect){CGPointZero,_box.size},YES);
+    }
+    for (SCDisplay *display in sources.displays) {
+        if (!CGRectContainsRect(display.frame,_box)) continue;
+        SCContentFilter *filter=[[SCContentFilter alloc] initWithDisplay:display includingWindows:windows];
+        return rvCapture(filter,CGRectOffset(_box,-display.frame.origin.x,-display.frame.origin.y),NO);
+    }
+    return nil;
+}
+
+- (NSArray *)observe:(BOOL (^)(void))current {
+    _image=nil;
+    _owner=NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (!current() || !_owner || ![_apps.allValues containsObject:_owner.bundleURL.URLByResolvingSymlinksInPath])
+        return note(@"No approved window in front. Activate an approved app by name. No image shared.");
+    AXUIElementRef ref=AXUIElementCreateApplication(_owner.processIdentifier);
+    if (!ref) return nil;
+    _app=CFBridgingRelease(ref);
+    AXUIElementSetMessagingTimeout(ref,.2);
+    // Ask Chromium browsers to expose page controls before reading focus.
+    BOOL chromium=[@[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac"]
+                   containsObject:_owner.bundleIdentifier];
+    if (chromium &&
+        ![attr(_app,CFSTR("AXEnhancedUserInterface")) isEqual:@YES])
+        AXUIElementSetAttributeValue(ref,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
+    _window=activeWindow(_app);
+    _focus=attr(_app,kAXFocusedUIElementAttribute);
+    _box=frameOf(_window);
+    if (!_window || CGRectIsEmpty(_box)) return note(@"No window yet. Wait or open an approved app.");
+    if (secure(_focus)) return @[@{@"sign_in":@YES}];
+    _windowID=0;
+    _web=chromium || [@[@"com.apple.Safari",@"org.mozilla.firefox"] containsObject:_owner.bundleIdentifier] ||
+        [_owner.bundleURL isEqual:[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]]];
+    _region=_box;
+    if (CGRectIsEmpty(_region) || _region.size.width>8192 || _region.size.height>8192) return nil;
+    double width=_region.size.width,height=_region.size.height;
+    _scale=MIN(1.,MIN(1568./MAX(width,height),sqrt(1150000./(width*height))));
+    NSArray *controls=labels(_window,_region,_scale);
+    if (!current()) return nil;
+    if (!controls) return @[@{@"sign_in":@YES}];
+    NSBitmapImageRep *image=[self capture];
+    if (!image || ![self sameWindow] || !current()) return note(@"The view changed. Look again.");
+    size_t w=floor(width*_scale),h=floor(height*_scale);
+    if (!w || !h) return nil;
+    CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx=CGBitmapContextCreate(NULL,w,h,8,4*w,space,(CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+    CGColorSpaceRelease(space);
+    if (!ctx) return nil;
+    CGContextDrawImage(ctx,CGRectMake(0,0,w,h),image.CGImage);
+    CGImageRef small=CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!small) return nil;
+    NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithCGImage:small];
+    CGImageRelease(small);
+    NSData *jpeg=[rep representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor:@.82}];
+    if (!jpeg || jpeg.length>2500000 || !current() || ![self sameWindow]) return nil;
+    _image=image;
+    _controls=controls;
+    // Include the current public path when exposed, never the query,
+    // fragment or credentials. Do not gate a menu or tab on its presence.
+    id document=_web ? attr(_window,kAXDocumentAttribute) : nil;
+    NSURL *url=[document isKindOfClass:NSString.class] ? [NSURL URLWithString:document] : nil;
+    NSString *address=allowedURL(url) ? [[url.absoluteString componentsSeparatedByCharactersInSet:
+        [NSCharacterSet characterSetWithCharactersInString:@"?#"]] firstObject] : @"";
+    NSMutableArray *others=[NSMutableArray array];
+    for (SCWindow *other in _otherWindows)
+        [others addObject:@[@(others.count+1),[other.title substringToIndex:MIN(other.title.length,(NSUInteger)180)]]];
+    NSString *info=jsonText(@{@"other_windows":others,@"app":_owner.localizedName ?: @"",@"frame":@(++_frame),@"url":address,
+        @"size":@[@(w),@(h)],@"controls":controls});
+    if (!info) return nil;
+    return @[@{@"type":@"text",@"text":info},@{@"type":@"image",@"mimeType":@"image/jpeg",@"data":[jpeg base64EncodedStringWithOptions:0]}];
+}
+
+// Compare the area around a pointer target again just before dispatch.
+// No hash of an entire animated page and no stale coordinate retry.
+- (BOOL)matches:(NSBitmapImageRep *)fresh point:(CGPoint)p {
+    int x=(int)p.x, y=(int)p.y;
+    if (!fresh || !_image || x<0 || y<0 || x>=fresh.pixelsWide || y>=fresh.pixelsHigh ||
+        _image.pixelsWide!=fresh.pixelsWide || _image.pixelsHigh!=fresh.pixelsHigh) return NO;
+    for (int j=MAX(0,y-18);j<MIN(y+18,fresh.pixelsHigh);j+=2) {
+        for (int i=MAX(0,x-36);i<MIN(x+36,fresh.pixelsWide);i+=2) {
+            if (![[_image colorAtX:i y:j] isEqual:[fresh colorAtX:i y:j]]) return NO;
+        }
+    }
+    return YES;
+}
+
+- (BOOL)point:(NSArray *)pair image:(NSBitmapImageRep *)fresh result:(CGPoint *)result {
+    if (pair.count!=2 || !_scale) return NO;
+    CGPoint local=CGPointMake([pair[0] doubleValue]/_scale,[pair[1] doubleValue]/_scale);
+    CGPoint p=CGPointMake(local.x+_region.origin.x,local.y+_region.origin.y);
+    if (!CGRectContainsPoint(_region,p) || ![self matches:fresh point:local]) return NO;
+    // The Dock can own a transparent full-display surface. Ask macOS which
+    // process would receive an event here instead of guessing from layer order.
+    AXUIElementRef system=AXUIElementCreateSystemWide(), hit=NULL;
+    AXUIElementSetMessagingTimeout(system,.25);
+    AXError error=AXUIElementCopyElementAtPosition(system,p.x,p.y,&hit);
+    CFRelease(system);
+    if (error || !hit) return NO;
+    pid_t pid=0;
+    error=AXUIElementGetPid(hit,&pid);
+    CFRelease(hit);
+    if (!error && pid==getpid()) _covered=YES;
+    if (error || pid!=_owner.processIdentifier) return NO;
+    *result=p;
+    return YES;
+}
+
+- (BOOL)key:(NSString *)text string:(NSString *)insert current:(BOOL (^)(void))current {
+    // Translate the last key independently of modifiers. Deliver to the
+    // observed process only. Text uses Unicode regardless of keyboard layout.
+    NSDictionary *keys=@{@"escape":@53,@"esc":@53,@"tab":@48,@"return":@36,@"enter":@36,
+        @"space":@49,@"backspace":@51,@"delete":@51,@"forward_delete":@117,
+        @"left":@123,@"right":@124,@"up":@126,@"down":@125,@"page_down":@121,@"page_up":@116,
+        @"home":@115,@"end":@119,@"f1":@122,@"f2":@120,@"f3":@99,@"f4":@118,@"f5":@96,@"f6":@97,
+        @"f7":@98,@"f8":@100,@"f9":@101,@"f10":@109,@"f11":@103,@"f12":@111,
+        @"a":@0,@"s":@1,@"d":@2,@"f":@3,@"h":@4,@"g":@5,@"z":@6,@"x":@7,@"c":@8,@"v":@9,
+        @"b":@11,@"q":@12,@"w":@13,@"e":@14,@"r":@15,@"t":@16,@"y":@17,@"1":@18,@"2":@19,@"3":@20,
+        @"4":@21,@"6":@22,@"5":@23,@"=":@24,@"9":@25,@"7":@26,@"-":@27,@"8":@28,@"0":@29,@"]":@30,
+        @"o":@31,@"u":@32,@"[":@33,@"i":@34,@"p":@35,@"l":@37,@"j":@38,@"'":@39,@"k":@40,@";":@41,
+        @"\\":@42,@",":@43,@"/":@44,@"n":@45,@"m":@46,@".":@47,@"`":@50};
+    NSArray *parts=[text.lowercaseString componentsSeparatedByString:@"+"];
+    NSString *key=parts.lastObject;
+    NSNumber *code=insert ? @0 : keys[key];
+    if (!code || !current() || ![self sameWindow]) return NO;
+    CGEventFlags flags=0;
+    for (NSUInteger i=0;i+1<parts.count;i++) {
+        NSString *mod=parts[i];
+        if ([mod isEqual:@"cmd"] || [mod isEqual:@"command"]) flags|=kCGEventFlagMaskCommand;
+        else if ([mod isEqual:@"shift"]) flags|=kCGEventFlagMaskShift;
+        else if ([mod isEqual:@"alt"] || [mod isEqual:@"option"]) flags|=kCGEventFlagMaskAlternate;
+        else if ([mod isEqual:@"ctrl"] || [mod isEqual:@"control"]) flags|=kCGEventFlagMaskControl;
+        else return NO;
+    }
+    BOOL command=(flags & kCGEventFlagMaskCommand)!=0;
+    // In a chat Return can send even with modifiers. Use the visible
+    // Send button with a review. A newline is always available via type.
+    if (code.unsignedShortValue==36 && chatApp(_owner.bundleIdentifier)) return NO;
+    // Global session controls are never app shortcuts.
+    BOOL option=(flags & kCGEventFlagMaskAlternate)!=0;
+    BOOL control=(flags & kCGEventFlagMaskControl)!=0;
+    BOOL shift=(flags & kCGEventFlagMaskShift)!=0;
+    if (command && (([key isEqual:@"q"] && (control || shift)) ||
+        (option && code.unsignedShortValue==53))) return NO;
+    BOOL copy=command && ([key isEqual:@"c"] || [key isEqual:@"x"]);
+    BOOL paste=command && [key isEqual:@"v"];
+    if (paste && (!_copied || NSPasteboard.generalPasteboard.changeCount!=_copied)) return NO;
+    NSInteger before=copy ? NSPasteboard.generalPasteboard.changeCount : 0;
+    if (copy) _copied=0;
+    BOOL ok=[_control sendKey:code.unsignedShortValue flags:flags text:insert pid:_owner.processIdentifier current:current];
+    // Check only the sequence number. Never read the pasteboard itself.
+    if (ok && copy) {
+        for (int i=0;i<20 && current() && [self sameWindow];i++) {
+            NSInteger after=NSPasteboard.generalPasteboard.changeCount;
+            if (after!=before) { _copied=after; break; }
+            usleep(15000);
+        }
+        return _copied!=0;
+    }
+    return ok;
+}
+
+- (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
+    if (!_focus || ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)]) return NO;
+    // AppKit can interpret a chunk starting with a newline as a
+    // single key and discard the text after it. Keep breaks separate.
+    // Shift-Return avoids sending drafts but moves up in spreadsheets.
+    text=[[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
+          stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    // Return can submit a one-line form or move a spreadsheet selection.
+    // Ignore trailing breaks there and refuse a list before editing any cell.
+    if (_web && [attr(_focus,kAXRoleAttribute) isEqual:@"AXTextField"]) {
+        NSCharacterSet *lines=NSCharacterSet.newlineCharacterSet;
+        NSUInteger end=[text rangeOfCharacterFromSet:lines].location;
+        if (end!=NSNotFound) {
+            if ([[text substringFromIndex:end] rangeOfCharacterFromSet:lines.invertedSet].location!=NSNotFound) return NO;
+            text=[text substringToIndex:end];
+        }
+    }
+    NSMutableCharacterSet *breaks=[NSMutableCharacterSet characterSetWithCharactersInString:@"\t"];
+    [breaks formUnionWithCharacterSet:NSCharacterSet.newlineCharacterSet];
+    CGEventFlags newline=(_web || chatApp(_owner.bundleIdentifier)) ? kCGEventFlagMaskShift : 0;
+    NSUInteger i=0;
+    while (i<text.length) {
+        if (!current() || ![self sameWindow]) return NO;
+        unichar c=[text characterAtIndex:i];
+        if ([breaks characterIsMember:c]) {
+            if (c=='\t') {
+                if (![self key:@"tab" string:nil current:current]) return NO;
+            } else if (![_control sendKey:36 flags:newline text:nil
+                                      pid:_owner.processIdentifier current:current]) return NO;
+            i++;
+            continue;
+        }
+        NSUInteger len=MIN((NSUInteger)16,text.length-i);
+        NSRange r=[text rangeOfCharacterFromSet:breaks options:0 range:NSMakeRange(i,len)];
+        if (r.location!=NSNotFound) len=r.location-i;
+        if (len && CFStringIsSurrogateHighCharacter([text characterAtIndex:i+len-1])) len--;
+        if (!len || ![self key:nil string:[text substringWithRange:NSMakeRange(i,len)] current:current]) return NO;
+        i+=len;
+    }
+    return YES;
+}
+
+- (NSArray *)refresh:(BOOL (^)(void))current {
+    if (!current()) return nil;
+    NSArray *result=[self observe:current];
+    BOOL wasProtected=_protected;
+    _protected=[result.firstObject[@"sign_in"] boolValue];
+    if (_protected && wasProtected)
+        result=note(@"A protected field is still visible. No image shared. Open another approved app or page if possible.");
+    if (!result && current()) result=note(@"No usable picture. Look again.");
+    if (result.count==1 && result[0][@"text"]) {
+        NSString *reason=result[0][@"text"];
+        return note([NSString stringWithFormat:@"%@ Frame %lu. Only switch apps or look again.",reason,(unsigned long)++_frame]);
+    }
+    return result;
+}
+
+- (NSArray *)refused:(NSString *)reason current:(BOOL (^)(void))current {
+    NSArray *view=[self refresh:current];
+    if ([view.firstObject[@"sign_in"] boolValue]) return view;
+    return view ? [note(reason) arrayByAddingObjectsFromArray:view] : nil;
+}
+
+- (NSArray *)declined:(RVPanel *)panel current:(BOOL (^)(void))current {
+    if (!current()) return nil;
+    _remaining=nil;
+    panel.content.rows=nil;
+    panel.content.foot=nil;
+    [panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+    return [self refused:@"The person declined this request. Do not retry it. Continue any independent work within the approved scope." current:current];
+}
+
+- (NSArray *)changed:(BOOL (^)(void))current {
+    return [self refused:_covered ? @"No input sent. RichVision’s bar covers that target. Scroll or use an ordinary navigation shortcut." :
+        @"No input sent. The old target changed or is covered. Use this fresh view." current:current];
+}
+
+- (NSArray *)step:(NSDictionary *)step panel:(RVPanel *)panel task:(NSString *)task current:(BOOL (^)(void))current {
+    _covered=NO;
+    NSString *action=step[@"action"], *text=step[@"text"];
+    if ([action isEqual:@"begin"]) {
+        if (_apps) return [self refresh:current];
+        if (![self approve:step panel:panel task:task current:current]) {
+            if (!_unavailable) return nil;
+            NSString *reason=[NSString stringWithFormat:@"Cannot identify an available app named “%@”. No approval requested. Correct the app list and call begin again.",_unavailable];
+            return @[@{@"unavailable":@YES,@"text":reason}];
+        }
+        if (![self open:[step[@"apps"] firstObject] current:current])
+            return [self refused:@"The app did not open. Check the current view or open another approved app." current:current];
+        usleep(400000);
+    } else if ([action isEqual:@"screenshot"]) {
+        // A fresh action result is the normal next view. If an app is
+        // still loading, waiting and observing are a single operation.
+        for (int i=0;i<6 && current();i++) usleep(50000);
+    } else {
+        if (!current()) return nil;
+        if ([step[@"frame"] unsignedIntegerValue]!=_frame)
+            return [self changed:current];
+        if ([action isEqual:@"window"]) {
+            NSUInteger number=[step[@"number"] unsignedIntegerValue];
+            if (!number || number>_otherWindows.count || !_image || ![self sameWindow]) return [self changed:current];
+            SCWindow *other=_otherWindows[number-1];
+            id match=nil;
+            for (id candidate in attr(_app,kAXWindowsAttribute)) {
+                if ([candidate isEqual:_window] || [attr(candidate,kAXMinimizedAttribute) boolValue] ||
+                    !CGRectEqualToRect(frameOf(candidate),other.frame) ||
+                    ![attr(candidate,kAXTitleAttribute) isEqual:other.title]) continue;
+                if (match) return [self changed:current];
+                match=candidate;
+            }
+            if (!match || !current() || ![self sameWindow] ||
+                AXUIElementPerformAction((__bridge AXUIElementRef)match,kAXRaiseAction)!=kAXErrorSuccess)
+                return [self changed:current];
+        } else if ([action isEqual:@"open"]) {
+            _image=nil;
+            if (!_apps[text] && ![text containsString:@":"]) {
+                NSURL *app=findApplication(text).URLByResolvingSymlinksInPath;
+                if (_apps.count>=6 || !app || prohibited([NSBundle bundleWithURL:app].bundleIdentifier))
+                    return [self refused:[NSString stringWithFormat:@"Cannot add “%@”. Use an approved app or finish.",text] current:current];
+                if ([_apps.allValues containsObject:app])
+                    text=[_apps allKeysForObject:app].firstObject;
+                else if (![self approve:@{@"apps":@[text]} panel:panel task:task current:current])
+                    return [self declined:panel current:current];
+            }
+            if (![self open:text current:current]) return note(@"Could not open that app or address. Look again within the approved scope.");
+        } else {
+            if (!_image || ![self sameWindow]) return [self changed:current];
+            BOOL ok=NO;
+            if ([action isEqual:@"type"] || [action isEqual:@"key"]) {
+                if ((_focus || attr(_app,kAXFocusedUIElementAttribute)) && ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)])
+                    return [self changed:current];
+                ok=[action isEqual:@"type"] ? [self type:text current:current] : [self key:text string:nil current:current];
+            } else {
+                NSBitmapImageRep *fresh=[self capture];
+                CGPoint point=CGPointZero, start=CGPointZero;
+                if (![self point:step[@"coordinate"] image:fresh result:&point] ||
+                    (step[@"start_coordinate"] && ![self point:step[@"start_coordinate"] image:fresh result:&start]))
+                    return [self changed:current];
+                if ([action isEqual:@"confirm_click"]) {
+                    NSArray *before=labels(_window,_region,_scale);
+                    NSArray *effects=step[@"effects"];
+                    if (!before || !effects.count || ![before isEqual:_controls]) return [self changed:current];
+                    // For a batch, later drafts will not have a new preview.
+                    // Match a visible destination, never just a Send button or a
+                    // claim from the model. A missing destination stops the batch.
+                    // A name in the sidebar cannot verify the active conversation.
+                    // Show its preview for each message, even if sent as a list.
+                    if ([step[@"kind"] isEqual:@"send"] || chatApp(_owner.bundleIdentifier))
+                        effects=@[effects.firstObject];
+                    BOOL mail=[step[@"kind"] isEqual:@"mail"];
+                    id field=nil;
+                    NSString *target=effects.firstObject[@"target"];
+                    if (effects.count>1 || _remaining.count) {
+                        field=destination(_window,_region,target,point,mail);
+                        // Later drafts get no preview. A matching address
+                        // in another pane cannot stand in for the recipient.
+                        if (mail && field) {
+                            CGRect area=CGRectOffset(frameOf(field),-_region.origin.x,-_region.origin.y);
+                            NSString *role=attr(field,kAXRoleAttribute);
+                            if (!_remaining.count) {
+                                _recipientRole=role;
+                                _recipientArea=area;
+                            } else if (![_recipientRole isEqual:role] ||
+                                       !CGRectIntersectsRect(area,_recipientArea)) field=nil;
+                        }
+                        if (!field) {
+                            _remaining=nil;
+                            return [self refused:@"No click. Show the destination. Use its exact visible address, name or item label for a new review. Never repeat a sent item." current:current];
+                        }
+                    }
+                    if (!_remaining.count) {
+                        if (![self confirm:effects kind:step[@"kind"] panel:panel current:current])
+                            return [self declined:panel current:current];
+                        _kind=step[@"kind"];
+                        _effectApp=_owner.processIdentifier;
+                        _remaining=effects.mutableCopy;
+                    }
+                    if (_effectApp!=_owner.processIdentifier || ![_kind isEqual:step[@"kind"]] || ![_remaining isEqual:effects]) {
+                        _remaining=nil;
+                        return [self refused:@"No click. The approved list changed. Verify the remaining items before a new review." current:current];
+                    }
+                    if (![self sameWindow] || ![before isEqual:labels(_window,_region,_scale)] ||
+                        (field && ![field isEqual:destination(_window,_region,target,point,mail)]) ||
+                        ![self point:step[@"coordinate"] image:[self capture] result:&point]) {
+                        _image=nil;
+                        _remaining=nil;
+                        return [self refused:@"The view changed during approval. Nothing clicked. Report the change." current:current];
+                    }
+                    [_remaining removeObjectAtIndex:0];
+                    action=@"left_click";
+                }
+                int dy=55*[step[@"scroll_amount"] intValue]*([step[@"scroll_direction"] isEqual:@"down"] ? -1 : 1);
+                if (!current()) return nil;
+                if (![self sameWindow]) { _remaining=nil; return [self changed:current]; }
+                ok=[_control pointer:action from:start to:point scroll:dy current:^BOOL{
+                    return current() && self->_owner.active;
+                }];
+            }
+            _image=nil;
+            if (!ok) {
+                _remaining=nil;
+                return [self refused:@"Input refused or incomplete. Verify the destination. Never repeat an uncertain change." current:current];
+            }
+        }
+        usleep([action isEqual:@"open"] ? 450000 : 160000);
+    }
+    return [self refresh:current];
+}
+
+@end

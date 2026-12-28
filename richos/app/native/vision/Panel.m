@@ -134,8 +134,10 @@ static NSPanel *panel(void) {
     NSRect _screenArea;
 }
 - (void)choose:(NSButton *)button {
-    if ([button.title isEqual:@"Stop"] || [button.title isEqual:@"Cancel"]) [self.control stopAll];
-    if ([button.title isEqual:@"Allow once"] && ![self.control allowOnce]) [self.control stopAll];
+    BOOL cancel=[button.title isEqual:@"Cancel"];
+    if ([button.title isEqual:@"Stop"] || (cancel && !self.authorizing)) [self.control stopAll];
+    else if (([button.title isEqual:@"Allow once"] || self.authorizing) &&
+             ![self.control allowOnce] && !self.control.paused) [self.control stopAll];
     button.enabled = NO;
     [_card orderOut:nil];
     atomic_store(&_choice,button.tag);
@@ -154,7 +156,6 @@ static NSPanel *panel(void) {
     atomic_store(&_choice,0);
     BOOL working = buttons.count == 1 && [buttons.firstObject isEqual:@"Stop"];
     CGFloat width = _content.rows.count ? 568 : 456;
-    BOOL form = _content.fields.count > 0;
     NSStackView *stack = [_content body:title text:text preview:image buttons:buttons
         target:self action:@selector(choose:) width:width];
     NSSize size = stack.fittingSize;
@@ -163,7 +164,7 @@ static NSPanel *panel(void) {
     // Keep every change readable on a short display. The approval
     // buttons follow the last row so they cannot cover unreviewed text.
     NSView *content = stack;
-    if (form && size.height > screen.size.height-28) {
+    if (!working && size.height > screen.size.height-28) {
         NSScrollView *scroll = [NSScrollView new];
         scroll.hasVerticalScroller = YES;
         scroll.scrollerStyle = NSScrollerStyleOverlay;
@@ -191,8 +192,7 @@ static NSPanel *panel(void) {
 }
 
 - (NSInteger)wait:(BOOL (^)(void))current {
-    double end = NSProcessInfo.processInfo.systemUptime + 180;
-    while (!atomic_load(&_choice) && NSProcessInfo.processInfo.systemUptime < end && current()) usleep(30000);
+    while (!atomic_load(&_choice) && current()) usleep(30000);
     NSInteger result = atomic_load(&_choice);
     return current() ? result : -1;
 }
@@ -202,6 +202,17 @@ static NSPanel *panel(void) {
     dispatch_sync(dispatch_get_main_queue(), ^{ [self show:title text:text preview:image buttons:buttons]; });
     return [self wait:current];
 }
+
+- (void)showPause:(NSString *)question signIn:(BOOL)signIn {
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        self.content.rows=nil;
+        self.content.foot=nil;
+        [self show:@"RichVision paused" text:signIn ? @"Sign in privately on this Mac, then choose Continue. Don’t send credentials in chat." : (question ?: @"You have control. Continue when you’re ready.")
+             preview:nil buttons:question ? @[@"Stop"] : @[@"Continue",@"Stop"]];
+    });
+}
+
+- (BOOL)continueChosen { return atomic_load(&_choice)==1 && self.control.paused; }
 
 - (void)progress:(NSString *)title text:(NSString *)text {
     dispatch_sync(dispatch_get_main_queue(), ^{ [self show:title text:text preview:nil buttons:@[@"Stop"]]; });

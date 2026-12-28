@@ -1,5 +1,6 @@
 //! The only live handle stays on one blocking worker. The main window
 //! can request a selection, never supply a point, draft or approval.
+pub(crate) mod computer;
 use crate::AppState;
 use richos_core::{
     assignment::chart::Job,

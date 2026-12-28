@@ -1265,6 +1265,10 @@ fn refused_tool_search() -> serde_json::Value {
 }
 
 impl richos_core::search_tools::SearchAnswer for ScopedToolAnswer {
+    fn computer(&self, request: &serde_json::Value, grant: &Arc<richos_core::search_tools::ConversationGrant>) -> Result<serde_json::Value,String> {
+        crate::vision::computer::call(&self.reader, grant, request)
+    }
+
     fn answer_for_conversation(&self, ask: &richos_core::search_tools::Ask, grant: &richos_core::search_tools::ConversationGrant) -> serde_json::Value {
         self.answer_scoped(ask, grant.binding(), &|| grant.is_live())
     }

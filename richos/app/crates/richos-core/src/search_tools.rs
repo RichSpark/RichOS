@@ -37,11 +37,19 @@ use std::collections::HashMap;
 pub(crate) struct LeaseGrants(Arc<Mutex<HashMap<String, Arc<ConversationGrant>>>>);
 
 pub struct ConversationGrant {
+    state: PathBuf,
     binding: ThreadBinding,
     live: AtomicBool,
 }
 
 impl ConversationGrant {
+    pub fn vision_question(&self,text:String)->Result<(),String> {
+        if !self.is_live() {return Err("The conversation ended.".into());}
+        crate::session_tools::observe_vision(&crate::status_tools::StatusToolScope {
+            version:1,state_root:self.state.clone(),entity_id:self.binding.entity_id().to_string(),
+            thread_id:self.binding.thread_id().to_owned()
+        }, text)
+    }
     pub fn binding(&self) -> &ThreadBinding { &self.binding }
     pub fn is_live(&self) -> bool { self.live.load(Ordering::Acquire) }
 }
@@ -67,7 +75,7 @@ impl Drop for LeaseEndpoint {
 
 impl LeaseGrants {
     pub(crate) fn issue(&self, socket: &Path, state: &Path, binding: &ThreadBinding) -> Result<LeaseEndpoint, String> {
-        let grant = Arc::new(ConversationGrant { binding: binding.clone(), live: AtomicBool::new(true) });
+        let grant = Arc::new(ConversationGrant { state: state.to_owned(), binding: binding.clone(), live: AtomicBool::new(true) });
         let token = new_token();
         let endpoint = state.join("search-leases").join(format!("{}.json", uuid::Uuid::new_v4().simple()));
         write_endpoint(&endpoint, &Endpoint { version: 1, socket: socket.to_path_buf(), token: token.clone() })?;
@@ -195,6 +203,10 @@ pub struct Ask {
 /// What answers a call: the app's search service; a fake in the tests. The answer is the
 /// JSON the model reads.
 pub trait SearchAnswer: Send + Sync {
+    /// Uses only the conversation transport. Search never receives an image or invokes input.
+    fn computer(&self, _request: &Value, _grant: &Arc<ConversationGrant>) -> Result<Value,String> {
+        Err("Computer use is unavailable.".into())
+    }
     fn answer_for_conversation(&self, ask: &Ask, grant: &ConversationGrant) -> Value;
 }
 
@@ -316,6 +328,14 @@ fn authorized_answer(service: &dyn SearchAnswer, authorization: &LeaseGrants, re
     let token = request["token"].as_str().unwrap_or("");
     let refused = || json!({"ok": false, "say": "This request did not come from RichOS."});
     let Some(grant) = authorization.authorize(token) else { return refused() };
+    if let Some(action) = request.get("vision") {
+        let reply = service.computer(action, &grant);
+        if !grant.is_live() { return refused(); }
+        return match reply {
+            Ok(content) => json!({"ok":true,"answer":content}),
+            Err(message) => json!({"ok":false,"say":message}),
+        };
+    }
     match parse_arguments(&request["arguments"]) {
         Ok(ask) => {
             let result = service.answer_for_conversation(&ask, &grant);
@@ -385,7 +405,14 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-fn response(endpoint: &Path, request: Value, initialized: &mut bool) -> Option<Value> {
+#[derive(Clone, Copy)]
+enum Server<'a> {
+    Search,
+    Jobs(&'a Path,&'a Path),
+    Steps(&'a str),
+}
+
+fn response(endpoint: &Path, request: Value, initialized: &mut bool, mode: Server<'_>) -> Option<Value> {
     let id = request.get("id").cloned();
     let method = request.get("method").and_then(Value::as_str);
     if request.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || method.is_none() {
@@ -403,19 +430,29 @@ fn response(endpoint: &Path, request: Value, initialized: &mut bool) -> Option<V
                 "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => requested,
                 _ => "2025-11-25",
             };
-            json!({"protocolVersion":protocol,"capabilities":{"tools":{}},"serverInfo":{"name":SERVER_NAME,"version":"1.0.0"}})
+            json!({"protocolVersion":protocol,"capabilities":{"tools":{}},"serverInfo":{"name":if !matches!(mode,Server::Search) { crate::vision::computer::SERVER } else { SERVER_NAME },"version":"1.0.0"}})
         }
         "ping" => json!({}),
         _ if !*initialized => return Some(error(id, -32002, "Initialize before searching")),
-        "tools/list" => tools(),
+        "tools/list" => match mode {
+            Server::Search=>tools(),
+            Server::Jobs(..)=>crate::vision::computer::conversation(),
+            Server::Steps(_)=>crate::vision::computer::steps(),
+        },
         "tools/call" => {
             let Some(name) = request.pointer("/params/name").and_then(Value::as_str) else {
                 return Some(error(id, -32602, "A tool name is required"));
             };
             let args = request.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
-            match call(endpoint, name, args) {
-                Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}],"isError":false}),
-                Err(why) => json!({"content":[{"type":"text","text":why}],"isError":true}),
+            let answer = match mode {
+                Server::Search=>call(endpoint,name,args).map(|v|json!([{"type":"text","text":v.to_string()}])),
+                Server::Jobs(bin,scope)=>crate::vision::session::run(bin,scope,endpoint,name,args),
+                Server::Steps(job) if !matches!(name,"begin"|"finish"|"resume"|"answer"|"job_state")=>computer_call(endpoint,job,name,args),
+                Server::Steps(_)=>Err("Job owns no approvals.".into()),
+            };
+            match answer {
+                Ok(content)=>json!({"content":content,"isError":false}),
+                Err(reason)=>json!({"content":[{"type":"text","text":reason}],"isError":true}),
             }
         }
         _ => return Some(error(id, -32601, "Method not found")),
@@ -424,7 +461,41 @@ fn response(endpoint: &Path, request: Value, initialized: &mut bool) -> Option<V
 }
 
 /// Newline-delimited JSON-RPC with bounded allocation, as `status_tools::serve`.
-pub fn serve(endpoint: &Path, mut reader: impl BufRead, mut writer: impl Write) -> io::Result<()> {
+pub fn serve(endpoint: &Path, reader: impl BufRead, writer: impl Write) -> io::Result<()> {
+    serve_tools(endpoint, reader, writer, Server::Search)
+}
+
+pub fn run_computer_stdio(endpoint: &Path, bin:&Path, scope:&Path) -> io::Result<()> {
+    serve_tools(endpoint, io::stdin().lock(), io::stdout().lock(), Server::Jobs(bin,scope))
+}
+
+pub fn run_steps_stdio(endpoint: &Path, job:&str) -> io::Result<()> {
+    serve_tools(endpoint, io::stdin().lock(), io::stdout().lock(), Server::Steps(job))
+}
+
+pub(crate) fn computer_call(endpoint: &Path, job:&str, name: &str, args: Value) -> Result<Value,String> {
+    let mut request = crate::vision::computer::request(name,args)?;
+    request["job"]=json!(job);
+    let endpoint = read_endpoint(endpoint)?;
+    let failure = |_| "RichVision lost contact. An action may have run. Check before retrying.".to_string();
+    let mut stream = UnixStream::connect(endpoint.socket).map_err(failure)?;
+    // The owner holds an action while the person reviews a card or
+    // takes control. Only the independent status probe has a deadline.
+    if name=="job_state" {
+        stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(failure)?;
+    }
+    writeln!(stream,"{}",json!({"token":endpoint.token,"vision":request})).map_err(failure)?;
+    let mut line = String::new();
+    BufReader::new(stream.take(4 * 1024 * 1024)).read_line(&mut line).map_err(failure)?;
+    let mut reply:Value = serde_json::from_str(&line).map_err(|_| "Unclear result. Check before retrying.")?;
+    if reply["ok"] == true && reply["answer"].is_array() {
+        Ok(reply["answer"].take())
+    } else {
+        Err(reply["say"].as_str().unwrap_or("RichVision stopped.").to_string())
+    }
+}
+
+fn serve_tools(endpoint: &Path, mut reader: impl BufRead, mut writer: impl Write, mode: Server<'_>) -> io::Result<()> {
     let mut initialized = false;
     loop {
         let mut frame = Vec::new();
@@ -453,7 +524,7 @@ pub fn serve(endpoint: &Path, mut reader: impl BufRead, mut writer: impl Write) 
             Some(error(Value::Null, -32600, "Message too large"))
         } else {
             match serde_json::from_slice::<Value>(&frame) {
-                Ok(value) => response(endpoint, value, &mut initialized),
+                Ok(value) => response(endpoint, value, &mut initialized, mode),
                 Err(_) => Some(error(Value::Null, -32700, "Invalid JSON")),
             }
         };

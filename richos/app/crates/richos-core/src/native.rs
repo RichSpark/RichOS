@@ -2183,6 +2183,10 @@ fn search_server(config: &mut Value, executable: &Path, role: LeaseRole, endpoin
         return;
     }
     if let Some(endpoint) = endpoint {
+        config["mcpServers"][crate::vision::computer::SERVER] = json!({
+            "type": "stdio", "command": executable,
+            "args": ["--vision-mcp", endpoint]
+        });
         config["mcpServers"][crate::search_tools::SERVER_NAME] = json!({
             "type": "stdio", "command": executable,
             "args": ["--search-mcp", endpoint]
@@ -2506,6 +2510,8 @@ impl NativeClient {
             let mut config = mcp_config(executable, scope, assignments, status, continuity, continuity_tools, profile, role, bin);
             if let Some(endpoint) = search_endpoint.as_ref() {
                 search_server(&mut config, executable, role, Some(endpoint.path()));
+                config["mcpServers"][crate::vision::computer::SERVER]["args"] =
+                    json!(["--vision-mcp",endpoint.path(),bin,status]);
             }
             args.extend(["--strict-mcp-config".into(), "--mcp-config".into(), config.to_string()]);
         }
@@ -7421,8 +7427,10 @@ exec /bin/sleep 1000
         assert!(chat["mcpServers"].get(crate::search_tools::SERVER_NAME).is_none());
         search_server(&mut chat, executable, LeaseRole::Conversation, Some(endpoint));
         assert_eq!(chat["mcpServers"][crate::search_tools::SERVER_NAME]["args"], json!(["--search-mcp", endpoint]));
+        assert_eq!(chat["mcpServers"][crate::vision::computer::SERVER]["args"],json!(["--vision-mcp",endpoint]));
         let mut work = json!({"mcpServers": {}});
         search_server(&mut work, executable, LeaseRole::Work, Some(endpoint));
+        assert!(work["mcpServers"].get(crate::vision::computer::SERVER).is_none());
         assert!(work["mcpServers"].get(crate::search_tools::SERVER_NAME).is_none(), "a worker got the CEO's archive");
     }
 

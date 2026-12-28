@@ -99,7 +99,7 @@ fn live_meeting_call(status: &Path, arguments: Value, read: LiveMeetingRead) -> 
     Ok(if allowed() { answer } else { unavailable() })
 }
 
-fn read_scope(path: &Path) -> Result<StatusToolScope, String> {
+pub(crate) fn read_scope(path: &Path) -> Result<StatusToolScope, String> {
     use std::io::Read;
     let file = std::fs::File::open(path)
         .map_err(|_| "RichOS has not opened this conversation for status yet.".to_string())?;

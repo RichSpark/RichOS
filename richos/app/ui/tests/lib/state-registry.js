@@ -4163,6 +4163,12 @@ module.exports = [
   { s: "Your onboarding is started.", c: "ACTIONABLE", control: "#first-run-start", fixture: "first-run-partial", why: "Saved partial answers have a Resume control in the same panel." },
   { s: "What you've shared is kept, so we can pick up where we stopped.", c: "ACTIONABLE", control: "#first-run-start", fixture: "first-run-partial", why: "Explains that resuming keeps what he already shared, beside the Resume control." },
 
+  {"s": "Another step is running. Wait for its result before continuing.", "c": "NOT-RENDERED", "why": "The job worker refuses concurrent MCP tool calls. Only the requesting model receives the error."},
+  {"s":"RichVision paused. You have control. Choose Continue on the Mac or tell Rich to continue.","c":"NOT-RENDERED","why":"Inbox notice sent to Rich. The native panel shows Continue and Stop and a reply in chat can resume the paused job."},
+  {"s":"The job is still paused. The person has control and needs to continue it.","c":"NOT-RENDERED","why":"Tool result to Rich when a takeover prevents a context answer. The person retains the pause controls."},
+  {"s":"There is no paused job to continue.","c":"NOT-RENDERED","why":"Tool result delivered to Rich if the job ended or was already resumed. No remaining pause control."},
+  {"s": "RichVision couldn't start. Check Mac permissions or finish the other job.", "c": "NOT-RENDERED", "why": "MCP start failure returned to Rich. The native permission prompt is separate."},
+  {"s": "RichVision stopped. Report only changes you verified. Do not try again without a new request.", "c": "NOT-RENDERED", "why": "An instruction to the conversation after job cancellation. Only Rich receives this tool result."},
   { s: "Missing onboarding scope", c: "NOT-RENDERED", why: "The standalone onboarding MCP process reports this on stderr when launched without its required scope argument. It is not displayed in the app." },
   { s: "Missing status scope", c: "NOT-RENDERED", why: "The same shape one file down: the standalone status MCP process (`--status-mcp`, the front desk's read) reports this on stderr when launched without its required scope argument. A child of the running app, so `activation.rs`'s parent-pid condition is false by construction and no alert is armed. It is not displayed in the app." },
   { s: "not a conversation factory", c: "NOT-RENDERED", why: "A literal in `src-tauri/src/turn_boundary_tests.rs`, which main.rs declares as `#[cfg(test)] mod turn_boundary_tests;`: a fake's refusal in a unit test, compiled into no build. The scrape excludes an INLINE `#[cfg(test)] mod … { }` but reads `src-tauri/src/` by directory, so it cannot see that a whole FILE is test-only; this row names that, and fails the suite the day the literal goes." },
@@ -6244,6 +6250,8 @@ module.exports = [
 
   // Document search in the Tauri shell (search PRD v3.1; `src-tauri/src/doc_search.rs` and the
   // `--search-mcp` arm of main.rs). Two never reach a window, one is a tooltip, one cannot run.
+  {"s":"Missing conversation endpoint","c":"NOT-RENDERED","why":"The RichVision MCP process reports a missing lease argument only on stderr."},
+  {"s":"RichVision tool server: {error}","c":"NOT-RENDERED","why":"The helper reports its transport failure on stderr. No window displays this string."},
   {"s":"Missing search endpoint","c":"NOT-RENDERED","why":"The same shape as `Missing status scope`: the standalone search MCP process (`--search-mcp`, Rich's search_documents tool) reports this on stderr when launched without its endpoint argument. A child of the running app, given the argument by native.rs; it is not displayed in the app."},
   {"s":"Search tool server: {error}","c":"NOT-RENDERED","why":"The `--search-mcp` child's stderr line when its stdio loop fails, the same machinery half as `status tool server:`. It never reaches the window; Rich's tool call fails and he says so in his own words."},
   {"s":"RichOS's storage settings could not be read.","c":"INFORMATIONAL","why":"Document search cannot resolve its storage when the machine settings are unreadable. The folder status also reports the error and the old document grant is revoked. Existing company, thread and conversation navigation remains usable."},

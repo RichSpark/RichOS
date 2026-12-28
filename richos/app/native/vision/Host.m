@@ -1,5 +1,6 @@
 #import "Panel.h"
 #import "Form.h"
+#import "Computer.h"
 
 // One callback scoped to a synchronous native call. No retained Rust
 // references, AX objects, image paths or approval tokens in JavaScript.
@@ -11,6 +12,7 @@ typedef bool (*RVLive)(void *);
 @property(nonatomic,strong) RVChart *chart API_AVAILABLE(macos(14.0));
 @property(nonatomic,strong) RVDraft *draft;
 @property(nonatomic,strong) RVForm *form;
+@property(nonatomic,strong) RVComputer *computer API_AVAILABLE(macos(14.0));
 @property(nonatomic,copy) NSString *task;
 @end
 @implementation RVWork
@@ -32,11 +34,11 @@ static void explain(RVPanel *panel, BOOL screen) {
     NSString *title = nil, *reason = nil;
     if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) {
         title = @"Accessibility";
-        reason = screen ? @"RichOS needs Accessibility to check the selected window, move the pointer once and verify the new TextEdit draft." :
+        reason = screen ? @"RichOS needs Accessibility to check controls and use the pointer and keyboard for the job you approve." :
             @"RichOS needs Accessibility to check the selected window and enter only the fields you approve.";
     } else if (screen && !CGPreflightScreenCaptureAccess()) {
         title = @"Screen Recording";
-        reason = @"RichOS needs Screen Recording to preview the selected chart and read its tooltip. You choose what to share.";
+        reason = @"RichOS needs Screen Recording to see the window or area you approve.";
     } else if (!CGPreflightListenEventAccess()) {
         title = @"Input Monitoring";
         reason = @"RichOS needs to detect Escape and your own input to stop immediately. No keystrokes are saved.";
@@ -83,6 +85,61 @@ void *rv_begin(const char *company, const char *task, bool screen, bool light, c
         __weak RVPanel *panel = job.panel;
         job.control.onStop = ^{ [panel close]; };
         return (__bridge_retained void *)job;
+    }
+}
+
+bool rv_paused(void *ctx) {
+    return [(__bridge RVWork *)ctx control].paused;
+}
+
+bool rv_pause(void *ctx, const char *question, bool signIn) {
+    @autoreleasepool {
+        if (@available(macOS 14.0,*)) {
+            RVWork *job=(__bridge RVWork *)ctx;
+            [job.control interrupt];
+            if (!job.control.paused) return false;
+            [job.computer pause];
+            [job.panel showPause:question ? [NSString stringWithUTF8String:question] : nil signIn:signIn];
+            return job.control.paused;
+        }
+        return false;
+    }
+}
+
+bool rv_resume(void *ctx, bool fromChat, bool contextOnly) {
+    @autoreleasepool {
+        if (@available(macOS 14.0,*)) {
+            RVWork *job=(__bridge RVWork *)ctx;
+            if (!fromChat && !job.panel.continueChosen) return false;
+            __block BOOL ok=NO;
+            dispatch_sync(dispatch_get_main_queue(), ^{ ok=[job.control resumeComputer:contextOnly]; });
+            if (!ok) return false;
+            [job.computer keepAwake];
+            [job.panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+            return true;
+        }
+        return false;
+    }
+}
+
+char *rv_computer(void *ctx, const char *input, RVLive live, void *caller) {
+    @autoreleasepool {
+        if (@available(macOS 14.0,*)) {
+            RVWork *job = (__bridge RVWork *)ctx;
+            if (!input || !live(caller)) return NULL;
+            NSData *data = [NSData dataWithBytes:input length:strlen(input)];
+            NSDictionary *request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (![request isKindOfClass:NSDictionary.class]) return NULL;
+            if (!job.computer && [request[@"action"] isEqual:@"begin"]) job.computer = [RVComputer new];
+            NSArray *result = [job.computer step:request panel:job.panel task:job.task current:^BOOL{
+                return !job.control.paused && live(caller);
+            }];
+            if (!result || !live(caller)) return NULL;
+            NSData *encoded = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
+            NSString *answer = [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding];
+            return answer ? strdup(answer.UTF8String) : NULL;
+        }
+        return NULL;
     }
 }
 

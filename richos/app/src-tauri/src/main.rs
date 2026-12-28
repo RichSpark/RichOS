@@ -1861,7 +1861,8 @@ fn retire_idle_sessions(state: &AppState) {
     let questions = question_host::store(state);
     let engine_state = state.data_dir.join("engine-state");
     let work_is_open = |binding: &richos_core::entity::ThreadBinding| {
-        questions.pending_for_thread(binding.entity_id().as_str(), binding.thread_id()).unwrap_or(true)
+        vision::computer::holds_session(binding)
+            || questions.pending_for_thread(binding.entity_id().as_str(), binding.thread_id()).unwrap_or(true)
             || state.control.for_thread(binding.thread_id()).lease_session().is_some_and(|session| {
                 let view = richos_core::app_workers::status(&engine_state, Some(&session));
                 !richos_core::work_gate::workers(&view).0.permits_action()
@@ -2892,6 +2893,21 @@ fn main() {
     // RICH'S DOCUMENT SEARCH (`richos-core`'s `search_tools.rs`): the same shape as the status
     // read below. It holds no index and no model; it carries each call to the running app's
     // search socket and returns the app's answer.
+    let steps = first.as_deref() == Some(std::ffi::OsStr::new("--vision-steps-mcp"));
+    if steps || first.as_deref() == Some(std::ffi::OsStr::new("--vision-mcp")) {
+        let result = match (args.next(),args.next(),args.next()) {
+            (Some(endpoint),Some(job),None) if steps =>
+                richos_core::search_tools::run_steps_stdio(Path::new(&endpoint), &job.to_string_lossy()).map_err(|e|e.to_string()),
+            (Some(endpoint),Some(bin),Some(scope)) if !steps =>
+                richos_core::search_tools::run_computer_stdio(Path::new(&endpoint),Path::new(&bin),Path::new(&scope)).map_err(|e|e.to_string()),
+            _=>Err("Missing conversation endpoint".to_string()),
+        };
+        if let Err(error) = result {
+            eprintln!("RichVision tool server: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--search-mcp")) {
         let result = args.next().ok_or_else(|| "Missing search endpoint".to_string())
             .and_then(|endpoint| richos_core::search_tools::run_stdio(Path::new(&endpoint)).map_err(|e| e.to_string()));
