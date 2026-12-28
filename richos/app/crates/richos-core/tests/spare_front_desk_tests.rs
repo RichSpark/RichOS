@@ -216,6 +216,122 @@ fn reading_for_ninety_seconds_then_writing_for_a_minute_keeps_the_ordinary_spare
 }
 
 #[test]
+fn a_new_chat_written_while_another_conversation_works_has_its_session_before_send() {
+    let (path, lock) = draft_spine("beside-a-turn");
+    let company = femcboost();
+    lock.lock().unwrap().debug_set_turn_in_progress(true);
+    let plan = lock.lock().unwrap().new_chat_spare(&company, DraftState::Writing, true, 0)
+        .expect("a turn elsewhere must not leave the start of Claude Code for after Send");
+    plan.finish(&lock);
+    let mut spine = lock.lock().unwrap();
+    let reserved = spine.spare_front_desk_reserved_thread().unwrap().to_owned();
+    assert_eq!(spine.create_thread("First message", &company).unwrap(), reserved);
+    assert!(spine.front_desk_is_resident(&reserved));
+    std::fs::remove_file(path).unwrap();
+}
+
+/// Holds a session's start until the test lets it go and counts the starts.
+struct SlowStart {
+    started: std::sync::atomic::AtomicUsize,
+    go: std::sync::Mutex<std::sync::mpsc::Receiver<bool>>,
+    inner: MockLeaseFactory,
+}
+impl richos_core::cognition::LeaseFactory for SlowStart {
+    fn spawn(&self) -> Result<Box<dyn richos_core::cognition::Cognition>, richos_core::cognition::CognitionError> { self.inner.spawn() }
+    fn spawn_scoped(&self, binding: &richos_core::entity::ThreadBinding, control: &richos_core::steering::ConversationControl)
+        -> Result<Box<dyn richos_core::cognition::Cognition>, richos_core::cognition::CognitionError> {
+        self.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if !self.go.lock().unwrap().recv().unwrap() {
+            return Err(richos_core::cognition::CognitionError::Io("the start failed".into()));
+        }
+        self.inner.spawn_scoped(binding, control)
+    }
+}
+
+#[test]
+fn a_chat_sent_while_its_session_starts_waits_for_that_one() {
+    use std::sync::{atomic::Ordering, mpsc, Arc};
+    for works in [true, false] {
+        let (path, lock) = draft_spine("pasted");
+        let (release, go) = mpsc::channel();
+        let factory = Arc::new(SlowStart { started: Default::default(), go: Mutex::new(go), inner: MockLeaseFactory::new(vec!["On it!"]) });
+        struct Shared(Arc<SlowStart>);
+        impl richos_core::cognition::LeaseFactory for Shared {
+            fn spawn(&self) -> Result<Box<dyn richos_core::cognition::Cognition>, richos_core::cognition::CognitionError> { self.0.spawn() }
+            fn spawn_scoped(&self, b: &richos_core::entity::ThreadBinding, c: &richos_core::steering::ConversationControl)
+                -> Result<Box<dyn richos_core::cognition::Cognition>, richos_core::cognition::CognitionError> { self.0.spawn_scoped(b, c) }
+        }
+        let company = femcboost();
+        lock.lock().unwrap().set_lease_factory(Box::new(Shared(factory.clone())));
+        lock.lock().unwrap().detach_conversation_io();
+        let plan = lock.lock().unwrap().new_chat_spare(&company, DraftState::Writing, true, 0).unwrap();
+        let shared = Arc::new(lock);
+        let warming = { let shared = shared.clone(); std::thread::spawn(move || plan.finish(&shared)) };
+        while factory.started.load(Ordering::SeqCst) == 0 { std::thread::yield_now(); }
+        // Pasted and sent while Claude Code still starts.
+        let thread = {
+            let mut spine = shared.lock().unwrap();
+            let thread = spine.create_thread("First message", &company).unwrap();
+            spine.switch_thread(&thread).unwrap();
+            spine.submit_prompt("First message", richos_core::ledger::Source::Text).unwrap();
+            thread
+        };
+        let sending = { let shared = shared.clone(); std::thread::spawn(move || richos_core::spine::drive_shared_turns(&shared).unwrap()) };
+        release.send(works).unwrap();
+        if !works { release.send(true).unwrap(); } // The message then starts a session of its own.
+        warming.join().unwrap();
+        sending.join().unwrap();
+        let spine = shared.lock().unwrap();
+        assert_eq!(factory.started.load(Ordering::SeqCst), if works { 1 } else { 2 });
+        assert_eq!(spine.ledger().thread_turns(&thread).unwrap()[0].assistant_text, "On it!");
+        assert!(spine.front_desk_is_resident(&thread));
+        assert!(spine.spare_front_desk_reserved_thread().is_none(), "the session belongs to the chat that was sent");
+        drop(spine);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn the_new_chat_on_screen_keeps_its_session_from_another_companys_preparation() {
+    use richos_core::spine::ready_a_spare_front_desk_without_the_spine as prepare_ahead;
+    let (path, lock) = draft_spine("two-companies");
+    let (acme, beta) = (femcboost(), deeply());
+    // Beta's session can stand from before or come from the draft. Neither may be taken.
+    for ordinary in [false, true] {
+        if ordinary { assert!(matches!(prepare_ahead(&lock, &beta), SpareReady::Ready { .. })); }
+        for draft in [DraftState::Empty, DraftState::Writing] {
+            if let Some(plan) = { let mut spine = lock.lock().unwrap(); spine.new_chat_spare(&beta, draft, true, 0) } { plan.finish(&lock); }
+            let ready = lock.lock().unwrap().spare_front_desk_reserved_thread().unwrap().to_owned();
+            assert!(matches!(prepare_ahead(&lock, &acme), SpareReady::NotReady(_)));
+            let mut spine = lock.lock().unwrap();
+            assert!(spine.spare_front_desk_is_ready_for(&beta));
+            assert_eq!(spine.spare_front_desk_reserved_thread(), Some(ready.as_str()));
+            if draft == DraftState::Writing { assert_eq!(spine.create_thread("First message", &beta).unwrap(), ready); }
+        }
+        // Once that page is left, the other company's next chat is prepared again.
+        lock.lock().unwrap().new_chat_spare(&beta, DraftState::Left, true, 0);
+        assert!(matches!(prepare_ahead(&lock, &acme), SpareReady::Ready { .. }));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_chat_written_while_another_companys_session_starts_gets_its_own_next() {
+    let (path, lock) = draft_spine("two-starts");
+    let (acme, beta) = (femcboost(), deeply());
+    let acmes = lock.lock().unwrap().new_chat_spare(&acme, DraftState::Empty, true, 0).unwrap();
+    lock.lock().unwrap().new_chat_spare(&acme, DraftState::Left, true, 0);
+    // The window reports the first keystroke once.
+    assert!(lock.lock().unwrap().new_chat_spare(&beta, DraftState::Writing, true, 0).is_none());
+    acmes.finish(&lock);
+    let mut spine = lock.lock().unwrap();
+    assert!(spine.spare_front_desk_is_ready_for(&beta));
+    let reserved = spine.spare_front_desk_reserved_thread().unwrap().to_owned();
+    assert_eq!(spine.create_thread("First message", &beta).unwrap(), reserved);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn a_long_first_draft_keeps_its_spare_until_ten_minutes_after_leaving() {
     let (path, lock) = draft_spine("writing");
     let company = femcboost();

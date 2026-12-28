@@ -1722,8 +1722,20 @@ fn ready_the_front_desk(app: &AppHandle, thread_id: &str) {
         // Neither provider operation holds shared conversation state.
         let entity = take_the_spine(&state.spine).ledger().thread_binding(&thread_id).map(|b| b.entity_id().clone());
         if let Ok(entity) = entity {
-            ready_a_spare_front_desk(&app, entity);
+            ready_the_next_spare(&app, entity);
         }
+    });
+}
+
+/// The desk for the chat after this one, out of the way of the message that opened this one.
+/// Its Claude Code and its sorting process started beside that message and took the Mac's
+/// processors from it: with two of each starting at once the card for a Mac job stood 9.5 s
+/// after Send in the test guest (2026-12-28). Choosing New chat meanwhile prepares one at once.
+fn ready_the_next_spare(app: &AppHandle, entity: richos_core::EntityId) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        ready_a_spare_front_desk(&app, entity);
     });
 }
 
@@ -7214,7 +7226,8 @@ fn thread_scope(state: State<AppState>, thread_id: String) -> Result<ActiveConte
 fn prepare_new_chat(app: AppHandle, state: State<AppState>, entity_id: String,
     draft: richos_core::spine::DraftState) -> Result<(), String> {
     let entity = EntityId::parse(entity_id.trim()).map_err(|e| e.to_string())?;
-    let can_start = draft != richos_core::spine::DraftState::Left && state.quota.can_prepare_draft();
+    use richos_core::spine::DraftState;
+    let can_start = draft != DraftState::Left && state.quota.can_prepare_draft(draft == DraftState::Writing);
     let plan = take_the_spine(&state.spine).new_chat_spare(
         &entity, draft, can_start, richos_core::util::now_millis(),
     );
@@ -7255,7 +7268,7 @@ fn create_thread_in(app: AppHandle, state: State<AppState>, entity_id: String, t
         // microseconds behind this return. The ordering is the point, not the thread.
         drop(spine);
         tell_the_phone_the_threads(&app);
-        ready_a_spare_front_desk(&app, entity);
+        ready_the_next_spare(&app, entity);
         Ok(id)
     }
 }
@@ -9035,8 +9048,8 @@ mod send_wait_tests {
     /// Send this whole slice exists to stop making him wait for. The version that does that
     /// compiles, passes every behavioral test in `richos-core`, and is the defect.
     ///
-    /// The `drop(spine)` is therefore load-bearing and not tidiness: `ready_a_spare_front_desk`
-    /// spawns a thread whose first act is `state.spine.lock()`, and the lock would otherwise be
+    /// The `drop(spine)` is therefore load-bearing and not tidiness: `ready_the_next_spare`
+    /// spawns a thread that ends in `state.spine.lock()`, and the lock would otherwise be
     /// held until the end of the function.
     ///
     /// The needles are assembled rather than written for the reason `lease_gate_tests` gives:
@@ -9049,7 +9062,7 @@ mod send_wait_tests {
         let body = &SOURCE[start..end];
 
         let release = concat!("drop(", "spine)");
-        let ask = concat!("ready_a_spare_front_", "desk(&app");
+        let ask = concat!("ready_the_next_", "spare(&app");
         let release_at = body.find(release).expect(
             "create_thread_in must let go of the spine explicitly — the guard lives to the end \
              of the function otherwise",

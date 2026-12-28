@@ -12,6 +12,10 @@ const WAIT: Duration = Duration::from_secs(5);
 const WARMUP: Duration = Duration::from_secs(30);
 const MAX_BYTES: usize = 64 * 1024;
 const HAIKU: &str = "claude-haiku-5-5";
+/// The first input, before any message. The instructions (routing.md) name it and its answer:
+/// left to judge it as a message, Haiku said something else now and then (nightly .189), and
+/// that conversation had no classifier for the next eight seconds or so.
+const READY: &str = r#"{"warmup":true}"#;
 
 pub(crate) struct Live {
     child: OwnedChild,
@@ -51,12 +55,16 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static RECENT: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
+fn tracing() -> bool { std::env::var("RICHOS_HOP_TRACE").is_ok_and(|v| v == "1") }
+
 fn timing(id: u64, stage: &'static str, elapsed: Duration) {
-    record_timing(format!("classifier {id} {stage} {} ms", elapsed.as_millis()));
+    let line = format!("classifier {id} {stage} {} ms", elapsed.as_millis());
+    if tracing() { eprintln!("[richos] {line}"); }
+    record_timing(line);
 }
 
 pub(crate) fn visual_timing(id: u64, stage: &'static str, elapsed: Duration) {
-    if std::env::var("RICHOS_HOP_TRACE").is_ok_and(|v| v == "1") {
+    if tracing() {
         eprintln!("[richvision] {stage} #{id} {} ms", elapsed.as_millis());
     }
     record_timing(format!("RichVision {stage} #{id} {} ms", elapsed.as_millis()));
@@ -129,7 +137,7 @@ impl RequestClassifier {
                 let mut warmed = false;
                 let mut run=||->Result<(),String> {
                     let mut live=provider.start()?;
-                    live.exchange(json!({"type":"user","message":{"role":"user","content":"{\"warmup\":true}"}}).to_string(),
+                    live.exchange(json!({"type":"user","message":{"role":"user","content":READY}}).to_string(),
                         Instant::now()+WARMUP,||stop.load(Ordering::Acquire),choice)?;
                     warmed = true;
                     timing(id, "start to ready", start.elapsed());
@@ -454,6 +462,14 @@ pub(crate) mod tests {
         for bad in ["show_control:", "show_control:#switch", "show_control:theme click", "show_control:theme,text-size"] {
             assert!(choice(&json!({"result":bad})).is_err());
         }
+    }
+
+    #[test]
+    fn the_instructions_say_how_to_answer_the_readiness_question() {
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../engine/app/routing.md");
+        let text = std::fs::read_to_string(engine).unwrap();
+        let line = text.lines().find(|line| line.contains(READY)).expect("the readiness question is not in the instructions");
+        assert!(line.contains(&format!("{READY} is no message")) && line.contains("Answer it with rich_handles_message."));
     }
 
     #[test]

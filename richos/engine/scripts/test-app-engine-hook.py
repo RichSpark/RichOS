@@ -446,7 +446,7 @@ class DesktopHooks(unittest.TestCase):
             browser_reader=lambda tool: None,  # app.py's function the hook reads
             validate_shell_target=lambda payload: None, worker_context=lambda active, payload: None,
             dispatch_intent=lambda *args, **kwargs: None,
-            W=types.SimpleNamespace(_recovery_adapter=lambda: (
+            W=types.SimpleNamespace(barrier=lambda payload: ("LEAD", ""), _recovery_adapter=lambda: (
                 types.SimpleNamespace(cancellation_notice=lambda host, session: None), None)))
         def load(name, path):
             if path.name == "app-evidence.py":
@@ -475,6 +475,45 @@ class DesktopHooks(unittest.TestCase):
             if guard in registered and guard != "guard-pierce.sh":
                 self.assertGreaterEqual(timeout, registered[guard], guard)
 
+    def test_the_hook_compiles_its_modules_once_per_installation_and_never_into_the_engine(self):
+        """Some twenty modules were compiled again for every message and every tool: 0.43 s a call became
+        0.11 s (2026-12-28). A delivered file carries a fixed time, so a cache must not outlive its engine."""
+        folder = self.root / "state" / "hook-bytecode"
+        old = folder / "1" / "earlier-engine.pyc"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"stale")
+        before = {path: path.stat().st_mtime_ns for path in (ENGINE / "mega-lander").rglob("*.pyc")}
+        read = {"tool_name": "Read", "tool_input": {"file_path": str(self.coordination / "x")}}
+        self.assertEqual(self.hook("PreToolUse", tool_use_id="first", **read).returncode, 0)
+        self.assertFalse(old.exists(), "an earlier installation's modules are gone")
+        kept = {path: path.stat().st_mtime_ns for path in folder.rglob("workspaces*.pyc")}
+        self.assertEqual(len(kept), 1, kept)
+        self.assertEqual(self.hook("PreToolUse", tool_use_id="second", **read).returncode, 0)
+        self.assertEqual({path: path.stat().st_mtime_ns for path in folder.rglob("workspaces*.pyc")}, kept)
+        self.assertEqual({path: path.stat().st_mtime_ns for path in (ENGINE / "mega-lander").rglob("*.pyc")}, before)
+
+    def test_a_leads_own_call_starts_the_lock_out_guard_only_when_it_has_something_to_say(self):
+        """The guard is a shell and three Pythons, half a second in front of every tool Rich uses himself,
+        the card for a job on the Mac among them (2026-12-28). A lead's verdict is read in this process;
+        a worker's call and every verdict that is not a plain yes still go to the guard itself."""
+        hook = self._hook_in_process("app_engine_hook_lead_guard")
+        started = []
+        hook.run = lambda command, payload, timeout=20: started.append(Path(command[-1]).name)
+        registry = hook.load("workspaces_lead_guard", ENGINE / "mega-lander/workspaces.py")
+        work = hook.load("work", ENGINE / "mega-lander/app.py")
+        call = {"hook_event_name": "PreToolUse", "tool_name": "mcp__richos_vision__begin", "session_id": "fictional-session",
+                "tool_use_id": "card", "cwd": str(self.coordination), "tool_input": {"apps": ["TextEdit"]}}
+        work.W.barrier = registry.barrier
+        hook.handle(dict(call))
+        self.assertEqual(started, [], "the registry says yes to this lead")
+        for word in ("FORBIDDEN", "RECOVERY"):
+            work.W.barrier = lambda payload: (word, "why")
+            hook.handle(dict(call))
+        self.assertEqual(started, ["guard-sealed-worktree.sh"] * 2)
+        work.W.barrier = lambda payload: ("LEAD", "")
+        hook.handle(dict(call, agent_id="a-worker"))
+        self.assertEqual(started, ["guard-sealed-worktree.sh"] * 3, "a worker's call always asks the guard")
+
     # --- §154: the app runs the terminal's own dispatch guards and turn-end checks ----------------
     # (Hank's audit, richos-hq docs/research/2026-10-31-app-terminal-differences.md, findings 7, 8)
 
@@ -488,7 +527,7 @@ class DesktopHooks(unittest.TestCase):
             browser_reader=lambda tool: None,  # app.py's function the hook reads
             validate_shell_target=lambda payload: None, worker_context=lambda active, payload: None,
             dispatch_intent=lambda *args, **kwargs: None,
-            W=types.SimpleNamespace(fallback_notice=lambda *args, **kwargs: "", _recovery_adapter=lambda: (
+            W=types.SimpleNamespace(fallback_notice=lambda *args, **kwargs: "", barrier=lambda payload: ("LEAD", ""), _recovery_adapter=lambda: (
                 types.SimpleNamespace(cancellation_notice=lambda host, session: None), None)))
         real_load = hook.load
         def load(module, path):

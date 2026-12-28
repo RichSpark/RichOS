@@ -173,7 +173,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSArray<SCWindow *> *_otherWindows;
     NSRunningApplication *_owner;
     id _app, _window, _focus;
-    BOOL _web;
+    BOOL _web, _chromium;
     CGRect _box, _region;
     CGWindowID _windowID;
     NSUInteger _frame;
@@ -189,7 +189,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSString *_kind;
     NSBitmapImageRep *_image;
     BOOL _covered, _protected;
-    NSString *_unavailable;
+    NSString *_unavailable, *_refusal;
 }
 
 - (void)dealloc {
@@ -226,16 +226,17 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _control=panel.control;
     if (![_control prepareComputer]) return NO;
     // Enumerating windows alone does not prompt on macOS 15. Exercise
-    // the capture path on RichOS itself before the user hands over input.
+    // the capture path on RichOS itself before the user hands over input,
+    // while the card is read. macOS can hold this for a second or more.
     // Neither another app's pixels nor a model response are needed here.
-    if (!extra) {
+    if (!extra) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         for (SCWindow *window in rvSources().windows) {
             if (window.owningApplication.processID!=getpid() || window.windowLayer!=0) continue;
             SCContentFilter *own=[[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
             (void)rvCaptureAtScale(own,CGRectMake(0,0,2,2),YES,1);
             break;
         }
-    }
+    });
     RVCard *card=panel.content;
     card.kicker=nil;
     BOOL explain=![NSUserDefaults.standardUserDefaults boolForKey:@"RichVisionDisclosureShown"];
@@ -393,9 +394,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _app=CFBridgingRelease(ref);
     AXUIElementSetMessagingTimeout(ref,.2);
     // Ask Chromium browsers to expose page controls before reading focus.
-    BOOL chromium=[@[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac"]
-                   containsObject:_owner.bundleIdentifier];
-    if (chromium &&
+    _chromium=[@[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac",
+                  @"company.thebrowser.Browser",@"com.vivaldi.Vivaldi"]
+                containsObject:_owner.bundleIdentifier];
+    if (_chromium &&
         ![attr(_app,CFSTR("AXEnhancedUserInterface")) isEqual:@YES])
         AXUIElementSetAttributeValue(ref,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
     _window=activeWindow(_app);
@@ -404,7 +406,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (!_window || CGRectIsEmpty(_box)) return note(@"No window yet. Wait or open an approved app.");
     if (secure(_focus)) return @[@{@"sign_in":@YES}];
     _windowID=0;
-    _web=chromium || [@[@"com.apple.Safari",@"org.mozilla.firefox"] containsObject:_owner.bundleIdentifier] ||
+    _web=_chromium || [@[@"com.apple.Safari",@"org.mozilla.firefox"] containsObject:_owner.bundleIdentifier] ||
         [_owner.bundleURL isEqual:[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]]];
     _region=_box;
     if (CGRectIsEmpty(_region) || _region.size.width>8192 || _region.size.height>8192) return nil;
@@ -540,6 +542,20 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return ok;
 }
 
+// What the page says about the field with the focus. A text field is one line
+// unless it holds a break, which Safari's plain-text message boxes do even when
+// they are empty. In a Chromium browser only a one-line input is a combo box.
+// Safari calls a message box with suggestions that too and says no more about
+// it, so there the text is typed as it is rather than refused.
+- (BOOL)oneLine {
+    NSString *role=attr(_focus,kAXRoleAttribute);
+    if (_chromium && [role isEqual:@"AXComboBox"]) return YES;
+    if (!_web || ![role isEqual:@"AXTextField"]) return NO;
+    id value=attr(_focus,kAXValueAttribute);
+    return ![value isKindOfClass:NSString.class] ||
+        [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location==NSNotFound;
+}
+
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
     if (!_focus || ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)]) return NO;
     // AppKit can interpret a chunk starting with a newline as a
@@ -549,12 +565,19 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
           stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
     // Return can submit a one-line form or move a spreadsheet selection.
     // Ignore trailing breaks there and refuse a list before editing any cell.
-    if (_web && [attr(_focus,kAXRoleAttribute) isEqual:@"AXTextField"]) {
+    if ([self oneLine]) {
         NSCharacterSet *lines=NSCharacterSet.newlineCharacterSet;
         NSUInteger end=[text rangeOfCharacterFromSet:lines].location;
         if (end!=NSNotFound) {
-            if ([[text substringFromIndex:end] rangeOfCharacterFromSet:lines.invertedSet].location!=NSNotFound) return NO;
+            if ([[text substringFromIndex:end] rangeOfCharacterFromSet:lines.invertedSet].location!=NSNotFound) {
+                _refusal=@"No input sent. This field takes one line. Type one line at a time without line breaks.";
+                return NO;
+            }
             text=[text substringToIndex:end];
+            if (!text.length) {
+                _refusal=@"No input sent. This field takes one line and no line break.";
+                return NO;
+            }
         }
     }
     NSMutableCharacterSet *breaks=[NSMutableCharacterSet characterSetWithCharactersInString:@"\t"];
@@ -619,6 +642,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 
 - (NSArray *)step:(NSDictionary *)step panel:(RVPanel *)panel task:(NSString *)task current:(BOOL (^)(void))current {
     _covered=NO;
+    _refusal=nil;
     NSString *action=step[@"action"], *text=step[@"text"];
     if ([action isEqual:@"begin"]) {
         if (_apps) return [self refresh:current];
@@ -749,7 +773,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             _image=nil;
             if (!ok) {
                 _remaining=nil;
-                return [self refused:@"Input refused or incomplete. Verify the destination. Never repeat an uncertain change." current:current];
+                return [self refused:_refusal ?: @"Input refused or incomplete. Verify the destination. Never repeat an uncertain change." current:current];
             }
         }
         usleep([action isEqual:@"open"] ? 450000 : 160000);
