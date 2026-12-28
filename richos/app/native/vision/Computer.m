@@ -669,6 +669,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                     // For a batch, later drafts will not have a new preview.
                     // Match a visible destination, never just a Send button or a
                     // claim from the model. A missing destination stops the batch.
+                    // A name in the sidebar cannot verify the active conversation.
+                    // Show its preview for each message, even if sent as a list.
+                    if ([step[@"kind"] isEqual:@"send"] || chatApp(_owner.bundleIdentifier))
+                        effects=@[effects.firstObject];
                     BOOL mail=[step[@"kind"] isEqual:@"mail"];
                     id field=nil;
                     NSString *target=effects.firstObject[@"target"];
