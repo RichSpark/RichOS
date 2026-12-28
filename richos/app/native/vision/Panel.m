@@ -202,6 +202,17 @@ static NSPanel *panel(void) {
     return [self wait:current];
 }
 
+- (void)showPause:(NSString *)question {
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        self.content.rows=nil;
+        self.content.foot=nil;
+        [self show:@"RichVision paused" text:question ?: @"You have control. Continue when you’re ready."
+             preview:nil buttons:question ? @[@"Stop"] : @[@"Continue",@"Stop"]];
+    });
+}
+
+- (BOOL)continueChosen { return atomic_load(&_choice)==1 && self.control.paused; }
+
 - (void)progress:(NSString *)title text:(NSString *)text {
     dispatch_sync(dispatch_get_main_queue(), ^{ [self show:title text:text preview:nil buttons:@[@"Stop"]]; });
 }

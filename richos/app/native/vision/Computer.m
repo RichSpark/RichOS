@@ -124,6 +124,20 @@ static NSArray *labels(id root, CGRect region, double scale) {
     if (_activity) [NSProcessInfo.processInfo endActivity:_activity];
 }
 
+- (void)pause {
+    if (_activity) [NSProcessInfo.processInfo endActivity:_activity];
+    _activity=nil;
+    _image=nil;
+    _controls=nil;
+    _remaining=nil;
+    _copied=0;
+    _frame++;
+}
+- (void)keepAwake {
+    if (!_activity) _activity=[NSProcessInfo.processInfo beginActivityWithOptions:
+        NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled reason:@"RichVision is using the Mac"];
+}
+
 - (BOOL)approve:(NSDictionary *)request panel:(RVPanel *)panel task:(NSString *)task current:(BOOL (^)(void))current {
     BOOL extra=_apps!=nil;
     NSMutableDictionary *apps = extra ? _apps.mutableCopy : [NSMutableDictionary dictionary];
@@ -157,8 +171,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
         preview:nil buttons:@[@"Allow once",@"Cancel"] while:current];
     if (reply!=1 || !current() || ![_control beginComputer]) return NO;
     if (explain) [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"RichVisionDisclosureShown"];
-    if (!_activity) _activity=[NSProcessInfo.processInfo beginActivityWithOptions:
-        NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled reason:@"RichVision is using the Mac"];
+    [self keepAwake];
     _apps=apps.copy;
     // Launching an application can resize the Dock. Each action already
     // rechecks the frame, geometry and recipient, including after a move.

@@ -8,7 +8,8 @@ pub(crate) fn conversation() -> Value {
     let mut list = tools();
     let begin = &mut list["tools"][0];
     begin["inputSchema"]["properties"]["context"] = json!({"type":"string","maxLength":1000});
-    json!({"tools":[begin]})
+    let begin = begin.clone();
+    json!({"tools":[begin,list["tools"][1]]})
 }
 
 pub(crate) fn steps() -> Value {
@@ -16,7 +17,7 @@ pub(crate) fn steps() -> Value {
     list["tools"]
         .as_array_mut()
         .unwrap()
-        .retain(|t| t["name"] != "begin" && t["name"] != "finish");
+        .retain(|t| !matches!(t["name"].as_str(), Some("begin" | "finish" | "resume")));
     list
 }
 
@@ -35,6 +36,8 @@ pub fn tools() -> Value {
             "inputSchema":{"type":"object","properties":fields,"required":required,"additionalProperties":false}}));
     };
     add("begin", BEGIN, json!({"apps":names}), false);
+    add("resume","Only for the person's explicit continuation or answer to a pending RichVision question. Their actual reply goes to the same paused job. Never for an unrelated turn or after Stop.",json!({}),false);
+    add("ask","Pause for a genuinely missing decision or for the person to sign in privately. Give one short question. Never ask for a password. Wait for their answer and a fresh observation here.",json!({"text":string}),true);
     add("screenshot","Look again at the approved window. Every action also returns a fresh view. Use only its frame number for the next action. Coordinates are pixels from top left. Check the destination before reporting success.",json!({}),false);
     add("open","Activate an app by name or open an HTTPS page for this job in an approved browser. If the job genuinely needs one more app, opening it by name requests permission for that app first. Never execute code or open a download.",json!({"text":string}),true);
     add(
@@ -155,7 +158,10 @@ mod tests {
     #[test]
     fn the_conversation_cannot_request_pixels_and_a_job_cannot_grant_itself_access() {
         let chat = conversation();
-        assert_eq!(chat["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(chat["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(chat["tools"][1]["name"], "resume");
+        assert!(request("resume", json!({"text":"I approve"})).is_err());
+        assert!(request("ask", json!({"frame":1,"text":"Which account?"})).is_ok());
         assert_eq!(chat["tools"][0]["name"], "begin");
         let job = steps();
         let names: Vec<_> = job["tools"]
@@ -164,7 +170,9 @@ mod tests {
             .iter()
             .filter_map(|v| v["name"].as_str())
             .collect();
-        assert!(names.contains(&"screenshot"));
+        assert!(
+            names.contains(&"screenshot") && names.contains(&"ask") && !names.contains(&"resume")
+        );
         assert!(!names.contains(&"begin") && !names.contains(&"finish"));
     }
 

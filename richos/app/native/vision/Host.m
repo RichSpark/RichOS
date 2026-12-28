@@ -88,6 +88,40 @@ void *rv_begin(const char *company, const char *task, bool screen, bool light, c
     }
 }
 
+bool rv_paused(void *ctx) {
+    return [(__bridge RVWork *)ctx control].paused;
+}
+
+bool rv_pause(void *ctx, const char *question) {
+    @autoreleasepool {
+        if (@available(macOS 14.0,*)) {
+            RVWork *job=(__bridge RVWork *)ctx;
+            [job.control interrupt];
+            if (!job.control.paused) return false;
+            [job.computer pause];
+            [job.panel showPause:question ? [NSString stringWithUTF8String:question] : nil];
+            return job.control.paused;
+        }
+        return false;
+    }
+}
+
+bool rv_resume(void *ctx, bool fromChat) {
+    @autoreleasepool {
+        if (@available(macOS 14.0,*)) {
+            RVWork *job=(__bridge RVWork *)ctx;
+            if (!fromChat && !job.panel.continueChosen) return false;
+            __block BOOL ok=NO;
+            dispatch_sync(dispatch_get_main_queue(), ^{ ok=[job.control resumeComputer]; });
+            if (!ok) return false;
+            [job.computer keepAwake];
+            [job.panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+            return true;
+        }
+        return false;
+    }
+}
+
 char *rv_computer(void *ctx, const char *input, RVLive live, void *caller) {
     @autoreleasepool {
         if (@available(macOS 14.0,*)) {
@@ -99,7 +133,7 @@ char *rv_computer(void *ctx, const char *input, RVLive live, void *caller) {
             if (!job.computer && [request[@"action"] isEqual:@"begin"]) job.computer = [RVComputer new];
             double expires = NSProcessInfo.processInfo.systemUptime + 75;
             NSArray *result = [job.computer step:request panel:job.panel task:job.task current:^BOOL{
-                return NSProcessInfo.processInfo.systemUptime < expires && live(caller);
+                return !job.control.paused && NSProcessInfo.processInfo.systemUptime < expires && live(caller);
             }];
             if (!result || !live(caller)) return NULL;
             NSData *encoded = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];

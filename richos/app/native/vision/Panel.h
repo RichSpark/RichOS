@@ -14,5 +14,7 @@
 - (BOOL)selectArea:(BOOL (^)(void))current;
 - (void)progress:(NSString *)title text:(NSString *)text;
 - (CGWindowID)pointAt:(CGRect)rect;
+- (void)showPause:(NSString *)question;
+- (BOOL)continueChosen;
 - (void)close;
 @end

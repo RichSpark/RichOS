@@ -37,11 +37,19 @@ use std::collections::HashMap;
 pub(crate) struct LeaseGrants(Arc<Mutex<HashMap<String, Arc<ConversationGrant>>>>);
 
 pub struct ConversationGrant {
+    state: PathBuf,
     binding: ThreadBinding,
     live: AtomicBool,
 }
 
 impl ConversationGrant {
+    pub fn vision_question(&self,text:String)->Result<(),String> {
+        if !self.is_live() {return Err("The conversation ended.".into());}
+        crate::session_tools::observe_vision(&crate::status_tools::StatusToolScope {
+            version:1,state_root:self.state.clone(),entity_id:self.binding.entity_id().to_string(),
+            thread_id:self.binding.thread_id().to_owned()
+        }, text)
+    }
     pub fn binding(&self) -> &ThreadBinding { &self.binding }
     pub fn is_live(&self) -> bool { self.live.load(Ordering::Acquire) }
 }
@@ -67,7 +75,7 @@ impl Drop for LeaseEndpoint {
 
 impl LeaseGrants {
     pub(crate) fn issue(&self, socket: &Path, state: &Path, binding: &ThreadBinding) -> Result<LeaseEndpoint, String> {
-        let grant = Arc::new(ConversationGrant { binding: binding.clone(), live: AtomicBool::new(true) });
+        let grant = Arc::new(ConversationGrant { state: state.to_owned(), binding: binding.clone(), live: AtomicBool::new(true) });
         let token = new_token();
         let endpoint = state.join("search-leases").join(format!("{}.json", uuid::Uuid::new_v4().simple()));
         write_endpoint(&endpoint, &Endpoint { version: 1, socket: socket.to_path_buf(), token: token.clone() })?;
@@ -439,7 +447,7 @@ fn response(endpoint: &Path, request: Value, initialized: &mut bool, mode: Serve
             let answer = match mode {
                 Server::Search=>call(endpoint,name,args).map(|v|json!([{"type":"text","text":v.to_string()}])),
                 Server::Jobs(bin,scope)=>crate::vision::session::run(bin,scope,endpoint,name,args),
-                Server::Steps(job) if !matches!(name,"begin"|"finish")=>computer_call(endpoint,job,name,args),
+                Server::Steps(job) if !matches!(name,"begin"|"finish"|"resume")=>computer_call(endpoint,job,name,args),
                 Server::Steps(_)=>Err("Job owns no approvals.".into()),
             };
             match answer {
@@ -471,7 +479,9 @@ pub(crate) fn computer_call(endpoint: &Path, job:&str, name: &str, args: Value) 
     let endpoint = read_endpoint(endpoint)?;
     let failure = |_| "RichVision lost contact. An action may have run. Check before retrying.".to_string();
     let mut stream = UnixStream::connect(endpoint.socket).map_err(failure)?;
-    stream.set_read_timeout(Some(Duration::from_secs(90))).map_err(failure)?;
+    // A foreground action can become a human pause. The owner still
+    // releases idle input after 90 seconds without a tool call.
+    stream.set_read_timeout(Some(Duration::from_secs(390))).map_err(failure)?;
     writeln!(stream,"{}",json!({"token":endpoint.token,"vision":request})).map_err(failure)?;
     let mut line = String::new();
     BufReader::new(stream.take(4 * 1024 * 1024)).read_line(&mut line).map_err(failure)?;

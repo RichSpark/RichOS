@@ -6,7 +6,7 @@
 // RichVision admits one job and never queues input. The chart posts one
 // tagged move. Form text goes as one paired insertion to the verified PID.
 // Revoke the owner before returning from the tap, even if a provider hangs.
-typedef enum { Waiting, Armed, Sent, Delivered, Released, Stopped } Phase;
+typedef enum { Waiting, Armed, Paused, Sent, Delivered, Released, Stopped } Phase;
 
 @implementation RVControl {
     CFMachPortRef _tap;
@@ -50,7 +50,20 @@ static double clockNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 - (BOOL)emergency { return atomic_load(&_emergency); }
 - (void)revoke:(NSNotification *)note {
     fprintf(stderr,"[richvision] interrupted by %s\n",note.name.UTF8String);
+    [self interrupt];
+}
+
+// Stop is terminal. Only a running general job can pause. Waiting for
+// permission, older one-shot actions and lost taps always fail closed.
+- (void)interrupt {
+    int expected=Armed;
+    if (atomic_load(&_computer) && (atomic_compare_exchange_strong(&_phase,&expected,Paused) || expected==Paused)) return;
     [self stop];
+}
+- (BOOL)paused { return atomic_load(&_phase)==Paused; }
+- (BOOL)resumeComputer {
+    int expected=Paused;
+    return atomic_compare_exchange_strong(&_phase,&expected,Waiting) && [self allowOnce];
 }
 
 static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
@@ -90,7 +103,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
         RVEscapeAction action = rvEscape(&control->_escape, CGEventGetTimestamp(event),
             type == kCGEventKeyDown, CGEventGetIntegerValueField(event,kCGKeyboardEventAutorepeat),
             phase != Stopped);
-        if (action == Interrupt) [control stop];
+        if (action == Interrupt) [control interrupt];
         if (action == Emergency) [control stopAll];
         if (action == Swallow || action == Emergency) return NULL;
         if (phase == Stopped || action == Interrupt) return event;
@@ -100,7 +113,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
             CGPoint p = CGEventGetLocation(event);
             if (rvWithinSlop(p.x-control->_anchor.x,p.y-control->_anchor.y)) return event;
         }
-        [control stop];
+        [control interrupt];
     }
     return event;
 }
@@ -291,7 +304,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
             CGEventSetIntegerValueField(event,kCGEventSourceUserData,_tag);
             if (text.length) CGEventKeyboardSetUnicodeString(event,text.length,units);
         }
-        if (current() && self.live && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==pid) {
+        if (current() && self.live && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==pid && atomic_load(&_phase)==Armed) {
             CGEventPostToPid(pid,down);
             CGEventPostToPid(pid,up);
             sent=YES;

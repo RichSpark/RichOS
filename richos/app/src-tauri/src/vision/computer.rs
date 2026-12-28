@@ -17,6 +17,9 @@ use std::{
 };
 
 extern "C" {
+    fn rv_paused(job: Handle) -> bool;
+    fn rv_pause(job: Handle, question: *const c_char) -> bool;
+    fn rv_resume(job: Handle, from_chat: bool) -> bool;
     fn rv_computer(job: Handle, request: *const c_char, check: Check, data: Handle) -> *mut c_char;
 }
 
@@ -26,6 +29,7 @@ struct Call {
     reply: Sender<Reply>,
 }
 struct Owner {
+    running: Weak<()>,
     grant: Weak<ConversationGrant>,
     turn: String,
     job: String,
@@ -69,7 +73,7 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
         .as_object_mut()
         .and_then(|o| o.remove("job"))
         .and_then(|v| v.as_str().map(str::to_owned))
-        .filter(|s| s.len() == 36)
+        .filter(|s| s.len() == 36 || (s.is_empty() && request["action"] == "resume"))
         .ok_or(ENDED)?;
     let name = input
         .as_object_mut()
@@ -78,13 +82,21 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
     let name = name.as_str().ok_or("Invalid action")?;
     let request = richos_core::vision::computer::request(name, input)?;
     let (reply, rx) = mpsc::channel();
-    let message = Call { request, reply };
+    let mut message = Call { request, reply };
     {
         let mut slot = OWNER.lock().map_err(|_| ENDED)?;
         let same = slot
             .as_ref()
             .filter(|o| o.grant.ptr_eq(&Arc::downgrade(grant)));
         if name == "begin" {
+            if slot
+                .as_ref()
+                .is_some_and(|owner| owner.running.upgrade().is_some())
+            {
+                return Err(BUSY.into());
+            }
+            let running = Arc::new(());
+            let weak = Arc::downgrade(&running);
             let turn = current(view.as_ref(), grant).ok_or(ENDED)?;
             if same.is_some_and(|o| o.turn == turn.id) {
                 return Err(ENDED.into());
@@ -126,19 +138,30 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
                                     })
                                 })
                     };
-                    run(message, calls, &company, &task, live);
+                    run(message, calls, &company, &task, &access, live);
+                    drop(running);
                 })
                 .map_err(|_| "Could not start RichVision.")?;
             *slot = Some(Owner {
+                running: weak,
                 grant: Arc::downgrade(grant),
                 turn: turn.id.clone(),
                 job,
                 send,
             });
         } else {
-            let owner = same
-                .filter(|o| o.job == job)
-                .ok_or("Begin a job first. If stopped, do not restart.")?;
+            let owner = same.ok_or(ENDED)?;
+            if name == "resume" {
+                let turn = current(view.as_ref(), grant).ok_or(ENDED)?;
+                if turn.id == owner.turn {
+                    return Err(ENDED.into());
+                }
+                // No caller-selected answer or job. Only the current person's
+                // actual reply in the same conversation can reach the worker.
+                message.request["text"] = json!(turn.user_text);
+            } else if owner.job != job {
+                return Err(ENDED.into());
+            }
             owner.send.try_send(message).map_err(|e| match e {
                 mpsc::TrySendError::Disconnected(_) => ENDED,
                 mpsc::TrySendError::Full(_) => BUSY,
@@ -149,10 +172,11 @@ pub(crate) fn call(reader: &SpineReader, grant: &Arc<ConversationGrant>, request
 }
 
 fn run(
-    mut call: Call,
+    call: Call,
     calls: mpsc::Receiver<Call>,
     company: &str,
     task: &str,
+    grant: &ConversationGrant,
     live: impl Fn() -> bool,
 ) {
     let (Ok(company), Ok(task)) = (CString::new(company), CString::new(task)) else {
@@ -182,25 +206,97 @@ fn run(
     let started = Instant::now();
     let active =
         || started.elapsed() < Duration::from_secs(900) && live() && unsafe { rv_live(native.0) };
+    let mut next = Some(call);
+    let mut idle = Instant::now();
+    let mut resumed = None;
+    let mut paused = None;
+    // Keep at most one in-flight request. An interruption converts it to
+    // observation only, including when a key or drag was partially delivered.
     for _ in 0..512 {
+        let mut call = loop {
+            if !active() {
+                return;
+            }
+            let question = next
+                .as_ref()
+                .filter(|c| c.request["action"] == "ask")
+                .and_then(|c| c.request["text"].as_str());
+            if paused.is_none()
+                && ((question.is_some() && resumed.is_none()) || unsafe { rv_paused(raw) })
+            {
+                let text = question.and_then(|s| CString::new(s).ok());
+                if !unsafe { rv_pause(raw, text.as_ref().map_or(std::ptr::null(), |s| s.as_ptr())) }
+                {
+                    return;
+                }
+                let notice=question.map(|s|format!("RichVision paused. Question for the person: {s}"))
+                    .unwrap_or_else(||"RichVision paused. You have control. Choose Continue on the Mac or tell Rich to continue.".into());
+                if grant.vision_question(notice).is_err() {
+                    return;
+                }
+                paused = Some((Instant::now(), question.is_some()));
+            }
+            if let Some((since, needs_answer)) = paused {
+                if since.elapsed() > Duration::from_secs(300) {
+                    return;
+                }
+                if !needs_answer && unsafe { rv_resume(raw, false) } {
+                    resumed = Some("The person chose Continue.".to_owned());
+                    paused = None;
+                    idle = Instant::now();
+                }
+            }
+            if paused.is_none() {
+                if let Some(c) = next.take() {
+                    break c;
+                }
+                if idle.elapsed() > Duration::from_secs(90) {
+                    return;
+                }
+            }
+            match calls.recv_timeout(Duration::from_millis(100)) {
+                Ok(c) if c.request["action"] == "resume" => {
+                    if paused.is_some() && active() && unsafe { rv_resume(raw, true) } {
+                        paused = None;
+                        idle = Instant::now();
+                        resumed = Some(format!("The person's reply: {}", c.request["text"]));
+                        let _sent=c.reply.send(Ok(json!([{"type":"text","text":"Resumed the same job. Its result will arrive here."}])));
+                    } else {
+                        let _sent = c
+                            .reply
+                            .send(Err("There is no paused job to continue.".into()));
+                    }
+                }
+                Ok(c) if c.request["action"] == "finish" => break c,
+                Ok(c) if next.is_none() => next = Some(c),
+                Ok(c) => {
+                    let _sent = c.reply.send(Err(BUSY.into()));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(_) => return,
+            }
+        };
         if !active() {
             return;
         }
         if call.request["action"] == "finish" {
-            let _delivered = call
+            let _sent = call
                 .reply
                 .send(Ok(json!([{"type":"text","text":"Control released."}])));
             return;
+        }
+        let initial = call.request["action"] == "begin";
+        let fresh = resumed.take();
+        if fresh.is_some() {
+            call.request = json!({"action":"screenshot"});
         }
         let Ok(request) = CString::new(call.request.to_string()) else {
             return;
         };
         let step = Instant::now();
-        let Some(result): Option<Value> = checked(&active, |check, data| {
+        let result: Option<Value> = checked(&active, |check, data| {
             take(unsafe { rv_computer(native.0, request.as_ptr(), check, data) })
-        }) else {
-            return;
-        };
+        });
         eprintln!(
             "[richvision] {} {} ms",
             call.request["action"],
@@ -209,33 +305,26 @@ fn run(
         if !active() {
             return;
         }
-        let mut result = result;
-        if call.request["action"] == "begin" {
-            let Some(blocks) = result.as_array_mut() else {
-                return;
-            };
+        if unsafe { rv_paused(raw) } {
+            next = Some(call);
+            continue;
+        }
+        let Some(mut result) = result else {
+            return;
+        };
+        let Some(blocks) = result.as_array_mut() else {
+            return;
+        };
+        if initial {
             blocks.insert(0,json!({"type":"text","text":format!("The person's original request: {}",task.to_string_lossy())}));
         }
-        let reply = if let Some(msg) = result["error"].as_str() {
-            Err(msg.to_owned())
-        } else {
-            Ok(result)
-        };
-        if call.reply.send(reply).is_err() {
+        if let Some(answer) = fresh {
+            blocks.insert(0,json!({"type":"text","text":format!("{answer} Resumed with a new observation. The interrupted action may have run in part. Verify first. Never repeat a possible effect.")}));
+        }
+        if call.reply.send(Ok(result)).is_err() {
             return;
         }
-        let idle = Instant::now();
-        loop {
-            match calls.recv_timeout(Duration::from_millis(200)) {
-                Ok(next) => {
-                    call = next;
-                    break;
-                }
-                Err(RecvTimeoutError::Timeout)
-                    if idle.elapsed() < Duration::from_secs(90) && active() => {}
-                _ => return,
-            }
-        }
+        idle = Instant::now();
     }
 }
 

@@ -4164,7 +4164,8 @@ module.exports = [
   { s: "What you've shared is kept, so we can pick up where we stopped.", c: "ACTIONABLE", control: "#first-run-start", fixture: "first-run-partial", why: "Explains that resuming keeps what he already shared, beside the Resume control." },
 
   {"s": "Another step is running. Wait for its result before continuing.", "c": "NOT-RENDERED", "why": "The job worker refuses concurrent MCP tool calls. Only the requesting model receives the error."},
-  {"s": "Begin a job first. If stopped, do not restart.", "c": "NOT-RENDERED", "why": "Internal tool sequencing response for a missing grant. The native panel owns user approval."},
+  {"s":"RichVision paused. You have control. Choose Continue on the Mac or tell Rich to continue.","c":"NOT-RENDERED","why":"Inbox notice sent to Rich. The native panel shows Continue and Stop and a reply in chat can resume the paused job."},
+  {"s":"There is no paused job to continue.","c":"NOT-RENDERED","why":"Tool result delivered to Rich if the job ended or was already resumed. No remaining pause control."},
   {"s": "RichVision couldn't start. Check Mac permissions or finish the other job.", "c": "NOT-RENDERED", "why": "MCP start failure returned to Rich. The native permission prompt is separate."},
   {"s": "RichVision stopped. Report only changes you verified. Do not try again without a new request.", "c": "NOT-RENDERED", "why": "An instruction to the conversation after job cancellation. Only Rich receives this tool result."},
   { s: "Missing onboarding scope", c: "NOT-RENDERED", why: "The standalone onboarding MCP process reports this on stderr when launched without its required scope argument. It is not displayed in the app." },
