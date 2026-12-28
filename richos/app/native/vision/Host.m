@@ -275,7 +275,7 @@ bool rv_create(void *ctx, const char *turn, const char *contents, RVLive live, v
 
 // Only the proposed changes in the current conversation can reach here.
 // No screenshot, hover, form submission or arbitrary typing.
-char *rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller) {
+char *rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller, bool (*safeLabel)(const char *)) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
         BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
@@ -293,7 +293,7 @@ char *rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller)
             fprintf(stderr,"[richvision] form window unavailable before review\n");
             return NULL;
         }
-        job.form = [RVForm bind:job.target proposal:edit panel:job.panel live:check];
+        job.form = [RVForm bind:job.target proposal:edit panel:job.panel safeLabel:safeLabel live:check];
         if (!job.form || !check()) return NULL;
         // A no-op has no native approval card. Show the same record row
         // in the local receipt. Never return old field values.

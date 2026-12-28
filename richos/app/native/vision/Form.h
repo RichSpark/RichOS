@@ -11,7 +11,7 @@ typedef enum { RVUnconfirmed = -1, RVNotEntered = 0, RVEntered = 1, RVConflict =
 // One bit per requested row. Unchanged controls stay bound for verification.
 @property(nonatomic,readonly) unsigned editMask;
 + (instancetype)bind:(RVSelection *)target proposal:(NSDictionary *)proposal
-               panel:(RVPanel *)panel live:(BOOL (^)(void))live;
+               panel:(RVPanel *)panel safeLabel:(bool (*)(const char *))safeLabel live:(BOOL (^)(void))live;
 - (BOOL)currentAfter:(NSUInteger)completed;
 - (RVEntry)enter:(NSUInteger)index using:(RVControl *)control point:(void (^)(CGRect))point live:(BOOL (^)(void))live;
 @end
