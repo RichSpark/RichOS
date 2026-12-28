@@ -226,16 +226,17 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _control=panel.control;
     if (![_control prepareComputer]) return NO;
     // Enumerating windows alone does not prompt on macOS 15. Exercise
-    // the capture path on RichOS itself before the user hands over input.
+    // the capture path on RichOS itself before the user hands over input,
+    // while the card is read. macOS can hold this for a second or more.
     // Neither another app's pixels nor a model response are needed here.
-    if (!extra) {
+    if (!extra) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         for (SCWindow *window in rvSources().windows) {
             if (window.owningApplication.processID!=getpid() || window.windowLayer!=0) continue;
             SCContentFilter *own=[[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
             (void)rvCapture(own,CGRectMake(0,0,2,2),YES);
             break;
         }
-    }
+    });
     RVCard *card=panel.content;
     card.kicker=nil;
     BOOL explain=![NSUserDefaults.standardUserDefaults boolForKey:@"RichVisionDisclosureShown"];
