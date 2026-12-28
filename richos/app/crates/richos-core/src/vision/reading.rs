@@ -39,12 +39,16 @@ impl Reading {
             return Err("reader abstained");
         }
         let mut tip: Tooltip = serde_json::from_str(raw).map_err(|_| "reader unclear")?;
-        // A shared title cannot distinguish two legend entries. If one
-        // process found a legend and the other did not, stop as well.
-        if point.period != tip.period
-            || point.legend != tip.legend
-            || (point.legend.is_empty() && point.title != tip.title)
-        {
+        // A shared title never excuses two different legend entries.
+        // A single printed name can sit where either label normally goes.
+        // Only allow a change of source if neither saw another name.
+        let same = match (point.legend.is_empty(), tip.legend.is_empty()) {
+            (false, false) => point.legend == tip.legend,
+            (true, true) => point.title == tip.title,
+            (true, false) => tip.title.is_empty() && point.title == tip.legend,
+            (false, true) => point.title.is_empty() && point.legend == tip.title,
+        };
+        if !same || point.period != tip.period {
             return Err("reader label mismatch");
         }
         if tip.x >= size.0 || tip.y >= size.1 {
@@ -186,6 +190,41 @@ mod tests {
         assert!(
             Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, _, _| panic!()).is_err()
         );
+    }
+
+    #[test]
+    fn a_lone_printed_name_can_be_attributed_to_either_source() {
+        for (title, legend) in [("Orders", ""), ("", "Orders")] {
+            let target = Point {
+                x: 40,
+                y: 30,
+                title: title.into(),
+                legend: legend.into(),
+                period: "May".into(),
+            };
+            let mut tip = json!({"x":60,"y":10,"title":legend,"legend":title,"period":"May",
+                                "line":"Orders: 15","displayed":"15"});
+            let read =
+                Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, _, a| a == "15")
+                    .unwrap();
+            assert_eq!(read.series, "Orders");
+            for key in ["period", if title.is_empty() { "legend" } else { "title" }] {
+                let mut other = tip.clone();
+                other[key] = json!("Another");
+                assert!(Reading::checked(
+                    &other.to_string(),
+                    &target,
+                    (100, 80),
+                    |_, _, _, _| panic!()
+                )
+                .is_err());
+            }
+            tip[if title.is_empty() { "title" } else { "legend" }] = json!("Orders %");
+            assert!(
+                Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, _, _| panic!())
+                    .is_err()
+            );
+        }
     }
 
     #[test]
