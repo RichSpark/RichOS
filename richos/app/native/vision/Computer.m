@@ -530,22 +530,19 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
     if (!_focus || ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)]) return NO;
-    // In a browser keep newlines in the text payload. AppKit can treat
-    // an isolated newline as Return in chat. Only shift it in chat.
-    // In a spreadsheet Shift-Return would move up and overwrite data.
+    // AppKit can interpret a chunk starting with a newline as a
+    // single key and discard the text after it. Keep breaks separate.
+    // Shift-Return avoids sending drafts but moves up in spreadsheets.
     text=[[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
           stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
     NSMutableCharacterSet *breaks=[NSMutableCharacterSet characterSetWithCharactersInString:@"\t"];
-    if (!_web) [breaks formUnionWithCharacterSet:NSCharacterSet.newlineCharacterSet];
+    [breaks formUnionWithCharacterSet:NSCharacterSet.newlineCharacterSet];
     CGEventFlags newline=(_web || chatApp(_owner.bundleIdentifier)) ? kCGEventFlagMaskShift : 0;
     NSUInteger i=0;
     while (i<text.length) {
         if (!current() || ![self sameWindow]) return NO;
         unichar c=[text characterAtIndex:i];
-        // A lone browser newline has no adjacent text to travel with.
-        BOOL alone=_web && [NSCharacterSet.newlineCharacterSet characterIsMember:c] &&
-            (i+1==text.length || [breaks characterIsMember:[text characterAtIndex:i+1]]);
-        if (alone || [breaks characterIsMember:c]) {
+        if ([breaks characterIsMember:c]) {
             if (c=='\t') {
                 if (![self key:@"tab" string:nil current:current]) return NO;
             } else if (![_control sendKey:36 flags:newline text:nil
@@ -556,9 +553,6 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         NSUInteger len=MIN((NSUInteger)16,text.length-i);
         NSRange r=[text rangeOfCharacterFromSet:breaks options:0 range:NSMakeRange(i,len)];
         if (r.location!=NSNotFound) len=r.location-i;
-        // Keep a browser line break with the text before it at a chunk boundary.
-        if (_web && len>1 && i+len<text.length &&
-            [NSCharacterSet.newlineCharacterSet characterIsMember:[text characterAtIndex:i+len]]) len--;
         if (len && CFStringIsSurrogateHighCharacter([text characterAtIndex:i+len-1])) len--;
         if (!len || ![self key:nil string:[text substringWithRange:NSMakeRange(i,len)] current:current]) return NO;
         i+=len;
