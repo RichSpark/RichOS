@@ -154,7 +154,6 @@ static NSPanel *panel(void) {
     atomic_store(&_choice,0);
     BOOL working = buttons.count == 1 && [buttons.firstObject isEqual:@"Stop"];
     CGFloat width = _content.rows.count ? 568 : 456;
-    BOOL form = _content.fields.count > 0;
     NSStackView *stack = [_content body:title text:text preview:image buttons:buttons
         target:self action:@selector(choose:) width:width];
     NSSize size = stack.fittingSize;
@@ -163,7 +162,7 @@ static NSPanel *panel(void) {
     // Keep every change readable on a short display. The approval
     // buttons follow the last row so they cannot cover unreviewed text.
     NSView *content = stack;
-    if (form && size.height > screen.size.height-28) {
+    if (!working && size.height > screen.size.height-28) {
         NSScrollView *scroll = [NSScrollView new];
         scroll.hasVerticalScroller = YES;
         scroll.scrollerStyle = NSScrollerStyleOverlay;

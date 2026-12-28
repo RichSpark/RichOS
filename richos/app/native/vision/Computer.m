@@ -111,7 +111,12 @@ static NSArray *labels(id root, CGRect region, double scale) {
     NSUInteger _frame;
     double _scale;
     RVControl *_control;
+    id _activity;
     NSBitmapImageRep *_image;
+}
+
+- (void)dealloc {
+    if (_activity) [NSProcessInfo.processInfo endActivity:_activity];
 }
 
 - (BOOL)approve:(NSDictionary *)request panel:(RVPanel *)panel task:(NSString *)task current:(BOOL (^)(void))current {
@@ -126,17 +131,29 @@ static NSArray *labels(id root, CGRect region, double scale) {
     }
     _control=panel.control;
     if (extra && ![_control pauseForApproval]) return NO;
-    // The first ScreenCaptureKit request may present the system picker
-    // consent alert. Do that while input is still the person's. No pixels.
-    if (!extra) (void)rvSources();
+    // Enumerating windows alone does not prompt on macOS 15. Exercise
+    // the capture path on RichOS itself before the user hands over input.
+    // Neither another app's pixels nor a model response are needed here.
+    if (!extra) {
+        for (SCWindow *window in rvSources().windows) {
+            if (window.owningApplication.processID!=getpid() || window.windowLayer!=0) continue;
+            SCContentFilter *own=[[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+            (void)rvCapture(own,CGRectMake(0,0,2,2),YES);
+            break;
+        }
+    }
     RVCard *card=panel.content;
-    card.kicker=@"Mac access";
+    card.kicker=nil;
+    BOOL explain=![NSUserDefaults.standardUserDefaults boolForKey:@"RichVisionDisclosureShown"];
     card.rows=@[@[@"Company",card.company],@[@"Your request",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
-        @[@"Goes to",@"Anthropic · pictures and text from active windows, tabs and menus in these apps. They can remain in this conversation’s local transcript."]];
-    card.foot=@"I can read, type and save. Edits may autosave. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
+        @[@"Goes to",explain ? @"Anthropic · pictures and text from windows, tabs and menus in these apps. They can remain in the local transcript. Edits may autosave." : @"Anthropic · pictures and text from these apps"]];
+    card.foot=@"I can read, type and save. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
     NSInteger reply=[panel ask:(extra ? @"Let Rich use this app too?" : @"Let Rich use your Mac for this job?") text:@"Use the Mac again to take over."
         preview:nil buttons:@[@"Allow once",@"Cancel"] while:current];
     if (reply!=1 || !current() || ![_control beginComputer]) return NO;
+    if (explain) [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"RichVisionDisclosureShown"];
+    if (!_activity) _activity=[NSProcessInfo.processInfo beginActivityWithOptions:
+        NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled reason:@"RichVision is using the Mac"];
     _apps=apps.copy;
     [_control watchSelectionDisplay];
     card.rows=nil;
@@ -269,7 +286,13 @@ static NSArray *labels(id root, CGRect region, double scale) {
     NSData *jpeg=[rep representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor:@.82}];
     if (!jpeg || jpeg.length>2500000 || !current() || ![self sameWindow]) return nil;
     _image=image;
-    NSString *info=jsonText(@{@"app":_owner.localizedName ?: @"",@"frame":@(++_frame),
+    // Include the current public path when exposed, never the query,
+    // fragment or credentials. Do not gate a menu or tab on its presence.
+    id document=_web ? attr(_window,kAXDocumentAttribute) : nil;
+    NSURL *url=[document isKindOfClass:NSString.class] ? [NSURL URLWithString:document] : nil;
+    NSString *address=allowedURL(url) ? [[url.absoluteString componentsSeparatedByCharactersInSet:
+        [NSCharacterSet characterSetWithCharactersInString:@"?#"]] firstObject] : @"";
+    NSString *info=jsonText(@{@"app":_owner.localizedName ?: @"",@"frame":@(++_frame),@"url":address,
         @"size":@[@(w),@(h)],@"controls":controls});
     if (!info) return nil;
     return @[@{@"type":@"text",@"text":info},@{@"type":@"image",@"mimeType":@"image/jpeg",@"data":[jpeg base64EncodedStringWithOptions:0]}];
@@ -433,7 +456,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
             _image=nil;
             if (!ok) return note(@"Input refused or incomplete. Check a screenshot before deciding another way. Never repeat an uncertain change.");
         }
-        usleep(300000);
+        usleep([action isEqual:@"open"] ? 450000 : 160000);
     }
     return [self refresh:current];
 }
