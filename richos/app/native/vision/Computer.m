@@ -46,6 +46,9 @@ static NSString *jsonText(id object) {
 }
 
 static NSURL *findApplication(NSString *name) {
+    if (!name.length || name.length>128 || [name hasPrefix:@"."] ||
+        [name rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/:\\"]].location!=NSNotFound ||
+        [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound) return nil;
     NSWorkspace *ws = NSWorkspace.sharedWorkspace;
     if ([name caseInsensitiveCompare:@"Default browser"]==NSOrderedSame)
         return [ws URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]];
@@ -112,7 +115,8 @@ static NSArray *labels(id root, CGRect region, double scale) {
 }
 
 - (BOOL)approve:(NSDictionary *)request panel:(RVPanel *)panel task:(NSString *)task current:(BOOL (^)(void))current {
-    NSMutableDictionary *apps = [NSMutableDictionary dictionary];
+    BOOL extra=_apps!=nil;
+    NSMutableDictionary *apps = extra ? _apps.mutableCopy : [NSMutableDictionary dictionary];
     NSMutableArray *display = [NSMutableArray array];
     for (NSString *name in request[@"apps"]) {
         NSURL *url = findApplication(name).URLByResolvingSymlinksInPath;
@@ -120,16 +124,17 @@ static NSArray *labels(id root, CGRect region, double scale) {
         apps[name]=url;
         [display addObject:url.lastPathComponent.stringByDeletingPathExtension];
     }
-    _apps=apps.copy;
     _control=panel.control;
+    if (extra && ![_control pauseForApproval]) return NO;
     RVCard *card=panel.content;
     card.kicker=@"RichVision";
-    card.rows=@[@[@"Company",card.company],@[@"Your request",task],@[@"Apps",[display componentsJoinedByString:@", "]],
+    card.rows=@[@[@"Company",card.company],@[@"Your request",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
         @[@"Goes to",@"Anthropic · pictures and text from active windows, tabs and menus in these apps. They can remain in this conversation’s local transcript."]];
-    card.foot=@"I can open, read, type and save. I’ll hand back before sending, paying, deleting or signing in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
-    NSInteger reply=[panel ask:@"Let Rich use your Mac for this job?" text:@"Use the Mac again to take over."
+    card.foot=@"I can read, type and save. Edits may autosave. I’ll hand back before sending, paying, deleting or signing in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
+    NSInteger reply=[panel ask:(extra ? @"Let Rich use this app too?" : @"Let Rich use your Mac for this job?") text:@"Use the Mac again to take over."
         preview:nil buttons:@[@"Allow once",@"Cancel"] while:current];
     if (reply!=1 || !current() || ![_control beginComputer]) return NO;
+    _apps=apps.copy;
     [_control watchSelectionDisplay];
     card.rows=nil;
     card.foot=nil;
@@ -299,16 +304,15 @@ static NSArray *labels(id root, CGRect region, double scale) {
     while (i<text.length) {
         if (!current() || ![self sameWindow]) return NO;
         unichar c=[text characterAtIndex:i];
-        if (!_web && (c=='\t' || c=='\n')) {
+        if (c=='\t' || (!_web && c=='\n')) {
             if (![self key:c=='\t' ? @"tab" : @"return" string:nil current:current]) return NO;
             i++;
             continue;
         }
         NSUInteger len=MIN((NSUInteger)16,text.length-i);
-        if (!_web) {
-            NSRange r=[text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet options:0 range:NSMakeRange(i,len)];
-            if (r.location!=NSNotFound) len=r.location-i;
-        }
+        NSCharacterSet *breaks=_web ? [NSCharacterSet characterSetWithCharactersInString:@"\t"] : NSCharacterSet.controlCharacterSet;
+        NSRange r=[text rangeOfCharacterFromSet:breaks options:0 range:NSMakeRange(i,len)];
+        if (r.location!=NSNotFound) len=r.location-i;
         if (len && CFStringIsSurrogateHighCharacter([text characterAtIndex:i+len-1])) len--;
         if (!len || ![self key:nil string:[text substringWithRange:NSMakeRange(i,len)] current:current]) return NO;
         i+=len;
@@ -330,6 +334,14 @@ static NSArray *labels(id root, CGRect region, double scale) {
             return note(@"That view has expired. No action taken. Use screenshot.");
         if ([action isEqual:@"open"]) {
             _image=nil;
+            if (!_apps[text] && ![text containsString:@":"]) {
+                NSURL *app=findApplication(text).URLByResolvingSymlinksInPath;
+                if (_apps.count>=6 || !app || prohibited([NSBundle bundleWithURL:app].bundleIdentifier))
+                    return note(@"That app is unavailable. Use an approved app or finish.");
+                if ([_apps.allValues containsObject:app])
+                    text=[_apps allKeysForObject:app].firstObject;
+                else if (![self approve:@{@"apps":@[text]} panel:panel task:task current:current]) return nil;
+            }
             if (![self open:text current:current]) return note(@"Could not open that app or address. Look again within the approved scope.");
         } else {
             if (!_image || ![self sameWindow]) return note(@"The window changed. Nothing dispatched. Use screenshot.");

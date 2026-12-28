@@ -19,7 +19,7 @@ pub fn tools() -> Value {
     };
     add("begin", BEGIN, json!({"apps":names}), false);
     add("screenshot","Look again at the approved window. Every action also returns a fresh view. Use only its frame number for the next action. Coordinates are pixels from top left. Check the destination before reporting success.",json!({}),false);
-    add("open","Activate an approved app or open an HTTPS page for this job in an approved browser. Never execute code or open a download.",json!({"text":string}),true);
+    add("open","Activate an app by name or open an HTTPS page for this job in an approved browser. If the job genuinely needs one more app, opening it by name requests permission for that app first. Never execute code or open a download.",json!({"text":string}),true);
     add(
         "left_click",
         "Click a visible target once. Check the new view before continuing.",
@@ -40,7 +40,7 @@ pub fn tools() -> Value {
     );
     add(
         "type",
-        "Insert literal text into the focused editor. No secrets or submission.",
+        "Type in the focused editor. Tabs press Tab. In browsers use key for Return to choose a menu option. No secrets or submission.",
         json!({"text":string}),
         true,
     );

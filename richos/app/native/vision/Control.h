@@ -16,6 +16,7 @@
 - (BOOL)live;
 - (BOOL)allowOnce;
 - (BOOL)beginComputer;
+- (BOOL)pauseForApproval;
 - (BOOL)sendKey:(CGKeyCode)code flags:(CGEventFlags)flags text:(NSString *)text pid:(pid_t)pid current:(BOOL (^)(void))current;
 - (BOOL)pointer:(NSString *)action from:(CGPoint)start to:(CGPoint)end scroll:(int)dy current:(BOOL (^)(void))current;
 - (BOOL)hover:(CGPoint)point inRegion:(CGRect)region;

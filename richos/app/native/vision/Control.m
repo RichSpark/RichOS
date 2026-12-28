@@ -266,6 +266,11 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     return [self live] && atomic_compare_exchange_strong(&_phase, &expected, Released);
 }
 
+- (BOOL)pauseForApproval {
+    int expected=Armed;
+    return atomic_load(&_computer) && self.live && atomic_compare_exchange_strong(&_phase,&expected,Waiting);
+}
+
 - (BOOL)beginComputer {
     if (![self live] || atomic_load(&_phase)!=Armed) return NO;
     atomic_store(&_computer,true);
