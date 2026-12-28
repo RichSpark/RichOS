@@ -321,7 +321,9 @@ pub struct Updates {
     /// A relaunch notice is on screen; a second one must not start beside it.
     relaunching: AtomicBool,
     pub(crate) quitting_for_update: AtomicBool,
-    /// When this update asked RichOS to quit, for [`QuitTimes`].
+    /// Answered by the page once it has drawn the notice's closing state, for the notice on screen.
+    closing_shown: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    /// When this update asked RichOS to quit; taken by [`QuitTimes`] once the quit has begun.
     quit_requested: Mutex<Option<Instant>>,
 }
 
@@ -575,6 +577,7 @@ pub fn init(app: &AppHandle) {
         operation: AtomicBool::new(false),
         relaunching: AtomicBool::new(false),
         quitting_for_update: AtomicBool::new(false),
+        closing_shown: Mutex::new(None),
         quit_requested: Mutex::new(None),
     });
 }
@@ -641,7 +644,7 @@ impl QuitTimes {
         let times = QuitTimes {
             app: app.clone(),
             requested: state.as_ref()
-                .and_then(|s| *s.quit_requested.lock().unwrap_or_else(|e| e.into_inner()))
+                .and_then(|s| s.quit_requested.lock().unwrap_or_else(|e| e.into_inner()).take())
                 .unwrap_or(now),
             view: state.map(|s| s.snapshot()),
             last: now,
@@ -1419,6 +1422,11 @@ pub fn spawn_work_watcher(app: AppHandle) {
 /// How long the restart countdown is on screen before RichOS can quit.
 const RELAUNCH_NOTICE: Duration = Duration::from_secs(3);
 
+/// How long the quit waits for the page to have drawn the closing state ([`update_closing_shown`]).
+/// A window in sight answers within a few frames; one that is covered or minimized draws nothing,
+/// and nobody is looking at it.
+const CLOSING_SHOWN: Duration = Duration::from_secs(1);
+
 /// How long a declined quit may leave the notice up before the row goes back to `ready`.
 /// The quit path is bounded at 2 s; this is that, with room.
 const RELAUNCH_DECLINED: Duration = Duration::from_secs(10);
@@ -1455,10 +1463,16 @@ async fn relaunch_if_clear(app: &AppHandle) {
     {
         return;
     }
+    let (shown, closing_shown) = tokio::sync::oneshot::channel();
+    *app.state::<Updates>().closing_shown.lock().expect("update closing state") = Some(shown);
     let notice = transition(app, |v| v.state = "restarting");
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep_until((notice.phase_started + RELAUNCH_NOTICE).into()).await;
+        // THE RING TURNS BEFORE THE QUIT BEGINS (CEO 2026-12-28: it stood still, on the "1"). The
+        // quit's cleanup holds the main thread, so what the page has not drawn by then is never
+        // drawn; what it has drawn keeps turning, because macOS moves that layer itself.
+        tokio::time::timeout(CLOSING_SHOWN, closing_shown).await.ok();
         // ASKED AGAIN AT THE LAST MOMENT: he may have sent a message during the notice.
         check_richmeet(&app, true).await;
         let verdict = refresh_work_verdict(&app);
@@ -1501,6 +1515,10 @@ async fn relaunch_if_clear(app: &AppHandle) {
         // he chose to keep it). The helper starts nothing after its own bound, and this does
         // not try again, so there is never a second helper waiting on the same quit.
         tokio::time::sleep(RELAUNCH_DECLINED).await;
+        if app.state::<Updates>().quit_requested.lock().expect("update quit time").take().is_none() {
+            // Not declined: the quit has begun and is still cleaning up, and the notice stays.
+            return;
+        }
         app.state::<Updates>().quitting_for_update.store(false, Ordering::Release);
         back_to_ready(&app, false);
     });
@@ -1518,6 +1536,15 @@ pub async fn update_reveal_diagnostic(app: AppHandle, visible: bool, elapsed_ms:
             &state.data_dir, now_millis(), 0, "settings_reveal",
             if visible { "visible" } else { "clipped" }, u64::from(elapsed_ms), env!("CARGO_PKG_VERSION"),
         );
+    }
+}
+
+/// The page has drawn the notice's closing state: the number is gone and the ring turns.
+#[richos_command::command]
+pub fn update_closing_shown(app: AppHandle) {
+    let shown = app.state::<Updates>().closing_shown.lock().expect("update closing state").take();
+    if let Some(shown) = shown {
+        shown.send(()).ok();
     }
 }
 

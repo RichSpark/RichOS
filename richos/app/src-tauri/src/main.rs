@@ -4836,6 +4836,7 @@ fn main() {
             //     `plugin:updater|*` command is granted to it (capabilities/default.json).
             updates::update_state,
             updates::update_reveal_diagnostic,
+            updates::update_closing_shown,
             updates::update_check,
             updates::update_install,
             updates::update_rollback,
