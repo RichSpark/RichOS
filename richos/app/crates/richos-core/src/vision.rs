@@ -24,9 +24,19 @@ const UNCLEAR: &str =
 // A visual gap has no reliable space count. Keep the words, case,
 // punctuation and positions of the gaps. Never apply this to amounts.
 fn label<'de, D: serde::Deserializer<'de>>(source: D) -> Result<String, D::Error> {
+    chart_label(String::deserialize(source)?, 128)
+}
+
+// A long title is context when the printed legend identifies the series.
+// A wrapped line represents a visual gap, not part of the quoted amount.
+fn heading<'de, D: serde::Deserializer<'de>>(source: D) -> Result<String, D::Error> {
     let text = String::deserialize(source)?;
-    if text.len() > 128 || text.trim() != text || text.chars().any(char::is_control) {
-        return Err(serde::de::Error::custom("invalid chart label"));
+    chart_label(text.replace(['\r', '\n'], " "), 4096)
+}
+
+fn chart_label<E: serde::de::Error>(text: String, limit: usize) -> Result<String, E> {
+    if text.len() > limit || text.trim() != text || text.chars().any(char::is_control) {
+        return Err(E::custom("invalid chart label"));
     }
     if text.contains("  ") {
         Ok(text
@@ -44,7 +54,7 @@ fn label<'de, D: serde::Deserializer<'de>>(source: D) -> Result<String, D::Error
 pub struct Point {
     pub x: u32,
     pub y: u32,
-    #[serde(deserialize_with = "label")]
+    #[serde(deserialize_with = "heading")]
     title: String,
     #[serde(deserialize_with = "label")]
     legend: String,
@@ -71,6 +81,7 @@ fn point(raw: &str, width: u32, height: u32) -> Result<Point, &'static str> {
         || p.x >= width.saturating_sub(1)
         || p.y >= height.saturating_sub(1)
         || p.series().is_empty()
+        || p.series().len() > 128
         || p.period.is_empty()
     {
         return Err(UNCLEAR);
@@ -224,6 +235,18 @@ impl Proposal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapped_heading_does_not_override_a_printed_legend() {
+        let title = "Monthly orders across regions ".repeat(8) + "\nfor this year";
+        let mut raw =
+            serde_json::json!({"title":title,"legend":"West","period":"May","x":12,"y":22});
+        let target = point(&raw.to_string(), 50, 50).unwrap();
+        assert_eq!(target.series(), "West");
+        assert!(target.title.ends_with("regions for this year"));
+        raw["legend"] = serde_json::json!("");
+        assert!(point(&raw.to_string(), 50, 50).is_err());
+    }
 
     #[test]
     fn only_one_interior_point_and_plain_labels() {

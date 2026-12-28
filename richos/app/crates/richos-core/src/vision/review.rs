@@ -49,7 +49,16 @@ impl Review {
         &self.job
     }
     pub fn subject(&self) -> String {
-        format!("{} · {}", self.point.series(), self.point.period)
+        let point = &self.point;
+        let series = format!("{} · {}", point.series(), point.period);
+        if point.title.is_empty() || point.title == point.series() {
+            return series;
+        }
+        let mut title: String = point.title.chars().take(80).collect();
+        if title.len() < point.title.len() {
+            title.push('…');
+        }
+        format!("{title} · {series}")
     }
     pub fn point(&self) -> &Point {
         &self.point
@@ -153,7 +162,7 @@ mod tests {
             let point = Point {
                 x: 40,
                 y: 15,
-                title: String::new(),
+                title: "Quarterly sales".into(),
                 legend: "West".into(),
                 period: "Q4".into(),
             };
@@ -168,6 +177,7 @@ mod tests {
             let moved = Cell::new(0);
             let written = Cell::new(0);
             let result = review.and_then(|card| {
+                assert_eq!(card.subject(), "Quarterly sales · West · Q4");
                 card.allow_once(
                     || case != "expired",
                     &reader,

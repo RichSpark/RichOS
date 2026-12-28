@@ -7,7 +7,7 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tooltip {
-    #[serde(deserialize_with = "super::label")]
+    #[serde(deserialize_with = "super::heading")]
     title: String,
     #[serde(deserialize_with = "super::label")]
     legend: String,
@@ -45,8 +45,12 @@ impl Reading {
         let same = match (point.legend.is_empty(), tip.legend.is_empty()) {
             (false, false) => point.legend == tip.legend,
             (true, true) => point.title == tip.title,
-            (true, false) => tip.title.is_empty() && point.title == tip.legend,
-            (false, true) => point.title.is_empty() && point.legend == tip.title,
+            (true, false) => {
+                (tip.title.is_empty() || tip.title == tip.legend) && point.title == tip.legend
+            }
+            (false, true) => {
+                (point.title.is_empty() || point.title == point.legend) && point.legend == tip.title
+            }
         };
         if !same || point.period != tip.period {
             return Err("reader label mismatch");
@@ -149,7 +153,7 @@ mod tests {
 
     #[test]
     fn tooltip_may_use_a_short_name_but_the_chart_identity_must_match() {
-        let target = Point {
+        let mut target = Point {
             x: 40,
             y: 30,
             title: "East / Monthly sales".into(),
@@ -164,13 +168,20 @@ mod tests {
         })
         .unwrap();
         assert_eq!(reading.series, target.title);
+        let mut repeated = tip.clone();
+        repeated["title"] = json!("East   /   Monthly\nsales");
+        repeated["legend"] = json!(target.title);
+        assert!(
+            Reading::checked(&repeated.to_string(), &target, (100, 80), |_, _, _, _| true).is_ok()
+        );
+        target.legend = target.title.clone();
+        assert!(Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, _, _| true).is_ok());
+        target.legend.clear();
         for (field, value) in [
             ("legend", "East"),
-            ("legend", "East / Monthly sales"),
             ("title", "East"),
             ("title", "East / Monthlysales"),
             ("title", "East / Monthly Sales"),
-            ("title", "East   /   Monthly\\nsales"),
             ("title", "East Monthly sales"),
             ("period", "March"),
         ] {
