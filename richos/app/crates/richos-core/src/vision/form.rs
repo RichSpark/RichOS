@@ -32,51 +32,63 @@ fn text(s: &str) -> bool {
 
 // Additional protection for pages that incorrectly expose credentials
 // as ordinary text. The native check also rejects secure and non-text roles.
+fn pin_code(name: &str) -> bool {
+    name.eq_ignore_ascii_case("PIN Code") || name.eq_ignore_ascii_case("Pincode")
+}
+
 fn sensitive(s: &str) -> bool {
     let lower = s.to_lowercase();
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
-    // Match complete terms, including multiword labels such as "API key".
+    // Match complete terms, including plurals and numbered fields.
+    // Some credentials are also written as compounds (Kreditkartennummer).
     // Secretary is not a secret and shipping is not a PIN.
     words.is_empty()
         || (1..=3).any(|size| {
             words.windows(size).any(|part| {
-                matches!(
-                    part.concat().as_str(),
-                    "pin"
-                        | "cvv"
-                        | "cvc"
-                        | "otp"
-                        | "iban"
-                        | "ssn"
-                        | "selector"
-                        | "password"
-                        | "passwort"
-                        | "passcode"
-                        | "passphrase"
-                        | "secret"
-                        | "token"
-                        | "apikey"
-                        | "privatekey"
-                        | "securitycode"
-                        | "verificationcode"
-                        | "onetimecode"
-                        | "cardnumber"
-                        | "creditcard"
-                        | "kartennummer"
-                        | "accountnumber"
-                        | "routingnumber"
-                        | "sicherheitscode"
-                        | "kennwort"
-                        | "motdepasse"
-                        | "contraseña"
-                        | "senha"
-                        | "пароль"
-                        | "密码"
-                        | "パスワード"
-                )
+                let joined = part.concat();
+                let term = joined.trim_end_matches(|c: char| c.is_ascii_digit());
+                let term = term.strip_suffix('s').unwrap_or(term);
+                [
+                    "password",
+                    "passwort",
+                    "kartennummer",
+                    "kennwort",
+                    "secret",
+                    "token",
+                    "apikey",
+                    "密码",
+                    "パスワード",
+                ]
+                .iter()
+                .any(|suffix| term.ends_with(suffix))
+                    || matches!(
+                        term,
+                        "pin"
+                            | "cvv"
+                            | "cvc"
+                            | "otp"
+                            | "iban"
+                            | "ssn"
+                            | "selector"
+                            | "passcode"
+                            | "passphrase"
+                            | "privatekey"
+                            | "securitycode"
+                            | "verificationcode"
+                            | "onetimecode"
+                            | "cardnumber"
+                            | "creditcard"
+                            | "accountnumber"
+                            | "routingnumber"
+                            | "sicherheitscode"
+                            | "motdepasse"
+                            | "contraseña"
+                            | "senha"
+                            | "пароль"
+                    )
             })
         })
 }
@@ -106,7 +118,7 @@ impl Form {
             && self.record.as_deref().is_none_or(text)
             && self.fields.iter().enumerate().all(|(i, f)| {
                 text(&f.name)
-                    && !sensitive(&f.name)
+                    && (pin_code(&f.name) || !sensitive(&f.name))
                     && text(&f.to)
                     && f.from.as_deref().is_none_or(text)
                     && !self.fields[..i]
@@ -132,7 +144,18 @@ impl Form {
         self.valid()
             && self.record.as_deref().is_none_or(label)
             && self.fields.iter().all(|f| {
+                // WooCommerce uses PIN Code for an Indian postcode. Require
+                // postal context in the user's own request, never just a
+                // plausible label or a six-digit authentication code.
                 label(&f.name)
+                    && (!pin_code(&f.name)
+                        || (f.to.len() == 6
+                            && f.to.bytes().all(|b| b.is_ascii_digit())
+                            && [
+                                "address", "postal", "postcode", "shipping", "city", "district",
+                            ]
+                            .iter()
+                            .any(|word| label(word))))
                     && f.from.as_deref().is_none_or(|s| mentions(request, s))
                     && mentions(request, &f.to)
             })
@@ -201,6 +224,17 @@ mod tests {
         for name in [
             "Secret",
             "Client secret",
+            "clientSecret",
+            "NewPassword",
+            "Passwords",
+            "Password2",
+            "API keys",
+            "Access tokens",
+            "Credit cards",
+            "Kreditkartennummer",
+            "PINs",
+            "Property PIN",
+            "确认密码",
             "Name of API key",
             "One-time code",
             "PIN Required question",
@@ -209,6 +243,14 @@ mod tests {
         ] {
             assert!(proposal(json!({"fields":[{"name":name,"to":"Ada"}]})).is_none());
         }
+    }
+
+    #[test]
+    fn postal_pin_needs_address_context_in_the_original_request() {
+        let pin = |to: &str| proposal(json!({"fields":[{"name":"PIN Code","to":to}]})).unwrap();
+        assert!(pin("560001").matches("For my shipping address set PIN Code to 560001."));
+        assert!(!pin("560001").matches("Set PIN Code to 560001."));
+        assert!(!pin("1234").matches("Set PIN Code to 1234 in this address."));
     }
 
     #[test]
