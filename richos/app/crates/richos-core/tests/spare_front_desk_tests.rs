@@ -216,6 +216,21 @@ fn reading_for_ninety_seconds_then_writing_for_a_minute_keeps_the_ordinary_spare
 }
 
 #[test]
+fn a_new_chat_written_while_another_conversation_works_has_its_session_before_send() {
+    let (path, lock) = draft_spine("beside-a-turn");
+    let company = femcboost();
+    lock.lock().unwrap().debug_set_turn_in_progress(true);
+    let plan = lock.lock().unwrap().new_chat_spare(&company, DraftState::Writing, true, 0)
+        .expect("a turn elsewhere must not leave the start of Claude Code for after Send");
+    plan.finish(&lock);
+    let mut spine = lock.lock().unwrap();
+    let reserved = spine.spare_front_desk_reserved_thread().unwrap().to_owned();
+    assert_eq!(spine.create_thread("First message", &company).unwrap(), reserved);
+    assert!(spine.front_desk_is_resident(&reserved));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn a_long_first_draft_keeps_its_spare_until_ten_minutes_after_leaving() {
     let (path, lock) = draft_spine("writing");
     let company = femcboost();

@@ -1722,8 +1722,20 @@ fn ready_the_front_desk(app: &AppHandle, thread_id: &str) {
         // Neither provider operation holds shared conversation state.
         let entity = take_the_spine(&state.spine).ledger().thread_binding(&thread_id).map(|b| b.entity_id().clone());
         if let Ok(entity) = entity {
-            ready_a_spare_front_desk(&app, entity);
+            ready_the_next_spare(&app, entity);
         }
+    });
+}
+
+/// The desk for the chat after this one, out of the way of the message that opened this one.
+/// Its Claude Code and its sorting process started beside that message and took the Mac's
+/// processors from it: with two of each starting at once the card for a Mac job stood 9.5 s
+/// after Send in the test guest (2026-12-28). Choosing New chat meanwhile prepares one at once.
+fn ready_the_next_spare(app: &AppHandle, entity: richos_core::EntityId) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        ready_a_spare_front_desk(&app, entity);
     });
 }
 
@@ -7220,7 +7232,7 @@ fn create_thread_in(app: AppHandle, state: State<AppState>, entity_id: String, t
         // microseconds behind this return. The ordering is the point, not the thread.
         drop(spine);
         tell_the_phone_the_threads(&app);
-        ready_a_spare_front_desk(&app, entity);
+        ready_the_next_spare(&app, entity);
         Ok(id)
     }
 }

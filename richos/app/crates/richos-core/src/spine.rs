@@ -126,10 +126,9 @@ pub enum SpareReady {
     /// A primed spare for this entity was already standing there: nothing was spent, nothing
     /// was sent.
     AlreadyReady,
-    /// A turn is in flight. Priming the spare is a model turn on its OWN child, so it breaks no
-    /// continuity-§3.1 invariant — but the caller holds the spine's mutex for the whole of it,
-    /// and taking it here would put a second multi-second hold in front of everything the
-    /// running turn needs. Refused for the reason [`FrontDeskReady::TurnInProgress`] is.
+    /// A turn is in flight and the caller holds the spine's mutex for the whole start
+    /// ([`Spine::ready_a_spare_front_desk`]), which would put a second multi-second hold in
+    /// front of everything the running turn needs. The unlocked road never answers this.
     TurnInProgress,
     /// It could not be done: no lease factory, an unregistered entity, or the priming turn
     /// itself failed. The next brand-new thread then primes the way it does today, which is the
@@ -1441,6 +1440,7 @@ impl Spine {
     }
 
     pub fn ready_a_spare_front_desk(&mut self,entity:&EntityId)->SpareReady {
+        if self.is_turn_in_progress() { return SpareReady::TurnInProgress; }
         let plan=match self.begin_a_spare(entity) {Ok(plan)=>plan,Err(verdict)=>return verdict};
         match self.spawn_a_spare_here(&plan) {Ok(lease)=>self.install_the_spare(plan,lease),Err(error)=>self.abandon_a_spare(plan,error.to_string())}
     }
@@ -1461,10 +1461,11 @@ impl Spine {
 
     /// **Step 1 (locked): decide, and reserve the slot.** Everything that reads or writes the
     /// spine happens here, so that steps 2 and 4 can run against nothing but the plan.
+    ///
+    /// A turn in another conversation does not stand in the way: the start runs beside it with
+    /// the mutex down. Refusing it here left a New chat opened while Rich worked elsewhere
+    /// with nothing prepared, so its first message waited for all of Claude Code's start.
     fn begin_a_spare(&mut self, entity: &EntityId) -> Result<SparePlan, SpareReady> {
-        if self.is_turn_in_progress() {
-            return Err(SpareReady::TurnInProgress);
-        }
         if !self.registry.contains(entity) {
             return Err(SpareReady::NotReady(SpineError::UnknownEntity(entity.to_string()).to_string()));
         }
