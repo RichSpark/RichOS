@@ -7178,7 +7178,8 @@ fn thread_scope(state: State<AppState>, thread_id: String) -> Result<ActiveConte
 fn prepare_new_chat(app: AppHandle, state: State<AppState>, entity_id: String,
     draft: richos_core::spine::DraftState) -> Result<(), String> {
     let entity = EntityId::parse(entity_id.trim()).map_err(|e| e.to_string())?;
-    let can_start = draft != richos_core::spine::DraftState::Left && state.quota.can_prepare_draft();
+    use richos_core::spine::DraftState;
+    let can_start = draft != DraftState::Left && state.quota.can_prepare_draft(draft == DraftState::Writing);
     let plan = take_the_spine(&state.spine).new_chat_spare(
         &entity, draft, can_start, richos_core::util::now_millis(),
     );
