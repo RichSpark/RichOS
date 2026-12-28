@@ -73,11 +73,11 @@ pub fn tools() -> Value {
     );
     add(
         "type",
-        "Type in the focused editor. Tabs press Tab. In browsers use key for Return to choose a menu option. No secrets or external effects.",
+        "Type in the focused editor. Line breaks are text. Tabs press Tab. No secrets or external effects.",
         json!({"text":string}),
         true,
     );
-    add("key","One ordinary key or shortcut, e.g. tab, return, page_down, cmd+n, cmd+a. Never use keys to confirm external effects.",json!({"text":string}),true);
+    add("key","One ordinary key or shortcut, e.g. tab, return, page_down, cmd+n, cmd+a. Never use Return or another shortcut to send or confirm an effect. Use confirm_click on the actual button instead.",json!({"text":string}),true);
     add(
         "scroll",
         "Scroll vertically by lines.",

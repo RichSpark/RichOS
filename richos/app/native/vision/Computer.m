@@ -423,6 +423,11 @@ static NSArray *labels(id root, CGRect region, double scale) {
         else return NO;
     }
     BOOL command=(flags & kCGEventFlagMaskCommand)!=0;
+    // In a chat Return can send even with modifiers. Use the visible
+    // Send button with a review. A newline is always available via type.
+    if (code.unsignedShortValue==36 &&
+        [@[@"com.apple.iChat",@"com.tinyspeck.slackmacgap",@"net.whatsapp.WhatsApp",
+           @"com.microsoft.teams2",@"com.microsoft.teams"] containsObject:_owner.bundleIdentifier]) return NO;
     // Global session controls are never app shortcuts.
     BOOL option=(flags & kCGEventFlagMaskAlternate)!=0;
     BOOL control=(flags & kCGEventFlagMaskControl)!=0;
@@ -449,19 +454,21 @@ static NSArray *labels(id root, CGRect region, double scale) {
 
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
     if (!_focus || ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)]) return NO;
-    // A spreadsheet can consume tabs and newlines. A return in a browser
-    // can submit the form, so never translate a pasted newline into Return there.
+    // Return can send a draft. Keep every line break in the Unicode
+    // payload, including CRLF split across input chunks.
+    text=[[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
+          stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
     NSUInteger i=0;
     while (i<text.length) {
         if (!current() || ![self sameWindow]) return NO;
         unichar c=[text characterAtIndex:i];
-        if (c=='\t' || (!_web && c=='\n')) {
-            if (![self key:c=='\t' ? @"tab" : @"return" string:nil current:current]) return NO;
+        if (c=='\t') {
+            if (![self key:@"tab" string:nil current:current]) return NO;
             i++;
             continue;
         }
         NSUInteger len=MIN((NSUInteger)16,text.length-i);
-        NSCharacterSet *breaks=_web ? [NSCharacterSet characterSetWithCharactersInString:@"\t"] : NSCharacterSet.controlCharacterSet;
+        NSCharacterSet *breaks=[NSCharacterSet characterSetWithCharactersInString:@"\t"];
         NSRange r=[text rangeOfCharacterFromSet:breaks options:0 range:NSMakeRange(i,len)];
         if (r.location!=NSNotFound) len=r.location-i;
         if (len && CFStringIsSurrogateHighCharacter([text characterAtIndex:i+len-1])) len--;
