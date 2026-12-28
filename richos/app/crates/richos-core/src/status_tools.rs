@@ -219,7 +219,7 @@ pub fn call(
         }
         if name == crate::control_guide::MARK { return crate::control_guide::mark(arguments); }
         if name == crate::vision::form::TOOL {
-            let proposal = crate::vision::form::proposal(arguments).ok_or("Use two distinct address fields with their old and new values.")?;
+            let proposal = crate::vision::form::proposal(arguments).ok_or("Name one to six distinct text fields and their new values. Previous values are optional.")?;
             return Ok(json!(proposal));
         }
         return crate::control_guide::offer(arguments);

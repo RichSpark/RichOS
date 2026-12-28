@@ -444,8 +444,8 @@
         pointer:["has your pointer","Reading the chart. Move the mouse to take it back."],
         checking:["let go","Your pointer is yours again. I’m checking the tooltip."],
         writing:["let go","I’m checking the new TextEdit draft."],
-        filling:["is filling two fields","I’ll check each value before going on."]
-      }[task.phase] || ["is preparing", form ? "Choose the record and review both fields." : "Choose the chart and review what goes to Anthropic."];
+        filling:["is filling the form","I’ll check each value before going on."]
+      }[task.phase] || ["is preparing", form ? "Choose the record and review the changes." : "Choose the chart and review what goes to Anthropic."];
       const box = card(result, "", phase[0]);
       node(box, "rv-lead", "p", task.status || phase[1]);
       node(box, "rv-acts", "p").appendChild(stop);
@@ -455,7 +455,7 @@
     if (task.allowed) {
       const grant = card(result, "rv-quiet");
       node(grant, "rv-note", "p", "✓ You allowed this once at " + task.allowed +
-        (form ? ". Two fields, no button press." : ". One hover, no click."));
+        (form ? ". Text fields only. No button press." : ". One hover, no click."));
     }
     if (!read) {
       if (!task.status) return;
@@ -465,19 +465,20 @@
       return;
     }
     if (form) {
-      const box = card(result, read.kept ? "rv-quiet" : "rv-done", read.kept ? "kept as a draft here" : "checked both fields");
-      node(box, "rv-lead", "p", read.kept ? "Kept here. Nothing was typed into the form." : "Both values are in the form.");
+      const box = card(result, read.kept ? "rv-quiet" : "rv-done", read.kept ? "kept as a draft here" : "checked the form");
+      node(box, "rv-lead", "p", read.kept ? "Kept here. Nothing was typed into the form." :
+        read.edits.length ? "I checked each change on the page." : "All the requested values already match.");
+      if (read.record) node(box, "rv-note", "p", "Record · " + read.record);
       const table = node(box, "rv-fields", "table");
       const tr = node(table, "", "tr");
-      for (const h of ["Field",read.kept ? "Now" : "Was",read.kept ? "Draft" : "Is now","State"]) node(tr,"","th",h);
-      for (const field of read.form.fields) {
+      for (const h of ["Field",read.kept ? "Draft" : "Is now","State"]) node(tr,"","th",h);
+      for (const [index, field] of read.form.fields.entries()) {
         const row = node(table, "", "tr");
         node(row,"","th",field.name);
-        node(row,"","td",field.from);
         node(row,"","td",field.to);
-        node(row,"","td",read.kept ? "Draft only" : "Read back from the form");
+        node(row,"","td",read.kept ? "Draft only" : read.edits.includes(index) ? "Read back from the form" : "Already so");
       }
-      node(box, "rv-foot", "p", read.kept ? "Only in RichOS · " + read.form.record : read.detail);
+      node(box, "rv-foot", "p", read.kept ? "Only in RichOS" + (read.form.record ? " · " + read.form.record : "") : read.detail);
       return;
     }
     const sentence = node(result, "rv-sentence", "p");

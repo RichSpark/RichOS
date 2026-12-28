@@ -276,18 +276,23 @@ static BOOL atHover(CGPoint point) {
         if (![last isEqual:pixels(capture(screen,local,NO))] || !control.live || !_current()) return nil;
     } else {
         // A tooltip can fade in and the display can lag the window.
-        // Give the compositor one more frame inside the original budget.
-        // Never issue another move, accept a different tip or send the screen.
-        double deadline = NSProcessInfo.processInfo.systemUptime + 1.5;
+        // Only the already delivered hover gets this settling time.
+        // Return on the first stable match. Never renew the input grant.
+        double deadline = NSProcessInfo.processInfo.systemUptime + 2.5;
+        BOOL (^expired)(void) = ^BOOL {
+            if (NSProcessInfo.processInfo.systemUptime < deadline) return NO;
+            fprintf(stderr,"[richvision] tooltip did not settle in time\n");
+            return YES;
+        };
         BOOL rechecking = NO;
         for (;;) {
             usleep(60000);
             if (!control.live || !_current() || ![self foreground:point] ||
-                NSProcessInfo.processInfo.systemUptime >= deadline) return nil;
+                expired()) return nil;
             image = capture(filter,rect,YES);
             NSData *next = pixels(image);
             if (!next || !control.live || !_current() ||
-                NSProcessInfo.processInfo.systemUptime >= deadline) return nil;
+                expired()) return nil;
             if (![last isEqual:next] || [next isEqual:before]) {
                 if (rechecking) return nil;
                 last = next;
@@ -295,10 +300,12 @@ static BOOL atHover(CGPoint point) {
             }
             NSData *shown = pixels(capture(screen,local,NO));
             if (!control.live || !_current() || (rechecking && !atHover(point)) ||
-                NSProcessInfo.processInfo.systemUptime >= deadline) return nil;
+                expired()) return nil;
             if ([last isEqual:shown]) break;
-            if (rechecking || !atHover(point)) return nil;
-            fprintf(stderr,"[richvision] rechecking tooltip visibility\n");
+            // Keep the same stable tip while the screen catches up.
+            // The deadline, page and pointer stay fixed throughout.
+            if (!atHover(point)) return nil;
+            if (!rechecking) fprintf(stderr,"[richvision] rechecking tooltip visibility\n");
             rechecking = YES;
         }
     }

@@ -8,6 +8,7 @@
 + (instancetype)begin;
 + (instancetype)beginWithScreen:(BOOL)screen;
 - (BOOL)readyForEntry;
+- (void)verifiedField;
 - (BOOL)replaceSelection:(NSString *)value process:(pid_t)pid verified:(BOOL (^)(void))verified;
 + (BOOL)explaining;
 + (void)explainIfIdle:(void (^)(void))show;

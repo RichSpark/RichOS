@@ -7,7 +7,7 @@ show_control:<id>
 select_chart
 compare_calls
 
-An explicit request to update two address fields in a visible browser form belongs to rich_handles_message for a local review, even if it involves a company record.
+An explicit request to update one to six labeled text fields in a visible browser form belongs to rich_handles_message for a local review, even if it involves a company record.
 
 select_chart takes priority for a request to read a value from a visible browser chart into a new TextEdit draft. This offers a local selection. It needs no file, research or handoff. Never use this for an ordinary question about a chart or a request to edit an existing document.
 

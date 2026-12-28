@@ -11,7 +11,6 @@ typedef bool (*RVLive)(void *);
 @property(nonatomic,strong) RVChart *chart API_AVAILABLE(macos(14.0));
 @property(nonatomic,strong) RVDraft *draft;
 @property(nonatomic,strong) RVForm *form;
-@property(nonatomic,copy) NSDictionary *proposal;
 @property(nonatomic,copy) NSString *task;
 @end
 @implementation RVWork
@@ -34,7 +33,7 @@ static void explain(RVPanel *panel, BOOL screen) {
     if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) {
         title = @"Accessibility";
         reason = screen ? @"RichOS needs Accessibility to check the selected window, move the pointer once and verify the new TextEdit draft." :
-            @"RichOS needs Accessibility to check the selected window and enter only the two fields you approve.";
+            @"RichOS needs Accessibility to check the selected window and enter only the fields you approve.";
     } else if (screen && !CGPreflightScreenCaptureAccess()) {
         title = @"Screen Recording";
         reason = @"RichOS needs Screen Recording to preview the selected chart and read its tooltip. You choose what to share.";
@@ -274,30 +273,31 @@ bool rv_create(void *ctx, const char *turn, const char *contents, RVLive live, v
     }
 }
 
-// Only the two proposed changes in the current conversation can reach here.
+// Only the proposed changes in the current conversation can reach here.
 // No screenshot, hover, form submission or arbitrary typing.
-bool rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller) {
+char *rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
         BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
-        if (!proposal || !check()) return false;
+        if (!proposal || !check()) return NULL;
         NSDictionary *edit = [NSJSONSerialization JSONObjectWithData:
             [NSData dataWithBytes:proposal length:strlen(proposal)] options:0 error:nil];
-        if (!edit) return false;
+        if (!edit) return NULL;
         NSInteger response = [job.panel ask:@"Choose the record" text:
-            @"Bring Safari or Chrome forward. Drag around the record heading and both fields. RichOS checks the fields on this Mac. No picture is taken."
+            @"Bring Safari or Chrome forward. Drag around the fields and their heading if there is one. RichOS checks the fields on this Mac. No picture is taken."
             preview:nil buttons:@[@"Select area",@"Cancel"] while:check];
-        if (response != 1 || ![job.panel selectArea:check]) return false;
-        [job.panel progress:@"Checking the two fields" text:@"Only on this Mac · Esc to interrupt"];
+        if (response != 1 || ![job.panel selectArea:check]) return NULL;
+        [job.panel progress:@"Checking the selected fields" text:@"Only on this Mac · Esc to interrupt"];
         job.target = [RVSelection bind:job.panel.region owner:job.panel.pid live:job.control];
         if (!job.target || !check()) {
             fprintf(stderr,"[richvision] form window unavailable before review\n");
-            return false;
+            return NULL;
         }
-        job.form = [RVForm bind:job.target proposal:edit];
-        if (!job.form || !check()) return false;
-        job.proposal = edit;
-        return check();
+        job.form = [RVForm bind:job.target proposal:edit panel:job.panel live:check];
+        if (!job.form || !check()) return NULL;
+        // A no-op has no native approval card. Show the same record row
+        // in the local receipt. Never return old field values.
+        return json(@[@(job.form.editMask), job.form.editMask ? @"" : (job.form.recordRow ?: @"")]);
     }
 }
 
@@ -305,22 +305,22 @@ int rv_form_review(void *ctx, RVLive live, void *caller) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
         BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
-        if (!job.proposal || !job.form || !check()) return -1;
+        int count = __builtin_popcount(job.form.editMask);
+        if (!count || !check()) return -1;
         RVCard *card = job.panel.content;
-        card.kicker = @"will change two fields";
-        card.rows = @[@[@"Company",card.company],@[@"Where",source(job)],
-            @[@"Record",job.proposal[@"record"]],@[@"Goes to",@"This website · no picture shared"]];
-        NSMutableArray *fields = [NSMutableArray array];
-        for (NSDictionary *field in job.proposal[@"fields"])
-            [fields addObject:@[field[@"name"],field[@"from"],field[@"to"]]];
-        [fields addObjectsFromArray:job.form.untouched];
-        card.fields = fields;
+        card.kicker = count==1 ? @"will change one field" :
+            [NSString stringWithFormat:@"will change %d fields",count];
+        NSMutableArray *rows = [@[@[@"Company",card.company],@[@"Where",source(job)]] mutableCopy];
+        if (job.form.recordRow) [rows addObject:@[@"Record",job.form.recordRow]];
+        [rows addObject:@[@"Goes to",@"This website · no picture shared"]];
+        card.rows = rows;
+        card.fields = job.form.rows;
         card.foot = @"For a draft only, choose Keep in RichOS. Esc interrupts. Press twice within one second to stop everything.";
-        NSInteger choice = [job.panel ask:@"I’ll fill these two fields. This page may save these changes immediately."
-            text:@"Allow once lets me replace both values, including immediate saving. I won’t press Save or Submit."
+        NSInteger choice = [job.panel ask:@"This page may save these changes immediately."
+            text:@"Allow once approves every change shown here, including immediate saving. I won’t press Save or Submit."
             preview:nil buttons:@[@"Allow once",@"Keep in RichOS",@"Change",@"Cancel"] while:check];
         if (choice == 1 && job.control.readyForEntry && check()) {
-            [job.panel progress:@"Filling two fields" text:@"Esc to interrupt"];
+            [job.panel progress:@"Filling the form" text:@"Esc to interrupt"];
             return 1;
         }
         return choice == 2 ? 3 : choice == 3 ? 2 : 0;

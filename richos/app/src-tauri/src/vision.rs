@@ -23,7 +23,7 @@ extern "C" {
         icon: *const u8,
         len: usize,
     ) -> Handle;
-    fn rv_form_select(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> bool;
+    fn rv_form_select(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> *mut c_char;
     fn rv_form_review(job: Handle, check: Check, data: Handle) -> i32;
     fn rv_enter_field(job: Handle, index: u32, check: Check, data: Handle) -> i32;
     fn rv_stop() -> bool;
@@ -67,6 +67,14 @@ fn checked<T>(live: &dyn Fn() -> bool, call: impl FnOnce(Check, Handle) -> T) ->
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(current)).unwrap_or(false)
     }
     call(check, std::ptr::from_ref(&live).cast_mut().cast())
+}
+
+// A bit per row determines which controls need input.
+// Preserve the original row number for entry and the receipt. The job
+// counts only possible side effects, including after an interruption.
+fn edited_rows(mask: i32, count: usize) -> Option<Vec<usize>> {
+    (mask >= 0 && mask >> count == 0)
+        .then(|| (0..count).filter(|i| mask & (1 << i) != 0).collect())
 }
 
 fn take<T: serde::de::DeserializeOwned>(p: *mut c_char) -> Option<T> {
@@ -187,28 +195,41 @@ fn run(
         ));
     };
     if form {
-        let proposal =
-            offer.form.as_ref().filter(|f| f.matches(task)).ok_or(
-                "Name the record, both fields and their old and new values in one message.",
-            )?;
+        let proposal = offer
+            .form
+            .as_ref()
+            .filter(|f| f.matches(task))
+            .ok_or("Name each field and its new value in one message.")?;
         let encoded = CString::new(serde_json::to_string(proposal).map_err(|_| STOPPED)?)
             .map_err(|_| STOPPED)?;
         let root = state.data_dir.join("engine-state");
         // A missed drag has no effect and spends no grant. Only register
-        // the job once both controls have been identified, before review.
+        // the job once all controls have been identified, before review.
         let selecting = || {
             (unsafe { rv_live(native.0) })
                 && state.reader.snapshot().active_binding() == Some(&binding)
         };
-        if !checked(&selecting, |c, p| unsafe {
-            rv_form_select(native.0, encoded.as_ptr(), c, p)
-        }) {
-            return Err("Nothing entered. Choose the record again with its heading and both fields visible. Check the old values.".into());
+        let (mask, record) = checked(&selecting, |c, p| unsafe {
+            take::<(i32, String)>(rv_form_select(native.0, encoded.as_ptr(), c, p))
+        })
+        .unwrap_or((-1, String::new()));
+        let Some(edits) = edited_rows(mask, proposal.count()) else {
+            return Err("Nothing entered. Select the labeled text fields for one record. I can’t set menus or checkboxes yet.".into());
+        };
+        let total = edits.len();
+        if total == 0 {
+            return Ok(json!({"form":proposal,"edits":edits,"record":record,"detail":"Nothing entered."}));
         }
-        let job = Job::register_form(&root, state.reader.snapshot().ledger(), &binding, turn)
-            .map_err(|e| e.0)?;
-        let apply = || -> Result<Option<String>, String> {
-            let current = || {
+        let mut job = Job::register_form(
+            &root,
+            state.reader.snapshot().ledger(),
+            &binding,
+            turn,
+            total,
+        )
+        .map_err(|e| e.0)?;
+        let mut apply = || -> Result<Option<String>, String> {
+            let current = |job: &Job| {
                 let now = state.reader.snapshot();
                 (unsafe { rv_live(native.0) })
                     && now.active_binding() == Some(&binding)
@@ -216,41 +237,34 @@ fn run(
             };
             job.form_review(state.reader.snapshot().ledger())
                 .map_err(|e| e.0)?;
-            let choice = checked(&current, |c, p| unsafe { rv_form_review(native.0, c, p) });
-            if choice == 3 {
-                return Ok(Some(proposal.draft()));
+            let choice = checked(&|| current(&job), |c, p| unsafe {
+                rv_form_review(native.0, c, p)
+            });
+            match choice {
+                1 => progress("filling"),
+                3 => return Ok(Some(proposal.draft())),
+                2 => return Err("Send the corrected request. I haven’t entered anything.".into()),
+                _ => return Err("I haven’t entered anything.".into()),
             }
-            if choice != 1 {
-                return Err(match choice {
-                    2 => "Send the corrected request. I haven’t entered either value.",
-                    0 => "I haven’t entered either value.",
-                    _ => "I haven’t entered either value.",
-                }
-                .into());
-            }
-            progress("filling");
-            for index in 0..2 {
-                if !current() {
+            for (index, &row) in edits.iter().enumerate() {
+                if !current(&job) {
                     return Err(if index == 0 {
-                        "Stopped before editing."
+                        "Stopped before editing.".into()
                     } else {
-                        "Stopped after verifying the first change. Check it before continuing."
-                    }
-                    .into());
+                        format!("Stopped after verifying {index} of {total} changes.")
+                    });
                 }
                 job.before_field(state.reader.snapshot().ledger(), index)
                     .map_err(|e| e.0)?;
-                let verified = checked(&current, |c, p| unsafe {
-                    rv_enter_field(native.0, index as u32, c, p)
+                let verified = checked(&|| current(&job), |c, p| unsafe {
+                    rv_enter_field(native.0, row as u32, c, p)
                 });
-                // RVEntry reports whether the paired insertion was dispatched.
-                match (verified, index) {
-                    (1, _) => {}
-                    (2, 0) => return Err("I verified the first change. The second field changed on the page, so I left it alone.".into()),
-                    (0, 0) => return Err("I stopped before entering either value. Check the record before trying again.".into()),
-                    (0, _) => return Err("I verified the first change and stopped before entering the second.".into()),
-                    (_, 0) => return Err("Check the first field. I couldn’t verify its new value. I didn’t touch the second.".into()),
-                    _ => return Err("I verified the first field. Check the second before continuing.".into()),
+                match verified {
+                    1 => {}
+                    2 => return Err(format!("I verified {} of {total} changes. A later field changed on the page, so I stopped.", index+1)),
+                    0 if index==0 => return Err("I stopped before editing. Check the record before trying again.".into()),
+                    0 => return Err(format!("I verified {index} of {total} changes. I stopped before editing “{}”.",proposal.label(row))),
+                    _ => return Err(format!("I verified {index} of {total} changes. Check “{}” before continuing.",proposal.label(row))),
                 }
             }
             Ok(None)
@@ -269,7 +283,7 @@ fn run(
         }
         return job
             .form_complete(state.reader.snapshot().ledger())
-            .map(|detail| json!({"form":proposal,"kept":false,"detail":detail}))
+            .map(|detail| json!({"form":proposal,"kept":false,"edits":edits,"detail":detail}))
             .map_err(|e| e.0);
     }
     match unsafe { rv_destination(native.0) } {
@@ -330,9 +344,13 @@ fn run(
     let work = || -> Result<Value, String> {
         let job = Job::register(&root, state.reader.snapshot().ledger(), &binding, turn)
             .map_err(|e| e.0)?;
-        let point = provider.locate(task, &crop.png, (crop.width, crop.height), || {
-            !current() || !job.live(state.reader.snapshot().ledger())
-        });
+        let point = provider.locate(
+            task,
+            &crop.png,
+            (crop.width, crop.height),
+            || !current() || !job.live(state.reader.snapshot().ledger()),
+            || Proposal::prepare(&bin, &profile),
+        );
         let point = match point {
             Ok(p) => p,
             Err(e) => {
@@ -495,6 +513,15 @@ mod tests {
             live.set(false);
             assert!(!check(context));
         });
+    }
+
+    #[test]
+    fn only_changed_rows_may_receive_input() {
+        assert_eq!(edited_rows(-1, 3), None);
+        assert_eq!(edited_rows(8, 3), None);
+        assert_eq!(edited_rows(0, 3), Some(vec![]));
+        assert_eq!(edited_rows(0b101010, 6), Some(vec![1, 3, 5]));
+        assert_eq!(edited_rows(0b010, 3), Some(vec![1]));
     }
 
     #[test]

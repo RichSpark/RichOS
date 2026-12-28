@@ -35,6 +35,7 @@ bool rv_stop(void) {
     @synchronized (RVControl.class) { return asking && !dismissed; }
 }
 
+static const double inputWindow = 2;
 static double clockNow(void) { return NSProcessInfo.processInfo.systemUptime; }
 
 - (void)stop {
@@ -163,7 +164,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 
 - (BOOL)allowOnce {
     int expected = Waiting;
-    double until = clockNow() + 2;
+    double until = clockNow() + inputWindow;
     CGEventRef cursor = CGEventCreate(NULL);
     if (!cursor) return NO;
     _anchor = CGEventGetLocation(cursor);
@@ -177,12 +178,20 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     return !_screen && self.live && atomic_load(&_phase) == Armed && clockNow() <= _until;
 }
 
+// Only a confirmed edit earns time for the next field on this card.
+// A delay, failed check or Stop cannot renew an expired handoff.
+- (void)verifiedField {
+    double now = clockNow();
+    if (!_screen && atomic_load(&_phase) == Armed && now <= _until)
+        _until = now + inputWindow;
+}
+
 // Safari's AXValue can cause two saves, first an empty string. Insert
 // the entire replacement as one unit to the confirmed process. No global
 // keyboard post, shortcut, clipboard or character loop. Construct and
 // validate both events before sending either. Never hold a key on return.
 - (BOOL)replaceSelection:(NSString *)value process:(pid_t)pid verified:(BOOL (^)(void))verified {
-    // The reviewed address permits 80 Unicode scalars. Reserve both
+    // The reviewed value permits 80 Unicode scalars. Reserve both
     // UTF-16 code units for each. Never split a value into partial saves.
     enum { capacity = 2 * 80 };
     if (!verified || !self.readyForEntry || pid <= 0 || !value.length || value.length > capacity ||

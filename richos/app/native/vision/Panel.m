@@ -154,11 +154,25 @@ static NSPanel *panel(void) {
     atomic_store(&_choice,0);
     BOOL working = buttons.count == 1 && [buttons.firstObject isEqual:@"Stop"];
     CGFloat width = _content.rows.count ? 568 : 456;
+    BOOL form = _content.fields.count > 0;
     NSStackView *stack = [_content body:title text:text preview:image buttons:buttons
         target:self action:@selector(choose:) width:width];
     NSSize size = stack.fittingSize;
     NSRect screen = NSScreen.mainScreen.visibleFrame;
     for (NSScreen *candidate in NSScreen.screens) if (NSIntersectsRect(_screenArea,candidate.frame)) screen = candidate.visibleFrame;
+    // Keep every change readable on a short display. The approval
+    // buttons follow the last row so they cannot cover unreviewed text.
+    NSView *content = stack;
+    if (form && size.height > screen.size.height-28) {
+        NSScrollView *scroll = [NSScrollView new];
+        scroll.hasVerticalScroller = YES;
+        scroll.scrollerStyle = NSScrollerStyleOverlay;
+        scroll.drawsBackground = NO;
+        stack.frame = NSMakeRect(0,0,size.width,size.height);
+        scroll.documentView = stack;
+        size.height = screen.size.height-28;
+        content = scroll;
+    }
     NSRect box = NSMakeRect(NSMaxX(screen)-size.width-14,NSMaxY(screen)-size.height-MIN(92,MAX(14,NSHeight(screen)-size.height-14)),size.width,size.height);
     if (NSIntersectsRect(box,_screenArea)) box.origin.x = NSMinX(screen)+14;
     if (NSIntersectsRect(box,_screenArea)) box.origin.y = NSMinY(screen)+14;
@@ -170,8 +184,9 @@ static NSPanel *panel(void) {
     _card.hasShadow = YES;
     _card.appearance = [NSAppearance appearanceNamed:_content.light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
     _card.title = title;
-    _card.contentView = stack;
+    _card.contentView = content;
     [_card setFrame:box display:YES];
+    if (content != stack) [stack scrollPoint:NSMakePoint(0,stack.isFlipped ? 0 : stack.frame.size.height-size.height)];
     [_card orderFrontRegardless];
 }
 
