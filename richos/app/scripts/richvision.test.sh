@@ -16,4 +16,4 @@ clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit -framework ApplicationS
 "$scratch/form"
 node --check ui/main.js
 cargo test --manifest-path src-tauri/Cargo.toml --locked --bin richos-tauri vision::
-cargo test --locked -p richos-core --lib vision::session:: vision::computer::
+cargo test --locked -p richos-core --lib -- vision::session:: vision::computer::
