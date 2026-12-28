@@ -457,8 +457,12 @@ static id destination(id window, CGRect region, NSString *target) {
     // In a chat Return can send even with modifiers. Use the visible
     // Send button with a review. A newline is always available via type.
     if (code.unsignedShortValue==36 &&
-        [@[@"com.apple.iChat",@"com.tinyspeck.slackmacgap",@"net.whatsapp.WhatsApp",
-           @"com.microsoft.teams2",@"com.microsoft.teams"] containsObject:_owner.bundleIdentifier]) return NO;
+        [@[@"com.apple.mobilesms",@"com.apple.ichat",@"com.tinyspeck.slackmacgap",
+           @"net.whatsapp.whatsapp",@"net.whatsapp.whatsappsmb",@"com.microsoft.teams",
+           @"com.microsoft.teams2",@"ru.keepcoder.telegram",@"com.tdesktop.telegram",
+           @"org.whispersystems.signal-desktop",@"com.hnc.discord",@"com.discord.discord",
+           @"com.facebook.archon",@"com.facebook.archon.developerid"]
+            containsObject:_owner.bundleIdentifier.lowercaseString]) return NO;
     // Global session controls are never app shortcuts.
     BOOL option=(flags & kCGEventFlagMaskAlternate)!=0;
     BOOL control=(flags & kCGEventFlagMaskControl)!=0;
@@ -485,21 +489,24 @@ static id destination(id window, CGRect region, NSString *target) {
 
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
     if (!_focus || ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)]) return NO;
-    // Return can send a draft. Keep every line break in the Unicode
-    // payload, including CRLF split across input chunks.
-    text=[[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
-          stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    // AppKit can interpret a single Unicode newline as Return. Split
+    // before chunking so even a trailing line break is Shift-Return.
+    text=[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    NSMutableCharacterSet *breaks=NSCharacterSet.newlineCharacterSet.mutableCopy;
+    [breaks addCharactersInString:@"\t"];
     NSUInteger i=0;
     while (i<text.length) {
         if (!current() || ![self sameWindow]) return NO;
         unichar c=[text characterAtIndex:i];
-        if (c=='\t') {
-            if (![self key:@"tab" string:nil current:current]) return NO;
+        if ([breaks characterIsMember:c]) {
+            if (c=='\t') {
+                if (![self key:@"tab" string:nil current:current]) return NO;
+            } else if (![_control sendKey:36 flags:kCGEventFlagMaskShift text:nil
+                                      pid:_owner.processIdentifier current:current]) return NO;
             i++;
             continue;
         }
         NSUInteger len=MIN((NSUInteger)16,text.length-i);
-        NSCharacterSet *breaks=[NSCharacterSet characterSetWithCharactersInString:@"\t"];
         NSRange r=[text rangeOfCharacterFromSet:breaks options:0 range:NSMakeRange(i,len)];
         if (r.location!=NSNotFound) len=r.location-i;
         if (len && CFStringIsSurrogateHighCharacter([text characterAtIndex:i+len-1])) len--;
