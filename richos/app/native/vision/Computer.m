@@ -112,6 +112,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
     double _scale;
     RVControl *_control;
     id _activity;
+    NSInteger _copied;
     NSMutableArray<NSDictionary *> *_remaining;
     NSArray *_controls;
     pid_t _effectApp;
@@ -375,7 +376,23 @@ static NSArray *labels(id root, CGRect region, double scale) {
         else if ([mod isEqual:@"ctrl"] || [mod isEqual:@"control"]) flags|=kCGEventFlagMaskControl;
         else return NO;
     }
-    return [_control sendKey:code.unsignedShortValue flags:flags text:insert pid:_owner.processIdentifier current:current];
+    BOOL command=(flags & kCGEventFlagMaskCommand)!=0;
+    BOOL copy=command && ([key isEqual:@"c"] || [key isEqual:@"x"]);
+    BOOL paste=command && [key isEqual:@"v"];
+    if (paste && (!_copied || NSPasteboard.generalPasteboard.changeCount!=_copied)) return NO;
+    NSInteger before=copy ? NSPasteboard.generalPasteboard.changeCount : 0;
+    if (copy) _copied=0;
+    BOOL ok=[_control sendKey:code.unsignedShortValue flags:flags text:insert pid:_owner.processIdentifier current:current];
+    // Check only the sequence number. Never read the pasteboard itself.
+    if (ok && copy) {
+        for (int i=0;i<20 && current() && [self sameWindow];i++) {
+            NSInteger after=NSPasteboard.generalPasteboard.changeCount;
+            if (after!=before) { _copied=after; break; }
+            usleep(15000);
+        }
+        return _copied!=0;
+    }
+    return ok;
 }
 
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
