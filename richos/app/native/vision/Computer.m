@@ -112,6 +112,10 @@ static NSArray *labels(id root, CGRect region, double scale) {
     double _scale;
     RVControl *_control;
     id _activity;
+    NSMutableArray<NSDictionary *> *_remaining;
+    NSArray *_controls;
+    pid_t _effectApp;
+    NSString *_kind;
     NSBitmapImageRep *_image;
 }
 
@@ -163,26 +167,37 @@ static NSArray *labels(id root, CGRect region, double scale) {
     return YES;
 }
 
-// Show the real button beside the proposed effect. Approval lives in
-// this call only. If the target changes, the grant dies with this step.
-- (BOOL)confirm:(NSString *)effect at:(CGPoint)point panel:(RVPanel *)panel
-           task:(NSString *)task current:(BOOL (^)(void))current {
-    CGRect crop=CGRectIntersection(CGRectMake(point.x-114,point.y-60,228,120),_region);
-    CGImageRef part=CGImageCreateWithImageInRect(_image.CGImage,
-        CGRectOffset(crop,-_region.origin.x,-_region.origin.y));
-    if (!part) return NO;
-    NSBitmapImageRep *target=[[NSBitmapImageRep alloc] initWithCGImage:part];
-    CGImageRelease(part);
-    NSData *png=[target representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-    if (!png || ![_control pauseForApproval]) return NO;
+// Approve an explicit ordered list once. Each verified target consumes
+// the next item before dispatch. A change cannot spend a different item.
+- (BOOL)confirm:(NSArray<NSDictionary *> *)effects kind:(NSString *)kind
+          panel:(RVPanel *)panel current:(BOOL (^)(void))current {
+    // The draft or order is the preview. The button alone cannot tell a
+    // person what will be sent. Include the details as accessible text.
+    NSData *preview=[_image representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor:@.8}];
+    if (!preview || ![_control pauseForApproval]) return NO;
     RVCard *card=panel.content;
-    card.kicker=@"One action";
-    card.rows=@[@[@"Company",card.company],@[@"Request",task],@[@"App",_owner.localizedName ?: @""],
-                @[@"Action",effect]];
-    card.foot=@"Allow once clicks this control now. Cancel stops the job.";
-    NSInteger reply=[panel ask:@"Allow this action?" text:@"" preview:png
-                         buttons:@[@"Allow once",@"Cancel"] while:current];
+    BOOL batch=effects.count>1;
+    NSDictionary *choices=@{
+        @"mail":@[batch ? @"Send these emails?" : @"Send this email?",@"Send"],
+        @"send":@[batch ? @"Send these items?" : @"Send this item?",@"Send"],
+        @"pay":@[batch ? @"Make these payments?" : @"Make this payment?",@"Pay"],
+        @"buy":@[batch ? @"Place these orders?" : @"Place this order?",@"Buy"],
+        @"delete":@[batch ? @"Delete these items permanently?" : @"Delete this permanently?",@"Delete"]
+    };
+    NSArray *choice=choices[kind] ?: @[batch ? @"Allow these actions?" : @"Allow this action?",@"Allow once"];
+    NSMutableArray *rows=[NSMutableArray arrayWithObjects:@[@"Company",card.company],
+        @[@"App",_owner.localizedName ?: @""],nil];
+    for (NSDictionary *effect in effects)
+        [rows addObject:@[[kind isEqual:@"mail"] ? @"Email" : @"Action",
+            [NSString stringWithFormat:@"%@\n%@",effect[@"target"],effect[@"details"]]]];
+    card.rows=rows;
+    card.foot=batch ? @"This approves all listed actions. Rich checks each one before acting." : @"Cancel stops the job.";
+    panel.authorizing=YES;
+    NSInteger reply=[panel ask:choice[0] text:@"" preview:preview buttons:@[choice[1],@"Cancel"] while:current];
+    panel.authorizing=NO;
     if (reply!=1 || !current() || ![_control beginComputer]) return NO;
+    card.rows=nil;
+    card.foot=nil;
     [panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
     return YES;
 }
@@ -287,6 +302,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
     NSData *jpeg=[rep representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor:@.82}];
     if (!jpeg || jpeg.length>2500000 || !current() || ![self sameWindow]) return nil;
     _image=image;
+    _controls=controls;
     // Include the current public path when exposed, never the query,
     // fragment or credentials. Do not gate a menu or tab on its presence.
     id document=_web ? attr(_window,kAXDocumentAttribute) : nil;
@@ -439,13 +455,33 @@ static NSArray *labels(id root, CGRect region, double scale) {
                     return [self changed:current];
                 if ([action isEqual:@"confirm_click"]) {
                     NSArray *before=labels(_window,_region,_scale);
-                    if (!before || ![self confirm:step[@"effect"] at:point panel:panel task:task current:current])
-                        return nil;
+                    NSArray *effects=step[@"effects"];
+                    if (!before || !effects.count || ![before isEqual:_controls]) return [self changed:current];
+                    // For a batch, later drafts will not have a new preview.
+                    // Match a visible destination, never just a Send button or a
+                    // claim from the model. A missing destination stops the batch.
+                    if (effects.count>1 || _remaining.count) {
+                        NSString *target=effects.firstObject[@"target"];
+                        BOOL found=NO;
+                        for (NSArray *label in before) {
+                            if ([label.lastObject isEqual:target] && ![label[0] isEqual:@"AXButton"]) { found=YES; break; }
+                        }
+                        if (!found) return nil;
+                    }
+                    if (!_remaining.count) {
+                        if (![self confirm:effects kind:step[@"kind"] panel:panel current:current]) return nil;
+                        _kind=step[@"kind"];
+                        _effectApp=_owner.processIdentifier;
+                        _remaining=effects.mutableCopy;
+                    }
+                    if (_effectApp!=_owner.processIdentifier || ![_kind isEqual:step[@"kind"]] || ![_remaining isEqual:effects]) return nil;
                     if (![self sameWindow] || ![before isEqual:labels(_window,_region,_scale)] ||
                         ![self point:step[@"coordinate"] image:[self capture] result:&point]) {
                         _image=nil;
+                        _remaining=nil;
                         return note(@"The view changed during approval. Nothing clicked. Report the change.");
                     }
+                    [_remaining removeObjectAtIndex:0];
                     action=@"left_click";
                 }
                 int dy=55*[step[@"scroll_amount"] intValue]*([step[@"scroll_direction"] isEqual:@"down"] ? -1 : 1);
@@ -455,6 +491,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
                 }];
             }
             _image=nil;
+            if (!ok && [step[@"action"] isEqual:@"confirm_click"]) return nil;
             if (!ok) return note(@"Input refused or incomplete. Check a screenshot before deciding another way. Never repeat an uncertain change.");
         }
         usleep([action isEqual:@"open"] ? 450000 : 160000);

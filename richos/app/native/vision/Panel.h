@@ -6,6 +6,7 @@
 @interface RVPanel : NSObject
 @property(nonatomic,strong) RVControl *control;
 @property(nonatomic,strong) RVCard *content;
+@property(atomic) BOOL authorizing;
 @property(nonatomic,readonly) CGRect region;
 @property(nonatomic,readonly) pid_t pid;
 - (NSInteger)ask:(NSString *)title text:(NSString *)text preview:(NSData *)image buttons:(NSArray<NSString *> *)buttons

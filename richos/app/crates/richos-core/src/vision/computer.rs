@@ -45,8 +45,8 @@ pub fn tools() -> Value {
     );
     add(
         "confirm_click",
-        "Only for an effect explicitly requested by the person. Name the action, recipient, item and any amount. The Mac asks for confirmation and clicks that target once only on approval. Never retry a possible effect.",
-        json!({"coordinate":point,"effect":{"type":"string","minLength":1,"maxLength":320}}),
+        "For a requested consequential action. For email choose mail and give the actual recipient, subject and message. List all remaining effects for this job in order, one object per action. target must be the exact destination as shown in a visible control (for email the address by itself). details describes the action, item, amount or actual message. Verify that the visible button and destination match the first effect. One approval covers this list. Each call clicks only the first target. For the next target pass the same list without its first entry. Never retry a possible effect.",
+        json!({"coordinate":point,"kind":{"type":"string","enum":["mail","send","buy","pay","delete","other"]},"effects":{"type":"array","minItems":1,"maxItems":20,"uniqueItems":true,"items":{"type":"object","required":["target","details"],"additionalProperties":false,"properties":{"target":{"type":"string","minLength":1,"maxLength":180},"details":{"type":"string","minLength":1,"maxLength":1000}}}}}),
         true,
     );
     add(
@@ -114,8 +114,20 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
                         })
                     })
             }),
-            "effect" => v.as_str().is_some_and(|s| {
-                !s.trim().is_empty() && s.chars().count() <= 320 && !s.chars().any(char::is_control)
+            "effects" => v.as_array().is_some_and(|items| {
+                (1..=20).contains(&items.len())
+                    && items.iter().enumerate().all(|(i, v)| {
+                        !items[..i].contains(v)
+                            && v.as_object().is_some_and(|o| o.len() == 2)
+                            && [("target", 180), ("details", 1000)].iter().all(|(k, n)| {
+                                v[*k].as_str().is_some_and(|s| {
+                                    !s.trim().is_empty()
+                                        && s.trim() == s
+                                        && s.chars().count() <= *n
+                                        && !s.chars().any(char::is_control)
+                                })
+                            })
+                    })
             }),
             "text" => v
                 .as_str()
@@ -125,7 +137,7 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
             }),
             "frame" => v.as_u64().is_some_and(|n| (1..=512).contains(&n)),
             "duration" => v.as_f64().is_some_and(|n| (0.0..=3.0).contains(&n)),
-            "scroll_direction" => d["enum"].as_array().unwrap().contains(v),
+            "kind" | "scroll_direction" => d["enum"].as_array().unwrap().contains(v),
             "scroll_amount" => v.as_u64().is_some_and(|n| (1..=25).contains(&n)),
             _ => false,
         };
@@ -180,9 +192,23 @@ mod tests {
 
     #[test]
     fn effects_require_an_explanation_and_a_target_but_never_accept_a_grant() {
-        let mut args = json!({"frame":3,"coordinate":[110,210]});
+        let mut args = json!({"frame":3,"kind":"mail","coordinate":[110,210]});
         assert!(request("confirm_click", args.clone()).is_err());
-        args["effect"] = json!("Send the draft to Casey");
+        for bad in [json!([]), json!([""]), json!(["A", "A"]), json!(["A", {}])] {
+            args["effects"] = bad;
+            assert!(request("confirm_click", args.clone()).is_err());
+        }
+        let a = json!({"target":"Casey","details":"Send this draft"});
+        for b in [
+            a.clone(),
+            json!({"target":" ","details":"Send"}),
+            json!({"target":"Casey"}),
+            json!({"target":"Alex","details":"Send","approved":true}),
+        ] {
+            args["effects"] = json!([a, b]);
+            assert!(request("confirm_click", args.clone()).is_err());
+        }
+        args["effects"] = json!([a,{"target":"Alex","details":"Send this draft"}]);
         assert!(request("confirm_click", args.clone()).is_ok());
         args["approved"] = json!(true);
         assert!(request("confirm_click", args).is_err());

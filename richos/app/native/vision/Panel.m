@@ -135,7 +135,7 @@ static NSPanel *panel(void) {
 }
 - (void)choose:(NSButton *)button {
     if ([button.title isEqual:@"Stop"] || [button.title isEqual:@"Cancel"]) [self.control stopAll];
-    if ([button.title isEqual:@"Allow once"] && ![self.control allowOnce]) [self.control stopAll];
+    if (([button.title isEqual:@"Allow once"] || (self.authorizing && button.tag==1)) && ![self.control allowOnce]) [self.control stopAll];
     button.enabled = NO;
     [_card orderOut:nil];
     atomic_store(&_choice,button.tag);
