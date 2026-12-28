@@ -84,8 +84,7 @@ static BOOL selected(id field, NSString *old) {
 @implementation RVForm {
     RVSelection *_target;
     NSArray *_fields, *_bound, *_originals, *_frames, *_labels;
-    id _heading;
-    NSString *_headingText;
+    NSArray *_headings, *_headingTexts;
     NSUInteger _attempts;
 }
 
@@ -100,62 +99,65 @@ static BOOL selected(id field, NSString *old) {
     NSMutableArray *stack = [NSMutableArray arrayWithObject:target.web];
     NSMutableDictionary *matches = [NSMutableDictionary new];
     for (NSDictionary *field in fields) matches[field[@"name"]] = [NSMutableArray new];
-    id heading = nil;
     NSMutableArray *headings = [NSMutableArray new];
-    NSUInteger seen = 0;
+    NSUInteger seen = 0, visited = 0, forms = 0;
     double end = NSProcessInfo.processInfo.systemUptime + 3;
     while (stack.count) {
         id element = stack.lastObject;
         [stack removeLastObject];
-        if (++seen > 1024 || NSProcessInfo.processInfo.systemUptime > end || (seen%32==0 && !live()))
+        if (NSProcessInfo.processInfo.systemUptime > end || (++visited%32==0 && !live()))
             return unavailable("read limit");
+        // Discard unrelated branches before applying the selection's limits.
+        // Containers without geometry may still have visible children.
+        CGRect rect = bounds(element);
+        if (!CGRectIsEmpty(rect) && !CGRectIntersectsRect(rect,target.region)) continue;
+        if (++seen > 1024) return unavailable("read limit");
         NSString *role = attr(element,kAXRoleAttribute);
+        NSString *subrole = attr(element,kAXSubroleAttribute);
         if (!role || ([role isEqual:@"AXWebArea"] && element != target.web) ||
             [role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"] ||
-            [attr(element,kAXSubroleAttribute) isEqual:@"AXSecureTextField"])
+            [subrole isEqual:@"AXSecureTextField"] || [attr(element,CFSTR("AXProtectedContent")) isEqual:@YES])
             return unavailable("sheet, frame or secure control");
-        if ([role isEqual:@"AXHeading"] && inside(element,target.region)) {
-            [headings addObject:element];
-            if (!heading || bounds(element).origin.y < bounds(heading).origin.y) heading = element;
-        }
-        if ([role isEqual:@"AXTextField"] && inside(element,target.region)) {
+        if (([role isEqual:@"AXForm"] || [subrole isEqual:@"AXLandmarkForm"]) && ++forms > 1)
+            return unavailable("multiple forms");
+        BOOL contained = !CGRectIsEmpty(rect) && CGRectContainsRect(target.region,rect);
+        if (contained && [role isEqual:@"AXHeading"]) [headings addObject:element];
+        if (contained && [role isEqual:@"AXTextField"]) {
             NSString *title = label(element);
             for (NSString *name in matches) if (named(title,name)) [matches[name] addObject:element];
         }
         NSArray *children = attr(element,kAXChildrenAttribute);
-        if (![children isKindOfClass:NSArray.class] || seen+stack.count+children.count > 1024)
+        if (![children isKindOfClass:NSArray.class])
             return unavailable("incomplete tree");
-        [stack addObjectsFromArray:children];
+        for (id child in children.reverseObjectEnumerator) [stack addObject:child];
     }
-    // An h1 above Contact and Billing is one record. Two peer headings
-    // may identify different records. Do not silently choose either.
-    if (headings.count > 1) {
-        id level = attr(heading,kAXValueAttribute);
-        CGRect title = bounds(heading);
-        if (![level isKindOfClass:NSNumber.class] || [level integerValue] < 1 || CGRectIsEmpty(title))
-            return unavailable("unclear record title");
-        for (id other in headings) {
-            if (other == heading) continue;
-            id child = attr(other,kAXValueAttribute);
-            if (![child isKindOfClass:NSNumber.class] || [child integerValue] <= [level integerValue] ||
-                CGRectGetMinY(bounds(other)) < CGRectGetMaxY(title))
-                return unavailable("multiple record headings");
-        }
+    // Preserve the page's reading order. Sibling sections such as Billing
+    // and Payment are common. Never silently select one of two record titles.
+    NSMutableArray *titles = [NSMutableArray new];
+    NSUInteger primary = 0;
+    BOOL identified = NO;
+    for (id heading in headings) {
+        if ([attr(heading,kAXValueAttribute) isEqual:@1] && ++primary > 1)
+            return unavailable("multiple record headings");
+        NSString *title = headingText(heading);
+        if (!title.length || title.length>160 ||
+            [title rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)
+            return unavailable("unreadable record");
+        [titles addObject:title];
+        if (sameName(title,record)) identified = YES;
     }
     if (!target.current || !live()) return unavailable("changed page");
     RVForm *form = [RVForm new];
     form->_target = target;
     form->_fields = fields;
-    form->_heading = heading;
-    form->_headingText = [headingText(heading) copy];
-    form->_recordRow = form->_headingText;
-    if (heading && (!form.recordRow.length || form.recordRow.length>160 ||
-        [form.recordRow rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound))
-        return unavailable("unreadable record");
-    // The area was chosen by the user. Show discrepancies locally, then
-    // bind every write to what appeared on the card, never to a guess.
-    if (heading && record && !sameName(form.recordRow,record))
-        form->_recordRow = [NSString stringWithFormat:@"%@\nYou said “%@”",form.recordRow,record];
+    form->_headings = [headings copy];
+    form->_headingTexts = [titles copy];
+    if (titles.count) {
+        form->_recordRow = [titles componentsJoinedByString:@" · "];
+        if (form.recordRow.length > 160) return unavailable("record too long");
+        if (record && !identified)
+            form->_recordRow = [NSString stringWithFormat:@"%@\nYou said “%@”",form.recordRow,record];
+    }
     NSMutableArray *frames = [NSMutableArray new], *labels = [NSMutableArray new];
     NSMutableArray *bound = [NSMutableArray new], *originals = [NSMutableArray new], *rows = [NSMutableArray new];
     for (NSDictionary *field in fields) {
@@ -212,7 +214,8 @@ static BOOL selected(id field, NSString *old) {
 - (BOOL)verify:(NSUInteger)completed checking:(NSUInteger)count {
     if (!_target.current || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _target.pid)
         return NO;
-    if (_heading && (!inside(_heading,_target.region) || ![headingText(_heading) isEqual:_headingText])) return NO;
+    for (NSUInteger i=0;i<_headings.count;i++)
+        if (!inside(_headings[i],_target.region) || ![headingText(_headings[i]) isEqual:_headingTexts[i]]) return NO;
     for (NSUInteger i=0;i<count;i++) {
         id element = _bound[i];
         NSString *expected = i < completed ? _fields[i][@"to"] : _originals[i];
