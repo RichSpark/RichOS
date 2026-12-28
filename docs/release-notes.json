@@ -1131,5 +1131,16 @@
     "previous_tag": "v1.4.0-nightly.20261228.188",
     "previous_source": "d426ca5399b1df91f497a7ac5813d938871c4327",
     "entry": "- Added whole jobs on your Mac: tell Rich in one sentence what you want, such as a comparison of two web pages in a new document, press Allow once and he works across the apps the job needs until it is done, then tells you in the chat what he did; the card names those apps and says that pictures and text from them go to Anthropic (macOS 14 or later)\n- Added a second okay before Rich sends, buys, pays for or permanently deletes anything during a job: one okay covers every email on the list he shows you, each chat message needs its own and signing in is always yours to do\n- Added taking your Mac back in the middle of a job: use the mouse or keyboard or press Esc and Rich pauses until you press Continue or tell him to go on; press Stop or Esc twice to end the job; leave the Mac unlocked and to him while he works\n- Fixed Rich giving up too easily on charts and forms: he looks at an unclear figure a second time, gives a chart that is still moving time to settle, finds a field whose label starts with a star or colon and keeps his cards open until you answer instead of closing them after three minutes\n- [technical] Added to what Rich looks at when you press Bust a bug: how long your latest job on the Mac took, how often it paused and how much of Claude it used, without anything from the job itself"
+  },
+  "v1.4.0-nightly.20261228.190": {
+    "schema": 1,
+    "tag": "v1.4.0-nightly.20261228.190",
+    "version": "1.4.0-nightly.20261228.190",
+    "channel": "nightly",
+    "source_commit": "39aa57a268a58f0155157ffdcbaa4fcc48902407",
+    "build_commit": "6468945916c4466561bc6d0468cc1ba6194bbf4d",
+    "previous_tag": "v1.4.0-nightly.20261228.189",
+    "previous_source": "13899ef26179423ccf7bcf9373cbd26726b91787",
+    "entry": "- Added screenshots to jobs on your Mac: ask for pictures of an app's window, such as a building in Google Maps' satellite view; Rich saves them as PNG files in Pictures/RichVision, lists them in the Output panel and copies them to a folder if you name one\n- Added right-click menus to jobs on your Mac: Rich can now use them, for example to measure a distance on a map\n- Improved jobs on your Mac: the question \"Let Rich use your Mac for this job?\" now appears much sooner after you send your request\n- Improved how quickly Rich gets going in a new chat when you send your first message right away or while he is working in another chat; he and Stu also get through each step of their work a little faster\n- Fixed the ring standing still after the countdown when RichOS restarts for an update: from the next update after this one, it keeps turning until RichOS has closed, which also takes less time"
   }
 }
