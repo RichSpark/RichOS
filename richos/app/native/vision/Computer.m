@@ -189,7 +189,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSString *_kind;
     NSBitmapImageRep *_image;
     BOOL _covered, _protected;
-    NSString *_unavailable;
+    NSString *_unavailable, *_refusal;
 }
 
 - (void)dealloc {
@@ -394,7 +394,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _app=CFBridgingRelease(ref);
     AXUIElementSetMessagingTimeout(ref,.2);
     // Ask Chromium browsers to expose page controls before reading focus.
-    BOOL chromium=[@[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac"]
+    BOOL chromium=[@[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac",
+                     @"company.thebrowser.Browser",@"com.vivaldi.Vivaldi"]
                    containsObject:_owner.bundleIdentifier];
     if (chromium &&
         ![attr(_app,CFSTR("AXEnhancedUserInterface")) isEqual:@YES])
@@ -536,6 +537,19 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return ok;
 }
 
+// Safari reports an editable message box as a combo box or text field too.
+// Only that one holds breaks, even when it is empty. An empty text area with
+// suggestions holds none and is known by its height. Unknown is one line.
+- (BOOL)oneLine {
+    NSString *role=attr(_focus,kAXRoleAttribute);
+    BOOL combo=[role isEqual:@"AXComboBox"];
+    if (!_web || !(combo || [role isEqual:@"AXTextField"])) return NO;
+    id value=attr(_focus,kAXValueAttribute);
+    if ([value isKindOfClass:NSString.class] &&
+        [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location!=NSNotFound) return NO;
+    return !combo || frameOf(_focus).size.height<60;
+}
+
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
     if (!_focus || ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)]) return NO;
     // AppKit can interpret a chunk starting with a newline as a
@@ -545,12 +559,19 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
           stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
     // Return can submit a one-line form or move a spreadsheet selection.
     // Ignore trailing breaks there and refuse a list before editing any cell.
-    if (_web && [attr(_focus,kAXRoleAttribute) isEqual:@"AXTextField"]) {
+    if ([self oneLine]) {
         NSCharacterSet *lines=NSCharacterSet.newlineCharacterSet;
         NSUInteger end=[text rangeOfCharacterFromSet:lines].location;
         if (end!=NSNotFound) {
-            if ([[text substringFromIndex:end] rangeOfCharacterFromSet:lines.invertedSet].location!=NSNotFound) return NO;
+            if ([[text substringFromIndex:end] rangeOfCharacterFromSet:lines.invertedSet].location!=NSNotFound) {
+                _refusal=@"No input sent. This field takes one line. Type one line at a time without line breaks.";
+                return NO;
+            }
             text=[text substringToIndex:end];
+            if (!text.length) {
+                _refusal=@"No input sent. This field takes one line and no line break.";
+                return NO;
+            }
         }
     }
     NSMutableCharacterSet *breaks=[NSMutableCharacterSet characterSetWithCharactersInString:@"\t"];
@@ -615,6 +636,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 
 - (NSArray *)step:(NSDictionary *)step panel:(RVPanel *)panel task:(NSString *)task current:(BOOL (^)(void))current {
     _covered=NO;
+    _refusal=nil;
     NSString *action=step[@"action"], *text=step[@"text"];
     if ([action isEqual:@"begin"]) {
         if (_apps) return [self refresh:current];
@@ -737,7 +759,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             _image=nil;
             if (!ok) {
                 _remaining=nil;
-                return [self refused:@"Input refused or incomplete. Verify the destination. Never repeat an uncertain change." current:current];
+                return [self refused:_refusal ?: @"Input refused or incomplete. Verify the destination. Never repeat an uncertain change." current:current];
             }
         }
         usleep([action isEqual:@"open"] ? 450000 : 160000);
