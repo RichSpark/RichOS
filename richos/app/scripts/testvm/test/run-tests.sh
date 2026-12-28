@@ -2175,6 +2175,10 @@ t "question-card-walk and first-message-walk: a card that held, one that changed
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/question-card-walk.test.py" >"$TMP/question-card-walk.log" 2>&1; ok $? "$(cat "$TMP/question-card-walk.log")"
 t_done
 
+t "computer-card-walk: a job is right only when its document says so, and every stage of the card is counted from Return"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/computer-card-walk.test.py" >"$TMP/computer-card-walk.log" 2>&1; ok $? "$(cat "$TMP/computer-card-walk.log")"
+t_done
+
 t "attached-files-walk and place-and-text-walk: a path on screen, a picture that went and a place that was lost are told from none"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/attached-files-walk.test.py" >"$TMP/attached-files-walk.log" 2>&1; ok $? "$(cat "$TMP/attached-files-walk.log")"
 t_done
