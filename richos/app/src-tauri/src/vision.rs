@@ -413,6 +413,7 @@ fn run(
                                     )
                                 }
                         },
+                        || Proposal::prepare(&bin, &profile),
                     );
                     if reading.is_none() && live() {
                         let png = CString::new(tip.png).ok()?;

@@ -156,7 +156,9 @@ struct Inner {
     /// set lives here, but the next one did, after Stu had acted on it, at 11:44Z). Once a later
     /// turn of the same session ends with `end_turn`, he has had it: it is marked done
     /// ([`WorkHost::settle_cut`]), as its own turn ending so would have done.
-    cut: std::collections::HashMap<String, Vec<InputReceipt>>,
+    cut: std::collections::HashMap<String, Vec<(u64, InputReceipt)>>,
+    // Orders cuts across drains, even when the next batch has the same length.
+    cut_sequence: u64,
 }
 impl Inner {
     fn assignment_turns(&self) -> Vec<AssignmentTurn> {
@@ -434,13 +436,16 @@ impl WorkHost {
     /// it again ([`Inner::cut`]).
     fn note_cut(&self, backend: &Backend, session: Option<&str>, input: InputReceipt) {
         let Some(session) = session.filter(|session| !session.is_empty()) else { return };
-        backend.inner.lock().unwrap().cut.entry(session.to_string()).or_default().push(input);
+        let mut inner = backend.inner.lock().unwrap();
+        inner.cut_sequence += 1;
+        let order = inner.cut_sequence;
+        inner.cut.entry(session.to_string()).or_default().push((order, input));
     }
 
     // A specialist's return can finish through the between-turn sink or a live input.
     // Publish witnessed files in all three paths so an open Output panel sees them too.
-    fn finish_successful_turn(&self, backend: &Backend, binding: &ThreadBinding, session: &str) {
-        self.settle_cut(backend, binding, session);
+    fn finish_successful_turn(&self, backend: &Backend, binding: &ThreadBinding, session: &str, through: Option<u64>) {
+        self.settle_cut(backend, binding, session, through);
         self.project_output(binding, session);
     }
 
@@ -448,11 +453,18 @@ impl WorkHost {
     /// earlier turn that did not ([`Inner::cut`]) is done now, as it would have been had its own
     /// turn ended so. A handoff whose job is still open stays open on its record, as at any
     /// `end_turn` (`session_tools::acknowledge`).
-    fn settle_cut(&self, backend: &Backend, binding: &ThreadBinding, session: &str) {
-        let cut = backend.inner.lock().unwrap().cut.remove(session).unwrap_or_default();
-        if cut.is_empty() { return; }
+    fn settle_cut(&self, backend: &Backend, binding: &ThreadBinding, session: &str, through: Option<u64>) {
+        let cut = {
+            let mut inner = backend.inner.lock().unwrap();
+            let limit = through.unwrap_or(inner.cut_sequence);
+            let Some(open) = inner.cut.get_mut(session) else { return };
+            let count = open.partition_point(|(order, _)| *order <= limit);
+            let done = open.drain(..count).collect::<Vec<_>>();
+            if open.is_empty() { inner.cut.remove(session); }
+            done
+        };
         let scope = self.message_scope(binding);
-        for input in cut {
+        for (_, input) in cut {
             let done = match &input {
                 InputReceipt::Peer(through) => crate::session_tools::acknowledge(&scope, "stu", *through),
                 InputReceipt::Answer(id) => crate::question_work::taken(&self.state, std::slice::from_ref(id), session)
@@ -823,7 +835,7 @@ impl WorkHost {
             };
             if let Err(error) = receipt { eprintln!("[richos] native input receipt remains pending: {error}"); }
             if succeeded {
-                if let Some(session) = session.as_deref() { host.finish_successful_turn(&backend, &binding, session); }
+                if let Some(session) = session.as_deref() { host.finish_successful_turn(&backend, &binding, session, None); }
             }
             if outcome.report_failure {
                 if let Some(wait) = host.overload_wait(&backend, &binding, &outcome.result) {
@@ -1038,7 +1050,7 @@ impl WorkHost {
     fn observe_automatic_turn(self: &Arc<Self>, backend: &Arc<Backend>, binding: &ThreadBinding, session: &str,
         result: &Result<String, String>) {
         if result.as_ref().is_ok_and(|reason| reason == "end_turn") {
-            self.finish_successful_turn(backend, binding, session);
+            self.finish_successful_turn(backend, binding, session, None);
         }
         if let Some(wait) = self.overload_wait(backend, binding, result) {
             let fact = serde_json::json!({"event":"turn_overload","error":result.as_ref().err(),"waited_minutes":wait.as_secs()/60});
@@ -1741,8 +1753,13 @@ impl WorkHost {
                 return Ok(session);
             }
             let mut published = false;
+            // Live and automatic completions run in reader order. This worker can
+            // consume its end_turn after the reader recorded a later failed turn.
+            // Only settle cuts already known when this prompt was submitted.
+            let mut through_cut;
             let result = loop {
                 let mut said = String::new();
+                through_cut = backend.inner.lock().unwrap().cut_sequence;
                 let mut sent=lease.enqueue_prompt(&input,Box::new(||Ok(()))).and_then(|reply| {
                     if let Some(cause) = &assignment {
                         self.set_assignment_turn(binding, &mut backend.inner.lock().unwrap(), Some(AssignmentTurn {
@@ -1802,7 +1819,7 @@ impl WorkHost {
             if reason != "end_turn" {
                 return Err(format!("Operator input did not complete: {reason}"));
             }
-            self.finish_successful_turn(backend, binding, &session);
+            self.finish_successful_turn(backend, binding, &session, Some(through_cut));
             let lease = guard
                 .as_mut()
                 .ok_or("The operator connection closed during team reload")?;

@@ -82,15 +82,19 @@ static BOOL rowMatches(NSArray<RVLine *> *pieces, CGRect anchor, NSString *expec
 
 // Never make an amount by concatenating neighboring pieces. Require
 // the complete literal in one box at the reader's point at both scales.
-static CGRect amountLine(CIImage *image, CGPoint center, NSString *amount, NSString *expected, CGFloat scale, bool *quote) {
+static CGRect amountLine(CIImage *image, CGPoint center, NSString *amount, NSString *expected, CGFloat scale, bool *quote, const char **reason) {
     NSArray<RVLine *> *pieces = lines(image,scale);
+    *reason = pieces ? "point missed text" : "text unavailable";
     RVLine *match = nil;
     for (RVLine *line in pieces) {
         CGRect rect = VNImageRectForNormalizedRect(line.boundingBox,image.extent.size.width,image.extent.size.height);
         if (!CGRectContainsPoint(CGRectInset(rect,-4,-2),center)) continue;
         VNRecognizedText *candidate = [line topCandidates:1].firstObject;
-        if (candidate.confidence < .5 || !completeAmount(ocrText(candidate.string),amount)) continue;
-        if (match) return CGRectZero;
+        // The top reading must match the full literal at each scale.
+        // A line's score also reflects unrelated text in that box.
+        *reason = "amount mismatch";
+        if (!candidate || !completeAmount(ocrText(candidate.string),amount)) continue;
+        if (match) { *reason = "ambiguous row"; return CGRectZero; }
         match = line;
     }
     if (!match) return CGRectZero;
@@ -98,16 +102,19 @@ static CGRect amountLine(CIImage *image, CGPoint center, NSString *amount, NSStr
     return VNImageRectForNormalizedRect(match.boundingBox,image.extent.size.width,image.extent.size.height);
 }
 
-static CGRect printedLine(NSBitmapImageRep *after, CGPoint at, NSString *amount, NSString *expected, CGRect area, CGFloat scale, bool *quote) {
+static CGRect printedLine(NSBitmapImageRep *after, CGPoint at, NSString *amount, NSString *expected, CGRect area, CGFloat scale, bool *quote, const char **reason) {
+    *reason = "crop unavailable";
     CGImageRef part = CGImageCreateWithImageInRect(after.CGImage,area);
     if (!part) return CGRectZero;
     CIImage *image = [CIImage imageWithCGImage:part];
     CGImageRelease(part);
     CGPoint center = CGPointMake(at.x-area.origin.x,CGRectGetMaxY(area)-at.y);
     *quote = true;
-    CGRect a = amountLine(image,center,amount,expected,scale,quote);
+    CGRect a = amountLine(image,center,amount,expected,scale,quote,reason);
     if (CGRectIsEmpty(a)) return CGRectZero;
-    CGRect b = amountLine(image,center,amount,expected,scale+1,quote);
+    CGRect b = amountLine(image,center,amount,expected,scale+1,quote,reason);
+    if (CGRectIsEmpty(b)) return CGRectZero;
+    *reason = "rows do not overlap";
     CGRect matched = CGRectIntersection(a,b);
     if (CGRectIsEmpty(matched)) return CGRectZero;
     matched.origin.x += area.origin.x;
@@ -125,14 +132,18 @@ static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGP
     CGRect strip = CGRectIntersection(bounds,CGRectMake(at.x-400,at.y-64,800,128));
     amount = ocrText(amount);
     NSString *expected = completeAmount(ocrText(row),amount) ? figures(ocrText(row)) : nil;
-    CGRect matched = printedLine(after,at,amount,expected,strip,3,quote);
+    const char *stripReason, *chartReason;
+    CGRect matched = printedLine(after,at,amount,expected,strip,3,quote,&stripReason);
     if (CGRectIsEmpty(matched)) {
         CGFloat x = MAX(0,MIN(at.x-400,after.pixelsWide-800));
         CGFloat y = MAX(0,MIN(at.y-240,after.pixelsHigh-480));
         CGRect chart = CGRectIntersection(bounds,CGRectMake(x,y,800,480));
-        matched = printedLine(after,at,amount,expected,chart,2,quote);
+        matched = printedLine(after,at,amount,expected,chart,2,quote,&chartReason);
+        if (CGRectIsEmpty(matched)) {
+            fprintf(stderr,"[richvision] local check declined (strip %s, chart %s)\n",stripReason,chartReason);
+            return NO;
+        }
     }
-    if (CGRectIsEmpty(matched)) return NO;
     // A label or axis tick that was already there isn't a tooltip.
     CGImageRef old = CGImageCreateWithImageInRect(before.CGImage,CGRectIntegral(matched));
     CGImageRef now = CGImageCreateWithImageInRect(after.CGImage,CGRectIntegral(matched));
@@ -146,10 +157,17 @@ static BOOL confirmAmount(NSBitmapImageRep *before, NSBitmapImageRep *after, CGP
     CGImageRelease(now);
     CIImage *base = [CIImage imageWithCGImage:old];
     CGImageRelease(old);
-    if (!prior || !next || [prior isEqual:next]) return NO;
-    for (RVLine *line in lines(base,3)) {
-        if ([ocrText([line topCandidates:1].firstObject.string) containsString:amount]) return NO;
+    if (!prior || !next || [prior isEqual:next]) {
+        fprintf(stderr,"[richvision] local check declined (unchanged or unavailable row)\n");
+        return NO;
     }
+    for (RVLine *line in lines(base,3)) {
+        if ([ocrText([line topCandidates:1].firstObject.string) containsString:amount]) {
+            fprintf(stderr,"[richvision] local check declined (amount already visible)\n");
+            return NO;
+        }
+    }
+    if (!*quote) fprintf(stderr,"[richvision] amount verified without row quote\n");
     return YES;
 }
 
@@ -293,8 +311,10 @@ static BOOL atHover(CGPoint point) {
             NSData *next = pixels(image);
             if (!next || !control.live || !_current() ||
                 expired()) return nil;
+            if (rechecking && !atHover(point)) return nil;
             if (![last isEqual:next] || [next isEqual:before]) {
-                if (rechecking) return nil;
+                // An animation can pause for two frames. Require a fresh
+                // matching pair without resetting the clock or moving.
                 last = next;
                 continue;
             }
@@ -302,7 +322,7 @@ static BOOL atHover(CGPoint point) {
             if (!control.live || !_current() || (rechecking && !atHover(point)) ||
                 expired()) return nil;
             if ([last isEqual:shown]) break;
-            // Keep the same stable tip while the screen catches up.
+            // The display and window may advance at different times.
             // The deadline, page and pointer stay fixed throughout.
             if (!atHover(point)) return nil;
             if (!rechecking) fprintf(stderr,"[richvision] rechecking tooltip visibility\n");

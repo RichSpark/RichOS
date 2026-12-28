@@ -45,18 +45,15 @@ static BOOL sameName(NSString *a, NSString *b) {
     return a.length && b.length && [a caseInsensitiveCompare:b] == NSOrderedSame;
 }
 
-// Only ignore presentational suffixes during discovery. "Phone (work)"
+// Only ignore presentational markers during discovery. "Phone (work)"
 // and "Phone (home)" must stay distinct. Keep the full label for review.
 static BOOL named(NSString *title, NSString *name) {
     if (!title.length || title.length > 160) return NO;
     NSCharacterSet *markers = [NSCharacterSet characterSetWithCharactersInString:@" *:：＊\u00a0"];
-    NSString *base = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    NSString *base = [title stringByTrimmingCharactersInSet:markers];
+    name = [name stringByTrimmingCharactersInSet:markers];
     while (base.length) {
         if (sameName(base,name)) return YES;
-        if ([markers characterIsMember:[base characterAtIndex:base.length-1]]) {
-            base = [base substringToIndex:base.length-1];
-            continue;
-        }
         NSUInteger end = base.length;
         for (NSString *suffix in @[@"(optional)",@"(required)",@" required question"]) {
             if ([base.lowercaseString hasSuffix:suffix]) {
@@ -65,7 +62,7 @@ static BOOL named(NSString *title, NSString *name) {
             }
         }
         if (end == base.length) break;
-        base = [base substringToIndex:end];
+        base = [[base substringToIndex:end] stringByTrimmingCharactersInSet:markers];
     }
     return NO;
 }
