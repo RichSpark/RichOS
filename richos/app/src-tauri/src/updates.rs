@@ -650,6 +650,11 @@ impl QuitTimes {
         times
     }
 
+    /// This quit is an update's: the new version starts as soon as it is over.
+    pub fn for_update(&self) -> bool {
+        self.view.is_some()
+    }
+
     /// The part that ends now, timed from the end of the one before it.
     pub fn part(&mut self, name: &'static str) {
         self.took(name, self.last.elapsed());

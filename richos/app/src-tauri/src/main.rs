@@ -5303,30 +5303,49 @@ fn main() {
                     // and background commands, and exits; one still running at the bound has its
                     // group killed as before. Waited for here, because destructors and detached
                     // threads are not guaranteed on this path.
-                    let settled = richos_core::owned_process::SupervisedSet::process().settle(quit_bound);
-                    times.part("leases");
-                    eprintln!("[richos] quit: {} lease(s) ended their tool commands; {} stopped at the bound.",
-                              settled.leases, settled.escalated);
+                    //
                     // **THE SECOND REVIEW'S WATCHERS END WITH THE APP** (slice 4): each stops the
                     // reviews it started, then exits; its recorded pid is reaped and the record
-                    // removed, within `review_watch::STOP_BOUND`.
-                    let watchers = richos_core::review_watch::stop_all();
+                    // removed, within `review_watch::STOP_BOUND`. The Codex watcher too (gap X).
+                    //
+                    // The three waits have separate processes and separate bounds, so they run
+                    // side by side and the quit takes the longest of them, not their sum.
+                    let ((settled, leases_took), (watchers, reviews_took), (codex, codex_took)) = std::thread::scope(|scope| {
+                        fn timed<T>(end: impl FnOnce() -> T) -> (T, std::time::Duration) {
+                            let began = std::time::Instant::now();
+                            (end(), began.elapsed())
+                        }
+                        let reviews = scope.spawn(|| timed(richos_core::review_watch::stop_all));
+                        let codex = scope.spawn(|| timed(richos_core::codex_watch::stop_all));
+                        let leases = timed(|| richos_core::owned_process::SupervisedSet::process().settle(quit_bound));
+                        (leases, reviews.join().unwrap_or_default(), codex.join().unwrap_or_default())
+                    });
+                    times.took("leases", leases_took);
+                    times.took("reviews", reviews_took);
+                    times.took("codex", codex_took);
+                    times.part("children");
+                    eprintln!("[richos] quit: {} lease(s) ended their tool commands; {} stopped at the bound.",
+                              settled.leases, settled.escalated);
                     if !watchers.is_empty() {
                         eprintln!("[richos] quit: the second review's watcher(s) {watchers:?} ended.");
                     }
-                    times.part("reviews");
-                    // The Codex watcher too (gap X), reaped and its record removed.
-                    if let Some(pid) = richos_core::codex_watch::stop_all() {
+                    if let Some(pid) = codex {
                         eprintln!("[richos] quit: the Codex watcher {pid} ended.");
                     }
-                    times.part("codex");
                     // **WHAT THIS RUN LEFT BEHIND GOES WITH IT** (CEO §54 addendum 2), after every
                     // lease above has ended, so their sessions are provably ended. Waited for, at
                     // most `app_cleanup::BOUND`: destructors and threads do not run past this arm.
                     // Anything a lease still held is the next start's.
-                    let engine = state.engine_dir.lock().map(|d| d.clone()).unwrap_or_default();
-                    if let Some(sweeper) = richos_core::app_cleanup::Sweeper::for_engine(&engine, &state.data_dir) {
-                        sweeper.run(richos_core::app_cleanup::Moment::Quit).ok();
+                    //
+                    // An update's quit leaves all of it to that start, which is seconds away and
+                    // sweeps the same places (`Moment::Start`): on the CEO's Mac the sweep was the
+                    // last part of the 14.9 s an update took to close (2026-12-28), and it alone
+                    // may take 10 s.
+                    if !times.for_update() {
+                        let engine = state.engine_dir.lock().map(|d| d.clone()).unwrap_or_default();
+                        if let Some(sweeper) = richos_core::app_cleanup::Sweeper::for_engine(&engine, &state.data_dir) {
+                            sweeper.run(richos_core::app_cleanup::Moment::Quit).ok();
+                        }
                     }
                     times.part("sweep");
                     swearmeter_host::save_on_exit(&state);
