@@ -151,7 +151,7 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
                 a.len() == 2 && a.iter().all(|n| n.as_u64().is_some_and(|n| n < 4096))
             }),
             "number" => v.as_u64().is_some_and(|n| (1..=64).contains(&n)),
-            "frame" => v.as_u64().is_some_and(|n| (1..=512).contains(&n)),
+            "frame" => v.as_u64().is_some_and(|n| n > 0),
             "kind" | "scroll_direction" => d["enum"].as_array().unwrap().contains(v),
             "scroll_amount" => v.as_u64().is_some_and(|n| (1..=25).contains(&n)),
             _ => false,
@@ -212,6 +212,7 @@ mod tests {
         }
         assert!(request("type", json!({"frame":1,"text":"a\0b"})).is_err());
         assert!(request("run", json!({})).is_err());
+        assert!(request("window", json!({"frame":513,"number":1})).is_ok());
         assert!(request("window", json!({"frame":12,"number":1})).is_ok());
         assert!(request("window", json!({"frame":12,"number":0})).is_err());
         assert!(request("window", json!({"number":4})).is_err());
