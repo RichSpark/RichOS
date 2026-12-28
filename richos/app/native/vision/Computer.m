@@ -147,7 +147,7 @@ static id destination(id window, CGRect region, NSString *target) {
     pid_t _effectApp;
     NSString *_kind;
     NSBitmapImageRep *_image;
-    BOOL _covered;
+    BOOL _covered, _protected;
 }
 
 - (void)dealloc {
@@ -179,7 +179,7 @@ static id destination(id window, CGRect region, NSString *target) {
         [display addObject:url.lastPathComponent.stringByDeletingPathExtension];
     }
     _control=panel.control;
-    if (extra && ![_control pauseForApproval]) return NO;
+    if (![_control prepareComputer]) return NO;
     // Enumerating windows alone does not prompt on macOS 15. Exercise
     // the capture path on RichOS itself before the user hands over input.
     // Neither another app's pixels nor a model response are needed here.
@@ -197,8 +197,10 @@ static id destination(id window, CGRect region, NSString *target) {
     card.rows=@[@[@"Company",card.company],@[@"Your request",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
         @[@"Goes to",explain ? @"Anthropic · pictures and text from windows, tabs and menus in these apps. The written result stays in chat. Edits may autosave." : @"Anthropic · pictures and text from these apps"]];
     card.foot=@"I can read, type and save. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
+    panel.authorizing=extra;
     NSInteger reply=[panel ask:(extra ? @"Let Rich use this app too?" : @"Let Rich use your Mac for this job?") text:@"Use the Mac again to take over."
         preview:nil buttons:@[@"Allow once",@"Cancel"] while:current];
+    panel.authorizing=NO;
     if (reply!=1 || !current() || ![_control beginComputer]) return NO;
     if (explain) [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"RichVisionDisclosureShown"];
     [self keepAwake];
@@ -235,7 +237,7 @@ static id destination(id window, CGRect region, NSString *target) {
         [rows addObject:@[[kind isEqual:@"mail"] ? @"Email" : @"Action",
             [NSString stringWithFormat:@"%@\n%@",effect[@"target"],effect[@"details"]]]];
     card.rows=rows;
-    card.foot=batch ? @"This approves all listed actions. Rich checks each one before acting." : @"Cancel stops the job.";
+    card.foot=batch ? @"This approves all listed actions. Rich checks each one before acting." : @"Cancel skips this action.";
     panel.authorizing=YES;
     NSInteger reply=[panel ask:choice[0] text:@"" preview:preview buttons:@[choice[1],@"Cancel"] while:current];
     panel.authorizing=NO;
@@ -519,6 +521,10 @@ static id destination(id window, CGRect region, NSString *target) {
 - (NSArray *)refresh:(BOOL (^)(void))current {
     if (!current()) return nil;
     NSArray *result=[self observe:current];
+    BOOL wasProtected=_protected;
+    _protected=[result.firstObject[@"sign_in"] boolValue];
+    if (_protected && wasProtected)
+        result=note(@"A protected field is still visible. No image shared. Open another approved app or page if possible.");
     if (!result && current()) result=note(@"No usable picture. Look again.");
     if (result.count==1 && result[0][@"text"]) {
         NSString *reason=result[0][@"text"];
@@ -533,6 +539,15 @@ static id destination(id window, CGRect region, NSString *target) {
     return view ? [note(reason) arrayByAddingObjectsFromArray:view] : nil;
 }
 
+- (NSArray *)declined:(RVPanel *)panel current:(BOOL (^)(void))current {
+    if (!current()) return nil;
+    _remaining=nil;
+    panel.content.rows=nil;
+    panel.content.foot=nil;
+    [panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+    return [self refused:@"The person declined this request. Do not retry it. Continue any independent work within the approved scope." current:current];
+}
+
 - (NSArray *)changed:(BOOL (^)(void))current {
     return [self refused:_covered ? @"No input sent. RichVision’s bar covers that target. Scroll or use an ordinary navigation shortcut." :
         @"No input sent. The old target changed or is covered. Use this fresh view." current:current];
@@ -542,6 +557,7 @@ static id destination(id window, CGRect region, NSString *target) {
     _covered=NO;
     NSString *action=step[@"action"], *text=step[@"text"];
     if ([action isEqual:@"begin"]) {
+        if (_apps) return [self refresh:current];
         if (![self approve:step panel:panel task:task current:current]) return nil;
         if (![self open:[step[@"apps"] firstObject] current:current])
             return [self refused:@"The app did not open. Check the current view or open another approved app." current:current];
@@ -577,7 +593,8 @@ static id destination(id window, CGRect region, NSString *target) {
                     return note(@"That app is unavailable. Use an approved app or finish.");
                 if ([_apps.allValues containsObject:app])
                     text=[_apps allKeysForObject:app].firstObject;
-                else if (![self approve:@{@"apps":@[text]} panel:panel task:task current:current]) return nil;
+                else if (![self approve:@{@"apps":@[text]} panel:panel task:task current:current])
+                    return [self declined:panel current:current];
             }
             if (![self open:text current:current]) return note(@"Could not open that app or address. Look again within the approved scope.");
         } else {
@@ -610,7 +627,8 @@ static id destination(id window, CGRect region, NSString *target) {
                         }
                     }
                     if (!_remaining.count) {
-                        if (![self confirm:effects kind:step[@"kind"] panel:panel current:current]) return nil;
+                        if (![self confirm:effects kind:step[@"kind"] panel:panel current:current])
+                            return [self declined:panel current:current];
                         _kind=step[@"kind"];
                         _effectApp=_owner.processIdentifier;
                         _remaining=effects.mutableCopy;

@@ -54,11 +54,20 @@ static double clockNow(void) { return NSProcessInfo.processInfo.systemUptime; }
     [self interrupt];
 }
 
-// Stop is terminal. Only a running general job can pause. Waiting for
-// permission, older one-shot actions and lost taps always fail closed.
+// Initial permission and later reviews both belong to the job. A
+// pause invalidates the card. Continue alone never accepts its contents.
+- (BOOL)prepareComputer {
+    atomic_store(&_computer,true);
+    return atomic_load(&_phase)==Waiting || [self pauseForApproval];
+}
 - (void)interrupt {
-    int expected=Armed;
-    if (atomic_load(&_computer) && (atomic_compare_exchange_strong(&_phase,&expected,Paused) || expected==Paused)) return;
+    if (atomic_load(&_computer)) {
+        int phase=atomic_load(&_phase);
+        while (phase==Armed || phase==Waiting) {
+            if (atomic_compare_exchange_strong(&_phase,&phase,Paused)) return;
+        }
+        if (phase==Paused) return;
+    }
     [self stop];
 }
 - (BOOL)paused { return atomic_load(&_phase)==Paused; }

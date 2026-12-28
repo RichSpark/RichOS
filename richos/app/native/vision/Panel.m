@@ -134,8 +134,10 @@ static NSPanel *panel(void) {
     NSRect _screenArea;
 }
 - (void)choose:(NSButton *)button {
-    if ([button.title isEqual:@"Stop"] || [button.title isEqual:@"Cancel"]) [self.control stopAll];
-    if (([button.title isEqual:@"Allow once"] || (self.authorizing && button.tag==1)) && ![self.control allowOnce]) [self.control stopAll];
+    BOOL cancel=[button.title isEqual:@"Cancel"];
+    if ([button.title isEqual:@"Stop"] || (cancel && !self.authorizing)) [self.control stopAll];
+    else if (([button.title isEqual:@"Allow once"] || self.authorizing) &&
+             ![self.control allowOnce] && !self.control.paused) [self.control stopAll];
     button.enabled = NO;
     [_card orderOut:nil];
     atomic_store(&_choice,button.tag);

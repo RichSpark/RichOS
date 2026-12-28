@@ -15,6 +15,7 @@
 - (void)watchSelectionDisplay;
 - (BOOL)live;
 - (BOOL)allowOnce;
+- (BOOL)prepareComputer;
 - (BOOL)beginComputer;
 - (BOOL)pauseForApproval;
 - (void)interrupt;

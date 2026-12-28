@@ -305,6 +305,7 @@ fn run(
             if paused.is_none()
                 && (sign_in
                     || (question.is_some() && resumed.is_none())
+                    || (next.is_none() && idle.elapsed() > Duration::from_secs(90))
                     || unsafe { rv_paused(raw) })
             {
                 let text = question.and_then(|s| CString::new(s).ok());
@@ -340,10 +341,6 @@ fn run(
             if paused.is_none() {
                 if let Some(c) = next.take() {
                     break c;
-                }
-                if idle.elapsed() > Duration::from_secs(90) {
-                    timing.state = "timeout";
-                    return;
                 }
             }
             match calls.recv_timeout(Duration::from_millis(100)) {
@@ -401,7 +398,7 @@ fn run(
             return;
         }
         let fresh = resumed.take();
-        if fresh.is_some() {
+        if fresh.is_some() && !initial {
             call.request = json!({"action":"screenshot"});
         }
         let Ok(request) = CString::new(call.request.to_string()) else {
