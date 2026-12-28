@@ -176,7 +176,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     BOOL _web;
     CGRect _box, _region;
     CGWindowID _windowID;
-    NSUInteger _frame, _savedFrame;
+    NSUInteger _frame;
     double _scale;
     RVControl *_control;
     id _activity;
@@ -639,10 +639,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             // Return the original pixels behind the observed preview, never
             // another capture of whatever is on screen a moment later.
             if (!_image || ![self sameWindow]) return [self changed:current];
-            if (_savedFrame==_frame) return note(@"This frame was already requested. Do not save it twice.");
             NSData *png=[_image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
             if (!png.length || !current()) return note(@"Could not prepare that picture.");
-            _savedFrame=_frame;
             return @[@{@"png":[png base64EncodedStringWithOptions:0]}];
         }
         if ([action isEqual:@"window"]) {

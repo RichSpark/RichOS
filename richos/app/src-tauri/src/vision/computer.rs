@@ -185,6 +185,7 @@ pub(crate) fn call(
                         output,
                         thread: binding.thread_id(),
                         turn: &id,
+                        saved_frame: 0,
                     };
                     run(
                         message,
@@ -263,11 +264,13 @@ struct Pictures<'a> {
     output: OutputStore,
     thread: &'a str,
     turn: &'a str,
+    saved_frame: u64,
 }
 
 impl Pictures<'_> {
     fn save(
-        &self,
+        &mut self,
+        frame: u64,
         home: &std::path::Path,
         title: &str,
         data: &str,
@@ -278,6 +281,9 @@ impl Pictures<'_> {
         use std::io::Write;
 
         const FAILED: &str = "Could not write to Pictures/RichVision.";
+        if self.saved_frame == frame {
+            return Err("This frame was already saved. Do not save it twice.");
+        }
         let png = STANDARD.decode(data).map_err(|_| "Unreadable picture.")?;
         let dir = home.join("Pictures/RichVision");
         if !live() || dir.is_symlink() || home.join("Pictures").is_symlink() {
@@ -296,6 +302,7 @@ impl Pictures<'_> {
             return Err("Interrupted.");
         }
         let (_, path) = file.keep().map_err(|_| FAILED)?;
+        self.saved_frame = frame;
         let path = path.to_string_lossy();
         let row = WriteRow::witnessed(
             format!("app:{}:{path}", self.turn),
@@ -324,7 +331,7 @@ fn run(
     (company, task): (&str, &str),
     grant: &ConversationGrant,
     seen: &Mutex<Option<String>>,
-    pictures: Pictures<'_>,
+    mut pictures: Pictures<'_>,
     live: impl Fn() -> bool,
 ) {
     let mut timing = Timing {
@@ -527,11 +534,12 @@ fn run(
         }
         // The native PNG never crosses the tool socket or reaches chat history.
         if let Some(data) = result[0]["png"].as_str() {
+            let frame = call.request["frame"].as_u64().unwrap_or_default();
             let title = call.request["title"].as_str().unwrap_or_default();
             let saved = std::env::home_dir()
                 .ok_or("No home folder.")
                 .and_then(|home| {
-                    pictures.save(&home, title, data, || {
+                    pictures.save(frame, &home, title, data, || {
                         active() && !unsafe { rv_paused(raw) }
                     })
                 });
@@ -581,17 +589,24 @@ mod tests {
         use std::os::unix::fs::{symlink, PermissionsExt};
         let home = tempfile::tempdir().unwrap();
         let output = OutputStore::new(home.path().join("output"));
-        let job = Pictures {
+        let mut job = Pictures {
             output,
             thread: "thr_photos",
             turn: "turn_1",
+            saved_frame: 0,
         };
         let dir = home.path().join("Pictures/RichVision");
-        let save = |active: fn() -> bool| job.save(home.path(), "North roof", "aW1hZ2U=", active);
-        assert!(save(|| false).is_err());
+        let mut save = |frame, active: fn() -> bool| {
+            job.save(frame, home.path(), "North roof", "aW1hZ2U=", active)
+        };
+        assert!(save(1, || false).is_err());
         assert!(!dir.exists());
-        for _ in 0..2 {
-            assert!(save(|| true).unwrap().contains("Listed in Output"));
+        std::fs::write(home.path().join("Pictures"), b"blocked").unwrap();
+        assert!(save(1, || true).is_err());
+        std::fs::remove_file(home.path().join("Pictures")).unwrap();
+        for frame in 1..=2 {
+            assert!(save(frame, || true).unwrap().contains("Listed in Output"));
+            assert!(save(frame, || true).is_err());
         }
         let list = job.output.project(job.thread).unwrap();
         assert_eq!(list.count, 2);
@@ -605,7 +620,9 @@ mod tests {
         }
         std::fs::rename(&dir, home.path().join("outside")).unwrap();
         symlink(home.path().join("outside"), dir).unwrap();
-        assert!(save(|| true).is_err());
+        assert!(job
+            .save(3, home.path(), "North roof", "aW1hZ2U=", || true)
+            .is_err());
     }
 
     #[test]
