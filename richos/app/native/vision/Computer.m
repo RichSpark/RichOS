@@ -54,7 +54,10 @@ static NSURL *findApplication(NSString *name) {
         return [ws URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]];
     NSString *key=name.lowercaseString;
     if ([key isEqual:@"finder"]) return [ws URLForApplicationWithBundleIdentifier:@"com.apple.finder"];
-    NSString *full=@{@"chrome":@"Google Chrome",@"vs code":@"Visual Studio Code",@"zoom":@"zoom.us"}[key] ?: name;
+    NSString *alias=@{@"chrome":@"Google Chrome",@"vs code":@"Visual Studio Code",@"zoom":@"zoom.us",
+        @"word":@"Microsoft Word",@"excel":@"Microsoft Excel",@"powerpoint":@"Microsoft PowerPoint",
+        @"outlook":@"Microsoft Outlook",@"teams":@"Microsoft Teams"}[key];
+    NSString *full=alias ?: name;
     NSArray *roots=@[@"/System/Applications",@"/Applications",@"/System/Applications/Utilities",
                      [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]];
     NSFileManager *files=NSFileManager.defaultManager;
@@ -63,7 +66,7 @@ static NSURL *findApplication(NSString *name) {
         if ([files fileExistsAtPath:path]) return [NSURL fileURLWithPath:path isDirectory:YES];
     }
     // Prefer an exact name. A fragment must identify just one app.
-    NSMutableSet *exact=[NSMutableSet set], *partial=[NSMutableSet set];
+    NSMutableSet *exact=[NSMutableSet set], *words=[NSMutableSet set], *partial=[NSMutableSet set];
     for (NSString *base in roots) {
         for (NSString *file in [files contentsOfDirectoryAtPath:base error:nil]) {
             if (![file.pathExtension isEqual:@"app"] || [file hasPrefix:@"."]) continue;
@@ -75,11 +78,13 @@ static NSURL *findApplication(NSString *name) {
                    [app objectForInfoDictionaryKey:@"CFBundleName"] ?: @""]) {
                 if (![label isKindOfClass:NSString.class]) continue;
                 if ([label caseInsensitiveCompare:name]==NSOrderedSame) [exact addObject:url];
-                else if (key.length>=3 && [label localizedCaseInsensitiveContainsString:name]) [partial addObject:url];
+                else if ([[label.lowercaseString componentsSeparatedByCharactersInSet:
+                           NSCharacterSet.alphanumericCharacterSet.invertedSet] containsObject:key]) [words addObject:url];
+                else if (!alias && key.length>=3 && [label localizedCaseInsensitiveContainsString:name]) [partial addObject:url];
             }
         }
     }
-    NSSet *matches=exact.count ? exact : partial;
+    NSSet *matches=exact.count ? exact : (words.count ? words : partial);
     return matches.count==1 ? matches.anyObject : nil;
 }
 
