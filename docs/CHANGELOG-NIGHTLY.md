@@ -2,6 +2,16 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.4.0-nightly.20261228.190
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.0-nightly.20261228.190)
+
+- Added screenshots to jobs on your Mac: ask for pictures of an app's window, such as a building in Google Maps' satellite view; Rich saves them as PNG files in Pictures/RichVision, lists them in the Output panel and copies them to a folder if you name one
+- Added right-click menus to jobs on your Mac: Rich can now use them, for example to measure a distance on a map
+- Improved jobs on your Mac: the question "Let Rich use your Mac for this job?" now appears much sooner after you send your request
+- Improved how quickly Rich gets going in a new chat when you send your first message right away or while he is working in another chat; he and Stu also get through each step of their work a little faster
+- Fixed the ring standing still after the countdown when RichOS restarts for an update: from the next update after this one, it keeps turning until RichOS has closed, which also takes less time
+
 ## 1.4.0-nightly.20261228.189
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.0-nightly.20261228.189)
