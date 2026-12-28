@@ -382,7 +382,11 @@ def handle(payload):
             emit_home("")
     if event == "PreToolUse":
         refuse_the_leads_own_read(work, root, payload)
-        run(["/bin/bash", str(ENGINE / "scripts/hooks/guard-sealed-worktree.sh")], payload)
+        # The guard is bash and three more Pythons, half a second in front of every tool Rich and
+        # Stu use themselves. Its verdict on a lead's own call is this function's, read here in
+        # the process that has it loaded; whatever is not a plain yes is still the guard's to say.
+        if payload.get("agent_id") or work.W.barrier(payload)[0] != "LEAD":
+            run(["/bin/bash", str(ENGINE / "scripts/hooks/guard-sealed-worktree.sh")], payload)
         work.validate_shell_target(payload)
         context = work.worker_context(active, payload)
         if not payload.get("agent_id"):
