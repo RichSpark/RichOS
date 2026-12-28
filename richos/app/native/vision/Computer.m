@@ -184,6 +184,9 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSMutableArray<NSDictionary *> *_remaining;
     NSArray *_controls;
     pid_t _effectApp;
+    CGWindowID _mailWindow;
+    NSString *_recipientRole;
+    CGRect _recipientArea;
     NSString *_kind;
     NSBitmapImageRep *_image;
     BOOL _covered, _protected;
@@ -666,6 +669,18 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                     NSString *target=effects.firstObject[@"target"];
                     if (effects.count>1 || _remaining.count) {
                         field=destination(_window,_region,target,point,mail);
+                        // Later drafts get no preview. A matching address
+                        // in another pane cannot stand in for the recipient.
+                        if (mail && field) {
+                            CGRect area=CGRectOffset(frameOf(field),-_region.origin.x,-_region.origin.y);
+                            NSString *role=attr(field,kAXRoleAttribute);
+                            if (!_remaining.count) {
+                                _mailWindow=_windowID;
+                                _recipientRole=role;
+                                _recipientArea=area;
+                            } else if (_mailWindow!=_windowID || ![_recipientRole isEqual:role] ||
+                                       !CGRectIntersectsRect(area,_recipientArea)) field=nil;
+                        }
                         if (!field) {
                             _remaining=nil;
                             return [self refused:@"No click. Show the destination. Use its exact visible address, name or item label for a new review. Never repeat a sent item." current:current];
