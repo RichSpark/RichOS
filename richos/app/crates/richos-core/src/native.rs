@@ -4943,7 +4943,7 @@ impl NativeCognition {
     pub fn start_with_engine(bin: &Path, doctrine: &Path, skills: &Path,
         executable: &Path, bridge: crate::ecs::EcsBridge, profile: crate::engine_profile::EngineProfile,
         control: Option<&crate::steering::ConversationControl>) -> Result<Self, NativeError> {
-        bridge.request("hello", json!({})).map_err(|e| NativeError::Protocol(e.to_string()))?;
+        let hello = bridge.request("hello", json!({})).map_err(|e| NativeError::Protocol(e.to_string()))?;
         let scopes = profile.state.join("scopes");
         std::fs::create_dir_all(&scopes)?;
         let identity = uuid::Uuid::new_v4();
@@ -4978,8 +4978,11 @@ impl NativeCognition {
             }
         };
         let session_id = client.session_id().to_string();
-        Ok(Self { client, session_id, onboarding_scope: Some(scope), assignments_scope: Some(assignments), status_scope: Some(status),
-            continuity: Some((bridge, continuity_scope)), continuity_tools_scope: Some(continuity_tools), work_binding: None, engine_profile: Some(profile), role: LeaseRole::Conversation, ceo_thread_seats: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer })
+        let mut lease = Self { client, session_id, onboarding_scope: Some(scope), assignments_scope: Some(assignments), status_scope: Some(status),
+            continuity: Some((bridge, continuity_scope)), continuity_tools_scope: Some(continuity_tools), work_binding: None, engine_profile: Some(profile), role: LeaseRole::Conversation, ceo_thread_seats: None, routing_context: String::new(), app_messages: Vec::new(), voice_playback: None, prepared_scope: None, company_context: None, prepare_turn_supported: false, pending_onboarding: None, pending_channel: None, title_writer };
+        // Asked for above, before anyone waits. The first message does not ask again.
+        lease.learn_engine(Some(&hello));
+        Ok(lease)
     }
 
     /// **The WORK lease** — the background-work spec §2.1's second compute lease, in the
@@ -5143,11 +5146,17 @@ impl NativeCognition {
         // `self.continuity` across the call.
         let bridge = self.continuity.as_ref().map(|(bridge, _)| bridge.clone())?;
         let hello = bridge.request("hello", json!({})).ok();
-        let supported = hello.as_ref().is_some_and(|h| h["ceo_thread_seats"] == true
+        self.learn_engine(hello.as_ref()).then_some(seat)
+    }
+
+    /// What the engine's `hello` says it can do, kept for the life of the lease. Returns
+    /// whether it holds one cursor per thread.
+    fn learn_engine(&mut self, hello: Option<&Value>) -> bool {
+        let supported = hello.is_some_and(|h| h["ceo_thread_seats"] == true
             && h["ceo_seat_prefix"].as_str() == Some(crate::ecs::CEO_SEAT_PREFIX));
-        self.prepare_turn_supported=hello.as_ref().and_then(|h|h["commands"].as_array()).is_some_and(|commands|commands.iter().any(|c|c.as_str()==Some("prepare-turn")));
+        self.prepare_turn_supported=hello.and_then(|h|h["commands"].as_array()).is_some_and(|commands|commands.iter().any(|c|c.as_str()==Some("prepare-turn")));
         self.ceo_thread_seats = Some(supported);
-        supported.then_some(seat)
+        supported
     }
 }
 
