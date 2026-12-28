@@ -2,6 +2,16 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.4.0-nightly.20261228.189
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.0-nightly.20261228.189)
+
+- Added whole jobs on your Mac: tell Rich in one sentence what you want, such as a comparison of two web pages in a new document, press Allow once and he works across the apps the job needs until it is done, then tells you in the chat what he did; the card names those apps and says that pictures and text from them go to Anthropic (macOS 14 or later)
+- Added a second okay before Rich sends, buys, pays for or permanently deletes anything during a job: one okay covers every email on the list he shows you, each chat message needs its own and signing in is always yours to do
+- Added taking your Mac back in the middle of a job: use the mouse or keyboard or press Esc and Rich pauses until you press Continue or tell him to go on; press Stop or Esc twice to end the job; leave the Mac unlocked and to him while he works
+- Fixed Rich giving up too easily on charts and forms: he looks at an unclear figure a second time, gives a chart that is still moving time to settle, finds a field whose label starts with a star or colon and keeps his cards open until you answer instead of closing them after three minutes
+- [technical] Added to what Rich looks at when you press Bust a bug: how long your latest job on the Mac took, how often it paused and how much of Claude it used, without anything from the job itself
+
 ## 1.4.0-nightly.20261228.188
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.0-nightly.20261228.188)
