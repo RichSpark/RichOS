@@ -92,7 +92,7 @@ static BOOL selected(id field, NSString *old) {
 
 @implementation RVForm {
     RVSelection *_target;
-    NSArray *_fields, *_bound, *_originals, *_frames, *_labels;
+    NSArray *_fields, *_bound, *_originals, *_labels;
     NSArray *_headings, *_headingTexts;
     NSUInteger _next;
 }
@@ -167,7 +167,7 @@ static BOOL selected(id field, NSString *old) {
         if (record && !identified)
             form->_recordRow = [NSString stringWithFormat:@"%@\nYou said “%@”",form.recordRow,record];
     }
-    NSMutableArray *frames = [NSMutableArray new], *labels = [NSMutableArray new];
+    NSMutableArray *labels = [NSMutableArray new];
     NSMutableArray *bound = [NSMutableArray new], *originals = [NSMutableArray new], *rows = [NSMutableArray new];
     for (NSDictionary *field in fields) {
         NSString *name = field[@"name"];
@@ -209,12 +209,10 @@ static BOOL selected(id field, NSString *old) {
         if (field[@"from"] && ![now isEqual:field[@"from"]])
             shown = [NSString stringWithFormat:@"%@\nYou said “%@”",shown,field[@"from"]];
         [rows addObject:@[display,shown,unchanged ? @"Already so" : field[@"to"]]];
-        [frames addObject:[NSValue valueWithRect:bounds(element)]];
         [bound addObject:element];
         [originals addObject:now];
     }
     form->_bound = [bound copy];
-    form->_frames = [frames copy];
     form->_labels = [labels copy];
     form->_originals = [originals copy];
     form->_rows = [rows copy];
@@ -234,7 +232,7 @@ static BOOL selected(id field, NSString *old) {
     for (NSUInteger i=0;i<count;i++) {
         id element = _bound[i];
         NSString *expected = i < completed ? _fields[i][@"to"] : _originals[i];
-        if (!editable(element,_labels[i],_target) || !CGRectEqualToRect(bounds(element),[_frames[i] rectValue]) ||
+        if (!editable(element,_labels[i],_target) ||
             ![attr(element,kAXValueAttribute) isEqual:expected])
             return NO;
     }
@@ -282,6 +280,8 @@ static BOOL selected(id field, NSString *old) {
         }
         usleep(10000);
     }
+    // A validation message can move this same control after a prior edit.
+    // Refresh its position for the guide. Require stability during delivery.
     CGRect rect = bounds(field);
     if (!CGRectContainsRect(_target.region,rect) || CGRectIsEmpty(rect)) return RVNotEntered;
     point(rect);
@@ -307,7 +307,6 @@ static BOOL selected(id field, NSString *old) {
             if (![self verify:index+1 checking:index+1] || !live()) return RVUnconfirmed;
             for (NSUInteger i=index+1;i<_bound.count;i++)
                 if (!editable(_bound[i],_labels[i],_target) ||
-                    !CGRectEqualToRect(bounds(_bound[i]),[_frames[i] rectValue]) ||
                     ![attr(_bound[i],kAXValueAttribute) isEqual:_originals[i]]) return RVConflict;
             if (_next < _bound.count && live()) [control verifiedField];
             return RVEntered;
