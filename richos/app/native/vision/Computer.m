@@ -126,8 +126,11 @@ static NSArray *labels(id root, CGRect region, double scale) {
     }
     _control=panel.control;
     if (extra && ![_control pauseForApproval]) return NO;
+    // The first ScreenCaptureKit request may present the system picker
+    // consent alert. Do that while input is still the person's. No pixels.
+    if (!extra) (void)rvSources();
     RVCard *card=panel.content;
-    card.kicker=@"RichVision";
+    card.kicker=@"Mac access";
     card.rows=@[@[@"Company",card.company],@[@"Your request",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
         @[@"Goes to",@"Anthropic · pictures and text from active windows, tabs and menus in these apps. They can remain in this conversation’s local transcript."]];
     card.foot=@"I can read, type and save. Edits may autosave. I’ll hand back before sending, paying, deleting or signing in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
@@ -266,33 +269,48 @@ static NSArray *labels(id root, CGRect region, double scale) {
     if (pair.count!=2 || !_scale) return NO;
     CGPoint local=CGPointMake([pair[0] doubleValue]/_scale,[pair[1] doubleValue]/_scale);
     CGPoint p=CGPointMake(local.x+_region.origin.x,local.y+_region.origin.y);
-    if (!CGRectContainsPoint(_region,p) || p.y<_box.origin.y+25 || ![self matches:fresh point:local]) return NO;
-    NSArray *rows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,kCGNullWindowID));
-    for (NSDictionary *row in rows) {
-        CGRect box;
-        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)row[(id)kCGWindowBounds],&box) ||
-            !CGRectContainsPoint(box,p) || [row[(id)kCGWindowAlpha] doubleValue]==0) continue;
-        if (![_visible containsObject:row[(id)kCGWindowNumber]]) return NO;
-        *result=p;
-        return YES;
-    }
-    return NO;
+    if (!CGRectContainsPoint(_region,p) || ![self matches:fresh point:local]) return NO;
+    // The Dock can own a transparent full-display surface. Ask macOS which
+    // process would receive an event here instead of guessing from layer order.
+    AXUIElementRef system=AXUIElementCreateSystemWide(), hit=NULL;
+    AXUIElementSetMessagingTimeout(system,.25);
+    AXError error=AXUIElementCopyElementAtPosition(system,p.x,p.y,&hit);
+    CFRelease(system);
+    if (error || !hit) return NO;
+    pid_t pid=0;
+    error=AXUIElementGetPid(hit,&pid);
+    CFRelease(hit);
+    if (error || pid!=_owner.processIdentifier) return NO;
+    *result=p;
+    return YES;
 }
 
 - (BOOL)key:(NSString *)text string:(NSString *)insert current:(BOOL (^)(void))current {
-    NSDictionary *keys=@{@"escape":@53,@"cmd+w":@13,@"tab":@48,@"return":@36,@"enter":@36,@"space":@49,@"backspace":@51,
+    // Translate the last key independently of modifiers. Deliver to the
+    // observed process only. Text uses Unicode regardless of keyboard layout.
+    NSDictionary *keys=@{@"escape":@53,@"esc":@53,@"tab":@48,@"return":@36,@"enter":@36,
+        @"space":@49,@"backspace":@51,@"delete":@51,@"forward_delete":@117,
         @"left":@123,@"right":@124,@"up":@126,@"down":@125,@"page_down":@121,@"page_up":@116,
-        @"home":@115,@"end":@119,@"cmd+a":@0,@"cmd+n":@45,@"cmd+s":@1,@"cmd+f":@3,
-        @"cmd+down":@125,@"cmd+up":@126,@"cmd+i":@34,@"cmd+z":@6,@"cmd+[":@33,@"cmd+]":@30,@"shift+tab":@48};
-    NSNumber *code=insert ? @0 : keys[text.lowercaseString];
+        @"home":@115,@"end":@119,@"f1":@122,@"f2":@120,@"f3":@99,@"f4":@118,@"f5":@96,@"f6":@97,
+        @"f7":@98,@"f8":@100,@"f9":@101,@"f10":@109,@"f11":@103,@"f12":@111,
+        @"a":@0,@"s":@1,@"d":@2,@"f":@3,@"h":@4,@"g":@5,@"z":@6,@"x":@7,@"c":@8,@"v":@9,
+        @"b":@11,@"q":@12,@"w":@13,@"e":@14,@"r":@15,@"t":@16,@"y":@17,@"1":@18,@"2":@19,@"3":@20,
+        @"4":@21,@"6":@22,@"5":@23,@"=":@24,@"9":@25,@"7":@26,@"-":@27,@"8":@28,@"0":@29,@"]":@30,
+        @"o":@31,@"u":@32,@"[":@33,@"i":@34,@"p":@35,@"l":@37,@"j":@38,@"'":@39,@"k":@40,@";":@41,
+        @"\\":@42,@",":@43,@"/":@44,@"n":@45,@"m":@46,@".":@47,@"`":@50};
+    NSArray *parts=[text.lowercaseString componentsSeparatedByString:@"+"];
+    NSString *key=parts.lastObject;
+    NSNumber *code=insert ? @0 : keys[key];
     if (!code || !current() || ![self sameWindow]) return NO;
-    if ([text.lowercaseString isEqual:@"cmd+w"] && ![_owner.bundleIdentifier isEqual:@"com.apple.TextEdit"]) return NO;
-    if (_web && ([@[@"cmd+n",@"cmd+s",@"cmd+i"] containsObject:text.lowercaseString])) return NO;
     CGEventFlags flags=0;
-    if ([text.lowercaseString hasPrefix:@"cmd+"]) flags=kCGEventFlagMaskCommand;
-    if ([text.lowercaseString hasPrefix:@"shift+"]) flags=kCGEventFlagMaskShift;
-    if (insert && [NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier isEqual:@"com.apple.finder"] &&
-        [insert containsString:@"/"]) return NO;
+    for (NSUInteger i=0;i+1<parts.count;i++) {
+        NSString *mod=parts[i];
+        if ([mod isEqual:@"cmd"] || [mod isEqual:@"command"]) flags|=kCGEventFlagMaskCommand;
+        else if ([mod isEqual:@"shift"]) flags|=kCGEventFlagMaskShift;
+        else if ([mod isEqual:@"alt"] || [mod isEqual:@"option"]) flags|=kCGEventFlagMaskAlternate;
+        else if ([mod isEqual:@"ctrl"] || [mod isEqual:@"control"]) flags|=kCGEventFlagMaskControl;
+        else return NO;
+    }
     return [_control sendKey:code.unsignedShortValue flags:flags text:insert pid:_owner.processIdentifier current:current];
 }
 
@@ -320,6 +338,21 @@ static NSArray *labels(id root, CGRect region, double scale) {
     return YES;
 }
 
+- (NSArray *)refresh:(BOOL (^)(void))current {
+    if (!current()) return nil;
+    NSArray *result=[self observe:current];
+    if (result.count==1) {
+        NSString *reason=result[0][@"text"];
+        return note([NSString stringWithFormat:@"%@ Frame %lu. Only switch apps or look again.",reason,(unsigned long)++_frame]);
+    }
+    return result;
+}
+
+- (NSArray *)changed:(BOOL (^)(void))current {
+    NSArray *view=[self refresh:current];
+    return view ? [note(@"No input sent. The old target changed or is covered. Use this fresh view.") arrayByAddingObjectsFromArray:view] : nil;
+}
+
 - (NSArray *)step:(NSDictionary *)step panel:(RVPanel *)panel task:(NSString *)task current:(BOOL (^)(void))current {
     NSString *action=step[@"action"], *text=step[@"text"];
     if ([action isEqual:@"begin"]) {
@@ -331,7 +364,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
     } else if (![action isEqual:@"screenshot"]) {
         if (!current()) return nil;
         if ([step[@"frame"] unsignedIntegerValue]!=_frame)
-            return note(@"That view has expired. No action taken. Use screenshot.");
+            return [self changed:current];
         if ([action isEqual:@"open"]) {
             _image=nil;
             if (!_apps[text] && ![text containsString:@":"]) {
@@ -344,18 +377,18 @@ static NSArray *labels(id root, CGRect region, double scale) {
             }
             if (![self open:text current:current]) return note(@"Could not open that app or address. Look again within the approved scope.");
         } else {
-            if (!_image || ![self sameWindow]) return note(@"The window changed. Nothing dispatched. Use screenshot.");
+            if (!_image || ![self sameWindow]) return [self changed:current];
             BOOL ok=NO;
             if ([action isEqual:@"type"] || [action isEqual:@"key"]) {
                 if ((_focus || attr(_app,kAXFocusedUIElementAttribute)) && ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)])
-                    return note(@"Focus changed. Nothing dispatched. Use screenshot.");
+                    return [self changed:current];
                 ok=[action isEqual:@"type"] ? [self type:text current:current] : [self key:text string:nil current:current];
             } else {
                 NSBitmapImageRep *fresh=[self capture];
                 CGPoint point=CGPointZero, start=CGPointZero;
                 if (![self point:step[@"coordinate"] image:fresh result:&point] ||
                     (step[@"start_coordinate"] && ![self point:step[@"start_coordinate"] image:fresh result:&start]))
-                    return note(@"The target moved, changed or is covered. No click sent. Check a new screenshot.");
+                    return [self changed:current];
                 int dy=55*[step[@"scroll_amount"] intValue]*([step[@"scroll_direction"] isEqual:@"down"] ? -1 : 1);
                 if (!current() || ![self sameWindow]) return nil;
                 ok=[_control pointer:action from:start to:point scroll:dy current:^BOOL{
@@ -367,12 +400,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
         }
         usleep(300000);
     }
-    if (!current()) return nil;
-    NSArray *result=[self observe:current];
-    if (result.count==1) {
-        NSString *reason=result[0][@"text"];
-        return note([NSString stringWithFormat:@"%@ Frame %lu. Only switch apps or look again.",reason,(unsigned long)++_frame]);
-    }
-    return result;
+    return [self refresh:current];
 }
+
 @end
