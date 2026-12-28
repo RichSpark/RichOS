@@ -311,8 +311,10 @@ static BOOL atHover(CGPoint point) {
             NSData *next = pixels(image);
             if (!next || !control.live || !_current() ||
                 expired()) return nil;
+            if (rechecking && !atHover(point)) return nil;
             if (![last isEqual:next] || [next isEqual:before]) {
-                if (rechecking) return nil;
+                // An animation can pause for two frames. Require a fresh
+                // matching pair without resetting the clock or moving.
                 last = next;
                 continue;
             }
@@ -320,7 +322,7 @@ static BOOL atHover(CGPoint point) {
             if (!control.live || !_current() || (rechecking && !atHover(point)) ||
                 expired()) return nil;
             if ([last isEqual:shown]) break;
-            // Keep the same stable tip while the screen catches up.
+            // The display and window may advance at different times.
             // The deadline, page and pointer stay fixed throughout.
             if (!atHover(point)) return nil;
             if (!rechecking) fprintf(stderr,"[richvision] rechecking tooltip visibility\n");
