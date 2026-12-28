@@ -110,7 +110,7 @@ static BOOL selected(id field, NSString *old) {
     for (NSDictionary *field in fields) matches[field[@"name"]] = [NSMutableArray new];
     NSMutableArray *headings = [NSMutableArray new];
     NSMapTable *section = [NSMapTable strongToStrongObjectsMapTable];
-    NSUInteger primary = 0;
+    NSUInteger primary = 0, prefix = NSNotFound;
     NSUInteger seen = 0, visited = 0, forms = 0;
     double end = NSProcessInfo.processInfo.systemUptime + 3;
     while (stack.count) {
@@ -138,10 +138,11 @@ static BOOL selected(id field, NSString *old) {
             [headings addObject:element];
         }
         if (contained && [role isEqual:@"AXTextField"]) {
+            if (prefix == NSNotFound) prefix = headings.count;
             NSString *title = label(element);
             for (NSString *name in matches) if (named(title,name)) {
                 [matches[name] addObject:element];
-                if (headings.count) [section setObject:headings.lastObject forKey:element];
+                if (headings.count) [section setObject:@(headings.count-1) forKey:element];
             }
         }
         NSArray *children = attr(element,kAXChildrenAttribute);
@@ -198,18 +199,15 @@ static BOOL selected(id field, NSString *old) {
         [bound addObject:element];
         [originals addObject:now];
     }
-    NSMutableOrderedSet *picked = [NSMutableOrderedSet orderedSet];
-    if (headings.count <= 3) [picked addObjectsFromArray:headings];
-    else {
-        // Google Forms marks every question as a heading. Keep the title
-        // and the section preceding each chosen field in reading order.
-        [picked addObject:headings.firstObject];
-        for (id field in bound) {
-            id heading = [section objectForKey:field];
-            if (heading) [picked addObject:heading];
-        }
+    // A page title can be followed by the actual record name before
+    // the first field. Preserve that context, then the selected sections.
+    NSMutableIndexSet *keep = [NSMutableIndexSet indexSetWithIndexesInRange:
+        NSMakeRange(0,headings.count <= 3 ? headings.count : prefix)];
+    for (id field in bound) {
+        NSNumber *index = [section objectForKey:field];
+        if (index) [keep addIndex:index.unsignedIntegerValue];
     }
-    [form bindHeadings:picked record:record];
+    [form bindHeadings:headings keep:keep record:record];
     form->_bound = [bound copy];
     form->_labels = [labels copy];
     form->_originals = [originals copy];
@@ -219,18 +217,23 @@ static BOOL selected(id field, NSString *old) {
 }
 
 // Only the display copy is shortened, never the binding.
-- (void)bindHeadings:(NSOrderedSet *)picked record:(NSString *)record {
+- (void)bindHeadings:(NSArray *)headings keep:(NSIndexSet *)keep record:(NSString *)record {
     NSMutableArray *bound = [NSMutableArray new], *titles = [NSMutableArray new], *shown = [NSMutableArray new];
     BOOL identified = NO;
-    NSUInteger limit = 160 / MAX(picked.count,1);
-    for (id heading in picked) {
+    NSUInteger limit = MAX(24,160 / MAX(keep.count,1));
+    for (NSUInteger i=0;i<headings.count;i++) {
+        BOOL chosen = [keep containsIndex:i];
+        if (!chosen && !record) continue;
+        id heading = headings[i];
         NSString *title = headingText(heading);
         if (!title.length) continue;
+        BOOL requested = record && [title localizedCaseInsensitiveContainsString:record];
+        if (!chosen && !requested) continue;
         [bound addObject:heading];
         [titles addObject:title];
         NSString *line = [[title componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet]
             componentsJoinedByString:@" "];
-        if (line.length > limit) {
+        if (!requested && line.length > limit) {
             NSRange range = [line rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,limit-1)];
             line = [[line substringWithRange:range] stringByAppendingString:@"…"];
         }
