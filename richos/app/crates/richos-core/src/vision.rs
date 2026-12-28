@@ -189,31 +189,50 @@ impl Proposal {
         png: &str,
         size: (u32, u32),
         canceled: impl Fn() -> bool,
-        confirm: impl FnOnce(u32, u32, &str, &str) -> bool,
+        mut confirm: impl FnMut(u32, u32, &str, &str) -> bool,
+        fresh: impl FnOnce() -> Result<Self, &'static str>,
     ) -> Option<Reading> {
         let data = json!({"pointer":{"x":point.x,"y":point.y},"width":size.0,"height":size.1});
         let start = Instant::now();
         let id = self.1;
-        let answer = self.image(png, size, data, start + Duration::from_secs(20), &canceled);
-        let reading = if canceled() {
-            Err("reader stopped")
-        } else {
-            answer
-                .map_err(|e| {
-                    if e == DISCONNECTED {
-                        "reader connection closed"
-                    } else {
-                        "reader unavailable"
-                    }
-                })
-                .and_then(|raw| Reading::checked(&raw, point, size, confirm))
+        let deadline = start + Duration::from_secs(20);
+        let mut attempt = |reader: Self| {
+            let answer = reader.image(png, size, data.clone(), deadline, &canceled);
+            let result = if canceled() {
+                Err("reader stopped")
+            } else {
+                match answer {
+                    Ok(raw) => Reading::checked(&raw, point, size, &mut confirm),
+                    Err(DISCONNECTED) => Err("reader connection closed"),
+                    Err(_) => Err("reader unavailable"),
+                }
+            };
+            visual_timing(
+                id,
+                result.as_ref().err().copied().unwrap_or("amount verified"),
+                start.elapsed(),
+            );
+            result
         };
-        visual_timing(
-            id,
-            reading.as_ref().err().copied().unwrap_or("amount verified"),
-            start.elapsed(),
-        );
-        reading.ok()
+        // No new capture, hover, user request or previous answer. A different
+        // chart, period or series cannot be fixed by asking for another number.
+        let first = attempt(self);
+        if matches!(
+            first,
+            Err("reader connection closed"
+                | "answer empty"
+                | "answer not readable"
+                | "answer missing field"
+                | "reader outside chart"
+                | "reader invalid amount"
+                | "local check refused")
+        ) && !canceled()
+            && Instant::now() < deadline
+        {
+            visual_timing(id, "second look at tooltip", start.elapsed());
+            return attempt(fresh().ok()?).ok();
+        }
+        first.ok()
     }
 
     fn image(
@@ -225,6 +244,7 @@ impl Proposal {
         canceled: impl Fn() -> bool,
     ) -> Result<String, &'static str> {
         if canceled()
+            || Instant::now() >= deadline
             || png_base64.is_empty()
             || png_base64.len() > 6 * 1024 * 1024
             || size.0 < 3
@@ -371,6 +391,7 @@ print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False
                     (800, 440),
                     || false,
                     |x, y, line, t| (x, y, line, t) == (380, 115, "Sales: 1,437", "1,437"),
+                    || panic!("No retry after verification"),
                 );
                 assert_eq!(read.unwrap().displayed, "1,437");
                 let report = crate::recent_routing_timings().unwrap();

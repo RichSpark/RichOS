@@ -96,6 +96,68 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn retry_reads_only_the_same_tip_and_pointer_and_never_overrides_a_disagreement() {
+        use crate::vision::Proposal;
+        use std::cell::Cell;
+        let body = r#"
+request=sys.stdin.readline()
+data=json.loads(request)['message']['content']
+assert len(data)==2 and data[0]['source']['data']=='png'
+assert json.loads(data[1]['text'])=={'pointer':{'x':10,'y':30},'width':80,'height':100}
+path=os.path.join(os.path.dirname(sys.argv[0]),'saved')
+if not os.path.exists(path):
+    with open(path,'w') as f: f.write(request)
+else:
+    with open(path) as f: assert f.read()==request
+text=json.dumps(dict(x=40,y=10,multiple=False,title='',legend='West',period='Mar',displayed='1,437'))
+print(json.dumps(dict(type='system',subtype='init',tools=[],mcp_servers=[])),flush=True)
+print(json.dumps(dict(type='assistant',message=dict(model='claude-sonnet-5-6',content=[dict(type='text',text=text)]))),flush=True)
+print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False,result=text)),flush=True)
+"#;
+        let (root, bin, profile, _) = crate::request_classifier::tests::fixture(body);
+        let reader = || Proposal::prepare(&bin, &profile);
+        let mut target = Point {
+            multiple: false,
+            x: 10,
+            y: 30,
+            title: String::new(),
+            legend: "West".into(),
+            period: "Mar".into(),
+        };
+        for mode in ["verified", "unclear", "stop", "different"] {
+            if mode == "different" {
+                target.period = "Apr".into();
+            }
+            let calls = Cell::new(0);
+            let read = reader().unwrap().read(
+                &target,
+                "png",
+                (80, 100),
+                || mode == "stop" && calls.get() > 0,
+                |_, _, _, amount| {
+                    assert_eq!(amount, "1,437");
+                    calls.set(calls.get() + 1);
+                    mode == "verified" && calls.get() == 2
+                },
+                || {
+                    assert!(matches!(mode, "verified" | "unclear"));
+                    reader()
+                },
+            );
+            assert_eq!(read.is_some(), mode == "verified");
+            assert_eq!(
+                calls.get(),
+                match mode {
+                    "different" => 0,
+                    "stop" => 1,
+                    _ => 2,
+                }
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn adjacent_bars_missing_identity_or_other_period_cannot_supply_the_amount() {
         let point = Point {
             multiple: false,
