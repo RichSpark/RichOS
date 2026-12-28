@@ -98,11 +98,15 @@ pub fn ready_a_spare_front_desk_without_the_spine(spine:&std::sync::Mutex<Spine>
 
 impl SparePlan {
     /// Connect without holding the spine. Edits while connecting update the same reservation.
+    /// A chat someone began to write at another company meanwhile gets its own session next.
     pub fn finish(self, spine: &std::sync::Mutex<Spine>) -> SpareReady {
-        match self.factory.spawn_scoped(&self.binding, &self.control) {
+        let verdict = match self.factory.spawn_scoped(&self.binding, &self.control) {
             Ok(lease) => spine.lock().unwrap().install_the_spare(self, lease),
             Err(error) => spine.lock().unwrap().abandon_a_spare(self, error.to_string()),
-        }
+        };
+        let waiting = spine.lock().unwrap().waiting_draft();
+        if let Some(plan) = waiting { plan.finish(spine); }
+        verdict
     }
 }
 
@@ -114,6 +118,15 @@ pub enum DraftState { Empty, Writing, Left }
 struct DraftSpare {
     entity: EntityId,
     idle_since: Option<u64>,
+}
+
+/// The New chat on screen. There is one place for a prepared session and this chat's company
+/// has it: nothing prepared ahead for another company may take it.
+struct OpenDraft {
+    entity: EntityId,
+    idle_since: Option<u64>,
+    /// Another company's session was starting when this chat asked for its own.
+    waits: bool,
 }
 
 /// **What happened when the app asked for a spare front desk** —
@@ -795,7 +808,8 @@ pub struct Spine {
     /// is DOWN** — see [`ready_a_spare_front_desk_without_the_spine`]. The slot is reserved by
     /// step 1 and released by step 5, so a second ask arriving in the gap is answered
     /// `AlreadyReady` instead of spawning a second child for one slot.
-    spare_in_flight: bool,
+    spare_in_flight: Option<EntityId>,
+    open_draft: Option<OpenDraft>,
     /// Only a reservation made by New Chat has an idle clock.
     draft_spare: Option<DraftSpare>,
     /// THE ACTIVE CONTEXT (ECS §3.3): person + entity + thread + binding revision. Not a
@@ -1046,7 +1060,8 @@ impl Spine {
             reader: None,
             resident: std::collections::HashMap::new(),
             spare: None,
-            spare_in_flight: false,
+            spare_in_flight: None,
+            open_draft: None,
             draft_spare: None,
             active: None,
             registry: EntityRegistry::empty(),
@@ -1476,8 +1491,11 @@ impl Spine {
         // With the mutex down between the steps, a second ask can arrive and find no spare
         // standing — because the first one has not installed it yet. Two spawns would then
         // race for one slot and the loser's child would be killed after it had been paid for.
-        if self.spare_in_flight {
+        if self.spare_in_flight.is_some() {
             return Err(SpareReady::AlreadyReady);
+        }
+        if self.open_draft.as_ref().is_some_and(|draft| &draft.entity != entity) {
+            return Err(SpareReady::NotReady("a new chat is open for another company".into()));
         }
         // Anything else standing here is for the wrong entity, or was un-primed by a change
         // the whole app made (`unprime_every_front_desk`). Either way it is retired BEFORE the
@@ -1501,7 +1519,7 @@ impl Spine {
             &reserved,
             self.ledger.take_revision(),
         );
-        self.spare_in_flight = true;
+        self.spare_in_flight = Some(entity.clone());
         Ok(SparePlan {
             entity: entity.clone(),
             binding,
@@ -1517,13 +1535,33 @@ impl Spine {
     pub fn new_chat_spare(&mut self, entity: &EntityId, draft: DraftState, can_start: bool,
         now: u64) -> Option<SparePlan> {
         let idle_since = (draft != DraftState::Writing).then_some(now);
+        if draft != DraftState::Left {
+            self.open_draft = Some(OpenDraft { entity: entity.clone(), idle_since, waits: false });
+        } else if self.open_draft.as_ref().is_some_and(|open| &open.entity == entity) {
+            self.open_draft = None;
+        }
         if let Some(existing) = self.draft_spare.as_mut().filter(|s| &s.entity == entity) {
             existing.idle_since = idle_since;
             return None;
         }
         if draft == DraftState::Left || !can_start { return None; }
+        if self.spare_in_flight.as_ref().is_some_and(|other| other != entity) {
+            self.open_draft.as_mut()?.waits = true;
+            return None;
+        }
         let plan = self.begin_a_spare(entity).ok()?;
         self.draft_spare = Some(DraftSpare { entity: entity.clone(), idle_since });
+        Some(plan)
+    }
+
+    /// The window reports a change of the draft once, so a chat that asked while another
+    /// company's session was starting is remembered here and prepared right after it.
+    fn waiting_draft(&mut self) -> Option<SparePlan> {
+        let open = self.open_draft.as_mut().filter(|draft| draft.waits)?;
+        open.waits = false;
+        let (entity, idle_since) = (open.entity.clone(), open.idle_since);
+        let plan = self.begin_a_spare(&entity).ok()?;
+        self.draft_spare = Some(DraftSpare { entity, idle_since });
         Some(plan)
     }
 
@@ -1538,7 +1576,7 @@ impl Spine {
 
 
     fn install_the_spare(&mut self,plan:SparePlan,lease:Box<dyn Cognition>)->SpareReady {
-        self.spare_in_flight=false;
+        self.spare_in_flight=None;
         // A waiting spare is already live and receives the same Settings control.
         plan.control.set_cancel(lease.cancel_handle());
         plan.control.set_lease_session(Some(lease.session_id().to_string()));
@@ -1547,7 +1585,7 @@ impl Spine {
     }
 
     fn abandon_a_spare(&mut self,_plan:SparePlan,why:String)->SpareReady {
-        self.spare_in_flight=false;
+        self.spare_in_flight=None;
         self.draft_spare = None;
         SpareReady::NotReady(why)
     }

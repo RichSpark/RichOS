@@ -231,6 +231,46 @@ fn a_new_chat_written_while_another_conversation_works_has_its_session_before_se
 }
 
 #[test]
+fn the_new_chat_on_screen_keeps_its_session_from_another_companys_preparation() {
+    use richos_core::spine::ready_a_spare_front_desk_without_the_spine as prepare_ahead;
+    let (path, lock) = draft_spine("two-companies");
+    let (acme, beta) = (femcboost(), deeply());
+    // Beta's session can stand from before or come from the draft. Neither may be taken.
+    for ordinary in [false, true] {
+        if ordinary { assert!(matches!(prepare_ahead(&lock, &beta), SpareReady::Ready { .. })); }
+        for draft in [DraftState::Empty, DraftState::Writing] {
+            if let Some(plan) = { let mut spine = lock.lock().unwrap(); spine.new_chat_spare(&beta, draft, true, 0) } { plan.finish(&lock); }
+            let ready = lock.lock().unwrap().spare_front_desk_reserved_thread().unwrap().to_owned();
+            assert!(matches!(prepare_ahead(&lock, &acme), SpareReady::NotReady(_)));
+            let mut spine = lock.lock().unwrap();
+            assert!(spine.spare_front_desk_is_ready_for(&beta));
+            assert_eq!(spine.spare_front_desk_reserved_thread(), Some(ready.as_str()));
+            if draft == DraftState::Writing { assert_eq!(spine.create_thread("First message", &beta).unwrap(), ready); }
+        }
+        // Once that page is left, the other company's next chat is prepared again.
+        lock.lock().unwrap().new_chat_spare(&beta, DraftState::Left, true, 0);
+        assert!(matches!(prepare_ahead(&lock, &acme), SpareReady::Ready { .. }));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_chat_written_while_another_companys_session_starts_gets_its_own_next() {
+    let (path, lock) = draft_spine("two-starts");
+    let (acme, beta) = (femcboost(), deeply());
+    let acmes = lock.lock().unwrap().new_chat_spare(&acme, DraftState::Empty, true, 0).unwrap();
+    lock.lock().unwrap().new_chat_spare(&acme, DraftState::Left, true, 0);
+    // The window reports the first keystroke once.
+    assert!(lock.lock().unwrap().new_chat_spare(&beta, DraftState::Writing, true, 0).is_none());
+    acmes.finish(&lock);
+    let mut spine = lock.lock().unwrap();
+    assert!(spine.spare_front_desk_is_ready_for(&beta));
+    let reserved = spine.spare_front_desk_reserved_thread().unwrap().to_owned();
+    assert_eq!(spine.create_thread("First message", &beta).unwrap(), reserved);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn a_long_first_draft_keeps_its_spare_until_ten_minutes_after_leaving() {
     let (path, lock) = draft_spine("writing");
     let company = femcboost();
