@@ -1,4 +1,5 @@
 //! A proposed chart point and an independent comparison of the local text.
+mod answer;
 pub(crate) mod calls;
 pub mod form;
 mod reading;
@@ -7,6 +8,7 @@ use crate::{
     engine_profile::EngineProfile,
     request_classifier::{visual_timing, Provider},
 };
+use answer::point;
 pub use reading::Reading;
 pub use review::Review;
 use serde::{Deserialize, Serialize};
@@ -76,22 +78,6 @@ impl Point {
     }
 }
 
-fn point(raw: &str, width: u32, height: u32) -> Result<Point, &'static str> {
-    let p: Point = serde_json::from_str(raw).map_err(|_| UNCLEAR)?;
-    if p.x == 0
-        || p.y == 0
-        || p.x >= width.saturating_sub(1)
-        || p.y >= height.saturating_sub(1)
-        || (p.multiple && p.title.is_empty())
-        || p.series().is_empty()
-        || p.series().len() > 128
-        || p.period.is_empty()
-    {
-        return Err(UNCLEAR);
-    }
-    Ok(p)
-}
-
 fn response(frame: &Value) -> Result<String, String> {
     if frame["subtype"] != "success" || frame["num_turns"] != 1 || frame["is_error"] != false {
         return Err(UNAVAILABLE.into());
@@ -147,7 +133,17 @@ impl Proposal {
         let look = |process: Self| {
             process
                 .image(png_base64, size, data.clone(), deadline, &canceled)
-                .and_then(|raw| point(&raw, width, height))
+                .inspect_err(|e| {
+                    if *e == DISCONNECTED {
+                        visual_timing(id, "locator connection closed", start.elapsed());
+                    }
+                })
+                .and_then(|raw| {
+                    point(&raw, width, height).map_err(|reason| {
+                        visual_timing(id, reason, start.elapsed());
+                        UNCLEAR
+                    })
+                })
         };
         // Retry only location. Keep the same authorized bytes, recipient
         // and deadline. The independent tooltip reader never sees either
@@ -203,7 +199,13 @@ impl Proposal {
             Err("reader stopped")
         } else {
             answer
-                .map_err(|_| "reader unavailable")
+                .map_err(|e| {
+                    if e == DISCONNECTED {
+                        "reader connection closed"
+                    } else {
+                        "reader unavailable"
+                    }
+                })
                 .and_then(|raw| Reading::checked(&raw, point, size, confirm))
         };
         visual_timing(
@@ -269,7 +271,7 @@ mod tests {
     fn only_one_interior_point_and_plain_labels() {
         let valid = r#"{"multiple":false,"x":26,"y":40,"title":"","legend":"Sales","period":"Q4"}"#;
         assert!(point(valid, 28, 42).is_ok());
-        assert!(point(valid, 27, 42).is_err());
+        assert_eq!(point(valid, 27, 42), Err("point outside"));
         assert!(point(valid, 28, 41).is_err());
         for raw in [
             "{}",
@@ -312,6 +314,9 @@ print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False
             .locate("Read Q4", "png", (80, 100), || false, fresh)
             .unwrap();
         assert_eq!((read.x, read.y), (45, 55));
+        let log = crate::recent_routing_timings().unwrap();
+        assert!(log.contains("RichVision answer empty"));
+        assert!(!log.contains("Read Q4"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

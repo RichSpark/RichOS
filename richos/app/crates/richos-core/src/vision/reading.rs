@@ -37,10 +37,7 @@ impl Reading {
         size: (u32, u32),
         confirm: impl FnOnce(u32, u32, &str, &str) -> bool,
     ) -> Result<Self, &'static str> {
-        if raw.trim() == "{}" {
-            return Err("reader abstained");
-        }
-        let mut tip: Tooltip = serde_json::from_str(raw).map_err(|_| "reader unclear")?;
+        let mut tip: Tooltip = super::answer::decode(raw)?;
         // Neighboring charts can share every legend entry and category.
         // Either observer can require the extra check. A single chart
         // with a legend does not depend on transcribing its heading.
@@ -144,8 +141,8 @@ mod tests {
             Err("local check refused")
         );
         for (input, reason) in [
-            ("{}".to_owned(), "reader abstained"),
-            ("not JSON".to_owned(), "reader unclear"),
+            ("{}".to_owned(), "answer empty"),
+            ("not JSON".to_owned(), "answer not readable"),
             (s.replace("Net sales", "Costs"), "reader label mismatch"),
             (s.replace("\"x\":40", "\"x\":80"), "reader outside chart"),
         ] {
@@ -154,7 +151,8 @@ mod tests {
                 Err(reason)
             );
         }
-        let good = Reading::checked(&s, &point, (80, 100), |x, y, line, t| {
+        let fenced = format!("```json\n{s}\n```");
+        let good = Reading::checked(&fenced, &point, (80, 100), |x, y, line, t| {
             assert_eq!(line, "Net sales: -$1,234 (+12% vs Q3)");
             (x, y, t) == (40, 10, "-$1,234")
         })
