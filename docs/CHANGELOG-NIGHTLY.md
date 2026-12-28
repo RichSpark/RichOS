@@ -2,6 +2,26 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.4.0-nightly.20261228.188
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.0-nightly.20261228.188)
+
+- Added Show me: ask Rich where a RichOS setting is, press Show me and RichOS takes you there and points at it without changing it; on your phone Rich tells you where to find it on your Mac
+- Added RichVision for bar charts: ask Rich to put one figure from a chart in Safari or Chrome into a new TextEdit draft, press Choose chart and follow the steps; with your okay he moves your pointer over the bar, reads the figure and writes it into a new document he leaves unsaved
+- Added RichVision for forms: tell Rich which fields of a form in Safari or Chrome to fill in and with what, such as a phone number and an email address, then press Choose record and follow the steps; with your okay he fills in one to six ordinary text fields and never presses Save, though the page may save by itself; menus and checkboxes are not possible yet
+- Added a way to stop RichVision at any moment: press Stop or Esc; moving the mouse takes your pointer back
+- Added marks on a screenshot you send from your Mac: ask where a button or a clause is and Rich's answer shows your picture with the exact words marked
+- Added checking a contract against your calls: send a picture of a passage, ask whether it matches what you agreed and Rich answers with the words from the call, which you can play
+- Added Look at it on every picture you attach, to check it before you send, with a note that Send shares it with Anthropic
+- Changed RichGlance's icon to a new one with a viewfinder, in the menu bar, in RichOS and on the app itself
+- Changed onboarding: before you share any links, Rich tells you what his team reads, that the text goes to Anthropic and that your LinkedIn account stays unchanged
+- Changed what Rich does in onboarding when two sources disagree about you or your company: he shows you both versions in one question card
+- Fixed the List view in RichFiles staying empty further to the right in a full folder, which could hide the newest files on a crowded Desktop
+- Fixed an open RichFiles folder not showing new files, such as a download or a screenshot, until you pressed Refresh; files renamed or removed in other apps now update by themselves too
+- Fixed RichFiles keeping your Mac's processor busy while you were not using it when only a few tabs were open
+- Fixed the first answer in a new chat coming later than it should and sometimes staying hidden until it was finished
+- Fixed Rich and Stu saying they could not hear a video or recording in a chat you started before RichOS had finished setting up speech recognition
+
 ## 1.4.0-nightly.20261226.185
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.0-nightly.20261226.185)
