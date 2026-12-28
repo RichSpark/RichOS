@@ -71,8 +71,10 @@ static FApp *front;
 @implementation FSources
 @end
 @interface FFilter : NSObject
+@property(nonatomic,readonly) float pointPixelScale;
 @end
 @implementation FFilter
+- (float)pointPixelScale { return 1; }
 - (instancetype)initWithDesktopIndependentWindow:(id)w { (void)w; return [super init]; }
 - (instancetype)initWithDisplay:(id)d includingWindows:(id)w { (void)d; (void)w; return [super init]; }
 @end
@@ -89,8 +91,8 @@ SCShareableContent *rvSources(void) {
     s.windows=@[w]; s.displays=@[];
     return (id)s;
 }
-static id fCapture(id f, CGRect r, BOOL w) {
-    (void)f; (void)w;
+static id fCapture(id f, CGRect r, BOOL w, CGFloat scale) {
+    (void)f; (void)w; (void)scale;
     NSBitmapImageRep *b=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:(int)r.size.width
         pixelsHigh:(int)r.size.height bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
         colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
@@ -130,7 +132,7 @@ static NSMutableArray *sent;
 #define AXUIElementSetAttributeValue fSet
 #define NSWorkspace FWorkspace
 #define SCContentFilter FFilter
-#define rvCapture fCapture
+#define rvCaptureAtScale fCapture
 #include "../Computer.m"
 #undef NSWorkspace
 
