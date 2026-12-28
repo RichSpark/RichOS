@@ -155,7 +155,8 @@ static NSArray *labels(id root, CGRect region, double scale) {
     if (!_activity) _activity=[NSProcessInfo.processInfo beginActivityWithOptions:
         NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled reason:@"RichVision is using the Mac"];
     _apps=apps.copy;
-    [_control watchSelectionDisplay];
+    // Launching an application can resize the Dock. Each action already
+    // rechecks the frame, geometry and recipient, including after a move.
     card.rows=nil;
     card.foot=nil;
     [panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
