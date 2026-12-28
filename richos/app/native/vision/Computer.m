@@ -388,8 +388,15 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _owner=NSWorkspace.sharedWorkspace.frontmostApplication;
     if (!current() || !_owner || ![_apps.allValues containsObject:_owner.bundleURL.URLByResolvingSymlinksInPath])
         return note(@"No approved window in front. Activate an approved app by name. No image shared.");
-    _app=CFBridgingRelease(AXUIElementCreateApplication(_owner.processIdentifier));
-    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)_app,.2);
+    AXUIElementRef ref=AXUIElementCreateApplication(_owner.processIdentifier);
+    if (!ref) return nil;
+    _app=CFBridgingRelease(ref);
+    AXUIElementSetMessagingTimeout(ref,.2);
+    // As in area selection, ask Chrome to expose its page controls before
+    // reading focus. A highlight alone cannot identify the receiving field.
+    if ([_owner.bundleIdentifier isEqual:@"com.google.Chrome"] &&
+        ![attr(_app,CFSTR("AXEnhancedUserInterface")) isEqual:@YES])
+        AXUIElementSetAttributeValue(ref,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
     _window=activeWindow(_app);
     _focus=attr(_app,kAXFocusedUIElementAttribute);
     _box=frameOf(_window);
