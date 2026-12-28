@@ -302,8 +302,10 @@ static BOOL atHover(CGPoint point) {
             if (!control.live || !_current() || (rechecking && !atHover(point)) ||
                 expired()) return nil;
             if ([last isEqual:shown]) break;
-            if (rechecking || !atHover(point)) return nil;
-            fprintf(stderr,"[richvision] rechecking tooltip visibility\n");
+            // Keep the same stable tip while the screen catches up.
+            // The deadline, page and pointer stay fixed throughout.
+            if (!atHover(point)) return nil;
+            if (!rechecking) fprintf(stderr,"[richvision] rechecking tooltip visibility\n");
             rechecking = YES;
         }
     }
