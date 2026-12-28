@@ -326,7 +326,7 @@ fn run(
     };
     // The reader warms without an image during location and review. No
     // provider conversation, turn history or requested label is reused.
-    let reader = Proposal::prepare(&bin, &profile).map_err(|_| PROVIDER)?;
+    let reader = provider.reader(&bin, &profile).map_err(|_| PROVIDER)?;
     let work = || -> Result<Value, String> {
         let job = Job::register(&root, state.reader.snapshot().ledger(), &binding, turn)
             .map_err(|e| e.0)?;
@@ -367,8 +367,10 @@ fn run(
                 current,
                 &state.reader,
                 |point, live| {
-                    let tip: Sample = checked(live, |c, p| {
-                        take(unsafe { rv_read(native.0, point.x, point.y, c, p) })
+                    let tip: Sample = reader.sample(|| {
+                        checked(live, |c, p| {
+                            take(unsafe { rv_read(native.0, point.x, point.y, c, p) })
+                        })
                     })?;
                     progress("checking");
                     let reading = reader.read(

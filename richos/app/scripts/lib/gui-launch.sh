@@ -296,17 +296,19 @@ COMPANY
 
 
   # -- a `claude` binary, at the path `resolve_claude_bin` step 2 names -------------------
-  # A STAND-IN, and it is honest about being one. It answers the single control request the
-  # boot makes (`initialize`, native.rs::handshake) and then stays alive; it runs no model,
-  # holds no credential and is never prompted, because the boot never prompts. What it
-  # stands in for is the FACT that a claude binary is installed — which is a configuration,
-  # and therefore something this check has to be able to have present in order for its
-  # absence to mean anything.
+  # The installed binary fixture handles the native handshake and the
+  # classifier's single readiness probe. It never answers conversation turns.
   mkdir -p "$home/.local/bin" || return 1
   cat > "$home/.local/bin/claude" <<'STUB'
 #!/usr/bin/env node
-// A stand-in for the claude binary. It answers `initialize` and then idles. See
-// richos/app/scripts/lib/gui-launch.sh for why a stand-in is the right thing here.
+function flag(name) {
+  const index = process.argv.indexOf(name);
+  return index < 0 ? undefined : process.argv[index + 1];
+}
+const model = flag("--model");
+const classifier = model === "claude-haiku-5-5" && flag("--tools") === "" &&
+  flag("--system-prompt")?.includes("rich_handles_message") && process.argv.includes("--strict-mcp-config");
+let first = true;
 process.stdin.setEncoding("utf8");
 let buf = "";
 process.stdin.on("data", (chunk) => {
@@ -323,6 +325,17 @@ process.stdin.on("data", (chunk) => {
         type: "control_response",
         response: { request_id: msg.request_id, subtype: "success" },
       }) + "\n");
+    } else if (msg.type === "user") {
+      const warmup = first && classifier && msg.message?.role === "user" &&
+        msg.message.content === '{"warmup":true}';
+      first = false;
+      if (!warmup) continue;
+      const result = "rich_handles_message";
+      for (const frame of [
+        { type: "system", subtype: "init", tools: [], mcp_servers: [] },
+        { type: "assistant", message: { model, content: [{ type: "text", text: result }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result },
+      ]) process.stdout.write(JSON.stringify(frame) + "\n");
     }
   }
 });

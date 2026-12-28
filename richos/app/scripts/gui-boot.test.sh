@@ -570,6 +570,12 @@ declare_rules() {
   routine '^\[richos\] quota request: account=[0-9a-f]{64} at_ms=[0-9]+ source=(app|reset) interval_ms=[0-9]+$' \
     'a signed-in account has claimed a scheduled usage read, with its account hash and interval'
 
+  routine '^\[richos\] classifier warm and ready$' \
+    'the background classifier completed its tool-free warmup'
+  refused 'classifier deadline' \
+    '[richos] classifier unavailable: Classification deadline' \
+    'the classifier did not finish its warmup'
+
   routine '^\[richos\] Claude Code version older than 2\.1\.263 or unknown\. Using its default prompt behavior\.$' \
     'an older or unrecognized launcher keeps its own prompt behavior so it can start'
 
@@ -1048,6 +1054,7 @@ fi
 # output may race the boot-complete line, but cannot turn a failure into routine noise.
 { healthy_log
   printf '%s\n' \
+    '[richos] classifier warm and ready' \
     '[richos] Claude Code version older than 2.1.263 or unknown. Using its default prompt behavior.' \
     '[richos] meeting notes: supplied instructions, history root granted=true' \
     '[richos] meeting notes: supplied instructions, history root granted=false' \
@@ -1432,9 +1439,28 @@ except ValueError:
     sys.exit(f"no reply to initialize (exit {child.returncode}); stderr: {child.stderr.read()[:300]!r}")
 if reply.get("type") != "control_response" or reply["response"].get("request_id") != "quota-1":
     sys.exit(f"not an answer to initialize: {line[:300]!r}")
+
+model = "claude-haiku-5-5"
+warmup = {"type": "user", "message": {"role": "user", "content": '{"warmup":true}'}}
+ordinary = {"type": "user", "message": {"role": "user", "content": "hello"}}
+def probe(args, frames):
+    child = subprocess.run([sys.argv[1], *args], input="".join(json.dumps(frame)+"\n" for frame in frames),
+                           text=True, capture_output=True, check=True, timeout=10,
+                           env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
+    return [json.loads(line) for line in child.stdout.splitlines()]
+
+classifier = ["-p", "--model", model, "--tools", "", "--strict-mcp-config", "--system-prompt", "rich_handles_message"]
+init, assistant, result = probe(classifier, [warmup, ordinary, warmup])
+if (init != {"type":"system", "subtype":"init", "tools":[], "mcp_servers":[]} or
+    assistant["type"] != "assistant" or assistant["message"]["model"] != model or
+    assistant["message"]["content"] != [{"type":"text", "text":"rich_handles_message"}] or
+    result["type"] != "result" or result["is_error"] is not False or result["result"] != "rich_handles_message"):
+    sys.exit("invalid classifier readiness exchange")
+if probe(["--print"], [warmup]) or probe(classifier, [ordinary, warmup]):
+    sys.exit("the stand-in answered outside the initial classifier warmup")
 PY
 )"; then
-    ok "C6 the claude stand-in starts by a plain execve under launchd's PATH and answers initialize"
+    ok "C6 the claude stand-in starts by a plain execve under launchd's PATH and answers initialize and classifier warmup"
   else
     bad "C6 the claude stand-in starts by a plain execve under launchd's PATH" "$out; its first line: $(head -1 "$stand_in")"
   fi

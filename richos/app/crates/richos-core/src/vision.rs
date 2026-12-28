@@ -3,7 +3,10 @@ pub(crate) mod calls;
 pub mod form;
 mod reading;
 mod review;
-use crate::{engine_profile::EngineProfile, request_classifier::Provider};
+use crate::{
+    engine_profile::EngineProfile,
+    request_classifier::{visual_timing, Provider},
+};
 pub use reading::Reading;
 pub use review::Review;
 use serde::{Deserialize, Serialize};
@@ -18,13 +21,47 @@ const UNAVAILABLE: &str = "I couldn’t check that chart. Nothing was changed.";
 const UNCLEAR: &str =
     "I couldn’t identify a single data point. Try a crop with the title and labels visible.";
 
+// A visual gap has no reliable space count. Keep the words, case,
+// punctuation and positions of the gaps. Never apply this to amounts.
+fn label<'de, D: serde::Deserializer<'de>>(source: D) -> Result<String, D::Error> {
+    let text = String::deserialize(source)?;
+    if text.len() > 128 || text.trim() != text || text.chars().any(char::is_control) {
+        return Err(serde::de::Error::custom("invalid chart label"));
+    }
+    if text.contains("  ") {
+        Ok(text
+            .split(' ')
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "))
+    } else {
+        Ok(text)
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Point {
     pub x: u32,
     pub y: u32,
-    pub series: String,
+    #[serde(deserialize_with = "label")]
+    title: String,
+    #[serde(deserialize_with = "label")]
+    legend: String,
+    #[serde(deserialize_with = "label")]
     pub period: String,
+}
+
+impl Point {
+    // Never let a tooltip nickname replace a printed legend or chart title.
+    // The two processes transcribe these labels independently.
+    fn series(&self) -> &str {
+        if self.legend.is_empty() {
+            &self.title
+        } else {
+            &self.legend
+        }
+    }
 }
 
 fn point(raw: &str, width: u32, height: u32) -> Result<Point, &'static str> {
@@ -33,12 +70,8 @@ fn point(raw: &str, width: u32, height: u32) -> Result<Point, &'static str> {
         || p.y == 0
         || p.x >= width.saturating_sub(1)
         || p.y >= height.saturating_sub(1)
-        || [&p.series, &p.period].iter().any(|s| {
-            s.trim().is_empty()
-                || s.trim() != s.as_str()
-                || s.len() > 128
-                || s.chars().any(char::is_control)
-        })
+        || p.series().is_empty()
+        || p.period.is_empty()
     {
         return Err(UNCLEAR);
     }
@@ -58,13 +91,24 @@ fn response(frame: &Value) -> Result<String, String> {
 /// Start only when a person chooses a chart. This process has no image,
 /// request or tools. Dropping it cancels the launch. Consume it on the
 /// corresponding Send so two selections never share provider history.
-pub struct Proposal(crate::request_classifier::Live);
+pub struct Proposal(crate::request_classifier::Live, u64);
 
 impl Proposal {
     pub fn prepare(bin: &Path, profile: &EngineProfile) -> Result<Self, &'static str> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self::start(bin, profile, NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Only a local timing ID is shared between the two processes.
+    pub fn reader(&self, bin: &Path, profile: &EngineProfile) -> Result<Self, &'static str> {
+        Self::start(bin, profile, self.1)
+    }
+
+    fn start(bin: &Path, profile: &EngineProfile, id: u64) -> Result<Self, &'static str> {
         Provider::new(bin, profile, "app/vision.md", "vision")
             .visual(INSTRUCTIONS)
-            .map(Self)
+            .map(|live| Self(live, id))
             .map_err(|_| UNAVAILABLE)
     }
 
@@ -82,8 +126,36 @@ impl Proposal {
         }
         let (width, height) = size;
         let data = json!({"request":task,"width":width,"height":height});
-        let raw = self.image(png_base64, size, data, canceled)?;
-        point(&raw, width, height)
+        let start = Instant::now();
+        let id = self.1;
+        let result = self
+            .image(png_base64, size, data, canceled)
+            .and_then(|raw| point(&raw, width, height));
+        visual_timing(
+            id,
+            if result.is_ok() {
+                "proposal located"
+            } else {
+                "proposal unavailable"
+            },
+            start.elapsed(),
+        );
+        result
+    }
+
+    pub fn sample<T>(&self, hover: impl FnOnce() -> Option<T>) -> Option<T> {
+        let start = Instant::now();
+        let tip = hover();
+        visual_timing(
+            self.1,
+            if tip.is_some() {
+                "sample ready"
+            } else {
+                "sample unavailable"
+            },
+            start.elapsed(),
+        );
+        tip
     }
 
     /// Use a separate, single-turn, tool-free process. The question and
@@ -97,11 +169,22 @@ impl Proposal {
         confirm: impl FnOnce(u32, u32, &str, &str) -> bool,
     ) -> Option<Reading> {
         let data = json!({"pointer":{"x":point.x,"y":point.y},"width":size.0,"height":size.1});
-        let raw = self.image(png, size, data, &canceled).ok()?;
-        if canceled() {
-            return None;
-        }
-        Reading::checked(&raw, point, size, confirm)
+        let start = Instant::now();
+        let id = self.1;
+        let answer = self.image(png, size, data, &canceled);
+        let reading = if canceled() {
+            Err("reader stopped")
+        } else {
+            answer
+                .map_err(|_| "reader unavailable")
+                .and_then(|raw| Reading::checked(&raw, point, size, confirm))
+        };
+        visual_timing(
+            id,
+            reading.as_ref().err().copied().unwrap_or("amount verified"),
+            start.elapsed(),
+        );
+        reading.ok()
     }
 
     fn image(
@@ -131,12 +214,10 @@ impl Proposal {
             &canceled,
             response,
         );
-        let answer = match result {
+        match result {
             Ok(raw) if live.verified_empty_tools && !canceled() => Ok(raw),
             _ => Err(UNAVAILABLE),
-        };
-        crate::request_classifier::visual_timing(answer.is_ok(), started.elapsed());
-        answer
+        }
     }
 }
 
@@ -146,7 +227,7 @@ mod tests {
 
     #[test]
     fn only_one_interior_point_and_plain_labels() {
-        let valid = r#"{"x":26,"y":40,"series":"Sales","period":"Q4"}"#;
+        let valid = r#"{"x":26,"y":40,"title":"","legend":"Sales","period":"Q4"}"#;
         assert!(point(valid, 28, 42).is_ok());
         assert!(point(valid, 27, 42).is_err());
         assert!(point(valid, 28, 41).is_err());
@@ -157,6 +238,8 @@ mod tests {
             &valid.replace("26", "0"),
             &valid.replace("26", "2.5"),
             &valid.replace("Q4", " "),
+            &valid.replace("Sales", ""),
+            &valid.replace("Sales", " Sales"),
             &valid.replace("Sales", "Bad\\nlabel"),
             &valid.replace("26", "26, \"click\":true"),
             &valid.replace("26", "26, \"x\":3"),
@@ -188,8 +271,8 @@ if 'pointer' in data:
 else:
     assert data=={'width':800,'height':440,'request':'read Q4'}
 print(json.dumps(dict(type='system',subtype='init',tools=TOOLS,mcp_servers=SERVERS)),flush=True)
-text=json.dumps(dict(x=405,y=125,series='Sales',period='Q4'))
-if 'pointer' in data: text=json.dumps(dict(x=380,y=115,series='Sales',period='Q4',line='Sales: 1,437',displayed='1,437'))
+text=json.dumps(dict(x=405,y=125,title='',legend='Sales',period='Q4'))
+if 'pointer' in data: text=json.dumps(dict(x=380,y=115,title='',legend='Sales',period='Q4',line='Sales: 1,437',displayed='1,437'))
 print(json.dumps(dict(type='assistant',message=dict(model='ACTUAL',content=[dict(type='text',text=text)]))),flush=True)
 print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False,result=text)),flush=True)
 "#.replace("TOOLS", tools).replace("SERVERS", servers).replace("ACTUAL",actual);
@@ -207,7 +290,9 @@ print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False
             let located = run(false);
             assert_eq!(located.is_ok(), success);
             if let Ok(point) = located {
-                let read = Proposal::prepare(&bin, &profile).unwrap().read(
+                let provider = Proposal::prepare(&bin, &profile).unwrap();
+                assert!(provider.sample(|| Some(())).is_some());
+                let read = provider.read(
                     &point,
                     &"a".repeat(80000),
                     (800, 440),
@@ -215,6 +300,12 @@ print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False
                     |x, y, line, t| (x, y, line, t) == (380, 115, "Sales: 1,437", "1,437"),
                 );
                 assert_eq!(read.unwrap().displayed, "1,437");
+                let report = crate::recent_routing_timings().unwrap();
+                assert!(
+                    report.contains("RichVision sample ready")
+                        && report.contains("RichVision amount verified")
+                );
+                assert!(!report.contains("Sales") && !report.contains("1,437"));
             }
             let diagnostics = crate::request_classifier::recent_routing_timings().unwrap();
             assert!(diagnostics.contains("RichVision proposal"));

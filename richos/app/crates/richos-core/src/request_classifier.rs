@@ -55,9 +55,11 @@ fn timing(id: u64, stage: &'static str, elapsed: Duration) {
     record_timing(format!("classifier {id} {stage} {} ms", elapsed.as_millis()));
 }
 
-pub(crate) fn visual_timing(found: bool, elapsed: Duration) {
-    let result = if found { "located" } else { "unavailable" };
-    record_timing(format!("RichVision proposal {result} {} ms", elapsed.as_millis()));
+pub(crate) fn visual_timing(id: u64, stage: &'static str, elapsed: Duration) {
+    if std::env::var("RICHOS_HOP_TRACE").is_ok_and(|v| v == "1") {
+        eprintln!("[richvision] {stage} #{id} {} ms", elapsed.as_millis());
+    }
+    record_timing(format!("RichVision {stage} #{id} {} ms", elapsed.as_millis()));
 }
 
 fn record_timing(line: String) {

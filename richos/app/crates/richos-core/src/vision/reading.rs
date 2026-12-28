@@ -7,7 +7,11 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tooltip {
-    series: String,
+    #[serde(deserialize_with = "super::label")]
+    title: String,
+    #[serde(deserialize_with = "super::label")]
+    legend: String,
+    #[serde(deserialize_with = "super::label")]
     period: String,
     #[serde(default)]
     line: String,
@@ -30,17 +34,32 @@ impl Reading {
         point: &Point,
         size: (u32, u32),
         confirm: impl FnOnce(u32, u32, &str, &str) -> bool,
-    ) -> Option<Self> {
-        let mut tip: Tooltip = serde_json::from_str(raw).ok()?;
-        if point.series != tip.series
-            || point.period != tip.period
-            || tip.x >= size.0
-            || tip.y >= size.1
-            || tip.displayed.len() > 48
+    ) -> Result<Self, &'static str> {
+        if raw.trim() == "{}" {
+            return Err("reader abstained");
+        }
+        let mut tip: Tooltip = serde_json::from_str(raw).map_err(|_| "reader unclear")?;
+        // A shared title never excuses two different legend entries.
+        // A single printed name can sit where either label normally goes.
+        // Only allow a change of source if neither saw another name.
+        let same = match (point.legend.is_empty(), tip.legend.is_empty()) {
+            (false, false) => point.legend == tip.legend,
+            (true, true) => point.title == tip.title,
+            (true, false) => tip.title.is_empty() && point.title == tip.legend,
+            (false, true) => point.title.is_empty() && point.legend == tip.title,
+        };
+        if !same || point.period != tip.period {
+            return Err("reader label mismatch");
+        }
+        if tip.x >= size.0 || tip.y >= size.1 {
+            return Err("reader outside chart");
+        }
+        if tip.displayed.len() > 48
             || tip.displayed.trim() != tip.displayed
             || tip.displayed.chars().any(char::is_control)
+            || !tip.displayed.chars().any(char::is_numeric)
         {
-            return None;
+            return Err("reader invalid amount");
         }
         // Only the quote depends on a usable transcription of the row.
         if tip.line.len() > 512 || tip.line.chars().any(char::is_control) {
@@ -48,13 +67,11 @@ impl Reading {
         }
         // Durations, ratios and units have no common number format.
         // Require a figure and verify the complete literal on screen.
-        if !tip.displayed.chars().any(char::is_numeric)
-            || !confirm(tip.x, tip.y, &tip.line, &tip.displayed)
-        {
-            return None;
+        if !confirm(tip.x, tip.y, &tip.line, &tip.displayed) {
+            return Err("local check refused");
         }
-        Some(Self {
-            series: tip.series,
+        Ok(Self {
+            series: point.series().to_owned(),
             period: tip.period,
             line: tip.line,
             displayed: tip.displayed,
@@ -72,13 +89,14 @@ mod tests {
         let point = Point {
             x: 10,
             y: 30,
-            series: "Net sales".into(),
+            title: "Quarterly".into(),
+            legend: "Net sales".into(),
             period: "Q2".into(),
         };
-        let tip = json!({"x":40,"y":10,"series":"Net sales","period":"Q2","line":"Net sales: -$1,234 (+12% vs Q3)","displayed":"-$1,234"});
+        let tip = json!({"x":40,"y":10,"title":"Quarterly","legend":"Net sales","period":"Q2","line":"Net sales: -$1,234 (+12% vs Q3)","displayed":"-$1,234"});
         for (key, other) in [
-            ("series", json!("Costs")),
-            ("series", json!("")),
+            ("legend", json!("Costs")),
+            ("legend", json!("")),
             ("period", json!("Q3")),
             ("x", json!(80)),
             ("y", json!(100)),
@@ -90,7 +108,7 @@ mod tests {
             bad[key] = other;
             assert!(
                 Reading::checked(&bad.to_string(), &point, (80, 100), |_, _, _, _| panic!())
-                    .is_none()
+                    .is_err()
             );
         }
         for invalid in ["".to_owned(), "bad\nrow".to_owned(), "a".repeat(513)] {
@@ -106,13 +124,107 @@ mod tests {
             assert!(read.line.is_empty());
         }
         let s = tip.to_string();
-        assert!(Reading::checked(&s, &point, (80, 100), |_, _, _, _| false).is_none());
+        assert_eq!(
+            Reading::checked(&s, &point, (80, 100), |_, _, _, _| false),
+            Err("local check refused")
+        );
+        for (input, reason) in [
+            ("{}".to_owned(), "reader abstained"),
+            ("not JSON".to_owned(), "reader unclear"),
+            (s.replace("Net sales", "Costs"), "reader label mismatch"),
+            (s.replace("\"x\":40", "\"x\":80"), "reader outside chart"),
+        ] {
+            assert_eq!(
+                Reading::checked(&input, &point, (80, 100), |_, _, _, _| panic!()),
+                Err(reason)
+            );
+        }
         let good = Reading::checked(&s, &point, (80, 100), |x, y, line, t| {
             assert_eq!(line, "Net sales: -$1,234 (+12% vs Q3)");
             (x, y, t) == (40, 10, "-$1,234")
         })
         .unwrap();
         assert_eq!(good.displayed, "-$1,234");
+    }
+
+    #[test]
+    fn tooltip_may_use_a_short_name_but_the_chart_identity_must_match() {
+        let target = Point {
+            x: 40,
+            y: 30,
+            title: "East / Monthly sales".into(),
+            legend: String::new(),
+            period: "May".into(),
+        };
+        let mut tip = json!({"x":60,"y":10,"title":target.title,"legend":"","period":"May",
+                            "line":"East May USD 120","displayed":"USD 120"});
+        tip["title"] = json!("East   /   Monthly sales");
+        let reading = Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, row, value| {
+            row == "East May USD 120" && value == "USD 120"
+        })
+        .unwrap();
+        assert_eq!(reading.series, target.title);
+        for (field, value) in [
+            ("legend", "East"),
+            ("legend", "East / Monthly sales"),
+            ("title", "East"),
+            ("title", "East / Monthlysales"),
+            ("title", "East / Monthly Sales"),
+            ("title", "East   /   Monthly\\nsales"),
+            ("title", "East Monthly sales"),
+            ("period", "March"),
+        ] {
+            let mut other = tip.clone();
+            other[field] = json!(value);
+            assert_eq!(
+                Reading::checked(
+                    &other.to_string(),
+                    &target,
+                    (100, 80),
+                    |_, _, _, _| panic!()
+                ),
+                Err("reader label mismatch")
+            );
+        }
+        tip.as_object_mut().unwrap().remove("legend");
+        assert!(
+            Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, _, _| panic!()).is_err()
+        );
+    }
+
+    #[test]
+    fn a_lone_printed_name_can_be_attributed_to_either_source() {
+        for (title, legend) in [("Orders", ""), ("", "Orders")] {
+            let target = Point {
+                x: 40,
+                y: 30,
+                title: title.into(),
+                legend: legend.into(),
+                period: "May".into(),
+            };
+            let mut tip = json!({"x":60,"y":10,"title":legend,"legend":title,"period":"May",
+                                "line":"Orders: 15","displayed":"15"});
+            let read =
+                Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, _, a| a == "15")
+                    .unwrap();
+            assert_eq!(read.series, "Orders");
+            for key in ["period", if title.is_empty() { "legend" } else { "title" }] {
+                let mut other = tip.clone();
+                other[key] = json!("Another");
+                assert!(Reading::checked(
+                    &other.to_string(),
+                    &target,
+                    (100, 80),
+                    |_, _, _, _| panic!()
+                )
+                .is_err());
+            }
+            tip[if title.is_empty() { "title" } else { "legend" }] = json!("Orders %");
+            assert!(
+                Reading::checked(&tip.to_string(), &target, (100, 80), |_, _, _, _| panic!())
+                    .is_err()
+            );
+        }
     }
 
     #[test]
@@ -136,11 +248,12 @@ mod tests {
             ("Net sales", "Q2", "43.6%"),
         ] {
             let raw =
-                json!({"x":85,"y":42,"series":name,"period":period,"line":amount,"displayed":amount}).to_string();
+                json!({"x":85,"y":42,"title":"","legend":name,"period":period,"line":amount,"displayed":amount}).to_string();
             let point = Point {
                 x: 50,
                 y: 32,
-                series: name.into(),
+                title: String::new(),
+                legend: name.into(),
                 period: period.into(),
             };
             assert_eq!(
