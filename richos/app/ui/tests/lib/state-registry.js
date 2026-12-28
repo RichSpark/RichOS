@@ -102,6 +102,8 @@ module.exports = [
   {"s":"couldn’t be previewed. Remove it and attach a fresh picture.","c":"ACTIONABLE","why":"The picture remains on this draft, with a button to remove it.","control":".attach-remove","fixture":null},
   {"s":"Capture a window…","c":"CONTROL","why":"Opens the ordinary RichGlance picker after a press in the answer."},
   {"s": "I couldn’t bring that draft forward. Check TextEdit or try Open draft again.", "c": "ACTIONABLE", "why": "The same button can try to reveal the exact document again.", "control": ".vision-open-draft", "fixture": null},
+  {"s": "All the requested values already match.", "c": "INFORMATIONAL", "why": "The selected controls had the requested values. No edit or approval is pending."},
+  {"s": "Stopped after verifying {index} of {total} changes.", "c": "INFORMATIONAL", "why": "Reports the number of completed edits at interruption. No edit will resume."},
   {"s": "I checked each change on the page.", "c": "INFORMATIONAL", "why": "Reports only the scope, approval or result of this visual task."},
   {"s": "Choose the chart and review what goes to Anthropic.", "c": "ACTIONABLE", "why": "Stop remains in the conversation throughout the native steps.", "control": ".vision-stop", "fixture": null},
   {"s": "Choose the record and review the changes.", "c": "ACTIONABLE", "why": "Stop remains in the conversation throughout the native steps.", "control": ".vision-stop", "fixture": null},

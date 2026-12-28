@@ -85,7 +85,7 @@ static BOOL selected(id field, NSString *old) {
     RVSelection *_target;
     NSArray *_fields, *_bound, *_originals, *_frames, *_labels;
     NSArray *_headings, *_headingTexts;
-    NSUInteger _attempts;
+    NSUInteger _next;
 }
 
 // Discover labels once. Never read values of unrelated controls, use
@@ -194,11 +194,12 @@ static BOOL selected(id field, NSString *old) {
         if (![now isKindOfClass:NSString.class] || now.length>160 ||
             [now rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)
             return unavailable("unreadable value");
-        if ([now isEqual:field[@"to"]]) return unavailable("already set");
+        BOOL unchanged = [now isEqual:field[@"to"]];
+        if (!unchanged) form->_editMask |= 1u << rows.count;
         NSString *shown = now.length ? now : @"(empty)";
         if (field[@"from"] && ![now isEqual:field[@"from"]])
             shown = [NSString stringWithFormat:@"%@\nYou said “%@”",shown,field[@"from"]];
-        [rows addObject:@[display,shown,field[@"to"]]];
+        [rows addObject:@[display,shown,unchanged ? @"Already so" : field[@"to"]]];
         [frames addObject:[NSValue valueWithRect:bounds(element)]];
         [bound addObject:element];
         [originals addObject:now];
@@ -208,7 +209,12 @@ static BOOL selected(id field, NSString *old) {
     form->_labels = [labels copy];
     form->_originals = [originals copy];
     form->_rows = [rows copy];
+    [form skipMatching];
     return live() && [form currentAfter:0] ? form : nil;
+}
+
+- (void)skipMatching {
+    while (_next < _bound.count && !(_editMask & (1u << _next))) _next++;
 }
 
 - (BOOL)verify:(NSUInteger)completed checking:(NSUInteger)count {
@@ -232,7 +238,7 @@ static BOOL selected(id field, NSString *old) {
 
 
 - (RVEntry)enter:(NSUInteger)index using:(RVControl *)control point:(void (^)(CGRect))point live:(BOOL (^)(void))live {
-    if (!live || index >= _bound.count || index != _attempts || !live()) {
+    if (!live || index >= _bound.count || index != _next || !live()) {
         fprintf(stderr,"[richvision] field %lu inactive before check\n",index);
         return RVNotEntered;
     }
@@ -270,7 +276,8 @@ static BOOL selected(id field, NSString *old) {
     CGRect rect = bounds(field);
     if (!CGRectContainsRect(_target.region,rect) || CGRectIsEmpty(rect)) return RVNotEntered;
     point(rect);
-    _attempts++;
+    _next++;
+    [self skipMatching];
     if (![control replaceSelection:value process:_target.pid verified:^BOOL {
         return [self currentAfter:index] && live() && CGRectEqualToRect(bounds(field),rect) &&
             [attr(field,kAXFocusedAttribute) isEqual:@YES] &&
@@ -291,8 +298,9 @@ static BOOL selected(id field, NSString *old) {
             if (![self verify:index+1 checking:index+1] || !live()) return RVUnconfirmed;
             for (NSUInteger i=index+1;i<_bound.count;i++)
                 if (!editable(_bound[i],_labels[i],_target) ||
+                    !CGRectEqualToRect(bounds(_bound[i]),[_frames[i] rectValue]) ||
                     ![attr(_bound[i],kAXValueAttribute) isEqual:_originals[i]]) return RVConflict;
-            if (index+1 < _bound.count && live()) [control verifiedField];
+            if (_next < _bound.count && live()) [control verifiedField];
             return RVEntered;
         }
         if (![seen isEqual:old] || ![attr(field,kAXFocusedAttribute) isEqual:@YES]) break;

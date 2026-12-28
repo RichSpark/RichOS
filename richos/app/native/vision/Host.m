@@ -275,27 +275,27 @@ bool rv_create(void *ctx, const char *turn, const char *contents, RVLive live, v
 
 // Only the proposed changes in the current conversation can reach here.
 // No screenshot, hover, form submission or arbitrary typing.
-bool rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller) {
+int rv_form_select(void *ctx, const char *proposal, RVLive live, void *caller) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
         BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
-        if (!proposal || !check()) return false;
+        if (!proposal || !check()) return -1;
         NSDictionary *edit = [NSJSONSerialization JSONObjectWithData:
             [NSData dataWithBytes:proposal length:strlen(proposal)] options:0 error:nil];
-        if (!edit) return false;
+        if (!edit) return -1;
         NSInteger response = [job.panel ask:@"Choose the record" text:
             @"Bring Safari or Chrome forward. Drag around the fields and their heading if there is one. RichOS checks the fields on this Mac. No picture is taken."
             preview:nil buttons:@[@"Select area",@"Cancel"] while:check];
-        if (response != 1 || ![job.panel selectArea:check]) return false;
+        if (response != 1 || ![job.panel selectArea:check]) return -1;
         [job.panel progress:@"Checking the selected fields" text:@"Only on this Mac · Esc to interrupt"];
         job.target = [RVSelection bind:job.panel.region owner:job.panel.pid live:job.control];
         if (!job.target || !check()) {
             fprintf(stderr,"[richvision] form window unavailable before review\n");
-            return false;
+            return -1;
         }
         job.form = [RVForm bind:job.target proposal:edit panel:job.panel live:check];
-        if (!job.form || !check()) return false;
-        return check();
+        if (!job.form || !check()) return -1;
+        return (int)job.form.editMask;
     }
 }
 
@@ -303,10 +303,11 @@ int rv_form_review(void *ctx, RVLive live, void *caller) {
     @autoreleasepool {
         RVWork *job = (__bridge RVWork *)ctx;
         BOOL (^check)(void) = ^BOOL { return job.control.live && live(caller); };
-        if (!job.form || !check()) return -1;
+        int count = __builtin_popcount(job.form.editMask);
+        if (!count || !check()) return -1;
         RVCard *card = job.panel.content;
-        card.kicker = job.form.rows.count==1 ? @"will change one field" :
-            [NSString stringWithFormat:@"will change %lu fields",job.form.rows.count];
+        card.kicker = count==1 ? @"will change one field" :
+            [NSString stringWithFormat:@"will change %d fields",count];
         NSMutableArray *rows = [@[@[@"Company",card.company],@[@"Where",source(job)]] mutableCopy];
         if (job.form.recordRow) [rows addObject:@[@"Record",job.form.recordRow]];
         [rows addObject:@[@"Goes to",@"This website · no picture shared"]];

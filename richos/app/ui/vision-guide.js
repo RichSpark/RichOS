@@ -466,15 +466,16 @@
     }
     if (form) {
       const box = card(result, read.kept ? "rv-quiet" : "rv-done", read.kept ? "kept as a draft here" : "checked the form");
-      node(box, "rv-lead", "p", read.kept ? "Kept here. Nothing was typed into the form." : "I checked each change on the page.");
+      node(box, "rv-lead", "p", read.kept ? "Kept here. Nothing was typed into the form." :
+        read.edits.length ? "I checked each change on the page." : "All the requested values already match.");
       const table = node(box, "rv-fields", "table");
       const tr = node(table, "", "tr");
       for (const h of ["Field",read.kept ? "Draft" : "Is now","State"]) node(tr,"","th",h);
-      for (const field of read.form.fields) {
+      for (const [index, field] of read.form.fields.entries()) {
         const row = node(table, "", "tr");
         node(row,"","th",field.name);
         node(row,"","td",field.to);
-        node(row,"","td",read.kept ? "Draft only" : "Read back from the form");
+        node(row,"","td",read.kept ? "Draft only" : read.edits.includes(index) ? "Read back from the form" : "Already so");
       }
       node(box, "rv-foot", "p", read.kept ? "Only in RichOS" + (read.form.record ? " · " + read.form.record : "") : read.detail);
       return;

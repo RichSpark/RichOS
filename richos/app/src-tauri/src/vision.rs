@@ -23,7 +23,7 @@ extern "C" {
         icon: *const u8,
         len: usize,
     ) -> Handle;
-    fn rv_form_select(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> bool;
+    fn rv_form_select(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> i32;
     fn rv_form_review(job: Handle, check: Check, data: Handle) -> i32;
     fn rv_enter_field(job: Handle, index: u32, check: Check, data: Handle) -> i32;
     fn rv_stop() -> bool;
@@ -67,6 +67,14 @@ fn checked<T>(live: &dyn Fn() -> bool, call: impl FnOnce(Check, Handle) -> T) ->
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(current)).unwrap_or(false)
     }
     call(check, std::ptr::from_ref(&live).cast_mut().cast())
+}
+
+// Only a bit per row leaves the native review, never the old values.
+// Preserve the original row number for entry and the receipt. The job
+// counts only possible side effects, including after an interruption.
+fn edited_rows(mask: i32, count: usize) -> Option<Vec<usize>> {
+    (mask >= 0 && mask >> count == 0)
+        .then(|| (0..count).filter(|i| mask & (1 << i) != 0).collect())
 }
 
 fn take<T: serde::de::DeserializeOwned>(p: *mut c_char) -> Option<T> {
@@ -201,17 +209,22 @@ fn run(
             (unsafe { rv_live(native.0) })
                 && state.reader.snapshot().active_binding() == Some(&binding)
         };
-        if !checked(&selecting, |c, p| unsafe {
+        let mask = checked(&selecting, |c, p| unsafe {
             rv_form_select(native.0, encoded.as_ptr(), c, p)
-        }) {
+        });
+        let Some(edits) = edited_rows(mask, proposal.count()) else {
             return Err("Nothing entered. Select the labeled text fields for one record. I can’t set menus or checkboxes yet.".into());
+        };
+        let total = edits.len();
+        if total == 0 {
+            return Ok(json!({"form":proposal,"edits":edits,"detail":"Nothing entered."}));
         }
         let mut job = Job::register_form(
             &root,
             state.reader.snapshot().ledger(),
             &binding,
             turn,
-            proposal.count(),
+            total,
         )
         .map_err(|e| e.0)?;
         let mut apply = || -> Result<Option<String>, String> {
@@ -232,30 +245,25 @@ fn run(
                 2 => return Err("Send the corrected request. I haven’t entered anything.".into()),
                 _ => return Err("I haven’t entered anything.".into()),
             }
-            for index in 0..proposal.count() {
+            for (index, &row) in edits.iter().enumerate() {
                 if !current(&job) {
                     return Err(if index == 0 {
                         "Stopped before editing.".into()
                     } else {
-                        format!(
-                            "Stopped after verifying {index} of {} changes.",
-                            proposal.count()
-                        )
+                        format!("Stopped after verifying {index} of {total} changes.")
                     });
                 }
                 job.before_field(state.reader.snapshot().ledger(), index)
                     .map_err(|e| e.0)?;
                 let verified = checked(&|| current(&job), |c, p| unsafe {
-                    rv_enter_field(native.0, index as u32, c, p)
+                    rv_enter_field(native.0, row as u32, c, p)
                 });
-                // Only the count and user-provided label leave the native review.
-                let total = proposal.count();
                 match verified {
                     1 => {}
                     2 => return Err(format!("I verified {} of {total} changes. A later field changed on the page, so I stopped.", index+1)),
                     0 if index==0 => return Err("I stopped before editing. Check the record before trying again.".into()),
-                    0 => return Err(format!("I verified {index} of {total} changes. I stopped before editing “{}”.",proposal.label(index))),
-                    _ => return Err(format!("I verified {index} of {total} changes. Check “{}” before continuing.",proposal.label(index))),
+                    0 => return Err(format!("I verified {index} of {total} changes. I stopped before editing “{}”.",proposal.label(row))),
+                    _ => return Err(format!("I verified {index} of {total} changes. Check “{}” before continuing.",proposal.label(row))),
                 }
             }
             Ok(None)
@@ -274,7 +282,7 @@ fn run(
         }
         return job
             .form_complete(state.reader.snapshot().ledger())
-            .map(|detail| json!({"form":proposal,"kept":false,"detail":detail}))
+            .map(|detail| json!({"form":proposal,"kept":false,"edits":edits,"detail":detail}))
             .map_err(|e| e.0);
     }
     match unsafe { rv_destination(native.0) } {
@@ -500,6 +508,15 @@ mod tests {
             live.set(false);
             assert!(!check(context));
         });
+    }
+
+    #[test]
+    fn only_changed_rows_may_receive_input() {
+        assert_eq!(edited_rows(-1, 3), None);
+        assert_eq!(edited_rows(8, 3), None);
+        assert_eq!(edited_rows(0, 3), Some(vec![]));
+        assert_eq!(edited_rows(0b101010, 6), Some(vec![1, 3, 5]));
+        assert_eq!(edited_rows(0b010, 3), Some(vec![1]));
     }
 
     #[test]
