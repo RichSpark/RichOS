@@ -18,6 +18,7 @@ use std::{
 
 const INSTRUCTIONS: &str = include_str!("../../../../engine/app/vision.md");
 const UNAVAILABLE: &str = "I couldn’t check that chart. Nothing was changed.";
+const DISCONNECTED: &str = "The chart connection closed. Nothing was changed.";
 const UNCLEAR: &str =
     "I couldn’t identify a single data point. Try a crop with the title and labels visible.";
 
@@ -133,6 +134,7 @@ impl Proposal {
         png_base64: &str,
         size: (u32, u32),
         canceled: impl Fn() -> bool,
+        fresh: impl FnOnce() -> Result<Self, &'static str>,
     ) -> Result<Point, &'static str> {
         if task.trim().is_empty() || task.len() > 4096 {
             return Err(UNAVAILABLE);
@@ -141,9 +143,21 @@ impl Proposal {
         let data = json!({"request":task,"width":width,"height":height});
         let start = Instant::now();
         let id = self.1;
-        let result = self
-            .image(png_base64, size, data, canceled)
-            .and_then(|raw| point(&raw, width, height));
+        let deadline = start + Duration::from_secs(20);
+        let look = |process: Self| {
+            process
+                .image(png_base64, size, data.clone(), deadline, &canceled)
+                .and_then(|raw| point(&raw, width, height))
+        };
+        // Retry only location. Keep the same authorized bytes, recipient
+        // and deadline. The independent tooltip reader never sees either
+        // location request. A provider or policy failure stops here.
+        let mut result = look(self);
+        if matches!(result, Err(UNCLEAR | DISCONNECTED)) && !canceled() && Instant::now() < deadline
+        {
+            visual_timing(id, "second look at selection", start.elapsed());
+            result = fresh().and_then(look);
+        }
         visual_timing(
             id,
             if result.is_ok() {
@@ -184,7 +198,7 @@ impl Proposal {
         let data = json!({"pointer":{"x":point.x,"y":point.y},"width":size.0,"height":size.1});
         let start = Instant::now();
         let id = self.1;
-        let answer = self.image(png, size, data, &canceled);
+        let answer = self.image(png, size, data, start + Duration::from_secs(20), &canceled);
         let reading = if canceled() {
             Err("reader stopped")
         } else {
@@ -205,6 +219,7 @@ impl Proposal {
         png_base64: &str,
         size: (u32, u32),
         data: Value,
+        deadline: Instant,
         canceled: impl Fn() -> bool,
     ) -> Result<String, &'static str> {
         if canceled()
@@ -215,20 +230,21 @@ impl Proposal {
         {
             return Err(UNAVAILABLE);
         }
-        let started = Instant::now();
         let mut live = self.0;
         let request = json!({"type":"user","message":{"role":"user","content":[
             {"type":"image","source":{"type":"base64","media_type":"image/png","data":png_base64}},
             {"type":"text","text":data.to_string()}
         ]}});
-        let result = live.exchange(
-            request.to_string(),
-            started + Duration::from_secs(20),
-            &canceled,
-            response,
-        );
+        let result = live.exchange(request.to_string(), deadline, &canceled, response);
         match result {
             Ok(raw) if live.verified_empty_tools && !canceled() => Ok(raw),
+            Err(reason)
+                if reason == "Classifier disconnected"
+                    && live.verified_empty_tools
+                    && !canceled() =>
+            {
+                Err(DISCONNECTED)
+            }
             _ => Err(UNAVAILABLE),
         }
     }
@@ -275,6 +291,31 @@ mod tests {
     }
 
     #[test]
+    fn one_fresh_location_read_of_the_same_crop_after_an_unclear_answer() {
+        let body = r#"
+request=sys.stdin.readline()
+first=os.path.join(os.path.dirname(sys.argv[0]),'selection')
+if os.path.exists(first):
+    with open(first) as f: assert f.read()==request
+    text=json.dumps(dict(x=45,y=55,multiple=False,title='Sales',legend='',period='Q4'))
+else:
+    with open(first,'w') as f: f.write(request)
+    text='{}'
+print(json.dumps(dict(type='system',subtype='init',tools=[],mcp_servers=[])),flush=True)
+print(json.dumps(dict(type='assistant',message=dict(model='claude-sonnet-5-6',content=[dict(type='text',text=text)]))),flush=True)
+print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False,result=text)),flush=True)
+"#;
+        let (root, bin, profile, _) = crate::request_classifier::tests::fixture(body);
+        let fresh = || Proposal::prepare(&bin, &profile);
+        let read = fresh()
+            .unwrap()
+            .locate("Read Q4", "png", (80, 100), || false, fresh)
+            .unwrap();
+        assert_eq!((read.x, read.y), (45, 55));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn single_image_exchange_requires_empty_tools_and_no_servers() {
         for (tools, servers, chosen, actual, success) in [
             ("[]", "[]", "fable", "claude-sonnet-5-6", true),
@@ -310,6 +351,7 @@ print(json.dumps(dict(type='result',subtype='success',num_turns=1,is_error=False
                     &"a".repeat(80000),
                     (800, 440),
                     || stop,
+                    || panic!("No retry after success, Stop or a provider check failure"),
                 )
             };
             assert_eq!(run(true), Err(UNAVAILABLE));

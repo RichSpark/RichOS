@@ -344,9 +344,13 @@ fn run(
     let work = || -> Result<Value, String> {
         let job = Job::register(&root, state.reader.snapshot().ledger(), &binding, turn)
             .map_err(|e| e.0)?;
-        let point = provider.locate(task, &crop.png, (crop.width, crop.height), || {
-            !current() || !job.live(state.reader.snapshot().ledger())
-        });
+        let point = provider.locate(
+            task,
+            &crop.png,
+            (crop.width, crop.height),
+            || !current() || !job.live(state.reader.snapshot().ledger()),
+            || Proposal::prepare(&bin, &profile),
+        );
         let point = match point {
             Ok(p) => p,
             Err(e) => {
