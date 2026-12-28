@@ -100,6 +100,34 @@ static NSArray *labels(id root, CGRect region, double scale) {
     return out;
 }
 
+// Verify the actual destination separately from the small list of hints
+// sent with the picture. An inbox row or a subject label is not a recipient.
+// Frontmost sheets and newly added compose controls usually come last.
+static id destination(id window, CGRect region, NSString *target) {
+    NSMutableArray *stack=[NSMutableArray arrayWithObject:window];
+    double end=NSProcessInfo.processInfo.systemUptime+1.;
+    for (int i=0;stack.count && i<1500 && NSProcessInfo.processInfo.systemUptime<end;i++) {
+        id item=stack.lastObject;
+        [stack removeLastObject];
+        NSString *role=attr(item,kAXRoleAttribute);
+        if (!role || [role isEqual:@"AXToolbar"] || [role isEqual:@"AXMenuBar"]) continue;
+        CGRect frame=frameOf(item);
+        if (!CGRectIsEmpty(frame) && !CGRectIntersectsRect(region,frame)) continue;
+        if (secure(item)) return nil;
+        if ([@[@"AXTextField",@"AXComboBox",@"AXTokenField",@"AXToken"] containsObject:role] &&
+            !CGRectIsEmpty(frame) && CGRectContainsRect(region,frame)) {
+            id value=attr(item,kAXValueAttribute);
+            if (![value isKindOfClass:NSString.class] || ![value length]) value=attr(item,kAXTitleAttribute);
+            if ([value isEqual:target]) return item;
+        }
+        for (id child in attr(item,kAXChildrenAttribute)) {
+            if (stack.count>=1500) break;
+            [stack addObject:child];
+        }
+    }
+    return nil;
+}
+
 @implementation RVComputer {
     NSDictionary<NSString *, NSURL *> *_apps;
     NSSet<NSNumber *> *_visible;
@@ -119,6 +147,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
     pid_t _effectApp;
     NSString *_kind;
     NSBitmapImageRep *_image;
+    BOOL _covered;
 }
 
 - (void)dealloc {
@@ -392,6 +421,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
     pid_t pid=0;
     error=AXUIElementGetPid(hit,&pid);
     CFRelease(hit);
+    if (!error && pid==getpid()) _covered=YES;
     if (error || pid!=_owner.processIdentifier) return NO;
     *result=p;
     return YES;
@@ -482,6 +512,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
 - (NSArray *)refresh:(BOOL (^)(void))current {
     if (!current()) return nil;
     NSArray *result=[self observe:current];
+    if (!result && current()) result=note(@"No usable picture. Look again.");
     if (result.count==1 && result[0][@"text"]) {
         NSString *reason=result[0][@"text"];
         return note([NSString stringWithFormat:@"%@ Frame %lu. Only switch apps or look again.",reason,(unsigned long)++_frame]);
@@ -489,17 +520,24 @@ static NSArray *labels(id root, CGRect region, double scale) {
     return result;
 }
 
-- (NSArray *)changed:(BOOL (^)(void))current {
+- (NSArray *)refused:(NSString *)reason current:(BOOL (^)(void))current {
     NSArray *view=[self refresh:current];
     if ([view.firstObject[@"sign_in"] boolValue]) return view;
-    return view ? [note(@"No input sent. The old target changed or is covered. Use this fresh view.") arrayByAddingObjectsFromArray:view] : nil;
+    return view ? [note(reason) arrayByAddingObjectsFromArray:view] : nil;
+}
+
+- (NSArray *)changed:(BOOL (^)(void))current {
+    return [self refused:_covered ? @"No input sent. RichVision’s bar covers that target. Scroll or use an ordinary navigation shortcut." :
+        @"No input sent. The old target changed or is covered. Use this fresh view." current:current];
 }
 
 - (NSArray *)step:(NSDictionary *)step panel:(RVPanel *)panel task:(NSString *)task current:(BOOL (^)(void))current {
+    _covered=NO;
     NSString *action=step[@"action"], *text=step[@"text"];
     if ([action isEqual:@"begin"]) {
         if (![self approve:step panel:panel task:task current:current]) return nil;
-        if (![self open:[step[@"apps"] firstObject] current:current]) return nil;
+        if (![self open:[step[@"apps"] firstObject] current:current])
+            return [self refused:@"The app did not open. Check the current view or open another approved app." current:current];
         usleep(400000);
     } else if ([action isEqual:@"screenshot"]) {
         // A fresh action result is the normal next view. If an app is
@@ -555,13 +593,14 @@ static NSArray *labels(id root, CGRect region, double scale) {
                     // For a batch, later drafts will not have a new preview.
                     // Match a visible destination, never just a Send button or a
                     // claim from the model. A missing destination stops the batch.
+                    id field=nil;
+                    NSString *target=effects.firstObject[@"target"];
                     if (effects.count>1 || _remaining.count) {
-                        NSString *target=effects.firstObject[@"target"];
-                        BOOL found=NO;
-                        for (NSArray *label in before) {
-                            if ([label.lastObject isEqual:target] && ![label[0] isEqual:@"AXButton"]) { found=YES; break; }
+                        field=destination(_window,_region,target);
+                        if (!field) {
+                            _remaining=nil;
+                            return [self refused:@"No click. Show the actual destination field. Use its exact visible address or contact name for a new review. Never repeat a sent item." current:current];
                         }
-                        if (!found) return nil;
                     }
                     if (!_remaining.count) {
                         if (![self confirm:effects kind:step[@"kind"] panel:panel current:current]) return nil;
@@ -569,25 +608,32 @@ static NSArray *labels(id root, CGRect region, double scale) {
                         _effectApp=_owner.processIdentifier;
                         _remaining=effects.mutableCopy;
                     }
-                    if (_effectApp!=_owner.processIdentifier || ![_kind isEqual:step[@"kind"]] || ![_remaining isEqual:effects]) return nil;
+                    if (_effectApp!=_owner.processIdentifier || ![_kind isEqual:step[@"kind"]] || ![_remaining isEqual:effects]) {
+                        _remaining=nil;
+                        return [self refused:@"No click. The approved list changed. Verify the remaining items before a new review." current:current];
+                    }
                     if (![self sameWindow] || ![before isEqual:labels(_window,_region,_scale)] ||
+                        (field && ![field isEqual:destination(_window,_region,target)]) ||
                         ![self point:step[@"coordinate"] image:[self capture] result:&point]) {
                         _image=nil;
                         _remaining=nil;
-                        return note(@"The view changed during approval. Nothing clicked. Report the change.");
+                        return [self refused:@"The view changed during approval. Nothing clicked. Report the change." current:current];
                     }
                     [_remaining removeObjectAtIndex:0];
                     action=@"left_click";
                 }
                 int dy=55*[step[@"scroll_amount"] intValue]*([step[@"scroll_direction"] isEqual:@"down"] ? -1 : 1);
-                if (!current() || ![self sameWindow]) return nil;
+                if (!current()) return nil;
+                if (![self sameWindow]) { _remaining=nil; return [self changed:current]; }
                 ok=[_control pointer:action from:start to:point scroll:dy current:^BOOL{
                     return current() && self->_owner.active;
                 }];
             }
             _image=nil;
-            if (!ok && [step[@"action"] isEqual:@"confirm_click"]) return nil;
-            if (!ok) return note(@"Input refused or incomplete. Check a screenshot before deciding another way. Never repeat an uncertain change.");
+            if (!ok) {
+                _remaining=nil;
+                return [self refused:@"Input refused or incomplete. Verify the destination. Never repeat an uncertain change." current:current];
+            }
         }
         usleep([action isEqual:@"open"] ? 450000 : 160000);
     }

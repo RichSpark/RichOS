@@ -55,7 +55,7 @@ pub fn tools() -> Value {
     );
     add(
         "confirm_click",
-        "For a requested consequential action. For email choose mail and give the actual recipient, subject and message. List all remaining effects for this job in order, one object per action. target must be the exact destination as shown in a visible control (for email the address by itself). details describes the action, item, amount or actual message. Verify that the visible button and destination match the first effect. One approval covers this list. Each call clicks only the first target. For the next target pass the same list without its first entry. Never retry a possible effect.",
+        "For a requested consequential action. For email choose mail and give the actual recipient, subject and message. List all remaining effects for this job in order, one object per action. target must be the exact destination as shown in a visible control (for email the address by itself or the exact displayed contact name if the address is hidden). details describes the action, item, amount or actual message. Verify that the visible button and destination match the first effect. One approval covers this list. Each call clicks only the first target. For the next target pass the same list without its first entry. Never retry a possible effect.",
         json!({"coordinate":point,"kind":{"type":"string","enum":["mail","send","buy","pay","delete","other"]},"effects":{"type":"array","minItems":1,"maxItems":20,"uniqueItems":true,"items":{"type":"object","required":["target","details"],"additionalProperties":false,"properties":{"target":{"type":"string","minLength":1,"maxLength":180},"details":{"type":"string","minLength":1,"maxLength":1000}}}}}),
         true,
     );
