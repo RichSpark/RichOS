@@ -5,13 +5,14 @@ Run by run-walk.py, which holds one guest for this run only and removes it, once
 once with the build before:
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
-      computer-card-walk.py --out DIR --expect-sha SHA [--steps open,ask,used,new,ask-new]
+      computer-card-walk.py --out DIR --expect-sha SHA [--steps open,ask,used,new,ask-new,paste]
 
   open     the first message after a start, in the chat RichOS opened: the note job
   ask      an ordinary question in the chat a job ran in
   used     a second job in that chat: the last-line job
   new      the note job in a new chat, with the app in use
   ask-new  an ordinary question in a new chat
+  paste    RichOS opened again, its home screen left, the note job pasted into the box and sent at once
 
 The note job reads the public python.org releases page in Safari and writes a note in TextEdit. The
 last-line job adds one line to the open TextEdit document. Both end on this guest: nothing is sent to
@@ -50,7 +51,7 @@ stu = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(stu)
 StepFailed = stu.StepFailed
 
-STEPS = ['open', 'ask', 'used', 'new', 'ask-new']
+STEPS = ['open', 'ask', 'used', 'new', 'ask-new', 'paste']
 PAGE = 'https://www.python.org/downloads/macos/'
 NOTE = ("From the Python Mac releases page open in Safari, draft IT a short note in the open TextEdit document comparing the two "
         "most recent stable Python branches with each one's latest version, release date, minimum macOS, installer size and "
@@ -165,12 +166,30 @@ class CardWalk(stu.StuReminderWalk):
             # Claude Code has asked once, and RichOS prepares nothing ahead for an account it cannot name.
             guest(self.vm, 'cd %s && HOME=%s CLAUDE_CONFIG_DIR=%s /Users/admin/.local/bin/claude -p --model haiku --no-session-persistence "Say ok." </dev/null' % (
                 shlex.quote(self.tools), shlex.quote(self.home), shlex.quote(self.home + '/.claude')), 120)
+        self.start()
+        print(self.after_relaunch(), flush=True)
+        self.wait_for('Message to Rich', role='AXTextArea')
+
+    def start(self):
         up = relaunch(self.vm, environment={'RICHOS_HOP_TRACE': '1'})
         self.pid = up['pid']
         guest(self.vm, 'cd %s && nohup /usr/bin/python3 -c %s %s app.log >/dev/null 2>&1 </dev/null &' % (
             shlex.quote(self.tools), shlex.quote(STAMP), shlex.quote(up['log'])))
-        print(self.after_relaunch(), flush=True)
-        self.wait_for('Message to Rich', role='AXTextArea')
+
+    def at_home(self):
+        """RichOS opened again and standing on its home screen, the pages of the job already open."""
+        self.start()
+        time.sleep(12)
+        self.shot('paste-home.png')
+
+    def leave_home(self):
+        stu.command_walk.command([HERE / 'ax.sh', self.vm, '--key', '36'])
+        for _ in range(20):  # the box takes the text as soon as it is there
+            try:
+                return self.type_into(NOTE, '--role', 'AXTextArea', '--title', 'Message to Rich')
+            except StepFailed:
+                time.sleep(.2)
+        raise StepFailed('NOT TESTED: the message box did not appear')
 
     def clock_tool(self):
         tool = self.out / 'send-clock'
@@ -226,9 +245,12 @@ class CardWalk(stu.StuReminderWalk):
         time.sleep(1)
         return True
 
-    def send_text(self, text, card):
-        self.type_into(text, '--role', 'AXTextArea', '--title', 'Message to Rich')
-        time.sleep(self.a.writing)
+    def send_text(self, text, card, paste=False):
+        if paste:
+            self.leave_home()
+        else:
+            self.type_into(text, '--role', 'AXTextArea', '--title', 'Message to Rich')
+            time.sleep(self.a.writing)
         done = subprocess.run([str(HERE / 'guest.sh'), self.vm, shlex.quote(self.tools + '/send-clock') + ' %d 500 %d' % (self.pid, 90 if card else 0)],
                               capture_output=True, text=True, timeout=150)
         said = [json.loads(l) for l in done.stdout.splitlines() if l.startswith('{')]
@@ -241,7 +263,7 @@ class CardWalk(stu.StuReminderWalk):
         row = {'step': step, 'chat': self.chat(text), **times(sent, panel, self.ledger(), records, self.log(), text, job)}
         self.rows.append(row)
         (self.out / 'rows.json').write_text(json.dumps(self.rows, indent=1) + '\n')
-        (self.out / (step + '-records.json')).write_text(json.dumps(records) + '\n')
+        (self.out / ('%s-%d-records.json' % (step, len(self.rows)))).write_text(json.dumps(records) + '\n')
         return row
 
     def chat(self, text):
@@ -260,10 +282,13 @@ class CardWalk(stu.StuReminderWalk):
         time.sleep(1)
 
     def job(self, step, note):
+        paste = step == 'paste'
+        if paste:
+            self.at_home()
         self.document('' if note else KEPT)
         text = NOTE if note else LINE
         before, began = self.receipts(), time.monotonic()
-        sent, panel = self.send_text(text, True)
+        sent, panel = self.send_text(text, True, paste)
         if panel is None:
             self.shot(step + '-no-card.png')
             self.measured(step, sent, panel, text, True)
@@ -331,7 +356,7 @@ def main():
             row = walk.ask(step) if step.startswith('ask') else walk.job(step, step != 'used')
             print(json.dumps(row), flush=True)
             chats.append(row['chat'])
-            if step in ('new', 'ask-new') and row['chat'] in chats[:-1]:
+            if step in ('new', 'ask-new', 'paste') and row['chat'] in chats[:-1]:
                 bad.append(step + ': the message went into an old chat')
             if step.startswith('ask') and row.get('first_word') is None:
                 bad.append(step + ': not answered')
