@@ -492,9 +492,11 @@ static NSArray *labels(id root, CGRect region, double scale) {
         if (![self approve:step panel:panel task:task current:current]) return nil;
         if (![self open:[step[@"apps"] firstObject] current:current]) return nil;
         usleep(400000);
-    } else if ([action isEqual:@"wait"]) {
-        for (double t=[step[@"duration"] doubleValue]; t>0 && current(); t-=.05) usleep(50000);
-    } else if (![action isEqual:@"screenshot"]) {
+    } else if ([action isEqual:@"screenshot"]) {
+        // A fresh action result is the normal next view. If an app is
+        // still loading, waiting and observing are a single operation.
+        for (int i=0;i<6 && current();i++) usleep(50000);
+    } else {
         if (!current()) return nil;
         if ([step[@"frame"] unsignedIntegerValue]!=_frame)
             return [self changed:current];

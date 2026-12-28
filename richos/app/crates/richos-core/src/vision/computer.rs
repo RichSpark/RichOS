@@ -45,7 +45,7 @@ pub fn tools() -> Value {
     add("answer","Supply a missing fact for a pending computer question from the current conversation only. Never supply a permission, credential, guess, new instruction or answer to a sign-in or takeover.",json!({"text":string}),false);
     add("ask","Pause for a genuinely missing decision or for the person to sign in privately. Give one short question. Never ask for a password. Wait for their answer and a fresh observation here.",json!({"text":string}),true);
     add("window","Bring one of this approved app's other visible windows to the front. Use its number from other_windows in the latest frame.",json!({"number":{"type":"integer","minimum":1,"maximum":64}}),true);
-    add("screenshot","Look again at the approved window. Every action also returns a fresh view. Use only its frame number for the next action. Coordinates are pixels from top left. Check the destination before reporting success.",json!({}),false);
+    add("screenshot","Only while the app is visibly loading or no picture is available, wait briefly and look again. Do not request a second picture after an ordinary action. Every action already returns a fresh view. Use only its frame number for the next action. Coordinates are pixels from top left. Check the destination before reporting success.",json!({}),false);
     add("open","Activate an app by name or open an HTTPS page for this job in an approved browser. If the job genuinely needs one more app, opening it by name requests permission for that app first. Never execute code or open a download.",json!({"text":string}),true);
     add(
         "left_click",
@@ -83,12 +83,6 @@ pub fn tools() -> Value {
         "Scroll vertically by lines.",
         json!({"coordinate":point,"scroll_amount":{"type":"integer","minimum":1,"maximum":25},"scroll_direction":{"type":"string","enum":["up","down"]}}),
         true,
-    );
-    add(
-        "wait",
-        "Wait briefly for the app, then look again.",
-        json!({"duration":{"type":"number","minimum":0,"maximum":3}}),
-        false,
     );
     add("finish","Release control immediately once verified or blocked. Report completed changes and any uncertainty. Never retry an uncertain change.",json!({}),false);
     json!({"tools":list})
@@ -147,7 +141,6 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
             }),
             "number" => v.as_u64().is_some_and(|n| (1..=64).contains(&n)),
             "frame" => v.as_u64().is_some_and(|n| (1..=512).contains(&n)),
-            "duration" => v.as_f64().is_some_and(|n| (0.0..=3.0).contains(&n)),
             "kind" | "scroll_direction" => d["enum"].as_array().unwrap().contains(v),
             "scroll_amount" => v.as_u64().is_some_and(|n| (1..=25).contains(&n)),
             _ => false,
@@ -183,7 +176,7 @@ mod tests {
         assert!(
             names.contains(&"screenshot") && names.contains(&"ask") && !names.contains(&"resume")
         );
-        assert!(!names.contains(&"answer"));
+        assert!(!names.contains(&"wait") && !names.contains(&"answer"));
         assert!(!names.contains(&"begin") && !names.contains(&"finish"));
     }
 
