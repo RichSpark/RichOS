@@ -81,6 +81,12 @@ before the previous build is opened as a user has it, and its answers are forgot
             again: no question by itself, and RichScribe turned on: macOS must name RichOS
 What the previous build asked when it was opened with that device is recorded in `install`.
 
+--film SECONDS asks one thing: does the restart notice's ring turn until RichOS is gone? The screen is filmed from the
+start of the notice into film.mov (no sound; ../qa/ring-turns.py reads it), the updating build's own timings of its
+quit are in update-timing.log, and the walk ends with `download`. --slow-quit-ms N holds a DEBUG build's quit on its main
+thread that long. A branch-bundle.sh build is offered a published nightly when it is built as an older version, for
+example with TAURI_CONFIG='{"version":"1.3.99"}' in its environment.
+
 --short runs without the video calls nobody named. Such a run says nothing about RichMeet: the report says
 "short", its richmeet step is NOT CHECKED, and it exits 3 where a whole run exits 0.
 
@@ -311,7 +317,7 @@ class NightlyUpdateWalk(engine_update.EngineUpdateWalk):
         self.thread, self.new = None, False  # the conversation the next ask is meant for, or a new one
         self.r = update_relaunch.Walk(argparse.Namespace(
             vm=a.vm, out=a.out, expect_sha=a.from_sha, endpoint='', expect_version=a.update_version,
-            within=a.within, close_settings=False))
+            within=a.within, close_settings=False, film=a.film))
         self.up = in_place.Walk(argparse.Namespace(
             vm=a.vm, out=a.out, suite='restore', update=a.candidate / ARCHIVE, signature=a.candidate / SIGNATURE,
             update_version=a.update_version, hold_archive=bool(a.richmeet_call)))
@@ -458,7 +464,7 @@ done
     def open_app(self):
         # A blank RICHOS_ENGINE_DIR is unset to the app: the installed engine is the user's own.
         started = relaunch(self.vm, self.r.dest, {'RICHOS_UPDATE_ENDPOINT': self.up.endpoint_base + '/latest.json',
-                                                  'RICHOS_ENGINE_DIR': ''})
+                                                  'RICHOS_ENGINE_DIR': '', **update_relaunch.slow_quit(self.a)})
         self.r.facts.update({'log': started['log'], 'pid_before': started['pid']})
 
     def install(self):
@@ -872,6 +878,8 @@ def main():
     p.add_argument('--files', choices=('read', 'command', 'way-out'), help='files sent in the previous build, looked at after the update, see above')
     p.add_argument('--offer-only', metavar='VERSION', help="the candidate's own archive offered to itself as VERSION after a command, see above")
     p.add_argument('--microphone', action='store_true', help="macOS's microphone question before and after the update, see above")
+    p.add_argument('--film', type=int, metavar='SECONDS', help='film the restart notice and end there, see above')
+    p.add_argument('--slow-quit-ms', type=int, help="hold a debug build's quit on its main thread this long, see above")
     p.add_argument('--short', action='store_true',
                    help='leave out the video calls nobody named: RichMeet is then NOT CHECKED and a good run exits 3')
     p.add_argument('--within', type=float, default=900)
@@ -891,6 +899,8 @@ def main():
         if not a.built['build_commit'].startswith(a.from_sha):
             p.error('--offer-only is for the candidate itself: --from-sha must be its build commit ' + a.built['build_commit'])
         a.update_version, a.files, a.short = a.offer_only, 'command', True
+    if a.film:
+        a.short = True
     if a.from_sha256 == a.next_sha256:
         print('both builds carry the same engine: the engine step only shows that it is still the installed one', flush=True)
     ask_for_calls(a)
@@ -899,7 +909,7 @@ def main():
     ok = True
     richmeet_end.stoppable(a.vm)
     try:
-        for step in STEPS[:STEPS.index('ready') + 1] if a.offer_only else [s for s in STEPS if s not in ('microphone', 'call_now', 'call_kept', 'cards') or getattr(a, s if s != 'cards' else 'files')]:
+        for step in STEPS[:STEPS.index('ready') + 1] if a.offer_only else STEPS[:STEPS.index('download') + 1] if a.film else [s for s in STEPS if s not in ('microphone', 'call_now', 'call_kept', 'cards') or getattr(a, s if s != 'cards' else 'files')]:
             began, row = time.monotonic(), {'step': step}
             try:
                 if step == 'richmeet' and a.short:

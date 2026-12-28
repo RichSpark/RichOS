@@ -35,6 +35,11 @@ the updating app's own phase timings are kept as update-timing.log, so the stret
 the download to the restart is read against a clock (round 91, 2026-11-18). --close-settings shuts
 the menu right after the press, so the frames show the window with Settings closed.
 
+--film SECONDS also films the guest's screen from the start of the notice (screencapture, no sound) into
+film.mov, long enough to reach the new version's window: ../qa/ring-turns.py reads from it whether the notice's ring turns
+until the old window is gone. --slow-quit-ms holds a DEBUG build's quit for that long on its main thread
+(RICHOS_TEST_SLOW_QUIT_MS; no release build reads it), the slow cleanup the ring has to outlast.
+
 Every app instance is quit by run-walk.py's stop.sh (CEO §54): this walk records the relaunched
 process's pid in the run state, so stop.sh quits the instance that is actually running.
 Exit 0 when every step passes.
@@ -69,6 +74,11 @@ DRAFT = 'Half a sentence I have not sent yet'
 # exposes as an AXPopUpButton, not an AXButton: the nightly 41 walk's run (walk-fe53d4385fc2) photographed
 # the cue on screen while a 300 s wait for an AXButton named "is available" found nothing.
 CUE_ROLE = 'AXPopUpButton'
+
+
+def slow_quit(a):
+    ms = getattr(a, 'slow_quit_ms', None)
+    return {'RICHOS_TEST_SLOW_QUIT_MS': str(ms)} if ms else {}
 
 
 class Walk(adopt.Walk):
@@ -122,7 +132,8 @@ class Walk(adopt.Walk):
         app = guest(self.vm, 'find ' + shlex.quote(self.payload) + ' -maxdepth 1 -name "*.app" -type d -print').splitlines()[0]
         guest(self.vm, 'mkdir -p ' + shlex.quote(self.home + '/Applications') + ' && ditto '
               + shlex.quote(app) + ' ' + shlex.quote(self.dest), 120)
-        started = relaunch(self.vm, self.dest, {'RICHOS_UPDATE_ENDPOINT': self.a.endpoint})
+        started = relaunch(self.vm, self.dest, {'RICHOS_UPDATE_ENDPOINT': self.a.endpoint,
+            **slow_quit(self.a)})
         self.facts.update({'log': started['log'], 'pid_before': started['pid']})
         self.save()
         return {'pid': started['pid'], 'log': started['log'], 'installed': self.dest}
@@ -172,7 +183,30 @@ class Walk(adopt.Walk):
         return {'frame': frame, 'composer': value}
 
     def download(self):
-        return self.finish_download(self.begin_download())
+        pressed = self.begin_download()
+        if not getattr(self.a, 'film', None):
+            return self.finish_download(pressed)
+        # The guest itself starts the film the moment the update is staged, which is when the three
+        # seconds begin (the app's own timing row), so nothing of the notice is missed over ssh.
+        remote, timings = self.payload + '/film.mov', shlex.quote(self.data + '/update-timing.log')
+        film = subprocess.Popen([str(HERE / 'guest.sh'), self.vm,
+                                 f'until grep -q "phase=installing outcome=ready" {timings} 2>/dev/null; do sleep 0.1; done; '
+                                 f'/usr/sbin/screencapture -x -C -v -V {self.a.film} {shlex.quote(remote)}'],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        twice = False
+        try:
+            time.sleep(8)
+            if self.present('Download update'):
+                # Still offered: Settings was moving under the first press. Said in the evidence.
+                twice = True
+                pressed = time.monotonic()
+                self.press('Download update')
+            row = self.finish_download(pressed)
+            film.wait(timeout=self.a.film + 60)
+            command([HERE / 'guest.sh', self.vm, '--pull', remote, self.out / 'film.mov'], 180)
+            return {**row, 'film': 'film.mov', 'pressed_twice': twice}
+        finally:
+            film.kill()
 
     def begin_download(self):
         self.press('is available', role=CUE_ROLE)
@@ -340,6 +374,8 @@ def main():
     p.add_argument('--steps', default=','.join(STEPS))
     p.add_argument('--close-settings', action='store_true',
                    help='press Escape right after Download update, so the frames show the window with Settings closed')
+    p.add_argument('--film', type=int, metavar='SECONDS', help='film the screen from the start of the notice into film.mov')
+    p.add_argument('--slow-quit-ms', type=int, help="hold a debug build's quit on its main thread this long")
     a = p.parse_args()
     if '/releases/download/v' + a.expect_version + '/' not in a.endpoint:
         p.error('--endpoint must be the --expect-version release tag\'s own manifest')
