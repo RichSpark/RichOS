@@ -48,17 +48,26 @@ impl Review {
     pub fn job(&self) -> &Job {
         &self.job
     }
+    fn named_series(&self, room: usize) -> String {
+        let series = self.point.series();
+        let title = &self.point.title;
+        if title.is_empty() || title == series {
+            return series.to_owned();
+        }
+        // Keep both ends since the distinguishing region or date may
+        // follow a long common prefix. Comparison uses the original.
+        let count = title.chars().count();
+        if count <= room {
+            return format!("{title} · {series}");
+        }
+        let left = room / 2;
+        let first: String = title.chars().take(left).collect();
+        let last: String = title.chars().skip(count - (room - left - 1)).collect();
+        format!("{first}…{last} · {series}")
+    }
+
     pub fn subject(&self) -> String {
-        let point = &self.point;
-        let series = format!("{} · {}", point.series(), point.period);
-        if point.title.is_empty() || point.title == point.series() {
-            return series;
-        }
-        let mut title: String = point.title.chars().take(80).collect();
-        if title.len() < point.title.len() {
-            title.push('…');
-        }
-        format!("{title} · {series}")
+        format!("{} · {}", self.named_series(80), self.point.period)
     }
     pub fn point(&self) -> &Point {
         &self.point
@@ -89,7 +98,7 @@ impl Review {
             if !live() {
                 return Err(stopped());
             }
-            let r = sample(&self.point, &live)
+            let mut r = sample(&self.point, &live)
                 .filter(|r|r.series==self.point.series() && r.period==self.point.period)
                 .ok_or_else(|| if live() {
                     AssignmentError("I couldn’t verify the tooltip. Which series and period did you mean? No draft was started.".into())
@@ -97,17 +106,15 @@ impl Review {
             if !live() {
                 return Err(stopped());
             }
-            // Preserve the identifying title when copying a figure from
-            // one of several charts. Never truncate it in the draft.
-            let source = if r.multiple && self.point.title != r.series {
-                format!("{} · {}", self.point.title, r.series)
-            } else {
-                r.series.clone()
-            };
-            let text = format!(
-                "{source} · {} · {}\nFrom {}",
-                r.period, r.displayed, self.site
-            );
+            let suffix = format!(" · {} · {}\nFrom {}", r.period, r.displayed, self.site);
+            if r.multiple {
+                // The ledger replaces a newline with " · ". Allow three
+                // characters for the separator before the series, too.
+                let fixed = suffix.chars().count() + 2 + r.series.chars().count() + 3;
+                let room = 160usize.saturating_sub(fixed).clamp(12, 80);
+                r.series = self.named_series(room);
+            }
+            let text = format!("{}{suffix}", r.series);
             // The assignment detail is capped at 160 characters. Never
             // write a value whose source would be lost from the receipt.
             if text.replace('\n', " · ").chars().count() > 160 {
@@ -148,6 +155,7 @@ mod tests {
         for case in [
             "ok",
             "multiple",
+            "long",
             "site",
             "label",
             "uncertain",
@@ -171,7 +179,11 @@ mod tests {
                 multiple: false,
                 x: 40,
                 y: 15,
-                title: "Quarterly sales".into(),
+                title: if case == "long" {
+                    format!("Region {} Canada", "Revenue ".repeat(22))
+                } else {
+                    "Quarterly sales".into()
+                },
                 legend: "West".into(),
                 period: "Q4".into(),
             };
@@ -186,7 +198,13 @@ mod tests {
             let moved = Cell::new(0);
             let written = Cell::new(0);
             let result = review.and_then(|card| {
-                assert_eq!(card.subject(), "Quarterly sales · West · Q4");
+                if case == "long" {
+                    assert!(card.subject().starts_with("Region "));
+                    assert!(card.subject().contains('…'));
+                    assert!(card.subject().ends_with("Canada · West · Q4"));
+                } else {
+                    assert_eq!(card.subject(), "Quarterly sales · West · Q4");
+                }
                 card.allow_once(
                     || case != "expired",
                     &reader,
@@ -203,7 +221,7 @@ mod tests {
                             return None;
                         }
                         Some(Reading {
-                            multiple: case == "multiple",
+                            multiple: matches!(case, "multiple" | "long"),
                             series: if case == "label" { "East" } else { "West" }.into(),
                             period: "Q4".into(),
                             line: "Sales: USD 4200".into(),
@@ -212,30 +230,38 @@ mod tests {
                     },
                     |text, live| {
                         assert!(live());
-                        let prefix = if case == "multiple" {
-                            "Quarterly sales · "
-                        } else {
-                            ""
-                        };
-                        assert_eq!(
-                            text,
-                            format!("{prefix}West · Q4 · USD 4200\nFrom sales.example.org")
-                        );
+                        let end = "West · Q4 · USD 4200\nFrom sales.example.org";
+                        match case {
+                            "long" => {
+                                assert!(text.starts_with("Region "));
+                                assert!(text.contains('…'));
+                                assert!(text.ends_with(&format!("Canada · {end}")));
+                            }
+                            "multiple" => assert_eq!(text, format!("Quarterly sales · {end}")),
+                            _ => assert_eq!(text, end),
+                        }
                         written.set(written.get() + 1);
                         case != "lost"
                     },
                 )
             });
-            assert_eq!(result.is_ok(), matches!(case, "ok" | "multiple"), "{case}");
+            assert_eq!(
+                result.is_ok(),
+                matches!(case, "ok" | "multiple" | "long"),
+                "{case}"
+            );
             if let Ok((text, read)) = &result {
                 assert_eq!(read.displayed, "USD 4200");
                 assert_eq!(read.period, "Q4");
-                assert!(text.contains(&read.displayed));
+                assert_eq!(
+                    text,
+                    &format!("{} · Q4 · USD 4200\nFrom sales.example.org", read.series)
+                );
             }
             assert_eq!(moved.get(), i32::from(!matches!(case, "site" | "expired")));
             assert_eq!(
                 written.get(),
-                i32::from(matches!(case, "ok" | "multiple" | "lost"))
+                i32::from(matches!(case, "ok" | "multiple" | "long" | "lost"))
             );
             let row = crate::assignment::read(&state, "company", &thread, &id).unwrap();
             assert!(!row.accepts_input());
