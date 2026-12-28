@@ -18,7 +18,7 @@ use std::{
 
 extern "C" {
     fn rv_paused(job: Handle) -> bool;
-    fn rv_pause(job: Handle, question: *const c_char) -> bool;
+    fn rv_pause(job: Handle, question: *const c_char, sign_in: bool) -> bool;
     fn rv_resume(job: Handle, from_chat: bool, context_only: bool) -> bool;
     fn rv_computer(job: Handle, request: *const c_char, check: Check, data: Handle) -> *mut c_char;
 }
@@ -266,6 +266,8 @@ fn run(
     let mut idle = Instant::now();
     let mut resumed = None;
     let mut paused = None;
+    let mut sign_in = false;
+    let mut initial = true;
     // Keep at most one in-flight request. An interruption converts it to
     // observation only, including when a key or drag was partially delivered.
     loop {
@@ -278,15 +280,26 @@ fn run(
                 .filter(|c| c.request["action"] == "ask" && !unsafe { rv_paused(raw) })
                 .and_then(|c| c.request["text"].as_str());
             if paused.is_none()
-                && ((question.is_some() && resumed.is_none()) || unsafe { rv_paused(raw) })
+                && (sign_in
+                    || (question.is_some() && resumed.is_none())
+                    || unsafe { rv_paused(raw) })
             {
                 let text = question.and_then(|s| CString::new(s).ok());
-                if !unsafe { rv_pause(raw, text.as_ref().map_or(std::ptr::null(), |s| s.as_ptr())) }
-                {
+                if !unsafe {
+                    rv_pause(
+                        raw,
+                        text.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                        sign_in,
+                    )
+                } {
                     return;
                 }
-                let notice=question.map(|s|format!("RichVision paused. Question for the person: {s}"))
-                    .unwrap_or_else(||"RichVision paused. You have control. Choose Continue on the Mac or tell Rich to continue.".into());
+                let notice = if sign_in {
+                    "RichVision paused. A protected field is visible. Sign in privately on this Mac, then choose Continue. Never share credentials in chat.".to_owned()
+                } else {
+                    question.map(|s|format!("RichVision paused. Question for the person: {s}"))
+                    .unwrap_or_else(||"RichVision paused. You have control. Choose Continue on the Mac or tell Rich to continue.".into())
+                };
                 if grant.vision_question(notice).is_err() {
                     return;
                 }
@@ -295,6 +308,7 @@ fn run(
             }
             if let Some(needs_answer) = paused {
                 if !needs_answer && unsafe { rv_resume(raw, false, false) } {
+                    sign_in = false;
                     resumed = Some("The person chose Continue.".to_owned());
                     paused = None;
                     idle = Instant::now();
@@ -323,12 +337,20 @@ fn run(
                         } else {
                             "The person's reply"
                         };
-                        resumed = Some(format!("{source}: {}", c.request["text"]));
+                        resumed = Some(if sign_in {
+                            sign_in = false;
+                            "The person resumed after private sign-in. Check the new view."
+                                .to_owned()
+                        } else {
+                            format!("{source}: {}", c.request["text"])
+                        });
                         let _sent=c.reply.send(Ok(json!([{"type":"text","text":"Resumed the same job. Its result will arrive here."}])));
                     } else if paused.is_some() {
                         let _sent = c.reply.send(Err("The job is still paused. The person has control and needs to continue it.".into()));
                     } else {
-                        let _sent = c.reply.send(Err("There is no paused job to continue.".into()));
+                        let _sent = c
+                            .reply
+                            .send(Err("There is no paused job to continue.".into()));
                     }
                 }
                 Ok(c) if c.request["action"] == "finish" => break c,
@@ -355,7 +377,6 @@ fn run(
                 .send(Ok(json!([{"type":"text","text":"Control released."}])));
             return;
         }
-        let initial = call.request["action"] == "begin";
         let fresh = resumed.take();
         if fresh.is_some() {
             call.request = json!({"action":"screenshot"});
@@ -387,6 +408,13 @@ fn run(
         let Some(mut result) = result else {
             return;
         };
+        if result[0]["sign_in"] == true {
+            // Hold the call, never the picture. A reply after Continue
+            // is a new observation, not a repeat of the interrupted action.
+            sign_in = true;
+            next = Some(call);
+            continue;
+        }
         let Some(blocks) = result.as_array_mut() else {
             return;
         };
@@ -408,6 +436,7 @@ fn run(
             }
         }
         if initial {
+            initial = false;
             blocks.insert(0,json!({"type":"text","text":format!("The person's original request: {}",task.to_string_lossy())}));
         }
         if let Some(answer) = fresh {

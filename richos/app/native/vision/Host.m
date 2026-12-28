@@ -92,14 +92,14 @@ bool rv_paused(void *ctx) {
     return [(__bridge RVWork *)ctx control].paused;
 }
 
-bool rv_pause(void *ctx, const char *question) {
+bool rv_pause(void *ctx, const char *question, bool signIn) {
     @autoreleasepool {
         if (@available(macOS 14.0,*)) {
             RVWork *job=(__bridge RVWork *)ctx;
             [job.control interrupt];
             if (!job.control.paused) return false;
             [job.computer pause];
-            [job.panel showPause:question ? [NSString stringWithUTF8String:question] : nil];
+            [job.panel showPause:question ? [NSString stringWithUTF8String:question] : nil signIn:signIn];
             return job.control.paused;
         }
         return false;

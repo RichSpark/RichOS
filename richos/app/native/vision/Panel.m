@@ -201,11 +201,11 @@ static NSPanel *panel(void) {
     return [self wait:current];
 }
 
-- (void)showPause:(NSString *)question {
+- (void)showPause:(NSString *)question signIn:(BOOL)signIn {
     dispatch_sync(dispatch_get_main_queue(), ^{
         self.content.rows=nil;
         self.content.foot=nil;
-        [self show:@"RichVision paused" text:question ?: @"You have control. Continue when you’re ready."
+        [self show:@"RichVision paused" text:signIn ? @"Sign in privately on this Mac, then choose Continue. Don’t send credentials in chat." : (question ?: @"You have control. Continue when you’re ready.")
              preview:nil buttons:question ? @[@"Stop"] : @[@"Continue",@"Stop"]];
     });
 }

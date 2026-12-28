@@ -318,7 +318,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
     _focus=attr(_app,kAXFocusedUIElementAttribute);
     _box=frameOf(_window);
     if (!_window || CGRectIsEmpty(_box)) return note(@"No window yet. Wait or open an approved app.");
-    if (secure(_focus)) return nil;
+    if (secure(_focus)) return @[@{@"sign_in":@YES}];
     _windowID=0;
     _web=[@[@"com.apple.Safari",@"com.google.Chrome",@"com.brave.Browser",
         @"org.mozilla.firefox",@"com.microsoft.edgemac"] containsObject:_owner.bundleIdentifier] ||
@@ -328,7 +328,8 @@ static NSArray *labels(id root, CGRect region, double scale) {
     double width=_region.size.width,height=_region.size.height;
     _scale=MIN(1.,MIN(1568./MAX(width,height),sqrt(1150000./(width*height))));
     NSArray *controls=labels(_window,_region,_scale);
-    if (!controls || !current()) return nil;
+    if (!current()) return nil;
+    if (!controls) return @[@{@"sign_in":@YES}];
     NSBitmapImageRep *image=[self capture];
     if (!image || ![self sameWindow] || !current()) return note(@"The view changed. Look again.");
     size_t w=floor(width*_scale),h=floor(height*_scale);
@@ -481,7 +482,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
 - (NSArray *)refresh:(BOOL (^)(void))current {
     if (!current()) return nil;
     NSArray *result=[self observe:current];
-    if (result.count==1) {
+    if (result.count==1 && result[0][@"text"]) {
         NSString *reason=result[0][@"text"];
         return note([NSString stringWithFormat:@"%@ Frame %lu. Only switch apps or look again.",reason,(unsigned long)++_frame]);
     }
@@ -490,6 +491,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
 
 - (NSArray *)changed:(BOOL (^)(void))current {
     NSArray *view=[self refresh:current];
+    if ([view.firstObject[@"sign_in"] boolValue]) return view;
     return view ? [note(@"No input sent. The old target changed or is covered. Use this fresh view.") arrayByAddingObjectsFromArray:view] : nil;
 }
 
