@@ -1794,6 +1794,13 @@ async function main() {
     assertEqual(await number.textContent(), "");
     assertEqual(await page.locator("#update-restart-title").textContent(), "Closing RichOS 0.1.0…");
     assertEqual(await page.locator(".update-restart-ring[data-closing]").count(), 1, "the ring spins during quit");
+    // The app quits once the page has said this is on screen (updates.rs `CLOSING_SHOWN`): the
+    // number is gone and the ring turning before the cleanup holds the main thread.
+    await page.clock.runFor(48);
+    const closingShown = () => page.evaluate(() =>
+      window.__RICHOS_MOCK__.updateCalls().filter((call) => call === "update_closing_shown").length);
+    assertEqual(await closingShown(), 1,
+      "the page says once that the closing state is drawn");
     await publishState(page, view({ ...target, state: "ready", revision: 6, busy: true, restartsWhenIdle: true }));
     assertEqual(await page.locator("#update-restart").count(), 0, "a declined restart restores the window");
     assertEqual((await readWaiting(page)).count, 1, "the work gate resumes waiting");

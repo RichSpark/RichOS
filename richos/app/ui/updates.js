@@ -1171,6 +1171,14 @@ window.RichUpdates = (function () {
       restart.fill.setAttribute("stroke-dashoffset", "0");
       say(restart.number, "");
       say(restart.title, "Closing RichOS " + view.currentVersion + "…");
+      // The quit waits for this: its cleanup holds the main thread, and nothing this page draws
+      // from then on reaches the screen. The first frame draws the turning ring, the second comes
+      // after it has been handed over.
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          window.RichBridge.invoke("update_closing_shown").catch(function () {});
+        });
+      });
     }
   }
 

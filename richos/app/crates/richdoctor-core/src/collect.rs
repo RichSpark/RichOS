@@ -1198,12 +1198,13 @@ fn update_timing(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
         let phase = fields.next()?.strip_prefix("phase=")?;
         let outcome = fields.next()?.strip_prefix("outcome=")?;
         let elapsed = fields.next()?.strip_prefix("elapsed_ms=")?.parse::<u64>().ok()?;
+        let quit_part = phase == crate::update_timing::QUIT && crate::update_timing::QUIT_PARTS.contains(&outcome);
         if fields.next().is_some()
             || build.len() > 64 || !build.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
-            || !matches!(phase, "settings_reveal" | "downloading" | "installing" | "ready" | "restarting" | "restart_notice" | "publication")
+            || !quit_part && (!matches!(phase, "settings_reveal" | "downloading" | "installing" | "ready" | "restarting" | "restart_notice" | "publication")
             || !matches!(outcome, "visible" | "clipped" | "downloading" | "installing" | "ready" | "restarting" | "idle" | "available"
                 | "signature" | "offline" | "network" | "manifest" | "install" | "busy" | "configuration"
-                | "other" | "failed" | "deferred" | "helper_failed" | "quit_requested" | "published" | "migrated" | "permission")
+                | "other" | "failed" | "deferred" | "helper_failed" | "quit_requested" | "published" | "migrated" | "permission"))
         {
             return None;
         }
@@ -1950,6 +1951,8 @@ mod tests {
             (T + 3000, "restart_notice", "quit_requested", 3000),
             (T + 4000, "publication", "migrated", 280),
             (T + 5000, "publication", "permission", 150),
+            (T + 6000, "quit", "leases", 640),
+            (T + 6000, "quit", "elsewhere", 82),
         ] {
             crate::update_timing::record(&root, at, 42, phase, outcome, ms, "1.3.1");
         }
@@ -1966,6 +1969,8 @@ mod tests {
         assert!(timing.text.contains("phase=restart_notice outcome=quit_requested elapsed_ms=3000"));
         assert!(timing.text.contains("phase=publication outcome=migrated elapsed_ms=280"));
         assert!(timing.text.contains("phase=publication outcome=permission elapsed_ms=150"));
+        assert!(timing.text.contains("phase=quit outcome=leases elapsed_ms=640"));
+        assert!(!timing.text.contains("elapsed_ms=82"), "only the quit's own parts");
         assert!(!timing.text.contains("elapsed_ms=70"));
         assert!(!timing.text.contains("elapsed_ms=81"));
     }
