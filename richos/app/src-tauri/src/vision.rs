@@ -23,13 +23,7 @@ extern "C" {
         icon: *const u8,
         len: usize,
     ) -> Handle;
-    fn rv_form_select(
-        job: Handle,
-        proposal: *const c_char,
-        check: Check,
-        data: Handle,
-        safe_label: extern "C" fn(*const c_char) -> bool,
-    ) -> *mut c_char;
+    fn rv_form_select(job: Handle, proposal: *const c_char, check: Check, data: Handle) -> *mut c_char;
     fn rv_form_review(job: Handle, check: Check, data: Handle) -> i32;
     fn rv_enter_field(job: Handle, index: u32, check: Check, data: Handle) -> i32;
     fn rv_stop() -> bool;
@@ -81,14 +75,6 @@ fn checked<T>(live: &dyn Fn() -> bool, call: impl FnOnce(Check, Handle) -> T) ->
 fn edited_rows(mask: i32, count: usize) -> Option<Vec<usize>> {
     (mask >= 0 && mask >> count == 0)
         .then(|| (0..count).filter(|i| mask & (1 << i) != 0).collect())
-}
-
-extern "C" fn safe_placeholder_label(label: *const c_char) -> bool {
-    // The selected AX title is borrowed only for this synchronous check.
-    !label.is_null()
-        && unsafe { CStr::from_ptr(label) }
-            .to_str()
-            .is_ok_and(richos_core::vision::form::safe_placeholder_label)
 }
 
 fn take<T: serde::de::DeserializeOwned>(p: *mut c_char) -> Option<T> {
@@ -224,13 +210,7 @@ fn run(
                 && state.reader.snapshot().active_binding() == Some(&binding)
         };
         let (mask, record) = checked(&selecting, |c, p| unsafe {
-            take::<(i32, String)>(rv_form_select(
-                native.0,
-                encoded.as_ptr(),
-                c,
-                p,
-                safe_placeholder_label,
-            ))
+            take::<(i32, String)>(rv_form_select(native.0, encoded.as_ptr(), c, p))
         })
         .unwrap_or((-1, String::new()));
         let Some(edits) = edited_rows(mask, proposal.count()) else {

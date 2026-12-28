@@ -47,19 +47,11 @@ static BOOL sameName(NSString *a, NSString *b) {
 
 // Only ignore presentational markers during discovery. "Phone (work)"
 // and "Phone (home)" must stay distinct. Keep the full label for review.
-static NSString *trimMarkers(NSString *text) {
-    NSCharacterSet *markers = [NSCharacterSet characterSetWithCharactersInString:@" *:：＊\u00a0"];
-    return [text stringByTrimmingCharactersInSet:markers];
-}
-
-static BOOL hinted(NSString *hint, NSString *name) {
-    return hint.length <= 160 && sameName(trimMarkers(hint),trimMarkers(name));
-}
-
 static BOOL named(NSString *title, NSString *name) {
     if (!title.length || title.length > 160) return NO;
-    NSString *base = trimMarkers(title);
-    name = trimMarkers(name);
+    NSCharacterSet *markers = [NSCharacterSet characterSetWithCharactersInString:@" *:：＊\u00a0"];
+    NSString *base = [title stringByTrimmingCharactersInSet:markers];
+    name = [name stringByTrimmingCharactersInSet:markers];
     while (base.length) {
         if (sameName(base,name)) return YES;
         NSUInteger end = base.length;
@@ -70,39 +62,9 @@ static BOOL named(NSString *title, NSString *name) {
             }
         }
         if (end == base.length) break;
-        base = trimMarkers([base substringToIndex:end]);
+        base = [[base substringToIndex:end] stringByTrimmingCharactersInSet:markers];
     }
     return NO;
-}
-
-static NSString *placeholder(id element) {
-    id hint = attr(element,CFSTR("AXPlaceholderValue"));
-    return [hint isKindOfClass:NSString.class] ? hint : nil;
-}
-
-// A caption may live on any node, even one with a different title. Only
-// compare presentation text. If ruling out a collision would require reading
-// an unrelated control's value, leave the hint unbound.
-static BOOL excludesAttribute(id node, CFStringRef key, NSString *name) {
-    CFTypeRef value = NULL;
-    AXError result = AXUIElementCopyAttributeValue((__bridge AXUIElementRef)node,key,&value);
-    if (result) return result == kAXErrorNoValue || result == kAXErrorAttributeUnsupported;
-    id text = CFBridgingRelease(value);
-    if ([text isKindOfClass:NSNumber.class]) return YES;
-    return [text isKindOfClass:NSString.class] && !named(text,name);
-}
-
-static BOOL excludesName(id node, NSString *name, NSArray *candidates) {
-    if (!excludesAttribute(node,kAXTitleAttribute,name) ||
-        !excludesAttribute(node,kAXDescriptionAttribute,name)) return NO;
-    // Candidate values are checked for emptiness after the credential guard.
-    if ([candidates containsObject:node]) return YES;
-    NSString *role = attr(node,kAXRoleAttribute);
-    if ([role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"])
-        return [attr(node,kAXNumberOfCharactersAttribute) isEqual:@0];
-    if (![@[@"AXWebArea",@"AXGroup",@"AXForm",@"AXHeading",@"AXStaticText"] containsObject:role])
-        return NO;
-    return excludesAttribute(node,kAXValueAttribute,name);
 }
 
 static BOOL editable(id element, NSString *name, RVSelection *target) {
@@ -110,7 +72,7 @@ static BOOL editable(id element, NSString *name, RVSelection *target) {
     return [attr(element,kAXRoleAttribute) isEqual:@"AXTextField"] &&
         ![attr(element,kAXSubroleAttribute) isEqual:@"AXSecureTextField"] &&
         ![attr(element,CFSTR("AXProtectedContent")) isEqual:@YES] &&
-        [(label(element) ?: @"") isEqual:name] && inside(element,target.region) &&
+        [label(element) isEqual:name] && inside(element,target.region) &&
         [attr(element,kAXEnabledAttribute) isEqual:@YES] &&
         [attr(element,kAXWindowAttribute) isEqual:target.window] &&
         !AXUIElementIsAttributeSettable((__bridge AXUIElementRef)element,kAXValueAttribute,&writable) && writable;
@@ -127,7 +89,7 @@ static BOOL selected(id field, NSString *old) {
 
 @implementation RVForm {
     RVSelection *_target;
-    NSArray *_fields, *_bound, *_originals, *_labels, *_hints;
+    NSArray *_fields, *_bound, *_originals, *_labels;
     NSArray *_headings, *_headingTexts;
     NSUInteger _next;
 }
@@ -135,19 +97,14 @@ static BOOL selected(id field, NSString *old) {
 // Discover labels once. Never read values of unrelated controls, use
 // coordinates to type, or resolve a replacement element after approval.
 + (instancetype)bind:(RVSelection *)target proposal:(NSDictionary *)proposal
-               panel:(RVPanel *)panel safeLabel:(bool (*)(const char *))safeLabel live:(BOOL (^)(void))live {
+               panel:(RVPanel *)panel live:(BOOL (^)(void))live {
     NSArray *fields = proposal[@"fields"];
     NSString *record = proposal[@"record"];
     if (!target || fields.count < 1 || fields.count > 6 || !live() || !target.current) return nil;
     if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != target.pid) return nil;
     NSMutableArray *stack = [NSMutableArray arrayWithObject:target.web];
     NSMutableDictionary *matches = [NSMutableDictionary new];
-    NSMutableDictionary *alternates = [NSMutableDictionary new];
-    for (NSDictionary *field in fields) {
-        matches[field[@"name"]] = [NSMutableArray new];
-        alternates[field[@"name"]] = [NSMutableArray new];
-    }
-    NSMutableArray *selection = [NSMutableArray new];
+    for (NSDictionary *field in fields) matches[field[@"name"]] = [NSMutableArray new];
     NSMutableArray *headings = [NSMutableArray new];
     NSMapTable *section = [NSMapTable strongToStrongObjectsMapTable];
     NSUInteger primary = 0, prefix = NSNotFound;
@@ -180,15 +137,11 @@ static BOOL selected(id field, NSString *old) {
         if (contained && [role isEqual:@"AXTextField"]) {
             if (prefix == NSNotFound) prefix = headings.count;
             NSString *title = label(element);
-            NSString *hint = placeholder(element);
-            for (NSString *name in matches) {
-                if (named(title,name)) [matches[name] addObject:element];
-                else if (hinted(hint,name)) [alternates[name] addObject:element];
-                else continue;
+            for (NSString *name in matches) if (named(title,name)) {
+                [matches[name] addObject:element];
                 if (headings.count) [section setObject:@(headings.count-1) forKey:element];
             }
         }
-        [selection addObject:element];
         NSArray *children = attr(element,kAXChildrenAttribute);
         if (![children isKindOfClass:NSArray.class])
             return unavailable("incomplete tree");
@@ -198,32 +151,14 @@ static BOOL selected(id field, NSString *old) {
     RVForm *form = [RVForm new];
     form->_target = target;
     form->_fields = fields;
-    NSMutableArray *labels = [NSMutableArray new], *hints = [NSMutableArray new];
+    NSMutableArray *labels = [NSMutableArray new];
     NSMutableArray *bound = [NSMutableArray new], *originals = [NSMutableArray new], *rows = [NSMutableArray new];
     for (NSDictionary *field in fields) {
         NSString *name = field[@"name"];
         NSArray *options = matches[name];
-        BOOL byHint = !options.count;
-        if (byHint) {
-            if (field[@"from"] || ![alternates[name] count]) return unavailable("no matching label");
-            for (id node in selection) {
-                if (NSProcessInfo.processInfo.systemUptime > end || !live()) return unavailable("read limit");
-                if (!excludesName(node,name,alternates[name])) return unavailable("ambiguous placeholder");
-            }
-            // Never let a placeholder override a label or replace existing
-            // text. Check the underlying label before reading even emptiness.
-            options = alternates[name];
-            for (id candidate in options) {
-                NSString *title = label(candidate) ?: @"";
-                if (title.length > 160 || [title rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
-                    !safeLabel(title.UTF8String) || !editable(candidate,title,target))
-                    return unavailable("unavailable placeholder");
-                if (![attr(candidate,kAXValueAttribute) isEqual:@""]) return unavailable("placeholder not visible");
-            }
-        }
         if (!options.count || options.count>2 || !live()) return unavailable("missing or ambiguous field");
         for (id candidate in options)
-            if (!editable(candidate,label(candidate) ?: @"",target)) return unavailable("unavailable field");
+            if (!editable(candidate,label(candidate),target)) return unavailable("unavailable field");
         id element = options.firstObject;
         NSString *position = nil;
         if (options.count == 2) {
@@ -242,20 +177,13 @@ static BOOL selected(id field, NSString *old) {
             position = pick==1 ? one : two;
             [panel progress:@"Checking the selection" text:@"Only on this Mac · Esc to interrupt"];
         }
-        NSString *title = label(element) ?: @"";
-        NSString *hint = byHint ? placeholder(element) : @"";
-        if (byHint ? (!hinted(hint,name) || !safeLabel(title.UTF8String)) : !named(title,name))
-            return unavailable("changed label");
-        if (title.length>160 || [bound containsObject:element] ||
+        NSString *title = label(element);
+        if (!named(title,name) || title.length>160 || [bound containsObject:element] ||
             [title rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound ||
             !editable(element,title,target)) return unavailable("changed control");
         [labels addObject:title];
-        [hints addObject:hint];
-        NSString *display = byHint ? hint : title;
-        if (byHint && title.length) display = [NSString stringWithFormat:@"%@\n%@",title,hint];
-        if (position) display = [NSString stringWithFormat:@"%@\n%@",display,position];
+        NSString *display = position ? [NSString stringWithFormat:@"%@\n%@",title,position] : title;
         NSString *now = attr(element,kAXValueAttribute);
-        if (byHint && ![now isEqual:@""]) return unavailable("placeholder not visible");
         if (![now isKindOfClass:NSString.class] || now.length>160 ||
             [now rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)
             return unavailable("unreadable value");
@@ -279,7 +207,6 @@ static BOOL selected(id field, NSString *old) {
     [form bindHeadings:headings keep:keep record:record];
     form->_bound = [bound copy];
     form->_labels = [labels copy];
-    form->_hints = [hints copy];
     form->_originals = [originals copy];
     form->_rows = [rows copy];
     [form skipMatching];
@@ -323,11 +250,6 @@ static BOOL selected(id field, NSString *old) {
     while (_next < _bound.count && !(_editMask & (1u << _next))) _next++;
 }
 
-- (BOOL)unchangedHint:(NSUInteger)i {
-    NSString *hint = _hints[i];
-    return !hint.length || [placeholder(_bound[i]) isEqual:hint];
-}
-
 - (BOOL)verify:(NSUInteger)completed checking:(NSUInteger)count {
     if (!_target.current || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _target.pid)
         return NO;
@@ -336,7 +258,7 @@ static BOOL selected(id field, NSString *old) {
     for (NSUInteger i=0;i<count;i++) {
         id element = _bound[i];
         NSString *expected = i < completed ? _fields[i][@"to"] : _originals[i];
-        if ((i >= completed && ![self unchangedHint:i]) || !editable(element,_labels[i],_target) ||
+        if (!editable(element,_labels[i],_target) ||
             ![attr(element,kAXValueAttribute) isEqual:expected])
             return NO;
     }
@@ -410,7 +332,7 @@ static BOOL selected(id field, NSString *old) {
             // Verify the edited value independently, then stop on conflict.
             if (![self verify:index+1 checking:index+1] || !live()) return RVUnconfirmed;
             for (NSUInteger i=index+1;i<_bound.count;i++)
-                if (![self unchangedHint:i] || !editable(_bound[i],_labels[i],_target) ||
+                if (!editable(_bound[i],_labels[i],_target) ||
                     ![attr(_bound[i],kAXValueAttribute) isEqual:_originals[i]]) return RVConflict;
             if (_next < _bound.count && live()) [control verifiedField];
             return RVEntered;

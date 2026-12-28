@@ -93,12 +93,6 @@ fn sensitive(s: &str) -> bool {
         })
 }
 
-/// A placeholder can't authorize a credential under a different name.
-/// A field without another label is identified by its placeholder alone.
-pub fn safe_placeholder_label(label: &str) -> bool {
-    label.is_empty() || (text(label) && !sensitive(label) && !pin_code(label))
-}
-
 fn mentions(original: &str, s: &str) -> bool {
     original.match_indices(s).any(|(start, part)| {
         !original[..start]
@@ -188,16 +182,6 @@ pub(crate) fn proposal(input: Value) -> Option<Form> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn placeholders_preserve_the_underlying_credential_check() {
-        for label in ["", "Name *", "Email:", "Company secretary"] {
-            assert!(safe_placeholder_label(label));
-        }
-        for label in ["Client secret", "PIN Code", "Password *", "Security code", "Name\nAPI key"] {
-            assert!(!safe_placeholder_label(label));
-        }
-    }
-
     #[test]
     fn one_to_six_named_fields_without_old_values() {
         let fields = json!([

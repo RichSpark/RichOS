@@ -50,15 +50,12 @@ static NSMutableDictionary *field(NSString *role, NSString *title, NSString *hin
         @"AXSize":CFBridgingRelease(AXValueCreate(kAXValueCGSizeType,&s))} mutableCopy];
 }
 
-static bool ordinary(const char *label) { return strcmp(label,"Password") != 0; }
-
-static RVForm *bindTest(NSArray *nodes, NSString *name, NSString *from, BOOL choice) {
+static RVForm *bindTest(NSArray *nodes, NSString *name, BOOL choice) {
     Browser *page = [Browser new];
     page.web = @{@"AXRole":@"AXWebArea", @"AXChildren":nodes};
     NSMutableDictionary *change = [@{@"name":name, @"to":@"York"} mutableCopy];
-    if (from) change[@"from"] = from;
     RVForm *result = [RVForm bind:(id)page proposal:@{@"fields":@[change]} panel:(id)page
-        safeLabel:ordinary live:^BOOL{return YES;}];
+        live:^BOOL{return YES;}];
     assert(page.asked == choice);
     return result;
 }
@@ -66,55 +63,20 @@ static RVForm *bindTest(NSArray *nodes, NSString *name, NSString *from, BOOL cho
 int main(void) {
     @autoreleasepool {
         NSString *text = @"AXTextField";
-        // Invoice description, contact title and company lookup must never
-        // hand their values to a different field with a matching hint.
-        for (NSArray *pair in @[@[@"AXTextArea",@"Description"], @[@"AXPopUpButton",@"Title"],
-                                @[@"AXComboBox",@"Company"]]) {
-            NSDictionary *control = field(pair[0],pair[1],@"",20);
-            NSDictionary *other = field(text,@"Job title",pair[1],65);
-            assert(!bindTest(@[control,other],pair[1],nil,NO));
-            assert(!bindTest(@[other,control],pair[1],nil,NO));
+        NSDictionary *hint = field(text,@"Job title",@"Title",20);
+        assert(!bindTest(@[hint],@"Title",NO));
+        assert(!bindTest(@[field(text,@"",@"City",20)],@"City",NO));
+        NSDictionary *menu = field(@"AXPopUpButton",@"Title",@"",80);
+        assert(!bindTest(@[menu,hint],@"Title",NO));
+
+        NSDictionary *other = field(text,@"City",@"",20);
+        for (NSString *title in @[@"* City:", @"：City＊", @"City (required) *", @"City Required question"]) {
+            NSDictionary *labeled = field(text,title,@"",100);
+            RVForm *form = bindTest(@[labeled],@"City",NO);
+            assert([form.rows.firstObject.firstObject isEqual:title]);
+            assert(bindTest(@[other],@"* City:",NO));
+            assert(bindTest(@[other,labeled],@"City",YES));
         }
-        // A visible caption need not be associated with its control in HTML.
-        for (NSArray *item in @[@[@"Description",@"AXTextArea",@"Description",@""],
-                                 @[@"Company *",text,@"Company",@""],
-                                 @[@"Title",@"AXButton",@"Title",@"Job title"]]) {
-            NSMutableDictionary *caption = field(@"AXStaticText",@"",@"",10);
-            caption[@"AXValue"] = item[0];
-            NSMutableDictionary *control = field(item[1],@"",@"",45);
-            if ([item[1] isEqual:@"AXButton"]) control[@"AXValue"] = @"Mr";
-            NSDictionary *other = field(text,item[3],item[2],200);
-            assert(!bindTest(@[caption,control,other],item[2],nil,NO));
-            assert(!bindTest(@[other,caption],item[2],nil,NO));
-            caption[@"AXTitle"] = @"Other";
-            caption[@"AXDescription"] = item[0];
-            caption[@"AXValue"] = @"";
-            assert(!bindTest(@[caption,other],item[2],nil,NO));
-        }
-        NSMutableDictionary *note = field(@"AXGroup",@"Other",@"",30);
-        NSDictionary *empty = field(text,@"",@"City",70);
-        note[@"AXValue"] = NSNull.null;
-        assert(!bindTest(@[note,empty],@"City",nil,NO));
-        note[@"AXValue"] = @"City";
-        assert(!bindTest(@[note,empty],@"City",nil,NO));
-        note[@"AXValue"] = @"Place";
-        assert(bindTest(@[note,empty],@"City",nil,NO));
-        NSMutableDictionary *city = field(text,@"",@"City",20);
-        city[@"AXValue"] = @"Leeds";
-        NSDictionary *other = field(text,@"",@"City",65);
-        assert(!bindTest(@[city,other],@"City",@"Leeds",NO));
-        assert(!bindTest(@[city],@"City",nil,NO));
-        assert(!bindTest(@[field(text,@"Password",@"City",20)],@"City",nil,NO));
-        assert(!bindTest(@[city,other],@"City",nil,NO));
-        city[@"AXValue"] = @"";
-        assert(bindTest(@[city,other],@"City",nil,YES));
-        NSDictionary *labeled = field(text,@"* City:",@"",100);
-        RVForm *form = bindTest(@[other,labeled],@"City",nil,NO);
-        assert([form.rows.firstObject.firstObject isEqual:@"* City:"]);
-        NSMutableDictionary *email = field(text,@"Email *",@"：Email Address＊",40);
-        form = bindTest(@[email],@"Email Address",nil,NO);
-        assert([form.rows.firstObject.firstObject isEqual:@"Email *\n：Email Address＊"]);
-        email[@"AXPlaceholderValue"] = @"Different";
-        assert(![form currentAfter:0]);
+        assert(!bindTest(@[field(text,@"Phone (work)",@"",20)],@"Phone",NO));
     }
 }
