@@ -392,9 +392,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (!ref) return nil;
     _app=CFBridgingRelease(ref);
     AXUIElementSetMessagingTimeout(ref,.2);
-    // As in area selection, ask Chrome to expose its page controls before
-    // reading focus. A highlight alone cannot identify the receiving field.
-    if ([_owner.bundleIdentifier isEqual:@"com.google.Chrome"] &&
+    // Ask Chromium browsers to expose page controls before reading focus.
+    BOOL chromium=[@[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac"]
+                   containsObject:_owner.bundleIdentifier];
+    if (chromium &&
         ![attr(_app,CFSTR("AXEnhancedUserInterface")) isEqual:@YES])
         AXUIElementSetAttributeValue(ref,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
     _window=activeWindow(_app);
@@ -403,8 +404,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (!_window || CGRectIsEmpty(_box)) return note(@"No window yet. Wait or open an approved app.");
     if (secure(_focus)) return @[@{@"sign_in":@YES}];
     _windowID=0;
-    _web=[@[@"com.apple.Safari",@"com.google.Chrome",@"com.brave.Browser",
-        @"org.mozilla.firefox",@"com.microsoft.edgemac"] containsObject:_owner.bundleIdentifier] ||
+    _web=chromium || [@[@"com.apple.Safari",@"org.mozilla.firefox"] containsObject:_owner.bundleIdentifier] ||
         [_owner.bundleURL isEqual:[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]]];
     _region=_box;
     if (CGRectIsEmpty(_region) || _region.size.width>8192 || _region.size.height>8192) return nil;
