@@ -87,7 +87,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     }
     if (atomic_load(&control->_computer) &&
         CGEventGetIntegerValueField(event,kCGEventSourceUserData)==control->_tag) {
-        if (type == kCGEventKeyUp || type == kCGEventLeftMouseUp) return event;
+        if (type == kCGEventKeyUp || type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp) return event;
         if (atomic_load(&control->_phase)!=Armed) return NULL;
         if (type == kCGEventMouseMoved || type == kCGEventLeftMouseDragged)
             control->_anchor=CGEventGetLocation(event);
@@ -360,9 +360,11 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
         [self postPointer:scroll];
         return YES;
     }
-    if (!drag && ![action isEqual:@"left_click"]) return NO;
-    CGEventRef down=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseDown,point,kCGMouseButtonLeft);
-    CGEventRef up=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseUp,point,kCGMouseButtonLeft);
+    BOOL right=[action isEqual:@"right_click"];
+    if (!drag && !right && ![action isEqual:@"left_click"]) return NO;
+    CGMouseButton button=right ? kCGMouseButtonRight : kCGMouseButtonLeft;
+    CGEventRef down=CGEventCreateMouseEvent(NULL,right ? kCGEventRightMouseDown : kCGEventLeftMouseDown,point,button);
+    CGEventRef up=CGEventCreateMouseEvent(NULL,right ? kCGEventRightMouseUp : kCGEventLeftMouseUp,point,button);
     if (!down || !up || !current() || !self.live) {
         if (down) CFRelease(down);
         if (up) CFRelease(up);

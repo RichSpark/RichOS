@@ -66,6 +66,12 @@ pub fn tools() -> Value {
         true,
     );
     add(
+        "right_click",
+        "Open a context menu at a visible point, for example to measure distance on a map. Choose an item only after checking the new view. Never use a menu to bypass confirmation.",
+        json!({"coordinate":point}),
+        true,
+    );
+    add(
         "mouse_move",
         "Hover without clicking.",
         json!({"coordinate":point}),
@@ -215,12 +221,14 @@ mod tests {
         )
         .is_err());
         assert!(request("left_click", json!({"frame":1,"coordinate":[10,40]})).is_ok());
+        assert!(request("right_click", json!({"frame":1,"coordinate":[10,40]})).is_ok());
         for bad in [
             json!({"coordinate":[1,2]}),
             json!({"frame":0,"coordinate":[1,2]}),
             json!({"frame":1,"coordinate":[-1,2]}),
             json!({"frame":1,"coordinate":[1,2],"pid":55}),
         ] {
+            assert!(request("right_click", bad.clone()).is_err());
             assert!(request("left_click", bad).is_err());
         }
         assert!(request("type", json!({"frame":1,"text":"a\0b"})).is_err());
