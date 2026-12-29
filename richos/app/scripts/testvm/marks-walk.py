@@ -21,10 +21,11 @@ document or one press on Show me did not bring the control into view.
 Evidence in --out: marks.json, pictures, the ledger and Claude's own records.
 """
 import argparse
+from collections import Counter
 import importlib.util
 import json
-import re
 from pathlib import Path
+import shlex
 import sys
 import tempfile
 import time
@@ -91,9 +92,15 @@ class MarksWalk(files.AttachedFilesWalk):
             files.adopt_walk.command([HERE / 'guest.sh', self.vm, '--push', page, '/Users/admin/Desktop/'], 60)
         self.icons(['Contract.png'])
 
+    def pointed(self):
+        """The words Rich asked to have marked, out of Claude's own records."""
+        call = '"name":"mcp__richos_status__mark_capture","input":[{]"line":"[^"]*"'
+        said = guest(self.vm, 'grep -rhoE %s %s || true' % (shlex.quote(call), shlex.quote(self.home + '/.claude/projects')))
+        return Counter(json.loads('"' + row.split('"line":"', 1)[1]) for row in said.splitlines())
+
     def asked(self, name, words, want):
         self.open_new()
-        since = self.clock()
+        since, before = self.clock(), self.pointed()
         self.give(['Contract.png'])
         turn = self.go(words, since)
         self.wait_idle(self.a.within)
@@ -102,8 +109,7 @@ class MarksWalk(files.AttachedFilesWalk):
         marks = len(self.nodes('--title', 'Look at it', '--role', 'AXButton'))
         offer = bool(self.nodes('--title', 'Capture the next step', '--contains', '--role', 'AXButton'))
         self.both(name)
-        rows = json.dumps([row for row in self.ledger_rows() if turn in json.dumps(row)]).replace('\\', '')
-        lines = sorted(set(re.findall(r'"line": ?"(.+?)"[,}]', rows)))
+        lines = sorted(self.pointed() - before)
         self.records.append({'asked': words, 'reply': reply, 'marks': marks, 'lines': lines, 'offer': offer})
         print('%s: %d marks, the next step offered: %s; pointed at %s; Rich: %r' % (name, marks, offer, lines, reply[:300]), flush=True)
         if marks < want or offer or not reply.strip():
@@ -121,7 +127,7 @@ class MarksWalk(files.AttachedFilesWalk):
         if not any(line.startswith('An invoice not paid') and line.rstrip('.').endswith('unpaid amount') for line in lines):
             self.problems.append('narrow: Rich pointed at %s, not at the whole sentence' % lines)
         for name in ('narrow-panel', 'narrow-closed'):
-            self.click(self.nodes('--title', 'Output', '--contains', '--role', 'AXButton', '--first')[0])
+            self.click(self.nodes('--id', 'out-top', '--first')[0])
             time.sleep(3)
             self.both(name)
 
