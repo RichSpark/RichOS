@@ -72,7 +72,7 @@ pub(crate) fn holds_session(binding: &ThreadBinding) -> bool {
 }
 
 // Authorized work follows the original turn while the person browses
-// other companies. New instructions still require the original chat.
+// other companies. New instructions still come from the original chat.
 fn job_live(view: &impl SpineView, binding: &ThreadBinding, id: &str) -> bool {
     view.entity_registry().contains(binding.entity_id())
         && view
@@ -98,16 +98,22 @@ fn card_task(request: &Value, words: &str) -> String {
     if task.is_empty() { words } else { task }.to_owned()
 }
 
+// The conversation a request came from, as it stands now. The Mac can show
+// another one meanwhile, for example while the person writes from the phone.
+fn chat(view: &impl SpineView, asked: &ThreadBinding) -> Option<ThreadBinding> {
+    let binding = view.ledger().thread_binding(asked.thread_id()).ok()?;
+    same_chat(&binding, asked).then_some(binding)
+}
+
 fn current<'a>(
     view: &'a impl SpineView,
     grant: &ConversationGrant,
 ) -> Option<&'a richos_core::ledger::Turn> {
-    let binding = view.active_binding()?;
-    if !grant.is_live() || !same_chat(binding, grant.binding()) {
+    if !grant.is_live() {
         return None;
     }
     view.ledger()
-        .thread_turns_scoped(binding)
+        .thread_turns_scoped(&chat(view, grant.binding())?)
         .ok()?
         .last()
         .copied()
@@ -180,7 +186,7 @@ pub(crate) fn call(
             let reader = reader.clone();
             let output = output.clone();
             let access = grant.clone();
-            let binding = view.active_binding().ok_or(ENDED)?.clone();
+            let binding = chat(view.as_ref(), grant.binding()).ok_or(ENDED)?;
             let id = turn.id.clone();
             let words = turn.user_text.clone();
             // The person approves what the card says. An answer such as "yes"
@@ -722,6 +728,9 @@ mod tests {
         assert!(!same_chat(&original, spine.active_binding().unwrap()));
         assert!(job_live(&spine, &original, &id));
         assert!(!job_live(&spine, spine.active_binding().unwrap(), &id));
+        // Asked from the phone while the Mac shows the other conversation.
+        let asked = chat(&spine, &original).unwrap();
+        assert_eq!(spine.ledger().thread_turns_scoped(&asked).unwrap().last().unwrap().id, id);
         spine.switch_thread(&a).unwrap();
         let current = spine.active_binding().unwrap();
         assert_ne!(current, &original);
