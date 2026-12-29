@@ -1,4 +1,5 @@
 #import "Computer.h"
+#import "Allow.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <unistd.h>
 
@@ -189,7 +190,13 @@ static NSArray *labels(id root, CGRect region, double scale) {
 // A committed address can be a link, button or static label. Search
 // independently of the short hint list. Exclude unrelated inbox rows
 // and dialogs. Require the same visible element after the decision.
-static id destination(id window, CGRect region, NSString *target, CGPoint point, BOOL mail) {
+static BOOL names(id item, NSString *target, BOOL within) {
+    for (id text in @[attr(item,kAXValueAttribute) ?: @"",attr(item,kAXTitleAttribute) ?: @"",attr(item,kAXDescriptionAttribute) ?: @""])
+        if ([text isEqual:target] || (within && [text isKindOfClass:NSString.class] && [text localizedCaseInsensitiveContainsString:target])) return YES;
+    return NO;
+}
+
+static id destination(id window, CGRect region, NSString *target, CGPoint point, BOOL mail, BOOL within) {
     NSMutableArray *stack=[NSMutableArray arrayWithObject:window];
     double end=NSProcessInfo.processInfo.systemUptime+1.;
     for (int i=0;stack.count && i<1500 && NSProcessInfo.processInfo.systemUptime<end;i++) {
@@ -204,10 +211,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             if (!CGRectContainsPoint(frame,point) &&
                 ([role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"] ||
                  (mail && [role isEqual:@"AXRow"]))) continue;
-            if (CGRectContainsRect(region,frame) &&
-                ([target isEqual:attr(item,kAXValueAttribute)] ||
-                 [target isEqual:attr(item,kAXTitleAttribute)] ||
-                 [target isEqual:attr(item,kAXDescriptionAttribute)])) return item;
+            if (CGRectContainsRect(region,frame) && names(item,target,within)) return item;
         }
         for (id child in attr(item,kAXChildrenAttribute)) {
             if (stack.count>=1500) break;
@@ -250,6 +254,9 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSString *_unavailable, *_refusal, *_hit;
     NSMutableArray<NSMutableDictionary *> *_record;
     BOOL _dropped;
+    // Allowed for a time or always when the job began. It stays so to its end.
+    BOOL _free;
+    NSUInteger _typed;
 }
 
 // Every input so far, kept on this Mac. If the job ends without a receipt,
@@ -299,7 +306,9 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         [display addObject:url.lastPathComponent.stringByDeletingPathExtension];
     }
     _control=panel.control;
-    if (![_control prepareComputer]) return NO;
+    // No card for a job that begins now, nor for another app it needs later.
+    if (!extra) _free=RVAllow.given;
+    if (!(extra && _free) && ![_control prepareComputer]) return NO;
     // Enumerating windows alone does not prompt on macOS 15. Exercise
     // the capture path on RichOS itself before the user hands over input,
     // while the card is read. macOS can hold this for a second or more.
@@ -312,17 +321,30 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             break;
         }
     });
+    if (_free) {
+        if (!current() || (!extra && ![_control goAhead])) return NO;
+        [self keepAwake];
+        _apps=apps.copy;
+        if (!extra) {
+            _newIn=[NSSet setWithArray:request[@"new_window_in"] ?: @[]];
+            [panel working];
+        }
+        return YES;
+    }
     RVCard *card=panel.content;
     card.kicker=nil;
     BOOL explain=![NSUserDefaults.standardUserDefaults boolForKey:@"RichVisionDisclosureShown"];
     card.rows=@[@[@"Company",card.company],@[@"The job",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
         @[@"Goes to",explain ? @"Anthropic · pictures and text from windows, tabs and menus in these apps. The written result stays in chat. Edits may autosave." : @"Anthropic · pictures and text from these apps"]];
-    card.foot=@"I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
+    card.foot=extra ? @"I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything." :
+        @"I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending what you told me to send. I’ll always ask before paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
     panel.authorizing=extra;
-    NSInteger reply=[panel ask:(extra ? @"Let Rich use this app too?" : @"Let Rich use your Mac for this job?") text:@"Move the mouse or press Esc to take it back."
-        preview:nil buttons:@[@"Allow once",@"Cancel"] while:current];
+    NSInteger reply=extra ? [panel ask:@"Let Rich use this app too?" text:@"Move the mouse or press Esc to take it back."
+        preview:nil buttons:@[@"Allow once",@"Cancel"] while:current] :
+        [panel askWays:@"Let Rich use your Mac for this job?" while:current];
     panel.authorizing=NO;
-    if (reply!=1 || !current() || ![_control beginComputer]) return NO;
+    if (reply<1 || (extra && reply!=1) || !current() || ![_control beginComputer]) return NO;
+    _free=reply>1;
     if (explain) [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"RichVisionDisclosureShown"];
     [self keepAwake];
     _apps=apps.copy;
@@ -331,7 +353,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     // rechecks the frame, geometry and recipient, including after a move.
     card.rows=nil;
     card.foot=nil;
-    [panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+    [panel working];
     return YES;
 }
 
@@ -366,7 +388,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (reply!=1 || !current() || ![_control beginComputer]) return NO;
     card.rows=nil;
     card.foot=nil;
-    [panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+    [panel working];
     return YES;
 }
 
@@ -427,6 +449,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 
 // Only this window comes forward. The others of the same app stay where they are.
 - (BOOL)bring:(id)window of:(NSRunningApplication *)app current:(BOOL (^)(void))current {
+    if (![_control ready:current]) return NO;
     id element=[self elementFor:app];
     if (app.hidden) [self setAside:app except:window];
     if ([attr(window,kAXMinimizedAttribute) boolValue])
@@ -488,7 +511,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
            NSProcessInfo.processInfo.systemUptime-asked<30) usleep(50000);
     id item=newItem(element);
     NSArray *listed=windowsOf(element);
-    if (!item || !current()) return nil;
+    if (!item || ![_control ready:current]) return nil;
     BOOL hidden=app.hidden;
     if (hidden) [self setAside:app except:nil];
     AXUIElementPerformAction((__bridge AXUIElementRef)item,kAXPressAction);
@@ -512,20 +535,38 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _app=[self elementFor:app];
     _window=window;
     _box=frameOf(window);
-    if (!fresh && ![self key:@"cmd+t" string:nil current:current]) return NO;
-    usleep(300000);
+    [_control look];
+    if (!fresh) {
+        while (![self key:@"cmd+t" string:nil current:current]) if (![self lookAgain:current]) return NO;
+        usleep(300000);
+    }
+    // Typed again from its first letter when a hand came in between. Nothing has
+    // happened before the last key.
+    while (![self typeAddress:page.absoluteString current:current]) if (![self lookAgain:current]) return NO;
+    return YES;
+}
+
+- (BOOL)typeAddress:(NSString *)address current:(BOOL (^)(void))current {
     if (![self key:@"cmd+l" string:nil current:current]) return NO;
     usleep(150000);
-    NSString *address=page.absoluteString;
     for (NSUInteger i=0;i<address.length;i+=16)
         if (![self key:nil string:[address substringWithRange:NSMakeRange(i,MIN((NSUInteger)16,address.length-i))] current:current]) return NO;
     // The browser may have completed it from the person's history.
     return [self key:@"forward_delete" string:nil current:current] && [self key:@"return" string:nil current:current];
 }
 
+// After a hand was on the mouse: whether the window Rich works in is still the
+// same one in front. NO when it was no hand that held him back.
+- (BOOL)lookAgain:(BOOL (^)(void))current {
+    if (!_control.handed || ![_control ready:current]) return NO;
+    [_control look];
+    return [self sameWindow];
+}
+
 // The first window can take long to come. An app that was closed brings back
 // what the person had open, so what it starts with is looked at afterwards.
 - (NSRunningApplication *)start:(NSURL *)application page:(NSURL *)page cold:(BOOL)cold current:(BOOL (^)(void))current {
+    if (![_control ready:current]) return nil;
     dispatch_semaphore_t ready=dispatch_semaphore_create(0);
     __block NSRunningApplication *launched=nil;
     void (^completed)(NSRunningApplication *,NSError *)=^(NSRunningApplication *app,NSError *error){
@@ -568,7 +609,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             if ([[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:page].URLByResolvingSymlinksInPath isEqual:url]) application=url;
         }
     }
-    if (!application || !current()) return NO;
+    if (!application || ![_control ready:current]) return NO;
     _choosing=nil;
     NSRunningApplication *running=[NSRunningApplication runningApplicationsWithBundleIdentifier:
         [NSBundle bundleWithURL:application].bundleIdentifier].firstObject;
@@ -892,6 +933,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSMutableDictionary *entry=nil;
     NSUInteger i=0;
     while (i<text.length) {
+        _typed=i;
         if (!current() || ![self sameWindow]) return NO;
         unichar c=[text characterAtIndex:i];
         if ([breaks characterIsMember:c]) {
@@ -927,7 +969,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 }
 
 - (NSArray *)refresh:(BOOL (^)(void))current {
-    if (!current()) return nil;
+    if (![_control ready:current]) return nil;
+    [_control look];
     NSArray *result=[self observe:current];
     BOOL wasProtected=_protected;
     _protected=[result.firstObject[@"sign_in"] boolValue];
@@ -953,8 +996,14 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _remaining=nil;
     panel.content.rows=nil;
     panel.content.foot=nil;
-    [panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+    [panel working];
     return [self refused:@"The person declined this request. Do not retry it. Continue any independent work within the approved scope." current:current];
+}
+
+// A hand came before this went out. That is no uncertain change: Rich looks and
+// does it again.
+- (NSArray *)handed:(NSString *)did current:(BOOL (^)(void))current {
+    return [self refused:[did stringByAppendingString:@" The person’s hand was on the mouse. This is a fresh view. Check it, then go on with the job yourself."] current:current];
 }
 
 - (NSArray *)changed:(BOOL (^)(void))current {
@@ -981,7 +1030,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         // still loading, waiting and observing are a single operation.
         for (int i=0;i<6 && current();i++) usleep(50000);
     } else {
-        if (!current()) return nil;
+        if (![_control ready:current]) return nil;
+        if (_control.handed) return [self handed:@"Nothing was done." current:current];
         if ([step[@"frame"] unsignedIntegerValue]!=_frame)
             return [self changed:current];
         if ([action isEqual:@"save_picture"]) {
@@ -1034,11 +1084,22 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                     NSMutableDictionary *entry=[self did:@"pressed a key" to:nameOf(_focus)];
                     entry[@"key"]=text;
                     ok=[self key:text string:nil current:current];
-                    if (!ok) entry[@"uncertain"]=@YES;
+                    if (!ok && _control.handed) [_record removeObjectIdenticalTo:entry];
+                    else if (!ok) entry[@"uncertain"]=@YES;
+                }
+                if (!ok && _control.handed) {
+                    NSString *part=[action isEqual:@"type"] ? [text substringToIndex:MIN(_typed,text.length)] : @"";
+                    return [self handed:part.length ? [NSString stringWithFormat:@"Typed up to “%@”. The rest was not typed.",
+                        [part substringFromIndex:part.length-MIN((NSUInteger)60,part.length)]] : @"Nothing was typed." current:current];
                 }
             } else {
                 NSBitmapImageRep *fresh=[self capture];
                 CGPoint point=CGPointZero, start=CGPointZero;
+                BOOL unasked=NO;
+                NSArray *same=nil;
+                id addressed=nil;
+                NSString *whom=nil;
+                BOOL mail=NO;
                 if (![self point:step[@"coordinate"] image:fresh result:&point] ||
                     (step[@"start_coordinate"] && ![self point:step[@"start_coordinate"] image:fresh result:&start]))
                     return [self changed:current];
@@ -1053,11 +1114,11 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                     // Show its preview for each message, even if sent as a list.
                     if ([step[@"kind"] isEqual:@"send"] || chatApp(_owner.bundleIdentifier))
                         effects=@[effects.firstObject];
-                    BOOL mail=[step[@"kind"] isEqual:@"mail"];
+                    mail=[step[@"kind"] isEqual:@"mail"];
                     id field=nil;
                     NSString *target=effects.firstObject[@"target"];
                     if (effects.count>1 || _remaining.count) {
-                        field=destination(_window,_region,target,point,mail);
+                        field=destination(_window,_region,target,point,mail,NO);
                         // Later drafts get no preview. A matching address
                         // in another pane cannot stand in for the recipient.
                         if (mail && field) {
@@ -1074,8 +1135,13 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                             return [self refused:@"No click. Show the destination. Use its exact visible address, name or item label for a new review. Never repeat a sent item." current:current];
                         }
                     }
+                    // Allowed for a time or always, a sending the person's own words
+                    // asked for needs no card, if whom it goes to is there to see.
+                    // Never paying, deleting or anything else that is for good.
+                    unasked=_free && [step[@"told"] isEqual:@YES] && [@[@"mail",@"send"] containsObject:step[@"kind"]] &&
+                        (field || destination(_window,_region,target,point,mail,YES));
                     if (!_remaining.count) {
-                        if (![self confirm:effects kind:step[@"kind"] panel:panel current:current])
+                        if (!unasked && ![self confirm:effects kind:step[@"kind"] panel:panel current:current])
                             return [self declined:panel current:current];
                         _kind=step[@"kind"];
                         _effectApp=_owner.processIdentifier;
@@ -1085,13 +1151,9 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                         _remaining=nil;
                         return [self refused:@"No click. The approved list changed. Verify the remaining items before a new review." current:current];
                     }
-                    if (![self sameWindow] || ![before isEqual:labels(_window,_region,_scale)] ||
-                        (field && ![field isEqual:destination(_window,_region,target,point,mail)]) ||
-                        ![self point:step[@"coordinate"] image:[self capture] result:&point]) {
-                        _image=nil;
-                        _remaining=nil;
-                        return [self refused:@"The view changed during approval. Nothing clicked. Report the change." current:current];
-                    }
+                    same=before;
+                    addressed=field;
+                    whom=target;
                     [_remaining removeObjectAtIndex:0];
                     action=@"left_click";
                 }
@@ -1101,12 +1163,35 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                 NSMutableDictionary *entry=nil;
                 if (![@[@"mouse_move",@"scroll"] containsObject:action]) {
                     BOOL approved=[step[@"action"] isEqual:@"confirm_click"];
-                    entry=[self did:approved ? @"clicked after the second approval" : action to:_hit];
+                    entry=[self did:unasked ? @"sent without asking, as the person's own words said" : approved ? @"clicked after the second approval" : action to:_hit];
                     if (approved) entry[@"effect"]=[step[@"effects"] firstObject];
                 }
-                ok=[_control pointer:action from:start to:point scroll:dy current:^BOOL{
-                    return current() && self->_owner.active;
-                }];
+                // What the person approved or asked for is sent once everything is still
+                // as it was, looked at after each wait: the press on the card is a hand
+                // on the mouse too.
+                do {
+                    if (same) {
+                        if (![_control ready:current]) return nil;
+                        [_control look];
+                        if (![self sameWindow] || ![same isEqual:labels(_window,_region,_scale)] ||
+                            (addressed && ![addressed isEqual:destination(_window,_region,whom,point,mail,NO)]) ||
+                            ![self point:step[@"coordinate"] image:[self capture] result:&point]) {
+                            [_record removeObjectIdenticalTo:entry];
+                            _image=nil;
+                            _remaining=nil;
+                            return [self refused:@"The view changed during approval. Nothing clicked. Report the change." current:current];
+                        }
+                    }
+                    ok=[_control pointer:action from:start to:point scroll:dy current:^BOOL{
+                        return current() && self->_owner.active;
+                    }];
+                } while (same && !ok && !_control.pressed && _control.handed);
+                if (!ok && _control.handed && !same) {
+                    if (_control.pressed) entry[@"uncertain"]=@YES;
+                    else [_record removeObjectIdenticalTo:entry];
+                    return [self handed:_control.pressed ? @"The drag was let go before its end. Start it again from where things are now." :
+                        [action isEqual:@"scroll"] ? @"Nothing was scrolled." : @"Nothing was clicked." current:current];
+                }
                 if (!ok) entry[@"uncertain"]=@YES;
             }
             _image=nil;

@@ -4480,6 +4480,7 @@ fn main() {
                 // attachment desk writes to (`phone/attachments.rs`). No I/O until a file arrives.
                 let attachments_home = app.state::<AppState>().data_dir.clone();
                 app.manage(mac_attachments::MacAttachments::open(&attachments_home));
+                vision::setup(app);
                 app.manage(glance_chat::Host::default());
                 app.manage(richdesktop::DeskBridge::default());
                 let chat_handoff = app.clone();
@@ -4883,6 +4884,9 @@ fn main() {
             your_files::capture_mark,
             #[cfg(target_os = "macos")]
             vision::vision_stop,
+            vision::vision_allowed,
+            vision::vision_ask_each_job,
+            vision::vision_show,
             vision::vision_chart,
             vision::vision_form,
             vision::vision_open_draft,

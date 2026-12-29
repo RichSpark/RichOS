@@ -1,4 +1,4 @@
-#import <AppKit/AppKit.h>
+#import "Ways.h"
 
 // The card has to remain usable without bringing RichOS over the selection.
 @interface RVCard : NSObject
@@ -9,6 +9,8 @@
 @property(nonatomic,copy) NSArray<NSArray<NSString *> *> *rows;
 @property(nonatomic,copy) NSArray<NSArray<NSString *> *> *fields;
 @property(nonatomic,copy) NSString *foot;
+// The ways to say yes, in place of one button.
+@property(nonatomic,strong) RVWays *ways;
 - (NSStackView *)body:(NSString *)title text:(NSString *)text preview:(NSData *)image
               buttons:(NSArray<NSString *> *)buttons target:(id)owner action:(SEL)action width:(CGFloat)width;
 @end

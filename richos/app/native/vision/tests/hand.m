@@ -32,6 +32,7 @@ static bool yes(void) { return true; }
 static RVControl *c;
 static int presses, atPress;
 static BOOL handComes;
+static int released, pulled, handComesAt=-1;
 static void person(CGEventType type, CGFloat x, CGFloat y) {
     cursor=CGPointMake(x,y);
     CGEventRef e=type==kCGEventKeyDown ? CGEventCreateKeyboardEvent(NULL,0,true) :
@@ -50,7 +51,9 @@ static void fPost(CGEventTapLocation at, CGEventRef event) {
         // The person's hand comes just before the press reaches the filter.
         if (type==kCGEventLeftMouseDown && handComes) { handComes=NO; person(kCGEventMouseMoved,300,300); }
         if (intercept(NULL,type,event,(__bridge void *)c)) {
-            if (type==kCGEventMouseMoved) cursor=CGEventGetLocation(event);
+            if (type==kCGEventMouseMoved || type==kCGEventLeftMouseDragged) cursor=CGEventGetLocation(event);
+            if (type==kCGEventLeftMouseUp) released++;
+            if (type==kCGEventLeftMouseDragged && ++pulled==handComesAt) { handComesAt=-1; person(kCGEventLeftMouseDragged,cursor.x+90,cursor.y+60); }
             if (type==kCGEventLeftMouseDown) { presses++; atPress=c.now; }
         }
         CFRelease(event);
@@ -131,9 +134,13 @@ int main(void) { @autoreleasepool {
         done=sent=NO;
         presses=0;
         dispatch_async(dispatch_get_global_queue(0,0),^{
+            // As Computer.m does it: wait, look, act. Again when a hand came before the press.
             BOOL ok;
-            do ok=[c pointer:@"left_click" from:CGPointZero to:CGPointMake(600,400) scroll:0 current:current];
-            while (!ok && c.mayRepeat && [c ready:current]);
+            do {
+                if (![c ready:current]) { ok=NO; break; }
+                [c look];
+                ok=[c pointer:@"left_click" from:CGPointZero to:CGPointMake(600,400) scroll:0 current:current];
+            } while (!ok && !c.pressed && c.handed);
             sent=ok; done=YES;
         });
     };
@@ -159,6 +166,33 @@ int main(void) { @autoreleasepool {
     pass(.3);
     check(done && !sent && !presses,"never after the person took the Mac back");
 
+    // Planned before the hand came: never sent afterwards without another look.
+    begin();
+    [c look];
+    person(kCGEventMouseMoved,300,300);
+    pass(1);
+    check(phase()==Armed && c.handed,"he may go on");
+    __block BOOL old=YES;
+    dispatch_async(dispatch_get_global_queue(0,0),^{
+        old=[c pointer:@"left_click" from:CGPointZero to:CGPointMake(600,400) scroll:0 current:current] ||
+            [c sendKey:0 flags:0 text:@"a" pid:0 current:current];
+        done=YES;
+    });
+    done=NO; presses=0;
+    pass(.3);
+    check(done && !old && !presses && !posted,"but not on what he saw before");
+
+    // The person moves the mouse in the middle of a drag: let go there, no pull.
+    begin();
+    [c look];
+    done=NO; sent=YES; released=0; pulled=0; handComesAt=4;
+    dispatch_async(dispatch_get_global_queue(0,0),^{
+        sent=[c pointer:@"left_click_drag" from:CGPointMake(200,200) to:CGPointMake(700,200) scroll:0 current:current];
+        done=YES;
+    });
+    pass(1);
+    check(done && !sent && c.pressed && released==1 && pulled<=4,"a drag is let go at the hand and does not pull against it");
+
     // Allowed on a card: he begins when the mouse is still. Allowed before: at once.
     begin();
     [c pauseForApproval];
@@ -170,6 +204,6 @@ int main(void) { @autoreleasepool {
     [c stop];
     check(!rich,"no eye after the end");
 
-    if (!failed) puts("hand: waiting, his popup, the drag of the bar, taking the Mac back, no lost or double press");
+    if (!failed) puts("hand: waiting, his popup, the drag of the bar, taking the Mac back, no lost or double press, no pull against a hand");
     return failed ? 1 : 0;
 }}

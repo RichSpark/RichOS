@@ -1,0 +1,21 @@
+/* RichVision in Settings (round 173). The sheet is RichScribe's; these are its two sections. */
+#vision-settings { z-index: 160; padding: 16px; align-items: center; justify-content: center; }
+#vision-settings [hidden] { display: none !important; }
+#vision-settings .dict-panel { width: min(560px, 94vw); }
+#vs-close { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 9px; color: var(--ink-soft); border: 1px solid var(--line-control); background: transparent; cursor: pointer; }
+#vs-close svg { width: 14px; height: 14px; }
+#vs-close:hover { border-color: var(--gold); color: var(--ink); background: var(--gold-soft); }
+.vs-body { padding: 0 32px 28px; overflow-y: auto; }
+.vs-body section { padding-top: 16px; }
+.vs-body section + section { margin-top: 20px; border-top: 1px solid var(--line-soft); }
+.vs-body h3 { margin: 0 0 6px; font: 600 1rem/1.3 var(--font); color: var(--ink); }
+.vs-body p { margin: 0 0 12px; font-size: 1rem; line-height: 1.4; color: var(--ink); }
+.vs-body p.vs-soft { margin: 12px 0 0; color: var(--ink-soft); }
+.vs-body #vs-error { margin: 12px 0 0; }
+.vs-btn { min-height: 38px; padding: 0 15px; border: 1px solid var(--line-control); border-radius: 8px; background: transparent; color: var(--ink); font: 600 1rem/1.3 var(--font); cursor: pointer; }
+.vs-btn:hover { border-color: var(--gold); }
+.vs-forms { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line-control); border-radius: 6px; overflow: hidden; }
+.vs-forms button { min-height: 38px; padding: 0 15px; border: 0; background: transparent; color: var(--ink); font: 400 1rem/1.3 var(--font); cursor: pointer; }
+.vs-forms button:hover { background: var(--gold-soft); }
+.vs-forms button[aria-pressed="true"] { background: var(--gold); color: var(--on-gold); font-weight: 600; }
+.vs-forms button:focus-visible { outline-offset: -3px; }

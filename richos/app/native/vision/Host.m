@@ -1,6 +1,7 @@
 #import "Panel.h"
 #import "Form.h"
 #import "Computer.h"
+#import "Allow.h"
 
 // One callback scoped to a synchronous native call. No retained Rust
 // references, AX objects, image paths or approval tokens in JavaScript.
@@ -88,6 +89,24 @@ void *rv_begin(const char *company, const char *task, bool screen, bool light, c
     }
 }
 
+// What the person allowed, from RichOS's settings and back to them.
+void rv_setup(const char *saved, bool (*save)(const char *)) {
+    @autoreleasepool { [RVAllow load:saved ? [NSString stringWithUTF8String:saved] : nil save:save]; }
+}
+char *rv_allowed(void) {
+    @autoreleasepool { return json(RVAllow.state); }
+}
+bool rv_ask_each_job(void) {
+    @autoreleasepool { return [RVAllow askEachJob]; }
+}
+bool rv_show(const char *what) {
+    @autoreleasepool {
+        if (![RVAllow setShow:[NSString stringWithUTF8String:what]]) return false;
+        [RVPanel formChanged];
+        return true;
+    }
+}
+
 bool rv_asking(void) { return RVPanel.asking; }
 
 bool rv_paused(void *ctx) {
@@ -117,7 +136,7 @@ bool rv_resume(void *ctx, bool fromChat, bool contextOnly) {
             dispatch_sync(dispatch_get_main_queue(), ^{ ok=[job.control resumeComputer:contextOnly]; });
             if (!ok) return false;
             [job.computer keepAwake];
-            [job.panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+            [job.panel working];
             return true;
         }
         return false;

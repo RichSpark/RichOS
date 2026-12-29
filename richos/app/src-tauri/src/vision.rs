@@ -11,6 +11,7 @@ use richos_core::{
 };
 use serde_json::{json, Value};
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter, Manager};
 
 type Handle = *mut c_void;
@@ -28,6 +29,10 @@ extern "C" {
     fn rv_form_review(job: Handle, check: Check, data: Handle) -> i32;
     fn rv_enter_field(job: Handle, index: u32, check: Check, data: Handle) -> i32;
     fn rv_stop() -> bool;
+    fn rv_setup(saved: *const c_char, save: extern "C" fn(*const c_char) -> bool);
+    fn rv_allowed() -> *mut c_char;
+    fn rv_ask_each_job() -> bool;
+    fn rv_show(what: *const c_char) -> bool;
     fn rv_end(job: Handle);
     fn rv_live(job: Handle) -> bool;
     fn rv_destination(job: Handle) -> i32;
@@ -51,6 +56,42 @@ extern "C" {
         check: Check,
         data: Handle,
     ) -> bool;
+}
+
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+// What the person allowed is kept in RichOS's settings, so a restart or an
+// update of RichOS changes nothing. Only a press on the Mac's own card gives it.
+extern "C" fn keep(text: *const c_char) -> bool {
+    let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+    let (Some(app), Ok(kept)) = (APP.get(), serde_json::from_str::<Value>(&text)) else {
+        return false;
+    };
+    let saved = app.state::<AppState>().config.lock().is_ok_and(|mut c| c.set_richvision(kept).is_ok());
+    if !saved {
+        eprintln!("[richvision] what was allowed could not be saved");
+    }
+    drop(app.emit_to("main", "rich://vision-allowed", ()));
+    saved
+}
+
+pub(crate) fn setup(app: &AppHandle) {
+    let saved = app.state::<AppState>().config.lock().ok()
+        .and_then(|c| c.richvision().map(Value::to_string))
+        .and_then(|text| CString::new(text).ok());
+    if APP.set(app.clone()).is_ok() {
+        unsafe { rv_setup(saved.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()), keep) }
+    }
+}
+
+// The Mac's cards follow the theme chosen in RichOS.
+fn light() -> bool {
+    use richos_core::config::Theme;
+    let Some(app) = APP.get() else { return false };
+    let theme = app.state::<AppState>().config.lock().map_or(Theme::Dark, |c| c.theme());
+    theme == Theme::Light
+        || (theme == Theme::System
+            && app.get_webview_window("main").and_then(|w| w.theme().ok()) == Some(tauri::Theme::Light))
 }
 
 struct Native(Handle);
@@ -448,6 +489,26 @@ fn run(
 #[richos_command::command]
 pub fn vision_stop(window: tauri::WebviewWindow) -> bool {
     window.label() == "main" && unsafe { rv_stop() }
+}
+
+// Settings reads what is allowed, ends it and chooses what shows. No command
+// gives it: a page cannot.
+#[richos_command::command]
+pub fn vision_allowed(window: tauri::WebviewWindow) -> Option<Value> {
+    (window.label() == "main").then(|| take(unsafe { rv_allowed() })).flatten()
+}
+
+#[richos_command::command]
+pub fn vision_ask_each_job(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" && unsafe { rv_ask_each_job() } {
+        return Ok(());
+    }
+    Err("RichOS couldn’t save this. Rich asks before each job until RichOS starts again. Press it once more.".into())
+}
+
+#[richos_command::command]
+pub fn vision_show(window: tauri::WebviewWindow, what: String) -> bool {
+    CString::new(what).is_ok_and(|what| window.label() == "main" && unsafe { rv_show(what.as_ptr()) })
 }
 
 #[richos_command::command]

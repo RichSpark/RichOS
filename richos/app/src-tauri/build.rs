@@ -62,7 +62,7 @@ fn main() {
             .compile("richos_chat_notifications");
         println!("cargo::rerun-if-changed=../native/vision");
         cc::Build::new()
-            .files(["../native/vision/Mark.m", "../native/vision/Control.m", "../native/vision/Draft.m", "../native/vision/Chart.m", "../native/vision/Page.m", "../native/vision/Selection.m", "../native/vision/Panel.m", "../native/vision/Card.m", "../native/vision/Host.m", "../native/vision/Computer.m", "../native/vision/Form.m"])
+            .files(["../native/vision/Mark.m", "../native/vision/Control.m", "../native/vision/Draft.m", "../native/vision/Chart.m", "../native/vision/Page.m", "../native/vision/Selection.m", "../native/vision/Panel.m", "../native/vision/Look.m", "../native/vision/Eye.m", "../native/vision/Allow.m", "../native/vision/Ways.m", "../native/vision/Hand.m", "../native/vision/Card.m", "../native/vision/Host.m", "../native/vision/Computer.m", "../native/vision/Form.m"])
             .flag("-fobjc-arc")
             .compile("richvision");
         println!("cargo::rustc-link-lib=framework=CoreImage");

@@ -22,6 +22,7 @@
   "richscribe": ["settings", "#set-dictation-open", "Settings > RichScribe"],
   "richcleaner": ["settings", "#set-cleaner-open", "Settings > RichCleaner"],
   "richglance": ["settings", "#set-richglance-capture-open", "Settings > RichGlance"],
+  "richvision": ["settings", "#set-vision-open", "Settings > RichVision"],
   "phone": ["settings", "#set-phone-open", "Settings > Use Rich from your phone"],
   "richpass": ["settings", "#set-richpass-open", "Settings > RichPass"],
   "terminal-setup": ["settings", "#set-terminal-open", "Settings > Terminal setup"],

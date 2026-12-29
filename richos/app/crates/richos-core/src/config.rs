@@ -720,6 +720,10 @@ struct StoredConfig {
     /// document access without disabling unrelated settings or rewriting the scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     search_folders: Option<serde_json::Value>,
+    /// What the person allowed RichVision and how they left its popup. The Mac side
+    /// (`native/vision/Allow.m`) alone reads and writes what is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    richvision: Option<serde_json::Value>,
     /// HOW LONG ANOTHER CONVERSATION'S RICH STAYS RUNNING WITH NOTHING TO DO, in minutes
     /// (follow-ups, "a nightly's VM boot proof cannot get a guest slot", decision 3). Past it
     /// the conversation's `claude` process is ended; his next message resumes the same session
@@ -780,6 +784,7 @@ impl Default for StoredConfig {
             cleaner_root: None,
             cleaner_set_up: false,
             search_folders: None,
+            richvision: None,
             idle_session_minutes: IDLE_SESSION_MINUTES_DEFAULT,
         }
     }
@@ -1474,6 +1479,15 @@ impl ConfigStore {
     pub fn set_search_folders(&mut self, preferences: &SearchFolderPreferences) -> io::Result<()> {
         self.config.search_folders = Some(serde_json::to_value(preferences)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?);
+        self.persist()
+    }
+
+    pub fn richvision(&self) -> Option<&serde_json::Value> {
+        self.config.richvision.as_ref()
+    }
+
+    pub fn set_richvision(&mut self, kept: serde_json::Value) -> io::Result<()> {
+        self.config.richvision = Some(kept);
         self.persist()
     }
 

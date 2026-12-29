@@ -25,11 +25,11 @@ typedef enum { Waiting, Armed, Paused, Sent, Delivered, Released, Stopped, Held 
     RVHold _hold;
     dispatch_source_t _rest;
     BOOL _dragging;
-    // Presses of ours the tap let through or held back, and a button of ours that is down.
-    atomic_uint _passed, _dropped, _holds;
-    atomic_bool _down;
+    // Presses of ours the tap let through or held back.
+    atomic_uint _passed, _dropped;
+    // How often a hand came, and how often it had when Rich last looked.
+    atomic_uint _hands, _looked;
     BOOL _pressed;
-    unsigned _began;
 }
 static RVControl *owner;
 static BOOL asking;
@@ -117,7 +117,7 @@ static CGPoint cursorNow(CGPoint otherwise) {
 
 - (BOOL)hold:(BOOL)pressed from:(int)phase {
     if (!atomic_compare_exchange_strong(&_phase,&phase,Held)) return NO;
-    atomic_fetch_add(&_holds,1);
+    atomic_fetch_add(&_hands,1);
     _hold=rvHold(clockNow(),pressed);
     if (!_rest) {
         _rest=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
@@ -184,19 +184,14 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     }
     if (atomic_load(&control->_computer) &&
         CGEventGetIntegerValueField(event,kCGEventSourceUserData)==control->_tag) {
-        if (type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp) atomic_store(&control->_down,false);
         if (type == kCGEventKeyUp || type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp) return event;
-        // A press or drag of ours that has begun is ended in any case. Waiting with
-        // the button down would drag with the person's own movement.
-        int phase=atomic_load(&control->_phase);
-        if (phase!=Armed && !(phase==Held && atomic_load(&control->_down))) {
+        // Only a release goes out while the person's hand is on the mouse. A drag is
+        // let go there and never pulls against it.
+        if (atomic_load(&control->_phase)!=Armed) {
             if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown) atomic_fetch_add(&control->_dropped,1);
             return NULL;
         }
-        if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown) {
-            atomic_store(&control->_down,true);
-            atomic_fetch_add(&control->_passed,1);
-        }
+        if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown) atomic_fetch_add(&control->_passed,1);
         if (type == kCGEventMouseMoved || type == kCGEventLeftMouseDragged) {
             control->_anchor=CGEventGetLocation(event);
             void (^follow)(CGPoint)=control.onPointer;
@@ -350,7 +345,12 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     while (atomic_load(&_phase)==Held && current() && self.live) usleep(20000);
     return atomic_load(&_phase)==Armed && current();
 }
-- (BOOL)mayRepeat { return !_pressed && atomic_load(&_holds)!=_began; }
+- (void)look { atomic_store(&_looked,atomic_load(&_hands)); }
+- (BOOL)handed { return atomic_load(&_looked)!=atomic_load(&_hands); }
+- (BOOL)pressed { return _pressed; }
+- (BOOL)mayAct:(BOOL (^)(void))current {
+    return atomic_load(&_computer) && atomic_load(&_phase)==Armed && !self.handed && current() && self.live;
+}
 
 - (BOOL)readyForEntry {
     return !_screen && self.live && atomic_load(&_phase) == Armed && clockNow() <= _until;
@@ -453,7 +453,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 
 - (BOOL)sendKey:(CGKeyCode)code flags:(CGEventFlags)flags text:(NSString *)text pid:(pid_t)pid
          current:(BOOL (^)(void))current {
-    if (text.length>16 || !atomic_load(&_computer) || ![self ready:current] || !self.live) return NO;
+    if (text.length>16 || ![self mayAct:current]) return NO;
     CGEventRef down=CGEventCreateKeyboardEvent(NULL,code,true),up=CGEventCreateKeyboardEvent(NULL,code,false);
     BOOL sent=NO;
     if (down && up) {
@@ -465,7 +465,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
             CGEventSetIntegerValueField(event,kCGEventSourceUserData,_tag);
             if (text.length) CGEventKeyboardSetUnicodeString(event,text.length,units);
         }
-        if (current() && self.live && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==pid && atomic_load(&_phase)==Armed) {
+        if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==pid && [self mayAct:current]) {
             CGEventPostToPid(pid,down);
             CGEventPostToPid(pid,up);
             sent=YES;
@@ -485,15 +485,14 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 
 - (BOOL)pointer:(NSString *)action from:(CGPoint)start to:(CGPoint)end scroll:(int)dy current:(BOOL (^)(void))current {
     _pressed=NO;
-    _began=atomic_load(&_holds);
-    if (!atomic_load(&_computer) || ![self ready:current] || !self.live) return NO;
+    if (![self mayAct:current]) return NO;
     BOOL drag=[action isEqual:@"left_click_drag"];
     CGPoint point=drag?start:end;
     CGEventRef move=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,point,kCGMouseButtonLeft);
     if (!move) return NO;
     [self postPointer:move];
     usleep(50000);
-    if (![self ready:current] || !self.live) return NO;
+    if (![self mayAct:current]) return NO;
     CGEventRef location=CGEventCreate(NULL);
     if (!location) return NO;
     CGPoint p=CGEventGetLocation(location);
@@ -511,7 +510,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     CGMouseButton button=right ? kCGMouseButtonRight : kCGMouseButtonLeft;
     CGEventRef down=CGEventCreateMouseEvent(NULL,right ? kCGEventRightMouseDown : kCGEventLeftMouseDown,point,button);
     CGEventRef up=CGEventCreateMouseEvent(NULL,right ? kCGEventRightMouseUp : kCGEventLeftMouseUp,point,button);
-    if (!down || !up || !current() || !self.live) {
+    if (!down || !up || ![self mayAct:current]) {
         if (down) CFRelease(down);
         if (up) CFRelease(up);
         return NO;
@@ -523,7 +522,7 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     if (dropped!=atomic_load(&_dropped)) { CFRelease(up); return NO; }
     _pressed=YES;
     usleep(30000);
-    for (int i=1;drag && i<=10 && current() && self.live;i++) {
+    for (int i=1;drag && i<=10 && [self mayAct:current];i++) {
         CGPoint next=CGPointMake(start.x+(end.x-start.x)*i/10.,start.y+(end.y-start.y)*i/10.);
         CGEventRef event=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseDragged,next,kCGMouseButtonLeft);
         if (!event) break;
@@ -533,7 +532,8 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     }
     CGEventSetLocation(up,point);
     [self postPointer:up];
-    return CGPointEqualToPoint(point,end) && self.live;
+    // A click is done with its press. A drag a hand came into was let go on the way.
+    return CGPointEqualToPoint(point,end) && self.live && !(drag && self.handed);
 }
 
 - (void)finish {

@@ -144,6 +144,8 @@ const ROLES = {
   "bug-report.js": { role: "ui", why: "Bust a bug (round 21): Rich's question, the report card with Send report, Change it and Cancel, the stand-in tooltip, Rich's lines about sending, and the Rich panel beside a window" },
   "vision-eye.js": { role: "ui", why: "the passive pointing eye and its glance" },
   "vision.css": { role: "style", why: "control rings, guiding eye, motion and callout" },
+  "vision-settings.css": { role: "style", why: "RichVision in Settings: the sheet's two sections" },
+  "vision-settings.js": { role: "ui", why: "RichVision in Settings: whether Rich may use the Mac without asking, ending it and what shows meanwhile" },
   "vision-guide.js": { role: "ui", why: "RichVision identifies a visible switch in the RichScribe sheet and checks where there is room to point" },
   "dictation.js": { role: "ui", why: "Dictation (round 19, dictation plan slice 2): the Settings row, the Dictation sheet, the off notice and the composer's line once dictation is on" },
   "codex-reviews.js": { role: "ui", why: "Let Codex review your team's work (round 20.2): the Settings row below Technical view, its five states, the ⓘ's tooltip and the nudge" },

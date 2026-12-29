@@ -3,6 +3,7 @@
 // sizes are the ones Safari and Chrome gave in the test guest on macOS 15.7.
 #import "../Panel.h"
 #import "../Computer.h"
+#import "../Allow.h"
 #import <ApplicationServices/ApplicationServices.h>
 
 @interface Node : NSObject
@@ -168,6 +169,16 @@ static OSStatus fFront(const ProcessSerialNumber *number, OptionBits how) {
 // that waits for the capture check never comes in time.
 static dispatch_semaphore_t cardUp;
 static BOOL held, late, asked;
+static int cards, clicks, begun, waits, hands, looked;
+// A hand comes on the mouse just before this many more inputs. It changes what CHANGE does.
+static int handIn=-1;
+static void (^change)(void);
+static BOOL handNow(void) {
+    if (handIn<0 || handIn--) return NO;
+    hands++;
+    if (change) change();
+    return YES;
+}
 SCShareableContent *rvSources(void) {
     if (held && dispatch_semaphore_wait(cardUp,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC))) late=YES;
     FWindow *w=[FWindow new];
@@ -191,6 +202,7 @@ static NSMutableArray *sent, *landed, *where;
 @implementation RVControl
 - (BOOL)sendKey:(CGKeyCode)c flags:(CGEventFlags)f text:(NSString *)t pid:(pid_t)p current:(BOOL (^)(void))cur {
     (void)p; (void)cur;
+    if (handNow()) return NO;
     if (c==48 && theApp.a[@"next"]) { reads=0; afterTab=theApp.a[@"next"]; }
     if (t) [where addObject:((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"] ?: @""];
     if (t) [landed addObject:@[((Node *)theApp.a[@"AXFocusedUIElement"]).a[@"AXTitle"] ?: @"",t]];
@@ -198,22 +210,49 @@ static NSMutableArray *sent, *landed, *where;
     return YES;
 }
 - (BOOL)prepareComputer { return YES; }
+- (BOOL)goAhead { begun++; return YES; }
+- (BOOL)ready:(BOOL (^)(void))cur { waits++; return cur(); }
+- (void)look { looked=hands; }
+- (BOOL)handed { return looked!=hands; }
+- (BOOL)pressed { return NO; }
+- (BOOL)pauseForApproval { return YES; }
+- (BOOL)pointer:(NSString *)a from:(CGPoint)f to:(CGPoint)t scroll:(int)d current:(BOOL (^)(void))cur {
+    (void)a; (void)f; (void)t; (void)d; (void)cur;
+    if (handNow()) return NO;
+    clicks++;
+    return YES;
+}
 - (BOOL)beginComputer { return YES; }
 - (BOOL)live { return YES; }
 @end
+static NSInteger answer=2;
 @implementation RVCard
 @end
 @implementation RVPanel
 - (NSInteger)ask:(NSString *)t text:(NSString *)x preview:(NSData *)i buttons:(NSArray *)b while:(BOOL (^)(void))c {
     (void)t; (void)x; (void)i; (void)b; (void)c;
     asked=YES;
+    cards++;
     dispatch_semaphore_signal(cardUp);
-    return 2;
+    return answer;
 }
+- (NSInteger)askWays:(NSString *)t while:(BOOL (^)(void))c { return [self ask:t text:@"" preview:nil buttons:@[] while:c]; }
+- (void)working {}
 - (void)progress:(NSString *)t text:(NSString *)x { (void)t; (void)x; }
 @end
 #pragma clang diagnostic pop
 
+static AXUIElementRef fWide(void) { return (AXUIElementRef)CFBridgingRetain(theApp); }
+static AXError fAt(AXUIElementRef a, float x, float y, AXUIElementRef *hit) {
+    (void)a; (void)x; (void)y;
+    *hit=(AXUIElementRef)CFBridgingRetain(theApp.a[@"AXFocusedWindow"]);
+    return kAXErrorSuccess;
+}
+static AXError fPid(AXUIElementRef e, pid_t *pid) { (void)e; *pid=front.processIdentifier; return kAXErrorSuccess; }
+
+#define AXUIElementCreateSystemWide fWide
+#define AXUIElementCopyElementAtPosition fAt
+#define AXUIElementGetPid fPid
 #define AXUIElementCopyAttributeValue fCopy
 #define AXUIElementCreateApplication fApp
 #define AXUIElementSetMessagingTimeout fTime
@@ -315,6 +354,7 @@ int main(void) { @autoreleasepool {
     // The card waits for nothing macOS has to answer.
     make(@"com.richos.app",@"RichOS",nil);
     held=YES;
+    answer=-1;
     (void)go([RVComputer new],@{@"action":@"begin",@"apps":@[@"TextEdit"]});
     check(asked && !late,@"the card stood before the screen check was over");
     held=NO;
@@ -450,6 +490,89 @@ int main(void) { @autoreleasepool {
     check([landed isEqual:@[@[@"Phone",@"555-0142"]]] && [stayed.firstObject[@"text"] containsString:@"did not leave"],
           @"the next value is not typed into a field that kept the focus");
 
-    if (!failed) puts("computer: card first, the person's windows, one-line fields, menus, message boxes, browsers");
+    // Allowed for a time or always no card stands, for no app and also when the
+    // permission ends while the job runs. The next job asks again.
+    for (int way=1;way<=3;way++) {
+        [RVAllow askEachJob];
+        cards=begun=0;
+        if (way>1) [RVAllow pressed:way];
+        c=visit(edit,@"TextEdit",@[@"TextEdit"]);
+        [c setValue:nil forKey:@"_apps"];
+        answer=way==1 ? 1 : -1;
+        go(c,@{@"action":@"begin",@"apps":@[@"TextEdit"]});
+        [RVAllow askEachJob];
+        go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"Calculator"});
+        check(cards==(way==1 ? 2 : 0) && begun==(way>1) && [[c valueForKey:@"_apps"] count]==2,
+              way==1 ? @"once: a card for the job and one for another app" : @"no card, also not for another app");
+        go([RVComputer new],@{@"action":@"begin",@"apps":@[@"TextEdit"]});
+        check(cards==(way==1 ? 3 : 1),@"the next job asks again");
+    }
+    // The card itself can give it for this job already.
+    cards=0;
+    c=visit(edit,@"TextEdit",@[@"TextEdit"]);
+    [c setValue:nil forKey:@"_apps"];
+    answer=2;
+    go(c,@{@"action":@"begin",@"apps":@[@"TextEdit"]});
+    go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"Calculator"});
+    check(cards==1,@"a time chosen on the card covers this job's other apps");
+    running=nil;
+
+    // Sending what the person's words asked for. Never paying or deleting and
+    // never where nobody can see to whom it goes.
+    Node *to=node(@"AXStaticText",CGRectMake(300,120,400,19),@{@"AXValue":@"To: Dana Reed <dana@testco.example>"},nil);
+    for (NSArray *one in @[@[@YES,@"mail",@"dana@testco.example",@YES,@0],@[@YES,@"send",@"Dana Reed",@YES,@0],
+                           @[@YES,@"mail",@"dana@testco.example",@NO,@1],@[@NO,@"mail",@"dana@testco.example",@YES,@1],
+                           @[@YES,@"mail",@"kim@testco.example",@YES,@1],@[@YES,@"pay",@"Dana Reed",@YES,@1],
+                           @[@YES,@"buy",@"Dana Reed",@YES,@1],@[@YES,@"delete",@"Dana Reed",@YES,@1],@[@YES,@"other",@"Dana Reed",@YES,@1]]) {
+        c=make(@"com.apple.mail",@"Mail",to);
+        [c setValue:one[0] forKey:@"_free"];
+        cards=clicks=0;
+        answer=-1;
+        go(c,@{@"action":@"screenshot"});
+        go(c,@{@"action":@"confirm_click",@"frame":@1,@"coordinate":@[@20,@20],@"kind":one[1],@"told":one[3],
+            @"effects":@[@{@"target":one[2],@"details":@"The delivery plan"}]});
+        check(cards==[one[4] intValue] && clicks==!cards,[one componentsJoinedByString:@" "]);
+        if (!cards) check([[record(c)[@"steps"] lastObject][@"effect"][@"target"] isEqual:one[2]],@"the record says to whom");
+    }
+
+    // A hand on the mouse between the look and the act: nothing is done on the old
+    // view, nothing is uncertain and the job hears that it goes on by itself.
+    c=make(chrome[0],chrome[1],phone);
+    go(c,@{@"action":@"screenshot"});
+    landed=[NSMutableArray array];
+    clicks=0;
+    handIn=0;
+    NSArray *held1=go(c,@{@"action":@"left_click",@"frame":@1,@"coordinate":@[@20,@20]});
+    check(!clicks && [held1.firstObject[@"text"] hasPrefix:@"Nothing was clicked."] && [seen(held1)[@"image"] boolValue] && ![record(c)[@"steps"] count],
+          @"a click that never went out is not uncertain and a fresh view follows");
+    hands++;
+    held1=go(c,@{@"action":@"type",@"frame":[c valueForKey:@"_frame"],@"text":@"555"});
+    check(!landed.count && [held1.firstObject[@"text"] hasPrefix:@"Nothing was done."],@"what was planned before the hand came is not done after it");
+    handIn=1;
+    held1=go(c,@{@"action":@"type",@"frame":[c valueForKey:@"_frame"],@"text":@"The boxes arrived on Tuesday."});
+    check([landed isEqual:@[@[@"Phone",@"The boxes arrive"]]] && [held1.firstObject[@"text"] hasPrefix:@"Typed up to “The boxes arrive”."],
+          @"typing stops at the hand and says where");
+
+    // What was approved is sent once after the hand, unless something changed.
+    for (NSNumber *moved in @[@NO,@YES]) {
+        c=make(@"com.apple.mail",@"Mail",to);
+        [c setValue:@YES forKey:@"_free"];
+        go(c,@{@"action":@"screenshot"});
+        cards=clicks=0;
+        handIn=0;
+        change=!moved.boolValue ? nil : ^{ theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=node(@"AXWindow",W,@{@"AXTitle":@"Another"},@[to]); };
+        held1=go(c,@{@"action":@"confirm_click",@"frame":@1,@"coordinate":@[@20,@20],@"kind":@"mail",@"told":@YES,
+            @"effects":@[@{@"target":@"dana@testco.example",@"details":@"The delivery plan"}]});
+        check(clicks==!moved.boolValue && !cards,moved.boolValue ? @"never into a window that came meanwhile" : @"an approved press is done after the hand, once");
+    }
+    change=nil;
+    // Nothing is opened or raised while the hand is there.
+    c=visit(edit,@"TextEdit",@[@"TextEdit"]);
+    waits=0;
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"});
+    check(waits>=4,@"opening, the new window and raising it each wait for the hand");
+    running=nil;
+
+    if (!failed) puts("computer: no needless card, card first, the person's windows, one-line fields, menus, message boxes, browsers");
     return failed ? 1 : 0;
 }}

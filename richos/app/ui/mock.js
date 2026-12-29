@@ -1925,6 +1925,7 @@
   // `dictation_app.rs` `view_of` reports it. `preset.dictationView` overrides any fact; what macOS
   // and the tool answer later (a prompt allowed, System Settings, a captured key, another app
   // hiding keys) is driven through `__RICHOS_MOCK__.dictationSet` and `dictationKey`.
+  const visionAllowed = Object.assign({}, preset.visionAllowed);
   const dictationView = Object.assign({ ready: setupDictationOn, on: false, key: preset.dictationKey || 1, accuracy: "accurate",
     mic: "unknown", ax: "unknown", owner: "none", keyTap: false, secure: null }, preset.dictationView || {});
   let dictationAxAsked = !!preset.dictationAxAsked;
@@ -4053,6 +4054,16 @@
           throw new Error("File selection and saving require the installed RichOS app. This browser preview has not protected or changed any file.");
         case "richpass_permissions":
           throw new Error("Folder permissions are available in the installed RichOS app.");
+        // What the person allowed RichVision (`vision.rs`). Given on the Mac's own card, so a test
+        // hands it in: `visionAllowed`, with "time" and its end or "always".
+        case "vision_allowed":
+          return Object.assign({ allowed: "no", until: "", seconds: 0, show: "popup" }, visionAllowed);
+        case "vision_ask_each_job":
+          Object.assign(visionAllowed, { allowed: "no", until: "", seconds: 0 });
+          return null;
+        case "vision_show":
+          visionAllowed.show = args.what;
+          return true;
         case "cleaner_status":
           return {enabled:false,setUp:false,root:null,folderName:"Documents/RichCleaner",folder:"ok",voiceReady:true,scribeOn:dictationView.on,key:dictationView.key,inboxFirst:false,operation:{stage:"idle"}};
         // RichCleaner's own window (`cleaner_host.rs`), opened by the navigation rail (round 58) and,

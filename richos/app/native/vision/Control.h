@@ -27,8 +27,12 @@
 - (BOOL)goAhead;
 // Wait while the person's hand is on the mouse. NO once Rich may not go on.
 - (BOOL)ready:(BOOL (^)(void))current;
-// The last pointer action pressed nothing because a hand came in between.
-- (BOOL)mayRepeat;
+// What Rich sees now is what he may act on. A hand on the mouse ends that: then
+// neither a key nor a press goes out until he has looked again.
+- (void)look;
+- (BOOL)handed;
+// The last pointer action pressed a button. Otherwise nothing was done.
+- (BOOL)pressed;
 // Says again whose the pointer is.
 - (void)told;
 - (BOOL)pauseForApproval;
