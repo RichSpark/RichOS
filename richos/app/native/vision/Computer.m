@@ -57,6 +57,18 @@ static NSArray<NSDictionary *> *numbered(pid_t pid, BOOL shown) {
     }]];
 }
 
+// Bring only the front window of an app forward. An app can refuse to give way
+// when another one asks to be activated from behind it, as RichOS is during a
+// job. This call is older and does not ask.
+static void frontWindowOnly(NSRunningApplication *app) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    ProcessSerialNumber number;
+    if (GetProcessForPID(app.processIdentifier,&number) ||
+        SetFrontProcessWithOptions(&number,kSetFrontProcessFrontWindowOnly)) [app activateWithOptions:0];
+#pragma clang diagnostic pop
+}
+
 // The command an app puts on Command-N, whatever its language calls it.
 static id newItem(id app) {
     for (id menu in attr(attr(app,kAXMenuBarAttribute),kAXChildrenAttribute))
@@ -396,7 +408,18 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         if (result) AXUIElementPerformAction((__bridge AXUIElementRef)result,kAXRaiseAction);
         else [app hide];
     }
-    if (apps.count && !front.hidden) [front activateWithOptions:0];
+    if (!apps.count) return;
+    if (front.hidden) {
+        // What is on the screen now has to take the keyboard.
+        front=nil;
+        for (NSDictionary *shown in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,kCGNullWindowID))) {
+            if ([shown[(id)kCGWindowLayer] intValue]) continue;
+            front=[NSRunningApplication runningApplicationWithProcessIdentifier:[shown[(id)kCGWindowOwnerPID] intValue]];
+            if (front.activationPolicy==NSApplicationActivationPolicyRegular) break;
+            front=nil;
+        }
+    }
+    if (front) frontWindowOnly(front);
 }
 
 // Only this window comes forward. The others of the same app stay where they are.
@@ -407,7 +430,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         AXUIElementSetAttributeValue((__bridge AXUIElementRef)window,kAXMinimizedAttribute,kCFBooleanFalse);
     AXUIElementPerformAction((__bridge AXUIElementRef)window,kAXRaiseAction);
     AXUIElementSetAttributeValue((__bridge AXUIElementRef)window,kAXMainAttribute,kCFBooleanTrue);
-    [app activateWithOptions:0];
+    frontWindowOnly(app);
     for (int i=0;i<40 && current() && !app.terminated;i++) {
         if (app.active && [window isEqual:activeWindow(element)]) return YES;
         usleep(50000);
@@ -518,7 +541,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         if ((cold ? launched.finishedLaunching : launched.active) && activeWindow(targetApp)) return launched;
         // Some show a window only once they are in front.
         if (cold && launched.finishedLaunching && !launched.active && NSProcessInfo.processInfo.systemUptime-start>5)
-            [launched activateWithOptions:0];
+            frontWindowOnly(launched);
         if (NSProcessInfo.processInfo.systemUptime-start>(!cold && launched.finishedLaunching ? 2. : 30.)) break;
         usleep(100000);
     }
@@ -647,7 +670,12 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _focus=attr(_app,kAXFocusedUIElementAttribute);
     _box=frameOf(_window);
     if (!_window || CGRectIsEmpty(_box)) return note(@"No window yet. Wait or open an approved app.");
-    CGWindowID number=[self numberOf:_window in:_owner];
+    // A window that is still opening has no settled place yet.
+    CGWindowID number=0;
+    for (int i=0;i<20 && current() && !(number=[self numberOf:_window in:_owner]);i++) {
+        usleep(50000);
+        _box=frameOf(_window);
+    }
     if (!number) return note(@"The view changed. Look again.");
     if (![self owns:_window of:_owner]) return [self choose:_owner];
     if (secure(_focus)) return @[@{@"sign_in":@YES}];

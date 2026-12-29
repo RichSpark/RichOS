@@ -55,12 +55,16 @@ static AXError fTime(AXUIElementRef e, float t) { (void)e; (void)t; return kAXEr
 @property(getter=isTerminated) BOOL terminated;
 @property(getter=isHidden) BOOL hidden;
 @property(readonly) BOOL finishedLaunching;
+@property(readonly) NSApplicationActivationPolicy activationPolicy;
 - (BOOL)unhide;
++ (instancetype)runningApplicationWithProcessIdentifier:(pid_t)p;
 @end
 static void reveal(void);
 static FApp *front, *running, *closed;
 @implementation FApp
 - (BOOL)finishedLaunching { return YES; }
+- (NSApplicationActivationPolicy)activationPolicy { return NSApplicationActivationPolicyRegular; }
++ (instancetype)runningApplicationWithProcessIdentifier:(pid_t)p { (void)p; return front; }
 + (NSArray *)runningApplicationsWithBundleIdentifier:(NSString *)b { (void)b; return running ? @[running] : @[]; }
 - (BOOL)hide { return self.hidden=YES; }
 - (BOOL)unhide { self.hidden=NO; reveal(); return YES; }
@@ -106,6 +110,12 @@ static AXError fPerform(AXUIElementRef e, CFStringRef what) {
     return kAXErrorSuccess;
 }
 static NSMutableArray *addresses;
+static OSStatus fProcess(pid_t pid, ProcessSerialNumber *number) { (void)pid; *number=(ProcessSerialNumber){0,1}; return noErr; }
+static OSStatus fFront(const ProcessSerialNumber *number, OptionBits how) {
+    (void)number;
+    [running activateWithOptions:how==kSetFrontProcessFrontWindowOnly ? 0 : 1];
+    return noErr;
+}
 @interface FWorkspace : NSObject
 @end
 @implementation FWorkspace
@@ -208,6 +218,8 @@ static NSMutableArray *sent, *landed, *where;
 #define AXUIElementSetAttributeValue fSet
 #define AXUIElementPerformAction fPerform
 #define CGWindowListCopyWindowInfo fList
+#define GetProcessForPID fProcess
+#define SetFrontProcessWithOptions fFront
 #define NSWorkspace FWorkspace
 #define NSRunningApplication FApp
 #define SCContentFilter FFilter
