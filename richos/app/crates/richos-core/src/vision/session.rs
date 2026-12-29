@@ -229,7 +229,8 @@ fn until_asked(
 fn ended_early(record: &Value) -> String {
     let person = record["stopped_by_person"] == true;
     json!({"job":"ended before its receipt","ended_by":if person {"the person"} else {"unknown"},
-        "steps":record["steps"],"every_step_listed":record["complete"] == true})
+        "steps":record["steps"],"every_step_listed":record["complete"] == true,
+        "saved_pictures":record["saved_pictures"]})
     .to_string()
 }
 
@@ -261,8 +262,9 @@ mod tests {
     fn a_stopped_job_says_who_stopped_it_and_what_it_did() {
         let steps = json!([{"did":"typed","on":"Phone","text":"555-0142"}]);
         let said = |record| serde_json::from_str::<Value>(&ended_early(&record)).unwrap();
-        let mine = said(json!({"stopped_by_person":true,"complete":true,"steps":steps}));
+        let mine = said(json!({"stopped_by_person":true,"complete":true,"steps":steps,"saved_pictures":["/p/Hall.png"]}));
         assert_eq!(mine["ended_by"], "the person");
+        assert_eq!(mine["saved_pictures"], json!(["/p/Hall.png"]));
         assert_eq!((&mine["steps"], &mine["every_step_listed"]), (&steps, &json!(true)));
         for lost in [Value::Null, json!({"stopped_by_person":false,"steps":[]})] {
             let lost = said(lost);

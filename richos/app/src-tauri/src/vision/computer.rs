@@ -211,6 +211,7 @@ pub(crate) fn call(
                         thread: binding.thread_id(),
                         turn: &id,
                         saved_frame: 0,
+                        saved: Arc::default(),
                     };
                     run(
                         message,
@@ -319,6 +320,7 @@ impl Drop for Timing {
 struct Ending<'a, L: Fn() -> bool> {
     raw: Handle,
     seen: &'a Mutex<Option<Value>>,
+    saved: Arc<Mutex<Vec<String>>>,
     stopped_in_chat: L,
 }
 impl<L: Fn() -> bool> Drop for Ending<'_, L> {
@@ -328,6 +330,7 @@ impl<L: Fn() -> bool> Drop for Ending<'_, L> {
             if (self.stopped_in_chat)() {
                 record["stopped_by_person"] = json!(true);
             }
+            record["saved_pictures"] = json!(self.saved.lock().map(|p| p.clone()).unwrap_or_default());
             *seen = Some(record);
         }
     }
@@ -338,6 +341,8 @@ struct Pictures<'a> {
     thread: &'a str,
     turn: &'a str,
     saved_frame: u64,
+    // Every one that is on the disk, for the message of a job that ends early.
+    saved: Arc<Mutex<Vec<String>>>,
 }
 
 impl Pictures<'_> {
@@ -377,6 +382,9 @@ impl Pictures<'_> {
         let (_, path) = file.keep().map_err(|_| FAILED)?;
         self.saved_frame = frame;
         let path = path.to_string_lossy();
+        if let Ok(mut saved) = self.saved.lock() {
+            saved.push(path.to_string());
+        }
         let row = WriteRow::witnessed(
             format!("app:{}:{path}", self.turn),
             self.thread,
@@ -443,6 +451,7 @@ fn run(
     let ending = Ending {
         raw,
         seen,
+        saved: pictures.saved.clone(),
         stopped_in_chat,
     };
     timing.state = "interrupted";
@@ -657,6 +666,7 @@ mod tests {
             thread: "thr_photos",
             turn: "turn_1",
             saved_frame: 0,
+            saved: Arc::default(),
         };
         let dir = home.path().join("Pictures/RichVision");
         let mut save = |frame, active: fn() -> bool| {
@@ -673,6 +683,9 @@ mod tests {
         }
         let list = job.output.project(job.thread).unwrap();
         assert_eq!(list.count, 2);
+        // The two that are on the disk, not the ones that failed.
+        let saved = job.saved.lock().unwrap().clone();
+        assert!(saved.len() == 2 && saved.iter().all(|path| std::path::Path::new(path).is_file()));
         assert_eq!(list.missing, 0);
         assert_eq!(job.output.project("thr_other").unwrap().count, 0);
         for entry in std::fs::read_dir(&dir).unwrap() {
