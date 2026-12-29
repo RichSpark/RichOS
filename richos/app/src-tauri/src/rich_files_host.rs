@@ -215,14 +215,14 @@ pub fn start(app: AppHandle) {
                     if seen.insert(card.id.clone()) {
                         let item = card.item();
                         drop(app.emit("rich://rich-file", &item));
-                        app.state::<std::sync::Arc<crate::phone::PhoneRuntime>>().question_changed(&item);
+                        app.state::<std::sync::Arc<crate::phone::PhoneRuntime>>().card_attached(&item);
                     }
                 }
                 for row in richos_core::rich_files::all(&state_root) {
                     if seen.insert(row.id.clone()) {
                         let item = item(&row);
                         drop(app.emit("rich://rich-file", &item));
-                        app.state::<std::sync::Arc<crate::phone::PhoneRuntime>>().question_changed(&item);
+                        app.state::<std::sync::Arc<crate::phone::PhoneRuntime>>().card_attached(&item);
                     }
                 }
             }
