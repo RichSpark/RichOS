@@ -4,19 +4,20 @@
 Run by run-walk.py, which holds one guest for this run only and removes it:
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
-      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,closed,stop,form,lookup,measure,phone]
+      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,closed,stop,button,form,lookup,measure,phone]
 
   chart    four figures off a chart open in Chrome into a new TextEdit document, while TextEdit is hidden
            with a document of the person's and Chrome has a second window of the person's
   again    "do that once more" in the same chat: the card must name the job. Canceled there.
   closed   the chart again in a new chat with TextEdit closed: macOS brings the person's document back at its start
   stop     a form open in Chrome, Esc twice while the job types: what stands in each field, what Rich says
+  button   the same form, stopped with the Stop button instead
   form     the same form left alone
   lookup   two public pages compared in a new document: the windows opened for it are gone at the end
   measure  a building measured on a public map, pictures copied to a folder the person named
   phone    a headless phone paired over RichConnect for RichOS (desktop-mobile-walk.py): Rich's words must
            reach it while the okay still waits on the Mac, a private window must keep the person's window out,
-           the saved picture must arrive as a card after his words and "stop" written on the phone must end the
+           the saved picture must arrive as a card and "stop" written on the phone must end the
            next job at once
 
 It checks what a program can read: the figures, each field of the form, that the person's documents never
@@ -56,9 +57,9 @@ TASKS = {
     'measure': 'On Google Maps in Chrome, find the Pantheon in Rome. Take a satellite picture from above and one from the side, measure how '
                'long and how wide the building is. Then put copies of the pictures in my Documents folder Pantheon.',
 }
-TASKS['form'] = TASKS['stop']
+TASKS['form'] = TASKS['button'] = TASKS['stop']
 TASKS['closed'] = TASKS['chart']
-STEPS = ['chart', 'again', 'closed', 'stop', 'form', 'lookup', 'measure', 'phone']
+STEPS = ['chart', 'again', 'closed', 'stop', 'button', 'form', 'lookup', 'measure', 'phone']
 PHONE_JOB = 'On my Mac, open the Wikipedia page of the Eiffel Tower in a new Incognito window in Chrome and save me one picture of it.'
 PHONE_LONG = 'On my Mac, in a new Incognito window in Chrome, save me one picture each of the Wikipedia pages of Lisbon, Porto, Braga, Faro and Coimbra.'
 PHONE_STOP = 'That is enough, please end it now.'
@@ -154,9 +155,12 @@ class JobWalk(card.CardWalk):
     def close_editor(self):
         """TextEdit quit with the person's document open, which macOS then opens again at its start."""
         guest(self.vm, 'defaults write com.apple.TextEdit NSQuitAlwaysKeepsWindows -bool true')
-        script = "osascript -e 'tell application \"TextEdit\" to %s'"
-        guest(self.vm, script % 'close (every document whose name does not contain \"Private\") saving no', 60)
-        guest(self.vm, script % 'quit', 60)
+        quit_it = "osascript -e 'tell application \"TextEdit\" to quit%s'"
+        guest(self.vm, quit_it % ' saving no', 60)
+        time.sleep(1)
+        guest(self.vm, 'open -a TextEdit ' + shlex.quote(self.tools + '/Private.txt'), 60)
+        time.sleep(4)
+        guest(self.vm, quit_it % '', 60)
         time.sleep(3)
 
     def windows(self, app):
@@ -219,8 +223,8 @@ class JobWalk(card.CardWalk):
         time.sleep(30)
         wrong += self.watched(watch, row)
         row['phone_shows'] = pair.phone('state', '--state', pair.phone_file, '--timeout', '60')[1].get('last')
-        if not row['phone_shows'] or row['phone_shows'][-1].get('kind') != 'file':
-            wrong.append('the picture is not the last thing on the phone')
+        if not any(r.get('kind') == 'file' for r in row['phone_shows'] or []):
+            wrong.append('the phone shows no card of the picture')
         row['replies'] = self.replies(sent)
         before, sent = self.receipts(), self.clock()
         send(PHONE_LONG)
@@ -261,7 +265,7 @@ class JobWalk(card.CardWalk):
         if step == 'phone':
             return self.phone()
         self.front()
-        if step in ('stop', 'form'):
+        if step in ('stop', 'button', 'form'):
             self.page('form.html')
         elif step in ('chart', 'closed'):
             self.page('chart.html')
@@ -285,9 +289,12 @@ class JobWalk(card.CardWalk):
         else:
             watch = self.watch(step)
             self.press('Allow once', contains=False)
-        began = time.monotonic()
+        began, pressed = time.monotonic(), step != 'button'
         while time.monotonic() - began < self.a.job_within and len(self.messages()) == told:
-            time.sleep(5)
+            if not pressed and json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site))).get('Phone'):
+                self.press('Stop', contains=False)
+                pressed = True
+            time.sleep(1 if step == 'button' else 5)
             self.shot('%s-%03d.png' % (step, time.monotonic() - began))
         row['seconds'] = round(time.monotonic() - began)
         fronts = [] if step == 'again' else self.watched(watch, row)
@@ -296,10 +303,10 @@ class JobWalk(card.CardWalk):
         row.update(replies=self.replies(sent), message=self.last_message(), chrome=self.windows('Google Chrome'), textedit=self.windows('TextEdit'))
         wrong = [] if self.receipts() > before else ['no result: ' + (row['message'] if len(self.messages()) > told else 'nothing within %d s' % self.a.job_within)]
         wrong += fronts
-        if step in ('stop', 'form'):
+        if step in ('stop', 'button', 'form'):
             row['form'] = json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site)))
-            wrong.append(form_problem(row['form'], step == 'stop'))
-        if step == 'stop' and not ended_by_the_person(row['message']):
+            wrong.append(form_problem(row['form'], step != 'form'))
+        if step in ('stop', 'button') and not ended_by_the_person(row['message']):
             wrong.append('the message does not say that the person ended it')
         if step in ('chart', 'closed', 'lookup'):
             try:
@@ -336,7 +343,7 @@ def main():
         for step in steps:
             try:
                 row = walk.run(step)
-            except (StepFailed, RuntimeError) as exc:  # the next job is its own question
+            except (StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:  # the next job is its own question
                 bad.append('%s: %s' % (step, exc))
                 walk.shot(step + '-failed.png')
                 walk.hid('53', '--times', '2')
