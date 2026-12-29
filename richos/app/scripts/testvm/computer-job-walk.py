@@ -4,11 +4,12 @@
 Run by run-walk.py, which holds one guest for this run only and removes it:
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
-      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,stop,form,lookup,measure,phone]
+      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,closed,stop,form,lookup,measure,phone]
 
   chart    four figures off a chart open in Chrome into a new TextEdit document, while TextEdit is hidden
            with a document of the person's and Chrome has a second window of the person's
   again    "do that once more" in the same chat: the card must name the job. Canceled there.
+  closed   the chart again in a new chat with TextEdit closed: macOS brings the person's document back at its start
   stop     a form open in Chrome, Esc twice while the job types: what stands in each field, what Rich says
   form     the same form left alone
   lookup   two public pages compared in a new document: the windows opened for it are gone at the end
@@ -56,7 +57,8 @@ TASKS = {
                'long and how wide the building is. Then put copies of the pictures in my Documents folder Pantheon.',
 }
 TASKS['form'] = TASKS['stop']
-STEPS = ['chart', 'again', 'stop', 'form', 'lookup', 'measure', 'phone']
+TASKS['closed'] = TASKS['chart']
+STEPS = ['chart', 'again', 'closed', 'stop', 'form', 'lookup', 'measure', 'phone']
 PHONE_JOB = 'On my Mac, open the Wikipedia page of the Eiffel Tower in a new Incognito window in Chrome and save me one picture of it.'
 PHONE_LONG = 'On my Mac, in a new Incognito window in Chrome, save me one picture each of the Wikipedia pages of Lisbon, Porto, Braga, Faro and Coimbra.'
 PHONE_STOP = 'That is enough, please end it now.'
@@ -106,6 +108,13 @@ def chart_problem(text):
     return 'the document lacks the figure of ' + ', '.join(missing) if missing else None
 
 
+def ended_by_the_person(message):
+    try:
+        return json.loads(message).get('ended_by') == 'the person'
+    except (ValueError, AttributeError):
+        return False
+
+
 def form_problem(said, stopped=False):
     """What stands wrongly in the form that said SAID: a stopped one may be unfinished, never mixed up."""
     wrong = [] if said.get('sent') == 'Not submitted' else ['it was submitted']
@@ -142,6 +151,14 @@ class JobWalk(card.CardWalk):
         guest(self.vm, 'open -n -a "%s" --args %s --new-window http://127.0.0.1:%d/%s' % (CHROME, flags, PORT, name), 60)
         time.sleep(6)
 
+    def close_editor(self):
+        """TextEdit quit with the person's document open, which macOS then opens again at its start."""
+        guest(self.vm, 'defaults write com.apple.TextEdit NSQuitAlwaysKeepsWindows -bool true')
+        script = "osascript -e 'tell application \"TextEdit\" to %s'"
+        guest(self.vm, script % 'close (every document whose name does not contain \"Private\") saving no', 60)
+        guest(self.vm, script % 'quit', 60)
+        time.sleep(3)
+
     def windows(self, app):
         try:
             return [t.strip() for t in self.osa('get name of every window of process "%s"' % app).split(',') if t.strip()]
@@ -158,11 +175,20 @@ class JobWalk(card.CardWalk):
                 out[turns[r['turn_id']]] += str(r.get('text') or '')
         return out
 
-    def last_message(self):
-        """What RichVision last told Rich."""
+    def messages(self):
+        """What RichVision told Rich, a question of a job included."""
         rows = guest(self.vm, "cd %s && find . -path '*/messages/*/*/rich.jsonl' -type f -exec cat {} +" % shlex.quote(self.home), 60).splitlines()
-        mine = [json.loads(l) for l in rows if '"from":"richvision"' in l]
-        return mine[-1].get('text', '') if mine else ''
+        return [json.loads(l).get('text', '') for l in rows if '"from":"richvision"' in l]
+
+    def receipts(self):
+        """The jobs that ended: a pause or a waiting question is no result."""
+        return len([m for m in self.messages() if not m.startswith(('RichVision paused', 'RichVision waits'))])
+
+    def last_message(self):
+        return (self.messages() or [''])[-1]
+
+    def hid(self, *keys):
+        guest(self.vm, '/usr/bin/python3 %s/hid-key.py %s' % (shlex.quote(self.site), ' '.join(keys)))
 
     def wait_until(self, met, seconds):
         """Seconds until MET, or None."""
@@ -237,8 +263,10 @@ class JobWalk(card.CardWalk):
         self.front()
         if step in ('stop', 'form'):
             self.page('form.html')
-        elif step == 'chart':
+        elif step in ('chart', 'closed'):
             self.page('chart.html')
+        if step == 'closed':
+            self.close_editor()
         if step == 'stop':
             guest(self.vm, 'touch %s/press' % shlex.quote(self.site))
         self.front()
@@ -271,11 +299,14 @@ class JobWalk(card.CardWalk):
         if step in ('stop', 'form'):
             row['form'] = json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site)))
             wrong.append(form_problem(row['form'], step == 'stop'))
-        if step == 'stop' and '"ended_by":"the person"' not in row['message'].replace(' ', ''):
+        if step == 'stop' and not ended_by_the_person(row['message']):
             wrong.append('the message does not say that the person ended it')
-        if step in ('chart', 'lookup'):
-            row['document'] = self.written()
-            wrong.append(chart_problem(row['document']) if step == 'chart' else None)
+        if step in ('chart', 'closed', 'lookup'):
+            try:
+                row['document'] = self.written()
+            except RuntimeError:  # no document in front
+                row['document'] = ''
+            wrong.append(chart_problem(row['document']) if step != 'lookup' else None)
         if step in ('lookup', 'measure'):
             left = [w for w in row['chrome'] if not re.search('salary|Revenue|Quote', w)]
             wrong.append('left open: ' + ', '.join(left) if left else None)
@@ -303,7 +334,13 @@ def main():
     try:
         walk.ready()
         for step in steps:
-            row = walk.run(step)
+            try:
+                row = walk.run(step)
+            except (StepFailed, RuntimeError) as exc:  # the next job is its own question
+                bad.append('%s: %s' % (step, exc))
+                walk.shot(step + '-failed.png')
+                walk.hid('53', '--times', '2')
+                continue
             print(json.dumps(row, ensure_ascii=False), flush=True)
             bad += ['%s: %s' % (step, w) for w in row['wrong']]
     except (StepFailed, RuntimeError, ValueError, subprocess.SubprocessError) as exc:

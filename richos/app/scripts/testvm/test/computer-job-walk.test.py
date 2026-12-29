@@ -15,6 +15,11 @@ class JobWalk(unittest.TestCase):
         self.assertIsNone(walk.chart_problem(text))
         self.assertIn('Q2', walk.chart_problem(text.replace('388,750', '389,000')))
 
+    def test_a_stop_is_read_from_the_message(self):
+        self.assertTrue(walk.ended_by_the_person('{"ended_by": "the person", "steps": []}'))
+        for other in ('{"ended_by":"unknown"}', 'All done.', ''):
+            self.assertFalse(walk.ended_by_the_person(other))
+
     def test_a_stopped_form_may_be_short_but_never_mixed_up(self):
         whole = dict(walk.FORM, sent='Not submitted')
         self.assertIsNone(walk.form_problem(whole))
