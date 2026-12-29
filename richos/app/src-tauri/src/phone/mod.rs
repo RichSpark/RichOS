@@ -1735,10 +1735,6 @@ impl PhoneRuntime {
     /// A visible browser acknowledges the completed reply. Background browsers receive push
     /// even when a proxy still holds their stream open. Older clients retain presence fallback.
     pub fn push_reply(&self, thread_id: &str, turn_id: &str) {
-        let live = self.running.lock().unwrap().as_ref().map(|r| Arc::clone(&r.bridge));
-        if let Some(payload) = live.and_then(|bridge| routes::Bridge::snapshot(bridge.as_ref(), Some(thread_id)).ok()) {
-            files_under_reply(&self.hub, &payload, turn_id);
-        }
         self.push_native_reply(thread_id,turn_id);
         // EVERYTHING THE PUSH NEEDS IS TAKEN OUT OF THE LOCK FIRST, and the lock is released by
         // THIS BLOCK ENDING rather than by a `drop` call. The first version wrote
@@ -1855,16 +1851,6 @@ fn send_card(hub: &stream::PhoneHub, item: &serde_json::Value) {
     }
 }
 
-/// Rich attaches a file while he works and writes afterwards. Once his words are there the file
-/// goes under them, as on the Mac. A media card keeps the place the phone may have acknowledged.
-fn files_under_reply(hub: &stream::PhoneHub, payload: &serde_json::Value, turn_id: &str) {
-    let items = payload["items"].as_array().into_iter().flatten();
-    for item in items.filter(|item| item["turnId"] == turn_id && item["kind"] == richos_core::rich_files::ITEM_KIND
-        && !item["file"]["moments"].is_object()) {
-        send_card(hub, item);
-    }
-}
-
 /// What [`PhoneRuntime::push_reply`] takes out of the lock before it does any network work.
 ///
 /// A struct rather than a tuple of five, so the thing that makes the lock's scope a BLOCK is
@@ -1900,25 +1886,18 @@ mod tests {
     /// `threads` frame is published on the one live stream, under the newest cursor (no row is
     /// opened), in the list shape the `hello` uses.
     #[test]
-    fn a_new_file_card_comes_after_what_the_phone_already_shows_and_ends_under_the_reply() {
+    fn a_new_file_card_comes_after_what_the_phone_already_shows() {
         let hub = super::stream::PhoneHub::new();
         hub.set_live(true);
         hub.seed_cursor(4);
         // Two messages sent from the phone count twice live, once in the projection.
         for _ in 0..4 { hub.next_cursor(); }
         let mut rx = hub.subscribe();
-        let file = serde_json::json!({"kind":"rich_file","id":"f","turnId":"t2","threadId":"thr","createdAt":2,
-            "file":{"id":"f","name":"Hall.png","exists":true}});
-        super::send_card(&hub, &file);
-        assert_eq!(rx.try_recv().unwrap().cursor, 9);
-        let reply = hub.next_cursor();
-        super::files_under_reply(&hub, &serde_json::json!({"items":[file, {"kind":"rich_message","id":"r","turnId":"t2"}]}), "t2");
+        super::send_card(&hub, &serde_json::json!({"kind":"rich_file","id":"f","turnId":"t2","threadId":"thr","createdAt":2,
+            "file":{"id":"f","name":"Hall.png","exists":true}}));
         let frame = rx.try_recv().unwrap();
         let row: serde_json::Value = serde_json::from_str(&frame.data).unwrap();
-        assert_eq!((row["id"].as_str(), row["kind"].as_str()), (Some("f"), Some("file")));
-        assert!(row["cursor"].as_u64().unwrap() > reply);
-        super::files_under_reply(&hub, &serde_json::json!({"items":[file]}), "t3");
-        assert!(rx.try_recv().is_err());
+        assert_eq!((frame.cursor, row["cursor"].as_u64(), row["kind"].as_str()), (9, Some(9), Some("file")));
     }
 
     #[test]
