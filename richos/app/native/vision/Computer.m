@@ -373,6 +373,9 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     for (NSArray *pair in aside) {
         if ([pair[0] isTerminated]) continue;
         AXUIElementSetAttributeValue((__bridge AXUIElementRef)pair[1],kAXMinimizedAttribute,kCFBooleanFalse);
+        for (int i=0;i<20 && [attr(pair[1],kAXMinimizedAttribute) boolValue];i++) usleep(50000);
+        // Put aside while the app was hidden, it is shown again only when asked for.
+        AXUIElementPerformAction((__bridge AXUIElementRef)pair[1],kAXRaiseAction);
         if (![apps containsObject:pair[0]]) [apps addObject:pair[0]];
     }
     for (NSRunningApplication *app in apps) {

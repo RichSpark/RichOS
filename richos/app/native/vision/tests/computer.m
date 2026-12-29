@@ -323,7 +323,7 @@ int main(void) { @autoreleasepool {
     Node *kept=[theApp.a[@"AXWindows"] firstObject];
     go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"});
     end(c);
-    check(!running.hidden && ![kept.a[@"AXMinimized"] boolValue] && [raised.lastObject isEqual:@"Untitled"],
+    check(!running.hidden && ![kept.a[@"AXMinimized"] boolValue] && [raised containsObject:@"Diary"] && [raised.lastObject isEqual:@"Untitled"],
           @"the result stays in front and the person's document is out of the Dock");
 
     // A closed app starts with what the person had open last.
