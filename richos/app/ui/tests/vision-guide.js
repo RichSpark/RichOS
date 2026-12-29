@@ -77,7 +77,10 @@ function shownBy([id, [panel, selector]]) {
     const y = eye.top + eye.height / 2;
     const reach = Math.min(...[eye.left, eye.right].map(x => Math.hypot(
       Math.max(ring.left - x, 0, x - ring.right), Math.max(ring.top - y, 0, y - ring.bottom))));
-    return { eyeOn: under(eye), noteOn: under(note), joined: reach <= 6 || !!drawn(".vision-line"),
+    // The window's header is never covered, whatever else has to give.
+    const header = document.getElementById("stage-header");
+    const onHeader = box => !header.contains(target) && box.top < header.getBoundingClientRect().bottom && box.right > header.getBoundingClientRect().left ? ["header"] : [];
+    return { eyeOn: [...under(eye), ...onHeader(eye)], noteOn: [...under(note), ...onHeader(note)], joined: reach <= 6 || !!drawn(".vision-line"),
       noteOnMark: note.left < ring.right && note.right > ring.left && note.top < ring.bottom && note.bottom > ring.top };
   })();
 }

@@ -68,7 +68,7 @@
     return box && { box, rest };
   }
 
-  function place(target, bounds, words, width = 96, parts = [], sheet = bounds) {
+  function place(target, bounds, words, width = 96, parts = [], sheet = bounds, wide = bounds) {
     if (!(width > 0 && target.width > 0 && target.height > 0) ||
         target.left < bounds.left || target.right > bounds.right ||
         target.top < bounds.top || target.bottom > bounds.bottom) return null;
@@ -87,7 +87,7 @@
     // Beside the panel, when nothing in it is free.
     const outside = beside(target, bounds, over(words), scale, sizes, 8, 12);
     if (outside) return outside;
-    const free = near(target, bounds, over([...words, ...parts]), scale, 5, 200 * scale);
+    const free = near(target, wide, over([...words, ...parts]), scale, 5, 200 * scale);
     if (free) return free;
     // Every spot is taken. The eye is still shown, beside its target.
     const w = 56 * scale, height = w * 162 / 290;
@@ -97,6 +97,36 @@
     const down = bounds.bottom - target.bottom >= height + 20 || target.top - bounds.top < height + 20;
     const top = down ? target.bottom + 17 : target.top - height - 17;
     return { left, top, tip, width: w, height, leader: { x, y: down ? target.bottom + 5 : target.top - 5 } };
+  }
+
+  // Every word and control in view that is not in the panel: the window's header, the list of
+  // chats, the conversation beside the panel. What the panel hides takes no room.
+  function around(panel) {
+    const found = [], range = document.createRange();
+    const add = (n, rects) => {
+      for (const r of rects) {
+        const x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+        if (!r.width || x < 0 || y < 0 || x > innerWidth || y > innerHeight) continue;
+        const top = document.elementsFromPoint(x, y).find(el => !el.closest(".vision-layer"));
+        if (top && (top.contains(n) || n.contains(top))) found.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+      }
+    };
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, n => {
+      if (n.nodeType === Node.TEXT_NODE) return n.textContent.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      if (n === panel || n.matches(".vision-layer, script, style")) return NodeFilter.FILTER_REJECT;
+      if (n.matches(".tl-turn")) {
+        const box = n.getBoundingClientRect();
+        if (box.bottom < 0 || box.top > innerHeight) return NodeFilter.FILTER_REJECT;
+      }
+      return n.matches("button, input, select, [role='switch']") || n.matches("textarea") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    });
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.nodeType === Node.TEXT_NODE) {
+        range.selectNodeContents(n);
+        add(n.parentElement, range.getClientRects());
+      } else add(n, n.getClientRects());
+    }
+    return found;
   }
 
   // Where the note covers nothing, as close to the eye as that allows.
@@ -181,7 +211,7 @@
     return Math.min(bottom, foot.getBoundingClientRect().top);
   }
 
-  function position(button, bounds, width) {
+  function position(button, bounds, width, outside = []) {
     if (!button.isConnected) return null;
     const target = button.getBoundingClientRect();
     if (!target.width || !target.height || target.left < bounds.left ||
@@ -227,8 +257,10 @@
     const own = said && Math.max(said.left - target.right, target.left - said.right) <= 16 &&
       said.top >= bounds.top && said.bottom <= bounds.bottom && said.right <= bounds.right;
     const whole = own ? join(target, said) : target;
-    return { target: whole, words, parts, eye: place(whole, bounds, words, width, button.matches("button") ? parts : [],
-        { ...bounds, left: Math.max(bounds.left, view.left), right: Math.min(bounds.right, view.right) }) };
+    return { target: whole, words, parts, eye: place(whole, bounds, [...words, ...outside], width, button.matches("button") ? parts : [],
+        { ...bounds, left: Math.max(bounds.left, view.left), right: Math.min(bounds.right, view.right) },
+        // Under the header there is the whole window.
+        row.id === "stage-header" ? { ...bounds, bottom: innerHeight } : bounds) };
   }
 
   function join(...rects) {
@@ -253,7 +285,7 @@
   function connect(line, p) {
     const { x, y } = p.leader;
     const dx = p.left + (p.tip === "left" ? 0 : p.width) - x, dy = p.top + p.height / 2 - y;
-    move(line, x, y - 1.5);
+    move(line, x, y - (parseFloat(line.style.height) || 3) / 2);
     line.style.width = Math.hypot(dx, dy) + "px";
     line.style.transform = "rotate(" + Math.atan2(dy, dx) + "rad)";
   }
@@ -303,7 +335,7 @@
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     const watch = new AbortController();
     const events = { capture: true, signal: watch.signal };
-    let frame, origin = from, held = true;
+    let frame, origin = from, held = true, tried = false, outside = null;
     function end() {
       watch.abort();
       changes.disconnect();
@@ -348,15 +380,18 @@
       // scrolls, one press is enough to stay on it.
       if (held && (rect.top < bounds.top || rect.bottom > bounds.bottom)) {
         button.scrollIntoView({ block: "center", behavior: "instant" });
+        tried = false;
         rect = button.getBoundingClientRect();
       }
       const up = rect.top < bounds.top;
       const away = up || rect.bottom > bounds.bottom;
-      const pos = !away && position(button, bounds, 96 * scale);
+      // Nothing beside the open panel moves until the window does.
+      outside ||= around(view);
+      let pos = !away && position(button, bounds, 96 * scale, outside);
       if (!away && !pos?.eye) return end();
       ring.hidden = eye.hidden = away;
       chip.hidden = back.hidden = !away;
-      line.hidden = !pos?.eye?.leader;
+      line.hidden = true;
       ask.hidden = away;
       note.classList.toggle("docked", away);
       const message = (away ? (up ? " is further up." : " is further down.") :
@@ -369,39 +404,55 @@
       }
       if (away) {
         draw(chip, { left: 0, top: 0, width: 56 * scale, tip: "neutral" }, null, motion.matches);
-      } else {
-        const mark = pos.eye.ring || pos.target;
-        move(ring, mark.left - 5, mark.top - 5);
-        ring.style.width = mark.width + 10 + "px";
-        ring.style.height = mark.height + 10 + "px";
-        ring.classList.toggle("round", button.getAttribute("role") === "switch");
-        const p = pos.eye;
-        draw(eye, p, origin, motion.matches);
-        origin = null;
-        if (p.leader) connect(line, p);
-      }
-      if (away) {
+        note.classList.remove("strip");
         note.style.maxWidth = "";
         const w = note.offsetWidth, h = note.offsetHeight;
         move(note, Math.min(innerWidth - w - 8, Math.max(8, rect.right - w)), Math.max(6, up ? bounds.top + 6 : bounds.bottom - h - 6));
         return;
       }
-      const eyeBox = { left: pos.eye.left, top: pos.eye.top, right: pos.eye.left + pos.eye.width, bottom: pos.eye.top + pos.eye.height };
+      // A place for the note that covers nothing at all, in the first shape that has one.
+      const header = document.getElementById("stage-header")?.getBoundingClientRect();
+      const place = (pos, others) => {
+        const mark = pos.eye.ring || pos.target, eye = join({ left: pos.eye.left, top: pos.eye.top,
+          right: pos.eye.left + pos.eye.width, bottom: pos.eye.top + pos.eye.height });
+        const shown = join({ left: mark.left - 5, top: mark.top - 5, right: mark.right + 5, bottom: mark.bottom + 5 }, eye);
+        const taken = [...pos.words, ...pos.parts, shown, ...others, ...(header && spec.panel !== "header" ? [header] : [])];
+        for (const width of [330, 290, 240, 0]) {
+          note.classList.toggle("strip", !width);
+          note.style.maxWidth = width ? width * scale + "px" : "";
+          const spot = room(note.offsetWidth, note.offsetHeight, eye, taken, { width: innerWidth, height: innerHeight }, box);
+          if (spot) return spot;
+        }
+        note.classList.remove("strip");
+        note.style.maxWidth = 330 * scale + "px";
+        const h = note.offsetHeight, below = shown.bottom + 12;
+        return others.length ? null : { left: Math.min(innerWidth - note.offsetWidth - 8, Math.max(8, shown.left)),
+          top: below + h < innerHeight ? below : Math.max(6, shown.top - h - 12) };
+      };
+      let spot = place(pos, outside);
+      // Another part of a long panel can have the room this one lacks.
+      if (!spot && held && !tried) {
+        tried = true;
+        const home = view.scrollTop;
+        for (const by of [0, view.scrollHeight, home - 120, home + 120, home - 240, home + 240]) {
+          view.scrollTop = by;
+          const now = button.getBoundingClientRect();
+          const there = now.top >= bounds.top && now.bottom <= bounds.bottom && position(button, bounds, 96 * scale, outside);
+          if (there && there.eye && (spot = place(there, outside))) { pos = there; break; }
+        }
+        if (!spot) view.scrollTop = home;
+      }
+      // Never over a setting or the header, whatever else has to give.
+      spot ||= place(pos, []);
       const mark = pos.eye.ring || pos.target;
-      const shown = join({ left: mark.left - 5, top: mark.top - 5, right: mark.right + 5, bottom: mark.bottom + 5 }, eyeBox);
-      const gear = document.getElementById("set-btn")?.getBoundingClientRect();
-      const taken = [...pos.words, ...pos.parts, shown, ...(gear ? [gear] : [])];
-      let spot = null;
-      for (const width of [330, 290, 240]) {
-        note.style.maxWidth = width * scale + "px";
-        spot = room(note.offsetWidth, note.offsetHeight, eyeBox, taken, { width: innerWidth, height: innerHeight }, box);
-        if (spot) break;
-      }
-      if (!spot) {
-        const h = note.offsetHeight;
-        spot = { left: Math.min(innerWidth - note.offsetWidth - 8, Math.max(8, shown.left)),
-          top: shown.bottom + 12 + h < innerHeight ? shown.bottom + 12 : Math.max(6, shown.top - h - 12) };
-      }
+      move(ring, mark.left - 5, mark.top - 5);
+      ring.style.width = mark.width + 10 + "px";
+      ring.style.height = mark.height + 10 + "px";
+      ring.classList.toggle("round", button.getAttribute("role") === "switch");
+      draw(eye, pos.eye, origin, motion.matches);
+      origin = null;
+      line.hidden = !pos.eye.leader;
+      if (pos.eye.leader) connect(line, pos.eye);
       move(note, spot.left, spot.top);
     }
     function schedule() { if (!frame) frame = requestAnimationFrame(paint); }
@@ -413,6 +464,7 @@
       window.addEventListener(type, schedule, events);
     }
     motion.addEventListener("change", schedule, events);
+    window.addEventListener("resize", () => { outside = null; }, events);
     for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) {
       window.addEventListener(type, () => { held = false; }, events);
     }
