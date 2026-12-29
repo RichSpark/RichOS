@@ -41,12 +41,13 @@ pub fn tools() -> Value {
         list.push(json!({"name":name,"description":description,
             "inputSchema":{"type":"object","properties":fields,"required":required,"additionalProperties":false}}));
     };
-    add("begin", BEGIN, json!({"apps":names,
+    add("begin", BEGIN, json!({"apps":names,"new_window_in":names,
         "task":{"type":"string","maxLength":600,"description":"The whole job for the approval card, whenever the latest message alone does not say it."}}), false);
     add("resume","Only for the person's explicit continuation or answer to a pending RichVision question. Their actual reply goes to the same paused job. Never for an unrelated turn or after Stop.",json!({}),false);
     add("answer","Supply a missing fact for a pending computer question from the current conversation only. Never supply a permission, credential, guess, new instruction or answer to a sign-in or takeover.",json!({"text":string}),false);
     add("ask","Pause for a genuinely missing decision or for the person to sign in privately. Give one short question. Never ask for a password. Wait for their answer and a fresh observation here.",json!({"text":string}),true);
-    add("window","Bring one of this approved app's other visible windows to the front. Use its number from other_windows in the latest frame.",json!({"number":{"type":"integer","minimum":1,"maximum":64}}),true);
+    add("new_window","Open a new window or document of this app for the job. Only it comes forward.",json!({}),true);
+    add("window","Bring forward one of this approved app's windows. Use its number from other_windows or already_open in the latest frame.",json!({"number":{"type":"integer","minimum":1,"maximum":64}}),true);
     add("screenshot","Only while the app is visibly loading or no picture is available, wait briefly and look again. Do not request a second picture after an ordinary action. Every action already returns a fresh view. Use only its frame number for the next action. Coordinates are pixels from top left. Check the destination before reporting success.",json!({}),false);
     add(
         "save_picture",
@@ -116,6 +117,7 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
     }
     if let (true, Some(begin)) = (name == "begin", args.as_object_mut()) {
         begin.entry("task").or_insert_with(|| json!(""));
+        begin.entry("new_window_in").or_insert_with(|| json!([]));
     }
     let definitions = tools();
     let def = definitions["tools"]
@@ -134,9 +136,9 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
     for (k, d) in fields {
         let v = &args[k];
         let ok = match k.as_str() {
-            "apps" => v.as_array().is_some_and(|list| {
+            "apps" | "new_window_in" => v.as_array().is_some_and(|list| {
                 list.len() <= 6
-                    && !list.is_empty()
+                    && (k != "apps" || !list.is_empty())
                     && list.iter().all(|s| {
                         s.as_str().is_some_and(|s| {
                             !s.trim().is_empty()
@@ -249,6 +251,10 @@ mod tests {
         assert!(request("window", json!({"frame":12,"number":1})).is_ok());
         assert!(request("window", json!({"frame":12,"number":0})).is_err());
         assert!(request("window", json!({"number":4})).is_err());
+        assert!(request("new_window", json!({"frame":12})).is_ok());
+        assert_eq!(request("begin", json!({"apps":["Safari"]})).unwrap()["new_window_in"], json!([]));
+        let fresh = json!({"apps":["Safari","TextEdit"],"new_window_in":["TextEdit"]});
+        assert_eq!(request("begin", fresh).unwrap()["new_window_in"], json!(["TextEdit"]));
     }
 
     #[test]

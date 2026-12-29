@@ -19,14 +19,19 @@ static Node *node(NSString *role, CGRect r, NSDictionary *more, NSArray *kids) {
     if (more) [n.a addEntriesFromDictionary:more];
     return n;
 }
-static Node *theApp;
-static int switched;
+static Node *theApp, *afterTab;
+static int switched, reads;
 static AXError fSet(AXUIElementRef e, CFStringRef k, CFTypeRef v) {
-    (void)e; (void)v;
     if ([(__bridge NSString *)k isEqual:@"AXEnhancedUserInterface"]) switched++;
+    if ([(__bridge NSString *)k isEqual:@"AXMinimized"]) ((__bridge Node *)(void *)e).a[@"AXMinimized"]=(__bridge id)v;
     return kAXErrorSuccess;
 }
 static AXError fCopy(AXUIElementRef e, CFStringRef k, CFTypeRef *out) {
+    // A page moves its focus a few readings after the Tab.
+    if (afterTab && [(__bridge NSString *)k isEqual:@"AXFocusedUIElement"] && ++reads>6) {
+        theApp.a[@"AXFocusedUIElement"]=afterTab;
+        afterTab=nil;
+    }
     id v=((__bridge Node *)(void *)e).a[(__bridge NSString *)k];
     if (!v) return kAXErrorNoValue;
     *out=CFBridgingRetain(v);
@@ -41,10 +46,28 @@ static AXError fTime(AXUIElementRef e, float t) { (void)e; (void)t; return kAXEr
 @property pid_t processIdentifier, processID;
 @property(getter=isActive) BOOL active;
 @property(getter=isTerminated) BOOL terminated;
+@property(getter=isHidden) BOOL hidden;
+@property(readonly) BOOL finishedLaunching;
 @end
+static FApp *front, *running;
 @implementation FApp
+- (BOOL)finishedLaunching { return YES; }
++ (NSArray *)runningApplicationsWithBundleIdentifier:(NSString *)b { (void)b; return running ? @[running] : @[]; }
+- (BOOL)activateWithOptions:(NSUInteger)o { if (!o) { front=self; self.active=YES; self.hidden=NO; } return !o; }
 @end
-static FApp *front;
+// Raising a window puts it in front. The menu command makes a new one.
+static NSMutableArray *raised;
+static void openWindow(NSString *title);
+static AXError fPerform(AXUIElementRef e, CFStringRef what) {
+    Node *n=(__bridge Node *)(void *)e;
+    if ([(__bridge NSString *)what isEqual:@"AXPress"]) openWindow(@"Untitled");
+    else {
+        [raised addObject:n.a[@"AXTitle"] ?: @""];
+        theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=n;
+    }
+    return kAXErrorSuccess;
+}
+static NSMutableArray *addresses;
 @interface FWorkspace : NSObject
 @end
 @implementation FWorkspace
@@ -52,8 +75,18 @@ static FApp *front;
 - (id)frontmostApplication { return front; }
 - (NSURL *)URLForApplicationToOpenURL:(NSURL *)u { (void)u; return [NSURL fileURLWithPath:@"/Applications/Safari.app"]; }
 - (NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)b { (void)b; return nil; }
-- (void)openURLs:(id)a withApplicationAtURL:(id)b configuration:(id)c completionHandler:(id)d { (void)a; (void)b; (void)c; (void)d; }
-- (void)openApplicationAtURL:(id)a configuration:(id)b completionHandler:(id)c { (void)a; (void)b; (void)c; }
+- (void)openURLs:(NSArray *)a withApplicationAtURL:(id)b configuration:(NSWorkspaceOpenConfiguration *)c completionHandler:(void (^)(FApp *,NSError *))d {
+    (void)b;
+    [addresses addObject:@[[a.firstObject absoluteString],((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"] ?: @"",@(c.activates)]];
+    d(running,nil);
+}
+- (void)openApplicationAtURL:(id)a configuration:(id)b completionHandler:(void (^)(FApp *,NSError *))c {
+    (void)a; (void)b;
+    // As Launch Services does it: the app comes forward with all it has.
+    [raised addObject:@"everything"];
+    front=running; running.active=YES; running.hidden=NO;
+    c(running,nil);
+}
 @end
 @interface FWindow : NSObject
 @property CGRect frame;
@@ -100,12 +133,14 @@ static id fCapture(id f, CGRect r, BOOL w, CGFloat scale) {
     return b;
 }
 
-static NSMutableArray *sent;
+static NSMutableArray *sent, *landed;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wincomplete-implementation"
 @implementation RVControl
 - (BOOL)sendKey:(CGKeyCode)c flags:(CGEventFlags)f text:(NSString *)t pid:(pid_t)p current:(BOOL (^)(void))cur {
     (void)p; (void)cur;
+    if (c==48 && theApp.a[@"next"]) { reads=0; afterTab=theApp.a[@"next"]; }
+    if (t) [landed addObject:@[((Node *)theApp.a[@"AXFocusedUIElement"]).a[@"AXTitle"] ?: @"",t]];
     [sent addObject:t ?: c==36 ? (f&kCGEventFlagMaskShift ? @"<shift-return>" : @"<return>") : @"<key>"];
     return YES;
 }
@@ -130,11 +165,14 @@ static NSMutableArray *sent;
 #define AXUIElementCreateApplication fApp
 #define AXUIElementSetMessagingTimeout fTime
 #define AXUIElementSetAttributeValue fSet
+#define AXUIElementPerformAction fPerform
 #define NSWorkspace FWorkspace
+#define NSRunningApplication FApp
 #define SCContentFilter FFilter
 #define rvCaptureAtScale fCapture
 #include "../Computer.m"
 #undef NSWorkspace
+#undef NSRunningApplication
 
 static int failed;
 static void check(BOOL ok, NSString *what) {
@@ -162,6 +200,36 @@ static RVComputer *make(NSString *bundle, NSString *name, id focus) {
     [c setValue:[RVControl new] forKey:@"_control"];
     sent=[NSMutableArray array];
     return c;
+}
+static void openWindow(NSString *title) {
+    Node *win=node(@"AXWindow",W,@{@"AXTitle":title},@[]);
+    theApp.a[@"AXWindows"]=[@[win] arrayByAddingObjectsFromArray:theApp.a[@"AXWindows"] ?: @[]];
+    theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=win;
+}
+// An app the person has one window open in, behind another app.
+static RVComputer *visit(NSString *bundle, NSString *name, NSArray *newIn) {
+    RVComputer *c=make(bundle,name,nil);
+    running=front;
+    front=[FApp new];
+    front.bundleURL=[NSURL fileURLWithPath:@"/Applications/Other.app"];
+    running.active=NO;
+    theApp.a[@"AXWindows"]=@[];
+    openWindow(@"Diary");
+    Node *item=node(@"AXMenuItem",W,@{@"AXMenuItemCmdChar":@"N",@"AXMenuItemCmdModifiers":@0},nil);
+    theApp.a[@"AXMenuBar"]=node(@"AXMenuBar",W,nil,@[node(@"AXMenuBarItem",W,nil,@[node(@"AXMenu",W,nil,@[item])])]);
+    raised=[NSMutableArray array];
+    addresses=[NSMutableArray array];
+    @try { [c setValue:[NSSet setWithArray:newIn] forKey:@"_newIn"]; } @catch (NSException *e) { (void)e; }
+    return c;
+}
+static NSDictionary *seen(NSArray *view) {
+    NSMutableDictionary *said=[NSMutableDictionary dictionary];
+    for (NSDictionary *part in view) {
+        if ([part[@"type"] isEqual:@"image"]) said[@"image"]=@YES;
+        id info=part[@"text"] ? [NSJSONSerialization JSONObjectWithData:[part[@"text"] dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+        if ([info isKindOfClass:NSDictionary.class]) [said addEntriesFromDictionary:info];
+    }
+    return said;
 }
 // What was typed, then the first words the worker reads.
 static NSArray *typed(NSArray *app, NSString *role, NSString *value, NSString *text) {
@@ -212,6 +280,37 @@ int main(void) { @autoreleasepool {
         go(make(app[0],app[1],nil),@{@"action":@"screenshot"});
         check(switched>0,[app[1] stringByAppendingString:@" is asked for its page fields"]);
     }
-    if (!failed) puts("computer: card first, one-line fields, message boxes, browsers");
+    // A window the person had open is theirs. Its title is all a job gets
+    // until it asks for that window. Nothing comes forward before.
+    NSString *edit=@"com.apple.TextEdit";
+    RVComputer *c=visit(edit,@"TextEdit",@[]);
+    NSDictionary *view=seen(go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"}));
+    check(!view[@"image"] && [view[@"already_open"] isEqual:@[@[@1,@"Diary"]]] && !raised.count,
+          @"the person's document stays where it is and out of the picture");
+    view=seen(go(c,@{@"action":@"window",@"frame":view[@"frame"] ?: @1,@"number":@1}));
+    check([view[@"image"] boolValue] && [raised isEqual:@[@"Diary"]],@"the window the job means comes forward and is seen");
+
+    // Something new starts in a window of its own, also from a hidden app.
+    for (NSNumber *hidden in @[@NO,@YES]) {
+        c=visit(edit,@"TextEdit",@[@"TextEdit"]);
+        running.hidden=hidden.boolValue;
+        Node *diary=[theApp.a[@"AXWindows"] firstObject];
+        view=seen(go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"}));
+        check([view[@"image"] boolValue] && [raised isEqual:@[@"Untitled"]],@"only the new window comes forward");
+        check(!hidden.boolValue || [diary.a[@"AXMinimized"] boolValue],@"a hidden document stays off the screen");
+        // Closing it leaves the person's in front. That is no picture either.
+        theApp.a[@"AXWindows"]=@[diary];
+        theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=diary;
+        check(!seen(go(c,@{@"action":@"screenshot"}))[@"image"],@"what is left after closing is not pictured");
+    }
+
+    // An address opens beside the person's tabs, never among them.
+    c=visit(@"com.apple.Safari",@"Safari",@[]);
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"https://example.org/"});
+    check([addresses isEqual:@[@[@"https://example.org/",@"Untitled",@NO]]] && [raised isEqual:@[@"Untitled"]],
+          @"an address goes to a window of the job");
+    running=nil;
+
+    if (!failed) puts("computer: card first, the person's windows, one-line fields, message boxes, browsers");
     return failed ? 1 : 0;
 }}
