@@ -272,7 +272,7 @@ class JobWalk(card.CardWalk):
         self.front()
         if step not in ('chart', 'again'):
             self.new_chat()
-        before = self.receipts()
+        before, told = self.receipts(), len(self.messages())
         sent, panel = self.send_text(TASKS[step], True)
         row = {'step': step, 'card_ms': panel and panel - sent}
         if panel is None:
@@ -286,7 +286,7 @@ class JobWalk(card.CardWalk):
             watch = self.watch(step)
             self.press('Allow once', contains=False)
         began = time.monotonic()
-        while time.monotonic() - began < self.a.job_within and self.receipts() == before:
+        while time.monotonic() - began < self.a.job_within and len(self.messages()) == told:
             time.sleep(5)
             self.shot('%s-%03d.png' % (step, time.monotonic() - began))
         row['seconds'] = round(time.monotonic() - began)
@@ -294,7 +294,7 @@ class JobWalk(card.CardWalk):
         time.sleep(25)  # Rich tells the person
         self.shot(step + '-end.png')
         row.update(replies=self.replies(sent), message=self.last_message(), chrome=self.windows('Google Chrome'), textedit=self.windows('TextEdit'))
-        wrong = [] if self.receipts() > before else ['no result within %d s' % self.a.job_within]
+        wrong = [] if self.receipts() > before else ['no result: ' + (row['message'] if len(self.messages()) > told else 'nothing within %d s' % self.a.job_within)]
         wrong += fronts
         if step in ('stop', 'form'):
             row['form'] = json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site)))
