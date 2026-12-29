@@ -1655,6 +1655,13 @@ impl Meetings {
                     if let Some(dir) = &run.dir {
                         logged("writing meeting.json", meeting_notes::write_facts(dir, &run.facts(0)));
                     }
+                    // And on the recording panel now, while another input can still be chosen.
+                    if let (true, PanelView::Recording { note, .. }) = (current, &mut inner.view) {
+                        if microphone_note(&v, note) {
+                            drop(inner);
+                            logged("the panel event", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
+                        }
+                    }
                 }
             }
             // Sound came through the system tap: the grant exists. Remembered, so the voice bar may
@@ -2606,6 +2613,23 @@ fn node_bin() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("node"))
 }
 
+/// The recorder's word about the microphone side as the recording panel's note: a warning is shown
+/// and goes once that very warning is taken back. True when the note changed.
+fn microphone_note(event: &serde_json::Value, note: &mut Option<String>) -> bool {
+    let next = if event["channel"] != "microphone" {
+        return false;
+    } else if event["stalled"] == true {
+        event["message"].as_str().map(str::to_owned)
+    } else if note.is_some() && note.as_deref() == event["clearsWarning"].as_str() {
+        None
+    } else {
+        return false;
+    };
+    let changed = *note != next;
+    *note = next;
+    changed
+}
+
 /// The input picked in RichOS, for the recorder: the same pick Talk to Rich listens to.
 fn microphone_args(data_dir: &Path) -> Vec<String> {
     richos_voice::microphone::choice(data_dir)
@@ -3513,6 +3537,24 @@ mod tests {
             warnings: Vec::new(),
             _stdin: None,
         }
+    }
+
+    #[test]
+    fn a_silent_microphone_is_on_the_recording_panel_until_it_is_heard() {
+        let warning = "The microphone (Capture card) is giving RichOS only silence.";
+        let silent = serde_json::json!({"channel": "microphone", "stalled": true, "message": warning});
+        let heard = serde_json::json!({"channel": "microphone", "stalled": false, "message": "Back.", "clearsWarning": warning});
+        let mut note = None;
+        assert!(!microphone_note(&heard, &mut note));
+        assert!(microphone_note(&silent, &mut note));
+        assert_eq!(note.as_deref(), Some(warning));
+        assert!(!microphone_note(&serde_json::json!({"channel": "system-audio", "stalled": true, "message": "x"}), &mut note));
+        assert!(microphone_note(&heard, &mut note));
+        assert_eq!(note, None);
+        // What the panel says about something else is not taken down.
+        let mut note = Some("Filed under Acme.".to_string());
+        assert!(!microphone_note(&heard, &mut note));
+        assert_eq!(note.as_deref(), Some("Filed under Acme."));
     }
 
     #[test]

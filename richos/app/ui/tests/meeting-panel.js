@@ -647,6 +647,26 @@ async function main() {
     return "all 16px or larger";
   });
 
+  await run.check("a silent microphone is named on the recording panel, wrapped at its own width", async () => {
+    const page = await open(browser);
+    const note = "The microphone (Capture card) is giving RichOS only silence; microphone access may be turned off for RichOS in System Settings.";
+    const startedAt = Date.now();
+    await say(page, "meeting-panel", { view: "recording", startedAt, note: null });
+    await settle(page, 700);
+    const plain = await page.evaluate(() => Math.round(document.getElementById("fl").getBoundingClientRect().width));
+    await say(page, "meeting-panel", { view: "recording", startedAt, note });
+    await settle(page, 700);
+    const seen = await page.evaluate(() => {
+      const line = document.querySelector("#fl .fl-note"), panel = document.getElementById("fl");
+      return { text: line.textContent, panel: Math.round(panel.getBoundingClientRect().width),
+        inside: line.getBoundingClientRect().right <= panel.getBoundingClientRect().right };
+    });
+    assertEqual(seen.text, note, "the whole warning");
+    assert(seen.inside && seen.panel === plain, "the note changed the panel's width from " + plain + ": " + JSON.stringify(seen));
+    await page.close();
+    return seen.panel + " px wide";
+  });
+
   for (const theme of ["dark", "light"]) {
     await run.check(`round 124's head in the ${theme} theme: the name set as a name, the icon in its own column`, async () => {
       const page = await open(browser, theme);

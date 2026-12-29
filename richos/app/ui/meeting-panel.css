@@ -188,7 +188,8 @@ body { font-family: var(--font); }
 .fl-first { display: flex; align-items: flex-end; gap: 12px; margin: 10px 0 0; padding: 10px 2px 0 0; border-top: 1px solid var(--line); font-size: 1rem; line-height: 1.5; color: var(--ink); }
 .fl-first p { margin: 0; flex: 1; min-width: 0; width: 0; }
 .fl-first .desk-btn { color: var(--ink); }
-#fl.is-rec .fl-note { white-space: normal; margin-left: 0; }
+/* A long note wraps at the width of the row above it instead of widening the panel. */
+#fl.is-rec .fl-note { white-space: normal; margin-left: 0; max-width: 500px; }
 
 #fl.is-rec.has-under { border-radius: 14px; width: 500px; padding-bottom: 12px; }
 #fl.is-rec.has-under .fl-rec { justify-content: flex-start; }
