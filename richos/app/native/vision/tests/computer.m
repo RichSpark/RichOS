@@ -369,6 +369,14 @@ int main(void) { @autoreleasepool {
               @"the record names each field and what was typed there");
         afterTab=nil;
     }
+    // A page can keep the focus where it is, for example to check the value.
+    c=make(chrome[0],chrome[1],phone);
+    go(c,@{@"action":@"screenshot"});
+    landed=[NSMutableArray array];
+    NSArray *stayed=go(c,@{@"action":@"type",@"frame":@1,@"text":@"555-0142\tOttawa"});
+    check([landed isEqual:@[@[@"Phone",@"555-0142"]]] && [stayed.firstObject[@"text"] containsString:@"did not leave"],
+          @"the next value is not typed into a field that kept the focus");
+
     if (!failed) puts("computer: card first, the person's windows, one-line fields, menus, message boxes, browsers");
     return failed ? 1 : 0;
 }}

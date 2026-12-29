@@ -771,13 +771,17 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 }
 
 // A page moves its focus a moment after the Tab. Text sent before that lands
-// in the field just left. In a document a Tab moves nothing.
-- (void)settleFrom:(id)before current:(BOOL (^)(void))current {
-    for (int i=0;_web && i<20 && current();i++) {
+// in the field just left. A page that checks a value can also keep it there.
+// Only in a document does a Tab belong to the text.
+- (BOOL)leaves:(id)before current:(BOOL (^)(void))current {
+    if (!_web) return YES;
+    for (int i=0;i<20 && current();i++) {
         id now=attr(_app,kAXFocusedUIElementAttribute);
-        if (now && ![now isEqual:before]) return;
+        if (now && ![now isEqual:before]) return YES;
         usleep(15000);
     }
+    NSString *role=attr(before,kAXRoleAttribute);
+    return !role || [@[@"AXTextArea",@"AXWebArea",@"AXGroup"] containsObject:role];
 }
 
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
@@ -816,7 +820,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             if (c=='\t') {
                 id before=attr(_app,kAXFocusedUIElementAttribute);
                 if (![self key:@"tab" string:nil current:current]) return NO;
-                [self settleFrom:before current:current];
+                if (![self leaves:before current:current]) {
+                    _refusal=[NSString stringWithFormat:@"Typed up to “%@”. Tab did not leave that field, so nothing after it was typed. Look at what the page says.",nameOf(before)];
+                    return NO;
+                }
                 entry=nil;
             } else if (![_control sendKey:36 flags:newline text:nil
                                       pid:_owner.processIdentifier current:current]) return NO;
