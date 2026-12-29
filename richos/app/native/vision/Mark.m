@@ -65,7 +65,16 @@ static BOOL follow(NSArray<NSString *> *lines, const CGRect *boxes, NSUInteger i
         for (NSUInteger i = 0; done && i < lines.count; i++) {
             CGFloat down = CGRectGetMidY(boxes[i])-CGRectGetMidY(box), high = MAX(box.size.height,boxes[i].size.height);
             // Up to double spacing. The words decide, the place only says which lines can come next.
-            if (down > high*.4 && down < high*3 && CGRectGetMinX(boxes[i]) < CGRectGetMaxX(box)) [below addObject:@(i)];
+            // A box of capitals can be as low as .63 of the letter size, and double spacing is up to 2.44 of it.
+            BOOL next = down > high*.4 && down < high*4 && CGRectGetMinX(boxes[i]) < CGRectGetMaxX(box);
+            // That far down it is the next line only when no other one stands in between.
+            CGRect both = CGRectUnion(box,boxes[i]);
+            for (NSUInteger j = 0; next && down >= high*3 && j < lines.count; j++) {
+                CGFloat between = CGRectGetMidY(boxes[j])-CGRectGetMidY(box);
+                next = between <= high*.4 || between >= down-high*.4 ||
+                    CGRectGetMinX(boxes[j]) >= CGRectGetMaxX(both) || CGRectGetMaxX(boxes[j]) <= CGRectGetMinX(both);
+            }
+            if (next) [below addObject:@(i)];
         }
         [below sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
             const CGRect one = boxes[a.unsignedIntegerValue], two = boxes[b.unsignedIntegerValue];
@@ -88,18 +97,45 @@ static NSArray<NSArray<NSArray *> *> *places(NSArray<NSString *> *read, const CG
         if (part.length) [words addObject:part];
     NSString *wanted = [words componentsJoinedByString:@" "];
     NSMutableArray *all = [NSMutableArray array], *lines = [NSMutableArray array];
-    if (!wanted.length) return all;
     for (NSString *line in read) [lines addObject:comparable(line)];
-    for (NSUInteger i = 0; i < lines.count; i++) {
-        for (NSUInteger at = 0; at < [lines[i] length]; at++) {
-            if (at && inWord(lines[i],at-1)) continue;
-            NSMutableArray *found = [NSMutableArray array];
-            if (!follow(lines,boxes,i,at,wanted,0,found)) continue;
-            [all addObject:found];
-            at = NSMaxRange([found[0][1] rangeValue])-1;
+    // Vision can miss the period at the end of a sentence. Where nothing stands as it was asked for,
+    // the mark that closes it does not decide.
+    NSUInteger end = wanted.length;
+    while (end && [@".,;\"' " containsString:[wanted substringWithRange:NSMakeRange(end-1,1)]]) end--;
+    NSString *open = [wanted substringToIndex:end];
+    for (NSString *asked in open.length == wanted.length ? @[wanted] : @[wanted, open]) {
+        if (!asked.length || all.count) break;
+        for (NSUInteger i = 0; i < lines.count; i++) {
+            for (NSUInteger at = 0; at < [lines[i] length]; at++) {
+                if (at && inWord(lines[i],at-1)) continue;
+                NSMutableArray *found = [NSMutableArray array];
+                if (!follow(lines,boxes,i,at,asked,0,found)) continue;
+                NSArray *last = found.lastObject;
+                NSString *line = lines[[last[0] unsignedIntegerValue]];
+                NSUInteger after = NSMaxRange([last[1] rangeValue]);
+                // 5 without its period is still no part of 5.50.
+                if (asked != wanted && after < line.length && [line characterAtIndex:after] != ' ' && inWord(line,after+1)) continue;
+                [all addObject:found];
+                at = NSMaxRange([found[0][1] rangeValue])-1;
+            }
         }
     }
     return all;
+}
+
+// Vision can read one printed line two times, one box in the other. The same words that begin
+// at the same print are one place, and the box closer to the letters stays.
+static void add(NSMutableArray<NSArray<NSValue *> *> *marks, NSArray<NSValue *> *mark) {
+    CGRect box = mark[0].rectValue;
+    for (NSUInteger i = 0; i < marks.count; i++) {
+        CGRect other = marks[i][0].rectValue;
+        CGFloat shared = MIN(CGRectGetMaxX(box),CGRectGetMaxX(other))-MAX(CGRectGetMinX(box),CGRectGetMinX(other));
+        if (shared < MIN(box.size.width,other.size.width)*.5 ||
+            fabs(CGRectGetMidY(box)-CGRectGetMidY(other)) > MAX(box.size.height,other.size.height)*.4) continue;
+        if (box.size.height < other.size.height) marks[i] = mark;
+        return;
+    }
+    [marks addObject:mark];
 }
 
 // Only bytes the person already sent. Return how many places match, at most two. `rects` takes
@@ -138,20 +174,31 @@ int rv_find_phrase(const void *bytes, size_t length, const char *phrase, double 
             [boxes appendBytes:&box length:sizeof box];
         }
         NSArray<NSArray<NSArray *> *> *all = places(read,boxes.bytes,line);
-        if (all.count > 2) return 0;
-        double *next = rects;
-        for (NSUInteger i = 0; i < all.count; i++) {
-            lines[i] = (int)all[i].count;
-            for (NSArray *part in all[i]) {
+        NSMutableArray<NSArray<NSValue *> *> *marks = [NSMutableArray array];
+        for (NSArray<NSArray *> *place in all) {
+            NSMutableArray<NSValue *> *mark = [NSMutableArray array];
+            for (NSArray *part in place) {
                 VNRectangleObservation *box = [matches[[part[0] unsignedIntegerValue]] boundingBoxForRange:[part[1] rangeValue] error:nil];
                 if (!box || CGRectIsEmpty(box.boundingBox) ||
                     !CGRectContainsRect(CGRectMake(0,0,1,1),box.boundingBox)) return 0;
-                *next++ = CGRectGetMinX(box.boundingBox);
-                *next++ = 1-CGRectGetMaxY(box.boundingBox);
-                *next++ = CGRectGetWidth(box.boundingBox);
-                *next++ = CGRectGetHeight(box.boundingBox);
+                CGRect at = box.boundingBox;
+                at.origin.y = 1-CGRectGetMaxY(at);
+                [mark addObject:[NSValue valueWithRect:at]];
+            }
+            add(marks,mark);
+            if (marks.count > 2) return 0;
+        }
+        double *next = rects;
+        for (NSUInteger i = 0; i < marks.count; i++) {
+            lines[i] = (int)marks[i].count;
+            for (NSValue *box in marks[i]) {
+                CGRect at = box.rectValue;
+                *next++ = CGRectGetMinX(at);
+                *next++ = CGRectGetMinY(at);
+                *next++ = CGRectGetWidth(at);
+                *next++ = CGRectGetHeight(at);
             }
         }
-        return (int)all.count;
+        return (int)marks.count;
     }
 }
