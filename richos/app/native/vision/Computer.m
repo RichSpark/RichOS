@@ -250,11 +250,13 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSString *_unavailable, *_refusal, *_hit;
     NSMutableArray<NSMutableDictionary *> *_record;
     BOOL _dropped;
+    double _acted;
 }
 
 // Every input so far, kept on this Mac. If the job ends without a receipt,
 // Rich can say what was done and what stands in the last field.
 - (NSMutableDictionary *)did:(NSString *)what to:(NSString *)name {
+    _acted=NSProcessInfo.processInfo.systemUptime;
     if (!_record) _record=[NSMutableArray array];
     if (_record.count==200) { [_record removeObjectAtIndex:0]; _dropped=YES; }
     NSMutableDictionary *entry=[@{@"did":what,@"app":_owner.localizedName ?: @""} mutableCopy];
@@ -278,9 +280,14 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _controls=nil;
     _remaining=nil;
     _copied=0;
+    _acted=0;
     _frame++;
 }
 - (void)keepAwake {
+    // What is there when the person hands the Mac back is theirs, unless the
+    // job had it already.
+    for (NSNumber *pid in _before.allKeys)
+        _before[pid]=[NSSet setWithArray:[numbered(pid.intValue,NO) valueForKey:(id)kCGWindowNumber]];
     if (!_activity) _activity=[NSProcessInfo.processInfo beginActivityWithOptions:
         NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled reason:@"RichVision is using the Mac"];
 }
@@ -463,12 +470,13 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return 0;
 }
 
-// Only for the window in front of an app. A new one belongs to the job.
+// Only for the window in front of an app. A new one belongs to the job when it
+// comes right after something the job did.
 - (BOOL)owns:(id)window of:(NSRunningApplication *)app {
     NSSet *before=[self beforeIn:app];
     if ([_ours containsObject:window] || [_chosen containsObject:window]) return YES;
     CGWindowID number=[self numberOf:window in:app];
-    if (!number || [before containsObject:@(number)]) return NO;
+    if (!number || [before containsObject:@(number)] || NSProcessInfo.processInfo.systemUptime-_acted>10) return NO;
     [_ours addObject:window];
     return YES;
 }
@@ -495,6 +503,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     double start=NSProcessInfo.processInfo.systemUptime;
     while (current() && !app.terminated && NSProcessInfo.processInfo.systemUptime-start<30) {
         id window=activeWindow(element);
+        _acted=NSProcessInfo.processInfo.systemUptime;
         if (window && ![listed containsObject:window] && [self owns:window of:app]) {
             // More of the person's can have come into sight beside it.
             if (hidden) [self setAside:app except:window];

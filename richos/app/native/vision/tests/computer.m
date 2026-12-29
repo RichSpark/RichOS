@@ -413,6 +413,21 @@ int main(void) { @autoreleasepool {
               !view[@"image"] && [view[@"already_open"] isEqual:@[@[@1,@"Diary"]]],@"a restored document is the person's");
     }
 
+    // The person takes the Mac back, opens a window of their own and presses
+    // Continue. It is theirs, as is one that comes without the job doing it.
+    c=visit(edit,@"TextEdit",@[@"TextEdit"]);
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"});
+    [c pause];
+    openWindow(@"Letter");
+    [c keepAwake];
+    view=seen(go(c,@{@"action":@"screenshot"}));
+    check(!view[@"image"] && [[view[@"already_open"] description] containsString:@"Letter"],@"a window opened during a pause is the person's");
+    c=visit(edit,@"TextEdit",@[@"TextEdit"]);
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"});
+    @try { [c setValue:@0 forKey:@"_acted"]; } @catch (NSException *e) { (void)e; }
+    openWindow(@"Reminder");
+    check(!seen(go(c,@{@"action":@"screenshot"}))[@"image"],@"a window that only is new is not the job's");
+
     // An address opens beside the person's tabs, never among them.
     c=visit(@"com.apple.Safari",@"Safari",@[]);
     where=[NSMutableArray array];
