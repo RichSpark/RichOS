@@ -21,8 +21,15 @@ and run-walk.py refuses this walk --audio (CEO sections 53 and 65).
                still BlackHole 16ch, and the spoken sentence becomes a turn
   failed-step  a typed message whose first command fails and whose answer is right: the row over the
                answer counts the commands and nowhere says "failed"
+  plugged-in   while that line is up a third input appears ("USB microphone", guest-input.swift): it is
+               offered on the line too, and no longer once it is gone
   recorder     (a bundle built with --companion) the RichBrief recorder without a pick names the silent
-               input in its warning; with the pick it records the microphone
+               input in its warning; with the pick it records the microphone; and when the Mac's input
+               changes from the microphone to the silent one in the middle of the call, it names that one
+  newest       those changes in the Mac's own sound setting are newer than the pick made in RichOS, so
+               with the Mac back on BlackHole 16ch Talk to Rich listens to it and says so again
+  panel        a recording started from Settings on that silent input: RichBrief's recording panel says
+               which microphone gives no sound while the recording still runs
 """
 import argparse
 import importlib.util
@@ -49,7 +56,8 @@ StepFailed, command = voice_walk.StepFailed, voice_walk.command
 LAB = module('meeting-walk').LAB
 LABDIR = '/Users/admin/lab'
 SILENT, MICROPHONE = 'BlackHole 16ch', 'BlackHole 2ch'
-STEPS = ['identity', 'runtime', 'first-run', 'devices', 'relaunch', 'ready', 'silent', 'switch', 'failed-step', 'recorder']
+STEPS = ['identity', 'runtime', 'first-run', 'devices', 'relaunch', 'ready', 'silent', 'plugged-in',
+         'switch', 'failed-step', 'recorder', 'newest', 'panel']
 QUESTION = ('Run these three shell commands one after another, each as its own command, even when one fails: '
             '`cat no-such-list.txt`, then `echo 6 times 7`, then `expr 6 \\* 7`. '
             'Then answer in one sentence: what is 6 times 7?')
@@ -68,9 +76,16 @@ class Walk(voice_walk.VoiceWalk):
         models = self.home + '/.config/richos/models'
         guest(self.vm, 'mkdir -p ' + shlex.quote(models))
         command([HERE / 'guest.sh', self.vm, '--push', self.a.model, f'{models}/ggml-{self.a.model_id}.bin'], 900)
+        # Decoded once here: the guest's first run compiles the decoder's Metal shaders (over 30 s on a
+        # busy host, 2026-12-29), and the app gives its own first load 30 s.
+        guest(self.vm, f'afconvert -f WAVE -d LEI16@16000 -c 1 {LABDIR}/{self.a.wav.name} {LABDIR}/16k.wav && '
+                       f'{shlex.quote(self.engine)}/runtime/bin/whisper-cli -m {shlex.quote(models)}/ggml-{self.a.model_id}.bin '
+                       f'-f {LABDIR}/16k.wav >/dev/null 2>&1', 300)
         user = '"$HOME/Library/Application Support/com.apple.TCC/TCC.db"'
         system = '"/Library/Application Support/com.apple.TCC/TCC.db"'
         for database, service, client, kind in (
+                (user, 'kTCCServiceAudioCapture', 'com.richos.app', 0),
+                (system, 'kTCCServiceAudioCapture', 'com.richos.app', 0),
                 (user, 'kTCCServiceMicrophone', '/usr/libexec/sshd-keygen-wrapper', 1),
                 (user, 'kTCCServiceAudioCapture', '/usr/libexec/sshd-keygen-wrapper', 1),
                 (system, 'kTCCServiceAudioCapture', '/usr/libexec/sshd-keygen-wrapper', 1)):
@@ -100,6 +115,12 @@ class Walk(voice_walk.VoiceWalk):
                        f'>{LABDIR}/play.log 2>&1 </dev/null &')
 
     def silent(self):
+        # Talk waits for the speech decoder's first load, which a busy host stretches past talk()'s 30 s.
+        end = time.monotonic() + 120
+        while 'speech decoder initialized' not in guest(self.vm, 'cat ' + shlex.quote(self.log)):
+            if time.monotonic() > end:
+                raise StepFailed('the speech decoder did not load within 120 s')
+            time.sleep(1)
         talk = self.talk()
         self.wait_for('use ' + MICROPHONE, seconds=30)
         self.shot('the-silent-input-is-named.png')
@@ -109,6 +130,20 @@ class Walk(voice_walk.VoiceWalk):
             (self.out / 'silent.tree').write_text(tree)
             raise StepFailed('the line does not name the input: ' + line)
         return {'talk': talk, 'line': line}
+
+    def plugged_in(self):
+        command([HERE / 'guest.sh', self.vm, '--push', HERE / 'guest-input.swift', LABDIR + '/'], 60)
+        guest(self.vm, f'cd {LABDIR} && swiftc -O guest-input.swift -o guest-input', 300)
+        guest(self.vm, f'nohup {LABDIR}/guest-input "USB microphone" BlackHole2ch_UID >{LABDIR}/usb.log 2>&1 </dev/null & echo $! >{LABDIR}/usb.pid')
+        self.wait_for('use USB microphone', seconds=30)
+        self.shot('a-microphone-plugged-in-later-is-offered.png')
+        guest(self.vm, f'kill -TERM $(cat {LABDIR}/usb.pid)')
+        end = time.monotonic() + 30
+        while self.present('use USB microphone'):
+            if time.monotonic() > end:
+                raise StepFailed('the unplugged microphone is still offered')
+            time.sleep(1)
+        return {'still_offered': self.present('use ' + MICROPHONE)}
 
     def switch(self):
         self.press('use ' + MICROPHONE)
@@ -178,8 +213,14 @@ class Walk(voice_walk.VoiceWalk):
 
     def recorder(self):
         pick = json.loads(guest(self.vm, 'cat ' + shlex.quote(self.data + '/microphone.json')))
+        self.facts['pick_before'] = pick
         companion = shlex.quote(guest(self.vm, 'ls ' + shlex.quote(self.payload) + '/*.app/Contents/MacOS/richos-companion'))
         found = {}
+
+        def health(zone):
+            rows = guest(self.vm, f'cat {zone}/*/health.ndjson')
+            return max((json.loads(line).get('micRms') or 0 for line in rows.splitlines() if line.strip()), default=0)
+
         picked = f' --microphone {shlex.quote(pick["input"])} --instead-of {shlex.quote(pick["insteadOf"])}'
         for name, extra in (('default', ''), ('picked', picked)):
             zone = f'{LABDIR}/{name}'
@@ -190,15 +231,64 @@ class Walk(voice_walk.VoiceWalk):
             time.sleep(12)
             guest(self.vm, f'kill -INT $(cat {zone}.pid); sleep 3; true')
             said = guest(self.vm, f'cat {zone}.out {zone}.err')
-            health = guest(self.vm, f'cat {zone}/*/health.ndjson')
-            peaks = [json.loads(line).get('micRms') or 0 for line in health.splitlines() if line.strip()]
-            found[name] = {'said': said.splitlines(), 'loudest_microphone_second': max(peaks, default=0)}
+            found[name] = {'said': said.splitlines(), 'loudest_microphone_second': health(zone)}
+        zone = f'{LABDIR}/changed'
+        guest(self.vm, f'{LABDIR}/mac-audio-lab default-input "{MICROPHONE}"')
+        guest(self.vm, f'mkdir -p {zone}; nohup {companion} capture --json --zone {zone} '
+                       f'>{zone}.out 2>{zone}.err </dev/null & echo $! >{zone}.pid')
+        time.sleep(2)
+        self.play()
+        time.sleep(5)
+        guest(self.vm, f'{LABDIR}/mac-audio-lab default-input "{SILENT}"')
+        time.sleep(15)
+        guest(self.vm, f'kill -INT $(cat {zone}.pid); sleep 3; true')
+        found['changed'] = {'said': guest(self.vm, f'cat {zone}.out {zone}.err').splitlines(),
+                            'loudest_microphone_second': health(zone)}
         (self.out / 'recorder.json').write_text(json.dumps(found, indent=2) + '\n')
         if not any(f'The microphone ({SILENT}) is giving RichOS only silence' in line for line in found['default']['said']):
             raise StepFailed('the recorder does not name the silent input')
         if found['picked']['loudest_microphone_second'] <= 0.01:
             raise StepFailed('the recorder did not record the picked input')
+        if found['changed']['loudest_microphone_second'] <= 0.01 or not any(
+                f'The microphone ({SILENT}) is giving RichOS only silence' in line for line in found['changed']['said']):
+            raise StepFailed('the recorder does not name the silent input it changed to')
         return found
+
+    def newest(self):
+        left = guest(self.vm, 'cat ' + shlex.quote(self.data + '/microphone.json') + ' 2>/dev/null || true')
+        if left:
+            raise StepFailed('the older pick is kept: ' + left)
+        self.talk()
+        self.wait_for('use ' + MICROPHONE, seconds=30)
+        self.shot('the-macs-newer-choice-wins.png')
+        return {'the_macs_default_input': self.default_input()}
+
+    def says(self, words):
+        try:
+            return bool(self.ax('find', '--value', words, '--contains', '--first'))
+        except StepFailed as exc:
+            if not voice_walk.axwait.not_yet(exc, 'find'):
+                raise
+            return False
+
+    def panel(self):
+        self.press_by_id('talk-toggle')
+        self.press_by_id('set-btn')
+        end = time.monotonic() + 30
+        while not self.by_id('mn-start'):
+            if time.monotonic() > end:
+                raise StepFailed('Settings has no Start meeting notes row')
+            time.sleep(1)
+        self.press_by_id('mn-start')
+        end = time.monotonic() + 60
+        while not self.says(f'The microphone ({SILENT}) is giving RichOS only silence'):
+            if time.monotonic() > end:
+                self.shot('panel-says-nothing.png')
+                raise StepFailed('the recording panel does not name the silent microphone: ' + guest(
+                    self.vm, 'grep "meeting notes" ' + shlex.quote(self.log) + ' | tail -20 || true'))
+            time.sleep(1)
+        self.shot('the-recording-panel-names-the-silent-microphone.png')
+        return {'log': guest(self.vm, 'grep "meeting notes: capture" ' + shlex.quote(self.log) + ' | tail -5').splitlines()}
 
 
 def main():
@@ -222,6 +312,7 @@ def main():
             row['evidence'] = getattr(walk, step.replace('-', '_'))()
         except Exception as exc:  # whatever it is, it is this step's failure and the walk ends
             row.update(outcome='FAIL', detail=f'{type(exc).__name__}: {exc}')
+            (a.out / 'app.log').write_text(guest(a.vm, 'cat ' + shlex.quote(walk.log)))
         report.append(row)
         (a.out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
         print(f"{step}: {row['outcome']}" + (f": {row['detail']}" if 'detail' in row else ''), flush=True)
