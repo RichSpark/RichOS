@@ -6615,7 +6615,7 @@ fn start_voice_capture(app: AppHandle, owner: CaptureOwner, thread_id: Option<St
 fn choose_voice_input(app: AppHandle, input: String) -> Result<(), String> {
     richos_voice::microphone::choose(&app.state::<AppState>().data_dir, &input).map_err(|e| {
         eprintln!("[richos] voice: the input could not be changed: {e}");
-        "I couldn't switch the microphone just now. Press the button again.".into()
+        "I couldn't open that microphone, so I'm still on the one before. Choose another one.".into()
     })
 }
 

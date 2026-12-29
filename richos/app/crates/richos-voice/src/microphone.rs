@@ -9,9 +9,11 @@
 //! Inputs are kept by CoreAudio's device UID, never by `AudioObjectID`, which macOS hands to
 //! another device after a replug (`capture.rs`, machine note).
 
+use crate::capture::{self, CaptureError};
 use cpal::traits::{DeviceTrait, HostTrait};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 /// The file in RichOS's data folder that holds the pick.
 pub const FILE: &str = "microphone.json";
@@ -50,22 +52,36 @@ pub fn choice(data_dir: &Path) -> Option<Choice> {
     serde_json::from_slice(&std::fs::read(data_dir.join(FILE)).ok()?).ok()
 }
 
+fn forget(data_dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(data_dir.join(FILE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// A pick that will not open is forgotten, so the next try opens the Mac's own input and, where
+/// that one is silent, offers the others again. Otherwise it would refuse every try from then on.
+pub(crate) fn unless_it_opened<T>(data_dir: &Path, opened: Result<T, CaptureError>) -> Result<T, CaptureError> {
+    if !matches!(opened, Ok(_) | Err(CaptureError::WindowClosed)) {
+        if let Err(e) = forget(data_dir) {
+            eprintln!("[richos-voice] a microphone pick that does not open could not be forgotten: {e}");
+        }
+    }
+    opened
+}
+
 /// Keep the pick. Picking the Mac's own default input again is no pick at all.
 fn keep(data_dir: &Path, input: &str, default_input: &str) -> std::io::Result<()> {
-    let file = data_dir.join(FILE);
     if input == default_input {
-        return match std::fs::remove_file(file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+        return forget(data_dir);
     }
-    std::fs::write(file, serde_json::to_vec(&Choice { input: input.into(), instead_of: default_input.into() })?)
+    std::fs::write(data_dir.join(FILE), serde_json::to_vec(&Choice { input: input.into(), instead_of: default_input.into() })?)
 }
 
 /// The Mac's default input is `default_input` now: a pick made instead of another one is over.
 fn forget_older(data_dir: &Path, default_input: &str) {
     if choice(data_dir).is_some_and(|pick| pick.instead_of != default_input) {
-        if let Err(e) = std::fs::remove_file(data_dir.join(FILE)) {
+        if let Err(e) = forget(data_dir) {
             eprintln!("[richos-voice] the older microphone pick could not be forgotten: {e}");
         }
     }
@@ -118,9 +134,17 @@ pub fn follow_the_mac(data_dir: &Path) {
     changed(SYSTEM, 1, &DEFAULT_INPUT, std::ptr::null_mut());
 }
 
-/// Listen to the input with this id from the next time RichOS opens the microphone.
+/// Listen to the input with this id from the next time RichOS opens the microphone. It is opened
+/// once first: one that does not open is not chosen, and RichOS goes on with the one it has.
 pub fn choose(data_dir: &Path, input: &str) -> Result<(), String> {
-    let default_input = cpal::default_host()
+    let host = cpal::default_host();
+    let device = host
+        .input_devices()
+        .map_err(|e| e.to_string())?
+        .find(|d| uid(d).as_deref() == Some(input))
+        .ok_or("it is not connected any more")?;
+    drop(capture::open_device(&device, &AtomicBool::new(false), |_| {}).map_err(|e| e.to_string())?);
+    let default_input = host
         .default_input_device()
         .and_then(|d| uid(&d))
         .ok_or("the Mac has no default input")?;
@@ -172,6 +196,21 @@ impl Listening {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// INVARIANT: an input that refuses to open is not chosen again by itself; closing the window
+    /// while it opens says nothing about it.
+    #[test]
+    fn a_pick_that_does_not_open_is_forgotten() {
+        let dir = std::env::temp_dir().join(format!("richos-microphone-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        keep(&dir, "desk-mic", "capture-card").unwrap();
+        assert!(unless_it_opened(&dir, Ok(())).is_ok());
+        assert!(unless_it_opened::<()>(&dir, Err(CaptureError::WindowClosed)).is_err());
+        assert!(choice(&dir).is_some());
+        assert!(unless_it_opened::<()>(&dir, Err(CaptureError::BuildStream("refused".into()))).is_err());
+        assert_eq!(choice(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// INVARIANT: the offer follows what is connected while the line is up, and says so only when
     /// it changed.

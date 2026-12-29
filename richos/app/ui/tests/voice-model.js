@@ -237,6 +237,21 @@ async function main() {
     }));
     assertEqual(seen[1], seen[0], "the existing small button, beside try again");
 
+    // One that does not open: said so, and the line and its choices stay where they are.
+    await page.evaluate(() => {
+      const invoke = RichBridge.invoke;
+      RichBridge.invoke = async (cmd, ...args) => {
+        if (cmd !== "choose_voice_input") return invoke(cmd, ...args);
+        RichBridge.invoke = invoke;
+        throw "That one did not open.";
+      };
+    });
+    await row.getByRole("button", { name: "use Desk microphone", exact: true }).click();
+    await page.locator("#messages").getByText("That one did not open.").waitFor();
+    assertEqual(await calls(), ["start_voice_capture"], "RichOS goes on with the input it has");
+    assertEqual(await row.locator("button").allInnerTexts(), ["try again", "use Desk microphone"], "the choices left the screen");
+    await page.waitForFunction(() => !voiceRetryBtn.disabled);
+
     await row.getByRole("button", { name: "use Desk microphone", exact: true }).click();
     await page.locator("#voice-state-listening:not([hidden])").waitFor();
     await page.waitForFunction(() => voiceMode && !voiceOpening && !voiceRetryBtn.disabled);

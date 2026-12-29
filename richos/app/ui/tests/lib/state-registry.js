@@ -714,11 +714,11 @@ module.exports = [
       "(voice-model.js drives both).",
   },
   {
-    s: "I couldn't switch the microphone just now. Press the button again.",
+    s: "I couldn't open that microphone, so I'm still on the one before. Choose another one.",
     c: "ACTIONABLE",
     control: "#voice-inputs .voice-retry",
     fixture: null,
-    why: "The pick could not be kept. The silent-input line stays up with the same button (`retryVoice`).",
+    why: "The input that was pressed did not open. The silent-input line stays up with its buttons (`retryVoice`).",
   },
   {
     s: "I couldn't record that stop, so I haven't acted on it. Press Stop again and I'll have another go.",

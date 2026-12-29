@@ -262,7 +262,9 @@ pub(crate) fn start_if_open(
     check_open(finish)?;
     match source {
         AudioSource::Device => start_device(None, finish, on_frame),
-        AudioSource::Chosen(data_dir) => start_device(Some(data_dir), finish, on_frame),
+        AudioSource::Chosen(data_dir) => {
+            microphone::unless_it_opened(data_dir, start_device(Some(data_dir), finish, on_frame))
+        }
         AudioSource::Wav(path) => start_wav(path.clone(), on_frame),
     }
 }
@@ -270,9 +272,17 @@ pub(crate) fn start_if_open(
 fn start_device(
     data_dir: Option<&Path>,
     finish: &AtomicBool,
-    mut on_frame: impl FnMut(&[f32]) + Send + 'static,
+    on_frame: impl FnMut(&[f32]) + Send + 'static,
 ) -> Result<Capture, CaptureError> {
     let device = microphone::device(&cpal::default_host(), data_dir).ok_or(CaptureError::NoInputDevice)?;
+    open_device(&device, finish, on_frame)
+}
+
+pub(crate) fn open_device(
+    device: &cpal::Device,
+    finish: &AtomicBool,
+    mut on_frame: impl FnMut(&[f32]) + Send + 'static,
+) -> Result<Capture, CaptureError> {
     let supported = device
         .default_input_config()
         .map_err(|e| CaptureError::DeviceConfig(e.to_string()))?;
@@ -344,7 +354,7 @@ fn start_device(
         input_rate: rate,
         input_channels: channels,
         source_label: "microphone".into(),
-        input: microphone::named(&device),
+        input: microphone::named(device),
         latency,
     })
 }

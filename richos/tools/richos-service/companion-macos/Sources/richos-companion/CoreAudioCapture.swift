@@ -258,9 +258,19 @@ final class CoreAudioCapture {
 
     // MARK: - Microphone (resampled to the tap rate so both sources stay frame-aligned)
 
+    /// `openMic`, and on the Mac's own input when the one picked in RichOS does not open.
+    private func startMic(afterRestart: Bool = false) throws {
+        do { try openMic(afterRestart: afterRestart) } catch {
+            guard microphone != nil else { throw error }
+            say("the microphone picked in RichOS did not open (\(error.localizedDescription)); using the Mac's own input")
+            microphone = nil
+            try openMic(afterRestart: afterRestart)
+        }
+    }
+
     /// Start the microphone on the CURRENT input (`inputDevice`) with a new engine. `afterRestart`: the
     /// input is replacing one that stopped, so its first buffer fills the time missed (`MicTimeline`).
-    private func startMic(afterRestart: Bool = false) throws {
+    private func openMic(afterRestart: Bool) throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
         // The engine opens the default input by itself; the one picked in RichOS is set on it.
