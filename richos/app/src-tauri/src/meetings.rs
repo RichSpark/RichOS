@@ -125,6 +125,9 @@ pub enum PanelView {
         #[serde(rename = "startedAt")]
         started_at: u64,
         note: Option<String>,
+        /// The microphone gives no sound: shown in the note's place, and the panel does not fold.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
         /// "Recording for" and the company, in the part that folds away (round 146).
         filing: Option<serde_json::Value>,
     },
@@ -1634,7 +1637,7 @@ impl Meetings {
                 let first = run.continued();
                 let recording = run.dir.clone().map(|dir| (dir, run.zone.clone()));
                 let line = crate::call_filing_host::get(&self.app).and_then(|f| f.recording_line(&run.filing));
-                let view = PanelView::Recording { started_at: run.started_at, note: resumed, filing: line };
+                let view = PanelView::Recording { started_at: run.started_at, note: resumed, warning: None, filing: line };
                 if let Some((e, first)) = first {
                     inner.continued.entry(e).or_insert(first);
                 }
@@ -1658,8 +1661,8 @@ impl Meetings {
                 }
                 // And on the recording panel now, while another input can still be chosen. A gap that
                 // is over leaves the panel and stays in the warnings.
-                if let (true, PanelView::Recording { note, .. }) = (current, &mut inner.view) {
-                    if microphone_note(&v, note) {
+                if let (true, PanelView::Recording { warning, .. }) = (current, &mut inner.view) {
+                    if microphone_warning(&v, warning) {
                         drop(inner);
                         logged("the panel event", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
                     }
@@ -2614,20 +2617,20 @@ fn node_bin() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("node"))
 }
 
-/// The recorder's word about the microphone side as the recording panel's note: a warning is shown
-/// and goes once that very warning is taken back or its gap is over. True when the note changed.
-fn microphone_note(event: &serde_json::Value, note: &mut Option<String>) -> bool {
+/// The recorder's word about the microphone side, for the recording panel: a warning is shown and
+/// goes once that very warning is taken back or its gap is over. True when it changed.
+fn microphone_warning(event: &serde_json::Value, shown: &mut Option<String>) -> bool {
     let next = if event["channel"] != "microphone" {
         return false;
     } else if event["stalled"] == true {
         event["message"].as_str().map(str::to_owned)
-    } else if note.is_some() && [&event["clearsWarning"], &event["ended"]].iter().any(|over| note.as_deref() == over.as_str()) {
+    } else if shown.is_some() && [&event["clearsWarning"], &event["ended"]].iter().any(|over| shown.as_deref() == over.as_str()) {
         None
     } else {
         return false;
     };
-    let changed = *note != next;
-    *note = next;
+    let changed = *shown != next;
+    *shown = next;
     changed
 }
 
@@ -3545,27 +3548,23 @@ mod tests {
         let warning = "The microphone (Capture card) is giving RichOS only silence.";
         let silent = serde_json::json!({"channel": "microphone", "stalled": true, "message": warning});
         let heard = serde_json::json!({"channel": "microphone", "stalled": false, "message": "Back.", "clearsWarning": warning});
-        let mut note = None;
-        assert!(!microphone_note(&heard, &mut note));
-        assert!(microphone_note(&silent, &mut note));
-        assert_eq!(note.as_deref(), Some(warning));
-        assert!(!microphone_note(&serde_json::json!({"channel": "system-audio", "stalled": true, "message": "x"}), &mut note));
-        assert!(microphone_note(&heard, &mut note));
-        assert_eq!(note, None);
+        let mut shown = None;
+        assert!(!microphone_warning(&heard, &mut shown));
+        assert!(microphone_warning(&silent, &mut shown));
+        assert_eq!(shown.as_deref(), Some(warning));
+        assert!(!microphone_warning(&serde_json::json!({"channel": "system-audio", "stalled": true, "message": "x"}), &mut shown));
+        assert!(microphone_warning(&heard, &mut shown));
+        assert_eq!(shown, None);
         // Audio that stopped arriving: the panel says so until it is back, the notes keep the gap.
         let gap = "The microphone stopped sending audio; your side is silent from here.";
         let stopped = serde_json::json!({"channel": "microphone", "stalled": true, "message": gap});
         let back = serde_json::json!({"channel": "microphone", "stalled": false, "message": "Back.", "ended": gap});
         let mut capture = run(9);
-        assert!(capture.update_capture_warning(&stopped, gap) && microphone_note(&stopped, &mut note));
-        assert_eq!(note.as_deref(), Some(gap));
+        assert!(capture.update_capture_warning(&stopped, gap) && microphone_warning(&stopped, &mut shown));
+        assert_eq!(shown.as_deref(), Some(gap));
         assert!(!capture.update_capture_warning(&back, "Back."));
-        assert!(microphone_note(&back, &mut note), "the panel still says the side is silent");
-        assert_eq!((note.take(), capture.facts(0).warnings), (None, vec![gap.to_string()]));
-        // What the panel says about something else is not taken down.
-        let mut note = Some("Filed under Acme.".to_string());
-        assert!(!microphone_note(&heard, &mut note));
-        assert_eq!(note.as_deref(), Some("Filed under Acme."));
+        assert!(microphone_warning(&back, &mut shown), "the panel still says the side is silent");
+        assert_eq!((shown.take(), capture.facts(0).warnings), (None, vec![gap.to_string()]));
     }
 
     #[test]
@@ -3967,7 +3966,7 @@ mod tests {
 
     #[test]
     fn the_panel_views_serialize_for_the_page() {
-        let v = serde_json::to_value(PanelView::Recording { started_at: 5, note: None, filing: None }).unwrap();
+        let v = serde_json::to_value(PanelView::Recording { started_at: 5, note: None, warning: None, filing: None }).unwrap();
         assert_eq!(v, serde_json::json!({"view": "recording", "startedAt": 5, "note": null, "filing": null}));
         let p = serde_json::to_value(PanelView::Prompt { title: "Call detected in zoom.us.".into(), sub: None, filing: None }).unwrap();
         assert_eq!(p["view"], "prompt");

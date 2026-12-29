@@ -317,7 +317,7 @@ window.RichMeetingPanel = (function () {
     stopFold(); if (state.view !== "recording") return;
     foldTimer = setTimeout(function () {
       foldTimer = null;
-      if (question || picking || fl.classList.contains("has-first") || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
+      if (question || picking || state.warning || fl.classList.contains("has-first") || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
       fl.classList.add("is-compact"); report();
     }, ms);
   }
@@ -590,6 +590,7 @@ window.RichMeetingPanel = (function () {
 
   function render(next) {
     var prev = state; state = next || { view: "hidden" };
+    if (state.warning) state.note = state.warning; // its own line, in the note's place
     if (question && (state.view !== "recording" || state.startedAt !== prev.startedAt ||
         prev.company !== state.company || !same(prev.filing, state.filing))) hideQuestion();
     if (state.view !== "recording") stopClock();

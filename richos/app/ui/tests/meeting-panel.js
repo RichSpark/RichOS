@@ -654,7 +654,7 @@ async function main() {
     await say(page, "meeting-panel", { view: "recording", startedAt, note: null });
     await settle(page, 700);
     const plain = await page.evaluate(() => Math.round(document.getElementById("fl").getBoundingClientRect().width));
-    await say(page, "meeting-panel", { view: "recording", startedAt, note });
+    await say(page, "meeting-panel", { view: "recording", startedAt, note: null, warning: note });
     await settle(page, 700);
     const seen = await page.evaluate(() => {
       const line = document.querySelector("#fl .fl-note"), panel = document.getElementById("fl");
@@ -665,6 +665,30 @@ async function main() {
     assert(seen.inside && seen.panel === plain, "the note changed the panel's width from " + plain + ": " + JSON.stringify(seen));
     await page.close();
     return seen.panel + " px wide";
+  });
+
+  await run.check("the panel stays open while the microphone is silent and folds again once it is heard", async () => {
+    const page = await open(browser);
+    const startedAt = Date.now(), warning = "The microphone (Capture card) is giving RichOS only silence.";
+    const folded = () => page.locator("#fl.is-compact").count();
+    await page.mouse.move(5, 250);
+    await say(page, "meeting-panel", { view: "recording", startedAt, note: "Recording again." });
+    await settle(page, 5600);
+    assertEqual(await folded(), 1, "the premise: it folds by itself");
+    await say(page, "meeting-panel", { view: "recording", startedAt, note: "Recording again.", warning });
+    await settle(page, 6500);
+    assertEqual(await folded(), 0, "it folded over a warning that still holds");
+    assertEqual(await text(page, "#fl .fl-note"), warning, "the warning is on it");
+    // Pointed at and left again: still open.
+    await page.locator("#fl").hover();
+    await page.mouse.move(5, 250);
+    await settle(page, 5600);
+    assertEqual(await folded(), 0, "leaving it folded it");
+    await say(page, "meeting-panel", { view: "recording", startedAt, note: "Recording again." });
+    assertEqual(await text(page, "#fl .fl-note"), "Recording again.", "its own note is back");
+    await settle(page, 5600);
+    assertEqual(await folded(), 1, "it folds as before");
+    await page.close();
   });
 
   for (const theme of ["dark", "light"]) {

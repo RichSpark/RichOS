@@ -29,7 +29,7 @@ and run-walk.py refuses this walk --audio (CEO sections 53 and 65).
   newest       those changes in the Mac's own sound setting are newer than the pick made in RichOS, so
                with the Mac back on BlackHole 16ch Talk to Rich listens to it and says so again
   panel        a recording started from Settings on that silent input: RichBrief's recording panel says
-               which microphone gives no sound while the recording still runs
+               which microphone gives no sound while the recording still runs. It stays unfolded
 """
 import argparse
 import importlib.util
@@ -287,6 +287,8 @@ class Walk(voice_walk.VoiceWalk):
                 raise StepFailed('the recording panel does not name the silent microphone: ' + guest(
                     self.vm, 'grep "meeting notes" ' + shlex.quote(self.log) + ' | tail -20 || true'))
             time.sleep(1)
+        self.press('OK')  # the first recording's own line, which keeps the panel open as well
+        time.sleep(8)  # it folds after five seconds when nothing is wrong
         self.shot('the-recording-panel-names-the-silent-microphone.png')
         return {'log': guest(self.vm, 'grep "meeting notes: capture" ' + shlex.quote(self.log) + ' | tail -5').splitlines()}
 
