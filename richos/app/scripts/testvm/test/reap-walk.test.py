@@ -288,7 +288,8 @@ class Enter(unittest.TestCase):
         self.assertIn('". Open the work summary."', chip)
 
     # The finds, in order: the home door, the conversation's composer, the conversation's
-    # title in its crumb, and (only when another conversation opened) its row.
+    # title in its crumb, and (only when another conversation opened) the closed sidebar's
+    # button and its row.
 
     def test_the_door_opens_the_conversation_and_no_row_is_pressed(self):
         """walk-5a4e3ff2c768: the door opened "Acme / Onboarding" with the sidebar closed."""
@@ -310,10 +311,16 @@ class Enter(unittest.TestCase):
     def test_an_unanswered_read_of_the_row_is_asked_again_before_the_press(self):
         unanswered = walk.StepFailed('command failed (1): ax.sh find\n{"error": "unresponsive", "detail": '
                                      '"did not answer for AXWindows (kAXErrorCannotComplete)"}')
-        w = self.walk_on([True, True, False, unanswered, True])
+        w = self.walk_on([True, True, False, False, unanswered, True])
         w.enter_conversation()
         self.assertEqual(w.pressed, ['Talk to Rich', 'Onboarding'])
         self.assertEqual(w.calls[-2:], [('find', 'Onboarding'), ('click', 'Onboarding')])
+
+    def test_a_closed_sidebar_is_opened_before_its_row_is_pressed(self):
+        """walk-341dd04c3ae1: the door opened "Acme / New chat" with the sidebar closed."""
+        w = self.walk_on([True, True, False, True, True])
+        w.enter_conversation()
+        self.assertEqual(w.pressed, ['Talk to Rich', 'Show the sidebar', 'Onboarding'])
 
 
 class NotStarted(unittest.TestCase):

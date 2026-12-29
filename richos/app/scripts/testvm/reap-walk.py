@@ -31,6 +31,9 @@ WHAT IT DOES, in the guest, never on the host's screen (CEO ruling §65):
   quit          both again; the app's Quit (a menu bar item); the question names the commands;
                 "Quit and stop the work"; both end within the quit bound; app.log and the reap
                 log say so; the assignment reads as stopped
+  quit-asks     relaunched; both again, whoever runs them; the question names them; "Keep working"
+                changes nothing; "Quit and stop the work" ends the app
+  quit-idle     relaunched with nothing running; the app's Quit ends it and asks nothing
   crash         relaunched; both again; the app SIGKILLed by the pid it launched with
   claude-crash  relaunched; both again; the lease's `claude` SIGKILLed by the pid read from its
                 own state file (G9 in the VM, design C9)
@@ -65,7 +68,7 @@ _spec.loader.exec_module(adopt)
 StepFailed, command = adopt.StepFailed, adopt.command
 
 STEPS = ['identity', 'review-watch', 'first-run', 'connect', 'seed', 'watch', 'unrelated', 'normal', 'stop',
-         'quit', 'crash', 'claude-crash', 'idle-cpu', 'unrelated-alive']
+         'quit', 'quit-asks', 'quit-idle', 'crash', 'claude-crash', 'idle-cpu', 'unrelated-alive']
 BEATS = '/tmp/reap-walk'
 # What goes into his repository as heartbeat.py: the heartbeat alone. The back end reads a script
 # before running it; given the whole guest helper it declined (guest walk-1a978b4e081b).
@@ -306,6 +309,11 @@ class Walk(adopt.Walk):
         self.engine_state = self.data + '/engine-state'
         self.watch_out = self.payload + '/reap-watch.jsonl'
 
+    def decline_first_run_sheets(self, tries=3, seconds=180):
+        """With time for a guest on a busy Mac: 45 s ran out before the memory question was drawn,
+        which then lay over the company question (walk-0cbf3e69cbcc). It ends as soon as that is up."""
+        return super().decline_first_run_sheets(tries, seconds)
+
     # --- guest helpers ----------------------------------------------------------------------
     def now(self):
         return int(self.clock())
@@ -502,6 +510,10 @@ class Walk(adopt.Walk):
         except StepFailed as exc:
             if not adopt.axwait.not_yet(exc, 'find'):
                 raise
+        # The door can open a new chat with the sidebar closed, and the rows are in the sidebar
+        # (walk-341dd04c3ae1: "Acme / New chat").
+        if self.present('Show the sidebar'):
+            self.press('Show the sidebar')
         # Waited for before it is pressed: a press is never asked again (axwait.py), and right
         # after a relaunch the app may not answer one read (esc-20261021T205850Z-48c70d7d).
         self.wait_for(title)
@@ -650,6 +662,60 @@ class Walk(adopt.Walk):
             raise StepFailed(told)
         return dict(evidence, app_log=app_log, question=question[-800:], started=started, stopped=target['id'],
                     told=(record.get('notices') or [{}])[-1].get('text'))
+
+    def click_quit(self):
+        self.ax('click', '--title', 'Quit RichOS', '--role', 'AXMenuItem', '--in', 'menubar', '--first')
+
+    def app_alive(self):
+        return guest(self.vm, 'kill -0 %d 2>/dev/null && echo alive || true' % self.facts['app']['pid']).strip() == 'alive'
+
+    def app_gone(self, step, seconds=20):
+        """The app this walk launched has ended; else what it showed instead is kept."""
+        end = time.monotonic() + seconds
+        while self.app_alive():
+            if time.monotonic() > end:
+                self.save_screen(self.out / (step + '-still-open'))
+                raise StepFailed('RichOS was still open %d s after the quit; what it showed is in %s'
+                                 % (seconds, self.out / (step + '-still-open')))
+            time.sleep(0.5)
+
+    def quit_asks(self):
+        """Quit while something runs, whoever runs it: the question names it, "Keep working" changes
+        nothing, and "Quit and stop the work" ends the app."""
+        self.facts['app'] = self.relaunched()
+        self.save()
+        self.enter('quit-asks')
+        started = self.start('asks')
+        said = []
+        for answer in ('Keep working', 'Quit and stop the work'):
+            self.click_quit()
+            self.wait_for(answer, seconds=20)
+            question = command([HERE / 'ax.sh', self.vm, 'tree', '--in', 'dialog', '--max', '80'], 60)
+            said.append(re.findall(r'You have [^\'"\n]*', question))
+            self.save_screen(self.out / ('quit-asks-%d' % len(said)))
+            if not names_commands(question):
+                raise StepFailed('the quit question did not name the running commands: %s' % said[-1])
+            self.press(answer)
+            if answer == 'Keep working':
+                time.sleep(5)
+                if not self.app_alive() or self.present('Quit and stop the work'):
+                    raise StepFailed('after "Keep working" RichOS was gone or still asking')
+        self.app_gone('quit-asks')
+        return {'question': said, 'run_by': started['run_by']}
+
+    def quit_idle(self):
+        """Quit with nothing running (the step before ended the work): no question, the app is gone."""
+        self.facts['app'] = app = self.relaunched()
+        self.save()
+        self.enter('quit-idle')
+        time.sleep(15)  # what a start does by itself is over
+        self.save_screen(self.out / 'quit-idle')
+        self.click_quit()
+        self.app_gone('quit-idle')
+        said = guest(self.vm, 'grep -F "[richos]" ' + shlex.quote(app['log']) + ' | tail -8 || true')
+        if 'nothing registered' not in said:
+            raise StepFailed('RichOS went away without saying it quit with nothing running: ' + said)
+        return {'pid': app['pid'], 'log': said}
 
     def crash(self):
         self.facts['app'] = self.relaunched()
