@@ -5789,10 +5789,6 @@ body.bp-narrow .tl-user-bubble {
   font-size: 0.6875rem;
 }
 
-.tl-activity[data-state="failed"] .tl-activity-mark {
-  color: var(--danger);
-}
-
 .tl-activity[data-state="unknown"] .tl-activity-mark {
   color: var(--attention);
 }
