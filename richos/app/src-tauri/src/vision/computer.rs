@@ -90,6 +90,11 @@ fn interactive(source: Source, state: TurnState) -> bool {
     matches!(source, Source::Text | Source::Jam) && state == TurnState::InFlight
 }
 
+fn card_task(request: &Value, words: &str) -> String {
+    let task = request["task"].as_str().unwrap_or_default().trim();
+    if task.is_empty() { words } else { task }.to_owned()
+}
+
 fn current<'a>(
     view: &'a impl SpineView,
     grant: &ConversationGrant,
@@ -171,7 +176,10 @@ pub(crate) fn call(
             let access = grant.clone();
             let binding = view.active_binding().ok_or(ENDED)?.clone();
             let id = turn.id.clone();
-            let task = turn.user_text.clone();
+            let words = turn.user_text.clone();
+            // The person approves what the card says. An answer such as "yes"
+            // is no job, so Rich then states the whole job in its place.
+            let task = card_task(&message.request, &words);
             std::thread::Builder::new()
                 .name("richvision-job".into())
                 .spawn(move || {
@@ -190,7 +198,7 @@ pub(crate) fn call(
                     run(
                         message,
                         calls,
-                        (&company, &task),
+                        (&company, &task, &words),
                         &access,
                         &counter,
                         pictures,
@@ -328,7 +336,7 @@ impl Pictures<'_> {
 fn run(
     call: Call,
     calls: mpsc::Receiver<Call>,
-    (company, task): (&str, &str),
+    (company, task, words): (&str, &str, &str),
     grant: &ConversationGrant,
     seen: &Mutex<Option<String>>,
     mut pictures: Pictures<'_>,
@@ -568,7 +576,8 @@ fn run(
         }
         if initial {
             initial = false;
-            blocks.insert(0,json!({"type":"text","text":format!("The person's original request: {}",task.to_string_lossy())}));
+            blocks.insert(0,json!({"type":"text","text":format!("The job the person approved: {}",task.to_string_lossy())}));
+            blocks.insert(0,json!({"type":"text","text":format!("The person's latest message: {words}")}));
         }
         if let Some(answer) = fresh {
             blocks.insert(0,json!({"type":"text","text":format!("{answer} Resumed with a new observation. The interrupted action may have run in part. Verify first. Never repeat a possible effect.")}));
@@ -696,6 +705,15 @@ mod tests {
         assert!(!can_continue(false, true));
         assert!(can_continue(false, false));
         assert!(can_continue(true, false));
+    }
+
+    #[test]
+    fn the_card_names_the_whole_job_when_the_last_message_does_not() {
+        let whole = json!({"task":" Send Dana the approved proof. "});
+        assert_eq!(card_task(&whole, "Yes, go ahead."), "Send Dana the approved proof.");
+        for none in [json!({}), json!({"task":" "})] {
+            assert_eq!(card_task(&none, "Rename the files"), "Rename the files");
+        }
     }
 
     #[test]

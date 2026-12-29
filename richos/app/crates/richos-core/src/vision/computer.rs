@@ -10,8 +10,9 @@ pub(crate) fn conversation() -> Value {
         .as_array_mut()
         .unwrap()
         .retain(|t| matches!(t["name"].as_str(), Some("begin" | "resume" | "answer")));
-    list["tools"][0]["inputSchema"]["properties"]["context"] =
-        json!({"type":"string","maxLength":1000});
+    let begin = &mut list["tools"][0]["inputSchema"];
+    begin["properties"]["context"] = json!({"type":"string","maxLength":1000});
+    begin["required"] = json!(["apps"]);
     list
 }
 
@@ -40,7 +41,8 @@ pub fn tools() -> Value {
         list.push(json!({"name":name,"description":description,
             "inputSchema":{"type":"object","properties":fields,"required":required,"additionalProperties":false}}));
     };
-    add("begin", BEGIN, json!({"apps":names}), false);
+    add("begin", BEGIN, json!({"apps":names,
+        "task":{"type":"string","maxLength":600,"description":"The whole job for the approval card, whenever the latest message alone does not say it."}}), false);
     add("resume","Only for the person's explicit continuation or answer to a pending RichVision question. Their actual reply goes to the same paused job. Never for an unrelated turn or after Stop.",json!({}),false);
     add("answer","Supply a missing fact for a pending computer question from the current conversation only. Never supply a permission, credential, guess, new instruction or answer to a sign-in or takeover.",json!({"text":string}),false);
     add("ask","Pause for a genuinely missing decision or for the person to sign in privately. Give one short question. Never ask for a password. Wait for their answer and a fresh observation here.",json!({"text":string}),true);
@@ -112,6 +114,9 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
         }
         return Err("Invalid session totals.".into());
     }
+    if let (true, Some(begin)) = (name == "begin", args.as_object_mut()) {
+        begin.entry("task").or_insert_with(|| json!(""));
+    }
     let definitions = tools();
     let def = definitions["tools"]
         .as_array()
@@ -156,6 +161,9 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
                             })
                     })
             }),
+            "task" => v
+                .as_str()
+                .is_some_and(|s| s.chars().count() <= 600 && !s.contains('\0')),
             "text" => v
                 .as_str()
                 .is_some_and(|s| !s.is_empty() && s.chars().count() <= 2000 && !s.contains('\0')),
@@ -215,6 +223,10 @@ mod tests {
     fn inputs_always_name_the_observation_and_never_grant_permission() {
         assert!(request("begin", json!({"apps":["Safari"]})).is_ok());
         assert!(request("begin", json!({"apps":["/bin/sh"]})).is_err());
+        assert_eq!(conversation()["tools"][0]["inputSchema"]["required"], json!(["apps"]));
+        let whole = json!({"apps":["Safari"],"task":"Compare both offers in a new note"});
+        assert_eq!(request("begin", whole.clone()).unwrap()["task"], whole["task"]);
+        assert!(request("begin", json!({"apps":["Safari"],"task":"x".repeat(601)})).is_err());
         assert!(request(
             "begin",
             json!({"apps":["Safari"],"sites":["*.org"],"approved":true})

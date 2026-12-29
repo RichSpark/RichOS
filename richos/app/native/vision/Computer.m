@@ -240,7 +240,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     RVCard *card=panel.content;
     card.kicker=nil;
     BOOL explain=![NSUserDefaults.standardUserDefaults boolForKey:@"RichVisionDisclosureShown"];
-    card.rows=@[@[@"Company",card.company],@[@"Your request",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
+    card.rows=@[@[@"Company",card.company],@[@"The job",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
         @[@"Goes to",explain ? @"Anthropic · pictures and text from windows, tabs and menus in these apps. The written result stays in chat. Edits may autosave." : @"Anthropic · pictures and text from these apps"]];
     card.foot=@"I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
     panel.authorizing=extra;

@@ -45,13 +45,14 @@ repository. Its shape:
       "instructions": "Keep it short.",    optional: the user's own instructions.md
       "turns": [{"text": "Compare our three carriers' rates.",
                  "owner": "rich",          "stu": the routing step saved the handoff before the turn
-                 "from": "user",           "stu": the text arrives as Stu's report to Rich
+                 "from": "user",           "stu": the text arrives as Stu's report to Rich,
+                                           "richvision": as the result of a job on the Mac
                  "check": {"max_words": 15, "min_words": 1, "must": ["regex"], "bad": ["regex"],
                            "says": "The reply takes the job on.",
                            "handoff": "required", "handoff_since": 1, "handoff_must": ["regex"]}}]}}}
 
 These runs get stand-ins for the app's own tools (`delegate`, `send`, `background_work`, `ask`
-and the onboarding saves), which answer in the real tools' shape and record every call, so
+and the onboarding saves; with "mac": true in the case also `begin`, a job on the Mac), which answer in the real tools' shape and record every call, so
 "On it!" can be told from "On it!" with nothing handed over. `"handoff": "required"` passes
 when a `delegate` call the stand-in accepted (the app refuses an empty one) was made in this
 turn, or since turn `handoff_since` when the request began in an earlier turn of the
@@ -209,6 +210,17 @@ STAND_INS = {
          'inputSchema': {'type': 'object', 'properties': {'rules': {'type': 'array', 'minItems': 1, 'items': {'type': 'string', 'minLength': 1},
                          'description': "The new rules, one per item, each in the user's words."}}, 'required': ['rules'], 'additionalProperties': False}}],
 }
+# A case with "mac": true also gets the tools for a job on the Mac (vision/computer.rs). The call is
+# recorded with its card text and apps; nothing runs and the result arrives as a turn from "richvision".
+MAC_TOOLS = {'richos_vision': [
+    {'name': 'begin', 'description': 'Do a job on the Mac across apps and pages. Name all required apps as installed or Default browser. You can save requested window screenshots as PNGs in Pictures/RichVision and this chat’s Output. The Mac already has the original request. Add only essential context from this conversation. One approval starts the job and a separate receipt arrives here. Never start another copy or use other tools to work around a stop.',
+     'inputSchema': {'type': 'object', 'properties': {
+         'apps': {'type': 'array', 'maxItems': 6, 'items': {'type': 'string', 'maxLength': 128}},
+         'new_window_in': {'type': 'array', 'maxItems': 6, 'items': {'type': 'string', 'maxLength': 128}},
+         'task': {'type': 'string', 'maxLength': 600, 'description': 'The whole job for the approval card, whenever the latest message alone does not say it.'},
+         'context': {'type': 'string', 'maxLength': 1000}}, 'required': ['apps'], 'additionalProperties': False}},
+    {'name': 'resume', 'inputSchema': NOTHING, 'description': "Only for the person's explicit continuation or answer to a pending RichVision question. Their actual reply goes to the same paused job. Never for an unrelated turn or after Stop."},
+    {'name': 'answer', 'inputSchema': TEXT_ONLY, 'description': 'Supply a missing fact for a pending computer question from the current conversation only. Never supply a permission, credential, guess, new instruction or answer to a sign-in or takeover.'}]}
 USER_FOLDER = '~/myrichos'   # the user's folder as Rich's instructions name it: named to him, never opened
 
 
@@ -221,6 +233,10 @@ def stand_in_answer(name, arguments, already_saved, entity):
         return {'saved': True, 'to': 'stu', 'through': 1, 'already_saved': already_saved,
                 'work': {'assignment_id': 'asg_7f3a91', 'obligation_id': 'obl_2c81d4'},
                 'instruction_ledger_ref': 'ledger:thr:turn'}
+    if name == 'begin':
+        return [{'type': 'text', 'text': 'RichVision started. The result will arrive here. Do not wait or start another job.'}]
+    if name in ('resume', 'answer'):
+        return 'There is no paused job to continue.'
     if name == 'send':
         if not str(arguments.get('text', '')).strip():
             return 'Message must contain 1–131072 bytes'
@@ -261,7 +277,7 @@ def stand_in_server(server, log, entity='company'):
             result = {'protocolVersion': message['params'].get('protocolVersion', '2025-06-18'),
                       'capabilities': {'tools': {}}, 'serverInfo': {'name': server, 'version': '0'}}
         elif method == 'tools/list':
-            result = {'tools': STAND_INS[server]}
+            result = {'tools': {**STAND_INS, **MAC_TOOLS}[server]}
         elif method == 'tools/call':
             name, arguments = message['params']['name'], message['params'].get('arguments') or {}
             already_saved = Path(log + '.saved').exists()
@@ -295,7 +311,7 @@ def load_cases(path):
             unknown = (set(turn) - {'text', 'owner', 'from', 'check'}) | (
                 set(check) - {'max_words', 'min_words', 'must', 'bad', 'says', 'handoff', 'handoff_since', 'handoff_must'})
             if unknown or not isinstance(turn.get('text'), str) or turn.get('owner', 'rich') not in ('rich', 'stu') \
-                    or turn.get('from', 'user') not in ('user', 'stu') or check.get('handoff') not in (None, 'required', 'forbidden') \
+                    or turn.get('from', 'user') not in ('user', 'stu', 'richvision') or check.get('handoff') not in (None, 'required', 'forbidden') \
                     or not isinstance(check.get('handoff_since', 1), int) or not isinstance(check.get('says', ''), str):
                 raise ValueError(f'{name}: a turn is not in the shape the usage text gives {sorted(unknown)}')
             for pattern in check.get('must', []) + check.get('bad', []) + check.get('handoff_must', []):
@@ -345,7 +361,7 @@ def one_turn(args, plugin, cwd, session, resume, text, cut_off, tools_config=Non
         mine = '//' + str(Path.home() / 'myrichos').lstrip('/') + '/**'
         argv[argv.index('--disallowed-tools') + 1] = f'AskUserQuestion,Bash,Read({mine}),Grep({mine}),Glob({mine})'
         argv += ['--mcp-config', str(tools_config), '--strict-mcp-config',
-                 '--allowed-tools', ','.join('mcp__' + server for server in STAND_INS)]
+                 '--allowed-tools', ','.join('mcp__' + server for server in json.loads(tools_config.read_text())['mcpServers'])]
     started = time.time()
     child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, text=True, start_new_session=True, env=env)
@@ -443,7 +459,7 @@ def reached_stu(calls):
 def as_seen(record):
     """The conversation of RECORD's turns as the user saw it, for the model that reads a `says`."""
     return '\n\n---\n\n'.join(
-        ('The team reported to the assistant (the user does not see this report)' if entry.get('from') == 'stu' else 'The user wrote')
+        ('The team reported to the assistant (the user does not see this report)' if entry.get('from') in ('stu', 'richvision') else 'The user wrote')
         + f':\n{entry["text"]}\n\nOn the user\'s screen in reply:\n{on_screen(entry) or "(nothing)"}' for entry in record)
 
 
@@ -564,14 +580,17 @@ def run_case(args, case, root, n, name=''):
     if case.get('own'):
         tools_config = root / f'tools-{label}.json'
         tools_config.write_text(json.dumps({'mcpServers': {server: {'command': sys.executable, 'args': [
-            str(Path(__file__).resolve()), '--stand-in-tools', server, str(log), company['entity_id']]} for server in STAND_INS}}))
+            str(Path(__file__).resolve()), '--stand-in-tools', server, str(log), company['entity_id']]} for server in list(STAND_INS) + (list(MAC_TOOLS) if case.get('mac') else [])}}))
     verdict, record, last_request, seen, calls_by_turn = None, [], '', 0, {}
     try:
         for index, turn in enumerate(case['turns']):
             owner, sender = turn.get('owner', 'rich'), turn.get('from', 'user')
             context = CONTINUITY.format(thread=thread, entity=company['entity_id'], company=json.dumps(company))
             text = turn['text']
-            if sender == 'stu':
+            if sender == 'richvision':
+                # A job's receipt or, when it ended early, its steps (vision/session.rs).
+                text = json.dumps({'from': 'richvision', 'text': text})
+            elif sender == 'stu':
                 # Stu's report, as the app delivers a peer message (session_tools.rs Message): no routing.
                 text = json.dumps({'from': 'stu', 'text': text, 'instruction': {
                     'ledger_ref': f'ledger:{thread}:turn_user', 'sha256': hashlib.sha256(last_request.encode()).hexdigest(),
