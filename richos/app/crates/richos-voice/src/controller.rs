@@ -39,6 +39,7 @@ use crate::capture::{self, AudioSource, Capture};
 use crate::chunk::SentenceChunker;
 use crate::endpoint::{UtteranceRecorder, Utterance};
 use crate::event::{VoiceEvent, VoiceObserver};
+use crate::microphone::Listening;
 use crate::noaudio::{no_audio_window_secs, NoAudioDetector};
 use crate::playback::{ChunkId, Playback, ReplyId};
 use crate::playout::Playout;
@@ -83,6 +84,8 @@ const ECHO_LOOKBACK_FRAMES: u32 =
 const FLOOR_POLL: Duration = Duration::from_millis(10);
 
 /// Emit a level update at most this often — a 62.5 Hz meter is wasted work in a webview.
+/// How often the connected inputs are read again while the line about a silent one is up.
+const INPUTS_EVERY: Duration = Duration::from_secs(1);
 const LEVEL_EMIT_EVERY: Duration = Duration::from_millis(100);
 
 pub fn now_millis() -> u64 {
@@ -2199,6 +2202,7 @@ impl VoiceController {
             // supervisor reads it to report WHY a discard happened instead of guessing.
             let aec_state = aec_state_for_diagnostics.clone();
             let input_latency = capture.latency();
+            let input = capture.input.clone();
             let notices = notices.clone();
             let floor = Floor { gate: gate.clone(), speak_tx: speak_tx.clone(), held_logged: 0 };
             let withdrawal = Withdrawal {
@@ -2222,6 +2226,7 @@ impl VoiceController {
                     withdrawal,
                     aec_state,
                     input_latency,
+                    input,
                     notices,
                 );
             }));
@@ -2634,6 +2639,7 @@ fn release_capture<T>(
             level: 0.0,
             barge_in_armed: false,
             no_audio: false,
+            listening: None,
             at: now_millis(),
         });
     }
@@ -3455,6 +3461,7 @@ fn supervise(
     withdrawal: Withdrawal,
     shared_aec: Arc<AecShared>,
     input_latency: crate::capture::InputLatency,
+    input: Option<crate::microphone::Input>,
     notices: Arc<Mutex<RefusalNotices>>,
 ) {
     // Held for the whole function so that EVERY return from it prints the closing line —
@@ -3489,6 +3496,8 @@ fn supervise(
     let mut last_level = -1.0f32;
     let mut no_audio = false;
     let mut no_audio_changed = false;
+    let mut listening: Option<Listening> = None;
+    let mut inputs_checked = Instant::now();
 
     while shared.running.load(Ordering::SeqCst) {
         // Read BEFORE the drain: if the capture callback had finished by now, everything it sent
@@ -3629,6 +3638,9 @@ fn supervise(
                     shared.no_audio.store(silent, Ordering::Relaxed);
                     no_audio = silent;
                     no_audio_changed = true;
+                    listening = input.clone().filter(|_| silent)
+                        .map(|input| Listening::to(input, crate::microphone::connected()));
+                    inputs_checked = Instant::now();
                     if silent {
                         eprintln!(
                             "[richos-voice] input silent: nothing above {:.2} dBFS for {:.3} s on an OPEN stream - muted mic, gain at zero, or a denied permission",
@@ -3820,6 +3832,14 @@ fn supervise(
         let state = machine.lock().map(|m| m.state()).unwrap_or(VoiceState::Off);
         let armed = machine.lock().map(|m| m.barge_in_armed()).unwrap_or(false);
         let level = if state.mic_is_hot() { shared.level() } else { 0.0 };
+        // A microphone plugged in while the line is up is offered on it. Not while Rich speaks:
+        // the line is not on screen then.
+        if state == VoiceState::Listening && inputs_checked.elapsed() >= INPUTS_EVERY {
+            if let Some(listening) = &mut listening {
+                no_audio_changed |= listening.follow(crate::microphone::connected());
+                inputs_checked = Instant::now();
+            }
+        }
         let state_changed = state != last_state;
         let level_due = last_level_emit.elapsed() >= LEVEL_EMIT_EVERY && (level - last_level).abs() > 0.02;
         // A dead input holds the level at 0.0 and the state at Listening, so NEITHER of the
@@ -3831,6 +3851,7 @@ fn supervise(
                 level,
                 barge_in_armed: armed,
                 no_audio,
+                listening: listening.clone(),
                 at: now_millis(),
             });
             last_state = state;

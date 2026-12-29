@@ -85,6 +85,7 @@ pub mod event;
 // speed cache. It exists because a repo-wide grep for `sysctl`/`hw.memsize`/`sysinfo` across
 // `app/crates` used to return nothing at all.
 pub mod hardware;
+pub mod microphone;
 pub mod noaudio;
 // Getting the pinned speech model ONTO this machine. Pure judgment plus local filesystem I/O —
 // no sockets, no async runtime, no new dependency — so every failure path (a captive portal, a

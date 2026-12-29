@@ -420,6 +420,39 @@ async function main() {
     return JSON.stringify(byState);
   });
 
+  // ---- 5b. ...and in the calm view a step that failed is not a verdict on the answer ------
+  await run.check("5b. the calm view never says `failed` over an answer; the technical view still does", async () => {
+    const page = await openApp(browser);
+    await openThread(page, "acme");
+    await page.click(".tl-collapsed-summary");
+    await page.locator(".tl-activity").first().waitFor();
+    const rows = await page.$$eval(".tl-activity", (all) => all.map((n) => ({
+      state: n.dataset.state,
+      text: n.textContent,
+      mark: getComputedStyle(n.querySelector(".tl-activity-mark")).color,
+    })));
+    const step = rows.find((r) => r.state === "failed");
+    assert(step, "the premise: one command in this turn exited with an error: " + JSON.stringify(rows));
+    assert(!rows.some((r) => /failed/.test(r.text)), "a row says failed above a finished answer: " + JSON.stringify(rows));
+    const plain = await page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.className = "tl-activity";
+      probe.innerHTML = '<span class="tl-activity-mark"></span>';
+      document.querySelector(".tl-lane").appendChild(probe);
+      return getComputedStyle(probe.firstChild).color;
+    });
+    assertEqual(step.mark, plain, "the mark is the row's ordinary one, never red");
+    // Still no completion claim, and an ongoing or unrecorded step is what a mixed row says.
+    const group = (states) => page.evaluate((all) => window.RichTimeline.rollupActivity(
+      all.map((state, i) => ({ id: "s" + i, summary: "Ran a command", state })))[0].state, states);
+    assertEqual(await group(["completed", "failed", "completed"]), "failed", "not every step completed");
+    assertEqual(await group(["failed", "running"]), "running", "Rich is still working");
+    await pressToggle(page);
+    assert((await techRows(page)).some((r) => r.word === "failed"), "the technical view keeps each command's own outcome");
+    await page.close();
+    return JSON.stringify(rows.map((r) => r.text));
+  });
+
   // ---- 6. no rollup in technical mode --------------------------------------------------
   await run.check("6. three reads stay three commands, not `Read 3 files`", async () => {
     const page = await openApp(browser);

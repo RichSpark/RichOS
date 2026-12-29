@@ -24,6 +24,10 @@ public struct ChannelChange: Equatable {
         self.stalled = stalled
     }
 
+    /// For a side that is back: the sentence that was true until now. The brief keeps it, because
+    /// that part of the call is missing; whatever shows the call live takes it down.
+    public var ended: String? { stalled ? nil : ChannelChange(channel: channel, stalled: true).message }
+
     /// The sentence the app shows and the brief carries.
     public var message: String {
         switch (channel, stalled) {
@@ -47,34 +51,52 @@ public struct ChannelChange: Equatable {
 /// put a false "may be turned off" line at the top of the brief), not a missing grant.
 public struct MicSilence {
     private let seconds: Int
-    private var zeroTicks = 0
+    private var input: String?
     private var said = false
+    private var warning: String?
+    private var zeroTicks = 0
     private var heard = false
 
     public init(seconds: Int = 10) { self.seconds = seconds }
 
-    /// One health tick's microphone peak. Returns the change to say, if any.
-    public mutating func update(micPeak: Double, micRunning: Bool) -> String? {
+    /// One health tick's microphone peak, from the input named `input`. Returns the change to say,
+    /// if any: whether it is about silence, and the earlier warning it takes back.
+    public mutating func update(micPeak: Double, micRunning: Bool, input: String? = nil)
+        -> (said: String, silent: Bool, cleared: String?)? {
+        // Another input is judged on its own sound. This tick can still hold the former one's.
+        if input != self.input {
+            self.input = input
+            zeroTicks = 0; heard = false; said = false
+            return nil
+        }
         guard micRunning else { zeroTicks = 0; return nil }
         if micPeak == 0 && heard { return nil }
         if micPeak == 0 {
             zeroTicks += 1
             if zeroTicks == seconds && !said {
                 said = true
-                return MicSilence.silent
+                let cleared = warning
+                let silent = MicSilence.silent(input)
+                warning = silent
+                return (silent, true, cleared)
             }
             return nil
         }
         zeroTicks = 0
         heard = true
-        if said {
+        if let cleared = warning {
+            warning = nil
             said = false
-            return MicSilence.back
+            return (MicSilence.back, false, cleared)
         }
         return nil
     }
 
-    public static let silent = "The microphone is giving RichOS only silence; microphone access may be turned off for RichOS in System Settings."
+    /// The input is named, because a Mac can be set to one that has no sound (a video capture
+    /// device) while a microphone is connected beside it.
+    public static func silent(_ input: String?) -> String {
+        "The microphone\(input.map { " (\($0))" } ?? "") is giving RichOS only silence; microphone access may be turned off for RichOS in System Settings."
+    }
     public static let back = "The microphone is sending audio again."
 }
 

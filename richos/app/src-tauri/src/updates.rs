@@ -2213,6 +2213,38 @@ mod tests {
         work.shutdown();
     }
 
+    /// Quit during a reply that ends before the question is asked ("You have . Quitting stops the
+    /// work.", 2026-12-29). Both ways in decide on one reading and ask on a later one; the later
+    /// one says what is still running, or that there is nothing left to ask about.
+    #[test]
+    fn a_quit_whose_work_ends_before_the_question_is_asked_quits_without_asking() {
+        use crate::lifecycle::{self, ExitDecision, ExitRequest, Registered};
+        let root = tempfile::tempdir().unwrap();
+        let work = richos_core::work_host::WorkHost::new(root.path(),
+            Box::new(richos_core::cognition::MockLeaseFactory::new(vec![])),
+            std::sync::Arc::new(richos_core::work_host::SilentNotifier));
+        let control = richos_core::steering::TurnControl::detached();
+        let chat = control.for_thread("trip");
+        chat.begin_turn(richos_core::steering::ActiveTurn {
+            thread_id: "trip".into(), turn_id: "turn-1".into(), entity_id: None, started_at: Some(1),
+        });
+        let read = || crate::registered_from(&work, &control, &|_| false);
+        let quit = |registered: Registered| lifecycle::decide(&ExitRequest {
+            questions_pending: false, programmatic: true, confirmed: false, registered, can_come_back: true,
+        });
+        // The Quit menu item's decision, and the exit request's.
+        assert!(read().anything());
+        assert_eq!(quit(read()), ExitDecision::AskBeforeQuitting);
+        // Still running when the question is asked: it names the work.
+        let asked = lifecycle::question_if_still_needed(&read()).expect("a reply is still running");
+        assert!(asked.starts_with("You have a reply in progress. Quitting stops the work."), "{asked}");
+        // Ended in between: no question, and the exit raised instead of it is allowed.
+        chat.end_turn("turn-1");
+        assert_eq!(lifecycle::question_if_still_needed(&read()), None);
+        assert_eq!(quit(read()), ExitDecision::Allow);
+        work.shutdown();
+    }
+
     /// **The update gate and the quit question, end to end, over an idle open record** (Tom's
     /// review of P0, follow-up 3: the P0 tests call `background_work()` directly, and nothing
     /// drove the gate or `registered_work` through the shell's own composition). A real work host

@@ -125,6 +125,9 @@ pub enum PanelView {
         #[serde(rename = "startedAt")]
         started_at: u64,
         note: Option<String>,
+        /// The microphone gives no sound: shown in the note's place, and the panel does not fold.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
         /// "Recording for" and the company, in the part that folds away (round 146).
         filing: Option<serde_json::Value>,
     },
@@ -399,16 +402,17 @@ impl CaptureRun {
     /// The first microphone audio clears the initial access suspicion. An actual gap in channel
     /// delivery stays in the record even if that channel later recovers.
     fn update_capture_warning(&mut self, event: &serde_json::Value, message: &str) -> bool {
+        let before = self.warnings.len();
+        if let Some(cleared) = event["clearsWarning"].as_str() {
+            self.warnings.retain(|warning| warning != cleared);
+        }
+        let cleared = self.warnings.len() != before;
+        // A warning about another input takes the former input's place.
         if event["stalled"].as_bool() == Some(true) && !message.is_empty() {
             self.warnings.push(message.to_owned());
             return true;
         }
-        if let Some(cleared) = event["clearsWarning"].as_str() {
-            let before = self.warnings.len();
-            self.warnings.retain(|warning| warning != cleared);
-            return self.warnings.len() != before;
-        }
-        false
+        cleared
     }
 
     /// What the app knows about this recording, as `meeting.json` holds it. `ended_at` 0: the
@@ -1513,6 +1517,7 @@ impl Meetings {
             .args(["capture", "--json", "--zone"])
             .arg(&zone)
             .args(["--exclude-pid", &std::process::id().to_string()])
+            .args(microphone_args(&self.app.state::<crate::AppState>().data_dir))
             .arg("--end-with-stdin")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1632,7 +1637,7 @@ impl Meetings {
                 let first = run.continued();
                 let recording = run.dir.clone().map(|dir| (dir, run.zone.clone()));
                 let line = crate::call_filing_host::get(&self.app).and_then(|f| f.recording_line(&run.filing));
-                let view = PanelView::Recording { started_at: run.started_at, note: resumed, filing: line };
+                let view = PanelView::Recording { started_at: run.started_at, note: resumed, warning: None, filing: line };
                 if let Some((e, first)) = first {
                     inner.continued.entry(e).or_insert(first);
                 }
@@ -1652,6 +1657,14 @@ impl Meetings {
                     // Persist the current warnings for recordings that get cut short.
                     if let Some(dir) = &run.dir {
                         logged("writing meeting.json", meeting_notes::write_facts(dir, &run.facts(0)));
+                    }
+                }
+                // And on the recording panel now, while another input can still be chosen. A gap that
+                // is over leaves the panel and stays in the warnings.
+                if let (true, PanelView::Recording { warning, .. }) = (current, &mut inner.view) {
+                    if microphone_warning(&v, warning) {
+                        drop(inner);
+                        logged("the panel event", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
                     }
                 }
             }
@@ -2604,6 +2617,30 @@ fn node_bin() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("node"))
 }
 
+/// The recorder's word about the microphone side, for the recording panel: a warning is shown and
+/// goes once that very warning is taken back or its gap is over. True when it changed.
+fn microphone_warning(event: &serde_json::Value, shown: &mut Option<String>) -> bool {
+    let next = if event["channel"] != "microphone" {
+        return false;
+    } else if event["stalled"] == true {
+        event["message"].as_str().map(str::to_owned)
+    } else if shown.is_some() && [&event["clearsWarning"], &event["ended"]].iter().any(|over| shown.as_deref() == over.as_str()) {
+        None
+    } else {
+        return false;
+    };
+    let changed = *shown != next;
+    *shown = next;
+    changed
+}
+
+/// The input picked in RichOS, for the recorder: the same pick Talk to Rich listens to.
+fn microphone_args(data_dir: &Path) -> Vec<String> {
+    richos_voice::microphone::choice(data_dir)
+        .map(|pick| vec!["--microphone".into(), pick.input, "--instead-of".into(), pick.instead_of])
+        .unwrap_or_default()
+}
+
 /// Explicit installed paths for a child: the runtime's `bin` first on PATH (so the companion's
 /// coordinator, which runs `/usr/bin/env node`, gets the runtime's Node), its ffmpeg named, and
 /// the service CLI for the coordinator (`RICHOS_SERVICE_CLI`). Nothing is found by walking up a
@@ -3507,6 +3544,30 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_microphone_is_on_the_recording_panel_until_it_is_heard() {
+        let warning = "The microphone (Capture card) is giving RichOS only silence.";
+        let silent = serde_json::json!({"channel": "microphone", "stalled": true, "message": warning});
+        let heard = serde_json::json!({"channel": "microphone", "stalled": false, "message": "Back.", "clearsWarning": warning});
+        let mut shown = None;
+        assert!(!microphone_warning(&heard, &mut shown));
+        assert!(microphone_warning(&silent, &mut shown));
+        assert_eq!(shown.as_deref(), Some(warning));
+        assert!(!microphone_warning(&serde_json::json!({"channel": "system-audio", "stalled": true, "message": "x"}), &mut shown));
+        assert!(microphone_warning(&heard, &mut shown));
+        assert_eq!(shown, None);
+        // Audio that stopped arriving: the panel says so until it is back, the notes keep the gap.
+        let gap = "The microphone stopped sending audio; your side is silent from here.";
+        let stopped = serde_json::json!({"channel": "microphone", "stalled": true, "message": gap});
+        let back = serde_json::json!({"channel": "microphone", "stalled": false, "message": "Back.", "ended": gap});
+        let mut capture = run(9);
+        assert!(capture.update_capture_warning(&stopped, gap) && microphone_warning(&stopped, &mut shown));
+        assert_eq!(shown.as_deref(), Some(gap));
+        assert!(!capture.update_capture_warning(&back, "Back."));
+        assert!(microphone_warning(&back, &mut shown), "the panel still says the side is silent");
+        assert_eq!((shown.take(), capture.facts(0).warnings), (None, vec![gap.to_string()]));
+    }
+
+    #[test]
     fn microphone_audio_clears_the_access_warning_and_keeps_channel_gaps() {
         let mut capture = run(9);
         let stalled = serde_json::json!({"stalled": true});
@@ -3515,6 +3576,12 @@ mod tests {
         assert!(capture.update_capture_warning(&stalled, access_warning));
         assert!(capture.update_capture_warning(&stalled, gap));
         assert_eq!(capture.facts(0).warnings, [access_warning, gap]);
+        let headset = "The microphone (Headset) may be giving only silence.";
+        let replaced = serde_json::json!({"stalled": true, "clearsWarning": access_warning});
+        assert!(capture.update_capture_warning(&replaced, headset));
+        assert_eq!(capture.facts(0).warnings, [gap, headset], "the warning still names the former input");
+        let replaced = serde_json::json!({"stalled": true, "clearsWarning": headset});
+        assert!(capture.update_capture_warning(&replaced, access_warning));
 
         let recovered = serde_json::json!({"stalled": false, "clearsWarning": access_warning});
         assert!(capture.update_capture_warning(&recovered, "The microphone is sending audio again."));
@@ -3899,7 +3966,7 @@ mod tests {
 
     #[test]
     fn the_panel_views_serialize_for_the_page() {
-        let v = serde_json::to_value(PanelView::Recording { started_at: 5, note: None, filing: None }).unwrap();
+        let v = serde_json::to_value(PanelView::Recording { started_at: 5, note: None, warning: None, filing: None }).unwrap();
         assert_eq!(v, serde_json::json!({"view": "recording", "startedAt": 5, "note": null, "filing": null}));
         let p = serde_json::to_value(PanelView::Prompt { title: "Call detected in zoom.us.".into(), sub: None, filing: None }).unwrap();
         assert_eq!(p["view"], "prompt");

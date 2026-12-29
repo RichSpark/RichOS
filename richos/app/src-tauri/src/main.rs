@@ -4533,6 +4533,12 @@ fn main() {
                     // second program starting competes for the processor in the first fraction of a
                     // second (Sage's plan 2026-11-14, rule 3).
                     first_frame::after_page(app, move || dictation_app::boot(host));
+                    // Also while nothing listens: a microphone chosen in System Settings later on is
+                    // newer than the one picked in RichOS.
+                    let picks = attachments_home.clone();
+                    first_frame::after_page(app, move || {
+                        std::thread::spawn(move || richos_voice::microphone::follow_the_mac(&picks));
+                    });
                 }
 
                 // ================================================================
@@ -4744,6 +4750,7 @@ fn main() {
             voice_readiness,
             take_voice_drafts,
             voice_capture_state,
+            choose_voice_input,
             start_voice_capture,
             stop_voice_capture,
             voice_speak_delta,
@@ -6552,7 +6559,7 @@ fn start_voice_capture(app: AppHandle, owner: CaptureOwner, thread_id: Option<St
         .unwrap_or_else(|_| std::env::temp_dir())
         .join("voice-scratch");
 
-    let opts = VoiceOptions { source: AudioSource::from_env(), scratch_dir };
+    let opts = VoiceOptions { source: AudioSource::chosen(&state.data_dir), scratch_dir };
     match VoiceController::start_with_finish(opts, observer, submit, finish.clone()) {
         Ok(ctl) => {
             // HIS WHOLE THOUGHT IS ONE REQUEST (review rv-20261013T184256Z, finding 4). When he
@@ -6604,6 +6611,16 @@ fn start_voice_capture(app: AppHandle, owner: CaptureOwner, thread_id: Option<St
             Err(e.ceo_message())
         }
     }
+}
+
+/// Listen to another connected input from the next time the microphone opens: the button on the
+/// line that says which input is silent. RichOS's own choice; the Mac's sound setting stays as it is.
+#[richos_command::command]
+fn choose_voice_input(app: AppHandle, input: String) -> Result<(), String> {
+    richos_voice::microphone::choose(&app.state::<AppState>().data_dir, &input).map_err(|e| {
+        eprintln!("[richos] voice: the input could not be changed: {e}");
+        "I couldn't open that microphone, so I'm still on the one before. Choose another one.".into()
+    })
 }
 
 #[richos_command::command]
@@ -12374,7 +12391,13 @@ fn request_quit(app: &AppHandle) {
 fn ask_before_quitting(app: AppHandle) {
     std::thread::spawn(move || {
         let Some(state) = app.try_state::<AppState>() else { return };
-        let question = lifecycle::quit_question(&registered_work(&state));
+        // THE WORK CAN END between the reading that chose to ask and this one, and there is
+        // then nothing to ask about: quit the way a quit with nothing running does. The
+        // `ExitRequested` arm reads the work once more, so work begun since is still asked about.
+        let Some(question) = lifecycle::question_if_still_needed(&registered_work(&state)) else {
+            app.exit(0);
+            return;
+        };
         reopen_window(&app);
         if let Err(error) = app.emit(
             EVENT_QUIT_QUESTION,

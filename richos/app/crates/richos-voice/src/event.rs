@@ -7,7 +7,7 @@
 //!
 //! | event | when | payload |
 //! |---|---|---|
-//! | `rich://voice-state` | the mic state changed, a new input level is available, or the input went silent/came back | `{ state, level, bargeInArmed, noAudio, at }` |
+//! | `rich://voice-state` | the mic state changed, a new input level is available, or the input went silent/came back | `{ state, level, bargeInArmed, noAudio, input, otherInputs, at }` |
 //! | `rich://voice-transcript` | an utterance was recognized and submitted as a turn | `{ text, durationMs, latencyMs, at }` |
 //! | `rich://voice-error` | voice mode could not start or had to stop | `{ message, at }` |
 //! | `rich://voice-notice` | voice mode is working, but not the way it would on a better machine | `{ message, at }` |
@@ -22,6 +22,7 @@
 //! defect `hardware.rs` exists to remove, which is a product that silently gives a good machine
 //! the weak model and never says so. It is the product explaining itself.
 
+use crate::microphone::Listening;
 use crate::state::VoiceState;
 use serde_json::{json, Value};
 
@@ -41,7 +42,10 @@ pub enum VoiceEvent {
     /// the state event rather than a `voice-error` on purpose — it is not fatal, it must
     /// clear by itself the moment audio returns, and it belongs in context next to the mic
     /// state the CEO is already looking at.
-    State { state: VoiceState, level: f32, barge_in_armed: bool, no_audio: bool, at: u64 },
+    ///
+    /// `listening` comes with that verdict: which input is silent and which others are connected,
+    /// so the line can name it and offer them. None otherwise, and for a WAV file.
+    State { state: VoiceState, level: f32, barge_in_armed: bool, no_audio: bool, listening: Option<Listening>, at: u64 },
     /// What the CEO said, as recognized, already submitted to the spine as a turn.
     /// `duration_ms` is the captured audio length; `latency_ms` is end-of-speech to
     /// transcript — both measured, never estimated.
@@ -73,11 +77,13 @@ impl VoiceEvent {
 
     pub fn payload(&self) -> Value {
         match self {
-            VoiceEvent::State { state, level, barge_in_armed, no_audio, at } => json!({
+            VoiceEvent::State { state, level, barge_in_armed, no_audio, listening, at } => json!({
                 "state": state.as_str(),
                 "level": level,
                 "bargeInArmed": barge_in_armed,
                 "noAudio": no_audio,
+                "input": listening.as_ref().map(|l| &l.input.name),
+                "otherInputs": listening.as_ref().map(|l| &l.others),
                 "at": at,
             }),
             VoiceEvent::Transcript { text, duration_ms, latency_ms, at } => json!({
@@ -122,6 +128,7 @@ pub trait VoiceObserver: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::microphone::Input;
 
     /// INVARIANT: the payload keys are camelCase and match what app/ui/main.js reads.
     #[test]
@@ -131,6 +138,7 @@ mod tests {
             level: 0.42,
             barge_in_armed: true,
             no_audio: false,
+            listening: None,
             at: 1_700_000_000_000,
         };
         assert_eq!(e.event_name(), "rich://voice-state");
@@ -151,10 +159,16 @@ mod tests {
             level: 0.0,
             barge_in_armed: false,
             no_audio: true,
+            listening: Some(Listening {
+                input: Input { id: "capture-card".into(), name: "Capture card".into() },
+                others: vec![Input { id: "desk-mic".into(), name: "Desk microphone".into() }],
+            }),
             at: 7,
         };
         let p = e.payload();
         assert_eq!(p["noAudio"], true);
+        assert_eq!(p["input"], "Capture card", "the line names the input that is silent");
+        assert_eq!(p["otherInputs"], json!([{ "id": "desk-mic", "name": "Desk microphone" }]), "and offers the others");
         assert_eq!(p["state"], "listening", "the mic IS open — that is the whole point");
         assert_eq!(e.event_name(), EVENT_VOICE_STATE, "not an error event: it self-clears");
     }

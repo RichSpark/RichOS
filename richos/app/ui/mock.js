@@ -5448,6 +5448,10 @@
             revision: captureState.revision + 1, stopFailed: false };
           emit("rich://voice-capture", captureState);
           return captureState.open ? { capture: captureState } : captureState;
+        case "choose_voice_input":
+          if (!preset.bugVoice) return Promise.reject(`mock: no such command "${cmd}"`);
+          bugMock.calls.push({ cmd, input: args.input });
+          return null;
         case "bug_report_open_issue":
           bugMock.calls.push({ cmd, url: args.url, post: args.post });
           return null;
