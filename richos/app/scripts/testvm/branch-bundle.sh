@@ -2,7 +2,7 @@
 #
 # branch-bundle.sh — a walkable RichOS.app zip of THIS checkout, for run-walk.py --bundle.
 #
-#   testvm/branch-bundle.sh --out <zip> --engine-version V --engine-url URL --engine-sha256 SHA [--richfiles] [--richdesktop] [--companion] [--cleaner]
+#   testvm/branch-bundle.sh --out <zip> --engine-version V --engine-url URL --engine-sha256 SHA [--richfiles] [--richdesktop] [--companion] [--cleaner] [--connect]
 #
 # WHY. A fix is proved on the real app in a guest before it is handed over, and a walk needs a
 # bundle. A release zip is not this branch, and a debug executable copied into a release
@@ -34,6 +34,10 @@
 # folder. Without them cleaner_native.rs refuses: "This RichOS build does not contain RichCleaner"
 # (added with the round 145 build).
 #
+# --connect also puts the pinned RichConnect helper (prepare-connect-helper.py, cached) at
+# Contents/MacOS/cloudflared, so a phone can be paired over RichConnect for RichOS in a walk. Without
+# it the setup refuses: "This RichOS build is missing its Connect helper".
+#
 # --release builds the executable with `cargo build --release`, so a launch-time measurement in the
 # guest (testvm/launch-speed-walk.py) times optimized code: the opening limit is a release-build
 # number, and a debug build's Rust before the window is slower (the splash trials of 2026-11-14,
@@ -44,7 +48,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$HERE/../.." && pwd)"
-OUT=""; ENGINE_VERSION=""; ENGINE_URL=""; ENGINE_SHA256=""; RICHFILES=0; RICHDESKTOP=0; COMPANION=0; CLEANER=0; PROFILE=()
+OUT=""; ENGINE_VERSION=""; ENGINE_URL=""; ENGINE_SHA256=""; RICHFILES=0; RICHDESKTOP=0; COMPANION=0; CLEANER=0; CONNECT=0; PROFILE=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
@@ -55,6 +59,7 @@ while [ $# -gt 0 ]; do
     --richdesktop) RICHDESKTOP=1; shift ;;
     --companion) COMPANION=1; shift ;;
     --cleaner) CLEANER=1; shift ;;
+    --connect) CONNECT=1; shift ;;
     --release) PROFILE=(--release); shift ;;
     -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
     *) echo "branch-bundle.sh: unknown argument: $1" >&2; exit 2 ;;
@@ -124,8 +129,13 @@ if [ "$CLEANER" -eq 1 ]; then
   mkdir -p "$STAGE/RichOS.app/Contents/Resources"
   ditto "$CLEANER_RESOURCES" "$STAGE/RichOS.app/Contents/Resources/RichCleaner"
 fi
+if [ "$CONNECT" -eq 1 ]; then
+  python3 "$APP_DIR/scripts/prepare-connect-helper.py" >/dev/null
+  install -m 755 "$APP_DIR/src-tauri/connect-helper/cloudflared-$(uname -m | sed s/arm64/aarch64/)-apple-darwin" "$STAGE/RichOS.app/Contents/MacOS/cloudflared"
+  codesign --force --sign - --timestamp=none "$STAGE/RichOS.app/Contents/MacOS/cloudflared"
+fi
 codesign --force -s - "$STAGE/RichOS.app" >/dev/null 2>&1
 mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 ( cd "$STAGE" && ditto -c -k --keepParent RichOS.app "$OUT" )
-echo "bundle=$OUT commit=$SHA identity=$IDENTIFIER $VERSION engine=$ENGINE_VERSION richfiles=$RICHFILES companion=$COMPANION cleaner=$CLEANER profile=${PROFILE[0]:-debug}"
+echo "bundle=$OUT commit=$SHA identity=$IDENTIFIER $VERSION engine=$ENGINE_VERSION richfiles=$RICHFILES companion=$COMPANION cleaner=$CLEANER connect=$CONNECT profile=${PROFILE[0]:-debug}"

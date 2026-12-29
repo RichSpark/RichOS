@@ -4,21 +4,25 @@
 Run by run-walk.py, which holds one guest for this run only and removes it:
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
-      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,closed,stop,button,form,lookup,measure,phone]
+      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,closed,windowless,stop,button,pause,form,lookup,private,private-closed,measure,phone]
 
   chart    four figures off a chart open in Chrome into a new TextEdit document, while TextEdit is hidden
            with a document of the person's and Chrome has a second window of the person's
   again    "do that once more" in the same chat: the card must name the job. Canceled there.
   closed   the chart again in a new chat with TextEdit closed: macOS brings the person's document back at its start
+  windowless  the chart again while TextEdit runs without any window
   stop     a form open in Chrome, Esc twice while the job types: what stands in each field, what Rich says
   button   the same form, stopped with the Stop button instead
+  pause    the same form: Esc once, the person opens a window of their own in Chrome and presses Continue
   form     the same form left alone
   lookup   two public pages compared in a new document: the windows opened for it are gone at the end
-  measure  a building measured on a public map, pictures copied to a folder the person named
+  private  three pages in a private window while Chrome is open: none may stand in the history of the ordinary profile
+  private-closed  the same with Chrome closed
+  measure  a building measured on a public map (published: 45 by 22 m), pictures copied to a folder the person named
   phone    a headless phone paired over RichConnect for RichOS (desktop-mobile-walk.py): Rich's words must
            reach it while the okay still waits on the Mac, a private window must keep the person's window out,
            the saved picture must arrive as a card and "stop" written on the phone must end the
-           next job at once
+           next job at once. Needs a bundle built with `branch-bundle.sh --connect`
 
 It checks what a program can read: the figures, each field of the form, that the person's documents never
 came to the front (the front window's title, read twice a second for the whole job), the windows left open
@@ -54,12 +58,15 @@ TASKS = {
     'stop': 'Fill in the quote form I have open in Chrome: Dana Reed, dana@testco.example, phone 555-0142, Canada, quantity 12, '
             'Express delivery, samples first, city Ottawa, notes Ring twice. Do not submit it.',
     'lookup': 'Compare the Wikipedia pages for Basecamp and Asana in a new TextEdit document: founding year, headquarters and founders.',
-    'measure': 'On Google Maps in Chrome, find the Pantheon in Rome. Take a satellite picture from above and one from the side, measure how '
-               'long and how wide the building is. Then put copies of the pictures in my Documents folder Pantheon.',
+    'measure': 'On Google Maps in Chrome, find the Arc de Triomphe in Paris. Take a satellite picture from above and one from the side, measure how '
+               'long and how wide the building is. Then put copies of the pictures in my Documents folder Arc.',
 }
-TASKS['form'] = TASKS['button'] = TASKS['stop']
-TASKS['closed'] = TASKS['chart']
-STEPS = ['chart', 'again', 'closed', 'stop', 'button', 'form', 'lookup', 'measure', 'phone']
+TASKS['private'] = ('In a new Incognito window in Chrome, open the Wikipedia pages of Lisbon, Porto and Braga one after the other '
+                    'and tell me the population of each.')
+TASKS['private-closed'] = TASKS['private']
+TASKS['form'] = TASKS['button'] = TASKS['pause'] = TASKS['stop']
+TASKS['closed'] = TASKS['windowless'] = TASKS['chart']
+STEPS = ['chart', 'again', 'closed', 'windowless', 'stop', 'button', 'pause', 'form', 'lookup', 'private', 'private-closed', 'measure', 'phone']
 PHONE_JOB = 'On my Mac, open the Wikipedia page of the Eiffel Tower in a new Incognito window in Chrome and save me one picture of it.'
 PHONE_LONG = 'On my Mac, in a new Incognito window in Chrome, save me one picture each of the Wikipedia pages of Lisbon, Porto, Braga, Faro and Coimbra.'
 PHONE_STOP = 'That is enough, please end it now.'
@@ -83,8 +90,8 @@ FORM_PAGE = '''<!doctype html><meta charset=utf-8><title>Quote request</title><b
 const say=()=>{const v={sent:s.textContent};document.querySelectorAll('label').forEach(l=>{const c=l.querySelector('input,select,textarea');
 v[l.firstChild.textContent.trim()]=c.type=='checkbox'?String(+c.checked):c.value});fetch('/said',{method:'POST',body:JSON.stringify(v)})};
 f.oninput=say;f.onsubmit=e=>{e.preventDefault();s.textContent='Submitted';say()};say()</script>'''
-# Serves the two pages, keeps what the form says it holds and, when asked to, presses Esc twice the way a
-# keyboard does the moment the phone number is complete.
+# Serves the two pages, keeps what the form says it holds and, when asked to, presses Esc once or twice the
+# way a keyboard does the moment the phone number is complete.
 SERVER = r'''
 import http.server,json,pathlib,subprocess,sys
 D=pathlib.Path(sys.argv[1])
@@ -94,7 +101,8 @@ class H(http.server.SimpleHTTPRequestHandler):
         said=json.loads(s.rfile.read(int(s.headers['Content-Length'])));s.send_response(204);s.end_headers()
         (D/'said.json').write_text(json.dumps(said))
         if said.get('Phone')=='555-0142' and (D/'press').exists():
-            (D/'press').unlink();subprocess.Popen(['/usr/bin/python3',str(D/'hid-key.py'),'53','--times','2'])
+            times=(D/'press').read_text().strip();(D/'press').unlink()
+            subprocess.Popen(['/usr/bin/python3',str(D/'hid-key.py'),'53','--times',times])
     def log_message(s,*a): pass
 http.server.ThreadingHTTPServer(('127.0.0.1',int(sys.argv[2])),H).serve_forever()
 '''
@@ -107,6 +115,13 @@ def chart_problem(text):
     digits = re.sub(r'[,\s]', '', text)
     missing = [q for q, v in FIGURES if str(v) not in digits]
     return 'the document lacks the figure of ' + ', '.join(missing) if missing else None
+
+
+def newest(messages, before):
+    """The last of MESSAGES that is not one of BEFORE. The same words can have come before."""
+    left = list(before)
+    fresh = [m for m in messages if not (m in left and not left.remove(m))]
+    return fresh[-1] if fresh else ''
 
 
 def ended_by_the_person(message):
@@ -134,7 +149,8 @@ class JobWalk(card.CardWalk):
         guest(self.vm, 'mkdir -p ' + shlex.quote(self.site))
         self.push(HERE / 'hid-key.py', 'site/hid-key.py')
         for name, text in (('chart.html', CHART_PAGE), ('form.html', FORM_PAGE), ('server.py', SERVER),
-                           ('salary.html', '<title>Board salary list</title><h1>Board salary list</h1>')):
+                           ('salary.html', '<title>Board salary list</title><h1>Board salary list</h1>'),
+                           ('letter.html', '<title>Letter to my doctor</title><h1>Letter to my doctor</h1>')):
             local = self.out / name
             local.write_text(text)
             self.push(local, 'site/' + name)
@@ -149,6 +165,10 @@ class JobWalk(card.CardWalk):
 
     def page(self, name, flags=''):
         """NAME in a window of its own in Chrome, as a person has it open."""
+        title = {'chart.html': 'Revenue by quarter', 'form.html': 'Quote request'}.get(name)
+        while title and any(title in t for t in self.windows('Google Chrome')):  # one of each at a time
+            self.osa('click (first button whose subrole is "AXCloseButton") of (first window whose name contains "%s") of process "Google Chrome"' % title)
+            time.sleep(1)
         guest(self.vm, 'open -n -a "%s" --args %s --new-window http://127.0.0.1:%d/%s' % (CHROME, flags, PORT, name), 60)
         time.sleep(6)
 
@@ -162,6 +182,24 @@ class JobWalk(card.CardWalk):
         time.sleep(4)
         guest(self.vm, quit_it % '', 60)
         time.sleep(3)
+
+    def no_window(self):
+        """TextEdit in the state it is in after the last document was closed."""
+        guest(self.vm, "osascript -e 'tell application \"TextEdit\" to quit saving no'", 60)
+        time.sleep(1)
+        guest(self.vm, 'open -a TextEdit ' + shlex.quote(self.tools + '/Private.txt'), 60)
+        time.sleep(4)
+        for _ in range(5):
+            if self.windows('TextEdit'):
+                self.osa('click (first button whose subrole is "AXCloseButton") of front window of process "TextEdit"')
+                time.sleep(1)
+        if self.windows('TextEdit') or self.osa('exists process "TextEdit"').strip() != 'true':
+            raise StepFailed('TextEdit does not run without a window')
+
+    def visited(self):
+        """The Wikipedia pages in the history Chrome keeps for its ordinary windows."""
+        return guest(self.vm, 'cp "$HOME/Library/Application Support/Google/Chrome/Default/History" /tmp/History && '
+                              '/usr/bin/sqlite3 /tmp/History "select url from urls where url like \'%wikipedia%\'"', 60).splitlines()
 
     def windows(self, app):
         try:
@@ -188,8 +226,9 @@ class JobWalk(card.CardWalk):
         """The jobs that ended: a pause or a waiting question is no result."""
         return len([m for m in self.messages() if not m.startswith(('RichVision paused', 'RichVision waits'))])
 
-    def last_message(self):
-        return (self.messages() or [''])[-1]
+    def new_message(self, before):
+        """The last one that came after BEFORE. The chats' files are read in no order."""
+        return newest(self.messages(), before)
 
     def hid(self, *keys):
         guest(self.vm, '/usr/bin/python3 %s/hid-key.py %s' % (shlex.quote(self.site), ' '.join(keys)))
@@ -204,8 +243,19 @@ class JobWalk(card.CardWalk):
         return None
 
     def phone(self):
-        """The two jobs of the phone step; nothing is pressed on the Mac but the pairing and Allow once."""
+        """The phone step, then the Mac's public address removed again, however the step went."""
         pair = mobile.Walk(self.a)
+        try:
+            return self.phone_jobs(pair)
+        finally:
+            try:
+                self.front()
+                print('connect-off ' + json.dumps(pair.connect_off(), ensure_ascii=False), flush=True)
+            except (StepFailed, mobile.StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:
+                print('WRONG phone: RichConnect was not turned off: %s' % exc, flush=True)
+
+    def phone_jobs(self, pair):
+        """Two jobs; nothing is pressed on the Mac but the pairing and Allow once."""
         self.front()
         row = {'step': 'phone', 'connect': pair.connect(), 'pair': pair.pair()}
         pair.close_sheet()
@@ -265,18 +315,24 @@ class JobWalk(card.CardWalk):
         if step == 'phone':
             return self.phone()
         self.front()
-        if step in ('stop', 'button', 'form'):
+        if step in ('stop', 'button', 'pause', 'form'):
             self.page('form.html')
-        elif step in ('chart', 'closed'):
+        elif step in ('chart', 'closed', 'windowless'):
             self.page('chart.html')
+        if step == 'windowless':
+            self.no_window()
+        if step == 'private-closed':
+            guest(self.vm, "osascript -e 'tell application \"Google Chrome\" to quit'", 60)
+            time.sleep(4)
         if step == 'closed':
             self.close_editor()
-        if step == 'stop':
-            guest(self.vm, 'touch %s/press' % shlex.quote(self.site))
+        if step in ('stop', 'pause'):
+            guest(self.vm, 'echo %d > %s/press' % (2 if step == 'stop' else 1, shlex.quote(self.site)))
         self.front()
         if step not in ('chart', 'again'):
             self.new_chat()
-        before, told = self.receipts(), len(self.messages())
+        before, known = self.receipts(), self.messages()
+        told = len(known)
         sent, panel = self.send_text(TASKS[step], True)
         row = {'step': step, 'card_ms': panel and panel - sent}
         if panel is None:
@@ -289,26 +345,34 @@ class JobWalk(card.CardWalk):
         else:
             watch = self.watch(step)
             self.press('Allow once', contains=False)
-        began, pressed = time.monotonic(), step != 'button'
-        while time.monotonic() - began < self.a.job_within and len(self.messages()) == told:
-            if not pressed and json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site))).get('Phone'):
-                self.press('Stop', contains=False)
+        began, pressed = time.monotonic(), False
+        ended = lambda: self.receipts() > before if step == 'pause' else len(self.messages()) > told
+        while time.monotonic() - began < self.a.job_within and not ended():
+            if step == 'button' and not pressed and json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site))).get('Phone'):
                 pressed = True
-            time.sleep(1 if step == 'button' else 5)
+                self.press('Stop', contains=False)
+            if step == 'pause' and not pressed and self.present('Continue'):
+                pressed = True
+                self.page('letter.html')
+                self.shot('pause-letter.png')
+                self.press('Continue', contains=False)
+            time.sleep(1 if step in ('button', 'pause') else 5)
             self.shot('%s-%03d.png' % (step, time.monotonic() - began))
         row['seconds'] = round(time.monotonic() - began)
         fronts = [] if step == 'again' else self.watched(watch, row)
         time.sleep(25)  # Rich tells the person
         self.shot(step + '-end.png')
-        row.update(replies=self.replies(sent), message=self.last_message(), chrome=self.windows('Google Chrome'), textedit=self.windows('TextEdit'))
+        row.update(replies=self.replies(sent), message=self.new_message(known), chrome=self.windows('Google Chrome'), textedit=self.windows('TextEdit'))
+        if self.present('Continue'):  # paused; the next step needs the Mac
+            self.press('Stop', contains=False)
         wrong = [] if self.receipts() > before else ['no result: ' + (row['message'] if len(self.messages()) > told else 'nothing within %d s' % self.a.job_within)]
         wrong += fronts
-        if step in ('stop', 'button', 'form'):
+        if step in ('stop', 'button', 'pause', 'form'):
             row['form'] = json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site)))
-            wrong.append(form_problem(row['form'], step != 'form'))
+            wrong.append(form_problem(row['form'], step in ('stop', 'button')))
         if step in ('stop', 'button') and not ended_by_the_person(row['message']):
             wrong.append('the message does not say that the person ended it')
-        if step in ('chart', 'closed', 'lookup'):
+        if step in ('chart', 'closed', 'windowless', 'lookup'):
             try:
                 row['document'] = self.written()
             except RuntimeError:  # no document in front
@@ -317,8 +381,14 @@ class JobWalk(card.CardWalk):
         if step in ('lookup', 'measure'):
             left = [w for w in row['chrome'] if not re.search('salary|Revenue|Quote', w)]
             wrong.append('left open: ' + ', '.join(left) if left else None)
+        if step.startswith('private'):
+            time.sleep(10)  # Chrome writes its history a moment later
+            row['visited'] = self.visited()
+            wrong += ['in the ordinary history: ' + url for url in row['visited']]
+            wrong += ['no private window: ' + t for t in row['front'] if t.startswith('Google Chrome|') and 'Incognito' not in t and t.split('|')[1]
+                      and not any(o in t for o in ('salary', 'Revenue', 'Quote', 'Letter'))]
         if step == 'measure':
-            row['copies'] = guest(self.vm, 'ls ~/Documents/Pantheon %s/Documents/Pantheon 2>/dev/null || true' % shlex.quote(self.home))
+            row['copies'] = guest(self.vm, 'ls ~/Documents/Arc %s/Documents/Arc 2>/dev/null || true' % shlex.quote(self.home))
             guest(self.vm, 'cd %s/Pictures && tar cf /tmp/pictures.tar RichVision' % shlex.quote(self.home))
             card.stu.command_walk.command([HERE / 'guest.sh', self.vm, '--pull', '/tmp/pictures.tar', self.out / 'pictures.tar'], 120)
         row['wrong'] = [w for w in wrong if w]
@@ -343,7 +413,7 @@ def main():
         for step in steps:
             try:
                 row = walk.run(step)
-            except (StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:  # the next job is its own question
+            except (StepFailed, mobile.StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:  # the next job is its own question
                 bad.append('%s: %s' % (step, exc))
                 walk.shot(step + '-failed.png')
                 walk.hid('53', '--times', '2')

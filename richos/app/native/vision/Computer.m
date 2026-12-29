@@ -47,14 +47,15 @@ static void frontWindowOnly(NSRunningApplication *app) {
 #pragma clang diagnostic pop
 }
 
-// The command an app puts on Command-N, whatever its language calls it.
-static id newItem(id app) {
+// The command an app puts on Command-N, whatever its language calls it. In a
+// browser the one with Shift opens a private window.
+static id newItem(id app, NSString *letter, int modifiers) {
     for (id menu in attr(attr(app,kAXMenuBarAttribute),kAXChildrenAttribute))
         for (id list in attr(menu,kAXChildrenAttribute))
             for (id item in attr(list,kAXChildrenAttribute)) {
                 id key=attr(item,kAXMenuItemCmdCharAttribute);
-                if ([key isKindOfClass:NSString.class] && [[key uppercaseString] isEqual:@"N"] &&
-                    ![attr(item,kAXMenuItemCmdModifiersAttribute) intValue]) return item;
+                if ([key isKindOfClass:NSString.class] && [[key uppercaseString] isEqual:letter] &&
+                    [attr(item,kAXMenuItemCmdModifiersAttribute) intValue]==modifiers) return item;
             }
     return nil;
 }
@@ -208,7 +209,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     // Every window an app had when the job first came to it is the person's.
     // A picture is only taken of one the job opened or the person meant.
     NSMutableDictionary<NSNumber *, NSSet<NSNumber *> *> *_before;
-    NSMutableArray *_ours, *_chosen;
+    NSMutableArray *_ours, *_chosen, *_recent;
+    // Browsers the person wants a private window in, and those windows.
+    NSMutableSet<NSURL *> *_privateIn;
+    NSMutableArray *_private;
     // Windows a hidden app would have shown, put aside until the job ends.
     NSMutableArray *_aside;
     NSRunningApplication *_choosing;
@@ -242,11 +246,13 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     // Allowed for a time or always when the job began. It stays so to its end.
     BOOL _free;
     NSUInteger _typed;
+    double _acted;
 }
 
 // Every input so far, kept on this Mac. If the job ends without a receipt,
 // Rich can say what was done and what stands in the last field.
 - (NSMutableDictionary *)did:(NSString *)what to:(NSString *)name {
+    _acted=NSProcessInfo.processInfo.systemUptime;
     if (!_record) _record=[NSMutableArray array];
     if (_record.count==200) { [_record removeObjectAtIndex:0]; _dropped=YES; }
     NSMutableDictionary *entry=[@{@"did":what,@"app":_owner.localizedName ?: @""} mutableCopy];
@@ -270,9 +276,14 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _controls=nil;
     _remaining=nil;
     _copied=0;
+    _acted=0;
     _frame++;
 }
 - (void)keepAwake {
+    // What is there when the person hands the Mac back is theirs, unless the
+    // job had it already.
+    for (NSNumber *pid in _before.allKeys)
+        _before[pid]=[NSSet setWithArray:[numbered(pid.intValue,NO) valueForKey:(id)kCGWindowNumber]];
     if (!_activity) _activity=[NSProcessInfo.processInfo beginActivityWithOptions:
         NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled reason:@"RichVision is using the Mac"];
 }
@@ -333,7 +344,13 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (explain) [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"RichVisionDisclosureShown"];
     [self keepAwake];
     _apps=apps.copy;
-    if (!extra) _newIn=[NSSet setWithArray:request[@"new_window_in"] ?: @[]];
+    if (!extra) {
+        _newIn=[NSSet setWithArray:request[@"new_window_in"] ?: @[]];
+        for (NSString *name in request[@"private_window_in"]) {
+            NSURL *url=findApplication(name).URLByResolvingSymlinksInPath;
+            if (url) [self keepPrivate:url];
+        }
+    }
     // Launching an application can resize the Dock. Each action already
     // rechecks the frame, geometry and recipient, including after a move.
     card.rows=nil;
@@ -487,19 +504,40 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return 0;
 }
 
-// Only for the window in front of an app. A new one belongs to the job.
+// From now on this job uses only private windows of this browser.
+- (void)keepPrivate:(NSURL *)application {
+    if (!_privateIn) { _privateIn=[NSMutableSet set]; _private=[NSMutableArray array]; }
+    [_privateIn addObject:application];
+}
+- (BOOL)isPrivate:(NSRunningApplication *)app {
+    NSURL *url=app.bundleURL.URLByResolvingSymlinksInPath;
+    return url && [_privateIn containsObject:url];
+}
+- (BOOL)isBrowser:(NSRunningApplication *)app {
+    return [@[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac",@"company.thebrowser.Browser",@"com.vivaldi.Vivaldi",
+              @"com.apple.Safari",@"org.mozilla.firefox"] containsObject:app.bundleIdentifier] ||
+        [app.bundleURL isEqual:[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]]];
+}
+
+// Only for the window in front of an app. A new one belongs to the job when it
+// comes right after something the job did.
 - (BOOL)owns:(id)window of:(NSRunningApplication *)app {
     NSSet *before=[self beforeIn:app];
     if ([_ours containsObject:window] || [_chosen containsObject:window]) return YES;
     CGWindowID number=[self numberOf:window in:app];
-    if (!number || [before containsObject:@(number)]) return NO;
+    if (!number || [before containsObject:@(number)] || NSProcessInfo.processInfo.systemUptime-_acted>10) return NO;
     [_ours addObject:window];
+    if ([self isPrivate:app]) [_private addObject:window];
     return YES;
 }
 
+// The one the job was in last, never just the first of a list.
 - (id)jobWindowIn:(NSRunningApplication *)app own:(BOOL)own {
-    for (id window in windowsOf([self elementFor:app]))
-        if ([_ours containsObject:window] || (!own && [_chosen containsObject:window])) return window;
+    BOOL private=[self isPrivate:app];
+    NSArray *there=windowsOf([self elementFor:app]), *mine=private ? _private : _ours;
+    for (id window in [(_recent.reverseObjectEnumerator.allObjects ?: @[]) arrayByAddingObjectsFromArray:there])
+        if ([there containsObject:window] && ([mine containsObject:window] || (!own && !private && [_chosen containsObject:window])))
+            return window;
     return nil;
 }
 
@@ -510,15 +548,18 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     double asked=NSProcessInfo.processInfo.systemUptime;
     while (!attr(element,kAXMenuBarAttribute) && current() && !app.terminated &&
            NSProcessInfo.processInfo.systemUptime-asked<30) usleep(50000);
-    id item=newItem(element);
+    BOOL private=[self isPrivate:app];
+    id item=newItem(element,private && [app.bundleIdentifier isEqual:@"org.mozilla.firefox"] ? @"P" : @"N",private ? kAXMenuItemModifierShift : 0);
+    if (private && [attr(item,kAXEnabledAttribute) isEqual:@NO]) return nil;
     NSArray *listed=windowsOf(element);
     if (!item || ![_control ready:current]) return nil;
     BOOL hidden=app.hidden;
     if (hidden) [self setAside:app except:nil];
     AXUIElementPerformAction((__bridge AXUIElementRef)item,kAXPressAction);
     double start=NSProcessInfo.processInfo.systemUptime;
-    while (current() && !app.terminated && NSProcessInfo.processInfo.systemUptime-start<10) {
+    while (current() && !app.terminated && NSProcessInfo.processInfo.systemUptime-start<30) {
         id window=activeWindow(element);
+        _acted=NSProcessInfo.processInfo.systemUptime;
         if (window && ![listed containsObject:window] && [self owns:window of:app]) {
             // More of the person's can have come into sight beside it.
             if (hidden && [_control ready:current]) [self setAside:app except:window];
@@ -566,7 +607,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 
 // The first window can take long to come. An app that was closed brings back
 // what the person had open, so what it starts with is looked at afterwards.
-- (NSRunningApplication *)start:(NSURL *)application page:(NSURL *)page cold:(BOOL)cold current:(BOOL (^)(void))current {
+- (NSRunningApplication *)start:(NSURL *)application cold:(BOOL)cold with:(NSArray *)arguments current:(BOOL (^)(void))current {
     if (![_control ready:current]) return nil;
     dispatch_semaphore_t ready=dispatch_semaphore_create(0);
     __block NSRunningApplication *launched=nil;
@@ -577,8 +618,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSWorkspaceOpenConfiguration *options=NSWorkspaceOpenConfiguration.configuration;
     // What an app brings back at its start stays behind the front window.
     options.activates=!cold;
-    if (page) [NSWorkspace.sharedWorkspace openURLs:@[page] withApplicationAtURL:application configuration:options completionHandler:completed];
-    else [NSWorkspace.sharedWorkspace openApplicationAtURL:application configuration:options completionHandler:completed];
+    if (arguments) options.arguments=arguments;
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:application configuration:options completionHandler:completed];
     // A successful launch only hands us a process. On first use, the
     // window can arrive much later. Wait locally, never reopen or send keys
     // while the process starts. A running app can have no document at all.
@@ -586,7 +627,6 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     while (dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC)))
         if (!current() || NSProcessInfo.processInfo.systemUptime-start>30) return nil;
     if (!launched || !current()) return nil;
-    if (page) return launched;
     id targetApp=[self elementFor:launched];
     while (current() && !launched.terminated) {
         if ((cold ? launched.finishedLaunching : launched.active) && activeWindow(targetApp)) return launched;
@@ -606,6 +646,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         if (!allowedURL(page)) return NO;
         for (NSString *key in _apps) {
             NSURL *url=_apps[key];
+            if ([_privateIn containsObject:url]) { application=url; break; }
+        }
+        for (NSString *key in application ? @{} : _apps) {
+            NSURL *url=_apps[key];
             if ([_owner.bundleURL.URLByResolvingSymlinksInPath isEqual:url] && _web) { application=url; break; }
             if ([[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:page].URLByResolvingSymlinksInPath isEqual:url]) application=url;
         }
@@ -614,8 +658,13 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _choosing=nil;
     NSRunningApplication *running=[NSRunningApplication runningApplicationsWithBundleIdentifier:
         [NSBundle bundleWithURL:application].bundleIdentifier].firstObject;
+    BOOL private=[_privateIn containsObject:application];
     if (!running) {
-        running=[self start:application page:nil cold:YES current:current];
+        // Started like this it opens no ordinary window.
+        NSArray *alone=!private ? nil : @{@"com.google.Chrome":@[@"--incognito"],@"com.brave.Browser":@[@"--incognito"],
+            @"com.vivaldi.Vivaldi":@[@"--incognito"],@"com.microsoft.edgemac":@[@"--inprivate"],
+            @"org.mozilla.firefox":@[@"-private-window"]}[[NSBundle bundleWithURL:application].bundleIdentifier ?: @""];
+        running=[self start:application cold:YES with:alone current:current];
         if (!running) return NO;
         for (int n=0;n<10 && current();n++) usleep(50000);
         [self beforeIn:running];
@@ -623,20 +672,25 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         id element=[self elementFor:running], first=activeWindow(element), focus=attr(element,kAXFocusedUIElementAttribute);
         if (first && [attr(focus,kAXRoleAttribute) isEqual:@"AXTextArea"] && [attr(focus,kAXValueAttribute) isEqual:@""] &&
             !attr(first,kAXDocumentAttribute)) [_ours addObject:first];
+        if (first && alone) { [_ours addObject:first]; [_private addObject:first]; }
     }
     [self beforeIn:running];
-    BOOL fresh=page || [_newIn containsObject:target];
+    BOOL fresh=page || private || [_newIn containsObject:target];
     if (running.hidden && !fresh && !windowsOf([self elementFor:running]).count) {
         // Its titles are needed to name one. Nothing is pictured.
         if (![_control ready:current]) return NO;
         [running unhide];
         for (int n=0;n<10 && current();n++) usleep(50000);
     }
-    if (running.hidden || windowsOf([self elementFor:running]).count) {
-        // An address never becomes a tab among the person's.
+    // An address never becomes a tab among the person's. A browser that lists no
+    // window may still have theirs, so an address always asks for its own.
+    BOOL bare=!running.hidden && !windowsOf([self elementFor:running]).count;
+    if (fresh || !bare) {
         id window=[self jobWindowIn:running own:page!=nil];
         BOOL made=!window && fresh;
         if (made) window=[self newWindowIn:running current:current];
+        // An app that has no command for a window shows its own when opened.
+        if (!window && bare && !page && !private) return [self reopen:application current:current];
         if (!window) {
             // Nothing comes forward and nothing is pictured before the job
             // names a window of the person's or asks for a new one.
@@ -646,7 +700,14 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         if (![self bring:window of:running current:current]) return NO;
         return !page || [self visit:page in:window of:running fresh:made current:current];
     }
-    return [self start:application page:page cold:NO current:current]!=nil;
+    return [self reopen:application current:current];
+}
+
+// What an app without a window shows when it is opened again is the job's.
+- (BOOL)reopen:(NSURL *)application current:(BOOL (^)(void))current {
+    if (![self start:application cold:NO with:nil current:current]) return NO;
+    _acted=NSProcessInfo.processInfo.systemUptime;
+    return YES;
 }
 
 // Titles only. No picture of a window the job has not chosen.
@@ -662,7 +723,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     }
     _otherWindows=windows;
     NSString *info=jsonText(@{@"app":app.localizedName ?: @"",@"frame":@(++_frame),@"already_open":titles,
-        @"next":@"window for one the job means, otherwise new_window"});
+        @"next":[self isPrivate:app] ? @"no private window is open: new_private_window. If none comes, finish and say so. Never use an ordinary window for it" :
+            @"window for one the job means, otherwise new_window"});
     return info ? note(info) : nil;
 }
 
@@ -730,6 +792,9 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     }
     if (!number) return note(@"The view changed. Look again.");
     if (![self owns:_window of:_owner]) return [self choose:_owner];
+    if (!_recent) _recent=[NSMutableArray array];
+    [_recent removeObject:_window];
+    [_recent addObject:_window];
     if (secure(_focus)) return @[@{@"sign_in":@YES}];
     _windowID=number;
     _visible=nil;
@@ -779,7 +844,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     }
     _otherWindows=windows;
     NSString *info=jsonText(@{@"other_windows":others,@"app":_owner.localizedName ?: @"",@"frame":@(++_frame),@"url":address,
-        @"size":@[@(w),@(h)],@"controls":controls});
+        @"size":@[@(w),@(h)],@"controls":controls,@"private_window":@([_private containsObject:_window])});
     if (!info) return nil;
     return @[@{@"type":@"text",@"text":info},@{@"type":@"image",@"mimeType":@"image/jpeg",@"data":[jpeg base64EncodedStringWithOptions:0]}];
 }
@@ -833,7 +898,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         @"home":@115,@"end":@119,@"f1":@122,@"f2":@120,@"f3":@99,@"f4":@118,@"f5":@96,@"f6":@97,
         @"f7":@98,@"f8":@100,@"f9":@101,@"f10":@109,@"f11":@103,@"f12":@111,
         @"a":@0,@"s":@1,@"d":@2,@"f":@3,@"h":@4,@"g":@5,@"z":@6,@"x":@7,@"c":@8,@"v":@9,
-        @"b":@11,@"q":@12,@"w":@13,@"e":@14,@"r":@15,@"t":@16,@"y":@17,@"1":@18,@"2":@19,@"3":@20,
+        @"b":@11,@"q":@12,@"w":@13,@"e":@14,@"r":@15,@"t":@17,@"y":@16,@"1":@18,@"2":@19,@"3":@20,
         @"4":@21,@"6":@22,@"5":@23,@"=":@24,@"9":@25,@"7":@26,@"-":@27,@"8":@28,@"0":@29,@"]":@30,
         @"o":@31,@"u":@32,@"[":@33,@"i":@34,@"p":@35,@"l":@37,@"j":@38,@"'":@39,@"k":@40,@";":@41,
         @"\\":@42,@",":@43,@"/":@44,@"n":@45,@"m":@46,@".":@47,@"`":@50};
@@ -908,6 +973,28 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return !role || [@[@"AXTextArea",@"AXWebArea",@"AXGroup"] containsObject:role];
 }
 
+// A page changes a box only for the key itself. Typed text does nothing there.
+- (BOOL)box:(id)field space:(NSString *)text current:(BOOL (^)(void))current {
+    NSString *name=nameOf(field);
+    if (![text isEqual:@" "]) {
+        _refusal=[NSString stringWithFormat:@"“%@” is a checkbox. One space changes it. Nothing was typed there or after it. Look at the fields before it.",name];
+        return NO;
+    }
+    id before=attr(field,kAXValueAttribute);
+    if (![self key:@"space" string:nil current:current]) return NO;
+    for (int i=0;i<40 && current();i++) {
+        id now=attr(field,kAXValueAttribute);
+        if (now && ![now isEqual:before]) {
+            [self did:[now intValue] ? @"ticked" : @"unticked" to:name];
+            return YES;
+        }
+        usleep(25000);
+    }
+    [self did:@"pressed space, effect not seen" to:name];
+    _refusal=[NSString stringWithFormat:@"The checkbox “%@” did not show a change. Nothing after it was typed. Look at it before you go on.",name];
+    return NO;
+}
+
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
     if (!_focus || ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)]) return NO;
     // AppKit can interpret a chunk starting with a newline as a
@@ -959,6 +1046,14 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         // A menu picks its option from single letters. It does not
         // take a longer piece. Chrome puts that into the text field before it.
         id field=attr(_app,kAXFocusedUIElementAttribute);
+        if ([attr(field,kAXRoleAttribute) isEqual:@"AXCheckBox"]) {
+            NSUInteger end=[text rangeOfCharacterFromSet:breaks options:0 range:NSMakeRange(i,text.length-i)].location;
+            if (end==NSNotFound) end=text.length;
+            if (![self box:field space:[text substringWithRange:NSMakeRange(i,end-i)] current:current]) return NO;
+            entry=nil;
+            i=end;
+            continue;
+        }
         BOOL menu=[@[@"AXPopUpButton",@"AXMenuButton"] containsObject:attr(field,kAXRoleAttribute) ?: @""];
         NSUInteger len=MIN((NSUInteger)(menu ? 1 : 16),text.length-i);
         NSRange r=[text rangeOfCharacterFromSet:breaks options:0 range:NSMakeRange(i,len)];
@@ -1047,10 +1142,17 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             if (!png.length || !current()) return note(@"Could not prepare that picture.");
             return @[@{@"png":[png base64EncodedStringWithOptions:0]}];
         }
-        if ([action isEqual:@"window"] || [action isEqual:@"new_window"]) {
+        if ([@[@"window",@"new_window",@"new_private_window"] containsObject:action]) {
             NSRunningApplication *app=_choosing ?: _owner;
-            if (!app || (!_choosing && (!_image || ![self sameWindow]))) return [self changed:current];
+            // An app in front without a window can still be asked for a new one.
+            BOOL none=![action isEqual:@"window"] && app.active && !activeWindow([self elementFor:app]) &&
+                [_apps.allValues containsObject:app.bundleURL.URLByResolvingSymlinksInPath];
+            if (!app || (!_choosing && !none && (!_image || ![self sameWindow]))) return [self changed:current];
             id window=nil;
+            if ([action isEqual:@"new_private_window"]) {
+                if (![self isBrowser:app]) return [self refused:@"This app has no private windows. Open an approved browser first." current:current];
+                [self keepPrivate:app.bundleURL.URLByResolvingSymlinksInPath];
+            }
             if ([action isEqual:@"window"]) {
                 NSUInteger number=[step[@"number"] unsignedIntegerValue];
                 if (!number || number>_otherWindows.count) return [self changed:current];
@@ -1086,6 +1188,14 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                     return [self changed:current];
                 if ([action isEqual:@"type"]) ok=[self type:text current:current];
                 else {
+                    // The shortcuts for a new window, however they are written.
+                    NSArray *parts=[text.lowercaseString componentsSeparatedByString:@"+"];
+                    if ([self isBrowser:_owner] && ([parts containsObject:@"cmd"] || [parts containsObject:@"command"])) {
+                        BOOL shift=[parts containsObject:@"shift"], firefox=[_owner.bundleIdentifier isEqual:@"org.mozilla.firefox"];
+                        if (shift && [parts.lastObject isEqual:firefox ? @"p" : @"n"]) [self keepPrivate:_owner.bundleURL.URLByResolvingSymlinksInPath];
+                        else if (!shift && [parts.lastObject isEqual:@"n"] && [self isPrivate:_owner])
+                            return [self refused:@"No input sent. That opens an ordinary window. This job uses private ones: new_private_window." current:current];
+                    }
                     NSMutableDictionary *entry=[self did:@"pressed a key" to:nameOf(_focus)];
                     entry[@"key"]=text;
                     ok=[self key:text string:nil current:current];

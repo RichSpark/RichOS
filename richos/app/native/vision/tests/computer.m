@@ -1,6 +1,7 @@
 // The real Computer.m on an accessibility tree in memory. No window, app,
 // picture or input: the system calls below are stand-ins. Field values and
 // sizes are the ones Safari and Chrome gave in the test guest on macOS 15.7.
+#import <Carbon/Carbon.h>
 #import "../Panel.h"
 #import "../Computer.h"
 #import "../Allow.h"
@@ -108,7 +109,7 @@ static AXError fPerform(AXUIElementRef e, CFStringRef what) {
         Node *old=unlisted.firstObject;
         running.hidden=NO;
         reveal();
-        openWindow(@"Untitled");
+        openWindow(n.a[@"opens"] ?: @"Untitled");
         if (old) { coming=theApp.a[@"AXFocusedWindow"]; theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=old; looks=0; }
     }
     else {
@@ -138,8 +139,10 @@ static OSStatus fFront(const ProcessSerialNumber *number, OptionBits how) {
     [addresses addObject:@[[a.firstObject absoluteString],((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"] ?: @"",@(c.activates)]];
     d(running,nil);
 }
-- (void)openApplicationAtURL:(id)a configuration:(id)b completionHandler:(void (^)(FApp *,NSError *))c {
-    (void)a; (void)b;
+- (void)openApplicationAtURL:(id)a configuration:(NSWorkspaceOpenConfiguration *)b completionHandler:(void (^)(FApp *,NSError *))c {
+    (void)a;
+    // Chrome started for a private window shows nothing else.
+    if ([b.arguments containsObject:@"--incognito"]) openWindow(@"Private");
     // As Launch Services does it: the app comes forward with all it has. One
     // that was closed comes with what the person had open last.
     if (!running) running=closed;
@@ -204,7 +207,7 @@ static id fCapture(id f, CGRect r, BOOL w, CGFloat scale) {
     return b;
 }
 
-static NSMutableArray *sent, *landed, *where;
+static NSMutableArray *sent, *landed, *where, *codes;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wincomplete-implementation"
 @implementation RVControl
@@ -214,6 +217,10 @@ static NSMutableArray *sent, *landed, *where;
     if (c==48 && theApp.a[@"next"]) { reads=0; afterTab=theApp.a[@"next"]; }
     if (t) [where addObject:((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"] ?: @""];
     if (t) [landed addObject:@[((Node *)theApp.a[@"AXFocusedUIElement"]).a[@"AXTitle"] ?: @"",t]];
+    [codes addObject:@(c)];
+    // A box changes for the key alone, unless the page holds it.
+    Node *at=theApp.a[@"AXFocusedUIElement"];
+    if (c==49 && !t && [at.a[@"AXRole"] isEqual:@"AXCheckBox"] && !at.a[@"held"]) at.a[@"AXValue"]=@(![at.a[@"AXValue"] intValue]);
     [sent addObject:t ?: c==36 ? (f&kCGEventFlagMaskShift ? @"<shift-return>" : @"<return>") : @"<key>"];
     return YES;
 }
@@ -327,7 +334,8 @@ static RVComputer *visit(NSString *bundle, NSString *name, NSArray *newIn) {
     theApp.a[@"AXWindows"]=@[];
     openWindow(@"Diary");
     Node *item=node(@"AXMenuItem",W,@{@"AXMenuItemCmdChar":@"N",@"AXMenuItemCmdModifiers":@0},nil);
-    theApp.a[@"AXMenuBar"]=node(@"AXMenuBar",W,nil,@[node(@"AXMenuBarItem",W,nil,@[node(@"AXMenu",W,nil,@[item])])]);
+    theApp.a[@"AXMenuBar"]=node(@"AXMenuBar",W,nil,@[node(@"AXMenuBarItem",W,nil,@[node(@"AXMenu",W,nil,@[item,
+        node(@"AXMenuItem",W,@{@"AXMenuItemCmdChar":@"N",@"AXMenuItemCmdModifiers":@1,@"opens":@"Private"},nil)])])]);
     raised=[NSMutableArray array];
     addresses=[NSMutableArray array];
     @try { [c setValue:[NSSet setWithArray:newIn] forKey:@"_newIn"]; } @catch (NSException *e) { (void)e; }
@@ -501,6 +509,31 @@ int main(void) { @autoreleasepool {
     go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"});
     check(forwardAt>startedAt,@"an app that starts slowly comes forward only after another wait for the hand");
     shy=NO;
+    // An editor that runs without a window gets one, whichever way it is asked for.
+    for (NSNumber *later in @[@NO,@YES]) {
+        c=visit(edit,@"TextEdit",later.boolValue ? @[] : @[@"TextEdit"]);
+        theApp.a[@"AXWindows"]=@[];
+        [theApp.a removeObjectsForKeys:@[@"AXFocusedWindow",@"AXMainWindow"]];
+        view=seen(go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"}));
+        if (later.boolValue) view=seen(go(c,@{@"action":@"new_window",@"frame":[c valueForKey:@"_frame"]}));
+        NSString *shown=((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"];
+        check([view[@"image"] boolValue] && [shown isEqual:@"Untitled"],@"a running editor without a window gets a new document");
+    }
+
+    // The person takes the Mac back, opens a window of their own and presses
+    // Continue. It is theirs, as is one that comes without the job doing it.
+    c=visit(edit,@"TextEdit",@[@"TextEdit"]);
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"});
+    [c pause];
+    openWindow(@"Letter");
+    [c keepAwake];
+    view=seen(go(c,@{@"action":@"screenshot"}));
+    check(!view[@"image"] && [[view[@"already_open"] description] containsString:@"Letter"],@"a window opened during a pause is the person's");
+    c=visit(edit,@"TextEdit",@[@"TextEdit"]);
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"});
+    @try { [c setValue:@0 forKey:@"_acted"]; } @catch (NSException *e) { (void)e; }
+    openWindow(@"Reminder");
+    check(!seen(go(c,@{@"action":@"screenshot"}))[@"image"],@"a window that only is new is not the job's");
 
     // An address opens beside the person's tabs, never among them.
     c=visit(@"com.apple.Safari",@"Safari",@[]);
@@ -509,6 +542,17 @@ int main(void) { @autoreleasepool {
     check(!addresses.count && [[sent componentsJoinedByString:@""] containsString:@"https://example.org/"] &&
           [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Untitled"]] && [raised isEqual:@[@"Untitled"]],
           @"an address goes to a window of the job");
+    // The browser is in sight and lists no window. The person's is still there.
+    RVComputer *silentOne=visit(@"com.apple.Safari",@"Safari",@[]);
+    unlisted=[NSMutableArray arrayWithObject:[theApp.a[@"AXWindows"] firstObject]];
+    theApp.a[@"AXWindows"]=@[];
+    [theApp.a removeObjectsForKeys:@[@"AXFocusedWindow",@"AXMainWindow"]];
+    where=[NSMutableArray array];
+    go(silentOne,@{@"action":@"open",@"frame":@0,@"text":@"https://example.org/"});
+    check(!addresses.count && where.count && [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Untitled"]],
+          @"an address stays out of a window the browser did not list");
+    c=visit(@"com.apple.Safari",@"Safari",@[]);
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"https://example.org/"});
     // Once the job is in a private window it stays there.
     openWindow(@"Private");
     where=[NSMutableArray array];
@@ -516,7 +560,81 @@ int main(void) { @autoreleasepool {
     go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.com/"});
     check(!addresses.count && where.count && [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Private"]],
           @"a private window of the job keeps the next address");
+    // Whatever the list begins with, the next address goes where the job was last.
+    NSArray *listed=theApp.a[@"AXWindows"];
+    theApp.a[@"AXWindows"]=listed.reverseObjectEnumerator.allObjects;
+    where=[NSMutableArray array];
+    go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.net/"});
+    check(where.count && [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Private"]],@"the next address stays in the window the job was in");
+
+    // A private window is asked for: no ordinary one opens, also not on the way
+    // to it, after the private one is gone or when none can be had.
+    NSArray *(^titles)(void)=^{ return [theApp.a[@"AXWindows"] valueForKeyPath:@"a.AXTitle"]; };
+    for (NSString *how in @[@"asked",@"worker",@"shortcut"]) {
+        c=visit(@"com.apple.Safari",@"Safari",@[]);
+        where=[NSMutableArray array];
+        if ([how isEqual:@"asked"]) {
+            @try { [c setValue:[NSMutableSet setWithObject:running.bundleURL.URLByResolvingSymlinksInPath] forKey:@"_privateIn"];
+                [c setValue:[NSMutableArray array] forKey:@"_private"]; } @catch (NSException *e) { (void)e; }
+            view=seen(go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"}));
+            check([view[@"private_window"] boolValue],@"the job sees that it is in a private window already");
+        } else if ([how isEqual:@"worker"]) {
+            go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"});
+            go(c,@{@"action":@"new_private_window",@"frame":[c valueForKey:@"_frame"]});
+        } else {
+            go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"});
+            go(c,@{@"action":@"window",@"frame":[c valueForKey:@"_frame"],@"number":@1});
+            go(c,@{@"action":@"key",@"frame":[c valueForKey:@"_frame"],@"text":@"cmd+shift+n"});
+            openWindow(@"Private");
+            go(c,@{@"action":@"screenshot"});
+        }
+        for (NSString *page in @[@"https://example.org/a",@"https://example.org/b"])
+            go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":page});
+        check([[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Private"]] && ![titles() containsObject:@"Untitled"],
+              [NSString stringWithFormat:@"every address opens in the private window (%@)",how]);
+        go(c,@{@"action":@"key",@"frame":[c valueForKey:@"_frame"],@"text":@"cmd+n"});
+        check(![[record(c)[@"steps"] lastObject][@"key"] isEqual:@"cmd+n"],@"the shortcut for an ordinary window is not pressed");
+        // The person closed it.
+        openWindow(@"Diary");
+        theApp.a[@"AXWindows"]=@[[theApp.a[@"AXWindows"] firstObject]];
+        where=[NSMutableArray array];
+        go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.org/c"});
+        check([[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Private"]] && ![titles() containsObject:@"Untitled"],
+              @"a private window that is gone is replaced by a private one");
+        // None can be had.
+        openWindow(@"Diary");
+        theApp.a[@"AXWindows"]=@[[theApp.a[@"AXWindows"] firstObject]];
+        Node *menu=[[[theApp.a[@"AXMenuBar"] a][@"AXChildren"] firstObject] a][@"AXChildren"][0];
+        menu.a[@"AXChildren"]=@[[menu.a[@"AXChildren"] firstObject]];
+        where=[NSMutableArray array];
+        view=seen(go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.org/d"}));
+        check(!where.count && !view[@"image"] && [view[@"next"] containsString:@"private"] && ![titles() containsObject:@"Untitled"],
+              @"without a private window the job goes nowhere else");
+    }
+    // The browser is closed: it starts without an ordinary window.
+    c=visit(chrome[0],chrome[1],@[]);
+    closed=running;
+    @try { [c setValue:[NSMutableSet setWithObject:running.bundleURL.URLByResolvingSymlinksInPath] forKey:@"_privateIn"];
+        [c setValue:[NSMutableArray array] forKey:@"_private"]; } @catch (NSException *e) { (void)e; }
     running=nil;
+    theApp.a[@"AXWindows"]=@[];
+    [theApp.a removeObjectsForKeys:@[@"AXFocusedWindow",@"AXMainWindow"]];
+    where=[NSMutableArray array];
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"Google Chrome"});
+    go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.org/"});
+    check(where.count && [[NSSet setWithArray:titles()] isEqual:[NSSet setWithObject:@"Private"]] && [titles() count]==1,
+          @"a closed browser starts with the private window alone");
+    running=nil;
+
+    // A shortcut presses the key it names, a new tab above all.
+    c=make(chrome[0],chrome[1],nil);
+    codes=[NSMutableArray array];
+    for (NSString *letter in @[@"t",@"y",@"l",@"w",@"n"]) {
+        go(c,@{@"action":@"screenshot"});
+        go(c,@{@"action":@"key",@"frame":[c valueForKey:@"_frame"],@"text":[@"cmd+" stringByAppendingString:letter]});
+    }
+    check([codes isEqual:@[@(kVK_ANSI_T),@(kVK_ANSI_Y),@(kVK_ANSI_L),@(kVK_ANSI_W),@(kVK_ANSI_N)]],@"each shortcut presses its own key");
+    codes=nil;
 
     // Text waits for the field after a Tab. A menu takes letters.
     Node *phone=node(@"AXTextField",CGRectMake(300,120,400,19),@{@"AXTitle":@"Phone",@"AXValue":@""},nil);
@@ -532,6 +650,24 @@ int main(void) { @autoreleasepool {
         NSArray *steps=record(c)[@"steps"];
         check([[steps valueForKey:@"on"] isEqual:@[@"Phone",next[1]]] && [[steps valueForKey:@"text"] isEqual:@[@"555-0142",next[2]]],
               @"the record names each field and what was typed there");
+        afterTab=nil;
+    }
+    // A box is changed with the key and the record says how it stands.
+    for (NSArray *box in @[@[@0,@" ",@"ticked"],@[@1,@" ",@"unticked"],@[@0,@"yes",@""],@[@0,@" ",@"held"]]) {
+        c=make(chrome[0],chrome[1],phone);
+        Node *samples=node(@"AXCheckBox",CGRectMake(300,160,19,19),@{@"AXTitle":@"Samples",@"AXValue":box[0]},nil);
+        BOOL holds=[box[2] isEqual:@"held"];
+        if (holds) samples.a[@"held"]=@YES;
+        theApp.a[@"next"]=samples;
+        go(c,@{@"action":@"screenshot"});
+        landed=[NSMutableArray array];
+        NSArray *view=go(c,@{@"action":@"type",@"frame":@1,@"text":[@"555-0142\t" stringByAppendingString:box[1]]});
+        NSDictionary *last=[record(c)[@"steps"] lastObject];
+        check([landed isEqual:@[@[@"Phone",@"555-0142"]]] &&
+              ([box[1] isEqual:@"yes"] ? [last[@"did"] isEqual:@"typed"] && [view.firstObject[@"text"] containsString:@"is a checkbox"] :
+               holds ? [last[@"did"] containsString:@"not seen"] && [view.firstObject[@"text"] containsString:@"did not show a change"] :
+               [last[@"did"] isEqual:box[2]] && [last[@"on"] isEqual:@"Samples"] && [samples.a[@"AXValue"] intValue]==![box[0] intValue]),
+              [NSString stringWithFormat:@"a checkbox: %@",box]);
         afterTab=nil;
     }
     // A page can keep the focus where it is, for example to check the value.

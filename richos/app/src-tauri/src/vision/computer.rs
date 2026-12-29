@@ -97,7 +97,7 @@ pub(crate) fn holds_session(binding: &ThreadBinding) -> bool {
 }
 
 // Authorized work follows the original turn while the person browses
-// other companies. New instructions still require the original chat.
+// other companies. New instructions still come from the original chat.
 fn job_live(view: &impl SpineView, binding: &ThreadBinding, id: &str) -> bool {
     view.entity_registry().contains(binding.entity_id())
         && view
@@ -130,16 +130,22 @@ fn card_task(request: &Value, words: &str) -> String {
     if task.is_empty() { words } else { task }.to_owned()
 }
 
+// The conversation a request came from, as it stands now. The Mac can show
+// another one meanwhile, for example while the person writes from the phone.
+fn chat(view: &impl SpineView, asked: &ThreadBinding) -> Option<ThreadBinding> {
+    let binding = view.ledger().thread_binding(asked.thread_id()).ok()?;
+    same_chat(&binding, asked).then_some(binding)
+}
+
 fn current<'a>(
     view: &'a impl SpineView,
     grant: &ConversationGrant,
 ) -> Option<&'a richos_core::ledger::Turn> {
-    let binding = view.active_binding()?;
-    if !grant.is_live() || !same_chat(binding, grant.binding()) {
+    if !grant.is_live() {
         return None;
     }
     view.ledger()
-        .thread_turns_scoped(binding)
+        .thread_turns_scoped(&chat(view, grant.binding())?)
         .ok()?
         .last()
         .copied()
@@ -214,7 +220,7 @@ pub(crate) fn call(
             let reader = reader.clone();
             let output = output.clone();
             let access = grant.clone();
-            let binding = view.active_binding().ok_or(ENDED)?.clone();
+            let binding = chat(view.as_ref(), grant.binding()).ok_or(ENDED)?;
             let id = turn.id.clone();
             let words = turn.user_text.clone();
             asked.lock().map_err(|_| ENDED)?.hand_over(&id, &message.request["send"]);
@@ -245,6 +251,7 @@ pub(crate) fn call(
                         thread: binding.thread_id(),
                         turn: &id,
                         saved_frame: 0,
+                        saved: Arc::default(),
                     };
                     run(
                         message,
@@ -362,6 +369,7 @@ impl Drop for Timing {
 struct Ending<'a, L: Fn() -> bool> {
     raw: Handle,
     seen: &'a Mutex<Option<Value>>,
+    saved: Arc<Mutex<Vec<String>>>,
     stopped_in_chat: L,
 }
 impl<L: Fn() -> bool> Drop for Ending<'_, L> {
@@ -371,6 +379,7 @@ impl<L: Fn() -> bool> Drop for Ending<'_, L> {
             if (self.stopped_in_chat)() {
                 record["stopped_by_person"] = json!(true);
             }
+            record["saved_pictures"] = json!(self.saved.lock().map(|p| p.clone()).unwrap_or_default());
             *seen = Some(record);
         }
     }
@@ -381,6 +390,8 @@ struct Pictures<'a> {
     thread: &'a str,
     turn: &'a str,
     saved_frame: u64,
+    // Every one that is on the disk, for the message of a job that ends early.
+    saved: Arc<Mutex<Vec<String>>>,
 }
 
 impl Pictures<'_> {
@@ -420,6 +431,9 @@ impl Pictures<'_> {
         let (_, path) = file.keep().map_err(|_| FAILED)?;
         self.saved_frame = frame;
         let path = path.to_string_lossy();
+        if let Ok(mut saved) = self.saved.lock() {
+            saved.push(path.to_string());
+        }
         let row = WriteRow::witnessed(
             format!("app:{}:{path}", self.turn),
             self.thread,
@@ -486,6 +500,7 @@ fn run(
     let ending = Ending {
         raw,
         seen,
+        saved: pictures.saved.clone(),
         stopped_in_chat,
     };
     timing.state = "interrupted";
@@ -704,6 +719,7 @@ mod tests {
             thread: "thr_photos",
             turn: "turn_1",
             saved_frame: 0,
+            saved: Arc::default(),
         };
         let dir = home.path().join("Pictures/RichVision");
         let mut save = |frame, active: fn() -> bool| {
@@ -720,6 +736,9 @@ mod tests {
         }
         let list = job.output.project(job.thread).unwrap();
         assert_eq!(list.count, 2);
+        // The two that are on the disk, not the ones that failed.
+        let saved = job.saved.lock().unwrap().clone();
+        assert!(saved.len() == 2 && saved.iter().all(|path| std::path::Path::new(path).is_file()));
         assert_eq!(list.missing, 0);
         assert_eq!(job.output.project("thr_other").unwrap().count, 0);
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -776,6 +795,9 @@ mod tests {
         assert!(!same_chat(&original, spine.active_binding().unwrap()));
         assert!(job_live(&spine, &original, &id));
         assert!(!job_live(&spine, spine.active_binding().unwrap(), &id));
+        // Asked from the phone while the Mac shows the other conversation.
+        let asked = chat(&spine, &original).unwrap();
+        assert_eq!(spine.ledger().thread_turns_scoped(&asked).unwrap().last().unwrap().id, id);
         spine.switch_thread(&a).unwrap();
         let current = spine.active_binding().unwrap();
         assert_ne!(current, &original);
