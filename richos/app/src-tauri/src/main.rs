@@ -12370,7 +12370,13 @@ fn request_quit(app: &AppHandle) {
 fn ask_before_quitting(app: AppHandle) {
     std::thread::spawn(move || {
         let Some(state) = app.try_state::<AppState>() else { return };
-        let question = lifecycle::quit_question(&registered_work(&state));
+        // THE WORK CAN END between the reading that chose to ask and this one, and there is
+        // then nothing to ask about: quit the way a quit with nothing running does. The
+        // `ExitRequested` arm reads the work once more, so work begun since is still asked about.
+        let Some(question) = lifecycle::question_if_still_needed(&registered_work(&state)) else {
+            app.exit(0);
+            return;
+        };
         reopen_window(&app);
         if let Err(error) = app.emit(
             EVENT_QUIT_QUESTION,

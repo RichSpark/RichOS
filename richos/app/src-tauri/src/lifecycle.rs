@@ -349,6 +349,14 @@ pub fn quit_question(registered: &Registered) -> String {
     )
 }
 
+/// **Ask, or quit after all**, from ONE reading taken at the moment the question would be
+/// asked. The work that made the quit ask can end before then (a reply finishes, a command
+/// exits), and a second, separate reading then had no words for it: *"You have . Quitting
+/// stops the work."* (seen 2026-12-29). `None` is nothing left to ask about.
+pub fn question_if_still_needed(registered: &Registered) -> Option<String> {
+    registered.anything().then(|| quit_question(registered))
+}
+
 /// **WHY A QUIT WAS ALLOWED, so a walk can tell one red button from another** — audit-10
 /// row 5.
 ///
