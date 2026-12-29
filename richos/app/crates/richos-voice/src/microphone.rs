@@ -91,18 +91,45 @@ pub(crate) fn device(host: &cpal::Host, data_dir: Option<&Path>) -> Option<cpal:
     Some(picked.unwrap_or(default_input))
 }
 
-/// The other inputs connected now, beside the one RichOS has open. Opens nothing.
-pub fn listening(input: Input) -> Listening {
-    let others = cpal::default_host()
-        .input_devices()
-        .map(|all| all.filter_map(|d| named(&d)).filter(|other| other.id != input.id).collect())
-        .unwrap_or_default();
-    Listening { input, others }
+/// Every input connected now. Opens nothing.
+pub(crate) fn connected() -> Vec<Input> {
+    cpal::default_host().input_devices().map(|all| all.filter_map(|d| named(&d)).collect()).unwrap_or_default()
+}
+
+impl Listening {
+    pub fn to(input: Input, connected: Vec<Input>) -> Listening {
+        let mut listening = Listening { input, others: Vec::new() };
+        listening.follow(connected);
+        listening
+    }
+
+    /// Take what is connected now: a microphone plugged in while the line is up is offered on it,
+    /// one unplugged is not. True when the offer changed.
+    pub fn follow(&mut self, mut connected: Vec<Input>) -> bool {
+        connected.retain(|other| other.id != self.input.id);
+        let changed = connected != self.others;
+        self.others = connected;
+        changed
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// INVARIANT: the offer follows what is connected while the line is up, and says so only when
+    /// it changed.
+    #[test]
+    fn a_microphone_plugged_in_later_is_offered_and_an_unplugged_one_is_not() {
+        let input = |id: &str| Input { id: id.into(), name: id.into() };
+        let mut listening = Listening::to(input("capture-card"), vec![input("capture-card")]);
+        assert_eq!(listening.others, []);
+        assert!(listening.follow(vec![input("capture-card"), input("usb-mic")]));
+        assert_eq!(listening.others, [input("usb-mic")]);
+        assert!(!listening.follow(vec![input("capture-card"), input("usb-mic")]));
+        assert!(listening.follow(vec![input("capture-card")]));
+        assert_eq!(listening.others, []);
+    }
 
     /// INVARIANT: a pick is for the input it replaced. Choosing another input in System Settings
     /// afterwards wins, and picking the Mac's own input again leaves no pick behind.
