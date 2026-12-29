@@ -493,7 +493,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (hidden) [self setAside:app except:nil];
     AXUIElementPerformAction((__bridge AXUIElementRef)item,kAXPressAction);
     double start=NSProcessInfo.processInfo.systemUptime;
-    while (current() && !app.terminated && NSProcessInfo.processInfo.systemUptime-start<10) {
+    while (current() && !app.terminated && NSProcessInfo.processInfo.systemUptime-start<30) {
         id window=activeWindow(element);
         if (window && ![listed containsObject:window] && [self owns:window of:app]) {
             // More of the person's can have come into sight beside it.
