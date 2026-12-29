@@ -24,7 +24,14 @@ extern "C" {
     fn rv_pause(job: Handle, question: *const c_char, sign_in: bool) -> bool;
     fn rv_resume(job: Handle, from_chat: bool, context_only: bool) -> bool;
     fn rv_record(job: Handle) -> *mut c_char;
-    fn rv_computer(job: Handle, request: *const c_char, check: Check, data: Handle) -> *mut c_char;
+    fn rv_computer(
+        job: Handle,
+        request: *const c_char,
+        check: Check,
+        data: Handle,
+        still: extern "C" fn(Handle, u64) -> bool,
+        list: Handle,
+    ) -> *mut c_char;
 }
 
 type Reply = Result<Value, String>;
@@ -54,6 +61,16 @@ impl Sendings {
     fn open(&self, latest: &str) -> Value {
         json!(if latest == self.turn { &self.list[..] } else { &[] })
     }
+}
+
+// Asked by the Mac side right before it presses Send, whatever it waited for until
+// then: whether entry ID of the list still stands.
+extern "C" fn still_asked(list: Handle, id: u64) -> bool {
+    let open = unsafe { &*list.cast::<&dyn Fn() -> Value>() };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        open().as_array().is_some_and(|list| list.iter().any(|one| one["id"] == json!(id)))
+    }))
+    .unwrap_or(false)
 }
 
 struct Owner {
@@ -630,7 +647,9 @@ fn run(
         };
         let step = Instant::now();
         let result: Option<Value> = checked(&active, |check, data| {
-            take(unsafe { rv_computer(native.0, request.as_ptr(), check, data) })
+            let open: &dyn Fn() -> Value = &asked;
+            let list = std::ptr::from_ref(&open).cast_mut().cast();
+            take(unsafe { rv_computer(native.0, request.as_ptr(), check, data, still_asked, list) })
         });
         timing.steps = timing.steps.saturating_add(1);
         timing.native_ms += step.elapsed().as_millis();
@@ -844,6 +863,16 @@ mod tests {
         assert_ne!(asked.open("turn_2")[0]["id"], first, "used up is only the old one");
         asked.hand_over("turn_2", &json!([]));
         assert_eq!(asked.open("turn_2"), json!([]));
+        // Asked again at the press: a message that came meanwhile has ended it.
+        asked.hand_over("turn_2", &dana);
+        let id = asked.open("turn_2")[0]["id"].as_u64().unwrap();
+        let latest = std::cell::RefCell::new("turn_2");
+        let open = || asked.open(&latest.borrow());
+        let open: &dyn Fn() -> Value = &open;
+        let list: Handle = std::ptr::from_ref(&open).cast_mut().cast();
+        assert!(still_asked(list, id) && !still_asked(list, id + 1));
+        *latest.borrow_mut() = "turn_3";
+        assert!(!still_asked(list, id));
     }
 
     #[test]

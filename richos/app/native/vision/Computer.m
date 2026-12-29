@@ -241,6 +241,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     id _hitItem;
     // The entries of the person's list that are used up, and the one this press uses.
     NSMutableSet<NSNumber *> *_used;
+    // What the job typed into each field that was empty before it. NSNull when it was not.
+    NSMapTable *_wrote;
     NSMutableArray<NSMutableDictionary *> *_record;
     BOOL _dropped;
     // Allowed for a time or always when the job began. It stays so to its end.
@@ -288,6 +290,15 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled reason:@"RichVision is using the Mac"];
 }
 
+// In which apps the job starts something new and in which browsers only in private.
+- (void)windowsFor:(NSDictionary *)request {
+    _newIn=[NSSet setWithArray:request[@"new_window_in"] ?: @[]];
+    for (NSString *name in request[@"private_window_in"]) {
+        NSURL *url=findApplication(name).URLByResolvingSymlinksInPath;
+        if (url) [self keepPrivate:url];
+    }
+}
+
 - (BOOL)approve:(NSDictionary *)request panel:(RVPanel *)panel task:(NSString *)task current:(BOOL (^)(void))current {
     BOOL extra=_apps!=nil;
     NSMutableDictionary *apps = extra ? _apps.mutableCopy : [NSMutableDictionary dictionary];
@@ -322,7 +333,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         [self keepAwake];
         _apps=apps.copy;
         if (!extra) {
-            _newIn=[NSSet setWithArray:request[@"new_window_in"] ?: @[]];
+            [self windowsFor:request];
             [panel working];
         }
         return YES;
@@ -344,13 +355,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (explain) [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"RichVisionDisclosureShown"];
     [self keepAwake];
     _apps=apps.copy;
-    if (!extra) {
-        _newIn=[NSSet setWithArray:request[@"new_window_in"] ?: @[]];
-        for (NSString *name in request[@"private_window_in"]) {
-            NSURL *url=findApplication(name).URLByResolvingSymlinksInPath;
-            if (url) [self keepPrivate:url];
-        }
-    }
+    if (!extra) [self windowsFor:request];
     // Launching an application can resize the Dock. Each action already
     // rechecks the frame, geometry and recipient, including after a move.
     card.rows=nil;
@@ -360,17 +365,62 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 }
 
 // The entry of what the person asked to be sent that this message is: it goes to
-// exactly those and nobody has got it yet. nil when a card has to ask, also when
-// nobody can read to whom it goes. The list came with the job from Rich.
-- (NSDictionary *)askedFor:(NSDictionary *)step {
-    if (!_free || ![@[@"mail",@"send"] containsObject:step[@"kind"]] || ![step[@"asked"] isKindOfClass:NSArray.class]) return nil;
+// exactly those, the job wrote all of it and nobody has got it yet. FIELDS are the
+// ones it wrote. nil when a card has to ask, also when any of that cannot be read. The
+// list came with the job from Rich.
+- (NSDictionary *)askedFor:(NSDictionary *)step fields:(NSArray **)fields {
+    if (!_free || !self.stillAsked || ![@[@"mail",@"send"] containsObject:step[@"kind"]] || ![step[@"asked"] isKindOfClass:NSArray.class]) return nil;
+    BOOL chat=chatApp(_owner.bundleIdentifier);
     NSArray *to=nil;
     for (NSDictionary *one in step[@"asked"]) {
-        if (!one[@"id"] || [_used containsObject:one[@"id"]]) continue;
-        if (!to) to=chatApp(_owner.bundleIdentifier) ? rvConversation(attr(_window,kAXTitleAttribute)) : rvRecipients(_window,_hitItem);
-        if (rvExactly(to,[step[@"effects"] firstObject][@"target"],one[@"to"])) return one;
+        if (!one[@"id"] || [_used containsObject:one[@"id"]] || !self.stillAsked(one[@"id"])) continue;
+        if (!to) to=chat ? rvConversation(attr(_window,kAXTitleAttribute)) : rvRecipients(_window,_hitItem);
+        if (!rvExactly(to,[step[@"effects"] firstObject][@"target"],one[@"to"])) continue;
+        NSArray *mine=rvWritten(_window,_hitItem,chat,_wrote);
+        if (fields) *fields=mine;
+        return mine ? one : nil;
     }
     return nil;
+}
+
+// Called before the first letters go into a field.
+- (void)writesIn:(id)field {
+    if (!field) return;
+    if (!_wrote) _wrote=[NSMapTable strongToStrongObjectsMapTable];
+    NSString *words=rvWords(field), *mine=[_wrote objectForKey:field];
+    if (words && rvSame(words,@"")) [_wrote setObject:@"" forKey:field];
+    else if (!words || ![mine isKindOfClass:NSString.class] || !rvSame(words,mine)) [_wrote setObject:NSNull.null forKey:field];
+}
+
+// Whether the message was seen to go: its window is gone or the fields it was written
+// in are gone or empty. Read twice, because a slow app can leave a question open. A
+// window that comes right after it, beside those that were THERE, is the program's word
+// that something is wrong.
+- (BOOL)wentOut:(NSArray *)fields there:(NSSet *)there current:(BOOL (^)(void))current {
+    BOOL (^gone)(id)=^BOOL(id item) {
+        CFTypeRef role=NULL;
+        AXError error=AXUIElementCopyAttributeValue((__bridge AXUIElementRef)item,kAXRoleAttribute,&role);
+        if (role) CFRelease(role);
+        return error==kAXErrorInvalidUIElement;
+    };
+    int seen=0;
+    double until=NSProcessInfo.processInfo.systemUptime+12;
+    while (current() && NSProcessInfo.processInfo.systemUptime<until) {
+        BOOL left=NO;
+        if (!gone(_window)) for (id field in fields) {
+            if (gone(field)) continue;
+            NSString *words=attr(field,kAXRoleAttribute) ? rvWords(field) : nil;
+            if (!words || !rvSame(words,@"")) left=YES;
+        }
+        seen=left ? 0 : seen+1;
+        if (seen>1 && ![[self shown] isSubsetOfSet:there]) return NO;
+        if (seen==(gone(_window) ? 20 : 2)) return YES;
+        usleep(200000);
+    }
+    return NO;
+}
+- (NSSet *)shown {
+    return [NSSet setWithArray:[numbered(_owner.processIdentifier,YES) valueForKey:(id)kCGWindowNumber]];
 }
 
 // Approve an explicit ordered list once. Each verified target consumes
@@ -519,6 +569,24 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         [app.bundleURL isEqual:[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]]];
 }
 
+// Whether WINDOW shows itself to be a private one. Its title then carries the word that
+// only the app's command for a private window has, in whatever language.
+- (BOOL)showsPrivate:(id)window of:(NSRunningApplication *)app {
+    id element=[self elementFor:app], title=attr(window,kAXTitleAttribute);
+    id command=attr(newItem(element,[app.bundleIdentifier isEqual:@"org.mozilla.firefox"] ? @"P" : @"N",kAXMenuItemModifierShift),kAXTitleAttribute);
+    id plain=attr(newItem(element,@"N",0),kAXTitleAttribute);
+    if (![title isKindOfClass:NSString.class] || ![command isKindOfClass:NSString.class] || ![plain isKindOfClass:NSString.class]) return NO;
+    for (NSString *word in [command componentsSeparatedByCharactersInSet:NSCharacterSet.letterCharacterSet.invertedSet]) {
+        // Chinese and Japanese say in two characters what takes others five letters.
+        NSUInteger n=word.length && [word characterAtIndex:0]>=0x3000 ? 2 : 5;
+        for (NSUInteger i=0;i+n<=word.length;i++) {
+            NSString *part=[word substringWithRange:NSMakeRange(i,n)];
+            if ([title localizedCaseInsensitiveContainsString:part] && ![plain localizedCaseInsensitiveContainsString:part]) return YES;
+        }
+    }
+    return NO;
+}
+
 // Only for the window in front of an app. A new one belongs to the job when it
 // comes right after something the job did.
 - (BOOL)owns:(id)window of:(NSRunningApplication *)app {
@@ -526,6 +594,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if ([_ours containsObject:window] || [_chosen containsObject:window]) return YES;
     CGWindowID number=[self numberOf:window in:app];
     if (!number || [before containsObject:@(number)] || NSProcessInfo.processInfo.systemUptime-_acted>10) return NO;
+    if ([self isPrivate:app] && ![self showsPrivate:window of:app]) return NO;
     [_ours addObject:window];
     if ([self isPrivate:app]) [_private addObject:window];
     return YES;
@@ -556,7 +625,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     BOOL hidden=app.hidden;
     if (hidden) [self setAside:app except:nil];
     AXUIElementPerformAction((__bridge AXUIElementRef)item,kAXPressAction);
-    double start=NSProcessInfo.processInfo.systemUptime;
+    double start=NSProcessInfo.processInfo.systemUptime, other=0;
     while (current() && !app.terminated && NSProcessInfo.processInfo.systemUptime-start<30) {
         id window=activeWindow(element);
         _acted=NSProcessInfo.processInfo.systemUptime;
@@ -564,6 +633,11 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             // More of the person's can have come into sight beside it.
             if (hidden && [_control ready:current]) [self setAside:app except:window];
             return window;
+        }
+        // A new one came and does not turn out to be private.
+        if (private && window && ![listed containsObject:window]) {
+            if (!other) other=_acted;
+            if (_acted-other>3) return nil;
         }
         usleep(50000);
     }
@@ -590,11 +664,27 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 
 - (BOOL)typeAddress:(NSString *)address current:(BOOL (^)(void))current {
     if (![self key:@"cmd+l" string:nil current:current]) return NO;
-    usleep(150000);
+    BOOL there=NO;
+    for (int i=0;i<30 && current() && !(there=[self inAddress]);i++) usleep(50000);
+    if (!there) return NO;
     for (NSUInteger i=0;i<address.length;i+=16)
-        if (![self key:nil string:[address substringWithRange:NSMakeRange(i,MIN((NSUInteger)16,address.length-i))] current:current]) return NO;
+        if (![self inAddress] || ![self key:nil string:[address substringWithRange:NSMakeRange(i,MIN((NSUInteger)16,address.length-i))] current:current]) return NO;
     // The browser may have completed it from the person's history.
-    return [self key:@"forward_delete" string:nil current:current] && [self key:@"return" string:nil current:current];
+    return [self inAddress] && [self key:@"forward_delete" string:nil current:current] &&
+        [self inAddress] && [self key:@"return" string:nil current:current];
+}
+
+// Whether the keyboard writes into the browser's own address field. A question of the
+// page or of the browser can hold it, and it is never answered with an address.
+- (BOOL)inAddress {
+    id item=attr(_app,kAXFocusedUIElementAttribute);
+    if (![@[@"AXTextField",@"AXComboBox"] containsObject:attr(item,kAXRoleAttribute) ?: @""]) return NO;
+    for (int i=0;item && i<40;i++,item=attr(item,kAXParentAttribute)) {
+        NSString *role=attr(item,kAXRoleAttribute);
+        if ([@[@"AXWebArea",@"AXSheet",@"AXDialog",@"AXWindow"] containsObject:role ?: @""]) return NO;
+        if ([role isEqual:@"AXToolbar"]) return YES;
+    }
+    return NO;
 }
 
 // After a hand was on the mouse: whether the window Rich works in is still the
@@ -607,7 +697,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 
 // The first window can take long to come. An app that was closed brings back
 // what the person had open, so what it starts with is looked at afterwards.
-- (NSRunningApplication *)start:(NSURL *)application cold:(BOOL)cold with:(NSArray *)arguments current:(BOOL (^)(void))current {
+- (NSRunningApplication *)start:(NSURL *)application cold:(BOOL)cold current:(BOOL (^)(void))current {
     if (![_control ready:current]) return nil;
     dispatch_semaphore_t ready=dispatch_semaphore_create(0);
     __block NSRunningApplication *launched=nil;
@@ -618,7 +708,6 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSWorkspaceOpenConfiguration *options=NSWorkspaceOpenConfiguration.configuration;
     // What an app brings back at its start stays behind the front window.
     options.activates=!cold;
-    if (arguments) options.arguments=arguments;
     [NSWorkspace.sharedWorkspace openApplicationAtURL:application configuration:options completionHandler:completed];
     // A successful launch only hands us a process. On first use, the
     // window can arrive much later. Wait locally, never reopen or send keys
@@ -660,19 +749,24 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         [NSBundle bundleWithURL:application].bundleIdentifier].firstObject;
     BOOL private=[_privateIn containsObject:application];
     if (!running) {
-        // Started like this it opens no ordinary window.
-        NSArray *alone=!private ? nil : @{@"com.google.Chrome":@[@"--incognito"],@"com.brave.Browser":@[@"--incognito"],
-            @"com.vivaldi.Vivaldi":@[@"--incognito"],@"com.microsoft.edgemac":@[@"--inprivate"],
-            @"org.mozilla.firefox":@[@"-private-window"]}[[NSBundle bundleWithURL:application].bundleIdentifier ?: @""];
-        running=[self start:application cold:YES with:alone current:current];
+        running=[self start:application cold:YES current:current];
         if (!running) return NO;
-        for (int n=0;n<10 && current();n++) usleep(50000);
+        id element=[self elementFor:running];
+        BOOL browser=[self isBrowser:running];
+        // What it brings back is the person's and can come one after the other. In a
+        // browser none of it is ever the job's.
+        NSUInteger count=0;
+        double calm=NSProcessInfo.processInfo.systemUptime, end=calm+(browser ? 12 : 1);
+        while (current() && NSProcessInfo.processInfo.systemUptime<end && NSProcessInfo.processInfo.systemUptime-calm<(browser ? 2 : .5)) {
+            NSUInteger now=numbered(running.processIdentifier,NO).count;
+            if (now!=count) { count=now; calm=NSProcessInfo.processInfo.systemUptime; }
+            usleep(50000);
+        }
         [self beforeIn:running];
-        // An empty document it starts with is nobody's yet.
-        id element=[self elementFor:running], first=activeWindow(element), focus=attr(element,kAXFocusedUIElementAttribute);
-        if (first && [attr(focus,kAXRoleAttribute) isEqual:@"AXTextArea"] && [attr(focus,kAXValueAttribute) isEqual:@""] &&
+        // An empty document an editor starts with is nobody's yet.
+        id first=activeWindow(element), focus=attr(element,kAXFocusedUIElementAttribute);
+        if (!browser && first && [attr(focus,kAXRoleAttribute) isEqual:@"AXTextArea"] && [attr(focus,kAXValueAttribute) isEqual:@""] &&
             !attr(first,kAXDocumentAttribute)) [_ours addObject:first];
-        if (first && alone) { [_ours addObject:first]; [_private addObject:first]; }
     }
     [self beforeIn:running];
     BOOL fresh=page || private || [_newIn containsObject:target];
@@ -705,7 +799,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 
 // What an app without a window shows when it is opened again is the job's.
 - (BOOL)reopen:(NSURL *)application current:(BOOL (^)(void))current {
-    if (![self start:application cold:NO with:nil current:current]) return NO;
+    if (![self start:application cold:NO current:current]) return NO;
     _acted=NSProcessInfo.processInfo.systemUptime;
     return YES;
 }
@@ -1060,7 +1154,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         if (r.location!=NSNotFound) len=r.location-i;
         if (len && CFStringIsSurrogateHighCharacter([text characterAtIndex:i+len-1])) len--;
         NSString *part=[text substringWithRange:NSMakeRange(i,len)];
+        if (!entry) [self writesIn:field];
         if (!len || ![self key:nil string:part current:current]) return NO;
+        id mine=[_wrote objectForKey:field];
+        if ([mine isKindOfClass:NSString.class]) [_wrote setObject:[mine stringByAppendingString:part] forKey:field];
         if (!entry) entry=[self did:@"typed" to:nameOf(field)];
         entry[@"text"]=[entry[@"text"] ?: @"" stringByAppendingString:part];
         i+=len;
@@ -1211,6 +1308,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                 NSBitmapImageRep *fresh=[self capture];
                 CGPoint point=CGPointZero, start=CGPointZero;
                 NSDictionary *unasked=nil;
+                NSArray *fields=nil;
                 NSArray *same=nil;
                 id addressed=nil;
                 NSString *whom=nil;
@@ -1239,7 +1337,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                     // person asked for it. Each is held against their list by itself and
                     // allows nothing for the next.
                     BOOL listed=_remaining.count && [_remaining isEqual:effects];
-                    unasked=listed ? nil : [self askedFor:step];
+                    unasked=listed ? nil : [self askedFor:step fields:NULL];
                     if (!unasked && (effects.count>1 || _remaining.count)) {
                         field=destination(_window,_region,target,point,mail);
                         // Later drafts get no preview. A matching address
@@ -1282,14 +1380,16 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                 NSMutableDictionary *entry=nil;
                 if (![@[@"mouse_move",@"scroll"] containsObject:action]) {
                     BOOL approved=[step[@"action"] isEqual:@"confirm_click"];
-                    entry=[self did:unasked ? @"sent without another question, as the person asked" : approved ? @"clicked after the second approval" : action to:_hit];
+                    entry=[self did:unasked ? @"pressed Send for a message the person asked for, not seen to go out" : approved ? @"clicked after the second approval" : action to:_hit];
                     if (approved) entry[@"effect"]=[step[@"effects"] firstObject];
                     // On which words of theirs, for the report.
                     if (unasked) entry[@"asked"]=unasked;
+                    if (unasked) entry[@"uncertain"]=@YES;
                 }
                 // What the person approved or asked for is sent once everything is still
                 // as it was, looked at after each wait: the press on the card is a hand
                 // on the mouse too.
+                NSSet *there=unasked ? [self shown] : nil;
                 do {
                     if (same) {
                         if (![_control ready:current]) return nil;
@@ -1297,7 +1397,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                         if (![self sameWindow] || ![same isEqual:labels(_window,_region,_scale,3,NULL)] ||
                             (addressed && ![addressed isEqual:destination(_window,_region,whom,point,mail)]) ||
                             ![self point:step[@"coordinate"] image:[self capture] result:&point] ||
-                            (unasked && ![[self askedFor:step][@"id"] isEqual:unasked[@"id"]])) {
+                            (unasked && ![[self askedFor:step fields:&fields][@"id"] isEqual:unasked[@"id"]])) {
                             [_record removeObjectIdenticalTo:entry];
                             _image=nil;
                             _remaining=nil;
@@ -1305,12 +1405,24 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                         }
                     }
                     ok=[_control pointer:action from:start to:point scroll:dy current:^BOOL{
-                        return current() && self->_owner.active;
+                        // Up to the press itself: a message of the person ends the list.
+                        return current() && self->_owner.active && (!unasked || (self.stillAsked && self.stillAsked(unasked[@"id"])));
                     }];
                 } while (same && !ok && !_control.pressed && _control.handed);
                 if (unasked && _control.pressed) {
                     if (!_used) _used=[NSMutableSet set];
                     [_used addObject:unasked[@"id"]];
+                    if ([self wentOut:fields there:there current:current]) {
+                        entry[@"did"]=@"sent without another question, as the person asked";
+                        [entry removeObjectForKey:@"uncertain"];
+                    } else if (current()) {
+                        _image=nil;
+                        return [self refused:@"Send was pressed. The message was not seen to go out. Read what the window says and report it. Never press Send for it again." current:current];
+                    }
+                } else if (unasked) {
+                    [_record removeObjectIdenticalTo:entry];
+                    _image=nil;
+                    return [self refused:@"Nothing was clicked. The person wrote something or the window changed. Look at this fresh view." current:current];
                 }
                 if (!ok && _control.handed && !same) {
                     if (_control.pressed) entry[@"uncertain"]=@YES;

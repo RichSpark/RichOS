@@ -2,6 +2,9 @@
 
 API_AVAILABLE(macos(14.0))
 @interface RVComputer : NSObject
+// Whether an entry of what the person asked to be sent still stands. RichOS is asked
+// each time, because a message of theirs ends it at any moment.
+@property(nonatomic,copy) BOOL (^stillAsked)(NSNumber *entry);
 - (void)pause;
 - (void)keepAwake;
 - (NSDictionary *)record;

@@ -36,6 +36,17 @@ static NSString *said(id item) {
         if ([text isKindOfClass:NSString.class] && [text length]) return text;
     return @"";
 }
+static NSArray<NSString *> *addressesIn(NSString *text);
+// Whom a block names. The address can be beside the name it shows.
+static NSString *person(id item) {
+    NSString *shown=said(item);
+    if (!shown.length || addressesIn(shown).count) return shown;
+    for (id more in @[attr(item,kAXTitleAttribute) ?: @"",attr(item,kAXDescriptionAttribute) ?: @"",attr(item,kAXHelpAttribute) ?: @""]) {
+        NSArray *address=[more isKindOfClass:NSString.class] ? addressesIn(more) : nil;
+        if (address.count==1) return [NSString stringWithFormat:@"%@ <%@>",shown,address[0]];
+    }
+    return shown;
+}
 static void split(NSString *text, NSMutableArray *into) {
     NSCharacterSet *space=[NSCharacterSet characterSetWithCharactersInString:@" \t\u00a0\u200b"];
     for (NSString *part in [text componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@",;\n\r"]]) {
@@ -56,7 +67,7 @@ static BOOL gather(id field, NSArray *all, NSMutableArray *into) {
     NSArray *inside=below(field);
     if (!inside) return NO;
     NSMutableArray *blocks=[NSMutableArray array];
-    for (id item in inside) if (item!=field && ![said(item) isEqual:value]) split(said(item),blocks);
+    for (id item in inside) if (item!=field && ![said(item) isEqual:value]) split(person(item),blocks);
     if (marks>blocks.count) return NO;
     for (NSString *block in blocks) if (![into containsObject:block]) [into addObject:block];
     CGRect line=frameOf(field);
@@ -72,18 +83,24 @@ static BOOL gather(id field, NSArray *all, NSMutableArray *into) {
     return YES;
 }
 
-NSArray<NSString *> *rvRecipients(id window, id pressed) {
-    // The draft is the smallest part of the window that holds both the button and
-    // a To field.
+// The draft is the smallest part of the window that holds both the button and a To
+// field, in a chat app a field to write in. nil when that is not certain.
+static NSArray *draftOf(id window, id pressed, BOOL chat) {
     id draft=pressed;
-    NSArray *all=nil;
-    BOOL found=NO;
-    for (int i=0;draft && i<40 && !found;i++) {
-        if (!(all=below(draft))) return nil;
-        for (id item in all) if (isField(item) && primary(nameOf(item))) found=YES;
-        if (!found) draft=[draft isEqual:window] ? nil : attr(draft,kAXParentAttribute);
+    for (int i=0;draft && i<40;i++) {
+        NSArray *all=below(draft);
+        if (!all) return nil;
+        for (id item in all)
+            if (chat ? [@[@"AXTextArea",@"AXTextField",@"AXComboBox"] containsObject:attr(item,kAXRoleAttribute) ?: @""] :
+                isField(item) && primary(nameOf(item))) return all;
+        draft=[draft isEqual:window] ? nil : attr(draft,kAXParentAttribute);
     }
-    if (!found) return nil;
+    return nil;
+}
+
+NSArray<NSString *> *rvRecipients(id window, id pressed) {
+    NSArray *all=draftOf(window,pressed,NO);
+    if (!all) return nil;
     NSMutableArray *to=[NSMutableArray array];
     int drafts=0;
     for (id item in all) {
@@ -130,12 +147,6 @@ static NSArray<NSString *> *letters(NSString *text) {
     return all;
 }
 
-// "Dana" is Dana Reed and "Dana Reed" is Dana. Neither is Dana Smith.
-static BOOL answers(NSArray<NSString *> *a, NSArray<NSString *> *b) {
-    NSUInteger n=MIN(a.count,b.count);
-    return n && [[a subarrayWithRange:NSMakeRange(0,n)] isEqual:[b subarrayWithRange:NSMakeRange(0,n)]];
-}
-
 // The name beside an address, or the address's own first part.
 static NSArray<NSString *> *called(NSString *text) {
     NSString *shown=[pattern(@"<?[^\\s<>]+@[^\\s<>]+>?") stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0,text.length) withTemplate:@""];
@@ -144,18 +155,79 @@ static NSArray<NSString *> *called(NSString *text) {
 }
 
 BOOL rvExactly(NSArray<NSString *> *recipients, NSString *target, NSArray<NSString *> *asked) {
-    if (!recipients.count || ![target isKindOfClass:NSString.class] || ![asked isKindOfClass:NSArray.class]) return NO;
-    NSMutableArray *open=[asked mutableCopy];
+    if (!recipients.count || recipients.count!=asked.count || ![target isKindOfClass:NSString.class] || ![asked isKindOfClass:NSArray.class]) return NO;
+    NSMutableSet *found=[NSMutableSet set];
     for (NSString *one in recipients) {
-        NSString *address=addressesIn(one).firstObject, *found=nil;
+        NSString *address=addressesIn(one).firstObject;
         if (![folded(target) containsString:folded(address ?: one)]) return NO;
-        for (NSString *who in open) {
-            // Two addresses have to be the same. Otherwise the name decides.
+        NSArray *name=called(one);
+        for (NSString *who in asked) {
+            // An address they gave has to stand there. A name they gave is enough when
+            // all of it is there and it means one of them only.
             NSString *known=addressesIn(who).firstObject;
-            if (known && address ? [known isEqual:address] : answers(called(one),called(who))) { found=who; break; }
+            NSArray *words=known ? nil : letters(who);
+            if (known ? ![known isEqual:address] : !words.count || words.count>name.count ||
+                ![[name subarrayWithRange:NSMakeRange(0,words.count)] isEqual:words]) continue;
+            if ([found containsObject:who]) return NO;
+            [found addObject:who];
         }
-        if (!found) return NO;
-        [open removeObjectAtIndex:[open indexOfObject:found]];
     }
-    return !open.count;
+    return found.count==asked.count;
+}
+
+BOOL rvSame(NSString *a, NSString *b) {
+    // Mail programs turn quotes and dashes into their own and begin a line with a capital.
+    NSString *(^plain)(NSString *)=^(NSString *text) {
+        NSDictionary *one=@{@"\u2018":@"'",@"\u2019":@"'",@"\u201c":@"\"",@"\u201d":@"\"",@"\u2013":@"-",@"\u2014":@"-",@"--":@"-",@"\u2026":@"...",@"\u200b":@""};
+        for (NSString *key in one) text=[text stringByReplacingOccurrencesOfString:key withString:one[key]];
+        return [[text.lowercaseString componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsJoinedByString:@""];
+    };
+    return [plain(a) isEqual:plain(b)];
+}
+
+NSString *rvWords(id field) {
+    id value=attr(field,kAXValueAttribute);
+    if ((value && ![value isKindOfClass:NSString.class]) || [value containsString:@"\ufffc"]) return nil;
+    NSArray *inside=below(field);
+    if (!inside) return nil;
+    NSMutableArray *words=[NSMutableArray array];
+    for (id item in inside) {
+        NSString *role=attr(item,kAXRoleAttribute);
+        if ([role isEqual:@"AXImage"]) return nil;
+        if (item!=field && [role isEqual:@"AXStaticText"]) [words insertObject:said(item) atIndex:0];
+    }
+    return [value length] ? value : [words componentsJoinedByString:@"\n"];
+}
+
+NSArray *rvWritten(id window, id pressed, BOOL chat, NSMapTable *wrote) {
+    NSArray *all=draftOf(window,pressed,chat);
+    if (!all) return nil;
+    NSMutableSet *to=[NSMutableSet set];
+    if (!chat) for (id item in all) if (isField(item)) [to addObjectsFromArray:below(item) ?: @[]];
+    NSMutableArray *fields=[NSMutableArray array];
+    NSMutableSet *seen=[to mutableCopy];
+    for (id item in all) {
+        if ([seen containsObject:item]) continue;
+        NSString *role=attr(item,kAXRoleAttribute), *text=said(item);
+        BOOL field=[@[@"AXTextField",@"AXTextArea",@"AXComboBox"] containsObject:role ?: @""];
+        // The text of a mail program is a page of its own.
+        if (!field && [role isEqual:@"AXWebArea"]) {
+            NSArray *inside=below(item);
+            if (!inside) return nil;
+            field=![to intersectsSet:[NSSet setWithArray:inside]] && ![inside containsObject:pressed];
+        }
+        if (!field) {
+            // A file that hangs on the message stands there by its name.
+            if (![role isEqual:@"AXWindow"] && [pattern(@"[^ ]\\.(pdf|docx?|xlsx?|pptx?|pages|numbers|key|csv|txt|rtf|zip|png|jpe?g|gif|heic|tiff?|webp|mov|mp4|mp3|m4a|wav|ics|vcf|eml)\\b")
+                    firstMatchInString:text options:0 range:NSMakeRange(0,text.length)]) return nil;
+            continue;
+        }
+        [seen addObjectsFromArray:below(item) ?: @[]];
+        NSString *words=rvWords(item), *mine=[wrote objectForKey:item];
+        if (!words) return nil;
+        if (rvSame(words,@"")) continue;
+        if (![mine isKindOfClass:NSString.class] || !rvSame(words,mine)) return nil;
+        [fields addObject:item];
+    }
+    return fields.count ? fields : nil;
 }

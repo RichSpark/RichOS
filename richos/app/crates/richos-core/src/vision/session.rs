@@ -175,18 +175,18 @@ pub(crate) fn run(
         let status = computer_call(&endpoint, &job, "finish", json!({"stats":stats}));
         let message = match (status, result) {
             (Ok(_), Ok((receipt, _))) => {
-                let mut sent = Value::Null;
+                let mut steps = Value::Null;
                 for _ in 0..20 {
                     match computer_call(&endpoint, &job, "job_state", json!({})) {
                         Ok(state) if state[0]["active"] != true => {
-                            sent = went_out(&state[0]["seen"]["steps"]);
+                            steps = state[0]["seen"]["steps"].clone();
                             break;
                         }
                         Ok(_) => std::thread::sleep(Duration::from_millis(100)),
                         Err(_) => break,
                     }
                 }
-                with_sendings(receipt, &sent)
+                with_sendings(receipt, &steps)
             }
             (_, result) => {
                 // The record is whole once the Mac has let go of the job.
@@ -238,18 +238,23 @@ fn until_asked(
     }
 }
 
-// What went out without another question, to whom and on which words of the person.
-fn went_out(steps: &Value) -> Value {
-    steps.as_array().into_iter().flatten().filter(|step| step["asked"].is_object())
+// The messages without another question: whom to and on which words of the person.
+// SEEN picks those that were seen to go out or the others.
+fn without_card(steps: &Value, seen: bool) -> Vec<Value> {
+    steps.as_array().into_iter().flatten()
+        .filter(|step| step["asked"].is_object() && (step["uncertain"] != true) == seen)
         .map(|step| json!({"to":step["effect"]["target"],"what":step["effect"]["details"],
-            "because_the_person_wrote":step["asked"]["words"],"uncertain":step["uncertain"] == true}))
+            "because_the_person_wrote":step["asked"]["words"]}))
         .collect()
 }
-fn with_sendings(receipt: String, sent: &Value) -> String {
-    match sent.as_array() {
-        Some(list) if !list.is_empty() => format!("{receipt}\n\nSent without another question: {sent}"),
-        _ => receipt,
+fn with_sendings(mut receipt: String, steps: &Value) -> String {
+    for (seen, line) in [(true, "Sent without another question"), (false, "Send was pressed, but the message was not seen to go out")] {
+        let list = without_card(steps, seen);
+        if !list.is_empty() {
+            receipt += &format!("\n\n{line}: {}", json!(list));
+        }
     }
+    receipt
 }
 
 // Facts only. How Rich tells the person is in his instructions.
@@ -302,12 +307,16 @@ mod tests {
 
     #[test]
     fn the_receipt_says_what_went_out_without_a_question_and_why() {
-        let steps = json!([{"did":"typed","text":"Hi"},
-            {"did":"sent","effect":{"target":"dana@acme.example","details":"The plan"},"asked":{"to":["Dana"],"words":"send Dana the plan"}}]);
-        let said = with_sendings("Done.".into(), &went_out(&steps));
-        assert!(said.starts_with("Done.") && said.contains("dana@acme.example") && said.contains("send Dana the plan"));
-        assert_eq!(with_sendings("Done.".into(), &went_out(&json!([{"did":"typed"}]))), "Done.");
-        assert_eq!(with_sendings("Done.".into(), &went_out(&Value::Null)), "Done.");
+        let sent = json!({"did":"sent","effect":{"target":"dana@acme.example","details":"The plan"},"asked":{"to":["Dana"],"words":"send Dana the plan"}});
+        let said = with_sendings("Done.".into(), &json!([{"did":"typed","text":"Hi"}, sent]));
+        assert!(said.starts_with("Done.\n\nSent without another question") && said.contains("dana@acme.example") && said.contains("send Dana the plan"));
+        assert!(!said.contains("not seen"));
+        let mut unclear = sent;
+        unclear["uncertain"] = json!(true);
+        let said = with_sendings("Done.".into(), &json!([unclear]));
+        assert!(said.contains("was not seen to go out") && !said.contains("Sent without"));
+        assert_eq!(with_sendings("Done.".into(), &json!([{"did":"typed"}])), "Done.");
+        assert_eq!(with_sendings("Done.".into(), &Value::Null), "Done.");
     }
 
     #[test]

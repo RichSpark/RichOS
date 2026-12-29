@@ -143,7 +143,7 @@ bool rv_resume(void *ctx, bool fromChat, bool contextOnly) {
     }
 }
 
-char *rv_computer(void *ctx, const char *input, RVLive live, void *caller) {
+char *rv_computer(void *ctx, const char *input, RVLive live, void *caller, bool (*still)(void *, uint64_t), void *list) {
     @autoreleasepool {
         if (@available(macOS 14.0,*)) {
             RVWork *job = (__bridge RVWork *)ctx;
@@ -152,9 +152,11 @@ char *rv_computer(void *ctx, const char *input, RVLive live, void *caller) {
             NSDictionary *request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if (![request isKindOfClass:NSDictionary.class]) return NULL;
             if (!job.computer && [request[@"action"] isEqual:@"begin"]) job.computer = [RVComputer new];
+            job.computer.stillAsked = ^BOOL(NSNumber *entry){ return still(list,entry.unsignedLongLongValue); };
             NSArray *result = [job.computer step:request panel:job.panel task:job.task current:^BOOL{
                 return !job.control.paused && live(caller);
             }];
+            job.computer.stillAsked = nil;
             if (!result || !live(caller)) return NULL;
             NSData *encoded = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
             NSString *answer = [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding];

@@ -180,6 +180,10 @@ static OSStatus fFront(const ProcessSerialNumber *number, OptionBits how) {
 // that waits for the capture check never comes in time.
 static dispatch_semaphore_t cardUp;
 static BOOL held, late, asked, down;
+// What the program does with Send: takes the message or keeps it open. What the person
+// asked for still stands, until they write something at the time of a hand.
+static BOOL refuses, ended, deaf, failing;
+static NSArray *written;
 static bool saves(const char *text) { return text!=NULL; }
 // A hand comes on the mouse just before this many more inputs. It changes what CHANGE does.
 static int handIn=-1;
@@ -208,6 +212,11 @@ static id fCapture(id f, CGRect r, BOOL w, CGFloat scale) {
 }
 
 static NSMutableArray *sent, *landed, *where, *codes;
+static Node *addressField(void) {
+    Node *field=node(@"AXTextField",CGRectMake(300,40,400,19),@{@"AXTitle":@"Address"},nil);
+    field.a[@"AXParent"]=node(@"AXToolbar",W,nil,@[field]);
+    return field;
+}
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wincomplete-implementation"
 @implementation RVControl
@@ -218,8 +227,11 @@ static NSMutableArray *sent, *landed, *where, *codes;
     if (t) [where addObject:((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"] ?: @""];
     if (t) [landed addObject:@[((Node *)theApp.a[@"AXFocusedUIElement"]).a[@"AXTitle"] ?: @"",t]];
     [codes addObject:@(c)];
+    // The shortcut leads to the address field, unless a question keeps the keyboard.
+    if (c==kVK_ANSI_L && !deaf) theApp.a[@"AXFocusedUIElement"]=addressField();
     // A box changes for the key alone, unless the page holds it.
     Node *at=theApp.a[@"AXFocusedUIElement"];
+    if (t && at.a[@"holds"]) at.a[@"AXValue"]=[at.a[@"AXValue"] ?: @"" stringByAppendingString:t];
     if (c==49 && !t && [at.a[@"AXRole"] isEqual:@"AXCheckBox"] && !at.a[@"held"]) at.a[@"AXValue"]=@(![at.a[@"AXValue"] intValue]);
     [sent addObject:t ?: c==36 ? (f&kCGEventFlagMaskShift ? @"<shift-return>" : @"<return>") : @"<key>"];
     return YES;
@@ -232,10 +244,12 @@ static NSMutableArray *sent, *landed, *where, *codes;
 - (BOOL)pressed { return down; }
 - (BOOL)pauseForApproval { return YES; }
 - (BOOL)pointer:(NSString *)a from:(CGPoint)f to:(CGPoint)t scroll:(int)d current:(BOOL (^)(void))cur {
-    (void)a; (void)f; (void)t; (void)d; (void)cur;
-    down=!handNow();
+    (void)a; (void)f; (void)t; (void)d;
+    down=!handNow() && cur();
     if (!down) return NO;
     clicks++;
+    if (!refuses) for (Node *field in written) field.a[@"AXValue"]=@"";
+    if (failing) openWindow(@"The message was not sent");
     return YES;
 }
 - (BOOL)beginComputer { return YES; }
@@ -299,6 +313,7 @@ static NSArray *go(RVComputer *c, NSDictionary *step) {
     panel.control=[RVControl new];
     panel.content=[RVCard new];
     panel.content.company=@"Acme";
+    if ([c respondsToSelector:NSSelectorFromString(@"setStillAsked:")]) [c setValue:^BOOL(NSNumber *entry){ (void)entry; return !ended; } forKey:@"stillAsked"];
     return [c step:step panel:panel task:@"A job" current:^BOOL{ return YES; }];
 }
 static RVComputer *make(NSString *bundle, NSString *name, id focus) {
@@ -333,9 +348,9 @@ static RVComputer *visit(NSString *bundle, NSString *name, NSArray *newIn) {
     running.active=NO;
     theApp.a[@"AXWindows"]=@[];
     openWindow(@"Diary");
-    Node *item=node(@"AXMenuItem",W,@{@"AXMenuItemCmdChar":@"N",@"AXMenuItemCmdModifiers":@0},nil);
+    Node *item=node(@"AXMenuItem",W,@{@"AXTitle":@"New Window",@"AXMenuItemCmdChar":@"N",@"AXMenuItemCmdModifiers":@0},nil);
     theApp.a[@"AXMenuBar"]=node(@"AXMenuBar",W,nil,@[node(@"AXMenuBarItem",W,nil,@[node(@"AXMenu",W,nil,@[item,
-        node(@"AXMenuItem",W,@{@"AXMenuItemCmdChar":@"N",@"AXMenuItemCmdModifiers":@1,@"opens":@"Private"},nil)])])]);
+        node(@"AXMenuItem",W,@{@"AXTitle":@"New Private Window",@"AXMenuItemCmdChar":@"N",@"AXMenuItemCmdModifiers":@1,@"opens":@"Private"},nil)])])]);
     raised=[NSMutableArray array];
     addresses=[NSMutableArray array];
     @try { [c setValue:[NSSet setWithArray:newIn] forKey:@"_newIn"]; } @catch (NSException *e) { (void)e; }
@@ -360,7 +375,9 @@ static void to(Node *window, NSString *to, NSString *cc) {
         [parts addObject:node(@"AXTextField",CGRectMake(80,y,400,19),@{@"AXTitle":line[0],@"AXValue":line[1]},nil)];
         y+=30;
     }
-    [parts addObject:node(@"AXTextArea",CGRectMake(20,160,400,200),@{@"AXTitle":@"Message",@"AXValue":@"For Dana Reed, dana@testco.example: the plan"},nil)];
+    Node *text=node(@"AXTextArea",CGRectMake(20,160,400,200),@{@"AXTitle":@"Message",@"AXValue":@"For Dana Reed, dana@testco.example: the plan"},nil);
+    written=@[text];
+    [parts addObject:text];
     [parts addObject:send];
     Node *form=node(@"AXGroup",CGRectMake(10,70,600,500),nil,parts);
     send.a[@"AXParent"]=form;
@@ -368,9 +385,17 @@ static void to(Node *window, NSString *to, NSString *cc) {
     window.a[@"AXChildren"]=@[form];
     under=send;
 }
+// As if the job had typed what stands there into an empty message.
+static void wrote(RVComputer *c) {
+    NSMapTable *all=[NSMapTable strongToStrongObjectsMapTable];
+    for (Node *field in written) [all setObject:field.a[@"AXValue"] forKey:field];
+    @try { [c setValue:all forKey:@"_wrote"]; } @catch (NSException *e) { (void)e; }
+}
 static RVComputer *draft(NSString *whom, NSString *cc) {
     RVComputer *c=make(@"com.apple.mail",@"Mail",nil);
     to(theApp.a[@"AXFocusedWindow"],whom,cc);
+    wrote(c);
+    refuses=ended=NO;
     return c;
 }
 static NSDictionary *sending(NSString *kind, NSString *target, NSArray *asked) {
@@ -611,19 +636,52 @@ int main(void) { @autoreleasepool {
         check(!where.count && !view[@"image"] && [view[@"next"] containsString:@"private"] && ![titles() containsObject:@"Untitled"],
               @"without a private window the job goes nowhere else");
     }
-    // The browser is closed: it starts without an ordinary window.
-    c=visit(chrome[0],chrome[1],@[]);
-    closed=running;
-    @try { [c setValue:[NSMutableSet setWithObject:running.bundleURL.URLByResolvingSymlinksInPath] forKey:@"_privateIn"];
-        [c setValue:[NSMutableArray array] forKey:@"_private"]; } @catch (NSException *e) { (void)e; }
+    // The browser is closed. What it brings back at its start is the person's, whatever
+    // it looks like, also when it begins with an empty field or an empty private window.
+    for (NSString *start in @[@"Mail to the bank",@"Start page",@"Private"]) for (NSNumber *private in @[@NO,@YES]) {
+        c=visit(safari[0],safari[1],@[]);
+        closed=running;
+        @try { if (private.boolValue) { [c setValue:[NSMutableSet setWithObject:running.bundleURL.URLByResolvingSymlinksInPath] forKey:@"_privateIn"];
+            [c setValue:[NSMutableArray array] forKey:@"_private"]; } } @catch (NSException *e) { (void)e; }
+        running=nil;
+        theApp.a[@"AXWindows"]=@[];
+        openWindow(start);
+        CGWindowID theirs=((Node *)theApp.a[@"AXFocusedWindow"]).number;
+        theApp.a[@"AXFocusedUIElement"]=node(@"AXTextArea",CGRectMake(300,120,400,19),@{@"AXTitle":@"Reply",@"AXValue":@""},nil);
+        view=seen(go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"}));
+        check(![view[@"image"] boolValue] || ((Node *)theApp.a[@"AXFocusedWindow"]).number!=theirs,@"no picture of what a browser starts with");
+        where=[NSMutableArray array];
+        go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.org/"});
+        check(where.count && [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:private.boolValue ? @"Private" : @"Untitled"]] &&
+              ((Node *)theApp.a[@"AXFocusedWindow"]).number!=theirs,[NSString stringWithFormat:@"a browser that starts with \"%@\"%@",start,private.boolValue ? @", private job" : @""]);
+    }
     running=nil;
-    theApp.a[@"AXWindows"]=@[];
-    [theApp.a removeObjectsForKeys:@[@"AXFocusedWindow",@"AXMainWindow"]];
+
+    // The command for a private window opens one that does not show itself to be private.
+    c=visit(safari[0],safari[1],@[]);
+    [[[[[theApp.a[@"AXMenuBar"] a][@"AXChildren"] firstObject] a][@"AXChildren"][0] a][@"AXChildren"][1] a][@"opens"]=@"Start page";
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"});
     where=[NSMutableArray array];
-    go(c,@{@"action":@"open",@"frame":@0,@"text":@"Google Chrome"});
+    view=seen(go(c,@{@"action":@"new_private_window",@"frame":[c valueForKey:@"_frame"]}));
     go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.org/"});
-    check(where.count && [[NSSet setWithArray:titles()] isEqual:[NSSet setWithObject:@"Private"]] && [titles() count]==1,
-          @"a closed browser starts with the private window alone");
+    check(!where.count && !view[@"image"],@"a private job goes on only in a window that shows itself to be private");
+    running=nil;
+
+    // A question of the page or the browser keeps the keyboard: it gets no address and no Return.
+    for (NSString *holder in @[@"AXDialog",@"AXWebArea"]) {
+        c=visit(@"com.apple.Safari",@"Safari",@[@"Safari"]);
+        go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"});
+        Node *question=node(@"AXTextField",CGRectMake(300,120,400,19),@{@"AXTitle":@"Your name"},nil);
+        question.a[@"AXParent"]=node(holder,W,nil,@[question]);
+        theApp.a[@"AXFocusedUIElement"]=question;
+        landed=[NSMutableArray array];
+        codes=[NSMutableArray array];
+        deaf=YES;
+        view=seen(go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.org/"}));
+        deaf=NO;
+        check(!landed.count && ![codes containsObject:@36],@"a question in the way is never answered with an address");
+    }
+    codes=nil;
     running=nil;
 
     // A shortcut presses the key it names, a new tab above all.
@@ -713,12 +771,18 @@ int main(void) { @autoreleasepool {
     for (NSArray *one in @[
         @[@YES,@"mail",dana,@[@"Dana"],dana,@"",@0],
         @[@YES,@"mail",dana,@[@"Dana Reed <dana@testco.example>"],dana,@"",@0],
-        @[@YES,@"mail",@"Dana Reed",@[@"Dana Reed <dana@testco.example>"],@"Dana Reed",@"",@0],
-        @[@YES,@"send",dana,@[@"Dana Reed"],dana,@"",@0],
+        @[@YES,@"mail",@"Dana Reed, dana@testco.example",@[@"Dana Reed <dana@testco.example>"],@"Dana Reed <dana@testco.example>",@"",@0],
+        // They gave an address. It has to be there to read.
+        @[@YES,@"mail",@"Dana Reed",@[@"Dana Reed <dana@testco.example>"],@"Dana Reed",@"",@1],
+        @[@YES,@"mail",@"Dana Reed",@[dana],@"Dana Reed",@"",@1],
+        // They gave a name. All of it has to be there and mean one of them only.
+        @[@YES,@"mail",dana,@[@"Dana Reed"],dana,@"",@1],
+        @[@YES,@"mail",@"Dana Reed, Dana Smith",@[@"Dana",@"Dana Reed"],@"Dana Reed, Dana Smith",@"",@1],
+        @[@YES,@"send",@"dana.reed@testco.example",@[@"Dana Reed"],@"dana.reed@testco.example",@"",@0],
         @[@YES,@"mail",@"Dana Reed",@[@"dana"],@"Dana Reed",@"",@0],
         @[@YES,@"mail",dana,@[dana],@"Dana Reed <dana@testco.example>",@"",@0],
         @[@YES,@"mail",all3,@[@"Dana",@"Kim",@"Omar"],all3,@"",@0],
-        @[@YES,@"mail",all3,@[@"Omar",dana,@"Kim Osei"],dana,@"Kim@testco.example; omar@testco.example",@0],
+        @[@YES,@"mail",all3,@[@"Omar",dana,@"Kim"],dana,@"Kim@testco.example; omar@testco.example",@0],
         // Not asked for, or allowed once only.
         @[@YES,@"mail",dana,@[],dana,@"",@1],
         @[@NO,@"mail",dana,@[@"Dana"],dana,@"",@1],
@@ -748,7 +812,8 @@ int main(void) { @autoreleasepool {
         go(c,sending(one[1],one[2],one[3]));
         check(cards==[one[6] intValue] && clicks==!cards,[[one componentsJoinedByString:@" | "] stringByAppendingFormat:@" (%d cards)",cards]);
         NSDictionary *last=[record(c)[@"steps"] lastObject];
-        if (!cards) check([last[@"effect"][@"target"] isEqual:one[2]] && [last[@"asked"][@"words"] isEqual:@"send it"],@"the record says to whom and on which words");
+        if (!cards) check([last[@"effect"][@"target"] isEqual:one[2]] && [last[@"asked"][@"words"] isEqual:@"send it"] && [last[@"did"] hasPrefix:@"sent"] && !last[@"uncertain"],
+            @"the record says to whom and on which words");
     }
 
     // Apple Mail shows each address as a block below the field, with a mark in its text
@@ -793,6 +858,7 @@ int main(void) { @autoreleasepool {
     go(c,list);
     check(!cards && clicks==1,@"the first of a list, named in their words");
     to(theApp.a[@"AXFocusedWindow"],kim,@"");
+    wrote(c);
     list[@"effects"]=@[three[1]];
     list[@"frame"]=[c valueForKey:@"_frame"];
     go(c,list);
@@ -801,6 +867,8 @@ int main(void) { @autoreleasepool {
     [c setValue:@YES forKey:@"_free"];
     cards=clicks=0;
     for (int i=0;i<2;i++) {
+        to(theApp.a[@"AXFocusedWindow"],dana,@"");
+        wrote(c);
         go(c,@{@"action":@"screenshot"});
         list=[sending(@"mail",dana,@[@"Dana"]) mutableCopy];
         list[@"frame"]=[c valueForKey:@"_frame"];
@@ -813,6 +881,7 @@ int main(void) { @autoreleasepool {
     cards=clicks=0;
     for (NSString *whom in @[dana,kim,kim]) {
         to(theApp.a[@"AXFocusedWindow"],whom,@"");
+        wrote(c);
         go(c,@{@"action":@"screenshot"});
         list=[sending(@"mail",whom,@[]) mutableCopy];
         list[@"asked"]=@[@{@"id":@1,@"to":@[@"Dana"],@"what":@"a",@"words":@"b"},@{@"id":@2,@"to":@[@"Kim"],@"what":@"a",@"words":@"b"}];
@@ -820,11 +889,76 @@ int main(void) { @autoreleasepool {
         go(c,list);
     }
     check(cards==1 && clicks==2,@"each entry once");
+
+    // Only a message the job wrote itself from an empty one. What stood there before, a
+    // text it only added to, an attachment or a picture has a card.
+    for (NSArray *one in @[@[@"",@"",@0],@[@"The payroll",@"",@1],@[@"",@"and more",@1],@[@"",@"plan.pdf",@1],@[@"",@"picture",@1]]) {
+        c=draft(dana,@"");
+        [c setValue:@YES forKey:@"_free"];
+        @try { [c setValue:nil forKey:@"_wrote"]; } @catch (NSException *e) { (void)e; }
+        Node *box=written[0], *form=((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXChildren"][0];
+        box.a[@"holds"]=@YES;
+        box.a[@"AXValue"]=one[0];
+        theApp.a[@"AXFocusedUIElement"]=box;
+        cards=clicks=0;
+        answer=-1;
+        go(c,@{@"action":@"screenshot"});
+        go(c,@{@"action":@"type",@"frame":[c valueForKey:@"_frame"],@"text":@"The boxes don't arrive before Friday."});
+        // A mail program writes its own quotes.
+        box.a[@"AXValue"]=[box.a[@"AXValue"] stringByReplacingOccurrencesOfString:@"'" withString:@"\u2019"];
+        if ([one[1] isEqual:@"and more"]) box.a[@"AXValue"]=[box.a[@"AXValue"] stringByAppendingString:one[1]];
+        if ([one[1] isEqual:@"plan.pdf"]) form.a[@"AXChildren"]=[form.a[@"AXChildren"] arrayByAddingObject:node(@"AXStaticText",CGRectMake(20,400,100,19),@{@"AXValue":@"plan.pdf (12 KB)"},nil)];
+        if ([one[1] isEqual:@"picture"]) box.a[@"AXChildren"]=@[node(@"AXImage",CGRectMake(20,200,100,100),nil,nil)];
+        go(c,@{@"action":@"screenshot"});
+        list=[sending(@"mail",dana,@[@"Dana"]) mutableCopy];
+        list[@"frame"]=[c valueForKey:@"_frame"];
+        go(c,list);
+        check(cards==[one[2] intValue] && clicks==!cards,[NSString stringWithFormat:@"what the job did not write: \"%@\" \"%@\" (%d cards)",one[0],one[1],cards]);
+    }
+    // A message of the person ends the list while the press waits for their hand.
+    c=draft(dana,@"");
+    [c setValue:@YES forKey:@"_free"];
+    go(c,@{@"action":@"screenshot"});
+    cards=clicks=0;
+    handIn=0;
+    change=^{ ended=YES; };
+    NSArray *late1=go(c,sending(@"mail",dana,@[@"Dana"]));
+    check(!cards && !clicks && [late1.firstObject[@"text"] length] && ![record(c)[@"steps"] count],@"a message of the person before the press keeps it back");
+    change=nil;
+    list=[sending(@"mail",dana,@[@"Dana"]) mutableCopy];
+    list[@"frame"]=[c valueForKey:@"_frame"];
+    go(c,list);
+    check(cards==1 && !clicks,@"after that the card comes");
+    // Sent is said only when it was seen.
+    c=draft(dana,@"");
+    [c setValue:@YES forKey:@"_free"];
+    go(c,@{@"action":@"screenshot"});
+    cards=clicks=0;
+    refuses=YES;
+    late1=go(c,sending(@"mail",dana,@[@"Dana"]));
+    NSDictionary *unclear=[record(c)[@"steps"] lastObject];
+    check(clicks==1 && [unclear[@"uncertain"] boolValue] && ![unclear[@"did"] hasPrefix:@"sent"] && [late1.firstObject[@"text"] containsString:@"not seen to go out"],
+          @"a message that stays open is not called sent");
+    refuses=NO;
+    // The fields are empty, then a window says why it did not go.
+    c=draft(dana,@"");
+    [c setValue:@YES forKey:@"_free"];
+    go(c,@{@"action":@"screenshot"});
+    failing=YES;
+    go(c,sending(@"mail",dana,@[@"Dana"]));
+    failing=NO;
+    check([[record(c)[@"steps"] lastObject][@"uncertain"] boolValue],@"a window that says it did not go is heard");
     under=nil;
+    written=nil;
     // The open conversation of a chat app, never a name in its list.
     for (NSArray *one in @[@[@"Dana Reed",@0],@[@"Dana Reed (DM) - Acme - Slack",@0],@[@"Kim Osei",@1],@[@"Dana Reed & Kim Osei",@1],@[@"Messages",@1]]) {
         c=make(@"com.apple.MobileSMS",@"Messages",node(@"AXStaticText",CGRectMake(20,120,200,19),@{@"AXValue":@"Dana Reed"},nil));
-        ((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"]=one[0];
+        Node *win=theApp.a[@"AXFocusedWindow"], *line=node(@"AXTextArea",CGRectMake(20,480,300,24),@{@"AXTitle":@"Message",@"AXValue":@"The boxes arrived"},nil);
+        win.a[@"AXTitle"]=one[0];
+        under=node(@"AXButton",CGRectMake(20,500,80,24),@{@"AXTitle":@"Send",@"AXParent":win},nil);
+        win.a[@"AXChildren"]=[win.a[@"AXChildren"] arrayByAddingObjectsFromArray:@[line,under]];
+        written=@[line];
+        wrote(c);
         [c setValue:@YES forKey:@"_free"];
         cards=clicks=0;
         go(c,@{@"action":@"screenshot"});
