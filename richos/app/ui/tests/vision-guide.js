@@ -83,7 +83,7 @@ function shownBy([id, [panel, selector]]) {
 }
 
 // A page of small print is sent with a question about two things in it and one that is not there.
-function sendMarked() {
+function sendMarked(steps) {
   const paper = document.createElement("canvas");
   paper.width = 1440;
   paper.height = 1000;
@@ -121,7 +121,7 @@ function sendMarked() {
   const items = [
     { ...base, id: "marked:asked", sequence: null, slot: "prompt", kind: "user_message", text: "Where does it say what happens if we pay late, where can I download it and is there a late fee?", attachments: [] },
     ...[...Object.keys(boxes), "Late fee"].map((line, i) => ({ ...base, id: "marked:" + i, sequence: i, slot: "stream", kind: "activity",
-      label: "", state: "completed", showControl: { id: "capture", panel: "capture", selector: "", line } })),
+      label: "", state: "completed", showControl: { id: "capture", panel: "capture", selector: "", line, ...(steps ? { steps } : {}) } })),
     { ...base, id: "marked:answer", sequence: 5, slot: "stream", kind: "rich_message", closed: true,
       text: "Both are on the page you sent.\n\n- **Late payment:** in the middle of the page. A bill paid late carries interest at 1.5% a month on the sum.\n- **Download:** the second item in the row below it." },
     { ...base, id: "marked:done", sequence: null, slot: "terminal", kind: "work_duration", state: "completed", startedAt: Date.now() - 9000, activeMs: 9000 }
@@ -422,6 +422,7 @@ async function main() {
       assert.ok(seen.frames[0].eyeFree && seen.frames[0].eyeJoined, JSON.stringify(seen.frames[0]));
       assert.ok(seen.words >= 0, "the answer starts " + -seen.words + " pixels above the view");
       assert.match(seen.said, /Late fee/);
+      assert.doesNotMatch(seen.said, /next step|other app/, "a document is no way through another app");
       // Another row in the same answer rebuilds its lane. The marks stay the same nodes, in place.
       assert.ok(await page.evaluate(async () => {
         const before = document.querySelector(".vision-copy"), at = before.getBoundingClientRect().top;
@@ -441,6 +442,14 @@ async function main() {
       assert.ok(Math.abs(whole - 1440 / 1000) < .02);
       await page.click("dialog.vision-preview button");
       assert.equal(await page.evaluate(() => document.querySelector("dialog.vision-preview")), null);
+      // The same picture as one step of several in another app.
+      await page.reload();
+      await page.waitForSelector("#set-btn");
+      await leaveHome(page);
+      await page.waitForFunction(() => timelineModel.threadId);
+      await page.evaluate(sendMarked, true);
+      await page.waitForSelector(".vision-copy");
+      assert.match(await page.evaluate(() => document.querySelector(".vision-copy").textContent), /other app.*Capture the next step/s);
       await page.close();
     });
   }

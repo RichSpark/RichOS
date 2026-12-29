@@ -524,6 +524,8 @@
     const heading = node(section, "", "figcaption", "On this capture · " +
       new Date(user.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
     for (const line of lines) mark(section, line, user, heading);
+    // Only someone being taken through steps in another app needs the next picture.
+    if (!marks.some(m => m.steps)) return;
     const note = node(section, "", "p", "On the picture you sent. I can’t see changes in the other app.");
     const next = node(section, "vision-show", "button", "Capture the next step…");
     next.type = "button";

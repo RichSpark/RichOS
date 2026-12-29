@@ -15,6 +15,9 @@ pub struct Target {
     pub selector: String,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub line: Option<String>,
+    // Rich is guiding the person through steps in another app, one capture at a time.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub steps: bool,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub form: Option<crate::vision::form::Form>,
 }
@@ -68,14 +71,19 @@ pub(crate) fn mark_tool() -> Value {
         "name":MARK,
         "description":"Use request=true to offer a RichGlance capture button. Otherwise use line to point at an exact visible phrase in the one screenshot attached to this request. Call once for each thing the person asked about. A request only. The Mac independently checks the sent copy and can decline. Never say you marked or pointed at anything. Give the location in words. If unreadable, skip this tool. No screen access, input, opening or editing.",
         "inputSchema":{"type":"object","additionalProperties":false,"oneOf":[{"required":["line"]},{"required":["request"]}],
-            "properties":{"request":{"type":"boolean","const":true},"line":{"type":"string","minLength":2,"maxLength":160}}},
+            "properties":{"request":{"type":"boolean","const":true},"line":{"type":"string","minLength":2,"maxLength":160},
+                "steps":{"type":"boolean","description":"With line. True only while guiding the person through steps in another app, where they need a new capture after this one. Never for a document or a question answered by this picture."}}},
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
     })
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Mark { line: String }
+struct Mark {
+    line: String,
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    steps: bool,
+}
 
 pub(crate) fn mark(arguments: Value) -> Result<Value,String> {
     if arguments == json!({"request":true}) {return Ok(arguments)}
@@ -89,15 +97,15 @@ pub(crate) fn mark(arguments: Value) -> Result<Value,String> {
 pub(crate) fn mark_target(payload:&Value)->Option<Target>{
     let m=mark(serde_json::from_str(result_text(payload)?).ok()?).ok()?;
     if m["request"]==true {
-        return Some(Target{id:"request-capture".into(),panel:"request".into(),selector:String::new(),line:None,form:None});
+        return Some(Target{id:"request-capture".into(),panel:"request".into(),selector:String::new(),line:None,steps:false,form:None});
     }
     Some(Target{id:"capture".into(),panel:"capture".into(),selector:String::new(),
-        form:None, line:Some(m["line"].as_str()?.to_owned())})
+        form:None, line:Some(m["line"].as_str()?.to_owned()), steps:m["steps"]==true})
 }
 
 pub(crate) fn form_target(payload:&Value)->Option<Target>{
     let form=crate::vision::form::proposal(serde_json::from_str(result_text(payload)?).ok()?)?;
-    Some(Target{id:"review-form".into(),panel:"form".into(),selector:String::new(),line:None,form:Some(form)})
+    Some(Target{id:"review-form".into(),panel:"form".into(),selector:String::new(),line:None,steps:false,form:Some(form)})
 }
 
 pub(crate) fn target(payload: &Value) -> Option<Target> {
@@ -129,7 +137,7 @@ pub(crate) fn location(id: &str) -> Option<&'static str> {
 
 pub(crate) fn lookup(id: &str) -> Option<Target> {
     if id == "select-chart" {
-        return Some(Target { id:id.into(), panel:"chart".into(), selector:String::new(), line:None, form:None });
+        return Some(Target { id:id.into(), panel:"chart".into(), selector:String::new(), line:None, steps:false, form:None });
     }
     let id = id.to_owned();
     let [panel, selector, _] = controls().get(&id)?.clone();
@@ -138,6 +146,7 @@ pub(crate) fn lookup(id: &str) -> Option<Target> {
         panel,
         selector,
         line: None,
+        steps: false,
         form: None,
     })
 }
@@ -177,7 +186,7 @@ mod mark_tests {
         let request=mark(json!({"request":true})).unwrap();
         let payload=json!({"block":{"type":"tool_result","content":request.to_string()}});
         assert_eq!(mark_target(&payload).unwrap().panel,"request");
-        for body in [json!({"request":false}),json!({"request":true,"line":"Terms"}),json!({"line":"Terms","click":true}),json!({"selector":"#password"}),
+        for body in [json!({"request":false}),json!({"request":true,"line":"Terms"}),json!({"line":"Terms","click":true}),json!({"request":true,"steps":true}),json!({"selector":"#password"}),
             json!({"line":"Terms\nPay"}),json!({"line":""}),json!({"line":" ".repeat(200)})] {
             assert!(mark(body).is_err());
         }
@@ -186,6 +195,10 @@ mod mark_tests {
         let answer=mark_target(&frame).unwrap();
         assert_eq!(answer.line.as_deref(),Some("Payment terms"));
         assert!(answer.selector.is_empty());
+        assert!(!answer.steps && serde_json::to_value(&answer).unwrap().get("steps").is_none());
+        let guided=mark(json!({"line":"Payment terms","steps":true})).unwrap();
+        let guided=mark_target(&json!({"block":{"type":"tool_result","content":guided.to_string()}})).unwrap();
+        assert!(guided.steps);
         assert!(target(&frame).is_none());
     }
 }
