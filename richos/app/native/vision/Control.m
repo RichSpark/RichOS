@@ -530,7 +530,8 @@ static CGEventRef intercept(CGEventTapProxy proxy, CGEventType type, CGEventRef 
         point=next;
         usleep(18000);
     }
-    CGEventSetLocation(up,point);
+    // Where the person's hand has it by now, so that letting go moves nothing.
+    CGEventSetLocation(up,drag && self.handed ? cursorNow(point) : point);
     [self postPointer:up];
     // A click is done with its press. A drag a hand came into was let go on the way.
     return CGPointEqualToPoint(point,end) && self.live && !(drag && self.handed);

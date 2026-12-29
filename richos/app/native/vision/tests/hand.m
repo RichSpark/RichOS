@@ -33,6 +33,7 @@ static RVControl *c;
 static int presses, atPress;
 static BOOL handComes;
 static int released, pulled, handComesAt=-1;
+static CGPoint letGo;
 static void person(CGEventType type, CGFloat x, CGFloat y) {
     cursor=CGPointMake(x,y);
     CGEventRef e=type==kCGEventKeyDown ? CGEventCreateKeyboardEvent(NULL,0,true) :
@@ -52,7 +53,7 @@ static void fPost(CGEventTapLocation at, CGEventRef event) {
         if (type==kCGEventLeftMouseDown && handComes) { handComes=NO; person(kCGEventMouseMoved,300,300); }
         if (intercept(NULL,type,event,(__bridge void *)c)) {
             if (type==kCGEventMouseMoved || type==kCGEventLeftMouseDragged) cursor=CGEventGetLocation(event);
-            if (type==kCGEventLeftMouseUp) released++;
+            if (type==kCGEventLeftMouseUp) { released++; letGo=CGEventGetLocation(event); }
             if (type==kCGEventLeftMouseDragged && ++pulled==handComesAt) { handComesAt=-1; person(kCGEventLeftMouseDragged,cursor.x+90,cursor.y+60); }
             if (type==kCGEventLeftMouseDown) { presses++; atPress=c.now; }
         }
@@ -191,7 +192,7 @@ int main(void) { @autoreleasepool {
         done=YES;
     });
     pass(1);
-    check(done && !sent && c.pressed && released==1 && pulled<=4,"a drag is let go at the hand and does not pull against it");
+    check(done && !sent && c.pressed && released==1 && pulled<=4 && hypot(letGo.x-cursor.x,letGo.y-cursor.y)<1,"a drag is let go where the hand is and does not pull against it");
 
     // Allowed on a card: he begins when the mouse is still. Allowed before: at once.
     begin();

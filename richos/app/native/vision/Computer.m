@@ -1,26 +1,12 @@
 #import "Computer.h"
 #import "Allow.h"
+#import "Recipients.h"
+#import "Ax.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <unistd.h>
 
 // Only the approved foreground window is sampled. No desktop, clipboard,
 // browser debugging port, provider credential or second model connection.
-static id attr(id item, CFStringRef key) {
-    CFTypeRef value = NULL;
-    if (!item || AXUIElementCopyAttributeValue((__bridge AXUIElementRef)item,key,&value)) return nil;
-    return CFBridgingRelease(value);
-}
-
-static CGRect frameOf(id item) {
-    id p = attr(item,kAXPositionAttribute), s = attr(item,kAXSizeAttribute);
-    CGRect box = CGRectZero;
-    if (p && s && CFGetTypeID((__bridge CFTypeRef)p)==AXValueGetTypeID() &&
-        CFGetTypeID((__bridge CFTypeRef)s)==AXValueGetTypeID() &&
-        AXValueGetValue((__bridge AXValueRef)p,kAXValueCGPointType,&box.origin) &&
-        AXValueGetValue((__bridge AXValueRef)s,kAXValueCGSizeType,&box.size)) return box;
-    return CGRectZero;
-}
-
 static BOOL secure(id item) {
     return [attr(item,kAXSubroleAttribute) isEqual:@"AXSecureTextField"] ||
         [attr(item,CFSTR("AXProtectedContent")) boolValue];
@@ -30,15 +16,6 @@ static id activeWindow(id app) {
     id window=attr(app,kAXFocusedWindowAttribute);
     if (window && !CGRectIsEmpty(frameOf(window)) && ![attr(window,kAXRoleAttribute) isEqual:@"AXMenu"]) return window;
     return attr(app,kAXMainWindowAttribute);
-}
-
-// What a person calls a control. A page often names a field by another element.
-static NSString *nameOf(id item) {
-    BOOL label=[attr(item,kAXRoleAttribute) isEqual:@"AXStaticText"];
-    for (id text in @[(label ? attr(item,kAXValueAttribute) : nil) ?: @"",attr(item,kAXTitleAttribute) ?: @"",attr(attr(item,kAXTitleUIElementAttribute),kAXValueAttribute) ?: @"",
-                      attr(item,kAXDescriptionAttribute) ?: @"",attr(item,kAXPlaceholderValueAttribute) ?: @""])
-        if ([text isKindOfClass:NSString.class] && [text length]) return [text substringToIndex:MIN((NSUInteger)120,[text length])];
-    return @"";
 }
 
 static NSArray *windowsOf(id app) {
@@ -157,10 +134,17 @@ static BOOL prohibited(NSString *bundle) {
 }
 
 // Inspect visible labels only. The screenshot remains authoritative when controls are absent.
-static NSArray *labels(id root, CGRect region, double scale) {
+// WHOLE says whether SECONDS were enough. What was read until then is always the
+// same first part.
+static NSArray *labels(id root, CGRect region, double scale, double seconds, BOOL *whole) {
     NSMutableArray *stack = [NSMutableArray arrayWithObject:root], *out = [NSMutableArray array];
-    double until = NSProcessInfo.processInfo.systemUptime + .25;
-    for (int i=0; stack.count && i<500 && out.count<64 && NSProcessInfo.processInfo.systemUptime<until; i++) {
+    double until = NSProcessInfo.processInfo.systemUptime + seconds;
+    if (whole) *whole = YES;
+    for (int i=0; stack.count && i<500 && out.count<64; i++) {
+        if (NSProcessInfo.processInfo.systemUptime >= until) {
+            if (whole) *whole = NO;
+            break;
+        }
         id el = stack.lastObject;
         [stack removeLastObject];
         NSString *role = attr(el,kAXRoleAttribute);
@@ -190,13 +174,7 @@ static NSArray *labels(id root, CGRect region, double scale) {
 // A committed address can be a link, button or static label. Search
 // independently of the short hint list. Exclude unrelated inbox rows
 // and dialogs. Require the same visible element after the decision.
-static BOOL names(id item, NSString *target, BOOL within) {
-    for (id text in @[attr(item,kAXValueAttribute) ?: @"",attr(item,kAXTitleAttribute) ?: @"",attr(item,kAXDescriptionAttribute) ?: @""])
-        if ([text isEqual:target] || (within && [text isKindOfClass:NSString.class] && [text localizedCaseInsensitiveContainsString:target])) return YES;
-    return NO;
-}
-
-static id destination(id window, CGRect region, NSString *target, CGPoint point, BOOL mail, BOOL within) {
+static id destination(id window, CGRect region, NSString *target, CGPoint point, BOOL mail) {
     NSMutableArray *stack=[NSMutableArray arrayWithObject:window];
     double end=NSProcessInfo.processInfo.systemUptime+1.;
     for (int i=0;stack.count && i<1500 && NSProcessInfo.processInfo.systemUptime<end;i++) {
@@ -211,7 +189,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             if (!CGRectContainsPoint(frame,point) &&
                 ([role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"] ||
                  (mail && [role isEqual:@"AXRow"]))) continue;
-            if (CGRectContainsRect(region,frame) && names(item,target,within)) return item;
+            if (CGRectContainsRect(region,frame) &&
+                ([target isEqual:attr(item,kAXValueAttribute)] ||
+                 [target isEqual:attr(item,kAXTitleAttribute)] ||
+                 [target isEqual:attr(item,kAXDescriptionAttribute)])) return item;
         }
         for (id child in attr(item,kAXChildrenAttribute)) {
             if (stack.count>=1500) break;
@@ -245,6 +226,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSInteger _copied;
     NSMutableArray<NSDictionary *> *_remaining;
     NSArray *_controls;
+    BOOL _allControls;
     pid_t _effectApp;
     NSString *_recipientRole;
     CGRect _recipientArea;
@@ -252,6 +234,9 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSBitmapImageRep *_image;
     BOOL _covered, _protected;
     NSString *_unavailable, *_refusal, *_hit;
+    id _hitItem;
+    // The entries of the person's list that are used up, and the one this press uses.
+    NSMutableSet<NSNumber *> *_used;
     NSMutableArray<NSMutableDictionary *> *_record;
     BOOL _dropped;
     // Allowed for a time or always when the job began. It stays so to its end.
@@ -357,6 +342,20 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return YES;
 }
 
+// The entry of what the person asked to be sent that this message is: it goes to
+// exactly those and nobody has got it yet. nil when a card has to ask, also when
+// nobody can read to whom it goes. The list came with the job from Rich.
+- (NSDictionary *)askedFor:(NSDictionary *)step {
+    if (!_free || ![@[@"mail",@"send"] containsObject:step[@"kind"]] || ![step[@"asked"] isKindOfClass:NSArray.class]) return nil;
+    NSArray *to=nil;
+    for (NSDictionary *one in step[@"asked"]) {
+        if (!one[@"id"] || [_used containsObject:one[@"id"]]) continue;
+        if (!to) to=chatApp(_owner.bundleIdentifier) ? rvConversation(attr(_window,kAXTitleAttribute)) : rvRecipients(_window,_hitItem);
+        if (rvExactly(to,[step[@"effects"] firstObject][@"target"],one[@"to"])) return one;
+    }
+    return nil;
+}
+
 // Approve an explicit ordered list once. Each verified target consumes
 // the next item before dispatch. A change cannot spend a different item.
 - (BOOL)confirm:(NSArray<NSDictionary *> *)effects kind:(NSString *)kind
@@ -454,8 +453,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (app.hidden) [self setAside:app except:window];
     if ([attr(window,kAXMinimizedAttribute) boolValue])
         AXUIElementSetAttributeValue((__bridge AXUIElementRef)window,kAXMinimizedAttribute,kCFBooleanFalse);
+    if (![_control ready:current]) return NO;
     AXUIElementPerformAction((__bridge AXUIElementRef)window,kAXRaiseAction);
     AXUIElementSetAttributeValue((__bridge AXUIElementRef)window,kAXMainAttribute,kCFBooleanTrue);
+    if (![_control ready:current]) return NO;
     frontWindowOnly(app);
     double start=NSProcessInfo.processInfo.systemUptime;
     while (current() && !app.terminated && NSProcessInfo.processInfo.systemUptime-start<8) {
@@ -520,7 +521,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         id window=activeWindow(element);
         if (window && ![listed containsObject:window] && [self owns:window of:app]) {
             // More of the person's can have come into sight beside it.
-            if (hidden) [self setAside:app except:window];
+            if (hidden && [_control ready:current]) [self setAside:app except:window];
             return window;
         }
         usleep(50000);
@@ -590,8 +591,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     while (current() && !launched.terminated) {
         if ((cold ? launched.finishedLaunching : launched.active) && activeWindow(targetApp)) return launched;
         // Some show a window only once they are in front.
-        if (cold && launched.finishedLaunching && !launched.active && NSProcessInfo.processInfo.systemUptime-start>5)
-            frontWindowOnly(launched);
+        if (cold && launched.finishedLaunching && !launched.active && NSProcessInfo.processInfo.systemUptime-start>5 &&
+            [_control ready:current]) frontWindowOnly(launched);
         if (NSProcessInfo.processInfo.systemUptime-start>(!cold && launched.finishedLaunching ? 2. : 30.)) break;
         usleep(100000);
     }
@@ -627,6 +628,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     BOOL fresh=page || [_newIn containsObject:target];
     if (running.hidden && !fresh && !windowsOf([self elementFor:running]).count) {
         // Its titles are needed to name one. Nothing is pictured.
+        if (![_control ready:current]) return NO;
         [running unhide];
         for (int n=0;n<10 && current();n++) usleep(50000);
     }
@@ -737,7 +739,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (CGRectIsEmpty(_region) || _region.size.width>8192 || _region.size.height>8192) return nil;
     double width=_region.size.width,height=_region.size.height;
     _scale=MIN(1.,MIN(1568./MAX(width,height),sqrt(1150000./(width*height))));
-    NSArray *controls=labels(_window,_region,_scale);
+    BOOL whole=NO;
+    NSArray *controls=labels(_window,_region,_scale,.25,&whole);
     if (!current()) return nil;
     if (!controls) return @[@{@"sign_in":@YES}];
     NSBitmapImageRep *image=[self capture];
@@ -758,6 +761,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (!jpeg || jpeg.length>2500000 || !current() || ![self sameWindow]) return nil;
     _image=image;
     _controls=controls;
+    _allControls=whole;
     // Include the current public path when exposed, never the query,
     // fragment or credentials. Do not gate a menu or tab on its presence.
     id document=_web ? attr(_window,kAXDocumentAttribute) : nil;
@@ -813,6 +817,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     error=AXUIElementGetPid(hit,&pid);
     id target=CFBridgingRelease(hit);
     _hit=nameOf(target);
+    _hitItem=target;
     if (!error && pid==getpid()) _covered=YES;
     if (error || pid!=_owner.processIdentifier) return NO;
     *result=p;
@@ -1095,7 +1100,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             } else {
                 NSBitmapImageRep *fresh=[self capture];
                 CGPoint point=CGPointZero, start=CGPointZero;
-                BOOL unasked=NO;
+                NSDictionary *unasked=nil;
                 NSArray *same=nil;
                 id addressed=nil;
                 NSString *whom=nil;
@@ -1104,9 +1109,12 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                     (step[@"start_coordinate"] && ![self point:step[@"start_coordinate"] image:fresh result:&start]))
                     return [self changed:current];
                 if ([action isEqual:@"confirm_click"]) {
-                    NSArray *before=labels(_window,_region,_scale);
+                    // On a busy Mac the look can have been cut short. Then its part has to
+                    // be the same. What is compared from here on is read to the end.
+                    NSArray *before=labels(_window,_region,_scale,3,NULL);
                     NSArray *effects=step[@"effects"];
-                    if (!before || !effects.count || ![before isEqual:_controls]) return [self changed:current];
+                    NSArray *part=!_allControls && before.count>_controls.count ? [before subarrayWithRange:NSMakeRange(0,_controls.count)] : before;
+                    if (!before || !effects.count || ![part isEqual:_controls]) return [self changed:current];
                     // For a batch, later drafts will not have a new preview.
                     // Match a visible destination, never just a Send button or a
                     // claim from the model. A missing destination stops the batch.
@@ -1117,8 +1125,13 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                     mail=[step[@"kind"] isEqual:@"mail"];
                     id field=nil;
                     NSString *target=effects.firstObject[@"target"];
-                    if (effects.count>1 || _remaining.count) {
-                        field=destination(_window,_region,target,point,mail,NO);
+                    // Allowed for a time or always, a message goes without a card when the
+                    // person asked for it. Each is held against their list by itself and
+                    // allows nothing for the next.
+                    BOOL listed=_remaining.count && [_remaining isEqual:effects];
+                    unasked=listed ? nil : [self askedFor:step];
+                    if (!unasked && (effects.count>1 || _remaining.count)) {
+                        field=destination(_window,_region,target,point,mail);
                         // Later drafts get no preview. A matching address
                         // in another pane cannot stand in for the recipient.
                         if (mail && field) {
@@ -1135,26 +1148,22 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                             return [self refused:@"No click. Show the destination. Use its exact visible address, name or item label for a new review. Never repeat a sent item." current:current];
                         }
                     }
-                    // Allowed for a time or always, a sending the person's own words
-                    // asked for needs no card, if whom it goes to is there to see.
-                    // Never paying, deleting or anything else that is for good.
-                    unasked=_free && [step[@"told"] isEqual:@YES] && [@[@"mail",@"send"] containsObject:step[@"kind"]] &&
-                        (field || destination(_window,_region,target,point,mail,YES));
-                    if (!_remaining.count) {
-                        if (!unasked && ![self confirm:effects kind:step[@"kind"] panel:panel current:current])
+                    if (!unasked && !_remaining.count) {
+                        if (![self confirm:effects kind:step[@"kind"] panel:panel current:current])
                             return [self declined:panel current:current];
                         _kind=step[@"kind"];
                         _effectApp=_owner.processIdentifier;
                         _remaining=effects.mutableCopy;
                     }
-                    if (_effectApp!=_owner.processIdentifier || ![_kind isEqual:step[@"kind"]] || ![_remaining isEqual:effects]) {
+                    if (unasked) _remaining=nil;
+                    else if (_effectApp!=_owner.processIdentifier || ![_kind isEqual:step[@"kind"]] || ![_remaining isEqual:effects]) {
                         _remaining=nil;
                         return [self refused:@"No click. The approved list changed. Verify the remaining items before a new review." current:current];
                     }
                     same=before;
                     addressed=field;
                     whom=target;
-                    [_remaining removeObjectAtIndex:0];
+                    if (!unasked) [_remaining removeObjectAtIndex:0];
                     action=@"left_click";
                 }
                 int dy=55*[step[@"scroll_amount"] intValue]*([step[@"scroll_direction"] isEqual:@"down"] ? -1 : 1);
@@ -1163,8 +1172,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                 NSMutableDictionary *entry=nil;
                 if (![@[@"mouse_move",@"scroll"] containsObject:action]) {
                     BOOL approved=[step[@"action"] isEqual:@"confirm_click"];
-                    entry=[self did:unasked ? @"sent without asking, as the person's own words said" : approved ? @"clicked after the second approval" : action to:_hit];
+                    entry=[self did:unasked ? @"sent without another question, as the person asked" : approved ? @"clicked after the second approval" : action to:_hit];
                     if (approved) entry[@"effect"]=[step[@"effects"] firstObject];
+                    // On which words of theirs, for the report.
+                    if (unasked) entry[@"asked"]=unasked;
                 }
                 // What the person approved or asked for is sent once everything is still
                 // as it was, looked at after each wait: the press on the card is a hand
@@ -1173,19 +1184,24 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                     if (same) {
                         if (![_control ready:current]) return nil;
                         [_control look];
-                        if (![self sameWindow] || ![same isEqual:labels(_window,_region,_scale)] ||
-                            (addressed && ![addressed isEqual:destination(_window,_region,whom,point,mail,NO)]) ||
-                            ![self point:step[@"coordinate"] image:[self capture] result:&point]) {
+                        if (![self sameWindow] || ![same isEqual:labels(_window,_region,_scale,3,NULL)] ||
+                            (addressed && ![addressed isEqual:destination(_window,_region,whom,point,mail)]) ||
+                            ![self point:step[@"coordinate"] image:[self capture] result:&point] ||
+                            (unasked && ![[self askedFor:step][@"id"] isEqual:unasked[@"id"]])) {
                             [_record removeObjectIdenticalTo:entry];
                             _image=nil;
                             _remaining=nil;
-                            return [self refused:@"The view changed during approval. Nothing clicked. Report the change." current:current];
+                            return [self refused:unasked ? @"The view changed. Nothing clicked. Check whom the message goes to in this fresh view, then go on." : @"The view changed during approval. Nothing clicked. Report the change." current:current];
                         }
                     }
                     ok=[_control pointer:action from:start to:point scroll:dy current:^BOOL{
                         return current() && self->_owner.active;
                     }];
                 } while (same && !ok && !_control.pressed && _control.handed);
+                if (unasked && _control.pressed) {
+                    if (!_used) _used=[NSMutableSet set];
+                    [_used addObject:unasked[@"id"]];
+                }
                 if (!ok && _control.handed && !same) {
                     if (_control.pressed) entry[@"uncertain"]=@YES;
                     else [_record removeObjectIdenticalTo:entry];

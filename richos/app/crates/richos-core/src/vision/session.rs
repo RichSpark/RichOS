@@ -95,7 +95,7 @@ pub(crate) fn run(
     name: &str,
     mut args: Value,
 ) -> Result<Value, String> {
-    if matches!(name, "resume" | "answer") {
+    if matches!(name, "resume" | "answer" | "sendings") {
         return computer_call(endpoint, "", name, args);
     }
     if name == "stop" {
@@ -174,7 +174,20 @@ pub(crate) fn run(
             .unwrap_or(Value::Null);
         let status = computer_call(&endpoint, &job, "finish", json!({"stats":stats}));
         let message = match (status, result) {
-            (Ok(_), Ok((receipt, _))) => receipt,
+            (Ok(_), Ok((receipt, _))) => {
+                let mut sent = Value::Null;
+                for _ in 0..20 {
+                    match computer_call(&endpoint, &job, "job_state", json!({})) {
+                        Ok(state) if state[0]["active"] != true => {
+                            sent = went_out(&state[0]["seen"]["steps"]);
+                            break;
+                        }
+                        Ok(_) => std::thread::sleep(Duration::from_millis(100)),
+                        Err(_) => break,
+                    }
+                }
+                with_sendings(receipt, &sent)
+            }
             (_, result) => {
                 // The record is whole once the Mac has let go of the job.
                 let mut record = Value::Null;
@@ -225,6 +238,20 @@ fn until_asked(
     }
 }
 
+// What went out without another question, to whom and on which words of the person.
+fn went_out(steps: &Value) -> Value {
+    steps.as_array().into_iter().flatten().filter(|step| step["asked"].is_object())
+        .map(|step| json!({"to":step["effect"]["target"],"what":step["effect"]["details"],
+            "because_the_person_wrote":step["asked"]["words"],"uncertain":step["uncertain"] == true}))
+        .collect()
+}
+fn with_sendings(receipt: String, sent: &Value) -> String {
+    match sent.as_array() {
+        Some(list) if !list.is_empty() => format!("{receipt}\n\nSent without another question: {sent}"),
+        _ => receipt,
+    }
+}
+
 // Facts only. How Rich tells the person is in his instructions.
 fn ended_early(record: &Value) -> String {
     let person = record["stopped_by_person"] == true;
@@ -269,6 +296,16 @@ mod tests {
             assert_eq!(lost["ended_by"], "unknown");
             assert_eq!(lost["every_step_listed"], false);
         }
+    }
+
+    #[test]
+    fn the_receipt_says_what_went_out_without_a_question_and_why() {
+        let steps = json!([{"did":"typed","text":"Hi"},
+            {"did":"sent","effect":{"target":"dana@acme.example","details":"The plan"},"asked":{"to":["Dana"],"words":"send Dana the plan"}}]);
+        let said = with_sendings("Done.".into(), &went_out(&steps));
+        assert!(said.starts_with("Done.") && said.contains("dana@acme.example") && said.contains("send Dana the plan"));
+        assert_eq!(with_sendings("Done.".into(), &went_out(&json!([{"did":"typed"}]))), "Done.");
+        assert_eq!(with_sendings("Done.".into(), &went_out(&Value::Null)), "Done.");
     }
 
     #[test]

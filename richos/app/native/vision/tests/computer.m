@@ -24,7 +24,7 @@ static Node *node(NSString *role, CGRect r, NSDictionary *more, NSArray *kids) {
     return n;
 }
 static Node *theApp, *afterTab, *coming;
-static int switched, reads, looks, silent;
+static int switched, reads, looks, silent, busy;
 static AXError fSet(AXUIElementRef e, CFStringRef k, CFTypeRef v) {
     if ([(__bridge NSString *)k isEqual:@"AXEnhancedUserInterface"]) switched++;
     if ([(__bridge NSString *)k isEqual:@"AXMinimized"]) ((__bridge Node *)(void *)e).a[@"AXMinimized"]=(__bridge id)v;
@@ -40,6 +40,7 @@ static AXError fCopy(AXUIElementRef e, CFStringRef k, CFTypeRef *out) {
         theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=coming;
         coming=nil;
     }
+    if (busy) usleep((useconds_t)busy);
     // An app that was out of sight for long lets the first questions run out.
     if (silent && [(__bridge NSString *)k isEqual:@"AXMenuBar"] && silent--) return kAXErrorCannotComplete;
     id v=((__bridge Node *)(void *)e).a[(__bridge NSString *)k];
@@ -63,6 +64,10 @@ static AXError fTime(AXUIElementRef e, float t) { (void)e; (void)t; return kAXEr
 + (instancetype)runningApplicationWithProcessIdentifier:(pid_t)p;
 @end
 static void reveal(void);
+static int cards, clicks, begun, waits, hands, looked;
+// An app that shows its window only once it is brought forward.
+static BOOL shy;
+static int startedAt, forwardAt;
 static FApp *front, *running, *closed;
 @implementation FApp
 - (BOOL)finishedLaunching { return YES; }
@@ -117,6 +122,8 @@ static OSStatus fProcess(pid_t pid, ProcessSerialNumber *number) { (void)pid; *n
 static OSStatus fFront(const ProcessSerialNumber *number, OptionBits how) {
     (void)number;
     [running activateWithOptions:how==kSetFrontProcessFrontWindowOnly ? 0 : 1];
+    forwardAt=waits;
+    if (shy) { shy=NO; openWindow(@"Untitled"); }
     return noErr;
 }
 @interface FWorkspace : NSObject
@@ -136,6 +143,7 @@ static OSStatus fFront(const ProcessSerialNumber *number, OptionBits how) {
     // As Launch Services does it: the app comes forward with all it has. One
     // that was closed comes with what the person had open last.
     if (!running) running=closed;
+    if (shy) { startedAt=waits; c(running,nil); return; }
     [raised addObject:@"everything"];
     front=running; running.active=YES; running.hidden=NO;
     c(running,nil);
@@ -168,8 +176,8 @@ static OSStatus fFront(const ProcessSerialNumber *number, OptionBits how) {
 // macOS answers nothing about the screen until the card is up, so a card
 // that waits for the capture check never comes in time.
 static dispatch_semaphore_t cardUp;
-static BOOL held, late, asked;
-static int cards, clicks, begun, waits, hands, looked;
+static BOOL held, late, asked, down;
+static bool saves(const char *text) { return text!=NULL; }
 // A hand comes on the mouse just before this many more inputs. It changes what CHANGE does.
 static int handIn=-1;
 static void (^change)(void);
@@ -214,11 +222,12 @@ static NSMutableArray *sent, *landed, *where;
 - (BOOL)ready:(BOOL (^)(void))cur { waits++; return cur(); }
 - (void)look { looked=hands; }
 - (BOOL)handed { return looked!=hands; }
-- (BOOL)pressed { return NO; }
+- (BOOL)pressed { return down; }
 - (BOOL)pauseForApproval { return YES; }
 - (BOOL)pointer:(NSString *)a from:(CGPoint)f to:(CGPoint)t scroll:(int)d current:(BOOL (^)(void))cur {
     (void)a; (void)f; (void)t; (void)d; (void)cur;
-    if (handNow()) return NO;
+    down=!handNow();
+    if (!down) return NO;
     clicks++;
     return YES;
 }
@@ -242,10 +251,12 @@ static NSInteger answer=2;
 @end
 #pragma clang diagnostic pop
 
+// What the pointer would press.
+static Node *under;
 static AXUIElementRef fWide(void) { return (AXUIElementRef)CFBridgingRetain(theApp); }
 static AXError fAt(AXUIElementRef a, float x, float y, AXUIElementRef *hit) {
     (void)a; (void)x; (void)y;
-    *hit=(AXUIElementRef)CFBridgingRetain(theApp.a[@"AXFocusedWindow"]);
+    *hit=(AXUIElementRef)CFBridgingRetain(under ?: theApp.a[@"AXFocusedWindow"]);
     return kAXErrorSuccess;
 }
 static AXError fPid(AXUIElementRef e, pid_t *pid) { (void)e; *pid=front.processIdentifier; return kAXErrorSuccess; }
@@ -265,6 +276,7 @@ static AXError fPid(AXUIElementRef e, pid_t *pid) { (void)e; *pid=front.processI
 #define NSRunningApplication FApp
 #define SCContentFilter FFilter
 #define rvCaptureAtScale fCapture
+#include "../Recipients.m"
 #include "../Computer.m"
 #undef NSWorkspace
 #undef NSRunningApplication
@@ -329,6 +341,33 @@ static NSDictionary *seen(NSArray *view) {
         if ([info isKindOfClass:NSDictionary.class]) [said addEntriesFromDictionary:info];
     }
     return said;
+}
+// A mail window: To, Cc, a text that names Dana Reed and a Send button.
+static void to(Node *window, NSString *to, NSString *cc) {
+    Node *send=node(@"AXButton",CGRectMake(20,500,80,24),@{@"AXTitle":@"Send"},nil);
+    NSMutableArray *parts=[NSMutableArray array];
+    int y=80;
+    for (NSArray *line in @[@[@"To:",to],@[@"Cc",cc]]) {
+        [parts addObject:node(@"AXStaticText",CGRectMake(20,y,40,19),@{@"AXValue":line[0]},nil)];
+        [parts addObject:node(@"AXTextField",CGRectMake(80,y,400,19),@{@"AXTitle":line[0],@"AXValue":line[1]},nil)];
+        y+=30;
+    }
+    [parts addObject:node(@"AXTextArea",CGRectMake(20,160,400,200),@{@"AXTitle":@"Message",@"AXValue":@"For Dana Reed, dana@testco.example: the plan"},nil)];
+    [parts addObject:send];
+    Node *form=node(@"AXGroup",CGRectMake(10,70,600,500),nil,parts);
+    send.a[@"AXParent"]=form;
+    form.a[@"AXParent"]=window;
+    window.a[@"AXChildren"]=@[form];
+    under=send;
+}
+static RVComputer *draft(NSString *whom, NSString *cc) {
+    RVComputer *c=make(@"com.apple.mail",@"Mail",nil);
+    to(theApp.a[@"AXFocusedWindow"],whom,cc);
+    return c;
+}
+static NSDictionary *sending(NSString *kind, NSString *target, NSArray *asked) {
+    return @{@"action":@"confirm_click",@"frame":@1,@"coordinate":@[@60,@512],@"kind":kind,@"asked":asked.count ? @[@{@"id":@7,@"to":asked,@"what":@"the plan",@"words":@"send it"}] : @[],
+        @"effects":@[@{@"target":target,@"details":@"The delivery plan"}]};
 }
 static void end(RVComputer *c) {
     SEL name=NSSelectorFromString(@"giveBack");
@@ -450,6 +489,19 @@ int main(void) { @autoreleasepool {
               !view[@"image"] && [view[@"already_open"] isEqual:@[@[@1,@"Diary"]]],@"a restored document is the person's");
     }
 
+    // One that shows its window only in front is brought there after some seconds,
+    // never while the hand is on the mouse.
+    c=visit(edit,@"TextEdit",@[@"TextEdit"]);
+    closed=running;
+    running=nil;
+    theApp.a[@"AXWindows"]=@[];
+    [theApp.a removeObjectsForKeys:@[@"AXFocusedWindow",@"AXMainWindow"]];
+    shy=YES;
+    forwardAt=0;
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"});
+    check(forwardAt>startedAt,@"an app that starts slowly comes forward only after another wait for the hand");
+    shy=NO;
+
     // An address opens beside the person's tabs, never among them.
     c=visit(@"com.apple.Safari",@"Safari",@[]);
     where=[NSMutableArray array];
@@ -492,6 +544,7 @@ int main(void) { @autoreleasepool {
 
     // Allowed for a time or always no card stands, for no app and also when the
     // permission ends while the job runs. The next job asks again.
+    [RVAllow load:nil save:saves];
     for (int way=1;way<=3;way++) {
         [RVAllow askEachJob];
         cards=begun=0;
@@ -517,22 +570,130 @@ int main(void) { @autoreleasepool {
     check(cards==1,@"a time chosen on the card covers this job's other apps");
     running=nil;
 
-    // Sending what the person's words asked for. Never paying or deleting and
-    // never where nobody can see to whom it goes.
-    Node *to=node(@"AXStaticText",CGRectMake(300,120,400,19),@{@"AXValue":@"To: Dana Reed <dana@testco.example>"},nil);
-    for (NSArray *one in @[@[@YES,@"mail",@"dana@testco.example",@YES,@0],@[@YES,@"send",@"Dana Reed",@YES,@0],
-                           @[@YES,@"mail",@"dana@testco.example",@NO,@1],@[@NO,@"mail",@"dana@testco.example",@YES,@1],
-                           @[@YES,@"mail",@"kim@testco.example",@YES,@1],@[@YES,@"pay",@"Dana Reed",@YES,@1],
-                           @[@YES,@"buy",@"Dana Reed",@YES,@1],@[@YES,@"delete",@"Dana Reed",@YES,@1],@[@YES,@"other",@"Dana Reed",@YES,@1]]) {
-        c=make(@"com.apple.mail",@"Mail",to);
+    // Without a card only to exactly whom the person asked for. Each line: allowed for
+    // longer, kind, whom Rich says, whom the person asked for, To, Cc, whether a card comes.
+    NSString *dana=@"dana@testco.example", *kim=@"kim@testco.example";
+    NSString *all3=@"dana@testco.example, kim@testco.example, omar@testco.example";
+    for (NSArray *one in @[
+        @[@YES,@"mail",dana,@[@"Dana"],dana,@"",@0],
+        @[@YES,@"mail",dana,@[@"Dana Reed <dana@testco.example>"],dana,@"",@0],
+        @[@YES,@"mail",@"Dana Reed",@[@"Dana Reed <dana@testco.example>"],@"Dana Reed",@"",@0],
+        @[@YES,@"send",dana,@[@"Dana Reed"],dana,@"",@0],
+        @[@YES,@"mail",@"Dana Reed",@[@"dana"],@"Dana Reed",@"",@0],
+        @[@YES,@"mail",dana,@[dana],@"Dana Reed <dana@testco.example>",@"",@0],
+        @[@YES,@"mail",all3,@[@"Dana",@"Kim",@"Omar"],all3,@"",@0],
+        @[@YES,@"mail",all3,@[@"Omar",dana,@"Kim Osei"],dana,@"Kim@testco.example; omar@testco.example",@0],
+        // Not asked for, or allowed once only.
+        @[@YES,@"mail",dana,@[],dana,@"",@1],
+        @[@NO,@"mail",dana,@[@"Dana"],dana,@"",@1],
+        // The text of the draft names Dana. It goes to Kim.
+        @[@YES,@"mail",dana,@[@"Dana"],kim,@"",@1],
+        @[@YES,@"mail",kim,@[@"Dana"],kim,@"",@1],
+        // Someone else in copy, one too many, another Dana, another address.
+        @[@YES,@"mail",dana,@[@"Dana"],dana,kim,@1],
+        @[@YES,@"mail",all3,@[@"Dana",@"Kim"],all3,@"",@1],
+        @[@YES,@"mail",@"Dana Smith",@[@"Dana Reed"],@"Dana Smith",@"",@1],
+        @[@YES,@"mail",@"dana@other.example",@[dana],@"dana@other.example",@"",@1],
+        @[@YES,@"mail",@"Dana Smith",@[@"Dana Reed <dana@testco.example>"],@"Dana Smith",@"",@1],
+        // One of the two they asked for is missing.
+        @[@YES,@"mail",dana,@[@"Dana",@"Kim"],dana,@"",@1],
+        @[@YES,@"mail",@"dana@a.example, dana@b.example",@[@"Dana"],@"dana@a.example, dana@b.example",@"",@1],
+        // Nobody can say to whom.
+        @[@YES,@"mail",dana,@[@"Dana"],@"",@"",@1],
+        @[@YES,@"mail",dana,@[@"Dana"],@"\ufffc",@"",@1],
+        // For good or for money it always asks.
+        @[@YES,@"pay",dana,@[@"Dana"],dana,@"",@1],@[@YES,@"buy",dana,@[@"Dana"],dana,@"",@1],
+        @[@YES,@"delete",dana,@[@"Dana"],dana,@"",@1],@[@YES,@"other",dana,@[@"Dana"],dana,@"",@1]]) {
+        c=draft(one[4],one[5]);
         [c setValue:one[0] forKey:@"_free"];
         cards=clicks=0;
         answer=-1;
         go(c,@{@"action":@"screenshot"});
-        go(c,@{@"action":@"confirm_click",@"frame":@1,@"coordinate":@[@20,@20],@"kind":one[1],@"told":one[3],
-            @"effects":@[@{@"target":one[2],@"details":@"The delivery plan"}]});
-        check(cards==[one[4] intValue] && clicks==!cards,[one componentsJoinedByString:@" "]);
-        if (!cards) check([[record(c)[@"steps"] lastObject][@"effect"][@"target"] isEqual:one[2]],@"the record says to whom");
+        go(c,sending(one[1],one[2],one[3]));
+        check(cards==[one[6] intValue] && clicks==!cards,[[one componentsJoinedByString:@" | "] stringByAppendingFormat:@" (%d cards)",cards]);
+        NSDictionary *last=[record(c)[@"steps"] lastObject];
+        if (!cards) check([last[@"effect"][@"target"] isEqual:one[2]] && [last[@"asked"][@"words"] isEqual:@"send it"],@"the record says to whom and on which words");
+    }
+
+    // Apple Mail shows each address as a block below the field, with a mark in its text
+    // (read in the test guest on macOS 15.7).
+    for (NSArray *blocks in @[@[dana],@[dana,kim]]) {
+        c=draft(@"",@"");
+        [c setValue:@YES forKey:@"_free"];
+        for (Node *n in ((Node *)((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXChildren"][0]).a[@"AXChildren"])
+            if ([n.a[@"AXTitle"] isEqual:@"To:"]) {
+                n.a[@"AXValue"]=[@"" stringByPaddingToLength:blocks.count withString:@"\ufffc" startingAtIndex:0];
+                NSMutableArray *below=[NSMutableArray array];
+                for (NSString *block in blocks) [below addObject:node(@"AXTextField",CGRectMake(82,80,150,19),@{@"AXValue":block},nil)];
+                n.a[@"AXChildren"]=below;
+            }
+        cards=clicks=0;
+        answer=-1;
+        go(c,@{@"action":@"screenshot"});
+        go(c,sending(@"mail",dana,@[@"Dana"]));
+        check(cards==(blocks.count>1) && clicks==!cards,@"the addresses Mail shows as blocks");
+    }
+
+    // On a busy Mac the look is cut short. That is no change of the window.
+    c=draft(dana,@"");
+    [c setValue:@YES forKey:@"_free"];
+    cards=clicks=0;
+    busy=6000;
+    go(c,@{@"action":@"screenshot"});
+    check(![[c valueForKey:@"_allControls"] boolValue],@"the look was cut short");
+    go(c,sending(@"mail",dana,@[@"Dana"]));
+    busy=0;
+    check(!cards && clicks==1,@"a look cut short does not keep a message back");
+
+    // One message without a card allows nothing for the next, not even to Dana again.
+    c=draft(dana,@"");
+    [c setValue:@YES forKey:@"_free"];
+    cards=clicks=0;
+    answer=-1;
+    NSArray *three=@[@{@"target":dana,@"details":@"The plan"},@{@"target":kim,@"details":@"The plan"}];
+    go(c,@{@"action":@"screenshot"});
+    NSMutableDictionary *list=[sending(@"mail",dana,@[@"Dana"]) mutableCopy];
+    list[@"effects"]=three;
+    go(c,list);
+    check(!cards && clicks==1,@"the first of a list, named in their words");
+    to(theApp.a[@"AXFocusedWindow"],kim,@"");
+    list[@"effects"]=@[three[1]];
+    list[@"frame"]=[c valueForKey:@"_frame"];
+    go(c,list);
+    check(cards==1 && clicks==1,@"the second one nobody asked for has its own card");
+    c=draft(dana,@"");
+    [c setValue:@YES forKey:@"_free"];
+    cards=clicks=0;
+    for (int i=0;i<2;i++) {
+        go(c,@{@"action":@"screenshot"});
+        list=[sending(@"mail",dana,@[@"Dana"]) mutableCopy];
+        list[@"frame"]=[c valueForKey:@"_frame"];
+        go(c,list);
+    }
+    check(cards==1 && clicks==1,@"an entry is good for one message, a second one to Dana asks");
+    // Two entries, two messages, each to its own.
+    c=draft(dana,@"");
+    [c setValue:@YES forKey:@"_free"];
+    cards=clicks=0;
+    for (NSString *whom in @[dana,kim,kim]) {
+        to(theApp.a[@"AXFocusedWindow"],whom,@"");
+        go(c,@{@"action":@"screenshot"});
+        list=[sending(@"mail",whom,@[]) mutableCopy];
+        list[@"asked"]=@[@{@"id":@1,@"to":@[@"Dana"],@"what":@"a",@"words":@"b"},@{@"id":@2,@"to":@[@"Kim"],@"what":@"a",@"words":@"b"}];
+        list[@"frame"]=[c valueForKey:@"_frame"];
+        go(c,list);
+    }
+    check(cards==1 && clicks==2,@"each entry once");
+    under=nil;
+    // The open conversation of a chat app, never a name in its list.
+    for (NSArray *one in @[@[@"Dana Reed",@0],@[@"Dana Reed (DM) - Acme - Slack",@0],@[@"Kim Osei",@1],@[@"Dana Reed & Kim Osei",@1],@[@"Messages",@1]]) {
+        c=make(@"com.apple.MobileSMS",@"Messages",node(@"AXStaticText",CGRectMake(20,120,200,19),@{@"AXValue":@"Dana Reed"},nil));
+        ((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"]=one[0];
+        [c setValue:@YES forKey:@"_free"];
+        cards=clicks=0;
+        go(c,@{@"action":@"screenshot"});
+        go(c,sending(@"send",@"Dana Reed",@[@"Dana"]));
+        check(cards==[one[1] intValue] && clicks==!cards,[@"the open conversation: " stringByAppendingString:one[0]]);
     }
 
     // A hand on the mouse between the look and the act: nothing is done on the old
@@ -555,17 +716,17 @@ int main(void) { @autoreleasepool {
 
     // What was approved is sent once after the hand, unless something changed.
     for (NSNumber *moved in @[@NO,@YES]) {
-        c=make(@"com.apple.mail",@"Mail",to);
+        c=draft(dana,@"");
         [c setValue:@YES forKey:@"_free"];
         go(c,@{@"action":@"screenshot"});
         cards=clicks=0;
         handIn=0;
-        change=!moved.boolValue ? nil : ^{ theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=node(@"AXWindow",W,@{@"AXTitle":@"Another"},@[to]); };
-        held1=go(c,@{@"action":@"confirm_click",@"frame":@1,@"coordinate":@[@20,@20],@"kind":@"mail",@"told":@YES,
-            @"effects":@[@{@"target":@"dana@testco.example",@"details":@"The delivery plan"}]});
+        change=!moved.boolValue ? nil : ^{ theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=node(@"AXWindow",W,@{@"AXTitle":@"Another"},@[]); };
+        held1=go(c,sending(@"mail",dana,@[@"Dana"]));
         check(clicks==!moved.boolValue && !cards,moved.boolValue ? @"never into a window that came meanwhile" : @"an approved press is done after the hand, once");
     }
     change=nil;
+    under=nil;
     // Nothing is opened or raised while the hand is there.
     c=visit(edit,@"TextEdit",@[@"TextEdit"]);
     waits=0;
@@ -573,6 +734,6 @@ int main(void) { @autoreleasepool {
     check(waits>=4,@"opening, the new window and raising it each wait for the hand");
     running=nil;
 
-    if (!failed) puts("computer: no needless card, card first, the person's windows, one-line fields, menus, message boxes, browsers");
+    if (!failed) puts("computer: no needless card, no message to anyone the person did not name, card first, the person's windows, one-line fields, menus, message boxes, browsers");
     return failed ? 1 : 0;
 }}
