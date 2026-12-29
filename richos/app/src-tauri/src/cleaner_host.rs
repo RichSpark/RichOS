@@ -288,12 +288,16 @@ fn finish(app: &AppHandle, id: &str, mut value: Value) {
     crate::dictation::log::line(&format!("RichCleaner filing {record}"));
 }
 fn error(app: &AppHandle, id: &str, message: String) {
+    capture_error(app, id, message, Value::Null);
+}
+/// `input`: the sound input listened to, for the problem that nothing was heard.
+fn capture_error(app: &AppHandle, id: &str, message: String, input: Value) {
     let h = host(app);
     let value = h.view.lock().unwrap_or_else(|p| p.into_inner()).clone();
     finish(
         app,
         id,
-        json!({"id":id,"stage":"error","message":message,"file":value["file"],
+        json!({"id":id,"stage":"error","message":message,"input":input,"file":value["file"],
             "noteSaved":value["noteSaved"],"entry":value["entry"],"batch":value["batch"],
             "batchNote":value["batchNote"],"force":value["batch"].is_object()}),
     );
@@ -657,13 +661,14 @@ pub fn on_message(app: &AppHandle, message: Option<&ToolMessage>) {
         }
         "canceled" => canceled(app, id),
         "dismiss" => dismiss(app, host(app).shown.load(Ordering::Acquire)),
-        "error" => error(
+        "error" => capture_error(
             app,
             id,
             payload["message"]
                 .as_str()
                 .unwrap_or("Capture could not start")
                 .into(),
+            payload["input"].clone(),
         ),
         _ => {}
     }

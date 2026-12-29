@@ -2614,6 +2614,17 @@ body:has(#talk-toggle[aria-pressed="true"]) .talk-icon-inline .talk-icon-bar {
   gap: 10px;
 }
 
+/* The other connected inputs, beside "try again"; they wrap under the line when it is narrow. */
+#voice-state-no-audio,
+.voice-inputs {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.voice-inputs {
+  display: flex;
+}
+
 .voice-dot {
   width: 9px;
   height: 9px;

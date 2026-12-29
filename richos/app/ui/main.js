@@ -165,6 +165,9 @@ const voiceNoAudioEl = el("voice-state-no-audio");
 const voiceSpeakingEl = el("voice-state-speaking");
 const bargeInBtn = el("voice-barge-in");
 const voiceRetryBtn = el("voice-retry");
+const voiceNoAudioLabel = el("voice-no-audio-label");
+const voiceInputsEl = el("voice-inputs");
+const NO_AUDIO_LINE = voiceNoAudioLabel.textContent;
 // Getting the speech model (2026-09-17). Four rows in the SAME panel — the CEO pressed  to
 // talk, and answering "not yet" on a different screen answers a different question.
 const voiceModelOfferEl = el("voice-state-model-offer");
@@ -4675,6 +4678,7 @@ if (window.RichBug) {
     voiceOn: () => voiceMode || !!voiceOpening,
     // Voice mode's own off path, the one the Talk to Rich button takes.
     voiceOff: () => exitVoiceMode(),
+    noAudioLine,
     announce,
     toast: (text) => window.RichSettings && window.RichSettings.toast(text),
   });
@@ -5687,7 +5691,7 @@ inspectorResizer.addEventListener("keydown", (e) => {
 // Wired to the real pipeline in app/crates/richos-voice (2026-08-24). Contract:
 //   INVOKE  start_voice_capture / stop_voice_capture / voice_barge_in
 //           voice_turn_started / voice_speak_delta / voice_speak_end / voice_turn_ended
-//   LISTEN  rich://voice-state      { state, level, bargeInArmed, noAudio, at }
+//   LISTEN  rich://voice-state      { state, level, bargeInArmed, noAudio, input, otherInputs, at }
 //           rich://voice-transcript { text, durationMs, latencyMs, at }
 //           rich://voice-error      { message, at }
 //           rich://voice-notice     { message, at }   voice WORKS, and chose something for him
@@ -5735,6 +5739,25 @@ function renderVoiceState(state, noAudio) {
   voiceListeningEl.hidden = speaking || silent;
   voiceNoAudioEl.hidden = !silent;
   voiceSpeakingEl.hidden = !speaking;
+}
+
+/// WHICH INPUT IS SILENT, AND THE OTHERS. A Mac can have a video capture device as its input while a
+/// microphone is connected beside it, and nothing on screen said so. Pressing another input's name
+/// makes RichOS listen to it and tries again; the Mac's own sound setting is not touched.
+function renderVoiceInputs(input, others) {
+  voiceNoAudioLabel.textContent = noAudioLine(input);
+  voiceInputsEl.replaceChildren(...(others || []).map((other) => {
+    const use = document.createElement("button");
+    use.type = "button";
+    use.className = "voice-retry";
+    use.textContent = "use " + other.name;
+    use.addEventListener("click", () => retryVoice(other.id));
+    return use;
+  }));
+}
+
+function noAudioLine(input) {
+  return input ? `I can't hear anything from ${input}. Check it isn't muted, then try again.` : NO_AUDIO_LINE;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -6230,24 +6253,30 @@ bargeInBtn.addEventListener("click", () => {
 ///
 /// Re-opening capture is the only recovery this app can actually perform (a muted mic, or a
 /// device another app grabbed and released, are both fixed by a fresh `start_voice_capture`),
-/// so it is the only thing offered. Nothing here claims to unmute anything.
+/// or it listens to another connected input when he presses that one's name (`input`). Nothing here
+/// claims to unmute anything.
 ///
 /// THE HOT-MIC INVARIANT IS PRESERVED. `renderVoiceState("listening", false)` runs only
 /// AFTER `start_voice_capture` resolves, exactly as `enterVoiceMode` does it; if the mic
 /// still refuses to open, voice mode is torn down rather than left showing a listening dot
 /// over a dead device.
-voiceRetryBtn.addEventListener("click", async () => {
+async function retryVoice(input) {
   if (voiceRetryBtn.disabled) return;
   voiceRetryBtn.disabled = true;
   const threadId = activeThreadId, ticket = navTicket;
   try {
+    if (input) {
+      try { await Bridge.invoke("choose_voice_input", { input }); }
+      catch (e) { return richVoiceSays(String(e)); }
+    }
     if (await exitVoiceMode() && threadId && activeThreadId === threadId && ticket === navTicket && !voiceOpening) {
       await enterVoiceMode();
     }
   } finally {
     voiceRetryBtn.disabled = false;
   }
-});
+}
+voiceRetryBtn.addEventListener("click", () => retryVoice());
 
 // ---------------------------------------------------------------------------------------
 // GETTING THE SPEECH MODEL. Four controls and one event.
@@ -6359,6 +6388,7 @@ Bridge.listen("rich://voice-model", ({ payload }) => {
 Bridge.listen("rich://voice-state", ({ payload }) => {
   if (!chatMicOpen() || payload.owner === "report" || payload.state === "off" ||
       (payload.threadId && payload.threadId !== activeThreadId)) return;
+  if (payload.noAudio) renderVoiceInputs(payload.input, payload.otherInputs);
   renderVoiceState(payload.state, payload.noAudio);
   renderVoiceLevel(payload.level);
 });

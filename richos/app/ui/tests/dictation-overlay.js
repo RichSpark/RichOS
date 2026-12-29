@@ -388,6 +388,9 @@ async function main() {
       if (want) assertEqual(await text(page, "#fixIt"), "Fix it", tag + ": the button's words");
       seen.push(tag);
     }
+    await say(page, "dictation-bar", bar("problem", { problem: "no-sound", input: "Capture <card>" }));
+    assertEqual((await page.locator(".dh-label").innerText()).trim(),
+      "I can't hear anything from Capture <card>. Check that it's on.", "the bar names the input it listened to");
     await say(page, "dictation-bar", bar("problem", { problem: "model-missing" }));
     assertEqual(await page.locator('.dh-orb path[d="M12 4v11"]').count(), 1, "line 5a carries the download arrow (Iris)");
     await say(page, "dictation-bar", bar("problem", { problem: "did-not-catch", key: "F5" }));

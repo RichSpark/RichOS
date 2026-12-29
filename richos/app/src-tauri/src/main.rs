@@ -4743,6 +4743,7 @@ fn main() {
             voice_readiness,
             take_voice_drafts,
             voice_capture_state,
+            choose_voice_input,
             start_voice_capture,
             stop_voice_capture,
             voice_speak_delta,
@@ -6548,7 +6549,7 @@ fn start_voice_capture(app: AppHandle, owner: CaptureOwner, thread_id: Option<St
         .unwrap_or_else(|_| std::env::temp_dir())
         .join("voice-scratch");
 
-    let opts = VoiceOptions { source: AudioSource::from_env(), scratch_dir };
+    let opts = VoiceOptions { source: AudioSource::chosen(&state.data_dir), scratch_dir };
     match VoiceController::start_with_finish(opts, observer, submit, finish.clone()) {
         Ok(ctl) => {
             // HIS WHOLE THOUGHT IS ONE REQUEST (review rv-20261013T184256Z, finding 4). When he
@@ -6600,6 +6601,16 @@ fn start_voice_capture(app: AppHandle, owner: CaptureOwner, thread_id: Option<St
             Err(e.ceo_message())
         }
     }
+}
+
+/// Listen to another connected input from the next time the microphone opens: the button on the
+/// line that says which input is silent. RichOS's own choice; the Mac's sound setting stays as it is.
+#[richos_command::command]
+fn choose_voice_input(app: AppHandle, input: String) -> Result<(), String> {
+    richos_voice::microphone::choose(&app.state::<AppState>().data_dir, &input).map_err(|e| {
+        eprintln!("[richos] voice: the input could not be changed: {e}");
+        "I couldn't switch the microphone just now. Press the button again.".into()
+    })
 }
 
 #[richos_command::command]

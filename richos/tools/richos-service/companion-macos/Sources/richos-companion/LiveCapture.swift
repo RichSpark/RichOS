@@ -11,11 +11,12 @@ import RichOSCompanionCore
 /// be made therefore leaves NO session directory: there is nothing recorded to be loud about, and
 /// the failure is reported (stderr, and a `failed` line to the app in `--json` mode).
 @available(macOS 14.4, *)
-func runLiveCapture(zone: String, startedAt: Int64, excludePids: [Int32], endWithStdin: Bool = false) {
+func runLiveCapture(zone: String, startedAt: Int64, excludePids: [Int32], endWithStdin: Bool = false,
+                    microphone: (input: String, insteadOf: String)? = nil) {
     // The app that reads our stdout may be gone before we finish (it quit or crashed): a write to
     // the closed pipe must fail quietly, never end this process before session.json is closed.
     signal(SIGPIPE, SIG_IGN)
-    let capture = CoreAudioCapture(excludePids: excludePids)
+    let capture = CoreAudioCapture(excludePids: excludePids, microphone: microphone)
     capture.onInfo = { Notifier.info($0) }
     do {
         try capture.prepare()
@@ -94,13 +95,13 @@ func runLiveCapture(zone: String, startedAt: Int64, excludePids: [Int32], endWit
                                        ("message", .string(change.message))])
         }
         // A microphone that delivers exact digital silence: its access is most likely off.
-        if let said = micSilence.update(micPeak: mp, micRunning: capture.micRunning) {
-            let silent = said == MicSilence.silent
+        if let (said, cleared) = micSilence.update(micPeak: mp, micRunning: capture.micRunning, input: capture.micName) {
+            let silent = cleared == nil
             if silent { Notifier.alarm(said) } else { Notifier.info(said) }
             var fields: [(String, JSON)] = [("channel", .string(CaptureChannel.microphone.rawValue)),
                                            ("stalled", .bool(silent)),
                                            ("message", .string(said))]
-            if !silent { fields.append(("clearsWarning", .string(MicSilence.silent))) }
+            if let cleared { fields.append(("clearsWarning", .string(cleared))) }
             Notifier.event("channel", fields)
         }
         // Sound arrived through the system tap: the System Audio Recording grant exists (macOS

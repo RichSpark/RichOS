@@ -47,34 +47,40 @@ public struct ChannelChange: Equatable {
 /// put a false "may be turned off" line at the top of the brief), not a missing grant.
 public struct MicSilence {
     private let seconds: Int
+    private var warning: String?
     private var zeroTicks = 0
-    private var said = false
     private var heard = false
 
     public init(seconds: Int = 10) { self.seconds = seconds }
 
-    /// One health tick's microphone peak. Returns the change to say, if any.
-    public mutating func update(micPeak: Double, micRunning: Bool) -> String? {
+    /// One health tick's microphone peak, from the input named `input`. Returns the change to say,
+    /// if any; `cleared` is then the warning it takes back.
+    public mutating func update(micPeak: Double, micRunning: Bool, input: String? = nil) -> (said: String, cleared: String?)? {
         guard micRunning else { zeroTicks = 0; return nil }
         if micPeak == 0 && heard { return nil }
         if micPeak == 0 {
             zeroTicks += 1
-            if zeroTicks == seconds && !said {
-                said = true
-                return MicSilence.silent
+            if zeroTicks == seconds && warning == nil {
+                let silent = MicSilence.silent(input)
+                warning = silent
+                return (silent, nil)
             }
             return nil
         }
         zeroTicks = 0
         heard = true
-        if said {
-            said = false
-            return MicSilence.back
+        if let cleared = warning {
+            warning = nil
+            return (MicSilence.back, cleared)
         }
         return nil
     }
 
-    public static let silent = "The microphone is giving RichOS only silence; microphone access may be turned off for RichOS in System Settings."
+    /// The input is named, because a Mac can be set to one that has no sound (a video capture
+    /// device) while a microphone is connected beside it.
+    public static func silent(_ input: String?) -> String {
+        "The microphone\(input.map { " (\($0))" } ?? "") is giving RichOS only silence; microphone access may be turned off for RichOS in System Settings."
+    }
     public static let back = "The microphone is sending audio again."
 }
 

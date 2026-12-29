@@ -33,10 +33,15 @@ final class ChannelWatchTests: XCTestCase {
     func testAMicrophoneGivingExactSilenceIsSaidOnceAfterTenSecondsAndItsReturnOnce() {
         var s = MicSilence()
         var said: [String] = []
-        for _ in 0..<30 { if let x = s.update(micPeak: 0, micRunning: true) { said.append(x) } }
-        XCTAssertEqual(said, [MicSilence.silent])
-        XCTAssertTrue(MicSilence.silent.contains("microphone access may be turned off"))
-        XCTAssertEqual(s.update(micPeak: 0.002, micRunning: true), MicSilence.back)
+        for _ in 0..<30 { if let x = s.update(micPeak: 0, micRunning: true, input: "Capture card") { said.append(x.said) } }
+        XCTAssertEqual(said.count, 1)
+        // The input is named: a Mac can be set to one without sound beside a connected microphone.
+        XCTAssertTrue(said[0].hasPrefix("The microphone (Capture card) is giving RichOS only silence"))
+        XCTAssertTrue(said[0].contains("microphone access may be turned off"))
+        // Its return takes back that very sentence, even after a change of input.
+        let back = s.update(micPeak: 0.002, micRunning: true, input: "Desk microphone")
+        XCTAssertEqual(back?.said, MicSilence.back)
+        XCTAssertEqual(back?.cleared, said[0])
         XCTAssertNil(s.update(micPeak: 0.003, micRunning: true))
     }
 

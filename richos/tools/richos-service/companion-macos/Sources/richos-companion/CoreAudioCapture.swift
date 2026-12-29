@@ -16,7 +16,9 @@ import AudioToolbox
 ///   permission, not Screen Recording. RichOS's own speech is excluded (`excludePids`, Granola PRD
 ///   V4: "Exclude RichOS's own spoken output from the system tap so it is not treated as a remote
 ///   participant").
-/// - Microphone: `AVAudioEngine.inputNode`, resampled to the tap's sample rate so the two async
+/// - Microphone: the Mac's default input, or the one picked in RichOS (`microphone`, as
+///   richos-voice's `microphone.rs` keeps it) while the default is still the input it replaced.
+///   `AVAudioEngine.inputNode`, resampled to the tap's sample rate so the two async
 ///   sources stay frame-aligned in `SessionWriter`. It follows the default input through the call:
 ///   on a device change (a headset plugged in) a new engine starts on the new input and the time
 ///   missed becomes silence on the microphone side, so the two sides stay aligned (`MicTimeline`).
@@ -50,6 +52,7 @@ final class CoreAudioCapture {
     // The microphone: one engine per input device. Everything below is touched on `micQueue`
     // (start, device changes, stop), except the timeline, which the engine's tap block writes.
     private let micQueue = DispatchQueue(label: "com.richos.companion.mic")
+    private let microphone: (input: String, insteadOf: String)?
     private var engine: AVAudioEngine?
     private var configObserver: NSObjectProtocol?
     private var defaultInputListener: AudioObjectPropertyListenerBlock?
@@ -60,6 +63,13 @@ final class CoreAudioCapture {
     private var timeline = MicTimeline()
     /// Sentences about the microphone's device changes (`Notifier.info` in the live capture).
     var onInfo: ((String) -> Void)?
+
+    private var micNameValue: String?
+    /// The input being recorded, as macOS names it.
+    private(set) var micName: String? {
+        get { runningLock.lock(); defer { runningLock.unlock() }; return micNameValue }
+        set { runningLock.lock(); micNameValue = newValue; runningLock.unlock() }
+    }
 
     private let runningLock = NSLock()
     private var micRunningValue = false
@@ -75,7 +85,10 @@ final class CoreAudioCapture {
     private var micPeak = 0.0, micSumSq = 0.0, micN = 0
     private var sysPeak = 0.0, sysSumSq = 0.0, sysN = 0
 
-    init(excludePids: [Int32] = []) { self.excludePids = excludePids }
+    init(excludePids: [Int32] = [], microphone: (input: String, insteadOf: String)? = nil) {
+        self.excludePids = excludePids
+        self.microphone = microphone
+    }
 
     /// (micPeak, micRms, sysPeak, sysRms) since the last snapshot; resets accumulators.
     func snapshotLevels() -> (Double, Double, Double, Double) {
@@ -245,11 +258,18 @@ final class CoreAudioCapture {
 
     // MARK: - Microphone (resampled to the tap rate so both sources stay frame-aligned)
 
-    /// Start the microphone on the CURRENT default input with a new engine. `afterRestart`: the
+    /// Start the microphone on the CURRENT input (`inputDevice`) with a new engine. `afterRestart`: the
     /// input is replacing one that stopped, so its first buffer fills the time missed (`MicTimeline`).
     private func startMic(afterRestart: Bool = false) throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        // The engine opens the default input by itself; the one picked in RichOS is set on it.
+        var device = inputDevice()
+        if device != Self.defaultInput(), let unit = input.audioUnit {
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                              &device, UInt32(MemoryLayout<AudioObjectID>.size))
+            guard status == noErr else { throw err("could not record \(Self.inputName(device))", status) }
+        }
         let inFormat = input.outputFormat(forBus: 0)
         guard inFormat.sampleRate > 0, inFormat.channelCount > 0 else {
             throw err("the input device offers no audio format", -1)
@@ -314,6 +334,7 @@ final class CoreAudioCapture {
             self?.micQueue.async { self?.inputChanged("the microphone's engine stopped on a configuration change") }
         }
         self.engine = engine
+        micName = Self.inputName(device)
         micRunning = true
     }
 
@@ -367,16 +388,16 @@ final class CoreAudioCapture {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e6
             let format = engine?.inputNode.outputFormat(forBus: 0)
             say(String(format: "microphone restarted on %@ (%.0f Hz, %d ch) after %@; the restart took %.0f ms",
-                       Self.defaultInputName(), format?.sampleRate ?? 0, Int(format?.channelCount ?? 0), reason, ms))
+                       Self.inputName(inputDevice()), format?.sampleRate ?? 0, Int(format?.channelCount ?? 0), reason, ms))
         } catch {
             if restartAttempt < Self.retrySeconds.count {
                 let delay = Self.retrySeconds[restartAttempt]
                 restartAttempt += 1
-                say("the microphone could not start on \(Self.defaultInputName()) (\(error.localizedDescription)); trying again in \(delay) s")
+                say("the microphone could not start on \(Self.inputName(inputDevice())) (\(error.localizedDescription)); trying again in \(delay) s")
                 scheduleRestart(after: delay, reason: reason)
             } else {
                 micRunning = false
-                say("the microphone could not start on \(Self.defaultInputName()) after \(Self.retrySeconds.count + 1) tries; "
+                say("the microphone could not start on \(Self.inputName(inputDevice())) after \(Self.retrySeconds.count + 1) tries; "
                     + "it is tried again at the next input change")
             }
         }
@@ -397,12 +418,38 @@ final class CoreAudioCapture {
         self.engine = nil
     }
 
-    private static func defaultInputName() -> String {
+    private static func defaultInput() -> AudioObjectID {
         var addr = defaultInputAddress
         var device = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &device) == noErr,
-              device != kAudioObjectUnknown else { return "no input device" }
+        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &device)
+        return status == noErr ? device : AudioObjectID(kAudioObjectUnknown)
+    }
+
+    /// The connected input with this UID, if any.
+    private static func input(uid: String) -> AudioObjectID? {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var qualifier = uid as CFString
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = withUnsafeMutablePointer(to: &qualifier) {
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr,
+                                       UInt32(MemoryLayout<CFString>.size), $0, &size, &device)
+        }
+        return status == noErr && device != kAudioObjectUnknown ? device : nil
+    }
+
+    /// The input to record now: the pick while the default is still the one it replaced and the
+    /// picked input is connected, otherwise the default.
+    private func inputDevice() -> AudioObjectID {
+        let standard = Self.defaultInput()
+        guard let pick = microphone, Self.input(uid: pick.insteadOf) == standard else { return standard }
+        return Self.input(uid: pick.input) ?? standard
+    }
+
+    private static func inputName(_ device: AudioObjectID) -> String {
+        guard device != kAudioObjectUnknown else { return "no input device" }
         var nameAddr = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName,
                                                   mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var name: Unmanaged<CFString>?

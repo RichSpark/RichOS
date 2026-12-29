@@ -2199,6 +2199,7 @@ impl VoiceController {
             // supervisor reads it to report WHY a discard happened instead of guessing.
             let aec_state = aec_state_for_diagnostics.clone();
             let input_latency = capture.latency();
+            let input = capture.input.clone();
             let notices = notices.clone();
             let floor = Floor { gate: gate.clone(), speak_tx: speak_tx.clone(), held_logged: 0 };
             let withdrawal = Withdrawal {
@@ -2222,6 +2223,7 @@ impl VoiceController {
                     withdrawal,
                     aec_state,
                     input_latency,
+                    input,
                     notices,
                 );
             }));
@@ -2634,6 +2636,7 @@ fn release_capture<T>(
             level: 0.0,
             barge_in_armed: false,
             no_audio: false,
+            listening: None,
             at: now_millis(),
         });
     }
@@ -3455,6 +3458,7 @@ fn supervise(
     withdrawal: Withdrawal,
     shared_aec: Arc<AecShared>,
     input_latency: crate::capture::InputLatency,
+    input: Option<crate::microphone::Input>,
     notices: Arc<Mutex<RefusalNotices>>,
 ) {
     // Held for the whole function so that EVERY return from it prints the closing line —
@@ -3489,6 +3493,7 @@ fn supervise(
     let mut last_level = -1.0f32;
     let mut no_audio = false;
     let mut no_audio_changed = false;
+    let mut listening = None;
 
     while shared.running.load(Ordering::SeqCst) {
         // Read BEFORE the drain: if the capture callback had finished by now, everything it sent
@@ -3629,6 +3634,7 @@ fn supervise(
                     shared.no_audio.store(silent, Ordering::Relaxed);
                     no_audio = silent;
                     no_audio_changed = true;
+                    listening = input.clone().filter(|_| silent).map(crate::microphone::listening);
                     if silent {
                         eprintln!(
                             "[richos-voice] input silent: nothing above {:.2} dBFS for {:.3} s on an OPEN stream - muted mic, gain at zero, or a denied permission",
@@ -3831,6 +3837,7 @@ fn supervise(
                 level,
                 barge_in_armed: armed,
                 no_audio,
+                listening: listening.clone(),
                 at: now_millis(),
             });
             last_state = state;

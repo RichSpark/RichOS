@@ -217,6 +217,44 @@ async function main() {
     });
   }
 
+  await run.check("A silent input is named, and another connected one is a press away", async () => {
+    const page = await readyChat("acme");
+    const calls = () => page.evaluate(() => window.__RICHOS_MOCK_BUG__.calls
+      .filter((c) => /voice_capture|voice_input/.test(c.cmd)).map((c) => c.input ? [c.cmd, c.input] : c.cmd));
+    const silent = (extra) => page.evaluate((extra) => window.__RICHOS_MOCK__.emit("rich://voice-state",
+      { state: "listening", level: 0, noAudio: true, at: Date.now(), ...extra }), extra);
+    await page.click("#talk-toggle");
+    await page.locator("#voice-state-listening:not([hidden])").waitFor();
+
+    await silent({ input: "Capture <card>", otherInputs: [{ id: "uid-desk", name: "Desk microphone" }] });
+    const row = page.locator("#voice-state-no-audio");
+    assertEqual(await row.locator(".voice-label").innerText(),
+      "I can't hear anything from Capture <card>. Check it isn't muted, then try again.", "the line names the input");
+    assertEqual(await row.locator("button").allInnerTexts(), ["try again", "use Desk microphone"], "both ways on, in one row");
+    const seen = await row.locator("button").evaluateAll((all) => all.map((b) => {
+      const s = getComputedStyle(b), r = b.getBoundingClientRect();
+      return { y: Math.round(r.y), style: [s.fontSize, s.color, s.borderColor, s.padding].join() };
+    }));
+    assertEqual(seen[1], seen[0], "the existing small button, beside try again");
+
+    await row.getByRole("button", { name: "use Desk microphone", exact: true }).click();
+    await page.locator("#voice-state-listening:not([hidden])").waitFor();
+    await page.waitForFunction(() => voiceMode && !voiceOpening && !voiceRetryBtn.disabled);
+    assertEqual(await calls(),
+      ["start_voice_capture", ["choose_voice_input", "uid-desk"], "stop_voice_capture", "start_voice_capture"],
+      "RichOS listens to the one pressed and tries again");
+    assert(!(await row.isVisible()), "the line stayed up over a new try");
+
+    // Nothing else connected: the line still names it and offers nothing that is not there.
+    await silent({ input: "Desk microphone", otherInputs: [] });
+    assertEqual(await row.locator("button").allInnerTexts(), ["try again"], "no input is offered that is not connected");
+    // No device to name (a recording stands in for the microphone): the sentence it always had.
+    await silent({ input: null, otherInputs: null });
+    assertEqual(await row.locator(".voice-label").innerText(),
+      "I can't hear anything. Check your mic isn't muted, then try again.", "no name, no invented one");
+    await page.close();
+  });
+
   await run.check("A reopened window shows native capture and a failed stop stays on", async () => {
     const page = await open(browser, { bugVoice: true, captureState: { open: true, owner: "chat", threadId: "acme", revision: 5 } });
     assert(await page.evaluate(() => voiceMode && !voicePanelEl.hidden), "missed open microphone at launch");

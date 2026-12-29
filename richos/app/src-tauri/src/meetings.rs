@@ -1513,6 +1513,7 @@ impl Meetings {
             .args(["capture", "--json", "--zone"])
             .arg(&zone)
             .args(["--exclude-pid", &std::process::id().to_string()])
+            .args(microphone_args(&self.app.state::<crate::AppState>().data_dir))
             .arg("--end-with-stdin")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2602,6 +2603,13 @@ fn node_bin() -> PathBuf {
         .filter(|n| n.is_file())
         .or_else(|| std::env::var_os("RICHOS_NODE_BIN").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("node"))
+}
+
+/// The input picked in RichOS, for the recorder: the same pick Talk to Rich listens to.
+fn microphone_args(data_dir: &Path) -> Vec<String> {
+    richos_voice::microphone::choice(data_dir)
+        .map(|pick| vec!["--microphone".into(), pick.input, "--instead-of".into(), pick.instead_of])
+        .unwrap_or_default()
 }
 
 /// Explicit installed paths for a child: the runtime's `bin` first on PATH (so the companion's
