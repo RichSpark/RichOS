@@ -1,6 +1,7 @@
 // The real Computer.m on an accessibility tree in memory. No window, app,
 // picture or input: the system calls below are stand-ins. Field values and
 // sizes are the ones Safari and Chrome gave in the test guest on macOS 15.7.
+#import <Carbon/Carbon.h>
 #import "../Panel.h"
 #import "../Computer.h"
 #import <ApplicationServices/ApplicationServices.h>
@@ -185,7 +186,7 @@ static id fCapture(id f, CGRect r, BOOL w, CGFloat scale) {
     return b;
 }
 
-static NSMutableArray *sent, *landed, *where;
+static NSMutableArray *sent, *landed, *where, *codes;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wincomplete-implementation"
 @implementation RVControl
@@ -194,6 +195,7 @@ static NSMutableArray *sent, *landed, *where;
     if (c==48 && theApp.a[@"next"]) { reads=0; afterTab=theApp.a[@"next"]; }
     if (t) [where addObject:((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"] ?: @""];
     if (t) [landed addObject:@[((Node *)theApp.a[@"AXFocusedUIElement"]).a[@"AXTitle"] ?: @"",t]];
+    [codes addObject:@(c)];
     // A box changes for the key alone, unless the page holds it.
     Node *at=theApp.a[@"AXFocusedUIElement"];
     if (c==49 && !t && [at.a[@"AXRole"] isEqual:@"AXCheckBox"] && !at.a[@"held"]) at.a[@"AXValue"]=@(![at.a[@"AXValue"] intValue]);
@@ -465,6 +467,16 @@ int main(void) { @autoreleasepool {
     check(!addresses.count && where.count && [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Private"]],
           @"a private window of the job keeps the next address");
     running=nil;
+
+    // A shortcut presses the key it names, a new tab above all.
+    c=make(chrome[0],chrome[1],nil);
+    codes=[NSMutableArray array];
+    for (NSString *letter in @[@"t",@"y",@"l",@"w",@"n"]) {
+        go(c,@{@"action":@"screenshot"});
+        go(c,@{@"action":@"key",@"frame":[c valueForKey:@"_frame"],@"text":[@"cmd+" stringByAppendingString:letter]});
+    }
+    check([codes isEqual:@[@(kVK_ANSI_T),@(kVK_ANSI_Y),@(kVK_ANSI_L),@(kVK_ANSI_W),@(kVK_ANSI_N)]],@"each shortcut presses its own key");
+    codes=nil;
 
     // Text waits for the field after a Tab. A menu takes letters.
     Node *phone=node(@"AXTextField",CGRectMake(300,120,400,19),@{@"AXTitle":@"Phone",@"AXValue":@""},nil);
