@@ -86,7 +86,7 @@ function shownBy([id, [panel, selector]]) {
 }
 
 // A page of small print is sent with a question about two things in it and one that is not there.
-function sendMarked(steps) {
+function sendMarked({ steps, asked, pitch = 26 } = {}) {
   const paper = document.createElement("canvas");
   paper.width = 1440;
   paper.height = 1000;
@@ -96,13 +96,14 @@ function sendMarked(steps) {
   pen.fillStyle = "#111";
   pen.font = "16px Georgia";
   const boxes = {};
+  const wanted = asked || ["A bill paid late carries interest at 1.5% a month", "Download a copy", "Late fee"];
   for (let i = 0; i < 26; i++) {
-    const words = i === 8 ? "Each bill is due within 30 days. A bill paid late carries interest at 1.5% a month on the sum."
+    const words = i === 8 ? "Each bill is due within 30 days. A bill paid late carries interest at 1.5% a month on the sum, counted from the day after it was due and until it is paid."
       : i === 16 ? "Print    Download a copy    Request changes    Sign" : "Every order placed under these terms is subject to them, unless both sides agree otherwise in writing.";
-    const y = 60 + i * 26;
+    const y = 60 + i * pitch;
     pen.fillText(words, 260, y);
     // Text recognition gives a box much taller than the letters.
-    for (const phrase of ["A bill paid late carries interest at 1.5% a month", "Download a copy"]) {
+    for (const phrase of wanted) {
       const at = words.indexOf(phrase);
       if (at < 0) continue;
       const left = 260 + pen.measureText(words.slice(0, at)).width;
@@ -123,7 +124,8 @@ function sendMarked(steps) {
   const base = { entityId, threadId, turnId: "marked", bindingRevision: timelineModel.bindingRevision ?? 1, createdAt: Date.now(), visibility: "ceo" };
   const items = [
     { ...base, id: "marked:asked", sequence: null, slot: "prompt", kind: "user_message", text: "Where does it say what happens if we pay late, where can I download it and is there a late fee?", attachments: [] },
-    ...[...Object.keys(boxes), "Late fee"].map((line, i) => ({ ...base, id: "marked:" + i, sequence: i, slot: "stream", kind: "activity",
+    { ...base, id: "marked:first", sequence: -1, slot: "stream", kind: "rich_message", closed: true, text: "Let me find both on the page." },
+    ...wanted.map((line, i) => ({ ...base, id: "marked:" + i, sequence: i, slot: "stream", kind: "activity",
       label: "", state: "completed", showControl: { id: "capture", panel: "capture", selector: "", line, ...(steps ? { steps } : {}) } })),
     { ...base, id: "marked:answer", sequence: 5, slot: "stream", kind: "rich_message", closed: true,
       text: "Both are on the page you sent.\n\n- **Late payment:** in the middle of the page. A bill paid late carries interest at 1.5% a month on the sum.\n- **Download:** the second item in the row below it." },
@@ -147,17 +149,20 @@ function readMarks() {
       const data = window.markPen.getImageData(x, y, Math.max(1, Math.floor(box.width / zoom)), Math.max(1, Math.floor(box.height / zoom))).data;
       return data.some((v, i) => i % 4 === 0 && v < 128);
     };
-    const line = frame.querySelector(".vision-copy-line").getBoundingClientRect();
-    const own = window.markBoxes[lines[i]], base = img.top + (own[1] * 1000 + 22) * zoom;
+    const drawn = frame.querySelector(".vision-copy-line"), line = drawn.getBoundingClientRect();
+    // The line may leave letters out. Only what is painted counts.
+    const painted = [...drawn.style.background.matchAll(/rgb\([^)]*\) ([\d.]+)px, rgb\([^)]*\) ([\d.]+)px/g)].map(([, a, z]) => [+a, +z]);
+    const clear = painted.every(([a, z]) => !meets({ left: line.left + a, top: line.top, width: z - a, height: line.height }));
+    const own = window.markBoxes[lines[Math.min(i, lines.length - 1)]], base = img.top + (own[1] * 1000 + 22) * zoom;
     const svg = frame.querySelector(".vision-tip svg");
     const eye = svg && frame.querySelector(".vision-tip").getBoundingClientRect();
     const join = frame.querySelector(".vision-copy-join");
     const reach = eye && Math.min(...[eye.left, eye.right].map(x => Math.hypot(Math.max(line.left - x, 0, x - line.right),
       Math.max(line.top - eye.top - eye.height / 2, 0, eye.top + eye.height / 2 - line.bottom))));
-    return { text: 16 * zoom, lineUnder: !meets(line) && line.top >= base && line.bottom <= base + 24 * zoom && line.right <= crop.right,
-      eyeFree: eye && !meets(eye) && eye.right <= view.right, eyeJoined: eye && (reach <= 8 || !join.hidden) };
+    return { text: 16 * zoom, lineUnder: clear && painted.reduce((sum, [a, z]) => sum + z - a, 0) > line.width / 2 && line.top >= base - 1 && line.bottom <= base + 11 * zoom && line.right <= crop.right,
+      eyeFree: eye && (eye.left >= crop.right || eye.right <= crop.left || !meets(eye)) && eye.right <= view.right, eyeJoined: eye && (reach <= 8 || !join.hidden) };
   });
-  const answer = [...document.querySelectorAll(".tl-prose")].pop().getBoundingClientRect();
+  const answer = document.querySelector(".tl-turn:last-of-type .tl-prose").getBoundingClientRect();
   return { frames, words: Math.round(answer.top - view.top), said: document.querySelector(".vision-copy").textContent };
 }
 
@@ -450,9 +455,20 @@ async function main() {
       await page.waitForSelector("#set-btn");
       await leaveHome(page);
       await page.waitForFunction(() => timelineModel.threadId);
-      await page.evaluate(sendMarked, true);
+      await page.evaluate(sendMarked, { steps: true });
       await page.waitForSelector(".vision-copy");
       assert.match(await page.evaluate(() => document.querySelector(".vision-copy").textContent), /other app.*Capture the next step/s);
+      // A passage as long as its line, on a page whose lines stand close.
+      await page.reload();
+      await page.waitForSelector("#set-btn");
+      await leaveHome(page);
+      await page.waitForFunction(() => timelineModel.threadId);
+      await page.evaluate(sendMarked, { asked: ["Each bill is due within 30 days. A bill paid late carries interest at 1.5% a month on the sum, counted from the day after it was due and until it is paid."], pitch: 18 });
+      await page.waitForFunction(() => document.querySelector(".vision-copy-frame .vision-tip svg"));
+      const long = await page.evaluate(readMarks);
+      assert.equal(long.frames.length, 2, "the long passage is in two parts");
+      assert.equal(long.frames.filter(f => f.eyeFree !== null).length, 1, "one eye");
+      for (const f of long.frames) assert.ok(f.text >= 13 && f.lineUnder, JSON.stringify(f));
       await page.close();
     });
   }

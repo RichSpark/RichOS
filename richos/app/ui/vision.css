@@ -63,7 +63,8 @@
 /* The mark: gold with a white edge, so it shows on a light and a dark picture alike. The way
    from it to the eye is broken, so that it never reads as a line under other words. */
 .vision-copy-line,.vision-copy-join { position:absolute; pointer-events:none }
-.vision-copy-line { background:#78580d; box-shadow:0 0 0 1px white }
+.vision-copy-line { box-shadow:0 0 0 1px white }
+.vision-copy-line.bare { box-shadow:none }
 .vision-copy-join { height:3px; transform-origin:0 50%; background:repeating-linear-gradient(90deg,#78580d 0 4px,white 4px 7px) }
 .vision-copy-join[hidden] { display:none }
 .vision-copy-target {

@@ -2421,7 +2421,7 @@ function pinConversationEnd() {
   let end = conversationEl.scrollHeight - conversationEl.clientHeight;
   // A picture Rich marked arrives after his words. Following it never pushes them away.
   const turn = [...messagesEl.querySelectorAll(".tl-turn")].pop();
-  const words = turn?.querySelector(".vision-copy") && [...turn.querySelectorAll(".tl-prose")].pop();
+  const words = turn?.querySelector(".vision-copy") && turn.querySelectorAll(".tl-prose")[0];
   if (words) {
     const top = words.getBoundingClientRect().top - conversationEl.getBoundingClientRect().top + conversationEl.scrollTop - 36;
     end = Math.max(conversationEl.scrollTop, Math.min(end, top));
