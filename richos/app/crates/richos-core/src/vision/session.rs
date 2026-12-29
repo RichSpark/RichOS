@@ -113,12 +113,27 @@ pub(crate) fn run(
     }
     let apps = args["apps"].clone();
     let (_child, mut input, rx) = launch(bin, endpoint, &job)?;
-    let initial = computer_call(endpoint, &job, name, args)?;
     let endpoint = endpoint.to_owned();
+    // The person may be at the phone. Rich gets his turn back as soon as the
+    // question stands on the Mac, so he can say that it waits there.
+    let (first, begun) = mpsc::channel();
+    let (at, id) = (endpoint.clone(), job.clone());
+    std::thread::spawn(move || {
+        let _gone = first.send(computer_call(&at, &id, "begin", args));
+    });
+    let started = until_asked(&begun, || {
+        computer_call(&endpoint, &job, "job_state", json!({}))
+            .is_ok_and(|state| state[0]["asking"] == true)
+    })?;
+    let answer = if started.is_some() { STARTED } else { ASKED };
     let extra = extra.to_owned();
     std::thread::spawn(move || {
         let _owner = _child;
-        let result: Result<SessionResult, &str> = (|| {
+        let result: Result<SessionResult, String> = (|| {
+            let initial = match started {
+                Some(view) => view,
+                None => begun.recv().map_err(|_| OFFLINE)??,
+            };
             let mut blocks = initial.as_array().cloned().ok_or(OFFLINE)?;
             blocks.push(json!({"type":"text","text":format!("Approved apps: {apps}. Context from Rich: {extra}")}));
             let user = json!({"type":"user","message":{"role":"user","content":blocks}});
@@ -128,15 +143,22 @@ pub(crate) fn run(
             drop(input);
             // The Mac releases input independently on Stop, idle timeout
             // or lease loss. Do not leave the provider thinking for 15 min.
+            let mut asked = 0;
             loop {
                 match rx.recv_timeout(Duration::from_secs(4)) {
                     Ok(text) => return Ok(text),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err(OFFLINE),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err(OFFLINE.into()),
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let state = computer_call(&endpoint, &job, "job_state", json!({}))
                             .map_err(|_| OFFLINE)?;
                         if state[0]["active"] != true {
-                            return Err(OFFLINE);
+                            return Err(OFFLINE.into());
+                        }
+                        // A later question that stands for seconds may have
+                        // nobody at the Mac. Say so once for each of them.
+                        asked = if state[0]["asking"] == true { asked + 1 } else { 0 };
+                        if asked == 2 {
+                            crate::session_tools::observe_vision(&scope, WAITS.into())?;
                         }
                     }
                 }
@@ -149,7 +171,7 @@ pub(crate) fn run(
         let status = computer_call(&endpoint, &job, "finish", json!({"stats":stats}));
         let message = match (status, result) {
             (Ok(_), Ok((receipt, _))) => receipt,
-            _ => {
+            (_, result) => {
                 // The record is whole once the Mac has let go of the job.
                 let mut record = Value::Null;
                 for _ in 0..20 {
@@ -162,16 +184,39 @@ pub(crate) fn run(
                         Err(_) => break,
                     }
                 }
-                ended_early(record)
+                if record.is_null() {
+                    result.err().unwrap_or_else(|| OFFLINE.into())
+                } else {
+                    ended_early(record)
+                }
             }
         };
         if crate::session_tools::observe_vision(&scope, message).is_err() {
             eprintln!("[richvision] receipt delivery failed");
         }
     });
-    Ok(
-        json!([{"type":"text","text":"RichVision started. The result will arrive here. Do not wait or start another job."}]),
-    )
+    Ok(json!([{"type":"text","text":answer}]))
+}
+
+const WAITS: &str = "RichVision waits. A question of this job stands on the person's Mac and needs their answer there.";
+const STARTED: &str =
+    "RichVision started. The result will arrive here. Do not wait or start another job.";
+const ASKED: &str = "The question stands on the person's Mac and is not answered yet. The job starts with their okay there. The result will arrive here. Do not wait or start another job.";
+
+// The first view when the person was quick, nothing while the question stands,
+// or why no question could be asked.
+fn until_asked(
+    begun: &mpsc::Receiver<Result<Value, String>>,
+    asking: impl Fn() -> bool,
+) -> Result<Option<Value>, String> {
+    loop {
+        match begun.recv_timeout(Duration::from_millis(100)) {
+            Ok(result) => return result.map(Some),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(OFFLINE.into()),
+            Err(mpsc::RecvTimeoutError::Timeout) if asking() => return Ok(None),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
 }
 
 // Facts only. How Rich tells the person is in his instructions.
@@ -218,6 +263,16 @@ mod tests {
             assert_eq!(lost["ended_by"], "unknown");
             assert_eq!(lost["every_step_listed"], false);
         }
+    }
+
+    #[test]
+    fn rich_is_told_while_the_question_still_stands() {
+        let (send, begun) = mpsc::channel();
+        assert_eq!(until_asked(&begun, || true), Ok(None));
+        send.send(Err("No such app.".to_owned())).unwrap();
+        assert!(until_asked(&begun, || false).is_err());
+        send.send(Ok(json!([]))).unwrap();
+        assert_eq!(until_asked(&begun, || false), Ok(Some(json!([]))));
     }
 
     #[test]

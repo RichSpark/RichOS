@@ -126,6 +126,8 @@ static NSPanel *panel(void) {
     return p;
 }
 
+static atomic_bool standing;
+
 @implementation RVPanel {
     NSPanel *_card, *_spot;
     NSTimer *_animation;
@@ -200,7 +202,10 @@ static NSPanel *panel(void) {
 - (NSInteger)ask:(NSString *)title text:(NSString *)text preview:(NSData *)image buttons:(NSArray<NSString *> *)buttons
           while:(BOOL (^)(void))current {
     dispatch_sync(dispatch_get_main_queue(), ^{ [self show:title text:text preview:image buttons:buttons]; });
-    return [self wait:current];
+    atomic_store(&standing,true);
+    NSInteger reply = [self wait:current];
+    atomic_store(&standing,false);
+    return reply;
 }
 
 - (void)showPause:(NSString *)question signIn:(BOOL)signIn {
@@ -212,6 +217,7 @@ static NSPanel *panel(void) {
     });
 }
 
++ (BOOL)asking { return atomic_load(&standing); }
 - (BOOL)continueChosen { return atomic_load(&_choice)==1 && self.control.paused; }
 
 - (void)progress:(NSString *)title text:(NSString *)text {

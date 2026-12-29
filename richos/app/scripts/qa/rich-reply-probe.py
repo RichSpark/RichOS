@@ -234,7 +234,7 @@ def stand_in_answer(name, arguments, already_saved, entity):
                 'work': {'assignment_id': 'asg_7f3a91', 'obligation_id': 'obl_2c81d4'},
                 'instruction_ledger_ref': 'ledger:thr:turn'}
     if name == 'begin':
-        return [{'type': 'text', 'text': 'RichVision started. The result will arrive here. Do not wait or start another job.'}]
+        return [{'type': 'text', 'text': "The question stands on the person's Mac and is not answered yet. The job starts with their okay there. The result will arrive here. Do not wait or start another job."}]
     if name in ('resume', 'answer'):
         return 'There is no paused job to continue.'
     if name == 'send':

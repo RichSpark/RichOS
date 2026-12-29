@@ -16,5 +16,7 @@
 - (CGWindowID)pointAt:(CGRect)rect;
 - (void)showPause:(NSString *)question signIn:(BOOL)signIn;
 - (BOOL)continueChosen;
+// A question of this job is on the screen and unanswered.
++ (BOOL)asking;
 - (void)close;
 @end

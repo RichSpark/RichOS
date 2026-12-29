@@ -19,6 +19,7 @@ use std::{
 };
 
 extern "C" {
+    fn rv_asking() -> bool;
     fn rv_paused(job: Handle) -> bool;
     fn rv_pause(job: Handle, question: *const c_char, sign_in: bool) -> bool;
     fn rv_resume(job: Handle, from_chat: bool, context_only: bool) -> bool;
@@ -236,7 +237,7 @@ pub(crate) fn call(
             }
             if name == "job_state" {
                 return Ok(
-                    json!([{"active":owner.running.upgrade().is_some(),"seen":owner.seen.lock().ok().and_then(|seen|seen.clone())}]),
+                    json!([{"active":owner.running.upgrade().is_some(),"asking":unsafe { rv_asking() },"seen":owner.seen.lock().ok().and_then(|seen|seen.clone())}]),
                 );
             }
             owner.send.try_send(message).map_err(|e| match e {

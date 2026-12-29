@@ -88,6 +88,8 @@ void *rv_begin(const char *company, const char *task, bool screen, bool light, c
     }
 }
 
+bool rv_asking(void) { return RVPanel.asking; }
+
 bool rv_paused(void *ctx) {
     return [(__bridge RVWork *)ctx control].paused;
 }
