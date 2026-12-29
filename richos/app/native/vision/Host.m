@@ -161,6 +161,7 @@ void rv_end(void *ctx) {
     @autoreleasepool {
         RVWork *job = CFBridgingRelease(ctx);
         [job.control stop];
+        if (@available(macOS 14.0,*)) [job.computer giveBack];
         [job.panel close];
         [job.control finish];
     }

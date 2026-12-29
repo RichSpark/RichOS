@@ -49,10 +49,11 @@ static AXError fTime(AXUIElementRef e, float t) { (void)e; (void)t; return kAXEr
 @property(getter=isHidden) BOOL hidden;
 @property(readonly) BOOL finishedLaunching;
 @end
-static FApp *front, *running;
+static FApp *front, *running, *closed;
 @implementation FApp
 - (BOOL)finishedLaunching { return YES; }
 + (NSArray *)runningApplicationsWithBundleIdentifier:(NSString *)b { (void)b; return running ? @[running] : @[]; }
+- (BOOL)hide { return self.hidden=YES; }
 - (BOOL)activateWithOptions:(NSUInteger)o { if (!o) { front=self; self.active=YES; self.hidden=NO; } return !o; }
 @end
 // Raising a window puts it in front. The menu command makes a new one.
@@ -82,7 +83,9 @@ static NSMutableArray *addresses;
 }
 - (void)openApplicationAtURL:(id)a configuration:(id)b completionHandler:(void (^)(FApp *,NSError *))c {
     (void)a; (void)b;
-    // As Launch Services does it: the app comes forward with all it has.
+    // As Launch Services does it: the app comes forward with all it has. One
+    // that was closed comes with what the person had open last.
+    if (!running) running=closed;
     [raised addObject:@"everything"];
     front=running; running.active=YES; running.hidden=NO;
     c(running,nil);
@@ -232,6 +235,10 @@ static NSDictionary *seen(NSArray *view) {
     }
     return said;
 }
+static void end(RVComputer *c) {
+    SEL name=NSSelectorFromString(@"giveBack");
+    if ([c respondsToSelector:name]) ((void (*)(id,SEL))[c methodForSelector:name])(c,name);
+}
 static NSDictionary *record(RVComputer *c) {
     SEL name=NSSelectorFromString(@"record");
     return [c respondsToSelector:name] ? [c valueForKey:@"record"] : @{};
@@ -308,6 +315,26 @@ int main(void) { @autoreleasepool {
         theApp.a[@"AXWindows"]=@[diary];
         theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=diary;
         check(!seen(go(c,@{@"action":@"screenshot"}))[@"image"],@"what is left after closing is not pictured");
+        end(c);
+        check(running.hidden==hidden.boolValue && ![diary.a[@"AXMinimized"] boolValue],@"the app is as it was when the job ends");
+    }
+    c=visit(edit,@"TextEdit",@[@"TextEdit"]);
+    running.hidden=YES;
+    Node *kept=[theApp.a[@"AXWindows"] firstObject];
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"});
+    end(c);
+    check(!running.hidden && ![kept.a[@"AXMinimized"] boolValue] && [raised.lastObject isEqual:@"Untitled"],
+          @"the result stays in front and the person's document is out of the Dock");
+
+    // A closed app starts with what the person had open last.
+    for (NSArray *newIn in @[@[],@[@"TextEdit"]]) {
+        c=visit(edit,@"TextEdit",newIn);
+        closed=running;
+        running=nil;
+        view=seen(go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"}));
+        NSString *shown=((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"];
+        check(newIn.count ? [view[@"image"] boolValue] && [shown isEqual:@"Untitled"] :
+              !view[@"image"] && [view[@"already_open"] isEqual:@[@[@1,@"Diary"]]],@"a restored document is the person's");
     }
 
     // An address opens beside the person's tabs, never among them.
