@@ -138,7 +138,7 @@
         const dx = Math.max(anchor.left - left - width, left - anchor.right, 0);
         const dy = Math.max(anchor.top - top - height, top - anchor.bottom, 0);
         const cost = Math.hypot(dx, dy) + Math.abs(top - anchor.top) / 10 +
-          (left < sheet.left || left + width > sheet.right || top < sheet.top || top + height > sheet.bottom ? 150 : 0);
+          (left < sheet.left || left + width > sheet.right || top < sheet.top || top + height > sheet.bottom ? 400 : 0);
         if (best && cost >= best.cost || busy(left - 6, top - 4, left + width + 6, top + height + 4)) continue;
         best = { cost, left, top };
       }
@@ -410,21 +410,26 @@
         move(note, Math.min(innerWidth - w - 8, Math.max(8, rect.right - w)), Math.max(6, up ? bounds.top + 6 : bounds.bottom - h - 6));
         return;
       }
-      // A place for the note that covers nothing at all, in the first shape that has one.
+      // A place for the note that covers nothing at all, in the shape that stays closest.
       const header = document.getElementById("stage-header")?.getBoundingClientRect();
       const place = (pos, others) => {
         const mark = pos.eye.ring || pos.target, eye = join({ left: pos.eye.left, top: pos.eye.top,
           right: pos.eye.left + pos.eye.width, bottom: pos.eye.top + pos.eye.height });
         const shown = join({ left: mark.left - 5, top: mark.top - 5, right: mark.right + 5, bottom: mark.bottom + 5 }, eye);
         const taken = [...pos.words, ...pos.parts, shown, ...others, ...(header && spec.panel !== "header" ? [header] : [])];
-        for (const width of [330, 290, 240, 0]) {
+        const shape = width => {
           note.classList.toggle("strip", !width);
           note.style.maxWidth = width ? width * scale + "px" : "";
+        };
+        let best = null;
+        for (const width of [330, 290, 240, 0]) {
+          shape(width);
           const spot = room(note.offsetWidth, note.offsetHeight, eye, taken, { width: innerWidth, height: innerHeight }, box);
-          if (spot) return spot;
+          // A line of its own only where the usual note would stand clearly farther off.
+          if (spot && (!best || spot.cost + (width ? 20 : 60) < best.cost)) best = { ...spot, shape: width };
         }
-        note.classList.remove("strip");
-        note.style.maxWidth = 330 * scale + "px";
+        shape(best ? best.shape : 330);
+        if (best) return best;
         const h = note.offsetHeight, below = shown.bottom + 12;
         return others.length ? null : { left: Math.min(innerWidth - note.offsetWidth - 8, Math.max(8, shown.left)),
           top: below + h < innerHeight ? below : Math.max(6, shown.top - h - 12) };
