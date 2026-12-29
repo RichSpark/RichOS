@@ -10,6 +10,10 @@ static inline bool rvWithinSlop(double dx, double dy) {
     return dx*dx + dy*dy < takeover*takeover;
 }
 
+// A computer job waits for any real movement, which costs nothing. This much a
+// mouse reports when it is only touched.
+static inline bool rvUntouched(double dx, double dy) { return dx*dx + dy*dy < 3*3; }
+
 // CGEvent timestamps are monotonic nanoseconds. Pass the first press
 // through, including its repeats and release. Only take a distinct second.
 typedef struct {
