@@ -325,6 +325,8 @@ class JobWalk(card.CardWalk):
         time.sleep(25)  # Rich tells the person
         self.shot(step + '-end.png')
         row.update(replies=self.replies(sent), message=self.new_message(known), chrome=self.windows('Google Chrome'), textedit=self.windows('TextEdit'))
+        if self.present('Continue'):  # paused; the next step needs the Mac
+            self.press('Stop', contains=False)
         wrong = [] if self.receipts() > before else ['no result: ' + (row['message'] if len(self.messages()) > told else 'nothing within %d s' % self.a.job_within)]
         wrong += fronts
         if step in ('stop', 'button', 'form'):
