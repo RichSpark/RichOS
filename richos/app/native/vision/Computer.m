@@ -244,7 +244,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         @[@"Goes to",explain ? @"Anthropic · pictures and text from windows, tabs and menus in these apps. The written result stays in chat. Edits may autosave." : @"Anthropic · pictures and text from these apps"]];
     card.foot=@"I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
     panel.authorizing=extra;
-    NSInteger reply=[panel ask:(extra ? @"Let Rich use this app too?" : @"Let Rich use your Mac for this job?") text:@"Use the Mac again to take over."
+    NSInteger reply=[panel ask:(extra ? @"Let Rich use this app too?" : @"Let Rich use your Mac for this job?") text:@"Move the mouse or press Esc to take it back."
         preview:nil buttons:@[@"Allow once",@"Cancel"] while:current];
     panel.authorizing=NO;
     if (reply!=1 || !current() || ![_control beginComputer]) return NO;
