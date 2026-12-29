@@ -799,7 +799,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     }
     _otherWindows=windows;
     NSString *info=jsonText(@{@"other_windows":others,@"app":_owner.localizedName ?: @"",@"frame":@(++_frame),@"url":address,
-        @"size":@[@(w),@(h)],@"controls":controls});
+        @"size":@[@(w),@(h)],@"controls":controls,@"private_window":@([_private containsObject:_window])});
     if (!info) return nil;
     return @[@{@"type":@"text",@"text":info},@{@"type":@"image",@"mimeType":@"image/jpeg",@"data":[jpeg base64EncodedStringWithOptions:0]}];
 }

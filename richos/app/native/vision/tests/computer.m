@@ -485,7 +485,8 @@ int main(void) { @autoreleasepool {
         if ([how isEqual:@"asked"]) {
             @try { [c setValue:[NSMutableSet setWithObject:running.bundleURL.URLByResolvingSymlinksInPath] forKey:@"_privateIn"];
                 [c setValue:[NSMutableArray array] forKey:@"_private"]; } @catch (NSException *e) { (void)e; }
-            go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"});
+            view=seen(go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"}));
+            check([view[@"private_window"] boolValue],@"the job sees that it is in a private window already");
         } else if ([how isEqual:@"worker"]) {
             go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"});
             go(c,@{@"action":@"new_private_window",@"frame":[c valueForKey:@"_frame"]});
