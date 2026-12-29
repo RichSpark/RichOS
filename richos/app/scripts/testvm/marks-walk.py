@@ -5,22 +5,27 @@ Run by run-walk.py, which holds one guest slot for this run only, boots the gues
 removes the clone (it passes the owned VM name as the first argument):
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE_TAR --report REPORT.json -- \\
-      marks-walk.py --out DIR --model opus [--steps two,one,show]
+      marks-walk.py --out DIR --model opus [--steps two,one,narrow,show]
 
   two   a page of a contract with one question about two things in it. Both must be marked
   one   the same page with a question about one passage
+  narrow  a question whose answer is a sentence over two lines. Its marks are photographed at the full width,
+          with the side panel open and after it is closed again
   show  four questions about RichOS's own settings. Show me is pressed once for each
 
 Every end is photographed light and dark, a picture for a person to read: the eye beside its mark in free
-space, the words of the mark readable, the answer in view, the note over no row. The walk itself fails when an
-answer never comes, a mark was asked for and not drawn, the offer to capture a next step stands under the
+space, the words of the mark readable and the whole sentence under one line per row, at every width, the
+answer in view, the note over no row. The walk itself fails when an
+answer never comes, a mark was asked for and not drawn, Rich pointed at less than the whole sentence, the offer to capture a next step stands under the
 document or one press on Show me did not bring the control into view.
 Evidence in --out: marks.json, pictures, the ledger and Claude's own records.
 """
 import argparse
+from collections import Counter
 import importlib.util
 import json
 from pathlib import Path
+import shlex
 import sys
 import tempfile
 import time
@@ -36,7 +41,7 @@ _spec = importlib.util.spec_from_file_location('attached_files_walk', HERE / 'at
 files = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(files)
 StepFailed, ERRORS = files.StepFailed, files.ERRORS
-STEPS = ['two', 'one', 'show']
+STEPS = ['two', 'one', 'narrow', 'show']
 PAGE = [('1. Services', ['Harbor Print will design and print the Acme spring catalog, 48 pages, in a run of 5,000 copies.']),
         ('2. Fees', ['Acme will pay a fixed fee of $18,400, invoiced in two equal installments: one on signing and one on', 'delivery.']),
         ('3. Payment terms', ['Each invoice is due within 30 days of its date. An invoice not paid within 30 days bears interest at 1.5% per',
@@ -87,9 +92,15 @@ class MarksWalk(files.AttachedFilesWalk):
             files.adopt_walk.command([HERE / 'guest.sh', self.vm, '--push', page, '/Users/admin/Desktop/'], 60)
         self.icons(['Contract.png'])
 
+    def pointed(self):
+        """The words Rich asked to have marked, out of Claude's own records."""
+        call = '"name":"mcp__richos_status__mark_capture","input":[{]"line":"[^"]*"'
+        said = guest(self.vm, 'grep -rhoE %s %s || true' % (shlex.quote(call), shlex.quote(self.home + '/.claude/projects')))
+        return Counter(json.loads('"' + row.split('"line":"', 1)[1]) for row in said.splitlines())
+
     def asked(self, name, words, want):
         self.open_new()
-        since = self.clock()
+        since, before = self.clock(), self.pointed()
         self.give(['Contract.png'])
         turn = self.go(words, since)
         self.wait_idle(self.a.within)
@@ -98,16 +109,27 @@ class MarksWalk(files.AttachedFilesWalk):
         marks = len(self.nodes('--title', 'Look at it', '--role', 'AXButton'))
         offer = bool(self.nodes('--title', 'Capture the next step', '--contains', '--role', 'AXButton'))
         self.both(name)
-        self.records.append({'asked': words, 'reply': reply, 'marks': marks, 'offer': offer})
-        print('%s: %d marks, the next step offered: %s; Rich: %r' % (name, marks, offer, reply[:300]), flush=True)
+        lines = sorted(self.pointed() - before)
+        self.records.append({'asked': words, 'reply': reply, 'marks': marks, 'lines': lines, 'offer': offer})
+        print('%s: %d marks, the next step offered: %s; pointed at %s; Rich: %r' % (name, marks, offer, lines, reply[:300]), flush=True)
         if marks < want or offer or not reply.strip():
             self.problems.append('%s: %d of %d marks, next step offered: %s' % (name, marks, want, offer))
+        return lines
 
     def two(self):
         self.asked('two', 'Where does it say what happens if we pay late, and where is the button to download it?', 2)
 
     def one(self):
         self.asked('one', 'Where does it say when they have to deliver?', 1)
+
+    def narrow(self):
+        lines = self.asked('narrow', 'Where does it say what happens if we pay late?', 1)
+        if not any(line.startswith('An invoice not paid') and line.rstrip('.').endswith('unpaid amount') for line in lines):
+            self.problems.append('narrow: Rich pointed at %s, not at the whole sentence' % lines)
+        for name in ('narrow-panel', 'narrow-closed'):
+            self.click(self.nodes('--id', 'out-top', '--first')[0])
+            time.sleep(3)
+            self.both(name)
 
     def show(self):
         for name, words, control in SHOW:

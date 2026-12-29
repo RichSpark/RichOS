@@ -86,7 +86,8 @@ function shownBy([id, [panel, selector]]) {
 }
 
 // A page of small print is sent with a question about two things in it and one that is not there.
-function sendMarked({ steps, asked, pitch = 26, retina = 2 } = {}) {
+// `wraps` puts a passage over several lines, from line 8 on, and asks for all of it from `start` to `end`.
+function sendMarked({ steps, asked, wraps, start, end, pitch = 26, retina = 2 } = {}) {
   const paper = document.createElement("canvas");
   // A picture of a window on a Retina display has twice the pixels.
   paper.width = 1440 * retina;
@@ -99,9 +100,11 @@ function sendMarked({ steps, asked, pitch = 26, retina = 2 } = {}) {
   pen.fillStyle = "#111";
   pen.font = "16px Georgia";
   const boxes = {};
-  const wanted = asked || ["A bill paid late carries interest at 1.5% a month", "Download a copy", "Late fee"];
+  const passage = wraps && wraps.join(" ").slice(wraps.join(" ").indexOf(start), wraps.join(" ").indexOf(end) + end.length);
+  const wanted = asked || wraps && [passage] || ["A bill paid late carries interest at 1.5% a month", "Download a copy", "Late fee"];
   for (let i = 0; i < 26; i++) {
-    const words = i === 8 ? "Each bill is due within 30 days. A bill paid late carries interest at 1.5% a month on the sum, counted from the day after it was due and until it is paid."
+    const words = i === 8 && !wraps ? "Each bill is due within 30 days. A bill paid late carries interest at 1.5% a month on the sum, counted from the day after it was due and until it is paid."
+      : wraps && wraps[i - 8] ? wraps[i - 8]
       : i === 16 ? "Print    Download a copy    Request changes    Sign" : "Every order placed under these terms is subject to them, unless both sides agree otherwise in writing.";
     const y = 60 + i * pitch;
     pen.fillText(words, 260, y);
@@ -110,7 +113,11 @@ function sendMarked({ steps, asked, pitch = 26, retina = 2 } = {}) {
       const at = words.indexOf(phrase);
       if (at < 0) continue;
       const left = 260 + pen.measureText(words.slice(0, at)).width;
-      boxes[phrase] = [left / 1440, (y - 22) / 1000, pen.measureText(phrase).width / 1440, 34 / 1000];
+      boxes[phrase] = [[left / 1440, (y - 22) / 1000, pen.measureText(phrase).width / 1440, 34 / 1000]];
+    }
+    if (wraps && wraps[i - 8]) {
+      const from = i === 8 ? words.indexOf(start) : 0, to = i === 7 + wraps.length ? words.indexOf(end) + end.length : words.length;
+      (boxes[passage] ||= []).push([(260 + pen.measureText(words.slice(0, from)).width) / 1440, (y - 22) / 1000, pen.measureText(words.slice(from, to)).width / 1440, 34 / 1000]);
     }
   }
   window.markPen = pen;
@@ -181,7 +188,7 @@ function readMarks() {
     // The line may leave letters out. Only what is painted counts.
     const painted = [...drawn.style.background.matchAll(/rgb\([^)]*\) ([\d.]+)px, rgb\([^)]*\) ([\d.]+)px/g)].map(([, a, z]) => [+a, +z]);
     const clear = painted.every(([a, z]) => !meets({ left: line.left + a, top: line.top, width: z - a, height: line.height }));
-    const own = window.markBoxes[lines[Math.min(i, lines.length - 1)]], base = img.top + (own[1] * 1000 + 22) * zoom;
+    const [own] = window.markBoxes[lines[Math.min(i, lines.length - 1)]], base = img.top + (own[1] * 1000 + 22) * zoom;
     const svg = frame.querySelector(".vision-tip svg");
     const eye = svg && frame.querySelector(".vision-tip").getBoundingClientRect();
     const join = frame.querySelector(".vision-copy-join");
@@ -192,6 +199,43 @@ function readMarks() {
   });
   const answer = document.querySelector(".tl-turn:last-of-type .tl-prose").getBoundingClientRect();
   return { frames, words: Math.round(answer.top - view.top), said: document.querySelector(".vision-copy").textContent };
+}
+
+// A passage over several lines: what of each line has a line under it, in all parts together.
+function readPassage() {
+  const [rows] = Object.values(window.markBoxes), seen = rows.map(() => []), wrong = [];
+  const frames = [...document.querySelectorAll(".vision-copy-frame")].map(frame => {
+    const crop = frame.querySelector(".vision-copy-crop").getBoundingClientRect(), img = frame.querySelector("img").getBoundingClientRect();
+    const zoom = img.width / 1440, k = window.markRetina;
+    const dark = (l, t, r, b) => window.markPen.getImageData(Math.ceil(l * k), Math.ceil(t * k), Math.max(1, Math.floor((r - l) * k)), Math.max(1, Math.floor((b - t) * k)))
+      .data.some((v, i) => i % 4 === 0 && v < 128);
+    const unders = [...frame.querySelectorAll(".vision-copy-line")].map(line => {
+      const at = line.getBoundingClientRect(), left = (at.left - img.left) / zoom, right = (at.right - img.left) / zoom, top = (at.top - img.top) / zoom, bottom = (at.bottom - img.top) / zoom;
+      const row = rows.findIndex(([, y]) => top >= y * 1000 + 21 && bottom <= y * 1000 + 22 + 26 * .75);
+      if (row < 0 || dark(left, top, right, bottom)) wrong.push("a line stands at " + top + " to " + bottom);
+      else seen[row].push([left, right]);
+      if (at.left < crop.left - 1 || at.right > crop.right + 1 || at.bottom > crop.bottom) wrong.push("a line leaves its part");
+      return at;
+    });
+    const eye = frame.querySelector(".vision-tip svg") && frame.querySelector(".vision-tip").getBoundingClientRect();
+    if (eye && unders.some(u => eye.left < u.right - 1 && eye.right > u.left + 1 && eye.top < u.bottom && eye.bottom > u.top)) wrong.push("the eye covers a line");
+    if (eye && eye.left < crop.right && eye.right > crop.left && dark(...[eye.left - img.left, eye.top - img.top, eye.right - img.left, eye.bottom - img.top].map(n => n / zoom))) wrong.push("the eye covers words");
+    // What is shown of the passage is marked, also where another part shows it again.
+    for (const [x, y, w] of rows.length > 1 ? rows : []) {
+      const from = Math.max(x * 1440, (crop.left - img.left) / zoom), to = Math.min((x + w) * 1440, (crop.right - img.left) / zoom);
+      if (to - from < 32 || img.top + (y * 1000 + 4) * zoom < crop.top || img.top + (y * 1000 + 34) * zoom > crop.bottom) continue;
+      if (!unders.some(u => u.top >= img.top + (y * 1000 + 20) * zoom && u.bottom <= img.top + (y * 1000 + 42) * zoom &&
+          u.left <= img.left + from * zoom + 2 && u.right >= img.left + to * zoom - 2)) wrong.push("words are shown without their line at " + y);
+    }
+    return { text: Math.round(16 * zoom * 10) / 10, unders: unders.length, eye: !!eye, width: Math.round(crop.width), height: Math.round(crop.height) };
+  });
+  rows.forEach(([x, , w], i) => {
+    const parts = seen[i].sort((a, b) => a[0] - b[0]);
+    const whole = parts.length && Math.abs(parts[0][0] - x * 1440) < 2 && Math.abs(Math.max(...parts.map(p => p[1])) - (x + w) * 1440) < 2 &&
+      parts.every((p, n) => !n || p[0] <= Math.max(...parts.slice(0, n).map(q => q[1])) + 2);
+    if (!whole) wrong.push("line " + i + " is marked at " + JSON.stringify(parts));
+  });
+  return { frames, wrong, column: document.querySelector(".vision-copy").clientWidth };
 }
 
 async function main() {
@@ -502,6 +546,64 @@ async function main() {
       await page.close();
     });
   }
+  await run.check("a sentence over two lines is one mark, and after the side panel opens it looks as if drawn at that width", async () => {
+    const page = await browser.newPage({ viewport: { width: 1400, height: 880 }, reducedMotion: "reduce" });
+    const send = async wraps => {
+      await page.goto("file://" + require("node:path").join(UI_DIR, "index.html"));
+      await page.waitForSelector("#set-btn");
+      await leaveHome(page);
+      await page.waitForFunction(() => timelineModel.threadId);
+      await page.evaluate(sendMarked, wraps);
+    };
+    // The conversation has come to rest and so has the mark.
+    const drawn = async () => {
+      await page.waitForFunction(() => document.querySelector(".vision-copy-frame .vision-tip svg"));
+      let last, now = JSON.stringify(await page.evaluate(readPassage));
+      do {
+        last = now;
+        await page.waitForTimeout(250);
+        now = JSON.stringify(await page.evaluate(readPassage));
+      } while (now !== last);
+      return JSON.parse(now);
+    };
+    const contract = { wraps: ["Each invoice is due within 30 days of its date. An invoice not paid within 30 days bears interest at 1.5% per", "month on the unpaid amount."],
+      start: "An invoice not paid", end: "unpaid amount." };
+    await send(contract);
+    const wide = await drawn();
+    assert.deepEqual(wide.wrong, []);
+    assert.equal(wide.frames.length, 1, "one part of the picture holds the sentence");
+    assert.equal(wide.frames[0].unders, 2);
+    assert.ok(wide.frames[0].eye && wide.frames[0].text > 12, JSON.stringify(wide));
+    // The side panel takes its room from the conversation.
+    await page.click("#out-top");
+    await page.waitForFunction(was => document.querySelector(".vision-copy").clientWidth < was - 60, wide.column);
+    const narrow = await drawn();
+    assert.deepEqual(narrow.wrong, []);
+    assert.equal(narrow.frames.filter(f => f.eye).length, 1, "one eye");
+    assert.ok(narrow.frames.every(f => f.text >= 13), JSON.stringify(narrow));
+    await page.click("#out-top");
+    await page.waitForFunction(was => document.querySelector(".vision-copy").clientWidth === was, wide.column);
+    assert.deepEqual(await drawn(), wide, "closing the panel brings the first look back");
+    // A long passage is split afresh too, at any width.
+    const long = { wraps: ["Changes. The fee covers two rounds of changes. Work that is asked for after the proof is approved is billed at $95 per", "hour, is confirmed in writing before it begins and may move the delivery date by as many days as the changes take, but", "never by more than ten."],
+      start: "Work that is asked", end: "more than ten." };
+    const at = [];
+    const line = { asked: ["A bill paid late carries interest at 1.5% a month on the sum, counted from the day after"] };
+    for (const [passage, width] of [[line, 1000], [line, 1400], [long, 1000], [long, 1400]]) {
+      await page.setViewportSize({ width: 2400 - width, height: 880 });
+      await send(passage);
+      await drawn();
+      await page.setViewportSize({ width, height: 880 });
+      const resized = await drawn();
+      await send(passage);
+      assert.deepEqual(await drawn(), resized, "drawn afresh at " + width);
+      assert.ok(resized.frames.every(f => f.text >= 12), JSON.stringify(resized));
+      assert.deepEqual(resized.wrong, []);
+      at.push(resized.frames.length + " parts");
+    }
+    await page.close();
+    return narrow.frames.length + " parts beside the panel; " + at.join(", ");
+  });
   await browser.close();
   return run.report();
 }
