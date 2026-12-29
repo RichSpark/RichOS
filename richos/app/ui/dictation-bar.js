@@ -43,8 +43,9 @@ window.RichDictationBar = (function () {
     "did-not-catch": function (k) {
       return "I didn't catch anything. Tap " + kcap(k) + " and talk.";
     },
-    "no-sound": function () {
-      return "I can't hear anything. Check that your microphone is on.";
+    "no-sound": function (k, input) {
+      return input ? "I can't hear anything from " + esc(input) + ". Check that it's on."
+        : "I can't hear anything. Check that your microphone is on.";
     },
     "no-text-box": function () {
       return "No text box was selected, so I copied your words. Press " + kcap("⌘V") + " to paste them.";
@@ -210,7 +211,7 @@ window.RichDictationBar = (function () {
       html =
         '<div class="dh is-problem" data-problem="' + esc(msg.problem) + '"><span class="dh-orb">' +
         (msg.problem === "model-missing" ? IC.down : IC.alert) +
-        '</span><span class="dh-label is-plain">' + PROBLEMS[msg.problem](k) + "</span>" + fix + "</div>";
+        '</span><span class="dh-label is-plain">' + PROBLEMS[msg.problem](k, msg.input) + "</span>" + fix + "</div>";
     } else if (msg.view === "off") {
       html = '<div class="dov-notice">RichScribe is off.</div>';
     }

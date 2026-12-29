@@ -11,11 +11,12 @@ import RichOSCompanionCore
 /// be made therefore leaves NO session directory: there is nothing recorded to be loud about, and
 /// the failure is reported (stderr, and a `failed` line to the app in `--json` mode).
 @available(macOS 14.4, *)
-func runLiveCapture(zone: String, startedAt: Int64, excludePids: [Int32], endWithStdin: Bool = false) {
+func runLiveCapture(zone: String, startedAt: Int64, excludePids: [Int32], endWithStdin: Bool = false,
+                    microphone: (input: String, insteadOf: String)? = nil) {
     // The app that reads our stdout may be gone before we finish (it quit or crashed): a write to
     // the closed pipe must fail quietly, never end this process before session.json is closed.
     signal(SIGPIPE, SIG_IGN)
-    let capture = CoreAudioCapture(excludePids: excludePids)
+    let capture = CoreAudioCapture(excludePids: excludePids, microphone: microphone)
     capture.onInfo = { Notifier.info($0) }
     do {
         try capture.prepare()
@@ -77,6 +78,7 @@ func runLiveCapture(zone: String, startedAt: Int64, excludePids: [Int32], endWit
     let health = DispatchSource.makeTimerSource(queue: timerQueue)
     health.schedule(deadline: .now() + 1.0, repeating: 1.0)
     health.setEventHandler {
+        let micName = capture.micName // before the levels: see MicSilence.update
         let (mp, mr, sp, sr) = capture.snapshotLevels()
         try? writer.writeHealthTick(
             micPeak: mp, micRms: mr, sysPeak: sp, sysRms: sr,
@@ -89,18 +91,19 @@ func runLiveCapture(zone: String, startedAt: Int64, excludePids: [Int32], endWit
         for change in channels.update(micDown: (decision?.micStarved ?? false) || !capture.micRunning,
                                       systemDown: (decision?.systemStarved ?? false) || !capture.tapRunning) {
             if change.stalled { Notifier.alarm(change.message) } else { Notifier.info(change.message) }
-            Notifier.event("channel", [("channel", .string(change.channel.rawValue)),
-                                       ("stalled", .bool(change.stalled)),
-                                       ("message", .string(change.message))])
+            var fields: [(String, JSON)] = [("channel", .string(change.channel.rawValue)),
+                                           ("stalled", .bool(change.stalled)),
+                                           ("message", .string(change.message))]
+            if let ended = change.ended { fields.append(("ended", .string(ended))) }
+            Notifier.event("channel", fields)
         }
         // A microphone that delivers exact digital silence: its access is most likely off.
-        if let said = micSilence.update(micPeak: mp, micRunning: capture.micRunning) {
-            let silent = said == MicSilence.silent
+        if let (said, silent, cleared) = micSilence.update(micPeak: mp, micRunning: capture.micRunning, input: micName) {
             if silent { Notifier.alarm(said) } else { Notifier.info(said) }
             var fields: [(String, JSON)] = [("channel", .string(CaptureChannel.microphone.rawValue)),
                                            ("stalled", .bool(silent)),
                                            ("message", .string(said))]
-            if !silent { fields.append(("clearsWarning", .string(MicSilence.silent))) }
+            if let cleared { fields.append(("clearsWarning", .string(cleared))) }
             Notifier.event("channel", fields)
         }
         // Sound arrived through the system tap: the System Audio Recording grant exists (macOS

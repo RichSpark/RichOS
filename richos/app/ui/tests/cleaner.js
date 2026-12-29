@@ -41,6 +41,8 @@ async function main(){
    assertEqual(await page.getByText("no-sound", {exact:true}).count(), 0, "the panel keeps the wire code out of the UI");
    await page.getByRole("button", {name:"Sound settings", exact:true}).click();
    assert((await page.evaluate(() => window.__calls)).some(([name]) => name === "cleaner_open_sound"), "Sound settings opens macOS Sound");
+   await page.evaluate(file => window.__say({id:"capture-1b",stage:"error",message:"no-sound",input:"Capture <card>",key:7,file}), file);
+   await page.getByText("Check that Capture <card> is on, then tap", {exact:false}).waitFor();
    await page.evaluate(file => window.__say({id:"capture-2",stage:"error",message:"did-not-catch",key:7,file}), file);
    await page.getByText("I didn't catch anything", {exact:true}).waitFor();
    assertEqual(await page.locator(".rf-sub").innerText(), "Tap F7 and say your note again.", "say it again");

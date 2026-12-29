@@ -1146,14 +1146,16 @@
                        "check your mic isn't muted" and then offered him nothing to press once he
                        had: a state he could change, rendered without the control that changes
                        it, which is a request wearing a status's clothes. Re-opening capture is
-                       the only recovery this app can genuinely perform, so it is the only thing
-                       offered — no settings deep-link is claimed that is not wired. -->
+                       one recovery this app can perform. The other is listening to another
+                       connected input: the line names the silent one and has a small button
+                       for each of the others (`renderVoiceInputs`). -->
                   <div class="voice-state" id="voice-state-no-audio" hidden>
                     <span class="voice-dot voice-dot--attention"></span>
-                    <span class="voice-label voice-label--attention"
+                    <span class="voice-label voice-label--attention" id="voice-no-audio-label"
                       >I can't hear anything. Check your mic isn't muted, then try again.</span
                     >
                     <button id="voice-retry" type="button" class="voice-retry">try again</button>
+                    <span id="voice-inputs" class="voice-inputs"></span>
                   </div>
                   <div class="voice-state" id="voice-state-speaking" hidden>
                     <span class="voice-dot voice-dot--speaking"></span>

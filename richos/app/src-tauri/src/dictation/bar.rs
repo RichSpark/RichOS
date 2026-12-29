@@ -358,6 +358,9 @@ pub struct BarDetails {
     pub preview_paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<DeliveryMessage>,
+    /// The input listened to, for the line that says nothing was heard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

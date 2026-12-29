@@ -388,6 +388,9 @@ async function main() {
       if (want) assertEqual(await text(page, "#fixIt"), "Fix it", tag + ": the button's words");
       seen.push(tag);
     }
+    await say(page, "dictation-bar", bar("problem", { problem: "no-sound", input: "Capture <card>" }));
+    assertEqual((await page.locator(".dh-label").innerText()).trim(),
+      "I can't hear anything from Capture <card>. Check that it's on.", "the bar names the input it listened to");
     await say(page, "dictation-bar", bar("problem", { problem: "model-missing" }));
     assertEqual(await page.locator('.dh-orb path[d="M12 4v11"]').count(), 1, "line 5a carries the download arrow (Iris)");
     await say(page, "dictation-bar", bar("problem", { problem: "did-not-catch", key: "F5" }));
@@ -539,6 +542,9 @@ async function main() {
         assertEqual(await accounts.count(),["quota","unavailable"].includes(failure)?1:0,failure+" offers account guidance only when relevant");
         if(await accounts.count()) assert(await accounts.isEnabled(),failure+" account guidance is usable");
       }
+      await say(page,"dictation-menu",make("error",{failure:"instruction",input:"Capture <card>"}));
+      assert((await text(page,'.rp-body')).includes("I can't hear anything from Capture <card>. Check that it's on, then try again."),"a silent microphone is named");
+      assert(await page.locator('[data-act="writing-retry"]').isEnabled(),"and Try again stays");
       const original="Business paragraph. ".repeat(550)+"ORIGINAL END";
       const proposal="Revised paragraph. ".repeat(550)+"REVISION END";
       await say(page,"dictation-menu",make("proposal",{original,proposal,canReplace:true}));

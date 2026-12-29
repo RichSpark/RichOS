@@ -1878,7 +1878,7 @@ window.RichBug = (function () {
       bridge.listen("rich://voice-state", function (e) {
         if (!dockVoice || e.payload?.owner !== "report" || e.payload.state === "off") return;
         var label = $("bugdock-voice-label");
-        if (label) label.textContent = e.payload.state === "hearing" ? "hearing you…" : e.payload.state === "thinking" ? "got it…" : "listening…";
+        if (label) label.textContent = e.payload.noAudio ? host.noAudioLine(e.payload.input) : e.payload.state === "hearing" ? "hearing you…" : e.payload.state === "thinking" ? "got it…" : "listening…";
       });
       bridge.listen("rich://voice-error", function (e) {
         var f = dockFlow();

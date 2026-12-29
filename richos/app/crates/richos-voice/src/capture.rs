@@ -42,14 +42,15 @@
 //! So this host *can* capture now, and `AudioSource::Device` is exercisable here. Note the
 //! ephemeral-ID hazard the two notes together demonstrate: `id=94` is "External Headphones"
 //! today, but in July it was the Elgato. **`AudioObjectID`s are reused across replugs.** We
-//! never persist one — `start_device` resolves the system default at stream-open time — and
-//! we must keep it that way. See the dictation troubleshooting runbook, 2026-08-24
+//! never persist one — `start_device` resolves the input at stream-open time, and an input
+//! picked in RichOS is kept by its UID (`microphone.rs`) — and we must keep it that way. See the dictation troubleshooting runbook, 2026-08-24
 //! for the multi-week silent outage a persisted numeric ID contributed to in open-wispr.
 
+use crate::microphone::{self, Input};
 use crate::vad::{SAMPLE_RATE, VAD_FRAME_SAMPLES};
 use crate::wav;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use std::path::PathBuf;
+use cpal::traits::{DeviceTrait, StreamTrait};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -80,9 +81,9 @@ impl CaptureError {
                     .into()
             }
             CaptureError::UnsupportedFormat(_) => {
-                // "Try a different input device" is a thing to do with no place to do it in;
-                // there is no device picker anywhere in RichOS. Naming the pane is the whole
-                // difference between an instruction and a shrug.
+                // "Try a different input device" is a thing to do with no place to do it in: RichOS
+                // offers other inputs only on the line that says it hears nothing. Naming the
+                // pane is the whole difference between an instruction and a shrug.
                 "This microphone gives me audio I can't work with. Pick a different one in \
                  System Settings, under Sound, then tap ◉ again."
                     .into()
@@ -110,6 +111,8 @@ impl std::fmt::Display for CaptureError {
 pub enum AudioSource {
     /// The real default input device.
     Device,
+    /// The input picked in RichOS (`microphone.rs`, in this data folder), otherwise the default.
+    Chosen(PathBuf),
     /// A WAV file played through the identical capture path on a real clock, then silence.
     /// Selected by `RICHOS_VOICE_INPUT_WAV`.
     Wav(PathBuf),
@@ -121,6 +124,14 @@ impl AudioSource {
         match std::env::var("RICHOS_VOICE_INPUT_WAV") {
             Ok(p) if !p.trim().is_empty() => AudioSource::Wav(PathBuf::from(p)),
             _ => AudioSource::Device,
+        }
+    }
+
+    /// What the app itself opens: [`AudioSource::from_env`], with the input picked in RichOS.
+    pub fn chosen(data_dir: &Path) -> AudioSource {
+        match AudioSource::from_env() {
+            AudioSource::Device => AudioSource::Chosen(data_dir.to_owned()),
+            injected => injected,
         }
     }
 }
@@ -167,6 +178,8 @@ pub struct Capture {
     pub input_rate: u32,
     pub input_channels: u16,
     pub source_label: String,
+    /// The input that was opened, as macOS names it. None for a WAV file, which has no device.
+    pub input: Option<Input>,
     /// **THE DEVICE'S OWN REPORTED INPUT LATENCY, in microseconds**, published per callback.
     ///
     /// cpal's [`cpal::InputCallbackInfo`] carries the instant the samples were captured from
@@ -248,14 +261,28 @@ pub(crate) fn start_if_open(
 ) -> Result<Capture, CaptureError> {
     check_open(finish)?;
     match source {
-        AudioSource::Device => start_device(finish, on_frame),
+        AudioSource::Device => start_device(None, finish, on_frame),
+        AudioSource::Chosen(data_dir) => {
+            microphone::unless_it_opened(data_dir, start_device(Some(data_dir), finish, on_frame))
+        }
         AudioSource::Wav(path) => start_wav(path.clone(), on_frame),
     }
 }
 
-fn start_device(finish: &AtomicBool, mut on_frame: impl FnMut(&[f32]) + Send + 'static) -> Result<Capture, CaptureError> {
-    let host = cpal::default_host();
-    let device = host.default_input_device().ok_or(CaptureError::NoInputDevice)?;
+fn start_device(
+    data_dir: Option<&Path>,
+    finish: &AtomicBool,
+    on_frame: impl FnMut(&[f32]) + Send + 'static,
+) -> Result<Capture, CaptureError> {
+    let device = microphone::device(&cpal::default_host(), data_dir).ok_or(CaptureError::NoInputDevice)?;
+    open_device(&device, finish, on_frame)
+}
+
+pub(crate) fn open_device(
+    device: &cpal::Device,
+    finish: &AtomicBool,
+    mut on_frame: impl FnMut(&[f32]) + Send + 'static,
+) -> Result<Capture, CaptureError> {
     let supported = device
         .default_input_config()
         .map_err(|e| CaptureError::DeviceConfig(e.to_string()))?;
@@ -327,6 +354,7 @@ fn start_device(finish: &AtomicBool, mut on_frame: impl FnMut(&[f32]) + Send + '
         input_rate: rate,
         input_channels: channels,
         source_label: "microphone".into(),
+        input: microphone::named(device),
         latency,
     })
 }
@@ -412,6 +440,7 @@ fn start_wav(
         input_rate: rate,
         input_channels: channels,
         source_label: format!("injected wav ({})", path.display()),
+        input: None,
         // A file has no device and therefore no device latency.
         latency: InputLatency::default(),
     })

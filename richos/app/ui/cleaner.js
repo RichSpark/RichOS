@@ -74,7 +74,7 @@
   // Round 140.1 rule 4: what happened in a few words (RichScribe's own), then what to do with the key
   // drawn as a key, and only a button that fixes it. Nothing was saved and the file stays where it is.
   const PROBLEMS = {
-    "no-sound": {label: "I can't hear anything", sub: key => `Check that your microphone is on, then tap ${kcap(key)} and talk.`, acts: () => button("sound", "Sound settings"), glyph: G.micOff},
+    "no-sound": {label: "I can't hear anything", sub: (key, input) => `Check that ${input ? esc(input) : "your microphone"} is on, then tap ${kcap(key)} and talk.`, acts: () => button("sound", "Sound settings"), glyph: G.micOff},
     "did-not-catch": {label: "I didn't catch anything", sub: key => `Tap ${kcap(key)} and say your note again.`, acts: () => "", glyph: G.mic},
     "no-microphone": {label: "I need the microphone to hear you", sub: key => `Allow RichOS to use the microphone, then tap ${kcap(key)} and talk.`, acts: () => button("allow-mic", "Allow microphone", null, "rf-open"), glyph: G.micOff},
     "model-missing": {label: "The voice AI is still downloading", sub: key => `Try again in a few minutes: tap ${kcap(key)} and talk.`, acts: () => "", glyph: G.cloud},
@@ -261,7 +261,7 @@
     }
     const finished = closable(stage);
     const fileRow = f || selection ? `<div class="rf-file"><span class="rf-thumb">${icon(f || {path:"FILES"})}</span><div class="rf-ident"><div class="rf-name">${esc(batch ? `${batch.total} Desktop files` : f.name || name(f))}</div><div class="rf-where" title="${esc(selection ? selection.join(", ") : f.path)}">${esc(selection ? selectedNames(selection) : f.path)}</div></div>${finished ? `<span class="kd-corner">${MARK}${CLOSE}</span>` : MARK}</div>` : (finished ? `<div class="kd-corner kd-solo">${MARK}${CLOSE}</div>` : "");
-    const subHtml = sub ? (capture ? capture.sub(key) : esc(sub)) : (capture ? capture.sub(key) : "");
+    const subHtml = sub ? (capture ? capture.sub(key, view.input) : esc(sub)) : (capture ? capture.sub(key, view.input) : "");
     const showMode = e && !e.noteLater && (["filed","inbox","inbox-pending"].includes(stage) || stage === "scheduled" && single && !view.already);
     root.innerHTML=`<section class="rf-panel ${listening ? "is-listen" : ""}${problem ? " is-problem" : ""}" aria-label="RichCleaner capture">
       ${fileRow}

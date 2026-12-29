@@ -659,6 +659,8 @@ struct Tool {
     session: Session,
     tap: Option<KeyTap>,
     capture: Option<Capture>,
+    /// The input the last capture opened, named on the line that says it heard nothing.
+    input: Option<String>,
     recording: Arc<Mutex<Option<Recording>>>,
     disables: u64,
     kind: Kind,
@@ -744,6 +746,7 @@ impl Tool {
             session: Session::default(),
             tap: None,
             capture: None,
+            input: None,
             recording: Arc::new(Mutex::new(None)),
             disables: 0,
             kind,
@@ -786,7 +789,7 @@ impl Tool {
         }
         if !matches!(self.session.phase(), Phase::Listening { .. } | Phase::Writing) { self.end_navigation(); }
         if !matches!(self.session.phase(), Phase::Listening { .. } | Phase::Writing) { self.end_navigation(); }
-        if let Phase::Problem(problem)=self.session.phase(){if let Some((id,_))=self.cleaner_target.take(){self.session.reset();self.hub.broadcast(&ToolMessage::Cleaner{id,action:"error".into(),payload:serde_json::json!({"message":problem.tag()})});}}
+        if let Phase::Problem(problem)=self.session.phase(){if let Some((id,_))=self.cleaner_target.take(){self.session.reset();self.hub.broadcast(&ToolMessage::Cleaner{id,action:"error".into(),payload:serde_json::json!({"message":problem.tag(),"input":self.input})});}}
 
         if let Some(tap) = &self.tap {
             tap.cleaner_choices(self.cleaner_target.is_some() && matches!(self.session.phase(), Phase::Listening { .. }));
@@ -838,6 +841,7 @@ impl Tool {
             preview: self.live_words.as_ref().map(|(text, _)| text.clone()),
             preview_enabled: started.is_some() && self.live_preview_enabled,
             preview_paused: self.live_preview_paused,
+            input: self.input.clone(),
         };
         let seq = self.bar.show(&self.app, view, self.settings.key(), started, bar::look(&self.data_dir), details);
         if let Some(after) = hide_after(view) {
@@ -1165,7 +1169,7 @@ impl Tool {
                         self.secure_notice(true);
                     }
                     let outcome = result.outcome;
-                    if let Some((id,_))=self.cleaner_target.take(){if let Err(problem)=outcome{self.hub.broadcast(&ToolMessage::Cleaner{id,action:"error".into(),payload:serde_json::json!({"message":problem.tag()})});}self.session.reset();}else{self.session.finish(outcome);}
+                    if let Some((id,_))=self.cleaner_target.take(){if let Err(problem)=outcome{self.hub.broadcast(&ToolMessage::Cleaner{id,action:"error".into(),payload:serde_json::json!({"message":problem.tag(),"input":self.input})});}self.session.reset();}else{self.session.finish(outcome);}
                     self.publish();
                     if let (Ok(()), Some(words)) = (outcome, result.words) {
                         self.fly(words);
@@ -1873,7 +1877,7 @@ impl Tool {
             }
         }
         let mut meter = MeterGate::default();
-        let source = AudioSource::from_env();
+        let source = AudioSource::chosen(&self.data_dir);
         let capture_seq=self.capture_seq;
         let cleaner_id=self.cleaner_target.as_ref().map(|(id,_)|id.clone());let cleaner_hub=self.hub.clone();
         match capture::start(&source, move |frame| {
@@ -1893,6 +1897,7 @@ impl Tool {
                     self.live_preview_enabled, &self.version));
                 if !self.instruction_recording() {self.drafts.recording_started(draft_now());}
                 log::line(&format!("listening ({})", c.source_label));
+                self.input = c.input.as_ref().map(|input| input.name.clone());
                 self.capture = Some(c);
                 self.prepare_automatic_context();
                 if self.live_preview_enabled {

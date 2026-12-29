@@ -699,3 +699,4 @@
 [richos] quota check notice: {}
 [richos] quota limit check: account={} received={} unread={}
 [richos] Incomplete chart recovery. Some assignments could not be checked.
+[richos] voice: the input could not be changed: {}

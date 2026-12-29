@@ -371,10 +371,12 @@
   /// The group's state from its members'. THE PRECEDENCE IS "REPORT THE WEAKEST CLAIM",
   /// not "report the most interesting one":
   ///
-  ///   failed  -> he needs to know something broke
   ///   running -> ONLY if a member is explicitly `running`
   ///   unknown -> nobody recorded how at least one of these ended
   ///   queued  -> at least one opened and has not reported back
+  ///   failed  -> at least one step ended with an error, so this is not `completed`. It is a
+  ///              fact about a step, never about the job: `renderActivityGroup` says nothing of
+  ///              it, and the technical view gives each command its own outcome.
   ///   completed -> and only when EVERY member says so
   ///
   /// CORRECTED after rendering the real backend payload: a group of one `unknown` and one
@@ -388,10 +390,10 @@
   /// and is NEVER folded into `completed`: "they all finished" is a completion claim nobody
   /// made, and §22 lists completion state under "must not be faked".
   function groupState(states) {
-    if (states.includes("failed")) return "failed";
     if (states.includes("running")) return "running";
     if (states.includes("unknown")) return "unknown";
     if (states.includes("queued")) return "queued";
+    if (states.includes("failed")) return "failed";
     if (states.length && states.every((s) => s === "completed")) return "completed";
     return "unknown";
   }
@@ -2540,16 +2542,21 @@
     const row = elem("div", "tl-activity");
     row.dataset.state = group.state;
 
+    // A STEP THAT FAILED IS NOT A VERDICT ON THE ANSWER. A search that finds nothing exits with an
+    // error, Rich tries another way and the work gets done; "failed" over that answer is false.
+    // When the work itself failed, the answer below says so. So the row only counts what ran.
+    const failedStep = group.state === "failed";
     const mark = elem("span", "tl-activity-mark");
     mark.setAttribute("aria-hidden", "true");
-    mark.textContent = ACTIVITY_GLYPH[group.state] || "·";
+    mark.textContent = (!failedStep && ACTIVITY_GLYPH[group.state]) || "·";
     row.appendChild(mark);
 
     row.appendChild(elem("span", "tl-activity-text", group.label));
+    if (failedStep) return row;
 
     // §18: status must never rely on color alone, and an `unknown` state must not read as
     // done. Only the two states that are NOT self-evident from the verb are spelled out.
-    if (["unknown", "failed", "running", "queued"].indexOf(group.state) >= 0) {
+    if (["unknown", "running", "queued"].indexOf(group.state) >= 0) {
       row.appendChild(elem("span", "tl-activity-state", ACTIVITY_STATE_LABEL[group.state]));
     } else {
       row.appendChild(srOnly(ACTIVITY_STATE_LABEL[group.state] || ""));

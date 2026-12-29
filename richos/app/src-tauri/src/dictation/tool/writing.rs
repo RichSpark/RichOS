@@ -21,6 +21,8 @@ pub(super) struct Assistance {
     expires:Instant,
     ready:Option<Instant>,
     failure:Option<Failure>,
+    /// The input that gave no sound while the instruction was spoken.
+    silent:Option<String>,
     status:Option<&'static str>,
 }
 
@@ -104,7 +106,7 @@ impl Tool {
         Some(json!({"id":a.id,"mode":a.mode,"stage":a.stage,"original":a.original,"proposal":a.proposal,
             "expiresMs":richos_core::util::now_millis().saturating_add(a.expires.saturating_duration_since(Instant::now()).as_millis() as u64),
             "destination":a.destination,"canReplace":a.stage=="proposal" && a.anchor.as_ref().zip(a.proposal.as_ref()).is_some_and(|(anchor,text)|anchor.can_replace(text)),
-            "failure":a.failure,"status":a.status}))
+            "failure":a.failure,"input":a.silent,"status":a.status}))
     }
     fn show_writing(&mut self) {
         let message=self.menu_message(0);
@@ -134,7 +136,7 @@ impl Tool {
             else {Duration::from_secs(1800)};
         self.assistance=Some(Assistance {id:richos_core::cleaner::capture_id(),client,mode,stage:"checking",original,destination,anchor,
             instruction:None,proposal:None,binding:None,began:Instant::now(),expires:Instant::now()+lifetime,
-            ready:(mode==Mode::Cleanup).then(Instant::now),failure:None,status:None});
+            ready:(mode==Mode::Cleanup).then(Instant::now),failure:None,silent:None,status:None});
         if let Some(tap)=&self.tap {tap.writing_escape(true);}
         let a=self.assistance.as_ref().unwrap();
         let failure=if a.original.trim().is_empty() {Some(Failure::Empty)}
@@ -208,6 +210,8 @@ impl Tool {
             self.request_revision();
         } else {
             timing(&self.version,json!({"stage":"instruction_unavailable","reason":outcome.err().map(|p|p.tag())}));
+            let silent=self.input.clone().filter(|_|matches!(outcome,Err(Problem::NoSound)));
+            if let Some(a)=self.assistance.as_mut() {a.silent=silent;}
             self.writing_failure(Failure::Instruction);
         }
     }
@@ -290,7 +294,7 @@ mod tests {
     use super::*;
     fn operation(now:Instant)->Assistance {
         Assistance {id:"current".into(),client:8,mode:Mode::Rewrite,stage:"consent",original:"Do not commit £36,000 before Friday.".into(),destination:"TextEdit".into(),anchor:None,
-            instruction:None,proposal:None,binding:None,began:now,expires:now+Duration::from_secs(1800),ready:None,failure:None,status:None}
+            instruction:None,proposal:None,binding:None,began:now,expires:now+Duration::from_secs(1800),ready:None,failure:None,silent:None,status:None}
     }
     #[test]
     fn an_explicit_retry_rejects_already_queued_old_replies_without_extending_retention() {
