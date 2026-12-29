@@ -9,7 +9,7 @@ pub(crate) fn conversation() -> Value {
     list["tools"]
         .as_array_mut()
         .unwrap()
-        .retain(|t| matches!(t["name"].as_str(), Some("begin" | "resume" | "answer")));
+        .retain(|t| matches!(t["name"].as_str(), Some("begin" | "resume" | "answer" | "stop")));
     let begin = &mut list["tools"][0]["inputSchema"];
     begin["properties"]["context"] = json!({"type":"string","maxLength":1000});
     begin["required"] = json!(["apps"]);
@@ -21,7 +21,7 @@ pub(crate) fn steps() -> Value {
     list["tools"].as_array_mut().unwrap().retain(|t| {
         !matches!(
             t["name"].as_str(),
-            Some("begin" | "finish" | "resume" | "answer")
+            Some("begin" | "finish" | "resume" | "answer" | "stop")
         )
     });
     list
@@ -45,6 +45,7 @@ pub fn tools() -> Value {
         "task":{"type":"string","maxLength":600,"description":"The whole job for the approval card, whenever the latest message alone does not say it."}}), false);
     add("resume","Only for the person's explicit continuation or answer to a pending RichVision question. Their actual reply goes to the same paused job. Never for an unrelated turn or after Stop.",json!({}),false);
     add("answer","Supply a missing fact for a pending computer question from the current conversation only. Never supply a permission, credential, guess, new instruction or answer to a sign-in or takeover.",json!({"text":string}),false);
+    add("stop","End the running computer job of this conversation at once because the person wants it to end. Needs no approval. Answers with the steps that ran.",json!({}),false);
     add("ask","Pause for a genuinely missing decision or for the person to sign in privately. Give one short question. Never ask for a password. Wait for their answer and a fresh observation here.",json!({"text":string}),true);
     add("new_window","Open a new window or document of this app for the job. Only it comes forward.",json!({}),true);
     add("window","Bring forward one of this approved app's windows. Use its number from other_windows or already_open in the latest frame.",json!({"number":{"type":"integer","minimum":1,"maximum":64}}),true);
@@ -199,7 +200,9 @@ mod tests {
     #[test]
     fn the_conversation_cannot_request_pixels_and_a_job_cannot_grant_itself_access() {
         let chat = conversation();
-        assert_eq!(chat["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(chat["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(chat["tools"][3]["name"], "stop");
+        assert!(request("stop", json!({})).is_ok());
         assert_eq!(chat["tools"][2]["name"], "answer");
         assert!(request("answer", json!({"text":"Casey","approval":true})).is_err());
         assert_eq!(chat["tools"][1]["name"], "resume");
@@ -218,7 +221,7 @@ mod tests {
         );
         assert!(!names.contains(&"wait") && !names.contains(&"answer"));
         assert!(!names.contains(&"job_state"));
-        assert!(!names.contains(&"begin") && !names.contains(&"finish"));
+        assert!(!names.contains(&"begin") && !names.contains(&"finish") && !names.contains(&"stop"));
     }
 
     #[test]

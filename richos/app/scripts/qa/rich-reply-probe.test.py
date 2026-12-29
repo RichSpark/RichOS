@@ -263,7 +263,7 @@ class Probe(unittest.TestCase):
         names = lambda name: [tool['name'] for tool in server(name, 'tools/list', {})['tools']]
         self.assertEqual(names('richos_status'), ['background_work', 'send', 'delegate'])
         self.assertIn('save_company_notes', names('richos_onboarding'))
-        self.assertEqual(names('richos_vision'), ['begin', 'resume', 'answer'])
+        self.assertEqual(names('richos_vision'), ['begin', 'resume', 'stop', 'answer'])
         asked = json.loads(server('richos_questions', 'tools/call', {'name': 'ask', 'arguments': {'questions': [
             {'text': 'Which one?', 'options': [{'label': 'A', 'description': 'a'}, {'label': 'B', 'description': 'b'}]}]}})['content'][0]['text'])
         self.assertEqual(sorted(asked), ['answer_delivery', 'questions', 'recorded'])

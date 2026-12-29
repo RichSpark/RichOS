@@ -98,6 +98,10 @@ pub(crate) fn run(
     if matches!(name, "resume" | "answer") {
         return computer_call(endpoint, "", name, args);
     }
+    if name == "stop" {
+        let ended = computer_call(endpoint, "", name, args)?;
+        return Ok(json!([{"type":"text","text":ended_early(&ended[0])}]));
+    }
     if name != "begin" {
         return Err("Use begin for a Mac job.".into());
     }
@@ -176,6 +180,8 @@ pub(crate) fn run(
                 let mut record = Value::Null;
                 for _ in 0..20 {
                     match computer_call(&endpoint, &job, "job_state", json!({})) {
+                        // Rich ended it himself and has the steps already.
+                        Ok(state) if state[0]["told"] == true => return,
                         Ok(state) if state[0]["active"] != true => {
                             record = state[0]["seen"].clone();
                             break;
@@ -187,7 +193,7 @@ pub(crate) fn run(
                 if record.is_null() {
                     result.err().unwrap_or_else(|| OFFLINE.into())
                 } else {
-                    ended_early(record)
+                    ended_early(&record)
                 }
             }
         };
@@ -220,7 +226,7 @@ fn until_asked(
 }
 
 // Facts only. How Rich tells the person is in his instructions.
-fn ended_early(record: Value) -> String {
+fn ended_early(record: &Value) -> String {
     let person = record["stopped_by_person"] == true;
     json!({"job":"ended before its receipt","ended_by":if person {"the person"} else {"unknown"},
         "steps":record["steps"],"every_step_listed":record["complete"] == true})
@@ -254,7 +260,7 @@ mod tests {
     #[test]
     fn a_stopped_job_says_who_stopped_it_and_what_it_did() {
         let steps = json!([{"did":"typed","on":"Phone","text":"555-0142"}]);
-        let said = |record| serde_json::from_str::<Value>(&ended_early(record)).unwrap();
+        let said = |record| serde_json::from_str::<Value>(&ended_early(&record)).unwrap();
         let mine = said(json!({"stopped_by_person":true,"complete":true,"steps":steps}));
         assert_eq!(mine["ended_by"], "the person");
         assert_eq!((&mine["steps"], &mine["every_step_listed"]), (&steps, &json!(true)));

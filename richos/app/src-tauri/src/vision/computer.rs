@@ -35,6 +35,7 @@ struct Call {
 struct Owner {
     running: Weak<()>,
     seen: Arc<Mutex<Option<Value>>>,
+    told: bool,
     grant: Weak<ConversationGrant>,
     turn: String,
     job: String,
@@ -135,7 +136,7 @@ pub(crate) fn call(
         .filter(|s| {
             s.len() == 36
                 || (s.is_empty()
-                    && (request["action"] == "resume" || request["action"] == "answer"))
+                    && matches!(request["action"].as_str(), Some("resume" | "answer" | "stop")))
         })
         .ok_or(ENDED)?;
     let name = input
@@ -144,6 +145,9 @@ pub(crate) fn call(
         .ok_or("Missing action")?;
     let name = name.as_str().ok_or("Invalid action")?;
     let request = richos_core::vision::computer::request(name, input)?;
+    if name == "stop" {
+        return stop(grant);
+    }
     let (reply, rx) = mpsc::channel();
     let mut message = Call { request, reply };
     {
@@ -217,6 +221,7 @@ pub(crate) fn call(
             *slot = Some(Owner {
                 running: weak,
                 seen,
+                told: false,
                 grant: Arc::downgrade(grant),
                 turn: turn.id.clone(),
                 job,
@@ -237,7 +242,7 @@ pub(crate) fn call(
             }
             if name == "job_state" {
                 return Ok(
-                    json!([{"active":owner.running.upgrade().is_some(),"asking":unsafe { rv_asking() },"seen":owner.seen.lock().ok().and_then(|seen|seen.clone())}]),
+                    json!([{"active":owner.running.upgrade().is_some(),"asking":unsafe { rv_asking() },"told":owner.told,"seen":owner.seen.lock().ok().and_then(|seen|seen.clone())}]),
                 );
             }
             owner.send.try_send(message).map_err(|e| match e {
@@ -247,6 +252,35 @@ pub(crate) fn call(
         }
     }
     rx.recv().map_err(|_| ENDED)?
+}
+
+// The person asked Rich to end it. The same stop as the button on the Mac, only
+// for the job of this conversation. The steps go back with the answer.
+fn stop(grant: &ConversationGrant) -> Reply {
+    let (running, seen) = {
+        let mut slot = OWNER.lock().map_err(|_| ENDED)?;
+        let owner = slot
+            .as_mut()
+            .filter(|o| o.running.upgrade().is_some())
+            .filter(|o| {
+                o.grant
+                    .upgrade()
+                    .is_some_and(|g| same_chat(g.binding(), grant.binding()))
+            })
+            .ok_or("No job from this conversation is running on the Mac.")?;
+        owner.told = true;
+        (owner.running.clone(), owner.seen.clone())
+    };
+    unsafe { super::rv_stop() };
+    let since = Instant::now();
+    while running.upgrade().is_some() && since.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if running.upgrade().is_some() {
+        return Err("The stop is sent but the Mac has not let go yet. Press Stop on the Mac to be certain.".into());
+    }
+    let record = seen.lock().ok().and_then(|r| r.clone()).unwrap_or_default();
+    Ok(json!([record]))
 }
 
 // One bounded sample for Bust a bug. No content or job ID is retained.

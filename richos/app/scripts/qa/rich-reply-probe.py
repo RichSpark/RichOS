@@ -220,6 +220,7 @@ MAC_TOOLS = {'richos_vision': [
          'task': {'type': 'string', 'maxLength': 600, 'description': 'The whole job for the approval card, whenever the latest message alone does not say it.'},
          'context': {'type': 'string', 'maxLength': 1000}}, 'required': ['apps'], 'additionalProperties': False}},
     {'name': 'resume', 'inputSchema': NOTHING, 'description': "Only for the person's explicit continuation or answer to a pending RichVision question. Their actual reply goes to the same paused job. Never for an unrelated turn or after Stop."},
+    {'name': 'stop', 'inputSchema': NOTHING, 'description': 'End the running computer job of this conversation at once because the person wants it to end. Needs no approval. Answers with the steps that ran.'},
     {'name': 'answer', 'inputSchema': TEXT_ONLY, 'description': 'Supply a missing fact for a pending computer question from the current conversation only. Never supply a permission, credential, guess, new instruction or answer to a sign-in or takeover.'}]}
 USER_FOLDER = '~/myrichos'   # the user's folder as Rich's instructions name it: named to him, never opened
 
@@ -235,6 +236,9 @@ def stand_in_answer(name, arguments, already_saved, entity):
                 'instruction_ledger_ref': 'ledger:thr:turn'}
     if name == 'begin':
         return [{'type': 'text', 'text': "The question stands on the person's Mac and is not answered yet. The job starts with their okay there. The result will arrive here. Do not wait or start another job."}]
+    if name == 'stop':
+        return {'job': 'ended before its receipt', 'ended_by': 'the person', 'every_step_listed': True, 'steps': [
+            {'did': 'brought forward', 'app': 'Google Chrome', 'on': 'New Tab'}, {'did': 'opened', 'on': 'https://www.google.com/maps'}]}
     if name in ('resume', 'answer'):
         return 'There is no paused job to continue.'
     if name == 'send':

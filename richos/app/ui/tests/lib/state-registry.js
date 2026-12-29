@@ -4169,6 +4169,8 @@ module.exports = [
   {"s": "Another step is running. Wait for its result before continuing.", "c": "NOT-RENDERED", "why": "The job worker refuses concurrent MCP tool calls. Only the requesting model receives the error."},
   {"s":"RichVision paused. You have control. Choose Continue on the Mac or tell Rich to continue.","c":"NOT-RENDERED","why":"Inbox notice sent to Rich. The native panel shows Continue and Stop and a reply in chat can resume the paused job."},
   {"s":"The job is still paused. The person has control and needs to continue it.","c":"NOT-RENDERED","why":"Tool result to Rich when a takeover prevents a context answer. The person retains the pause controls."},
+  {"s":"No job from this conversation is running on the Mac.","c":"NOT-RENDERED","why":"Tool result delivered to Rich when the person asks him to stop and nothing runs. He answers in his own words."},
+  {"s":"The stop is sent but the Mac has not let go yet. Press Stop on the Mac to be certain.","c":"NOT-RENDERED","why":"Tool result delivered to Rich if the job is still there five seconds after the stop. The native panel has the Stop button it names."},
   {"s":"There is no paused job to continue.","c":"NOT-RENDERED","why":"Tool result delivered to Rich if the job ended or was already resumed. No remaining pause control."},
   {"s": "RichVision couldn't start. Check Mac permissions or finish the other job.", "c": "NOT-RENDERED", "why": "MCP start failure returned to Rich. The native permission prompt is separate."},
   {"s": "RichVision stopped. Report only changes you verified. Do not try again without a new request.", "c": "NOT-RENDERED", "why": "An instruction to the conversation after job cancellation. Only Rich receives this tool result."},
