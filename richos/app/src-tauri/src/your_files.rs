@@ -482,7 +482,7 @@ pub fn capture_mark(
     turn_id:String, line:String
 ) -> Result<serde_json::Value,String> {
     use base64::Engine as _;
-    if window.label()!="main" || line.len()>640 || line.trim().is_empty() {return Err(FILE_REFUSED.into())}
+    if window.label()!="main" || line.len()>1280 || line.trim().is_empty() {return Err(FILE_REFUSED.into())}
     let text=authorized(&state,&thread_id,&turn_id).inspect_err(|_|eprintln!("[richvision] no current sent message"))?;
     let bytes=sent_picture(&state.data_dir,&thread_id,&text).inspect_err(|_|eprintln!("[richvision] no verified copy"))?;
     let mime = attachments::kind_for_name(read(&text).1[0].path.to_str().ok_or(FILE_REFUSED)?).filter(|k| attachments::content_matches(k,&bytes)).ok_or(FILE_REFUSED)?.media_type;
@@ -492,7 +492,8 @@ pub fn capture_mark(
     struct Match {
         image: Vec<u8>,
         phrase: Vec<u8>,
-        bounds: Vec<[f64; 4]>,
+        // Each place the phrase stands, as the boxes of its lines.
+        bounds: Vec<Vec<[f64; 4]>>,
     }
     static LAST: Mutex<Option<Match>> = Mutex::new(None);
     let image = sha256(&bytes);
@@ -500,14 +501,22 @@ pub fn capture_mark(
     let mut last = LAST.lock().map_err(|_|FILE_REFUSED)?;
     if !last.as_ref().is_some_and(|hit|hit.image==image && hit.phrase==phrase) {
         let words = std::ffi::CString::new(line).map_err(|_|FILE_REFUSED)?;
-        let mut boxes = [[0f64;4];2];
+        const LINES: usize = 24; // RVLines in Mark.m
+        let mut boxes = [[0f64;4];2*LINES];
+        let mut lines = [0i32;2];
         extern "C" {
-            fn rv_find_phrase(p:*const u8,n:usize,s:*const std::ffi::c_char,rects:*mut f64)->i32;
+            fn rv_find_phrase(p:*const u8,n:usize,s:*const std::ffi::c_char,rects:*mut f64,lines:*mut i32)->i32;
         }
-        // Native function writes at most two rectangles and retains no bytes.
-        let count = unsafe {rv_find_phrase(bytes.as_ptr(),bytes.len(),words.as_ptr(),boxes.as_mut_ptr().cast())};
+        // Native function writes at most two places of LINES rectangles and retains no bytes.
+        let count = unsafe {rv_find_phrase(bytes.as_ptr(),bytes.len(),words.as_ptr(),boxes.as_mut_ptr().cast(),lines.as_mut_ptr())};
         if !(1..=2).contains(&count) {return Err(FILE_REFUSED.into());}
-        *last = Some(Match{image,phrase,bounds:boxes[..count as usize].to_vec()});
+        let mut rest = &boxes[..];
+        let bounds = lines[..count as usize].iter().map(|n| {
+            let (place, after) = rest.split_at(*n as usize);
+            rest = after;
+            place.to_vec()
+        }).collect();
+        *last = Some(Match{image,phrase,bounds});
     }
     let bounds = last.as_ref().ok_or(FILE_REFUSED)?.bounds.clone();
     drop(last);

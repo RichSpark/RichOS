@@ -482,13 +482,14 @@
 
   // The part of the picture around a mark, large enough to read and wide enough for the
   // whole phrase and the eye. Never smaller than the whole picture in the same width.
-  // `tall` is how high the letters are in the picture, `eye` the room kept beside the phrase.
-  function cropFor(box, size, width, rem, tall, eye = 5.5) {
+  // `tall` is how high the letters are in the picture, `eye` the room kept beside the phrase and
+  // `high` the height it usually has. A passage of many lines gets the height it needs.
+  function cropFor(box, size, width, rem, tall, eye = 5.5, high = 12) {
     const [x, y, w, h] = box;
     const fit = width / size.width;
     const readable = rem / tall, whole = (width - eye * rem) / (w * size.width);
     const zoom = Math.max(fit, Math.min(readable, whole));
-    const height = Math.min(size.height * zoom, 12 * rem);
+    const height = Math.min(size.height * zoom, Math.max(high * rem, h * size.height * zoom + 4 * rem));
     const start = (middle, all, shown) => Math.max(0, Math.min(all - shown, middle - shown / 2));
     return { zoom, width, height, left: start((x + w / 2) * size.width * zoom, size.width * zoom, width),
       top: start((y + h / 2) * size.height * zoom, size.height * zoom, height) };
@@ -683,61 +684,125 @@
         return crop;
       }
       const crop = framed(preview, img);
-      function point(box, origin) {
-        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-        const letters = lettersIn(img, box);
-        const count = Math.ceil(box[2] * img.naturalWidth * .875 * rem / letters.tall / Math.max(1, section.clientWidth - 5.5 * rem));
-        let after = preview;
-        parts(box, letters, Math.max(1, count)).forEach((part, i) => {
-          if (!i) return show(preview, crop, img, part, letters, origin);
-          const more = node(section, "vision-copy-frame"), copy = img.cloneNode();
-          copy.removeAttribute("style");
-          after.after(more);
-          after = more;
-          show(more, framed(more, copy), copy, part, letters, null);
-        });
-      }
-      // The eye comes to where the passage begins. `shown` is this part's own copy of the picture.
-      function show(preview, crop, shown, box, { tall, base }, origin) {
-        const under = node(preview, "vision-copy-line"), join = node(preview, "vision-copy-join"), eye = node(preview, "vision-tip");
+      // `lines` are the boxes of the passage, one for each line of the picture it runs over.
+      function point(lines, origin) {
+        const size = { width: img.naturalWidth, height: img.naturalHeight };
+        const letters = lines.map(box => lettersIn(img, box));
+        // They are all of one size. The longest line shows best how high they are.
+        const { tall } = letters.reduce((a, b) => b.width > a.width ? b : a);
         const motion = matchMedia("(prefers-reduced-motion: reduce)");
-        let from = origin, arrived = false;
-        function lay() {
-          const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-          const size = { width: img.naturalWidth, height: img.naturalHeight };
-          let place, line, pen;
+        const frames = [];
+        let from = origin, arrived = false, width = 0;
+
+        // One part of the picture as it looks at this width: where it is cut, a line under each of
+        // its rows of words and, in the first part, the eye. Nothing is drawn yet.
+        function look(rows, first, most, rem, room, high) {
+          const left = Math.min(...rows.map(({ box }) => box[0])), top = Math.min(...rows.map(({ box }) => box[1]));
+          const all = [left, top, Math.max(...rows.map(({ box }) => box[0] + box[2])) - left, Math.max(...rows.map(({ box }) => box[1] + box[3])) - top];
           for (const side of [0, 4.75 * rem]) {
             const width = Math.round(section.clientWidth - side);
-            if (width < 1) return;
-            const at = cropFor(box, size, width, rem, tall, side ? 1.5 : 5.5), height = Math.round(at.height);
+            const at = cropFor(all, size, width, rem, most, side ? Math.min(room, 1.5) : room, high), height = Math.round(at.height);
             const canvas = document.createElement("canvas");
             canvas.width = width;
             canvas.height = height;
-            pen = canvas.getContext("2d", { willReadFrequently: true });
-            pen.drawImage(img, -at.left, -at.top, size.width * at.zoom, size.height * at.zoom);
+            const pen = canvas.getContext("2d", { willReadFrequently: true });
+            const whole = { width: size.width * at.zoom, height: size.height * at.zoom };
+            pen.drawImage(img, -at.left, -at.top, whole.width, whole.height);
             const busy = inked(pen.getImageData(0, 0, width, height).data, width, height);
-            const [x, y, w, h] = box, all = { width: size.width * at.zoom, height: size.height * at.zoom };
-            line = underline({ left: x * all.width - at.left, right: (x + w) * all.width - at.left,
-              top: y * all.height - at.top, bottom: (y + h) * all.height - at.top,
-              base: (y + h * base) * all.height - at.top, tall: tall * at.zoom }, busy, height);
-            place = onPicture(line, { left: 0, top: 0, right: width, bottom: height }, busy, rem / 16);
-            const inside = !origin || place.left >= 0 && place.left + place.width <= width;
-            if (!inside && !side) continue;
-            preview.dataset.tip = inside ? "" : place.tip;
-            Object.assign(crop.style, { width: width + "px", height: height + "px" });
-            Object.assign(shown.style, { width: all.width + "px", height: all.height + "px", left: -at.left + "px", top: -at.top + "px" });
-            break;
+            const marks = visible(rows, at, whole, width, height);
+            const lines = marks.map(({ box: [x, y, w, h], base }) => underline({ left: x * whole.width - at.left, right: (x + w) * whole.width - at.left,
+              top: y * whole.height - at.top, bottom: (y + h) * whole.height - at.top,
+              base: (y + h * base) * whole.height - at.top, tall: tall * at.zoom }, busy, height));
+            const drawn = over(lines.slice(0, -1));
+            const place = onPicture(lines.at(-1), { left: 0, top: 0, right: width, bottom: height }, (...box) => busy(...box) || drawn(...box), rem / 16);
+            const inside = !first || place.left >= 0 && place.left + place.width <= width;
+            if (inside || side) return { at, width, height, whole, pen, marks, lines, place, tip: inside ? "" : place.tip, letters: tall * at.zoom };
           }
-          move(under, line.left, line.top);
-          // With no room for its white edge the line takes the gold that stands out here.
-          const [r, g, b] = pen.getImageData(Math.max(0, Math.round(line.left)), Math.max(0, Math.round(line.top)), 1, 1).data;
-          const gold = line.bare && r * .3 + g * .6 + b * .1 < 128 ? "#e0b54c" : "#78580d";
-          under.classList.toggle("bare", line.bare);
-          const stop = (color, at) => color + " " + at + "px";
-          const stops = line.parts.flatMap(([a, z]) => [stop("transparent", a), stop(gold, a), stop(gold, z), stop("transparent", z)]);
-          Object.assign(under.style, { width: line.width + "px", height: line.height + "px", background: "linear-gradient(90deg," + stops + ")" });
-          join.style.height = line.height + "px";
-          if (!arrived) return;
+        }
+
+        // Where a passage of several lines is shown in parts, a part also marks what it shows of
+        // the other lines. The line it was cut for comes last: the eye belongs to that one.
+        function visible(rows, at, whole, width, height) {
+          if (lines.length < 2 || rows.length > 1) return rows;
+          const from = at.left / whole.width, to = (at.left + width) / whole.width;
+          const all = lines.map(([x, y, w, h], i) => ({ line: i, base: letters[i].base, box: [Math.max(x, from), y, Math.min(x + w, to) - Math.max(x, from), h] }));
+          return all.filter(({ line, box: [, y, w, h] }) => line === rows[0].line ||
+            w * whole.width > tall * at.zoom && y * whole.height >= at.top && (y + h) * whole.height <= at.top + height)
+            .sort((a, b) => (a.line === rows[0].line) - (b.line === rows[0].line));
+        }
+
+        // The whole passage in one part while its words stay readable there. Where it is too wide for
+        // that, line by line, each line in as many parts as it takes and all at one size.
+        function looks(rem) {
+          const rows = lines.map((box, i) => ({ box, line: i, base: letters[i].base }));
+          if (rows.length > 1) {
+            const one = look(rows, true, tall, rem, 1);
+            if (one.letters >= .75 * rem) return [one];
+          }
+          const room = Math.max(1, section.clientWidth - 5.5 * rem);
+          const cut = rows.flatMap(({ box, line, base }, i) => {
+            const count = Math.ceil(box[2] * size.width * .875 * rem / tall / room);
+            return parts(box, { ...letters[i], tall }, Math.max(1, count)).map(box => ({ box, line, base }));
+          });
+          const most = Math.max(tall, ...cut.map(({ box }) => box[2] * size.width * rem / room));
+          if (rows.length < 2) return cut.map((row, i) => look([row], !i, most, rem, 5.5));
+          const shown = [];
+          for (const row of cut) {
+            const [x, , w] = row.box;
+            if (shown.some(({ marks }) => marks.some(({ line, box }) => line === row.line && box[0] <= x + 1e-6 && box[0] + box[2] >= x + w - 1e-6))) continue;
+            shown.push(look([row], !shown.length, most, rem, 5.5, shown.length ? 6 : 12));
+          }
+          return shown;
+        }
+
+        function add() {
+          if (!frames.length) return frames.push({ preview, crop, shown: img, unders: [] });
+          const more = document.createElement("div"), shown = img.cloneNode();
+          more.className = "vision-copy-frame";
+          shown.removeAttribute("style");
+          frames.at(-1).preview.after(more);
+          frames.push({ preview: more, crop: framed(more, shown), shown, unders: [] });
+        }
+
+        function paint({ preview, crop, shown, unders }, { at, width, height, whole, pen, lines, tip }) {
+          preview.dataset.tip = tip;
+          Object.assign(crop.style, { width: width + "px", height: height + "px" });
+          Object.assign(shown.style, { width: whole.width + "px", height: whole.height + "px", left: -at.left + "px", top: -at.top + "px" });
+          while (unders.length > lines.length) unders.pop().remove();
+          while (unders.length < lines.length) {
+            unders.push(node(preview, "vision-copy-line"));
+            crop.after(unders.at(-1)); // below the eye
+          }
+          lines.forEach((line, i) => {
+            const under = unders[i];
+            move(under, line.left, line.top);
+            // With no room for its white edge the line takes the gold that stands out here.
+            const [r, g, b] = pen.getImageData(Math.max(0, Math.round(line.left)), Math.max(0, Math.round(line.top)), 1, 1).data;
+            const gold = line.bare && r * .3 + g * .6 + b * .1 < 128 ? "#e0b54c" : "#78580d";
+            under.classList.toggle("bare", line.bare);
+            const stop = (color, at) => color + " " + at + "px";
+            const stops = line.parts.flatMap(([a, z]) => [stop("transparent", a), stop(gold, a), stop(gold, z), stop("transparent", z)]);
+            Object.assign(under.style, { width: line.width + "px", height: line.height + "px", background: "linear-gradient(90deg," + stops + ")" });
+          });
+        }
+
+        // Every width is drawn afresh, so the passage looks the same whether the conversation
+        // had this width from the start or got it when a panel opened.
+        const join = node(preview, "vision-copy-join"), eye = node(preview, "vision-tip");
+        join.hidden = true;
+        function lay() {
+          width = section.clientWidth;
+          if (width < 1) return;
+          const rem = parseFloat(getComputedStyle(document.documentElement).fontSize), now = looks(rem);
+          while (frames.length > now.length) frames.pop().preview.remove();
+          while (frames.length < now.length) add();
+          now.forEach((part, i) => paint(frames[i], part));
+          const { place, lines } = now[0];
+          join.style.height = lines.at(-1).height + "px";
+          if (!arrived) {
+            seen.disconnect();
+            return seen.observe(frames[0].unders.at(-1));
+          }
           const host = preview.getBoundingClientRect();
           draw(eye, { ...place, left: place.left + host.left, top: place.top + host.top }, from, motion.matches);
           from = null;
@@ -745,30 +810,21 @@
           join.hidden = !place.leader;
           if (place.leader) connect(join, place);
         }
-        join.hidden = true;
-        lay();
-        if (origin) {
-          const seen = new IntersectionObserver(entries => {
-            if (!entries.some(e => e.intersectionRatio >= .99)) return;
-            seen.disconnect();
-            arrived = true;
-            lay();
-          }, { threshold: .99 });
-          seen.observe(under);
-        }
-        let width = section.clientWidth;
-        new ResizeObserver(() => {
-          if (section.clientWidth === width) return;
-          width = section.clientWidth;
+        const seen = new IntersectionObserver(entries => {
+          if (arrived || !entries.some(e => e.intersectionRatio >= .99)) return;
+          seen.disconnect();
+          arrived = true;
           lay();
-        }).observe(section);
+        }, { threshold: .99 });
+        lay();
+        new ResizeObserver(() => { if (section.clientWidth !== width) lay(); }).observe(section);
       }
       if (boxes.length === 1) return point(boxes[0], heading.getBoundingClientRect());
-      const rings = boxes.map(([x, y, w, h], i) => {
-        const ring = node(preview, "vision-copy-target", "div", String(i + 1));
+      const rings = boxes.flatMap((lines, i) => lines.map(([x, y, w, h], line) => {
+        const ring = node(preview, "vision-copy-target", "div", line ? "" : String(i + 1));
         Object.assign(ring.style, { left: x * 100 + "%", top: y * 100 + "%", width: w * 100 + "%", height: h * 100 + "%" });
         return ring;
-      });
+      }));
       message.textContent = "Two places match. Which one did you mean?";
       boxes.forEach((box, i) => {
         const choose = node(message, "vision-show", "button", String(i + 1));
