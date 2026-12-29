@@ -143,6 +143,20 @@ char *rv_computer(void *ctx, const char *input, RVLive live, void *caller) {
     }
 }
 
+// What the job did and whether the person ended it, for the message Rich
+// gets when no receipt comes. Never a picture and nothing read after a stop.
+char *rv_record(void *ctx) {
+    @autoreleasepool {
+        if (@available(macOS 14.0,*)) {
+            RVWork *job=(__bridge RVWork *)ctx;
+            NSMutableDictionary *record=[[job.computer record] mutableCopy];
+            record[@"stopped_by_person"]=@(job.control.emergency);
+            return json(record);
+        }
+        return NULL;
+    }
+}
+
 void rv_end(void *ctx) {
     @autoreleasepool {
         RVWork *job = CFBridgingRelease(ctx);

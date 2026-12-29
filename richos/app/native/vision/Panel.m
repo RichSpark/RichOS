@@ -179,7 +179,7 @@ static NSPanel *panel(void) {
     if (NSIntersectsRect(box,_screenArea)) box.origin.y = NSMinY(screen)+14;
     if (NSIntersectsRect(box,_screenArea)) box.origin.x = NSMaxX(screen)-size.width-14;
     if (!NSContainsRect(screen,box) || (NSIntersectsRect(box,_screenArea) && working)) {
-        [self.control stopAll]; atomic_store(&_choice,-1); return;
+        [self.control stop]; atomic_store(&_choice,-1); return;
     }
     _card = panel();
     _card.hasShadow = YES;

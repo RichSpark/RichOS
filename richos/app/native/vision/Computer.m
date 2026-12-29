@@ -31,6 +31,15 @@ static id activeWindow(id app) {
     return attr(app,kAXMainWindowAttribute);
 }
 
+// What a person calls a control. A page often names a field by another element.
+static NSString *nameOf(id item) {
+    BOOL label=[attr(item,kAXRoleAttribute) isEqual:@"AXStaticText"];
+    for (id text in @[(label ? attr(item,kAXValueAttribute) : nil) ?: @"",attr(item,kAXTitleAttribute) ?: @"",attr(attr(item,kAXTitleUIElementAttribute),kAXValueAttribute) ?: @"",
+                      attr(item,kAXDescriptionAttribute) ?: @"",attr(item,kAXPlaceholderValueAttribute) ?: @""])
+        if ([text isKindOfClass:NSString.class] && [text length]) return [text substringToIndex:MIN((NSUInteger)120,[text length])];
+    return @"";
+}
+
 static NSArray *windowsOf(id app) {
     NSMutableArray *list=[NSMutableArray array];
     for (id window in attr(app,kAXWindowsAttribute))
@@ -213,7 +222,23 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSString *_kind;
     NSBitmapImageRep *_image;
     BOOL _covered, _protected;
-    NSString *_unavailable, *_refusal;
+    NSString *_unavailable, *_refusal, *_hit;
+    NSMutableArray<NSMutableDictionary *> *_record;
+    BOOL _dropped;
+}
+
+// Every input so far, kept on this Mac. If the job ends without a receipt,
+// Rich can say what was done and what stands in the last field.
+- (NSMutableDictionary *)did:(NSString *)what to:(NSString *)name {
+    if (!_record) _record=[NSMutableArray array];
+    if (_record.count==200) { [_record removeObjectAtIndex:0]; _dropped=YES; }
+    NSMutableDictionary *entry=[@{@"did":what,@"app":_owner.localizedName ?: @""} mutableCopy];
+    if (name.length) entry[@"on"]=name;
+    [_record addObject:entry];
+    return entry;
+}
+- (NSDictionary *)record {
+    return @{@"steps":_record ?: @[],@"complete":_dropped ? @NO : @YES};
 }
 
 - (void)dealloc {
@@ -593,7 +618,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (error || !hit) return NO;
     pid_t pid=0;
     error=AXUIElementGetPid(hit,&pid);
-    CFRelease(hit);
+    id target=CFBridgingRelease(hit);
+    _hit=nameOf(target);
     if (!error && pid==getpid()) _covered=YES;
     if (error || pid!=_owner.processIdentifier) return NO;
     *result=p;
@@ -670,6 +696,16 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location==NSNotFound;
 }
 
+// A page moves its focus a moment after the Tab. Text sent before that lands
+// in the field just left. In a document a Tab moves nothing.
+- (void)settleFrom:(id)before current:(BOOL (^)(void))current {
+    for (int i=0;_web && i<20 && current();i++) {
+        id now=attr(_app,kAXFocusedUIElementAttribute);
+        if (now && ![now isEqual:before]) return;
+        usleep(15000);
+    }
+}
+
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
     if (!_focus || ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)]) return NO;
     // AppKit can interpret a chunk starting with a newline as a
@@ -697,23 +733,35 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSMutableCharacterSet *breaks=[NSMutableCharacterSet characterSetWithCharactersInString:@"\t"];
     [breaks formUnionWithCharacterSet:NSCharacterSet.newlineCharacterSet];
     CGEventFlags newline=(_web || chatApp(_owner.bundleIdentifier)) ? kCGEventFlagMaskShift : 0;
+    NSMutableDictionary *entry=nil;
     NSUInteger i=0;
     while (i<text.length) {
         if (!current() || ![self sameWindow]) return NO;
         unichar c=[text characterAtIndex:i];
         if ([breaks characterIsMember:c]) {
             if (c=='\t') {
+                id before=attr(_app,kAXFocusedUIElementAttribute);
                 if (![self key:@"tab" string:nil current:current]) return NO;
+                [self settleFrom:before current:current];
+                entry=nil;
             } else if (![_control sendKey:36 flags:newline text:nil
                                       pid:_owner.processIdentifier current:current]) return NO;
+            else if (entry) entry[@"text"]=[entry[@"text"] stringByAppendingString:@"\n"];
             i++;
             continue;
         }
-        NSUInteger len=MIN((NSUInteger)16,text.length-i);
+        // A menu picks its option from single letters. It does not
+        // take a longer piece. Chrome puts that into the text field before it.
+        id field=attr(_app,kAXFocusedUIElementAttribute);
+        BOOL menu=[@[@"AXPopUpButton",@"AXMenuButton"] containsObject:attr(field,kAXRoleAttribute) ?: @""];
+        NSUInteger len=MIN((NSUInteger)(menu ? 1 : 16),text.length-i);
         NSRange r=[text rangeOfCharacterFromSet:breaks options:0 range:NSMakeRange(i,len)];
         if (r.location!=NSNotFound) len=r.location-i;
         if (len && CFStringIsSurrogateHighCharacter([text characterAtIndex:i+len-1])) len--;
-        if (!len || ![self key:nil string:[text substringWithRange:NSMakeRange(i,len)] current:current]) return NO;
+        NSString *part=[text substringWithRange:NSMakeRange(i,len)];
+        if (!len || ![self key:nil string:part current:current]) return NO;
+        if (!entry) entry=[self did:@"typed" to:nameOf(field)];
+        entry[@"text"]=[entry[@"text"] ?: @"" stringByAppendingString:part];
         i+=len;
     }
     return YES;
@@ -802,6 +850,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                 if (!window) _choosing=app;
                 return [self refused:@"That window did not open. Choose from what the app has or finish." current:current];
             }
+            [self did:@"brought forward" to:attr(window,kAXTitleAttribute)];
         } else if ([action isEqual:@"open"]) {
             _image=nil;
             if (!_apps[text] && ![text containsString:@":"]) {
@@ -814,13 +863,20 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                     return [self declined:panel current:current];
             }
             if (![self open:text current:current]) return note(@"Could not open that app or address. Look again within the approved scope.");
+            [[self did:@"opened" to:text] removeObjectForKey:@"app"];
         } else {
             if (!_image || ![self sameWindow]) return [self changed:current];
             BOOL ok=NO;
             if ([action isEqual:@"type"] || [action isEqual:@"key"]) {
                 if ((_focus || attr(_app,kAXFocusedUIElementAttribute)) && ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)])
                     return [self changed:current];
-                ok=[action isEqual:@"type"] ? [self type:text current:current] : [self key:text string:nil current:current];
+                if ([action isEqual:@"type"]) ok=[self type:text current:current];
+                else {
+                    NSMutableDictionary *entry=[self did:@"pressed a key" to:nameOf(_focus)];
+                    entry[@"key"]=text;
+                    ok=[self key:text string:nil current:current];
+                    if (!ok) entry[@"uncertain"]=@YES;
+                }
             } else {
                 NSBitmapImageRep *fresh=[self capture];
                 CGPoint point=CGPointZero, start=CGPointZero;
@@ -883,9 +939,16 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                 int dy=55*[step[@"scroll_amount"] intValue]*([step[@"scroll_direction"] isEqual:@"down"] ? -1 : 1);
                 if (!current()) return nil;
                 if (![self sameWindow]) { _remaining=nil; return [self changed:current]; }
+                NSMutableDictionary *entry=nil;
+                if (![@[@"mouse_move",@"scroll"] containsObject:action]) {
+                    BOOL approved=[step[@"action"] isEqual:@"confirm_click"];
+                    entry=[self did:approved ? @"clicked after the second approval" : action to:_hit];
+                    if (approved) entry[@"effect"]=[step[@"effects"] firstObject];
+                }
                 ok=[_control pointer:action from:start to:point scroll:dy current:^BOOL{
                     return current() && self->_owner.active;
                 }];
+                if (!ok) entry[@"uncertain"]=@YES;
             }
             _image=nil;
             if (!ok) {

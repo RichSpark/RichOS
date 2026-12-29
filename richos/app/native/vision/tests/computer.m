@@ -231,6 +231,11 @@ static NSDictionary *seen(NSArray *view) {
     }
     return said;
 }
+static NSDictionary *record(RVComputer *c) {
+    SEL name=NSSelectorFromString(@"record");
+    return [c respondsToSelector:name] ? [c valueForKey:@"record"] : @{};
+}
+
 // What was typed, then the first words the worker reads.
 static NSArray *typed(NSArray *app, NSString *role, NSString *value, NSString *text) {
     Node *box=node(role,CGRectMake(300,120,400,19),@{@"AXValue":value},nil);
@@ -311,6 +316,22 @@ int main(void) { @autoreleasepool {
           @"an address goes to a window of the job");
     running=nil;
 
-    if (!failed) puts("computer: card first, the person's windows, one-line fields, message boxes, browsers");
+    // Text waits for the field after a Tab. A menu takes letters.
+    Node *phone=node(@"AXTextField",CGRectMake(300,120,400,19),@{@"AXTitle":@"Phone",@"AXValue":@""},nil);
+    for (NSArray *next in @[@[@"AXTextField",@"City",@"Ottawa",@[@"Ottawa"]],@[@"AXPopUpButton",@"Country",@"Peru",@[@"P",@"e",@"r",@"u"]]]) {
+        c=make(chrome[0],chrome[1],phone);
+        theApp.a[@"next"]=node(next[0],CGRectMake(300,160,400,19),@{@"AXTitle":next[1]},nil);
+        go(c,@{@"action":@"screenshot"});
+        landed=[NSMutableArray array];
+        go(c,@{@"action":@"type",@"frame":@1,@"text":[@"555-0142\t" stringByAppendingString:next[2]]});
+        NSMutableArray *want=[@[@[@"Phone",@"555-0142"]] mutableCopy];
+        for (NSString *part in next[3]) [want addObject:@[next[1],part]];
+        check([landed isEqual:want],[next[1] stringByAppendingString:@" gets its own value and Phone keeps its own"]);
+        NSArray *steps=record(c)[@"steps"];
+        check([[steps valueForKey:@"on"] isEqual:@[@"Phone",next[1]]] && [[steps valueForKey:@"text"] isEqual:@[@"555-0142",next[2]]],
+              @"the record names each field and what was typed there");
+        afterTab=nil;
+    }
+    if (!failed) puts("computer: card first, the person's windows, one-line fields, menus, message boxes, browsers");
     return failed ? 1 : 0;
 }}

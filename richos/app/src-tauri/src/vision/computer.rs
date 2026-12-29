@@ -22,6 +22,7 @@ extern "C" {
     fn rv_paused(job: Handle) -> bool;
     fn rv_pause(job: Handle, question: *const c_char, sign_in: bool) -> bool;
     fn rv_resume(job: Handle, from_chat: bool, context_only: bool) -> bool;
+    fn rv_record(job: Handle) -> *mut c_char;
     fn rv_computer(job: Handle, request: *const c_char, check: Check, data: Handle) -> *mut c_char;
 }
 
@@ -32,7 +33,7 @@ struct Call {
 }
 struct Owner {
     running: Weak<()>,
-    seen: Arc<Mutex<Option<String>>>,
+    seen: Arc<Mutex<Option<Value>>>,
     grant: Weak<ConversationGrant>,
     turn: String,
     job: String,
@@ -189,6 +190,11 @@ pub(crate) fn call(
                         let view = reader.snapshot();
                         access.is_live() && job_live(view.as_ref(), &binding, &id)
                     };
+                    let stopped = || {
+                        let view = reader.snapshot();
+                        let turn = view.ledger().thread_turn_scoped(&binding, &id);
+                        turn.ok().flatten().is_some_and(|t| t.stop_requested_at.is_some())
+                    };
                     let pictures = Pictures {
                         output,
                         thread: binding.thread_id(),
@@ -202,7 +208,7 @@ pub(crate) fn call(
                         &access,
                         &counter,
                         pictures,
-                        live,
+                        (live, stopped),
                     );
                     drop(running);
                 })
@@ -264,6 +270,24 @@ impl Drop for Timing {
         eprintln!("[richvision] {summary}");
         if let Ok(mut slot) = LAST.lock() {
             *slot = Some(summary);
+        }
+    }
+}
+
+// However the job ends, its last record outlives it for the message to Rich.
+struct Ending<'a, L: Fn() -> bool> {
+    raw: Handle,
+    seen: &'a Mutex<Option<Value>>,
+    stopped_in_chat: L,
+}
+impl<L: Fn() -> bool> Drop for Ending<'_, L> {
+    fn drop(&mut self) {
+        let record = take::<Value>(unsafe { rv_record(self.raw) });
+        if let (Some(mut record), Ok(mut seen)) = (record, self.seen.lock()) {
+            if (self.stopped_in_chat)() {
+                record["stopped_by_person"] = json!(true);
+            }
+            *seen = Some(record);
         }
     }
 }
@@ -338,9 +362,9 @@ fn run(
     calls: mpsc::Receiver<Call>,
     (company, task, words): (&str, &str, &str),
     grant: &ConversationGrant,
-    seen: &Mutex<Option<String>>,
+    seen: &Mutex<Option<Value>>,
     mut pictures: Pictures<'_>,
-    live: impl Fn() -> bool,
+    (live, stopped_in_chat): (impl Fn() -> bool, impl Fn() -> bool),
 ) {
     let mut timing = Timing {
         start: Instant::now(),
@@ -375,6 +399,11 @@ fn run(
         return;
     }
     let native = Native(raw);
+    let ending = Ending {
+        raw,
+        seen,
+        stopped_in_chat,
+    };
     timing.state = "interrupted";
     // No clock on a person's review, a pause or the overall job.
     let active = || live() && unsafe { rv_live(native.0) };
@@ -524,6 +553,7 @@ fn run(
         if initial && result[0]["unavailable"] == true {
             // No card was offered. Release the native job before permitting
             // a corrected app list on the same turn. Cancel never comes here.
+            drop(ending);
             drop(native);
             if let Ok(mut slot) = OWNER.lock() {
                 *slot = None;
@@ -557,23 +587,6 @@ fn run(
         let Some(blocks) = result.as_array_mut() else {
             return;
         };
-        if blocks.iter().any(|b| b["type"] == "image") {
-            let app = blocks
-                .first()
-                .and_then(|v| v["text"].as_str())
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .and_then(|v| {
-                    v["app"]
-                        .as_str()
-                        .map(|s| s.chars().take(80).collect::<String>())
-                });
-            if let (Some(app), Ok(mut last)) = (app, seen.lock()) {
-                *last = Some(format!(
-                    "Last observed app was {app} after {}.",
-                    call.request["action"]
-                ));
-            }
-        }
         if initial {
             initial = false;
             blocks.insert(0,json!({"type":"text","text":format!("The job the person approved: {}",task.to_string_lossy())}));

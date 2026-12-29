@@ -149,17 +149,20 @@ pub(crate) fn run(
         let status = computer_call(&endpoint, &job, "finish", json!({"stats":stats}));
         let message = match (status, result) {
             (Ok(_), Ok((receipt, _))) => receipt,
-            (status, _) => {
-                let why = if status.is_err() {
-                    "RichVision stopped or timed out."
-                } else {
-                    "RichVision lost its computer session."
-                };
-                let seen = computer_call(&endpoint, &job, "job_state", json!({}))
-                    .ok()
-                    .and_then(|s| s[0]["seen"].as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                format!("{why} {seen} I can't confirm the final change. Check the destination before trying again.")
+            _ => {
+                // The record is whole once the Mac has let go of the job.
+                let mut record = Value::Null;
+                for _ in 0..20 {
+                    match computer_call(&endpoint, &job, "job_state", json!({})) {
+                        Ok(state) if state[0]["active"] != true => {
+                            record = state[0]["seen"].clone();
+                            break;
+                        }
+                        Ok(_) => std::thread::sleep(Duration::from_millis(100)),
+                        Err(_) => break,
+                    }
+                }
+                ended_early(record)
             }
         };
         if crate::session_tools::observe_vision(&scope, message).is_err() {
@@ -169,6 +172,14 @@ pub(crate) fn run(
     Ok(
         json!([{"type":"text","text":"RichVision started. The result will arrive here. Do not wait or start another job."}]),
     )
+}
+
+// Facts only. How Rich tells the person is in his instructions.
+fn ended_early(record: Value) -> String {
+    let person = record["stopped_by_person"] == true;
+    json!({"job":"ended before its receipt","ended_by":if person {"the person"} else {"unknown"},
+        "steps":record["steps"],"every_step_listed":record["complete"] == true})
+    .to_string()
 }
 
 // Only totals, never account, model payloads or a provider identifier.
@@ -195,6 +206,20 @@ fn receipt(row: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_stopped_job_says_who_stopped_it_and_what_it_did() {
+        let steps = json!([{"did":"typed","on":"Phone","text":"555-0142"}]);
+        let said = |record| serde_json::from_str::<Value>(&ended_early(record)).unwrap();
+        let mine = said(json!({"stopped_by_person":true,"complete":true,"steps":steps}));
+        assert_eq!(mine["ended_by"], "the person");
+        assert_eq!((&mine["steps"], &mine["every_step_listed"]), (&steps, &json!(true)));
+        for lost in [Value::Null, json!({"stopped_by_person":false,"steps":[]})] {
+            let lost = said(lost);
+            assert_eq!(lost["ended_by"], "unknown");
+            assert_eq!(lost["every_step_listed"], false);
+        }
+    }
+
     #[test]
     fn missing_usage_is_not_zero() {
         assert_eq!(
