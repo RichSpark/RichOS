@@ -91,9 +91,11 @@ func runLiveCapture(zone: String, startedAt: Int64, excludePids: [Int32], endWit
         for change in channels.update(micDown: (decision?.micStarved ?? false) || !capture.micRunning,
                                       systemDown: (decision?.systemStarved ?? false) || !capture.tapRunning) {
             if change.stalled { Notifier.alarm(change.message) } else { Notifier.info(change.message) }
-            Notifier.event("channel", [("channel", .string(change.channel.rawValue)),
-                                       ("stalled", .bool(change.stalled)),
-                                       ("message", .string(change.message))])
+            var fields: [(String, JSON)] = [("channel", .string(change.channel.rawValue)),
+                                           ("stalled", .bool(change.stalled)),
+                                           ("message", .string(change.message))]
+            if let ended = change.ended { fields.append(("ended", .string(ended))) }
+            Notifier.event("channel", fields)
         }
         // A microphone that delivers exact digital silence: its access is most likely off.
         if let (said, silent, cleared) = micSilence.update(micPeak: mp, micRunning: capture.micRunning, input: micName) {

@@ -24,6 +24,10 @@ public struct ChannelChange: Equatable {
         self.stalled = stalled
     }
 
+    /// For a side that is back: the sentence that was true until now. The brief keeps it, because
+    /// that part of the call is missing; whatever shows the call live takes it down.
+    public var ended: String? { stalled ? nil : ChannelChange(channel: channel, stalled: true).message }
+
     /// The sentence the app shows and the brief carries.
     public var message: String {
         switch (channel, stalled) {

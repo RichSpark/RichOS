@@ -18,6 +18,8 @@ final class ChannelWatchTests: XCTestCase {
         for tick in 0..<26 { changes += w.update(micDown: tick >= 5, systemDown: false) }
         XCTAssertEqual(changes, [ChannelChange(channel: .microphone, stalled: true)])
         XCTAssertTrue(changes[0].message.contains("microphone stopped"))
+        XCTAssertNil(changes[0].ended)
+        XCTAssertEqual(w.update(micDown: false, systemDown: false).first?.ended, changes[0].message)
     }
 
     func testAResumedSideIsSaidAndBothSidesAreIndependent() {

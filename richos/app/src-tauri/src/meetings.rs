@@ -1655,12 +1655,13 @@ impl Meetings {
                     if let Some(dir) = &run.dir {
                         logged("writing meeting.json", meeting_notes::write_facts(dir, &run.facts(0)));
                     }
-                    // And on the recording panel now, while another input can still be chosen.
-                    if let (true, PanelView::Recording { note, .. }) = (current, &mut inner.view) {
-                        if microphone_note(&v, note) {
-                            drop(inner);
-                            logged("the panel event", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
-                        }
+                }
+                // And on the recording panel now, while another input can still be chosen. A gap that
+                // is over leaves the panel and stays in the warnings.
+                if let (true, PanelView::Recording { note, .. }) = (current, &mut inner.view) {
+                    if microphone_note(&v, note) {
+                        drop(inner);
+                        logged("the panel event", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
                     }
                 }
             }
@@ -2614,13 +2615,13 @@ fn node_bin() -> PathBuf {
 }
 
 /// The recorder's word about the microphone side as the recording panel's note: a warning is shown
-/// and goes once that very warning is taken back. True when the note changed.
+/// and goes once that very warning is taken back or its gap is over. True when the note changed.
 fn microphone_note(event: &serde_json::Value, note: &mut Option<String>) -> bool {
     let next = if event["channel"] != "microphone" {
         return false;
     } else if event["stalled"] == true {
         event["message"].as_str().map(str::to_owned)
-    } else if note.is_some() && note.as_deref() == event["clearsWarning"].as_str() {
+    } else if note.is_some() && [&event["clearsWarning"], &event["ended"]].iter().any(|over| note.as_deref() == over.as_str()) {
         None
     } else {
         return false;
@@ -3551,6 +3552,16 @@ mod tests {
         assert!(!microphone_note(&serde_json::json!({"channel": "system-audio", "stalled": true, "message": "x"}), &mut note));
         assert!(microphone_note(&heard, &mut note));
         assert_eq!(note, None);
+        // Audio that stopped arriving: the panel says so until it is back, the notes keep the gap.
+        let gap = "The microphone stopped sending audio; your side is silent from here.";
+        let stopped = serde_json::json!({"channel": "microphone", "stalled": true, "message": gap});
+        let back = serde_json::json!({"channel": "microphone", "stalled": false, "message": "Back.", "ended": gap});
+        let mut capture = run(9);
+        assert!(capture.update_capture_warning(&stopped, gap) && microphone_note(&stopped, &mut note));
+        assert_eq!(note.as_deref(), Some(gap));
+        assert!(!capture.update_capture_warning(&back, "Back."));
+        assert!(microphone_note(&back, &mut note), "the panel still says the side is silent");
+        assert_eq!((note.take(), capture.facts(0).warnings), (None, vec![gap.to_string()]));
         // What the panel says about something else is not taken down.
         let mut note = Some("Filed under Acme.".to_string());
         assert!(!microphone_note(&heard, &mut note));
