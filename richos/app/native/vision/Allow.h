@@ -8,7 +8,7 @@
 + (BOOL)given;
 // A row of the card: 2 for the time it shows, 3 always.
 + (void)pressed:(NSInteger)row;
-// NO when RichOS could not write it down. It is ended until the next start.
+// NO when RichOS could not write it down. Then it is still in force.
 + (BOOL)askEachJob;
 // For Settings: what holds now, in words and as the time it ends.
 + (NSDictionary *)state;

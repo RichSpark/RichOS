@@ -21,16 +21,20 @@ static double now(void) { return NSDate.date.timeIntervalSince1970; }
     }
 }
 
-+ (BOOL)set:(id)value for:(NSString *)key {
+// Only what is written down counts. A change that cannot be saved is none.
++ (BOOL)change:(NSDictionary *)values {
     @synchronized (self) {
-        if (!kept) kept=[NSMutableDictionary dictionary];
-        if (kept[key]==value || [kept[key] isEqual:value]) return YES;
-        kept[key]=value;
-        NSData *bytes=[NSJSONSerialization dataWithJSONObject:kept options:0 error:nil];
+        NSMutableDictionary *next=[kept ?: @{} mutableCopy];
+        [next addEntriesFromDictionary:values];
+        if ([next isEqual:kept]) return YES;
+        NSData *bytes=[NSJSONSerialization dataWithJSONObject:next options:0 error:nil];
         NSString *text=bytes ? [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding] : nil;
-        return text && keep && keep(text.UTF8String);
+        if (!text || !keep || !keep(text.UTF8String)) return NO;
+        kept=next;
+        return YES;
     }
 }
++ (BOOL)set:(id)value for:(NSString *)key { return [self change:@{key:value}]; }
 + (id)get:(NSString *)key kind:(Class)kind {
     @synchronized (self) { return [kept[key] isKindOfClass:kind] ? kept[key] : nil; }
 }
@@ -45,15 +49,11 @@ static double now(void) { return NSDate.date.timeIntervalSince1970; }
 + (BOOL)given { return self.always || self.end>0; }
 
 + (void)pressed:(NSInteger)row {
-    if (row==2) {
-        [self set:@NO for:@"always"];
-        [self set:@(now()+self.length*(self.hours ? 3600 : 60)) for:@"until"];
-    }
-    if (row==3) [self set:@YES for:@"always"];
+    if (row==2) [self change:@{@"always":@NO,@"until":@(now()+self.length*(self.hours ? 3600 : 60))}];
+    if (row==3) [self change:@{@"always":@YES}];
 }
 + (BOOL)askEachJob {
-    BOOL always=[self set:@NO for:@"always"];
-    return [self set:@0 for:@"until"] && always;
+    return [self change:@{@"always":@NO,@"until":@0}];
 }
 + (NSDictionary *)state {
     double end=self.always ? 0 : self.end;

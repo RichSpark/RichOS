@@ -6377,7 +6377,7 @@ module.exports = [
   {"s": "Rich always uses your Mac without asking.", "c": "ACTIONABLE", "why": "What the person allowed, in the RichVision settings sheet, with the button that ends it.", "control": "#vs-end", "fixture": null},
   {"s": "Rich asks before each job.", "c": "INFORMATIONAL", "why": "What holds until the person allows more on the card on their Mac, on the RichVision row of Settings and in its sheet."},
   {"s": "Rich uses your Mac without asking until", "c": "FRAGMENT", "why": "The head of \"Rich uses your Mac without asking until 5:12 PM.\" in the RichVision settings sheet. Its button ends it."},
-  {"s": "RichOS couldn’t save this. Rich asks before each job until RichOS starts again. Press it once more.", "c": "ACTIONABLE", "why": "Ending the permission could not be written down. The button above it tries again.", "control": "#vs-end", "fixture": null},
+  {"s": "RichOS couldn’t save this, so Rich still uses your Mac without asking. Press it once more.", "c": "ACTIONABLE", "why": "Ending the permission could not be written down. The button above it tries again.", "control": "#vs-end", "fixture": null},
   {"s": "The thin bar", "c": "INFORMATIONAL", "why": "What holds until the person allows more on the card on their Mac, on the RichVision row of Settings and in its sheet."},
   // Terminal setup sheet, the Git name card and its sheets (ui/terminal-setup.js, ui/git-name.js, src-tauri git_name_host.rs).
   {"s":"), the way a new Terminal window starts.","c":"FRAGMENT","why":"The tail of the status line after the shell's name and path: \"From zsh (/bin/zsh), the way a new Terminal window starts.\" (the Terminal setup sheet (ui/terminal-setup.js, round 41 piece 1))."},

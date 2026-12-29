@@ -503,7 +503,7 @@ pub fn vision_ask_each_job(window: tauri::WebviewWindow) -> Result<(), String> {
     if window.label() == "main" && unsafe { rv_ask_each_job() } {
         return Ok(());
     }
-    Err("RichOS couldn’t save this. Rich asks before each job until RichOS starts again. Press it once more.".into())
+    Err("RichOS couldn’t save this, so Rich still uses your Mac without asking. Press it once more.".into())
 }
 
 #[richos_command::command]

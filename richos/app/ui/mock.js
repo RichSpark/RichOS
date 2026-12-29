@@ -4059,6 +4059,11 @@
         case "vision_allowed":
           return Object.assign({ allowed: "no", until: "", seconds: 0, show: "popup" }, visionAllowed);
         case "vision_ask_each_job":
+          // `cannotSave`: how many presses the disk refuses.
+          if (visionAllowed.cannotSave) {
+            visionAllowed.cannotSave -= 1;
+            throw "RichOS couldn’t save this, so Rich still uses your Mac without asking. Press it once more.";
+          }
           Object.assign(visionAllowed, { allowed: "no", until: "", seconds: 0 });
           return null;
         case "vision_show":

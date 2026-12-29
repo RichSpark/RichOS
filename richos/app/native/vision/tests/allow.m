@@ -40,10 +40,9 @@ int main(void) { @autoreleasepool {
     again();
     assert(RVAllow.given && [RVAllow.state[@"allowed"] isEqual:@"always"]);
     full=true;
-    assert(![RVAllow askEachJob] && !RVAllow.given);
+    assert(![RVAllow askEachJob] && RVAllow.given && [RVAllow.state[@"allowed"] isEqual:@"always"]);
     full=false;
-    again();
-    assert([RVAllow askEachJob]);
+    assert([RVAllow askEachJob] && !RVAllow.given);
     again();
     assert(!RVAllow.given);
 

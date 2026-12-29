@@ -59,6 +59,18 @@ const said = (page) => page.locator("#vs-now").innerText();
     });
   }
 
+  await check("an end that could not be saved says that it is still in force and can be pressed again", async () => {
+    const { page } = await sheet(browser, { allowed: "always", cannotSave: 1 });
+    await page.click("#vs-end");
+    await page.waitForSelector("#vs-error:not([hidden])");
+    assert((await page.locator("#vs-error").innerText()).includes("Rich still uses your Mac without asking"), "it says so");
+    assertEqual(await said(page), "Rich always uses your Mac without asking.");
+    await page.click("#vs-end");
+    await page.waitForFunction(() => document.getElementById("vs-end").hidden && document.getElementById("vs-error").hidden);
+    assertEqual(await said(page), "Rich asks before each job.");
+    await page.close();
+  });
+
   await check("the popup is brought back", async () => {
     const { page } = await sheet(browser, { show: "nothing" });
     assertEqual(await page.locator("#vs-nothing").getAttribute("aria-pressed"), "true");
