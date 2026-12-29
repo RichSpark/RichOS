@@ -4,7 +4,7 @@
 Run by run-walk.py, which holds one guest for this run only and removes it:
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
-      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,closed,windowless,stop,button,pause,form,lookup,measure,phone]
+      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,closed,windowless,stop,button,pause,form,lookup,private,private-closed,measure,phone]
 
   chart    four figures off a chart open in Chrome into a new TextEdit document, while TextEdit is hidden
            with a document of the person's and Chrome has a second window of the person's
@@ -16,6 +16,8 @@ Run by run-walk.py, which holds one guest for this run only and removes it:
   pause    the same form: Esc once, the person opens a window of their own in Chrome and presses Continue
   form     the same form left alone
   lookup   two public pages compared in a new document: the windows opened for it are gone at the end
+  private  three pages in a private window while Chrome is open: none may stand in the history of the ordinary profile
+  private-closed  the same with Chrome closed
   measure  a building measured on a public map (published: 45 by 22 m), pictures copied to a folder the person named
   phone    a headless phone paired over RichConnect for RichOS (desktop-mobile-walk.py): Rich's words must
            reach it while the okay still waits on the Mac, a private window must keep the person's window out,
@@ -59,9 +61,12 @@ TASKS = {
     'measure': 'On Google Maps in Chrome, find the Arc de Triomphe in Paris. Take a satellite picture from above and one from the side, measure how '
                'long and how wide the building is. Then put copies of the pictures in my Documents folder Arc.',
 }
+TASKS['private'] = ('In a new Incognito window in Chrome, open the Wikipedia pages of Lisbon, Porto and Braga one after the other '
+                    'and tell me the population of each.')
+TASKS['private-closed'] = TASKS['private']
 TASKS['form'] = TASKS['button'] = TASKS['pause'] = TASKS['stop']
 TASKS['closed'] = TASKS['windowless'] = TASKS['chart']
-STEPS = ['chart', 'again', 'closed', 'windowless', 'stop', 'button', 'pause', 'form', 'lookup', 'measure', 'phone']
+STEPS = ['chart', 'again', 'closed', 'windowless', 'stop', 'button', 'pause', 'form', 'lookup', 'private', 'private-closed', 'measure', 'phone']
 PHONE_JOB = 'On my Mac, open the Wikipedia page of the Eiffel Tower in a new Incognito window in Chrome and save me one picture of it.'
 PHONE_LONG = 'On my Mac, in a new Incognito window in Chrome, save me one picture each of the Wikipedia pages of Lisbon, Porto, Braga, Faro and Coimbra.'
 PHONE_STOP = 'That is enough, please end it now.'
@@ -191,6 +196,11 @@ class JobWalk(card.CardWalk):
         if self.windows('TextEdit') or self.osa('exists process "TextEdit"').strip() != 'true':
             raise StepFailed('TextEdit does not run without a window')
 
+    def visited(self):
+        """The Wikipedia pages in the history Chrome keeps for its ordinary windows."""
+        return guest(self.vm, 'cp "$HOME/Library/Application Support/Google/Chrome/Default/History" /tmp/History && '
+                              '/usr/bin/sqlite3 /tmp/History "select url from urls where url like \'%wikipedia%\'"', 60).splitlines()
+
     def windows(self, app):
         try:
             return [t.strip() for t in self.osa('get name of every window of process "%s"' % app).split(',') if t.strip()]
@@ -311,6 +321,9 @@ class JobWalk(card.CardWalk):
             self.page('chart.html')
         if step == 'windowless':
             self.no_window()
+        if step == 'private-closed':
+            guest(self.vm, "osascript -e 'tell application \"Google Chrome\" to quit'", 60)
+            time.sleep(4)
         if step == 'closed':
             self.close_editor()
         if step in ('stop', 'pause'):
@@ -368,6 +381,12 @@ class JobWalk(card.CardWalk):
         if step in ('lookup', 'measure'):
             left = [w for w in row['chrome'] if not re.search('salary|Revenue|Quote', w)]
             wrong.append('left open: ' + ', '.join(left) if left else None)
+        if step.startswith('private'):
+            time.sleep(10)  # Chrome writes its history a moment later
+            row['visited'] = self.visited()
+            wrong += ['in the ordinary history: ' + url for url in row['visited']]
+            wrong += ['no private window: ' + t for t in row['front'] if t.startswith('Google Chrome|') and 'Incognito' not in t and t.split('|')[1]
+                      and not any(o in t for o in ('salary', 'Revenue', 'Quote', 'Letter'))]
         if step == 'measure':
             row['copies'] = guest(self.vm, 'ls ~/Documents/Arc %s/Documents/Arc 2>/dev/null || true' % shlex.quote(self.home))
             guest(self.vm, 'cd %s/Pictures && tar cf /tmp/pictures.tar RichVision' % shlex.quote(self.home))

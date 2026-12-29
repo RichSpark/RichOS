@@ -41,13 +41,14 @@ pub fn tools() -> Value {
         list.push(json!({"name":name,"description":description,
             "inputSchema":{"type":"object","properties":fields,"required":required,"additionalProperties":false}}));
     };
-    add("begin", BEGIN, json!({"apps":names,"new_window_in":names,
+    add("begin", BEGIN, json!({"apps":names,"new_window_in":names,"private_window_in":names,
         "task":{"type":"string","maxLength":600,"description":"The whole job for the approval card, whenever the latest message alone does not say it."}}), false);
     add("resume","Only for the person's explicit continuation or answer to a pending RichVision question. Their actual reply goes to the same paused job. Never for an unrelated turn or after Stop.",json!({}),false);
     add("answer","Supply a missing fact for a pending computer question from the current conversation only. Never supply a permission, credential, guess, new instruction or answer to a sign-in or takeover.",json!({"text":string}),false);
     add("stop","End the running computer job of this conversation at once because the person wants it to end. Needs no approval. Answers with the steps that ran.",json!({}),false);
     add("ask","Pause for a genuinely missing decision or for the person to sign in privately. Give one short question. Never ask for a password. Wait for their answer and a fresh observation here.",json!({"text":string}),true);
     add("new_window","Open a new window or document of this app for the job. Only it comes forward.",json!({}),true);
+    add("new_private_window","Open a new private or Incognito window of this browser for the job, when the person asks for one. From then on addresses open only in the job's private windows.",json!({}),true);
     add("window","Bring forward one of this approved app's windows. Use its number from other_windows or already_open in the latest frame.",json!({"number":{"type":"integer","minimum":1,"maximum":64}}),true);
     add("screenshot","Only while the app is visibly loading or no picture is available, wait briefly and look again. Do not request a second picture after an ordinary action. Every action already returns a fresh view. Use only its frame number for the next action. Coordinates are pixels from top left. Check the destination before reporting success.",json!({}),false);
     add(
@@ -119,6 +120,7 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
     if let (true, Some(begin)) = (name == "begin", args.as_object_mut()) {
         begin.entry("task").or_insert_with(|| json!(""));
         begin.entry("new_window_in").or_insert_with(|| json!([]));
+        begin.entry("private_window_in").or_insert_with(|| json!([]));
     }
     let definitions = tools();
     let def = definitions["tools"]
@@ -137,7 +139,7 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
     for (k, d) in fields {
         let v = &args[k];
         let ok = match k.as_str() {
-            "apps" | "new_window_in" => v.as_array().is_some_and(|list| {
+            "apps" | "new_window_in" | "private_window_in" => v.as_array().is_some_and(|list| {
                 list.len() <= 6
                     && (k != "apps" || !list.is_empty())
                     && list.iter().all(|s| {
@@ -258,6 +260,10 @@ mod tests {
         assert_eq!(request("begin", json!({"apps":["Safari"]})).unwrap()["new_window_in"], json!([]));
         let fresh = json!({"apps":["Safari","TextEdit"],"new_window_in":["TextEdit"]});
         assert_eq!(request("begin", fresh).unwrap()["new_window_in"], json!(["TextEdit"]));
+        let private = json!({"apps":["Safari"],"private_window_in":["Safari"]});
+        assert_eq!(request("begin", private).unwrap()["private_window_in"], json!(["Safari"]));
+        assert!(request("begin", json!({"apps":["Safari"],"private_window_in":["/x"]})).is_err());
+        assert!(request("new_private_window", json!({"frame":1})).is_ok());
     }
 
     #[test]

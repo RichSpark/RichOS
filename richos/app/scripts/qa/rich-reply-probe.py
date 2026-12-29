@@ -217,6 +217,7 @@ MAC_TOOLS = {'richos_vision': [
      'inputSchema': {'type': 'object', 'properties': {
          'apps': {'type': 'array', 'maxItems': 6, 'items': {'type': 'string', 'maxLength': 128}},
          'new_window_in': {'type': 'array', 'maxItems': 6, 'items': {'type': 'string', 'maxLength': 128}},
+         'private_window_in': {'type': 'array', 'maxItems': 6, 'items': {'type': 'string', 'maxLength': 128}},
          'task': {'type': 'string', 'maxLength': 600, 'description': 'The whole job for the approval card, whenever the latest message alone does not say it.'},
          'context': {'type': 'string', 'maxLength': 1000}}, 'required': ['apps'], 'additionalProperties': False}},
     {'name': 'resume', 'inputSchema': NOTHING, 'description': "Only for the person's explicit continuation or answer to a pending RichVision question. Their actual reply goes to the same paused job. Never for an unrelated turn or after Stop."},

@@ -103,7 +103,7 @@ static AXError fPerform(AXUIElementRef e, CFStringRef what) {
         Node *old=unlisted.firstObject;
         running.hidden=NO;
         reveal();
-        openWindow(@"Untitled");
+        openWindow(n.a[@"opens"] ?: @"Untitled");
         if (old) { coming=theApp.a[@"AXFocusedWindow"]; theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=old; looks=0; }
     }
     else {
@@ -131,8 +131,10 @@ static OSStatus fFront(const ProcessSerialNumber *number, OptionBits how) {
     [addresses addObject:@[[a.firstObject absoluteString],((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"] ?: @"",@(c.activates)]];
     d(running,nil);
 }
-- (void)openApplicationAtURL:(id)a configuration:(id)b completionHandler:(void (^)(FApp *,NSError *))c {
-    (void)a; (void)b;
+- (void)openApplicationAtURL:(id)a configuration:(NSWorkspaceOpenConfiguration *)b completionHandler:(void (^)(FApp *,NSError *))c {
+    (void)a;
+    // Chrome started for a private window shows nothing else.
+    if ([b.arguments containsObject:@"--incognito"]) openWindow(@"Private");
     // As Launch Services does it: the app comes forward with all it has. One
     // that was closed comes with what the person had open last.
     if (!running) running=closed;
@@ -281,7 +283,8 @@ static RVComputer *visit(NSString *bundle, NSString *name, NSArray *newIn) {
     theApp.a[@"AXWindows"]=@[];
     openWindow(@"Diary");
     Node *item=node(@"AXMenuItem",W,@{@"AXMenuItemCmdChar":@"N",@"AXMenuItemCmdModifiers":@0},nil);
-    theApp.a[@"AXMenuBar"]=node(@"AXMenuBar",W,nil,@[node(@"AXMenuBarItem",W,nil,@[node(@"AXMenu",W,nil,@[item])])]);
+    theApp.a[@"AXMenuBar"]=node(@"AXMenuBar",W,nil,@[node(@"AXMenuBarItem",W,nil,@[node(@"AXMenu",W,nil,@[item,
+        node(@"AXMenuItem",W,@{@"AXMenuItemCmdChar":@"N",@"AXMenuItemCmdModifiers":@1,@"opens":@"Private"},nil)])])]);
     raised=[NSMutableArray array];
     addresses=[NSMutableArray array];
     @try { [c setValue:[NSSet setWithArray:newIn] forKey:@"_newIn"]; } @catch (NSException *e) { (void)e; }
@@ -466,6 +469,69 @@ int main(void) { @autoreleasepool {
     go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.com/"});
     check(!addresses.count && where.count && [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Private"]],
           @"a private window of the job keeps the next address");
+    // Whatever the list begins with, the next address goes where the job was last.
+    NSArray *listed=theApp.a[@"AXWindows"];
+    theApp.a[@"AXWindows"]=listed.reverseObjectEnumerator.allObjects;
+    where=[NSMutableArray array];
+    go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.net/"});
+    check(where.count && [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Private"]],@"the next address stays in the window the job was in");
+
+    // A private window is asked for: no ordinary one opens, also not on the way
+    // to it, after the private one is gone or when none can be had.
+    NSArray *(^titles)(void)=^{ return [theApp.a[@"AXWindows"] valueForKeyPath:@"a.AXTitle"]; };
+    for (NSString *how in @[@"asked",@"worker",@"shortcut"]) {
+        c=visit(@"com.apple.Safari",@"Safari",@[]);
+        where=[NSMutableArray array];
+        if ([how isEqual:@"asked"]) {
+            @try { [c setValue:[NSMutableSet setWithObject:running.bundleURL.URLByResolvingSymlinksInPath] forKey:@"_privateIn"];
+                [c setValue:[NSMutableArray array] forKey:@"_private"]; } @catch (NSException *e) { (void)e; }
+            go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"});
+        } else if ([how isEqual:@"worker"]) {
+            go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"});
+            go(c,@{@"action":@"new_private_window",@"frame":[c valueForKey:@"_frame"]});
+        } else {
+            go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"});
+            go(c,@{@"action":@"window",@"frame":[c valueForKey:@"_frame"],@"number":@1});
+            go(c,@{@"action":@"key",@"frame":[c valueForKey:@"_frame"],@"text":@"cmd+shift+n"});
+            openWindow(@"Private");
+            go(c,@{@"action":@"screenshot"});
+        }
+        for (NSString *page in @[@"https://example.org/a",@"https://example.org/b"])
+            go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":page});
+        check([[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Private"]] && ![titles() containsObject:@"Untitled"],
+              [NSString stringWithFormat:@"every address opens in the private window (%@)",how]);
+        go(c,@{@"action":@"key",@"frame":[c valueForKey:@"_frame"],@"text":@"cmd+n"});
+        check(![[record(c)[@"steps"] lastObject][@"key"] isEqual:@"cmd+n"],@"the shortcut for an ordinary window is not pressed");
+        // The person closed it.
+        openWindow(@"Diary");
+        theApp.a[@"AXWindows"]=@[[theApp.a[@"AXWindows"] firstObject]];
+        where=[NSMutableArray array];
+        go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.org/c"});
+        check([[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Private"]] && ![titles() containsObject:@"Untitled"],
+              @"a private window that is gone is replaced by a private one");
+        // None can be had.
+        openWindow(@"Diary");
+        theApp.a[@"AXWindows"]=@[[theApp.a[@"AXWindows"] firstObject]];
+        Node *menu=[[[theApp.a[@"AXMenuBar"] a][@"AXChildren"] firstObject] a][@"AXChildren"][0];
+        menu.a[@"AXChildren"]=@[[menu.a[@"AXChildren"] firstObject]];
+        where=[NSMutableArray array];
+        view=seen(go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.org/d"}));
+        check(!where.count && !view[@"image"] && [view[@"next"] containsString:@"private"] && ![titles() containsObject:@"Untitled"],
+              @"without a private window the job goes nowhere else");
+    }
+    // The browser is closed: it starts without an ordinary window.
+    c=visit(chrome[0],chrome[1],@[]);
+    closed=running;
+    @try { [c setValue:[NSMutableSet setWithObject:running.bundleURL.URLByResolvingSymlinksInPath] forKey:@"_privateIn"];
+        [c setValue:[NSMutableArray array] forKey:@"_private"]; } @catch (NSException *e) { (void)e; }
+    running=nil;
+    theApp.a[@"AXWindows"]=@[];
+    [theApp.a removeObjectsForKeys:@[@"AXFocusedWindow",@"AXMainWindow"]];
+    where=[NSMutableArray array];
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"Google Chrome"});
+    go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.org/"});
+    check(where.count && [[NSSet setWithArray:titles()] isEqual:[NSSet setWithObject:@"Private"]] && [titles() count]==1,
+          @"a closed browser starts with the private window alone");
     running=nil;
 
     // A shortcut presses the key it names, a new tab above all.
