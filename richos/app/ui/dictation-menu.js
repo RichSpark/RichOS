@@ -183,7 +183,8 @@ window.RichDictationMenu = (function () {
     } else if (w.stage === "error") {
       var messages = {
         "empty":w.mode === "cleanup" ? "No recent draft to clean up." : "Select the text you want to change, then try again.",
-        "instruction":"I couldn't capture your editing instruction. Try again.",
+        "instruction":w.input ? "I can't hear anything from " + w.input + ". Check that it's on, then try again." :
+          "I couldn't capture your editing instruction. Try again.",
         "too-long":"That text is too long for writing assistance. Select a shorter passage.",
         "quota":"Your Claude limit has been reached.",
         "offline":"Writing assistance needs an internet connection.",
