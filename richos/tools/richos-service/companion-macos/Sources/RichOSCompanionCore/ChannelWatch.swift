@@ -47,6 +47,8 @@ public struct ChannelChange: Equatable {
 /// put a false "may be turned off" line at the top of the brief), not a missing grant.
 public struct MicSilence {
     private let seconds: Int
+    private var input: String?
+    private var said = false
     private var warning: String?
     private var zeroTicks = 0
     private var heard = false
@@ -54,16 +56,25 @@ public struct MicSilence {
     public init(seconds: Int = 10) { self.seconds = seconds }
 
     /// One health tick's microphone peak, from the input named `input`. Returns the change to say,
-    /// if any; `cleared` is then the warning it takes back.
-    public mutating func update(micPeak: Double, micRunning: Bool, input: String? = nil) -> (said: String, cleared: String?)? {
+    /// if any: whether it is about silence, and the earlier warning it takes back.
+    public mutating func update(micPeak: Double, micRunning: Bool, input: String? = nil)
+        -> (said: String, silent: Bool, cleared: String?)? {
+        // Another input is judged on its own sound. This tick can still hold the former one's.
+        if input != self.input {
+            self.input = input
+            zeroTicks = 0; heard = false; said = false
+            return nil
+        }
         guard micRunning else { zeroTicks = 0; return nil }
         if micPeak == 0 && heard { return nil }
         if micPeak == 0 {
             zeroTicks += 1
-            if zeroTicks == seconds && warning == nil {
+            if zeroTicks == seconds && !said {
+                said = true
+                let cleared = warning
                 let silent = MicSilence.silent(input)
                 warning = silent
-                return (silent, nil)
+                return (silent, true, cleared)
             }
             return nil
         }
@@ -71,7 +82,8 @@ public struct MicSilence {
         heard = true
         if let cleared = warning {
             warning = nil
-            return (MicSilence.back, cleared)
+            said = false
+            return (MicSilence.back, false, cleared)
         }
         return nil
     }

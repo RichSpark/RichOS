@@ -399,16 +399,17 @@ impl CaptureRun {
     /// The first microphone audio clears the initial access suspicion. An actual gap in channel
     /// delivery stays in the record even if that channel later recovers.
     fn update_capture_warning(&mut self, event: &serde_json::Value, message: &str) -> bool {
+        let before = self.warnings.len();
+        if let Some(cleared) = event["clearsWarning"].as_str() {
+            self.warnings.retain(|warning| warning != cleared);
+        }
+        let cleared = self.warnings.len() != before;
+        // A warning about another input takes the former input's place.
         if event["stalled"].as_bool() == Some(true) && !message.is_empty() {
             self.warnings.push(message.to_owned());
             return true;
         }
-        if let Some(cleared) = event["clearsWarning"].as_str() {
-            let before = self.warnings.len();
-            self.warnings.retain(|warning| warning != cleared);
-            return self.warnings.len() != before;
-        }
-        false
+        cleared
     }
 
     /// What the app knows about this recording, as `meeting.json` holds it. `ended_at` 0: the
@@ -3523,6 +3524,12 @@ mod tests {
         assert!(capture.update_capture_warning(&stalled, access_warning));
         assert!(capture.update_capture_warning(&stalled, gap));
         assert_eq!(capture.facts(0).warnings, [access_warning, gap]);
+        let headset = "The microphone (Headset) may be giving only silence.";
+        let replaced = serde_json::json!({"stalled": true, "clearsWarning": access_warning});
+        assert!(capture.update_capture_warning(&replaced, headset));
+        assert_eq!(capture.facts(0).warnings, [gap, headset], "the warning still names the former input");
+        let replaced = serde_json::json!({"stalled": true, "clearsWarning": headset});
+        assert!(capture.update_capture_warning(&replaced, access_warning));
 
         let recovered = serde_json::json!({"stalled": false, "clearsWarning": access_warning});
         assert!(capture.update_capture_warning(&recovered, "The microphone is sending audio again."));

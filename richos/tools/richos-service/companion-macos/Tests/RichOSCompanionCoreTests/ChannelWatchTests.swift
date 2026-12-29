@@ -38,11 +38,33 @@ final class ChannelWatchTests: XCTestCase {
         // The input is named: a Mac can be set to one without sound beside a connected microphone.
         XCTAssertTrue(said[0].hasPrefix("The microphone (Capture card) is giving RichOS only silence"))
         XCTAssertTrue(said[0].contains("microphone access may be turned off"))
-        // Its return takes back that very sentence, even after a change of input.
-        let back = s.update(micPeak: 0.002, micRunning: true, input: "Desk microphone")
+        // Its return takes back that very sentence.
+        let back = s.update(micPeak: 0.002, micRunning: true, input: "Capture card")
         XCTAssertEqual(back?.said, MicSilence.back)
         XCTAssertEqual(back?.cleared, said[0])
         XCTAssertNil(s.update(micPeak: 0.003, micRunning: true))
+    }
+
+    /// The input changes in the middle of a call: the new one is judged and named on its own.
+    func testAnotherInputIsNamedInTurnAndSoundOnItTakesTheWarningBack() {
+        var s = MicSilence()
+        func ticks(_ n: Int, _ peak: Double, _ input: String) -> [(said: String, silent: Bool, cleared: String?)] {
+            (0..<n).compactMap { _ in s.update(micPeak: peak, micRunning: true, input: input) }
+        }
+        XCTAssertTrue(ticks(5, 0.2, "Desk microphone").isEmpty)
+        // A silent headset after a working microphone. Its first tick can hold the microphone's sound.
+        XCTAssertNil(s.update(micPeak: 0.2, micRunning: true, input: "Headset"))
+        let headset = ticks(30, 0, "Headset")
+        XCTAssertEqual(headset.map(\.said), [MicSilence.silent("Headset")])
+        XCTAssertNil(headset.first?.cleared)
+        // Then a silent capture card: the warning names that one and takes the headset's back.
+        let card = ticks(30, 0, "Capture card")
+        XCTAssertEqual(card.map(\.said), [MicSilence.silent("Capture card")])
+        XCTAssertEqual(card.first?.cleared, MicSilence.silent("Headset"))
+        // Back to the microphone: sound, so no warning stands.
+        let back = ticks(5, 0.2, "Desk microphone")
+        XCTAssertEqual(back.map(\.silent), [false])
+        XCTAssertEqual(back.first?.cleared, MicSilence.silent("Capture card"))
     }
 
     func testAQuietRoomOrAStoppedMicrophoneIsNotSilenceToSay() {

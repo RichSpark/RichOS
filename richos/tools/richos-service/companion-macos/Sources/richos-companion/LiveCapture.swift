@@ -78,6 +78,7 @@ func runLiveCapture(zone: String, startedAt: Int64, excludePids: [Int32], endWit
     let health = DispatchSource.makeTimerSource(queue: timerQueue)
     health.schedule(deadline: .now() + 1.0, repeating: 1.0)
     health.setEventHandler {
+        let micName = capture.micName // before the levels: see MicSilence.update
         let (mp, mr, sp, sr) = capture.snapshotLevels()
         try? writer.writeHealthTick(
             micPeak: mp, micRms: mr, sysPeak: sp, sysRms: sr,
@@ -95,8 +96,7 @@ func runLiveCapture(zone: String, startedAt: Int64, excludePids: [Int32], endWit
                                        ("message", .string(change.message))])
         }
         // A microphone that delivers exact digital silence: its access is most likely off.
-        if let (said, cleared) = micSilence.update(micPeak: mp, micRunning: capture.micRunning, input: capture.micName) {
-            let silent = cleared == nil
+        if let (said, silent, cleared) = micSilence.update(micPeak: mp, micRunning: capture.micRunning, input: micName) {
             if silent { Notifier.alarm(said) } else { Notifier.info(said) }
             var fields: [(String, JSON)] = [("channel", .string(CaptureChannel.microphone.rawValue)),
                                            ("stalled", .bool(silent)),
