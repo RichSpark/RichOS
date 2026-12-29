@@ -7,20 +7,23 @@
 
 @interface Node : NSObject
 @property(nonatomic,strong) NSMutableDictionary *a;
+@property CGWindowID number;
 @end
 @implementation Node
 @end
+static CGWindowID lastNumber;
 static const CGRect W={{0,0},{1200,800}};
 static Node *node(NSString *role, CGRect r, NSDictionary *more, NSArray *kids) {
     Node *n=[Node new];
+    n.number=++lastNumber;
     n.a=[@{@"AXRole":role,@"AXChildren":kids ?: @[]} mutableCopy];
     n.a[@"AXPosition"]=CFBridgingRelease(AXValueCreate(kAXValueCGPointType,&r.origin));
     n.a[@"AXSize"]=CFBridgingRelease(AXValueCreate(kAXValueCGSizeType,&r.size));
     if (more) [n.a addEntriesFromDictionary:more];
     return n;
 }
-static Node *theApp, *afterTab;
-static int switched, reads;
+static Node *theApp, *afterTab, *coming;
+static int switched, reads, looks;
 static AXError fSet(AXUIElementRef e, CFStringRef k, CFTypeRef v) {
     if ([(__bridge NSString *)k isEqual:@"AXEnhancedUserInterface"]) switched++;
     if ([(__bridge NSString *)k isEqual:@"AXMinimized"]) ((__bridge Node *)(void *)e).a[@"AXMinimized"]=(__bridge id)v;
@@ -31,6 +34,10 @@ static AXError fCopy(AXUIElementRef e, CFStringRef k, CFTypeRef *out) {
     if (afterTab && [(__bridge NSString *)k isEqual:@"AXFocusedUIElement"] && ++reads>6) {
         theApp.a[@"AXFocusedUIElement"]=afterTab;
         afterTab=nil;
+    }
+    if (coming && [(__bridge NSString *)k isEqual:@"AXFocusedWindow"] && ++looks>3) {
+        theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=coming;
+        coming=nil;
     }
     id v=((__bridge Node *)(void *)e).a[(__bridge NSString *)k];
     if (!v) return kAXErrorNoValue;
@@ -48,20 +55,50 @@ static AXError fTime(AXUIElementRef e, float t) { (void)e; (void)t; return kAXEr
 @property(getter=isTerminated) BOOL terminated;
 @property(getter=isHidden) BOOL hidden;
 @property(readonly) BOOL finishedLaunching;
+- (BOOL)unhide;
 @end
+static void reveal(void);
 static FApp *front, *running, *closed;
 @implementation FApp
 - (BOOL)finishedLaunching { return YES; }
 + (NSArray *)runningApplicationsWithBundleIdentifier:(NSString *)b { (void)b; return running ? @[running] : @[]; }
 - (BOOL)hide { return self.hidden=YES; }
+- (BOOL)unhide { self.hidden=NO; reveal(); return YES; }
 - (BOOL)activateWithOptions:(NSUInteger)o { if (!o) { front=self; self.active=YES; self.hidden=NO; } return !o; }
 @end
+// What macOS lists itself, front to back. Accessibility can leave out windows
+// of a hidden app until it is in sight again.
+static NSMutableArray<Node *> *unlisted;
+static CFArrayRef fList(CGWindowListOption option, CGWindowID relative) {
+    (void)relative;
+    NSMutableArray *nodes=[NSMutableArray array], *out=[NSMutableArray array];
+    for (id n in [@[theApp.a[@"AXFocusedWindow"] ?: NSNull.null] arrayByAddingObjectsFromArray:theApp.a[@"AXWindows"] ?: @[]])
+        if (n!=NSNull.null && ![nodes containsObject:n]) [nodes addObject:n];
+    if (option==kCGWindowListOptionAll) [nodes addObjectsFromArray:unlisted ?: @[]];
+    else if (running.hidden) [nodes removeAllObjects];
+    for (Node *n in nodes)
+        [out addObject:@{(id)kCGWindowOwnerPID:@(getpid()),(id)kCGWindowLayer:@0,(id)kCGWindowNumber:@(n.number),
+            (id)kCGWindowBounds:CFBridgingRelease(CGRectCreateDictionaryRepresentation(W))}];
+    return CFBridgingRetain(out);
+}
+static void reveal(void) {
+    theApp.a[@"AXWindows"]=[theApp.a[@"AXWindows"] ?: @[] arrayByAddingObjectsFromArray:unlisted ?: @[]];
+    if (!theApp.a[@"AXFocusedWindow"]) theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=unlisted.firstObject;
+    unlisted=nil;
+}
 // Raising a window puts it in front. The menu command makes a new one.
 static NSMutableArray *raised;
 static void openWindow(NSString *title);
 static AXError fPerform(AXUIElementRef e, CFStringRef what) {
     Node *n=(__bridge Node *)(void *)e;
-    if ([(__bridge NSString *)what isEqual:@"AXPress"]) openWindow(@"Untitled");
+    if ([(__bridge NSString *)what isEqual:@"AXPress"]) {
+        // The person's window is in front for a moment before the new one is.
+        Node *old=unlisted.firstObject;
+        running.hidden=NO;
+        reveal();
+        openWindow(@"Untitled");
+        if (old) { coming=theApp.a[@"AXFocusedWindow"]; theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=old; looks=0; }
+    }
     else {
         [raised addObject:n.a[@"AXTitle"] ?: @""];
         theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=n;
@@ -122,7 +159,7 @@ static BOOL held, late, asked;
 SCShareableContent *rvSources(void) {
     if (held && dispatch_semaphore_wait(cardUp,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC))) late=YES;
     FWindow *w=[FWindow new];
-    w.frame=W; w.windowID=7; w.isOnScreen=YES; w.title=@"Page"; w.owningApplication=front;
+    w.frame=W; w.windowID=[(Node *)theApp.a[@"AXFocusedWindow"] number]; w.isOnScreen=YES; w.title=@"Page"; w.owningApplication=front;
     FSources *s=[FSources new];
     s.windows=@[w]; s.displays=@[];
     return (id)s;
@@ -170,6 +207,7 @@ static NSMutableArray *sent, *landed, *where;
 #define AXUIElementSetMessagingTimeout fTime
 #define AXUIElementSetAttributeValue fSet
 #define AXUIElementPerformAction fPerform
+#define CGWindowListCopyWindowInfo fList
 #define NSWorkspace FWorkspace
 #define NSRunningApplication FApp
 #define SCContentFilter FFilter
@@ -199,7 +237,11 @@ static RVComputer *make(NSString *bundle, NSString *name, id focus) {
     Node *win=node(@"AXWindow",W,nil,focus ? @[focus] : @[]);
     theApp=node(@"AXApplication",W,@{@"AXFocusedWindow":win,@"AXMainWindow":win},nil);
     if (focus) theApp.a[@"AXFocusedUIElement"]=focus;
+    unlisted=nil;
     RVComputer *c=[RVComputer new];
+    // These tests are about fields: the page is one the person named.
+    @try { [c setValue:[NSMutableArray arrayWithObject:win] forKey:@"_chosen"]; [c setValue:[NSMutableArray array] forKey:@"_ours"];
+        [c setValue:[NSMutableDictionary dictionary] forKey:@"_before"]; } @catch (NSException *e) { (void)e; }
     [c setValue:@{name:url.URLByResolvingSymlinksInPath} forKey:@"_apps"];
     [c setValue:[RVControl new] forKey:@"_control"];
     sent=[NSMutableArray array];
@@ -326,6 +368,22 @@ int main(void) { @autoreleasepool {
     check(!running.hidden && ![kept.a[@"AXMinimized"] boolValue] && [raised containsObject:@"Diary"] && [raised.lastObject isEqual:@"Untitled"],
           @"the result stays in front and the person's document is out of the Dock");
 
+    // The person's document is not even listed while its app is hidden. It is
+    // in front for a moment when the app comes into sight.
+    for (NSArray *newIn in @[@[@"TextEdit"],@[]]) {
+        c=visit(edit,@"TextEdit",newIn);
+        running.hidden=YES;
+        Node *diary=[theApp.a[@"AXWindows"] firstObject];
+        unlisted=[NSMutableArray arrayWithObject:diary];
+        theApp.a[@"AXWindows"]=@[];
+        [theApp.a removeObjectsForKeys:@[@"AXFocusedWindow",@"AXMainWindow"]];
+        view=seen(go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"}));
+        NSString *shown=((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"];
+        check(newIn.count ? [view[@"image"] boolValue] && [shown isEqual:@"Untitled"] && [diary.a[@"AXMinimized"] boolValue] :
+              !view[@"image"] && [view[@"already_open"] isEqual:@[@[@1,@"Diary"]]],@"a document no list showed is still the person's");
+        end(c);
+    }
+
     // A closed app starts with what the person had open last.
     for (NSArray *newIn in @[@[],@[@"TextEdit"]]) {
         c=visit(edit,@"TextEdit",newIn);
@@ -347,7 +405,7 @@ int main(void) { @autoreleasepool {
     // Once the job is in a private window it stays there.
     openWindow(@"Private");
     where=[NSMutableArray array];
-    go(c,@{@"action":@"open",@"frame":view[@"frame"] ?: @1,@"text":@"https://example.com/"});
+    go(c,@{@"action":@"screenshot"});
     go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.com/"});
     check(!addresses.count && where.count && [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Private"]],
           @"a private window of the job keeps the next address");

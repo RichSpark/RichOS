@@ -47,6 +47,16 @@ static NSArray *windowsOf(id app) {
     return list;
 }
 
+// The windows macOS itself knows of an app, front to back. Accessibility can
+// leave out those of an app that is out of sight.
+static NSArray<NSDictionary *> *numbered(pid_t pid, BOOL shown) {
+    NSArray *all=CFBridgingRelease(CGWindowListCopyWindowInfo(shown ? kCGWindowListOptionOnScreenOnly : kCGWindowListOptionAll,kCGNullWindowID));
+    return [all filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *window, NSDictionary *names) {
+        (void)names;
+        return [window[(id)kCGWindowOwnerPID] intValue]==pid && ![window[(id)kCGWindowLayer] intValue];
+    }]];
+}
+
 // The command an app puts on Command-N, whatever its language calls it.
 static id newItem(id app) {
     for (id menu in attr(attr(app,kAXMenuBarAttribute),kAXChildrenAttribute))
@@ -198,9 +208,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 @implementation RVComputer {
     NSDictionary<NSString *, NSURL *> *_apps;
     NSSet<NSString *> *_newIn;
-    // What the person had open in each app when the job first came to it.
-    NSMutableDictionary<NSNumber *, NSArray *> *_theirs;
-    NSMutableArray *_chosen;
+    // Every window an app had when the job first came to it is the person's.
+    // A picture is only taken of one the job opened or the person meant.
+    NSMutableDictionary<NSNumber *, NSSet<NSNumber *> *> *_before;
+    NSMutableArray *_ours, *_chosen;
     // Windows a hidden app would have shown, put aside until the job ends.
     NSMutableArray *_aside;
     NSRunningApplication *_choosing;
@@ -347,19 +358,20 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return YES;
 }
 
+// An app that was out of sight for a while answers slowly. No answer must not
+// read as no window.
 - (id)elementFor:(NSRunningApplication *)app {
     id element=CFBridgingRelease(AXUIElementCreateApplication(app.processIdentifier));
-    if (element) AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)element,.2);
+    if (element) AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)element,3);
     return element;
 }
 
 // A hidden app shows every window it has at once. The person's wait in the Dock
 // and are as they were when the job ends.
-- (void)setAside:(NSArray *)windows of:(NSRunningApplication *)app {
-    if (!app.hidden) return;
+- (void)setAside:(NSRunningApplication *)app except:(id)kept {
     if (!_aside) _aside=[NSMutableArray array];
-    for (id window in windows) {
-        if ([attr(window,kAXMinimizedAttribute) boolValue]) continue;
+    for (id window in windowsOf([self elementFor:app])) {
+        if ([window isEqual:kept] || [attr(window,kAXMinimizedAttribute) boolValue]) continue;
         [_aside addObject:@[app,window]];
         AXUIElementSetAttributeValue((__bridge AXUIElementRef)window,kAXMinimizedAttribute,kCFBooleanTrue);
     }
@@ -390,9 +402,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 // Only this window comes forward. The others of the same app stay where they are.
 - (BOOL)bring:(id)window of:(NSRunningApplication *)app current:(BOOL (^)(void))current {
     id element=[self elementFor:app];
-    NSMutableArray *others=[windowsOf(element) mutableCopy];
-    [others removeObject:window];
-    [self setAside:others of:app];
+    if (app.hidden) [self setAside:app except:window];
     if ([attr(window,kAXMinimizedAttribute) boolValue])
         AXUIElementSetAttributeValue((__bridge AXUIElementRef)window,kAXMinimizedAttribute,kCFBooleanFalse);
     AXUIElementPerformAction((__bridge AXUIElementRef)window,kAXRaiseAction);
@@ -405,37 +415,57 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return NO;
 }
 
-- (NSArray *)theirsIn:(NSRunningApplication *)app {
-    if (!_theirs) _theirs=[NSMutableDictionary dictionary];
+// Remember what was there before the job. Once for each app.
+- (NSSet<NSNumber *> *)beforeIn:(NSRunningApplication *)app {
+    if (!_before) {
+        _before=[NSMutableDictionary dictionary];
+        _ours=[NSMutableArray array];
+        _chosen=[NSMutableArray array];
+    }
     NSNumber *pid=@(app.processIdentifier);
-    if (!_theirs[pid]) _theirs[pid]=windowsOf([self elementFor:app]);
-    return _theirs[pid];
+    if (!_before[pid]) _before[pid]=[NSSet setWithArray:[numbered(app.processIdentifier,NO) valueForKey:(id)kCGWindowNumber]];
+    return _before[pid];
+}
+
+// The number of the window in front of an app, or 0 while that is not certain.
+- (CGWindowID)numberOf:(id)window in:(NSRunningApplication *)app {
+    CGRect frame=frameOf(window), box=CGRectZero;
+    for (NSDictionary *shown in numbered(app.processIdentifier,YES))
+        if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)shown[(id)kCGWindowBounds],&box) &&
+            CGRectEqualToRect(box,frame)) return [shown[(id)kCGWindowNumber] unsignedIntValue];
+    return 0;
+}
+
+// Only for the window in front of an app. A new one belongs to the job.
+- (BOOL)owns:(id)window of:(NSRunningApplication *)app {
+    NSSet *before=[self beforeIn:app];
+    if ([_ours containsObject:window] || [_chosen containsObject:window]) return YES;
+    CGWindowID number=[self numberOf:window in:app];
+    if (!number || [before containsObject:@(number)]) return NO;
+    [_ours addObject:window];
+    return YES;
 }
 
 - (id)jobWindowIn:(NSRunningApplication *)app own:(BOOL)own {
-    NSArray *theirs=[self theirsIn:app];
     for (id window in windowsOf([self elementFor:app]))
-        if (![theirs containsObject:window] || (!own && [_chosen containsObject:window])) return window;
+        if ([_ours containsObject:window] || (!own && [_chosen containsObject:window])) return window;
     return nil;
 }
 
 - (id)newWindowIn:(NSRunningApplication *)app current:(BOOL (^)(void))current {
     id element=[self elementFor:app], item=newItem(element);
-    NSArray *before=windowsOf(element);
-    [self theirsIn:app];
+    NSArray *listed=windowsOf(element);
+    [self beforeIn:app];
     if (!item || !current()) return nil;
-    [self setAside:before of:app];
+    BOOL hidden=app.hidden;
+    if (hidden) [self setAside:app except:nil];
     AXUIElementPerformAction((__bridge AXUIElementRef)item,kAXPressAction);
-    for (int i=0;i<60 && current() && !app.terminated;i++) {
+    double start=NSProcessInfo.processInfo.systemUptime;
+    while (current() && !app.terminated && NSProcessInfo.processInfo.systemUptime-start<10) {
         id window=activeWindow(element);
-        NSMutableArray *others=[windowsOf(element) mutableCopy];
-        [others removeObjectsInArray:before];
-        if (window && [others containsObject:window]) {
-            // macOS does not list every window of an app that is out of sight.
-            // One that turns up beside the new one is the person's too.
-            [others removeObject:window];
-            NSNumber *pid=@(app.processIdentifier);
-            _theirs[pid]=[_theirs[pid] arrayByAddingObjectsFromArray:others];
+        if (window && ![listed containsObject:window] && [self owns:window of:app]) {
+            // More of the person's can have come into sight beside it.
+            if (hidden) [self setAside:app except:window];
             return window;
         }
         usleep(50000);
@@ -471,7 +501,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         dispatch_semaphore_signal(ready);
     };
     NSWorkspaceOpenConfiguration *options=NSWorkspaceOpenConfiguration.configuration;
-    options.activates=YES;
+    // What an app brings back at its start stays behind the front window.
+    options.activates=!cold;
     if (page) [NSWorkspace.sharedWorkspace openURLs:@[page] withApplicationAtURL:application configuration:options completionHandler:completed];
     else [NSWorkspace.sharedWorkspace openApplicationAtURL:application configuration:options completionHandler:completed];
     // A successful launch only hands us a process. On first use, the
@@ -484,7 +515,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (page) return launched;
     id targetApp=[self elementFor:launched];
     while (current() && !launched.terminated) {
-        if ((cold || launched.active) && activeWindow(targetApp)) return launched;
+        if ((cold ? launched.finishedLaunching : launched.active) && activeWindow(targetApp)) return launched;
+        // Some show a window only once they are in front.
+        if (cold && launched.finishedLaunching && !launched.active && NSProcessInfo.processInfo.systemUptime-start>5)
+            [launched activateWithOptions:0];
         if (NSProcessInfo.processInfo.systemUptime-start>(!cold && launched.finishedLaunching ? 2. : 30.)) break;
         usleep(100000);
     }
@@ -510,19 +544,24 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         running=[self start:application page:nil cold:YES current:current];
         if (!running) return NO;
         for (int n=0;n<10 && current();n++) usleep(50000);
+        [self beforeIn:running];
         // An empty document it starts with is nobody's yet.
         id element=[self elementFor:running], first=activeWindow(element), focus=attr(element,kAXFocusedUIElementAttribute);
-        BOOL empty=[attr(focus,kAXRoleAttribute) isEqual:@"AXTextArea"] && [attr(focus,kAXValueAttribute) isEqual:@""] &&
-            !attr(first,kAXDocumentAttribute);
-        NSMutableArray *before=[[self theirsIn:running] mutableCopy];
-        if (empty) [before removeObject:first];
-        _theirs[@(running.processIdentifier)]=before;
+        if (first && [attr(focus,kAXRoleAttribute) isEqual:@"AXTextArea"] && [attr(focus,kAXValueAttribute) isEqual:@""] &&
+            !attr(first,kAXDocumentAttribute)) [_ours addObject:first];
     }
-    if ([self theirsIn:running].count+windowsOf([self elementFor:running]).count) {
+    [self beforeIn:running];
+    BOOL fresh=page || [_newIn containsObject:target];
+    if (running.hidden && !fresh && !windowsOf([self elementFor:running]).count) {
+        // Its titles are needed to name one. Nothing is pictured.
+        [running unhide];
+        for (int n=0;n<10 && current();n++) usleep(50000);
+    }
+    if (running.hidden || windowsOf([self elementFor:running]).count) {
         // An address never becomes a tab among the person's.
         id window=[self jobWindowIn:running own:page!=nil];
-        BOOL fresh=!window;
-        if (!window && (page || [_newIn containsObject:target])) window=[self newWindowIn:running current:current];
+        BOOL made=!window && fresh;
+        if (made) window=[self newWindowIn:running current:current];
         if (!window) {
             // Nothing comes forward and nothing is pictured before the job
             // names a window of the person's or asks for a new one.
@@ -530,12 +569,9 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             return YES;
         }
         if (![self bring:window of:running current:current]) return NO;
-        return !page || [self visit:page in:window of:running fresh:fresh current:current];
+        return !page || [self visit:page in:window of:running fresh:made current:current];
     }
-    running=[self start:application page:page cold:NO current:current];
-    // An app that had no window has none of the person's.
-    if (running) _theirs[@(running.processIdentifier)]=@[];
-    return running!=nil;
+    return [self start:application page:page cold:NO current:current]!=nil;
 }
 
 // Titles only. No picture of a window the job has not chosen.
@@ -571,13 +607,12 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSMutableSet *ids=[NSMutableSet set];
     for (SCWindow *w in sources.windows) {
         if (w.owningApplication.processID!=_owner.processIdentifier || !CGRectIntersectsRect(w.frame,_box)) continue;
-        if (!main && CGRectEqualToRect(w.frame,_box) && (!_windowID || _windowID==w.windowID)) main=w;
+        if (!main && CGRectEqualToRect(w.frame,_box) && _windowID==w.windowID) main=w;
         else if (w.windowLayer<=0) continue;
         [windows addObject:w];
         [ids addObject:@(w.windowID)];
     }
-    if (!main || (_windowID && ![ids isEqual:_visible])) return nil;
-    _windowID=main.windowID;
+    if (!main || (_visible && ![ids isEqual:_visible])) return nil;
     _visible=ids.copy;
     if (windows.count==1) {
         SCContentFilter *filter=[[SCContentFilter alloc] initWithDesktopIndependentWindow:main];
@@ -612,9 +647,12 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     _focus=attr(_app,kAXFocusedUIElementAttribute);
     _box=frameOf(_window);
     if (!_window || CGRectIsEmpty(_box)) return note(@"No window yet. Wait or open an approved app.");
-    if ([[self theirsIn:_owner] containsObject:_window] && ![_chosen containsObject:_window]) return [self choose:_owner];
+    CGWindowID number=[self numberOf:_window in:_owner];
+    if (!number) return note(@"The view changed. Look again.");
+    if (![self owns:_window of:_owner]) return [self choose:_owner];
     if (secure(_focus)) return @[@{@"sign_in":@YES}];
-    _windowID=0;
+    _windowID=number;
+    _visible=nil;
     _web=_chromium || [@[@"com.apple.Safari",@"org.mozilla.firefox"] containsObject:_owner.bundleIdentifier] ||
         [_owner.bundleURL isEqual:[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]]];
     _region=_box;
@@ -925,7 +963,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                 NSUInteger number=[step[@"number"] unsignedIntegerValue];
                 if (!number || number>_otherWindows.count) return [self changed:current];
                 window=_otherWindows[number-1];
-                if (!_chosen) _chosen=[NSMutableArray array];
+                [self beforeIn:app];
                 [_chosen addObject:window];
             } else window=[self newWindowIn:app current:current];
             _choosing=nil;
