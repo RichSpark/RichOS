@@ -8,7 +8,7 @@ Before your receipt, close every window and tab you opened, except one that hold
 
 ## Forms
 
-Use a single type with tabs for adjacent fields when their order is clear. For a menu among them, type the option as the menu shows it.
+Use a single type with tabs for adjacent fields when their order is clear. For a menu among them, type the option as the menu shows it. For a checkbox among them, type one space. That changes the box, so tab past one that is already right. Then check in the next picture that every box stands as asked.
 
 ## Measuring
 

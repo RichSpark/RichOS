@@ -525,7 +525,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 
 // The first window can take long to come. An app that was closed brings back
 // what the person had open, so what it starts with is looked at afterwards.
-- (NSRunningApplication *)start:(NSURL *)application page:(NSURL *)page cold:(BOOL)cold current:(BOOL (^)(void))current {
+- (NSRunningApplication *)start:(NSURL *)application cold:(BOOL)cold current:(BOOL (^)(void))current {
     dispatch_semaphore_t ready=dispatch_semaphore_create(0);
     __block NSRunningApplication *launched=nil;
     void (^completed)(NSRunningApplication *,NSError *)=^(NSRunningApplication *app,NSError *error){
@@ -535,8 +535,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSWorkspaceOpenConfiguration *options=NSWorkspaceOpenConfiguration.configuration;
     // What an app brings back at its start stays behind the front window.
     options.activates=!cold;
-    if (page) [NSWorkspace.sharedWorkspace openURLs:@[page] withApplicationAtURL:application configuration:options completionHandler:completed];
-    else [NSWorkspace.sharedWorkspace openApplicationAtURL:application configuration:options completionHandler:completed];
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:application configuration:options completionHandler:completed];
     // A successful launch only hands us a process. On first use, the
     // window can arrive much later. Wait locally, never reopen or send keys
     // while the process starts. A running app can have no document at all.
@@ -544,7 +543,6 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     while (dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC)))
         if (!current() || NSProcessInfo.processInfo.systemUptime-start>30) return nil;
     if (!launched || !current()) return nil;
-    if (page) return launched;
     id targetApp=[self elementFor:launched];
     while (current() && !launched.terminated) {
         if ((cold ? launched.finishedLaunching : launched.active) && activeWindow(targetApp)) return launched;
@@ -573,7 +571,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     NSRunningApplication *running=[NSRunningApplication runningApplicationsWithBundleIdentifier:
         [NSBundle bundleWithURL:application].bundleIdentifier].firstObject;
     if (!running) {
-        running=[self start:application page:nil cold:YES current:current];
+        running=[self start:application cold:YES current:current];
         if (!running) return NO;
         for (int n=0;n<10 && current();n++) usleep(50000);
         [self beforeIn:running];
@@ -589,8 +587,9 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         [running unhide];
         for (int n=0;n<10 && current();n++) usleep(50000);
     }
-    if (running.hidden || windowsOf([self elementFor:running]).count) {
-        // An address never becomes a tab among the person's.
+    // An address never becomes a tab among the person's. A browser that lists no
+    // window may still have theirs, so an address always asks for its own.
+    if (page || running.hidden || windowsOf([self elementFor:running]).count) {
         id window=[self jobWindowIn:running own:page!=nil];
         BOOL made=!window && fresh;
         if (made) window=[self newWindowIn:running current:current];
@@ -603,7 +602,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         if (![self bring:window of:running current:current]) return NO;
         return !page || [self visit:page in:window of:running fresh:made current:current];
     }
-    return [self start:application page:page cold:NO current:current]!=nil;
+    return [self start:application cold:NO current:current]!=nil;
 }
 
 // Titles only. No picture of a window the job has not chosen.
@@ -862,6 +861,28 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return !role || [@[@"AXTextArea",@"AXWebArea",@"AXGroup"] containsObject:role];
 }
 
+// A page changes a box only for the key itself. Typed text does nothing there.
+- (BOOL)box:(id)field space:(NSString *)text current:(BOOL (^)(void))current {
+    NSString *name=nameOf(field);
+    if (![text isEqual:@" "]) {
+        _refusal=[NSString stringWithFormat:@"“%@” is a checkbox. One space changes it. Nothing was typed there or after it. Look at the fields before it.",name];
+        return NO;
+    }
+    id before=attr(field,kAXValueAttribute);
+    if (![self key:@"space" string:nil current:current]) return NO;
+    for (int i=0;i<40 && current();i++) {
+        id now=attr(field,kAXValueAttribute);
+        if (now && ![now isEqual:before]) {
+            [self did:[now intValue] ? @"ticked" : @"unticked" to:name];
+            return YES;
+        }
+        usleep(25000);
+    }
+    [self did:@"pressed space, effect not seen" to:name];
+    _refusal=[NSString stringWithFormat:@"The checkbox “%@” did not show a change. Nothing after it was typed. Look at it before you go on.",name];
+    return NO;
+}
+
 - (BOOL)type:(NSString *)text current:(BOOL (^)(void))current {
     if (!_focus || ![_focus isEqual:attr(_app,kAXFocusedUIElementAttribute)]) return NO;
     // AppKit can interpret a chunk starting with a newline as a
@@ -912,6 +933,14 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         // A menu picks its option from single letters. It does not
         // take a longer piece. Chrome puts that into the text field before it.
         id field=attr(_app,kAXFocusedUIElementAttribute);
+        if ([attr(field,kAXRoleAttribute) isEqual:@"AXCheckBox"]) {
+            NSUInteger end=[text rangeOfCharacterFromSet:breaks options:0 range:NSMakeRange(i,text.length-i)].location;
+            if (end==NSNotFound) end=text.length;
+            if (![self box:field space:[text substringWithRange:NSMakeRange(i,end-i)] current:current]) return NO;
+            entry=nil;
+            i=end;
+            continue;
+        }
         BOOL menu=[@[@"AXPopUpButton",@"AXMenuButton"] containsObject:attr(field,kAXRoleAttribute) ?: @""];
         NSUInteger len=MIN((NSUInteger)(menu ? 1 : 16),text.length-i);
         NSRange r=[text rangeOfCharacterFromSet:breaks options:0 range:NSMakeRange(i,len)];

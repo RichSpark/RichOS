@@ -194,6 +194,9 @@ static NSMutableArray *sent, *landed, *where;
     if (c==48 && theApp.a[@"next"]) { reads=0; afterTab=theApp.a[@"next"]; }
     if (t) [where addObject:((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"] ?: @""];
     if (t) [landed addObject:@[((Node *)theApp.a[@"AXFocusedUIElement"]).a[@"AXTitle"] ?: @"",t]];
+    // A box changes for the key alone, unless the page holds it.
+    Node *at=theApp.a[@"AXFocusedUIElement"];
+    if (c==49 && !t && [at.a[@"AXRole"] isEqual:@"AXCheckBox"] && !at.a[@"held"]) at.a[@"AXValue"]=@(![at.a[@"AXValue"] intValue]);
     [sent addObject:t ?: c==36 ? (f&kCGEventFlagMaskShift ? @"<shift-return>" : @"<return>") : @"<key>"];
     return YES;
 }
@@ -417,6 +420,17 @@ int main(void) { @autoreleasepool {
     check(!addresses.count && [[sent componentsJoinedByString:@""] containsString:@"https://example.org/"] &&
           [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Untitled"]] && [raised isEqual:@[@"Untitled"]],
           @"an address goes to a window of the job");
+    // The browser is in sight and lists no window. The person's is still there.
+    RVComputer *silentOne=visit(@"com.apple.Safari",@"Safari",@[]);
+    unlisted=[NSMutableArray arrayWithObject:[theApp.a[@"AXWindows"] firstObject]];
+    theApp.a[@"AXWindows"]=@[];
+    [theApp.a removeObjectsForKeys:@[@"AXFocusedWindow",@"AXMainWindow"]];
+    where=[NSMutableArray array];
+    go(silentOne,@{@"action":@"open",@"frame":@0,@"text":@"https://example.org/"});
+    check(!addresses.count && where.count && [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Untitled"]],
+          @"an address stays out of a window the browser did not list");
+    c=visit(@"com.apple.Safari",@"Safari",@[]);
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"https://example.org/"});
     // Once the job is in a private window it stays there.
     openWindow(@"Private");
     where=[NSMutableArray array];
@@ -440,6 +454,24 @@ int main(void) { @autoreleasepool {
         NSArray *steps=record(c)[@"steps"];
         check([[steps valueForKey:@"on"] isEqual:@[@"Phone",next[1]]] && [[steps valueForKey:@"text"] isEqual:@[@"555-0142",next[2]]],
               @"the record names each field and what was typed there");
+        afterTab=nil;
+    }
+    // A box is changed with the key and the record says how it stands.
+    for (NSArray *box in @[@[@0,@" ",@"ticked"],@[@1,@" ",@"unticked"],@[@0,@"yes",@""],@[@0,@" ",@"held"]]) {
+        c=make(chrome[0],chrome[1],phone);
+        Node *samples=node(@"AXCheckBox",CGRectMake(300,160,19,19),@{@"AXTitle":@"Samples",@"AXValue":box[0]},nil);
+        BOOL holds=[box[2] isEqual:@"held"];
+        if (holds) samples.a[@"held"]=@YES;
+        theApp.a[@"next"]=samples;
+        go(c,@{@"action":@"screenshot"});
+        landed=[NSMutableArray array];
+        NSArray *view=go(c,@{@"action":@"type",@"frame":@1,@"text":[@"555-0142\t" stringByAppendingString:box[1]]});
+        NSDictionary *last=[record(c)[@"steps"] lastObject];
+        check([landed isEqual:@[@[@"Phone",@"555-0142"]]] &&
+              ([box[1] isEqual:@"yes"] ? [last[@"did"] isEqual:@"typed"] && [view.firstObject[@"text"] containsString:@"is a checkbox"] :
+               holds ? [last[@"did"] containsString:@"not seen"] && [view.firstObject[@"text"] containsString:@"did not show a change"] :
+               [last[@"did"] isEqual:box[2]] && [last[@"on"] isEqual:@"Samples"] && [samples.a[@"AXValue"] intValue]==![box[0] intValue]),
+              [NSString stringWithFormat:@"a checkbox: %@",box]);
         afterTab=nil;
     }
     // A page can keep the focus where it is, for example to check the value.
