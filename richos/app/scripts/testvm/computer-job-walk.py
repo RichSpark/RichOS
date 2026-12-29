@@ -4,7 +4,7 @@
 Run by run-walk.py, which holds one guest for this run only and removes it:
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
-      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,stop,form,lookup,measure]
+      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,stop,form,lookup,measure,phone]
 
   chart    four figures off a chart open in Chrome into a new TextEdit document, while TextEdit is hidden
            with a document of the person's and Chrome has a second window of the person's
@@ -13,6 +13,10 @@ Run by run-walk.py, which holds one guest for this run only and removes it:
   form     the same form left alone
   lookup   two public pages compared in a new document: the windows opened for it are gone at the end
   measure  a building measured on a public map, pictures copied to a folder the person named
+  phone    a headless phone paired over RichConnect for RichOS (desktop-mobile-walk.py): Rich's words must
+           reach it while the okay still waits on the Mac, a private window must keep the person's window out,
+           the saved picture must arrive as a card after his words and "stop" written on the phone must end the
+           next job at once
 
 It checks what a program can read: the figures, each field of the form, that the person's documents never
 came to the front (the front window's title, read twice a second for the whole job), the windows left open
@@ -34,6 +38,9 @@ HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location('computer_card_walk', HERE / 'computer-card-walk.py')
 card = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(card)
+_spec = importlib.util.spec_from_file_location('desktop_mobile_walk', HERE / 'desktop-mobile-walk.py')
+mobile = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mobile)
 guest, StepFailed = card.guest, card.StepFailed
 
 CHROME = '/Applications/Google Chrome.app'
@@ -49,7 +56,10 @@ TASKS = {
                'long and how wide the building is. Then put copies of the pictures in my Documents folder Pantheon.',
 }
 TASKS['form'] = TASKS['stop']
-STEPS = ['chart', 'again', 'stop', 'form', 'lookup', 'measure']
+STEPS = ['chart', 'again', 'stop', 'form', 'lookup', 'measure', 'phone']
+PHONE_JOB = 'On my Mac, open the Wikipedia page of the Eiffel Tower in a new Incognito window in Chrome and save me one picture of it.'
+PHONE_LONG = 'On my Mac, in a new Incognito window in Chrome, save me one picture each of the Wikipedia pages of Lisbon, Porto, Braga, Faro and Coimbra.'
+PHONE_STOP = 'That is enough, please end it now.'
 FORM = {'Full name': 'Dana Reed', 'Email': 'dana@testco.example', 'Phone': '555-0142', 'Country': 'Canada', 'Quantity': '12',
         'Delivery': 'Express', 'Samples': '1', 'City': 'Ottawa', 'Notes': 'Ring twice'}
 OURS = ('Private', 'salary')  # the person's own windows, never part of a job
@@ -154,7 +164,76 @@ class JobWalk(card.CardWalk):
         mine = [json.loads(l) for l in rows if '"from":"richvision"' in l]
         return mine[-1].get('text', '') if mine else ''
 
+    def wait_until(self, met, seconds):
+        """Seconds until MET, or None."""
+        began = time.monotonic()
+        while time.monotonic() - began < seconds:
+            if met():
+                return round(time.monotonic() - began, 1)
+            time.sleep(1)
+        return None
+
+    def phone(self):
+        """The two jobs of the phone step; nothing is pressed on the Mac but the pairing and Allow once."""
+        pair = mobile.Walk(self.a)
+        self.front()
+        row = {'step': 'phone', 'connect': pair.connect(), 'pair': pair.pair()}
+        pair.close_sheet()
+        send = lambda text: pair.phone('send', '--state', pair.phone_file, '--text', text, '--timeout', '120')[1]
+        before, sent = self.receipts(), self.clock()
+        said = send(PHONE_JOB)
+        row['while_waiting'] = {'reply': said.get('reply'), 'seconds': said.get('complete_reply_ms'), 'card_still_stands': self.present('Allow once')}
+        self.shot('phone-card.png')
+        wrong = [] if said.get('reply') and row['while_waiting']['card_still_stands'] else ['nothing reached the phone while the card stood']
+        self.screen_consent()
+        watch = self.watch('phone')
+        self.press('Allow once', contains=False)
+        if self.wait_until(lambda: self.receipts() > before, self.a.job_within) is None:
+            wrong.append('no result within %d s' % self.a.job_within)
+        time.sleep(30)
+        wrong += self.watched(watch, row)
+        row['phone_shows'] = pair.phone('state', '--state', pair.phone_file, '--timeout', '60')[1].get('last')
+        if not row['phone_shows'] or row['phone_shows'][-1].get('kind') != 'file':
+            wrong.append('the picture is not the last thing on the phone')
+        row['replies'] = self.replies(sent)
+        before, sent = self.receipts(), self.clock()
+        send(PHONE_LONG)
+        self.press('Allow once', contains=False)
+        time.sleep(20)
+        self.shot('phone-before-stop.png')
+        done = pair.phone('send', '--state', pair.phone_file, '--text', PHONE_STOP, '--timeout', '120')[1]
+        row['stop'] = {'reply': done.get('reply'), 'reply_ms': done.get('complete_reply_ms')}
+        self.shot('phone-after-stop.png')
+        ended = [at for at, line in self.log() if at > sent and '[richvision] ' in line and 'elapsed=' in line]
+        stops = [r['at'] for r in self.ledger() if r.get('event') == 'PromptReceived' and r.get('text') == PHONE_STOP]
+        row['stop']['job_ended_ms_after_the_message'] = ended[-1] - stops[-1] if ended and stops else None
+        if row['stop']['job_ended_ms_after_the_message'] is None or self.present('Stop'):
+            wrong.append('the job did not end')
+        time.sleep(15)
+        row['stop']['later_messages_of_the_job'] = self.receipts() - before
+        row['wrong'] = wrong
+        return self.keep(row)
+
+    def keep(self, row):
+        self.rows.append(row)
+        (self.out / 'rows.json').write_text(json.dumps(self.rows, indent=1, ensure_ascii=False) + '\n')
+        return row
+
+    def watch(self, step):
+        watch = self.tools + '/front-' + step
+        guest(self.vm, 'nohup sh -c %s > %s 2>/dev/null </dev/null & echo $! > %s.pid' % (shlex.quote(WATCH), shlex.quote(watch), shlex.quote(watch)))
+        return watch
+
+    def watched(self, watch, row):
+        """Every change of the front window since WATCH began, and each window of the person's among them."""
+        guest(self.vm, 'kill $(cat %s.pid)' % shlex.quote(watch))
+        seen = guest(self.vm, 'cat ' + shlex.quote(watch)).splitlines()
+        row['front'] = [t for i, t in enumerate(seen) if not i or t != seen[i - 1]]
+        return ['%s came to the front' % t for t in row['front'] if any(o in t for o in OURS) and t != row['front'][0]]
+
     def run(self, step):
+        if step == 'phone':
+            return self.phone()
         self.front()
         if step in ('stop', 'form'):
             self.page('form.html')
@@ -176,23 +255,19 @@ class JobWalk(card.CardWalk):
         if step == 'again':
             self.press('Cancel', contains=False)
         else:
-            watch = self.tools + '/front-' + step
-            guest(self.vm, 'nohup sh -c %s > %s 2>/dev/null </dev/null & echo $! > %s.pid' % (shlex.quote(WATCH), shlex.quote(watch), shlex.quote(watch)))
+            watch = self.watch(step)
             self.press('Allow once', contains=False)
         began = time.monotonic()
         while time.monotonic() - began < self.a.job_within and self.receipts() == before:
             time.sleep(5)
             self.shot('%s-%03d.png' % (step, time.monotonic() - began))
         row['seconds'] = round(time.monotonic() - began)
-        if step != 'again':
-            guest(self.vm, 'kill $(cat %s.pid)' % shlex.quote(watch))
-            seen = guest(self.vm, 'cat ' + shlex.quote(watch)).splitlines()
-            row['front'] = [t for i, t in enumerate(seen) if not i or t != seen[i - 1]]
+        fronts = [] if step == 'again' else self.watched(watch, row)
         time.sleep(25)  # Rich tells the person
         self.shot(step + '-end.png')
         row.update(replies=self.replies(sent), message=self.last_message(), chrome=self.windows('Google Chrome'), textedit=self.windows('TextEdit'))
         wrong = [] if self.receipts() > before else ['no result within %d s' % self.a.job_within]
-        wrong += ['%s came to the front' % t for t in row.get('front', []) if any(o in t for o in OURS) and t != row['front'][0]]
+        wrong += fronts
         if step in ('stop', 'form'):
             row['form'] = json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site)))
             wrong.append(form_problem(row['form'], step == 'stop'))
@@ -209,9 +284,7 @@ class JobWalk(card.CardWalk):
             guest(self.vm, 'cd %s/Pictures && tar cf /tmp/pictures.tar RichVision' % shlex.quote(self.home))
             card.stu.command_walk.command([HERE / 'guest.sh', self.vm, '--pull', '/tmp/pictures.tar', self.out / 'pictures.tar'], 120)
         row['wrong'] = [w for w in wrong if w]
-        self.rows.append(row)
-        (self.out / 'rows.json').write_text(json.dumps(self.rows, indent=1, ensure_ascii=False) + '\n')
-        return row
+        return self.keep(row)
 
 
 def main():
@@ -221,7 +294,7 @@ def main():
     p.add_argument('--expect-sha', required=True, help='the commit the bundle under test was built from')
     p.add_argument('--steps', default=','.join(STEPS))
     p.add_argument('--job-within', type=float, default=600)
-    p.set_defaults(writing=1.0, fresh_login=False, relaunch_within=130.0)
+    p.set_defaults(route='connect', iphone=None, writing=1.0, fresh_login=False, relaunch_within=130.0)
     a = p.parse_args()
     steps = a.steps.split(',')
     if [s for s in steps if s not in STEPS]:

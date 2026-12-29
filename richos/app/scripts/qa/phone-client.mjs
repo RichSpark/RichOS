@@ -202,7 +202,7 @@ async function main() {
       await until(() => client.state().online, timeout);
       const st = client.state();
       console.log(JSON.stringify({ ok: true, requests: log, ...summary(st),
-        last: (st.messages || []).slice(-4).map(m => ({ role: m.role, complete: m.complete, chars: (m.text || '').length })) }));
+        last: (st.messages || []).slice(-4).map(m => ({ role: m.role, kind: m.kind, file: m.file?.name, complete: m.complete, chars: (m.text || '').length })) }));
     } else if (cmd === 'send') {
       if (!o.text) die(2, 'send needs --text');
       await client.dispatch({ type: 'resume' }).catch(() => {});
