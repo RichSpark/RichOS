@@ -23,7 +23,7 @@ static Node *node(NSString *role, CGRect r, NSDictionary *more, NSArray *kids) {
     return n;
 }
 static Node *theApp, *afterTab, *coming;
-static int switched, reads, looks;
+static int switched, reads, looks, silent;
 static AXError fSet(AXUIElementRef e, CFStringRef k, CFTypeRef v) {
     if ([(__bridge NSString *)k isEqual:@"AXEnhancedUserInterface"]) switched++;
     if ([(__bridge NSString *)k isEqual:@"AXMinimized"]) ((__bridge Node *)(void *)e).a[@"AXMinimized"]=(__bridge id)v;
@@ -39,6 +39,8 @@ static AXError fCopy(AXUIElementRef e, CFStringRef k, CFTypeRef *out) {
         theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=coming;
         coming=nil;
     }
+    // An app that was out of sight for long lets the first questions run out.
+    if (silent && [(__bridge NSString *)k isEqual:@"AXMenuBar"] && silent--) return kAXErrorCannotComplete;
     id v=((__bridge Node *)(void *)e).a[(__bridge NSString *)k];
     if (!v) return kAXErrorNoValue;
     *out=CFBridgingRetain(v);
@@ -375,10 +377,11 @@ int main(void) { @autoreleasepool {
     c=visit(edit,@"TextEdit",@[@"TextEdit"]);
     running.hidden=YES;
     Node *kept=[theApp.a[@"AXWindows"] firstObject];
+    silent=3;
     go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"});
     end(c);
     check(!running.hidden && ![kept.a[@"AXMinimized"] boolValue] && [raised containsObject:@"Diary"] && [raised.lastObject isEqual:@"Untitled"],
-          @"the result stays in front and the person's document is out of the Dock");
+          @"the result stays in front and the person's document is out of the Dock, also when the app is slow to answer");
 
     // The person's document is not even listed while its app is hidden. It is
     // in front for a moment when the app comes into sight.

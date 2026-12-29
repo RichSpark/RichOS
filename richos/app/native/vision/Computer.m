@@ -406,12 +406,15 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         // Hidden again unless the result of the job is there to be seen.
         id result=[self jobWindowIn:app own:YES];
         if (result) AXUIElementPerformAction((__bridge AXUIElementRef)result,kAXRaiseAction);
-        else [app hide];
+        else {
+            [app hide];
+            for (int i=0;i<20 && numbered(app.processIdentifier,YES).count;i++) usleep(50000);
+            if ([app isEqual:front]) front=nil;
+        }
     }
     if (!apps.count) return;
-    if (front.hidden) {
+    if (!front) {
         // What is on the screen now has to take the keyboard.
-        front=nil;
         for (NSDictionary *shown in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,kCGNullWindowID))) {
             if ([shown[(id)kCGWindowLayer] intValue]) continue;
             front=[NSRunningApplication runningApplicationWithProcessIdentifier:[shown[(id)kCGWindowOwnerPID] intValue]];
@@ -431,7 +434,8 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     AXUIElementPerformAction((__bridge AXUIElementRef)window,kAXRaiseAction);
     AXUIElementSetAttributeValue((__bridge AXUIElementRef)window,kAXMainAttribute,kCFBooleanTrue);
     frontWindowOnly(app);
-    for (int i=0;i<40 && current() && !app.terminated;i++) {
+    double start=NSProcessInfo.processInfo.systemUptime;
+    while (current() && !app.terminated && NSProcessInfo.processInfo.systemUptime-start<8) {
         if (app.active && [window isEqual:activeWindow(element)]) return YES;
         usleep(50000);
     }
@@ -476,9 +480,14 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 }
 
 - (id)newWindowIn:(NSRunningApplication *)app current:(BOOL (^)(void))current {
-    id element=[self elementFor:app], item=newItem(element);
-    NSArray *listed=windowsOf(element);
+    id element=[self elementFor:app];
     [self beforeIn:app];
+    // An app that was out of sight for long can take many seconds to answer.
+    double asked=NSProcessInfo.processInfo.systemUptime;
+    while (!attr(element,kAXMenuBarAttribute) && current() && !app.terminated &&
+           NSProcessInfo.processInfo.systemUptime-asked<30) usleep(50000);
+    id item=newItem(element);
+    NSArray *listed=windowsOf(element);
     if (!item || !current()) return nil;
     BOOL hidden=app.hidden;
     if (hidden) [self setAside:app except:nil];
