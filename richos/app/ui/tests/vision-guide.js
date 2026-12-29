@@ -86,11 +86,14 @@ function shownBy([id, [panel, selector]]) {
 }
 
 // A page of small print is sent with a question about two things in it and one that is not there.
-function sendMarked({ steps, asked, pitch = 26 } = {}) {
+function sendMarked({ steps, asked, pitch = 26, retina = 2 } = {}) {
   const paper = document.createElement("canvas");
-  paper.width = 1440;
-  paper.height = 1000;
+  // A picture of a window on a Retina display has twice the pixels.
+  paper.width = 1440 * retina;
+  paper.height = 1000 * retina;
   const pen = paper.getContext("2d");
+  pen.scale(retina, retina);
+  window.markRetina = retina;
   pen.fillStyle = "#fff";
   pen.fillRect(0, 0, 1440, 1000);
   pen.fillStyle = "#111";
@@ -137,6 +140,31 @@ function sendMarked({ steps, asked, pitch = 26 } = {}) {
   scheduleRender();
 }
 
+// Where a phrase stands among close and wide lines, in several fonts and sizes.
+function findLetters() {
+  const lost = [];
+  for (const font of ["Georgia", "Helvetica", "Courier New"]) for (const size of [14, 32, 60]) for (const pitch of [1, 1.2, 2]) for (const high of [1.1, 2]) {
+    for (const phrase of ["Harbor Print will deliver all copies no later than March 12, 2027.", "Download PDF"]) {
+      const paper = document.createElement("canvas");
+      paper.width = size * 48;
+      paper.height = Math.ceil(size * pitch * 5 + 20);
+      const pen = paper.getContext("2d");
+      pen.fillStyle = "#fff";
+      pen.fillRect(0, 0, paper.width, paper.height);
+      pen.fillStyle = "#111";
+      pen.font = size + "px '" + font + "'";
+      const stand = Math.round(size * pitch * 3);
+      for (let i = 1; i < 6; i++) pen.fillText(i === 3 ? phrase : "Every order placed by them, quietly judged under these terms", 10, Math.round(size * pitch * i));
+      const top = stand - size * (.33 + high / 2);
+      const { tall, base } = window.RichVisionGuide.lettersIn(Object.assign(paper, { naturalWidth: paper.width, naturalHeight: paper.height }),
+        [10 / paper.width, top / paper.height, pen.measureText(phrase).width / paper.width, size * high / paper.height]);
+      const end = (top + size * high * base - stand) / size;
+      if (end < -.12 || end > .38 || tall < size * .5 || tall > size * 1.5) lost.push([font, size, pitch, high, phrase, tall / size, end].join(" "));
+    }
+  }
+  return lost;
+}
+
 function readMarks() {
   const view = conversationEl.getBoundingClientRect();
   const lines = Object.keys(window.markBoxes);
@@ -145,8 +173,8 @@ function readMarks() {
     const zoom = img.width / 1440;
     // Any letter of the picture under this box?
     const meets = box => {
-      const x = Math.ceil((box.left - img.left) / zoom), y = Math.ceil((box.top - img.top) / zoom);
-      const data = window.markPen.getImageData(x, y, Math.max(1, Math.floor(box.width / zoom)), Math.max(1, Math.floor(box.height / zoom))).data;
+      const k = window.markRetina, x = Math.ceil((box.left - img.left) / zoom * k), y = Math.ceil((box.top - img.top) / zoom * k);
+      const data = window.markPen.getImageData(x, y, Math.max(1, Math.floor(box.width / zoom * k)), Math.max(1, Math.floor(box.height / zoom * k))).data;
       return data.some((v, i) => i % 4 === 0 && v < 128);
     };
     const drawn = frame.querySelector(".vision-copy-line"), line = drawn.getBoundingClientRect();
@@ -468,7 +496,9 @@ async function main() {
       const long = await page.evaluate(readMarks);
       assert.equal(long.frames.length, 2, "the long passage is in two parts");
       assert.equal(long.frames.filter(f => f.eyeFree !== null).length, 1, "one eye");
-      for (const f of long.frames) assert.ok(f.text >= 13 && f.lineUnder, JSON.stringify(f));
+      for (const f of long.frames) assert.ok(f.text >= 13 && f.text < 24 && f.lineUnder, JSON.stringify(f));
+      const lost = await page.evaluate(findLetters);
+      assert.deepEqual(lost, [], "the letters are not found where they stand");
       await page.close();
     });
   }

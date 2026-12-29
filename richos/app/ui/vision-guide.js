@@ -513,7 +513,8 @@
     };
   }
 
-  // The recognized box can be twice as high as its letters. Look at the rows they really take.
+  // The recognized box can be twice as high as its letters. Look at the rows they really take:
+  // how high the letters are, where they end and which columns are blank.
   function lettersIn(img, box) {
     const left = box[0] * img.naturalWidth, top = box[1] * img.naturalHeight;
     const width = Math.max(1, Math.round(box[2] * img.naturalWidth)), height = Math.max(1, Math.round(box[3] * img.naturalHeight));
@@ -522,19 +523,43 @@
     canvas.height = height;
     const pen = canvas.getContext("2d", { willReadFrequently: true });
     pen.drawImage(img, -left, -top);
-    const busy = inked(pen.getImageData(0, 0, width, height).data, width, height);
+    const data = pen.getImageData(0, 0, width, height).data;
+    // The paper is the color most pixels have. Whatever differs from it is a letter.
+    const seen = new Map();
+    let paper = 0, most = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const color = data[i] >> 4 << 8 | data[i + 1] >> 4 << 4 | data[i + 2] >> 4, count = (seen.get(color) || 0) + 1;
+      seen.set(color, count);
+      if (count > most) { most = count; paper = i; }
+    }
+    const [r, g, b] = [data[paper], data[paper + 1], data[paper + 2]];
+    const letter = i => Math.abs(data[i] - r) + Math.abs(data[i + 1] - g) + Math.abs(data[i + 2] - b) > 120;
+    const rows = Array.from({ length: height }, (_, y) => {
+      let count = 0;
+      for (let x = 0; x < width; x++) if (letter((y * width + x) * 4)) count++;
+      return count;
+    });
     let from = height >> 1, to = from;
-    while (from > 0 && busy(0, from - 1, width, from)) from--;
-    while (to < height && busy(0, to, width, to + 1)) to++;
-    // Lines that stand close run into each other. The rows with the most ink are the body of
-    // the small letters, half as high as a whole one.
-    const ink = Array.from({ length: height }, (_, y) => busy(0, y, width, y + 1));
-    const most = Math.max(...ink), peak = ink.map((n, y) => [n >= most * .75 ? Math.abs(y - height / 2) : height, y]).sort((a, b) => a[0] - b[0])[0][1];
-    let up = peak, down = peak;
-    while (up > 0 && ink[up - 1] > most / 2) up--;
-    while (down < height && ink[down] > most / 2) down++;
-    // The row above an edge counts as inked too.
-    return { tall: Math.max(4, Math.min(to - from, 2 * (down - up - 1))), base: (down - 1) / height, busy: (l, r) => busy(l, up, r, down), width };
+    while (from > 0 && rows[from - 1]) from--;
+    while (to < height && rows[to]) to++;
+    let tall = to - from, base = to;
+    if (!from || to === height) {
+      // Lines that stand close run into each other. The small letters are the band with the
+      // most ink, about half as high as a whole one, and end where the letters stand.
+      const near = Math.max(1, Math.round(height / 14));
+      const even = rows.map((_, y) => rows.slice(Math.max(0, y - near), y + near + 1).reduce((sum, n) => sum + n, 0) / (Math.min(height, y + near + 1) - Math.max(0, y - near)));
+      const inner = even.slice(height >> 2, height - (height >> 2)), full = Math.max(...inner);
+      let up = (height >> 2) + inner.indexOf(full), down = up;
+      while (up > 0 && even[up - 1] > full * .65) up--;
+      while (down < height && even[down] > full * .65) down++;
+      tall = Math.min(height, (down - up) * 2);
+      base = down;
+    }
+    const busy = (l, r) => {
+      for (let y = from; y < to; y++) for (let x = Math.max(0, Math.floor(l)); x < Math.min(width, r); x++) if (letter((y * width + x) * 4)) return true;
+      return false;
+    };
+    return { tall: Math.max(4, tall), base: base / height, busy, width };
   }
 
   // A passage as long as a whole line of a page would shrink until nobody can read it.
@@ -1013,5 +1038,5 @@
     };
   }
 
-  window.RichVisionGuide = { find, position, place, cropFor, underline, parts, onPicture, reveal, offered, offer, draw, controlName, visibleBottom, restore };
+  window.RichVisionGuide = { find, position, place, cropFor, lettersIn, underline, parts, onPicture, reveal, offered, offer, draw, controlName, visibleBottom, restore };
 })();
