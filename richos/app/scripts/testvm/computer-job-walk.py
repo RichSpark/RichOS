@@ -149,6 +149,10 @@ class JobWalk(card.CardWalk):
 
     def page(self, name, flags=''):
         """NAME in a window of its own in Chrome, as a person has it open."""
+        title = {'chart.html': 'Revenue by quarter', 'form.html': 'Quote request'}.get(name)
+        while title and any(title in t for t in self.windows('Google Chrome')):  # one of each at a time
+            self.osa('click (first button whose subrole is "AXCloseButton") of (first window whose name contains "%s") of process "Google Chrome"' % title)
+            time.sleep(1)
         guest(self.vm, 'open -n -a "%s" --args %s --new-window http://127.0.0.1:%d/%s' % (CHROME, flags, PORT, name), 60)
         time.sleep(6)
 
@@ -188,8 +192,9 @@ class JobWalk(card.CardWalk):
         """The jobs that ended: a pause or a waiting question is no result."""
         return len([m for m in self.messages() if not m.startswith(('RichVision paused', 'RichVision waits'))])
 
-    def last_message(self):
-        return (self.messages() or [''])[-1]
+    def new_message(self, before):
+        """The last one that is not among BEFORE. The chats' files are read in no order."""
+        return ([m for m in self.messages() if m not in before] or [''])[-1]
 
     def hid(self, *keys):
         guest(self.vm, '/usr/bin/python3 %s/hid-key.py %s' % (shlex.quote(self.site), ' '.join(keys)))
@@ -276,7 +281,8 @@ class JobWalk(card.CardWalk):
         self.front()
         if step not in ('chart', 'again'):
             self.new_chat()
-        before, told = self.receipts(), len(self.messages())
+        before, known = self.receipts(), self.messages()
+        told = len(known)
         sent, panel = self.send_text(TASKS[step], True)
         row = {'step': step, 'card_ms': panel and panel - sent}
         if panel is None:
@@ -300,7 +306,7 @@ class JobWalk(card.CardWalk):
         fronts = [] if step == 'again' else self.watched(watch, row)
         time.sleep(25)  # Rich tells the person
         self.shot(step + '-end.png')
-        row.update(replies=self.replies(sent), message=self.last_message(), chrome=self.windows('Google Chrome'), textedit=self.windows('TextEdit'))
+        row.update(replies=self.replies(sent), message=self.new_message(known), chrome=self.windows('Google Chrome'), textedit=self.windows('TextEdit'))
         wrong = [] if self.receipts() > before else ['no result: ' + (row['message'] if len(self.messages()) > told else 'nothing within %d s' % self.a.job_within)]
         wrong += fronts
         if step in ('stop', 'button', 'form'):
