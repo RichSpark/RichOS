@@ -4,14 +4,16 @@
 Run by run-walk.py, which holds one guest for this run only and removes it:
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
-      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,closed,stop,button,form,lookup,measure,phone]
+      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,closed,windowless,stop,button,pause,form,lookup,measure,phone]
 
   chart    four figures off a chart open in Chrome into a new TextEdit document, while TextEdit is hidden
            with a document of the person's and Chrome has a second window of the person's
   again    "do that once more" in the same chat: the card must name the job. Canceled there.
   closed   the chart again in a new chat with TextEdit closed: macOS brings the person's document back at its start
+  windowless  the chart again while TextEdit runs without any window
   stop     a form open in Chrome, Esc twice while the job types: what stands in each field, what Rich says
   button   the same form, stopped with the Stop button instead
+  pause    the same form: Esc once, the person opens a window of their own in Chrome and presses Continue
   form     the same form left alone
   lookup   two public pages compared in a new document: the windows opened for it are gone at the end
   measure  a building measured on a public map (published: 45 by 22 m), pictures copied to a folder the person named
@@ -57,9 +59,9 @@ TASKS = {
     'measure': 'On Google Maps in Chrome, find the Arc de Triomphe in Paris. Take a satellite picture from above and one from the side, measure how '
                'long and how wide the building is. Then put copies of the pictures in my Documents folder Arc.',
 }
-TASKS['form'] = TASKS['button'] = TASKS['stop']
-TASKS['closed'] = TASKS['chart']
-STEPS = ['chart', 'again', 'closed', 'stop', 'button', 'form', 'lookup', 'measure', 'phone']
+TASKS['form'] = TASKS['button'] = TASKS['pause'] = TASKS['stop']
+TASKS['closed'] = TASKS['windowless'] = TASKS['chart']
+STEPS = ['chart', 'again', 'closed', 'windowless', 'stop', 'button', 'pause', 'form', 'lookup', 'measure', 'phone']
 PHONE_JOB = 'On my Mac, open the Wikipedia page of the Eiffel Tower in a new Incognito window in Chrome and save me one picture of it.'
 PHONE_LONG = 'On my Mac, in a new Incognito window in Chrome, save me one picture each of the Wikipedia pages of Lisbon, Porto, Braga, Faro and Coimbra.'
 PHONE_STOP = 'That is enough, please end it now.'
@@ -141,7 +143,8 @@ class JobWalk(card.CardWalk):
         guest(self.vm, 'mkdir -p ' + shlex.quote(self.site))
         self.push(HERE / 'hid-key.py', 'site/hid-key.py')
         for name, text in (('chart.html', CHART_PAGE), ('form.html', FORM_PAGE), ('server.py', SERVER),
-                           ('salary.html', '<title>Board salary list</title><h1>Board salary list</h1>')):
+                           ('salary.html', '<title>Board salary list</title><h1>Board salary list</h1>'),
+                           ('letter.html', '<title>Letter to my doctor</title><h1>Letter to my doctor</h1>')):
             local = self.out / name
             local.write_text(text)
             self.push(local, 'site/' + name)
@@ -173,6 +176,19 @@ class JobWalk(card.CardWalk):
         time.sleep(4)
         guest(self.vm, quit_it % '', 60)
         time.sleep(3)
+
+    def no_window(self):
+        """TextEdit in the state it is in after the last document was closed."""
+        guest(self.vm, "osascript -e 'tell application \"TextEdit\" to quit saving no'", 60)
+        time.sleep(1)
+        guest(self.vm, 'open -a TextEdit ' + shlex.quote(self.tools + '/Private.txt'), 60)
+        time.sleep(4)
+        for _ in range(5):
+            if self.windows('TextEdit'):
+                self.osa('click (first button whose subrole is "AXCloseButton") of front window of process "TextEdit"')
+                time.sleep(1)
+        if self.windows('TextEdit') or self.osa('exists process "TextEdit"').strip() != 'true':
+            raise StepFailed('TextEdit does not run without a window')
 
     def windows(self, app):
         try:
@@ -288,10 +304,12 @@ class JobWalk(card.CardWalk):
         if step == 'phone':
             return self.phone()
         self.front()
-        if step in ('stop', 'button', 'form'):
+        if step in ('stop', 'button', 'pause', 'form'):
             self.page('form.html')
-        elif step in ('chart', 'closed'):
+        elif step in ('chart', 'closed', 'windowless'):
             self.page('chart.html')
+        if step == 'windowless':
+            self.no_window()
         if step == 'closed':
             self.close_editor()
         if step == 'stop':
@@ -313,12 +331,21 @@ class JobWalk(card.CardWalk):
         else:
             watch = self.watch(step)
             self.press('Allow once', contains=False)
-        began, pressed = time.monotonic(), step != 'button'
-        while time.monotonic() - began < self.a.job_within and len(self.messages()) == told:
-            if not pressed and json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site))).get('Phone'):
-                self.press('Stop', contains=False)
+        began, pressed = time.monotonic(), step not in ('button', 'pause')
+        ended = lambda: self.receipts() > before if step == 'pause' else len(self.messages()) > told
+        while time.monotonic() - began < self.a.job_within and not ended():
+            if not pressed and json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site))).get('Full name' if step == 'pause' else 'Phone'):
                 pressed = True
-            time.sleep(1 if step == 'button' else 5)
+                if step == 'button':
+                    self.press('Stop', contains=False)
+                else:
+                    self.hid('53')
+                    self.wait_until(lambda: self.present('Continue'), 30)
+                    self.page('letter.html')
+                    self.shot('pause-letter.png')
+                    row['continued_at'] = self.clock()
+                    self.press('Continue', contains=False)
+            time.sleep(1 if step in ('button', 'pause') else 5)
             self.shot('%s-%03d.png' % (step, time.monotonic() - began))
         row['seconds'] = round(time.monotonic() - began)
         fronts = [] if step == 'again' else self.watched(watch, row)
@@ -329,12 +356,12 @@ class JobWalk(card.CardWalk):
             self.press('Stop', contains=False)
         wrong = [] if self.receipts() > before else ['no result: ' + (row['message'] if len(self.messages()) > told else 'nothing within %d s' % self.a.job_within)]
         wrong += fronts
-        if step in ('stop', 'button', 'form'):
+        if step in ('stop', 'button', 'pause', 'form'):
             row['form'] = json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site)))
-            wrong.append(form_problem(row['form'], step != 'form'))
+            wrong.append(form_problem(row['form'], step in ('stop', 'button')))
         if step in ('stop', 'button') and not ended_by_the_person(row['message']):
             wrong.append('the message does not say that the person ended it')
-        if step in ('chart', 'closed', 'lookup'):
+        if step in ('chart', 'closed', 'windowless', 'lookup'):
             try:
                 row['document'] = self.written()
             except RuntimeError:  # no document in front
