@@ -133,13 +133,14 @@ static id fCapture(id f, CGRect r, BOOL w, CGFloat scale) {
     return b;
 }
 
-static NSMutableArray *sent, *landed;
+static NSMutableArray *sent, *landed, *where;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wincomplete-implementation"
 @implementation RVControl
 - (BOOL)sendKey:(CGKeyCode)c flags:(CGEventFlags)f text:(NSString *)t pid:(pid_t)p current:(BOOL (^)(void))cur {
     (void)p; (void)cur;
     if (c==48 && theApp.a[@"next"]) { reads=0; afterTab=theApp.a[@"next"]; }
+    if (t) [where addObject:((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"] ?: @""];
     if (t) [landed addObject:@[((Node *)theApp.a[@"AXFocusedUIElement"]).a[@"AXTitle"] ?: @"",t]];
     [sent addObject:t ?: c==36 ? (f&kCGEventFlagMaskShift ? @"<shift-return>" : @"<return>") : @"<key>"];
     return YES;
@@ -311,9 +312,18 @@ int main(void) { @autoreleasepool {
 
     // An address opens beside the person's tabs, never among them.
     c=visit(@"com.apple.Safari",@"Safari",@[]);
+    where=[NSMutableArray array];
     go(c,@{@"action":@"open",@"frame":@0,@"text":@"https://example.org/"});
-    check([addresses isEqual:@[@[@"https://example.org/",@"Untitled",@NO]]] && [raised isEqual:@[@"Untitled"]],
+    check(!addresses.count && [[sent componentsJoinedByString:@""] containsString:@"https://example.org/"] &&
+          [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Untitled"]] && [raised isEqual:@[@"Untitled"]],
           @"an address goes to a window of the job");
+    // Once the job is in a private window it stays there.
+    openWindow(@"Private");
+    where=[NSMutableArray array];
+    go(c,@{@"action":@"open",@"frame":view[@"frame"] ?: @1,@"text":@"https://example.com/"});
+    go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.com/"});
+    check(!addresses.count && where.count && [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:@"Private"]],
+          @"a private window of the job keeps the next address");
     running=nil;
 
     // Text waits for the field after a Tab. A menu takes letters.

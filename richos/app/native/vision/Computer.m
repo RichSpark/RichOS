@@ -400,6 +400,24 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return nil;
 }
 
+// The address is typed into the job's own window. A browser that is handed one
+// picks the window itself and never a private one, so it could take the person's.
+- (BOOL)visit:(NSURL *)page in:(id)window of:(NSRunningApplication *)app fresh:(BOOL)fresh current:(BOOL (^)(void))current {
+    _owner=app;
+    _app=[self elementFor:app];
+    _window=window;
+    _box=frameOf(window);
+    if (!fresh && ![self key:@"cmd+t" string:nil current:current]) return NO;
+    usleep(300000);
+    if (![self key:@"cmd+l" string:nil current:current]) return NO;
+    usleep(150000);
+    NSString *address=page.absoluteString;
+    for (NSUInteger i=0;i<address.length;i+=16)
+        if (![self key:nil string:[address substringWithRange:NSMakeRange(i,MIN((NSUInteger)16,address.length-i))] current:current]) return NO;
+    // The browser may have completed it from the person's history.
+    return [self key:@"forward_delete" string:nil current:current] && [self key:@"return" string:nil current:current];
+}
+
 - (BOOL)open:(NSString *)target current:(BOOL (^)(void))current {
     NSURL *application = _apps[target], *page=nil;
     if (!application) {
@@ -419,6 +437,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     if (running && [self theirsIn:running].count+windowsOf([self elementFor:running]).count) {
         // An address never becomes a tab among the person's.
         id window=[self jobWindowIn:running own:page!=nil];
+        BOOL fresh=!window;
         if (!window && (page || [_newIn containsObject:target])) window=[self newWindowIn:running current:current];
         if (!window) {
             // Nothing comes forward and nothing is pictured before the job
@@ -427,7 +446,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
             return YES;
         }
         if (![self bring:window of:running current:current]) return NO;
-        if (!page) return YES;
+        return !page || [self visit:page in:window of:running fresh:fresh current:current];
     }
     dispatch_semaphore_t ready=dispatch_semaphore_create(0);
     __block NSRunningApplication *launched=nil;
@@ -436,9 +455,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         dispatch_semaphore_signal(ready);
     };
     NSWorkspaceOpenConfiguration *options=NSWorkspaceOpenConfiguration.configuration;
-    // The window of this job is in front already. Activating the browser
-    // again would bring the person's windows with it.
-    options.activates=!(page && running && [self jobWindowIn:running own:YES]);
+    options.activates=YES;
     if (page) [NSWorkspace.sharedWorkspace openURLs:@[page] withApplicationAtURL:application configuration:options completionHandler:completed];
     else [NSWorkspace.sharedWorkspace openApplicationAtURL:application configuration:options completionHandler:completed];
     // A successful launch only hands us a process. On first use, the
