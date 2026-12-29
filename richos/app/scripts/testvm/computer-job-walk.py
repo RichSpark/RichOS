@@ -85,8 +85,8 @@ FORM_PAGE = '''<!doctype html><meta charset=utf-8><title>Quote request</title><b
 const say=()=>{const v={sent:s.textContent};document.querySelectorAll('label').forEach(l=>{const c=l.querySelector('input,select,textarea');
 v[l.firstChild.textContent.trim()]=c.type=='checkbox'?String(+c.checked):c.value});fetch('/said',{method:'POST',body:JSON.stringify(v)})};
 f.oninput=say;f.onsubmit=e=>{e.preventDefault();s.textContent='Submitted';say()};say()</script>'''
-# Serves the two pages, keeps what the form says it holds and, when asked to, presses Esc twice the way a
-# keyboard does the moment the phone number is complete.
+# Serves the two pages, keeps what the form says it holds and, when asked to, presses Esc once or twice the
+# way a keyboard does the moment the phone number is complete.
 SERVER = r'''
 import http.server,json,pathlib,subprocess,sys
 D=pathlib.Path(sys.argv[1])
@@ -96,7 +96,8 @@ class H(http.server.SimpleHTTPRequestHandler):
         said=json.loads(s.rfile.read(int(s.headers['Content-Length'])));s.send_response(204);s.end_headers()
         (D/'said.json').write_text(json.dumps(said))
         if said.get('Phone')=='555-0142' and (D/'press').exists():
-            (D/'press').unlink();subprocess.Popen(['/usr/bin/python3',str(D/'hid-key.py'),'53','--times','2'])
+            times=(D/'press').read_text().strip();(D/'press').unlink()
+            subprocess.Popen(['/usr/bin/python3',str(D/'hid-key.py'),'53','--times',times])
     def log_message(s,*a): pass
 http.server.ThreadingHTTPServer(('127.0.0.1',int(sys.argv[2])),H).serve_forever()
 '''
@@ -312,8 +313,8 @@ class JobWalk(card.CardWalk):
             self.no_window()
         if step == 'closed':
             self.close_editor()
-        if step == 'stop':
-            guest(self.vm, 'touch %s/press' % shlex.quote(self.site))
+        if step in ('stop', 'pause'):
+            guest(self.vm, 'echo %d > %s/press' % (2 if step == 'stop' else 1, shlex.quote(self.site)))
         self.front()
         if step not in ('chart', 'again'):
             self.new_chat()
@@ -331,20 +332,17 @@ class JobWalk(card.CardWalk):
         else:
             watch = self.watch(step)
             self.press('Allow once', contains=False)
-        began, pressed = time.monotonic(), step not in ('button', 'pause')
+        began, pressed = time.monotonic(), False
         ended = lambda: self.receipts() > before if step == 'pause' else len(self.messages()) > told
         while time.monotonic() - began < self.a.job_within and not ended():
-            if not pressed and json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site))).get('Full name' if step == 'pause' else 'Phone'):
+            if step == 'button' and not pressed and json.loads(guest(self.vm, 'cat %s/said.json' % shlex.quote(self.site))).get('Phone'):
                 pressed = True
-                if step == 'button':
-                    self.press('Stop', contains=False)
-                else:
-                    self.hid('53')
-                    self.wait_until(lambda: self.present('Continue'), 30)
-                    self.page('letter.html')
-                    self.shot('pause-letter.png')
-                    row['continued_at'] = self.clock()
-                    self.press('Continue', contains=False)
+                self.press('Stop', contains=False)
+            if step == 'pause' and not pressed and self.present('Continue'):
+                pressed = True
+                self.page('letter.html')
+                self.shot('pause-letter.png')
+                self.press('Continue', contains=False)
             time.sleep(1 if step in ('button', 'pause') else 5)
             self.shot('%s-%03d.png' % (step, time.monotonic() - began))
         row['seconds'] = round(time.monotonic() - began)
