@@ -37,6 +37,8 @@
 .vision-note:focus { outline:none }
 .vision-note [role=status] { flex:1 1 100% }
 .vision-note.docked [role=status] { flex:1 1 9rem }
+.vision-note.strip { flex-wrap:nowrap; max-width:none; padding:.3rem .6rem; white-space:nowrap }
+.vision-note.strip [role=status] { flex:none }
 .vision-note button,.vision-show {
   font:inherit; font-size:1rem; color:var(--ink); background:var(--card); border:1px solid var(--ink-soft);
   padding:.32rem .62rem; border-radius:.4rem; cursor:pointer; font-weight:500;
@@ -48,18 +50,26 @@
 @media (prefers-reduced-motion:reduce) {
   .vision-tip.arrive::after { display:none }
 }
-.vision-copy { margin:1rem 0; max-width:40rem; color:var(--ink); font-size:1rem; }
+.vision-copy { margin:1rem 0; max-width:48rem; color:var(--ink); font-size:1rem; }
 .vision-copy figcaption { font-weight:600; margin-bottom:.7rem }
-.vision-copy-frame { position:relative; isolation:isolate }
+.vision-copy > p:empty { display:none }
+.vision-copy-frame { position:relative; isolation:isolate; margin-bottom:.8rem }
 .vision-copy-frame[data-tip="left"] { margin-right:4.75rem }
 .vision-copy-frame[data-tip="right"] { margin-left:4.75rem }
-.vision-copy-frame img { display:block; width:100%; border-radius:.6rem }
+.vision-copy-crop { position:relative; display:block; width:100%; padding:0; border:0; overflow:hidden; background:none; border-radius:.6rem; box-shadow:0 0 0 1px var(--line-control); cursor:zoom-in }
+.vision-copy-crop:focus-visible { outline:2px solid var(--gold); outline-offset:3px }
+.vision-copy-crop img { display:block; width:100% }
+.vision-copy-crop img[style] { position:absolute; max-width:none }
+/* The mark: gold with a white edge, so it shows on a light and a dark picture alike. The way
+   from it to the eye is broken, so that it never reads as a line under other words. */
+.vision-copy-line,.vision-copy-join { position:absolute; pointer-events:none }
+.vision-copy-line { box-shadow:0 0 0 1px white }
+.vision-copy-line.bare { box-shadow:none }
+.vision-copy-join { height:3px; transform-origin:0 50%; background:repeating-linear-gradient(90deg,#78580d 0 4px,white 4px 7px) }
+.vision-copy-join[hidden] { display:none }
 .vision-copy-target {
   position:absolute; outline:3px solid #78580d; outline-offset:2px; border-radius:.25rem;
   box-shadow:0 0 0 7px white; text-align:right; color:#fff; font-weight:bold; text-shadow:0 1px 3px black;
-}
-.vision-copy-frame[data-tip] .vision-copy-target {
-  border-radius:0; outline:0; box-shadow:0 2px 0 white,0 5px 0 #78580d,0 6px 0 white;
 }
 .vision-copy-frame .vision-tip { pointer-events:none }
 .vision-copy p button { display:inline-block; margin:.4rem }
