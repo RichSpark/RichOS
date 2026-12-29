@@ -14,11 +14,11 @@ Run by run-walk.py, which holds one guest for this run only and removes it:
   button   the same form, stopped with the Stop button instead
   form     the same form left alone
   lookup   two public pages compared in a new document: the windows opened for it are gone at the end
-  measure  a building measured on a public map, pictures copied to a folder the person named
+  measure  a building measured on a public map (published: 45 by 22 m), pictures copied to a folder the person named
   phone    a headless phone paired over RichConnect for RichOS (desktop-mobile-walk.py): Rich's words must
            reach it while the okay still waits on the Mac, a private window must keep the person's window out,
            the saved picture must arrive as a card and "stop" written on the phone must end the
-           next job at once
+           next job at once. Needs a bundle built with `branch-bundle.sh --connect`
 
 It checks what a program can read: the figures, each field of the form, that the person's documents never
 came to the front (the front window's title, read twice a second for the whole job), the windows left open
@@ -54,8 +54,8 @@ TASKS = {
     'stop': 'Fill in the quote form I have open in Chrome: Dana Reed, dana@testco.example, phone 555-0142, Canada, quantity 12, '
             'Express delivery, samples first, city Ottawa, notes Ring twice. Do not submit it.',
     'lookup': 'Compare the Wikipedia pages for Basecamp and Asana in a new TextEdit document: founding year, headquarters and founders.',
-    'measure': 'On Google Maps in Chrome, find the Pantheon in Rome. Take a satellite picture from above and one from the side, measure how '
-               'long and how wide the building is. Then put copies of the pictures in my Documents folder Pantheon.',
+    'measure': 'On Google Maps in Chrome, find the Arc de Triomphe in Paris. Take a satellite picture from above and one from the side, measure how '
+               'long and how wide the building is. Then put copies of the pictures in my Documents folder Arc.',
 }
 TASKS['form'] = TASKS['button'] = TASKS['stop']
 TASKS['closed'] = TASKS['chart']
@@ -107,6 +107,13 @@ def chart_problem(text):
     digits = re.sub(r'[,\s]', '', text)
     missing = [q for q, v in FIGURES if str(v) not in digits]
     return 'the document lacks the figure of ' + ', '.join(missing) if missing else None
+
+
+def newest(messages, before):
+    """The last of MESSAGES that is not one of BEFORE. The same words can have come before."""
+    left = list(before)
+    fresh = [m for m in messages if not (m in left and not left.remove(m))]
+    return fresh[-1] if fresh else ''
 
 
 def ended_by_the_person(message):
@@ -193,8 +200,8 @@ class JobWalk(card.CardWalk):
         return len([m for m in self.messages() if not m.startswith(('RichVision paused', 'RichVision waits'))])
 
     def new_message(self, before):
-        """The last one that is not among BEFORE. The chats' files are read in no order."""
-        return ([m for m in self.messages() if m not in before] or [''])[-1]
+        """The last one that came after BEFORE. The chats' files are read in no order."""
+        return newest(self.messages(), before)
 
     def hid(self, *keys):
         guest(self.vm, '/usr/bin/python3 %s/hid-key.py %s' % (shlex.quote(self.site), ' '.join(keys)))
@@ -209,8 +216,19 @@ class JobWalk(card.CardWalk):
         return None
 
     def phone(self):
-        """The two jobs of the phone step; nothing is pressed on the Mac but the pairing and Allow once."""
+        """The phone step, then the Mac's public address removed again, however the step went."""
         pair = mobile.Walk(self.a)
+        try:
+            return self.phone_jobs(pair)
+        finally:
+            try:
+                self.front()
+                print('connect-off ' + json.dumps(pair.connect_off(), ensure_ascii=False), flush=True)
+            except (StepFailed, mobile.StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:
+                print('WRONG phone: RichConnect was not turned off: %s' % exc, flush=True)
+
+    def phone_jobs(self, pair):
+        """Two jobs; nothing is pressed on the Mac but the pairing and Allow once."""
         self.front()
         row = {'step': 'phone', 'connect': pair.connect(), 'pair': pair.pair()}
         pair.close_sheet()
@@ -324,7 +342,7 @@ class JobWalk(card.CardWalk):
             left = [w for w in row['chrome'] if not re.search('salary|Revenue|Quote', w)]
             wrong.append('left open: ' + ', '.join(left) if left else None)
         if step == 'measure':
-            row['copies'] = guest(self.vm, 'ls ~/Documents/Pantheon %s/Documents/Pantheon 2>/dev/null || true' % shlex.quote(self.home))
+            row['copies'] = guest(self.vm, 'ls ~/Documents/Arc %s/Documents/Arc 2>/dev/null || true' % shlex.quote(self.home))
             guest(self.vm, 'cd %s/Pictures && tar cf /tmp/pictures.tar RichVision' % shlex.quote(self.home))
             card.stu.command_walk.command([HERE / 'guest.sh', self.vm, '--pull', '/tmp/pictures.tar', self.out / 'pictures.tar'], 120)
         row['wrong'] = [w for w in wrong if w]
@@ -349,7 +367,7 @@ def main():
         for step in steps:
             try:
                 row = walk.run(step)
-            except (StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:  # the next job is its own question
+            except (StepFailed, mobile.StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:  # the next job is its own question
                 bad.append('%s: %s' % (step, exc))
                 walk.shot(step + '-failed.png')
                 walk.hid('53', '--times', '2')
