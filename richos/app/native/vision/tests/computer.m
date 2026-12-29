@@ -413,6 +413,17 @@ int main(void) { @autoreleasepool {
               !view[@"image"] && [view[@"already_open"] isEqual:@[@[@1,@"Diary"]]],@"a restored document is the person's");
     }
 
+    // An editor that runs without a window gets one, whichever way it is asked for.
+    for (NSNumber *later in @[@NO,@YES]) {
+        c=visit(edit,@"TextEdit",later.boolValue ? @[] : @[@"TextEdit"]);
+        theApp.a[@"AXWindows"]=@[];
+        [theApp.a removeObjectsForKeys:@[@"AXFocusedWindow",@"AXMainWindow"]];
+        view=seen(go(c,@{@"action":@"open",@"frame":@0,@"text":@"TextEdit"}));
+        if (later.boolValue) view=seen(go(c,@{@"action":@"new_window",@"frame":[c valueForKey:@"_frame"]}));
+        NSString *shown=((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"];
+        check([view[@"image"] boolValue] && [shown isEqual:@"Untitled"],@"a running editor without a window gets a new document");
+    }
+
     // The person takes the Mac back, opens a window of their own and presses
     // Continue. It is theirs, as is one that comes without the job doing it.
     c=visit(edit,@"TextEdit",@[@"TextEdit"]);

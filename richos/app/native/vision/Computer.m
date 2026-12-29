@@ -598,10 +598,13 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     }
     // An address never becomes a tab among the person's. A browser that lists no
     // window may still have theirs, so an address always asks for its own.
-    if (page || running.hidden || windowsOf([self elementFor:running]).count) {
+    BOOL bare=!running.hidden && !windowsOf([self elementFor:running]).count;
+    if (fresh || !bare) {
         id window=[self jobWindowIn:running own:page!=nil];
         BOOL made=!window && fresh;
         if (made) window=[self newWindowIn:running current:current];
+        // An app that has no command for a window shows its own when opened.
+        if (!window && bare && !page) return [self reopen:application current:current];
         if (!window) {
             // Nothing comes forward and nothing is pictured before the job
             // names a window of the person's or asks for a new one.
@@ -611,7 +614,14 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         if (![self bring:window of:running current:current]) return NO;
         return !page || [self visit:page in:window of:running fresh:made current:current];
     }
-    return [self start:application cold:NO current:current]!=nil;
+    return [self reopen:application current:current];
+}
+
+// What an app without a window shows when it is opened again is the job's.
+- (BOOL)reopen:(NSURL *)application current:(BOOL (^)(void))current {
+    if (![self start:application cold:NO current:current]) return NO;
+    _acted=NSProcessInfo.processInfo.systemUptime;
+    return YES;
 }
 
 // Titles only. No picture of a window the job has not chosen.
@@ -1032,7 +1042,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         }
         if ([action isEqual:@"window"] || [action isEqual:@"new_window"]) {
             NSRunningApplication *app=_choosing ?: _owner;
-            if (!app || (!_choosing && (!_image || ![self sameWindow]))) return [self changed:current];
+            // An app in front without a window can still be asked for a new one.
+            BOOL none=[action isEqual:@"new_window"] && app.active && !activeWindow([self elementFor:app]) &&
+                [_apps.allValues containsObject:app.bundleURL.URLByResolvingSymlinksInPath];
+            if (!app || (!_choosing && !none && (!_image || ![self sameWindow]))) return [self changed:current];
             id window=nil;
             if ([action isEqual:@"window"]) {
                 NSUInteger number=[step[@"number"] unsignedIntegerValue];
