@@ -2,23 +2,94 @@
 
 // The idle tip must not appear to point at a neighboring setting.
 (function () {
-  function place(target, bounds, words, width = 96) {
+  // The eye level with its target, one corner touching it. `busy(l, t, r, b)` says whether
+  // anything a person reads or presses is in that box.
+  function beside(target, bounds, busy, scale, sizes, gap, idle) {
+    const mid = (target.top + target.bottom) / 2;
+    for (const size of sizes) {
+      const width = size * scale, height = width * 162 / 290, top = mid - height / 2;
+      for (const tip of ["left", "right"]) {
+        const left = tip === "left" ? target.right + gap : target.left - width - gap;
+        if (left < bounds.left + idle || left + width > bounds.right - idle ||
+            top < bounds.top || top + height > bounds.bottom) continue;
+        if (busy(left - idle, top - 1, left + width + idle, top + height + 1)) continue;
+        return { left, top, tip, width, height };
+      }
+    }
+    return null;
+  }
+
+  // No room at either end. Take the nearest free spot and join its corner to the target
+  // with a line that keeps off the words.
+  function near(target, bounds, busy, scale, gap, reach) {
+    const width = 56 * scale, height = width * 162 / 290;
+    const edge = { left: target.left - gap, top: target.top - gap, right: target.right + gap, bottom: target.bottom + gap };
+    let best = null;
+    const from = { x: Math.max(bounds.left + 4, edge.left - reach - width), y: Math.max(bounds.top, edge.top - reach - height) };
+    const to = { x: Math.min(bounds.right - width - 4, edge.right + reach), y: Math.min(bounds.bottom - height, edge.bottom + reach) };
+    for (let top = from.y; top <= to.y; top += 4) {
+      for (let left = from.x; left <= to.x; left += 4) {
+        if (left < edge.right + 2 && left + width > edge.left - 2 && top < edge.bottom + 2 && top + height > edge.top - 2) continue;
+        if (busy(left - 4, top - 1, left + width + 4, top + height + 1)) continue;
+        for (const tip of ["left", "right"]) {
+          const x = tip === "left" ? left : left + width, y = top + height / 2;
+          const leader = { x: Math.max(edge.left, Math.min(edge.right, x)), y: Math.max(edge.top, Math.min(edge.bottom, y)) };
+          const length = Math.hypot(x - leader.x, y - leader.y);
+          if (length > reach || best && length >= best.cost) continue;
+          let cost = length;
+          for (let step = 4; step < length; step += 4) {
+            const u = leader.x + (x - leader.x) * step / length, v = leader.y + (y - leader.y) * step / length;
+            if (busy(u - 2, v - 2, u + 2, v + 2)) cost += 40;
+          }
+          if (best && cost >= best.cost) continue;
+          best = { cost, left, top, tip, width, height, ...(length > 6 ? { leader } : {}) };
+        }
+      }
+    }
+    if (best) delete best.cost;
+    return best;
+  }
+
+  function over(rects) {
+    return (l, t, r, b) => rects.some(q => l < q.right && r > q.left && t < q.bottom && b > q.top);
+  }
+
+  // The part of a long row that names it, up to the first wide blank.
+  function named(parts) {
+    const all = [...parts].sort((a, b) => a.left - b.left);
+    const box = all.length ? { left: all[0].left, right: all[0].right, top: all[0].top, bottom: all[0].bottom } : null;
+    let rest = all.slice(1);
+    while (rest.length && rest[0].left <= box.right + 28) {
+      const next = rest.shift();
+      box.right = Math.max(box.right, next.right);
+      box.top = Math.min(box.top, next.top);
+      box.bottom = Math.max(box.bottom, next.bottom);
+    }
+    return box && { box, rest };
+  }
+
+  function place(target, bounds, words, width = 96, parts = [], sheet = bounds) {
     if (!(width > 0 && target.width > 0 && target.height > 0) ||
         target.left < bounds.left || target.right > bounds.right ||
         target.top < bounds.top || target.bottom > bounds.bottom) return null;
-    const mid = (target.top + target.bottom) / 2;
-    const scale = width / 96;
-    for (const size of [96, 84, 56]) {
-      const w = size * scale, height = w * 162 / 290, top = mid - height / 2;
-      for (const tip of ["left", "right"]) {
-        const left = tip === "left" ? target.right + 8 : target.left - w - 8;
-        if (left < bounds.left + 12 || left + w > bounds.right - 12 ||
-            top < bounds.top || top + height > bounds.bottom) continue;
-        if (words.some(r => left < r.right + 12 && left + w > r.left - 12 &&
-            top < r.bottom + 1 && top + height > r.top - 1)) continue;
-        return { left, top, tip, width: w, height };
-      }
+    const scale = width / 96, sizes = [96, 84, 56];
+    const end = beside(target, sheet, over(words), scale, sizes, 8, 12);
+    if (end) return end;
+    // A row as wide as its column has its free space inside it, after its name.
+    const name = named(parts);
+    if (name) {
+      const { box, rest } = name;
+      const eye = beside(box, sheet, over([...words, ...rest]), scale, sizes, 8, 12) ||
+        // The row's own arrow is neither its name nor its value.
+        beside(box, sheet, over([...words, ...rest.filter(r => !r.drawn)]), scale, [56], 8, 4);
+      if (eye) return { ...eye, ring: { ...box, width: box.right - box.left, height: box.bottom - box.top } };
     }
+    // Beside the panel, when nothing in it is free.
+    const outside = beside(target, bounds, over(words), scale, sizes, 8, 12);
+    if (outside) return outside;
+    const free = near(target, bounds, over([...words, ...parts]), scale, 5, 200 * scale);
+    if (free) return free;
+    // Every spot is taken. The eye is still shown, beside its target.
     const w = 56 * scale, height = w * 162 / 290;
     const x = (target.left + target.right) / 2;
     const tip = x + w + 28 <= bounds.right ? "left" : "right";
@@ -26,6 +97,23 @@
     const down = bounds.bottom - target.bottom >= height + 20 || target.top - bounds.top < height + 20;
     const top = down ? target.bottom + 17 : target.top - height - 17;
     return { left, top, tip, width: w, height, leader: { x, y: down ? target.bottom + 5 : target.top - 5 } };
+  }
+
+  // Where the note covers nothing, as close to the eye as that allows.
+  function room(width, height, anchor, taken, view, sheet) {
+    const busy = over(taken);
+    let best = null;
+    for (let top = 6; top + height <= view.height - 6; top += 6) {
+      for (let left = 8; left + width <= view.width - 8; left += 6) {
+        const dx = Math.max(anchor.left - left - width, left - anchor.right, 0);
+        const dy = Math.max(anchor.top - top - height, top - anchor.bottom, 0);
+        const cost = Math.hypot(dx, dy) + Math.abs(top - anchor.top) / 10 +
+          (left < sheet.left || left + width > sheet.right || top < sheet.top || top + height > sheet.bottom ? 150 : 0);
+        if (best && cost >= best.cost || busy(left - 6, top - 4, left + width + 6, top + height + 4)) continue;
+        best = { cost, left, top };
+      }
+    }
+    return best;
   }
 
   function find(panel, selector) {
@@ -108,18 +196,45 @@
     if (!hit || !button.contains(hit) && hit.closest?.("label")?.control !== button) return null;
     const row = button.closest(".dict-body, #set-menu, #stage-header");
     if (!row) return null;
-    const words = [];
+    // A checkbox and the words beside it are one thing to a person.
+    const label = button.type === "checkbox" && button.getAttribute("role") !== "switch" && button.labels?.[0];
+    const mine = n => button.contains(n) || label && label.contains(n);
+    const words = [], parts = [];
+    const view = row.getBoundingClientRect(), foot = row.querySelector(".sm-foot");
+    const floor = foot ? foot.getBoundingClientRect().top : view.bottom;
+    // Rows scrolled out of the panel or under its foot take no room.
+    const add = (n, rects, drawn) => {
+      const bottom = foot?.contains(n) ? view.bottom : floor;
+      for (const r of rects) if (r.width && r.height && r.bottom > view.top && r.top < bottom) {
+        const { left, top, right, bottom } = r;
+        (mine(n) ? parts : words).push({ left, top, right, bottom, drawn });
+      }
+    };
     const range = doc.createRange();
     const walker = doc.createTreeWalker(row, NodeFilter.SHOW_TEXT);
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-      if (!text.textContent.trim() || button.contains(text)) continue;
+      if (!text.textContent.trim() || text.parentElement.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false) continue;
       range.selectNodeContents(text);
-      words.push(...range.getClientRects());
+      add(text, range.getClientRects());
     }
     for (const other of row.querySelectorAll("button, input, select, [role='switch']")) {
-      if (!button.contains(other) && !other.contains(button)) words.push(...other.getClientRects());
+      if (!other.contains(button) && !button.contains(other) && other !== button) add(other, other.getClientRects());
     }
-    return { target, eye: place(target, bounds, words, width) };
+    for (const drawn of button.querySelectorAll("*")) {
+      if (!drawn.childElementCount && !drawn.textContent.trim()) add(drawn, drawn.getClientRects(), true);
+    }
+    const said = label && parts.length ? join(...parts) : null;
+    const own = said && Math.max(said.left - target.right, target.left - said.right) <= 16 &&
+      said.top >= bounds.top && said.bottom <= bounds.bottom && said.right <= bounds.right;
+    const whole = own ? join(target, said) : target;
+    return { target: whole, words, parts, eye: place(whole, bounds, words, width, button.matches("button") ? parts : [],
+        { ...bounds, left: Math.max(bounds.left, view.left), right: Math.min(bounds.right, view.right) }) };
+  }
+
+  function join(...rects) {
+    const left = Math.min(...rects.map(r => r.left)), right = Math.max(...rects.map(r => r.right));
+    const top = Math.min(...rects.map(r => r.top)), bottom = Math.max(...rects.map(r => r.bottom));
+    return { left, top, right, bottom, width: right - left, height: bottom - top };
   }
 
   function node(parent, cls, tag = "div", text = "") {
@@ -180,7 +295,7 @@
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     const watch = new AbortController();
     const events = { capture: true, signal: watch.signal };
-    let frame, origin = from;
+    let frame, origin = from, held = true;
     function end() {
       watch.abort();
       changes.disconnect();
@@ -218,12 +333,19 @@
       const scale = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
       const name = controlName(button, spec.id);
       const view = button.closest(".dict-body, #set-menu") || sheet;
-      const box = view.getBoundingClientRect(), rect = button.getBoundingClientRect();
+      const box = view.getBoundingClientRect();
+      let rect = button.getBoundingClientRect();
       const bounds = { left: 0, right: innerWidth, top: Math.max(box.top, 0), bottom: visibleBottom(view, button, Math.min(box.bottom, innerHeight)) };
+      // Rows still filling in as the panel opens can push the control away. Until the person
+      // scrolls, one press is enough to stay on it.
+      if (held && (rect.top < bounds.top || rect.bottom > bounds.bottom)) {
+        button.scrollIntoView({ block: "center", behavior: "instant" });
+        rect = button.getBoundingClientRect();
+      }
       const up = rect.top < bounds.top;
       const away = up || rect.bottom > bounds.bottom;
       const pos = !away && position(button, bounds, 96 * scale);
-      if (!away && !pos) return end();
+      if (!away && !pos?.eye) return end();
       ring.hidden = eye.hidden = away;
       chip.hidden = back.hidden = !away;
       line.hidden = !pos?.eye?.leader;
@@ -240,9 +362,10 @@
       if (away) {
         draw(chip, { left: 0, top: 0, width: 56 * scale, tip: "neutral" }, null, motion.matches);
       } else {
-        move(ring, rect.left - 5, rect.top - 5);
-        ring.style.width = rect.width + 10 + "px";
-        ring.style.height = rect.height + 10 + "px";
+        const mark = pos.eye.ring || pos.target;
+        move(ring, mark.left - 5, mark.top - 5);
+        ring.style.width = mark.width + 10 + "px";
+        ring.style.height = mark.height + 10 + "px";
         ring.classList.toggle("round", button.getAttribute("role") === "switch");
         const p = pos.eye;
         draw(eye, p, origin, motion.matches);
@@ -255,22 +378,29 @@
           line.style.transform = "rotate(" + Math.atan2(dy, dx) + "rad)";
         }
       }
-      // Prefer the unused side of the sheet over the setting’s explanation.
-      const next = !away && pos.eye.tip === "left" && !pos.eye.leader
-        ? pos.eye.left + pos.eye.width + 14 : null;
-      const beside = next !== null && innerWidth - next >= 310 * scale;
-      const room = innerWidth - (beside ? next : rect.right + 14) - 14;
-      note.style.maxWidth = !away && room >= 300 * scale ? Math.min(room, 330 * scale) + "px" : "";
-      const w = note.offsetWidth, h = note.offsetHeight;
-      if (beside) {
-        move(note, next, Math.max(8, Math.min(innerHeight - h - 8, pos.eye.top)));
+      if (away) {
+        note.style.maxWidth = "";
+        const w = note.offsetWidth, h = note.offsetHeight;
+        move(note, Math.min(innerWidth - w - 8, Math.max(8, rect.right - w)), Math.max(6, up ? bounds.top + 6 : bounds.bottom - h - 6));
         return;
       }
-      const left = !away && room >= w ? rect.right + 14 : Math.min(innerWidth - w - 8, Math.max(8, rect.right - w));
-      const below = away ? bounds.top + 6 : Math.max(rect.bottom, pos.eye.top + pos.eye.height) + 16;
-      const above = away ? bounds.bottom - h - 6 : Math.min(rect.top, pos.eye.top) - h - 16;
-      const y = (away ? up : below + h < innerHeight - 6) ? below : above;
-      move(note, left, Math.max(6, y));
+      const eyeBox = { left: pos.eye.left, top: pos.eye.top, right: pos.eye.left + pos.eye.width, bottom: pos.eye.top + pos.eye.height };
+      const mark = pos.eye.ring || pos.target;
+      const shown = join({ left: mark.left - 5, top: mark.top - 5, right: mark.right + 5, bottom: mark.bottom + 5 }, eyeBox);
+      const gear = document.getElementById("set-btn")?.getBoundingClientRect();
+      const taken = [...pos.words, ...pos.parts, shown, ...(gear ? [gear] : [])];
+      let spot = null;
+      for (const width of [330, 290, 240]) {
+        note.style.maxWidth = width * scale + "px";
+        spot = room(note.offsetWidth, note.offsetHeight, eyeBox, taken, { width: innerWidth, height: innerHeight }, box);
+        if (spot) break;
+      }
+      if (!spot) {
+        const h = note.offsetHeight;
+        spot = { left: Math.min(innerWidth - note.offsetWidth - 8, Math.max(8, shown.left)),
+          top: shown.bottom + 12 + h < innerHeight ? shown.bottom + 12 : Math.max(6, shown.top - h - 12) };
+      }
+      move(note, spot.left, spot.top);
     }
     function schedule() { if (!frame) frame = requestAnimationFrame(paint); }
     const changes = new MutationObserver(schedule);
@@ -281,6 +411,9 @@
       window.addEventListener(type, schedule, events);
     }
     motion.addEventListener("change", schedule, events);
+    for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) {
+      window.addEventListener(type, () => { held = false; }, events);
+    }
     window.addEventListener("keydown", e => {
       if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); end(); }
     }, events);
