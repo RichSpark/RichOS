@@ -82,6 +82,82 @@ function shownBy([id, [panel, selector]]) {
   })();
 }
 
+// A page of small print is sent with a question about two things in it and one that is not there.
+function sendMarked() {
+  const paper = document.createElement("canvas");
+  paper.width = 1440;
+  paper.height = 1000;
+  const pen = paper.getContext("2d");
+  pen.fillStyle = "#fff";
+  pen.fillRect(0, 0, 1440, 1000);
+  pen.fillStyle = "#111";
+  pen.font = "16px Georgia";
+  const boxes = {};
+  for (let i = 0; i < 26; i++) {
+    const words = i === 8 ? "Each bill is due within 30 days. A bill paid late carries interest at 1.5% a month on the sum."
+      : i === 16 ? "Print    Download a copy    Request changes    Sign" : "Every order placed under these terms is subject to them, unless both sides agree otherwise in writing.";
+    const y = 60 + i * 26;
+    pen.fillText(words, 260, y);
+    // Text recognition gives a box much taller than the letters.
+    for (const phrase of ["A bill paid late carries interest at 1.5% a month", "Download a copy"]) {
+      const at = words.indexOf(phrase);
+      if (at < 0) continue;
+      const left = 260 + pen.measureText(words.slice(0, at)).width;
+      boxes[phrase] = [left / 1440, (y - 22) / 1000, pen.measureText(phrase).width / 1440, 34 / 1000];
+    }
+  }
+  window.markPen = pen;
+  window.markBoxes = boxes;
+  const picture = paper.toDataURL("image/png").split(",")[1];
+  const bridge = window.RichBridge;
+  window.RichBridge = Object.assign(Object.create(bridge), { async invoke(name, args) {
+    if (name !== "capture_mark") return bridge.invoke(name, args);
+    await new Promise(done => setTimeout(done, 150));
+    if (!boxes[args.line]) throw "not found";
+    return { picture, mime: "image/png", boxes: [boxes[args.line]] };
+  } });
+  const { threadId, entityId } = timelineModel;
+  const base = { entityId, threadId, turnId: "marked", bindingRevision: timelineModel.bindingRevision ?? 1, createdAt: Date.now(), visibility: "ceo" };
+  const items = [
+    { ...base, id: "marked:asked", sequence: null, slot: "prompt", kind: "user_message", text: "Where does it say what happens if we pay late, where can I download it and is there a late fee?", attachments: [] },
+    ...[...Object.keys(boxes), "Late fee"].map((line, i) => ({ ...base, id: "marked:" + i, sequence: i, slot: "stream", kind: "activity",
+      label: "", state: "completed", showControl: { id: "capture", panel: "capture", selector: "", line } })),
+    { ...base, id: "marked:answer", sequence: 5, slot: "stream", kind: "rich_message", closed: true,
+      text: "Both are on the page you sent.\n\n- **Late payment:** in the middle of the page. A bill paid late carries interest at 1.5% a month on the sum.\n- **Download:** the second item in the row below it." },
+    { ...base, id: "marked:done", sequence: null, slot: "terminal", kind: "work_duration", state: "completed", startedAt: Date.now() - 9000, activeMs: 9000 }
+  ];
+  scrollToBottom();
+  window.RichTimeline.applySnapshot(timelineModel, { entityId, threadId, bindingRevision: base.bindingRevision, items: [...timelineModel.items.values(), ...items] });
+  scrollToBottom();
+  scheduleRender();
+}
+
+function readMarks() {
+  const view = conversationEl.getBoundingClientRect();
+  const lines = Object.keys(window.markBoxes);
+  const frames = [...document.querySelectorAll(".vision-copy-frame")].map((frame, i) => {
+    const crop = frame.querySelector(".vision-copy-crop").getBoundingClientRect(), img = frame.querySelector("img").getBoundingClientRect();
+    const zoom = img.width / 1440;
+    // Any letter of the picture under this box?
+    const meets = box => {
+      const x = Math.ceil((box.left - img.left) / zoom), y = Math.ceil((box.top - img.top) / zoom);
+      const data = window.markPen.getImageData(x, y, Math.max(1, Math.floor(box.width / zoom)), Math.max(1, Math.floor(box.height / zoom))).data;
+      return data.some((v, i) => i % 4 === 0 && v < 128);
+    };
+    const line = frame.querySelector(".vision-copy-line").getBoundingClientRect();
+    const own = window.markBoxes[lines[i]], base = img.top + (own[1] * 1000 + 22) * zoom;
+    const svg = frame.querySelector(".vision-tip svg");
+    const eye = svg && frame.querySelector(".vision-tip").getBoundingClientRect();
+    const join = frame.querySelector(".vision-copy-join");
+    const reach = eye && Math.min(...[eye.left, eye.right].map(x => Math.hypot(Math.max(line.left - x, 0, x - line.right),
+      Math.max(line.top - eye.top - eye.height / 2, 0, eye.top + eye.height / 2 - line.bottom))));
+    return { text: 16 * zoom, lineUnder: !meets(line) && line.top >= base && line.bottom <= base + 24 * zoom && line.right <= crop.right,
+      eyeFree: eye && !meets(eye) && eye.right <= view.right, eyeJoined: eye && (reach <= 8 || !join.hidden) };
+  });
+  const answer = [...document.querySelectorAll(".tl-prose")].pop().getBoundingClientRect();
+  return { frames, words: Math.round(answer.top - view.top), said: document.querySelector(".vision-copy").textContent };
+}
+
 async function main() {
   const { createRun, loadPlaywright, leaveHome, UI_DIR } = require("./lib/harness");
   const run = createRun("Show me on a RichScribe switch");
@@ -227,16 +303,24 @@ async function main() {
     assert.ok(spot.leader);
     assert.ok(crowd.every(r => spot.left >= r.right || spot.left + spot.width <= r.left || spot.top >= r.bottom || spot.top + spot.height <= r.top));
   });
-  await run.check("the eye stays outside the sent picture at the marked line", async () => {
-    const frame = box(200, 35, 480, 200);
-    for (const scale of [1, 1.5, 2]) {
-      for (const tip of ["left", "right"]) {
-        const p = fake.RichVisionGuide.copyPosition(box(350, 100, 64, 20), frame, scale, tip);
-        assert.equal(p.width, 56 * scale);
-        assert.equal(p.top + p.height / 2, 110);
-        assert.ok(tip === "left" ? p.left > frame.right : p.left + p.width < frame.left);
-      }
+  await run.check("the underline sits between its own words and the next line", async () => {
+    // Words from 20 to 40, the next line from 48, at any position across.
+    const rows = (l, t, r, b) => t < 40 && b > 20 || b > 48 && t < 68;
+    const line = fake.RichVisionGuide.underline({ left: 10, right: 90, top: 16, bottom: 47 }, rows, 200);
+    assert.ok(line.top >= 40 && line.bottom <= 48, JSON.stringify(line));
+    assert.equal(line.height, 3);
+  });
+  await run.check("a mark is shown large enough to read, with its whole phrase and room for the eye", async () => {
+    const { cropFor } = fake.RichVisionGuide, size = { width: 2880, height: 2000 };
+    for (const [box, width] of [[[.53, .033, .07, .019], 662], [[.18, .397, .435, .023], 746], [[.9, .97, .08, .019], 662]]) {
+      const at = cropFor(box, size, width, 16, 28);
+      assert.ok(at.zoom > width / size.width);
+      const left = box[0] * size.width * at.zoom - at.left, right = left + box[2] * size.width * at.zoom;
+      const top = box[1] * size.height * at.zoom - at.top;
+      assert.ok(left >= 0 && right <= width && top >= 0 && top + box[3] * size.height * at.zoom <= at.height, JSON.stringify(at));
     }
+    // A picture that is readable at its full width is shown whole across.
+    assert.equal(cropFor([.4, .5, .2, .1], { width: 700, height: 300 }, 700, 16, 18).zoom, 1);
   });
   await run.check("only one visible switch with a known value qualifies", async () => {
     const button = {
@@ -313,6 +397,51 @@ async function main() {
       assert.ok(seen > 30, "only " + seen + " settings were on this page");
       assert.deepEqual(wrong, []);
       return seen + " settings";
+    });
+  }
+  for (const [width, height, theme] of [[1062, 870, "light"], [1400, 880, "dark"]]) {
+    await run.check(`two things asked about are both marked and the answer stays in view at ${width} by ${height}, ${theme}`, async () => {
+      const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" });
+      await page.addInitScript(t => {
+        localStorage.setItem("richos-theme", t);
+        localStorage.setItem("richos-mock-config", JSON.stringify({ theme: t, font_scale: 100, user_name: null }));
+      }, theme);
+      await page.goto("file://" + require("node:path").join(UI_DIR, "index.html"));
+      await page.waitForSelector("#set-btn");
+      await leaveHome(page);
+      await page.waitForFunction(() => timelineModel.threadId);
+      await page.evaluate(sendMarked);
+      await page.waitForFunction(() => document.querySelectorAll(".vision-copy-frame .vision-tip svg").length > 0 &&
+        document.querySelector(".vision-copy").textContent.includes("Late fee"));
+      const seen = await page.evaluate(readMarks);
+      assert.equal(seen.frames.length, 2, "both phrases are marked");
+      for (const f of seen.frames) {
+        assert.ok(f.text >= 14, "the marked words are " + f.text + " pixels high");
+        assert.ok(f.lineUnder, "the line covers words: " + JSON.stringify(f));
+      }
+      assert.ok(seen.frames[0].eyeFree && seen.frames[0].eyeJoined, JSON.stringify(seen.frames[0]));
+      assert.ok(seen.words >= 0, "the answer starts " + -seen.words + " pixels above the view");
+      assert.match(seen.said, /Late fee/);
+      // Another row in the same answer rebuilds its lane. The marks stay the same nodes, in place.
+      assert.ok(await page.evaluate(async () => {
+        const before = document.querySelector(".vision-copy"), at = before.getBoundingClientRect().top;
+        const item = [...timelineModel.items.values()].find(i => i.id === "marked:answer");
+        timelineModel.items.set(item.id, { ...item });
+        scheduleRender();
+        await new Promise(done => setTimeout(done, 100));
+        const after = document.querySelector(".vision-copy");
+        return before === after && Math.abs(after.getBoundingClientRect().top - at) < 1;
+      }), "a repaint drew the marks again or moved them");
+      // The whole picture is one press away.
+      await page.click(".vision-copy-crop");
+      const whole = await page.evaluate(() => {
+        const img = document.querySelector("dialog.vision-preview[open] img").getBoundingClientRect();
+        return img.width / img.height;
+      });
+      assert.ok(Math.abs(whole - 1440 / 1000) < .02);
+      await page.click("dialog.vision-preview button");
+      assert.equal(await page.evaluate(() => document.querySelector("dialog.vision-preview")), null);
+      await page.close();
     });
   }
   await browser.close();

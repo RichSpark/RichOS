@@ -250,6 +250,14 @@
     n.style.top = y + "px";
   }
 
+  function connect(line, p) {
+    const { x, y } = p.leader;
+    const dx = p.left + (p.tip === "left" ? 0 : p.width) - x, dy = p.top + p.height / 2 - y;
+    move(line, x, y - 1.5);
+    line.style.width = Math.hypot(dx, dy) + "px";
+    line.style.transform = "rotate(" + Math.atan2(dy, dx) + "rad)";
+  }
+
   function draw(eye, p, origin, still) {
     move(eye, p.left, p.top);
     const key = [p.tip, p.width, still].join();
@@ -370,13 +378,7 @@
         const p = pos.eye;
         draw(eye, p, origin, motion.matches);
         origin = null;
-        if (p.leader) {
-          const { x, y } = p.leader;
-          const dx = p.left + (p.tip === "left" ? 0 : p.width) - x, dy = p.top + p.height / 2 - y;
-          move(line, x, y - 1.5);
-          line.style.width = Math.hypot(dx, dy) + "px";
-          line.style.transform = "rotate(" + Math.atan2(dy, dx) + "rad)";
-        }
+        if (p.leader) connect(line, p);
       }
       if (away) {
         note.style.maxWidth = "";
@@ -421,92 +423,210 @@
     if (note.isConnected) note.focus({ preventScroll: true });
   }
 
-  // A sent picture has no safe list of adjacent controls or words. Keep
-  // the eye in the margin, aligned with the exact line on the copy.
-  function copyPosition(target, frame, scale, tip) {
-    const width = 56 * scale, height = width * 162 / 290;
-    const left = tip === "left" ? frame.right + 8 * scale : frame.left - width - 8 * scale;
-    return { left, top: (target.top + target.bottom - height) / 2, width, height, tip };
+  // The part of the picture around a mark, large enough to read and wide enough for the
+  // whole phrase and the eye. Never smaller than the whole picture in the same width.
+  // `tall` is how high the letters are in the picture.
+  function cropFor(box, size, width, rem, tall) {
+    const [x, y, w, h] = box;
+    const fit = width / size.width;
+    const readable = rem / tall, whole = (width - 5.5 * rem) / (w * size.width);
+    const zoom = Math.max(fit, Math.min(readable, whole));
+    const height = Math.min(size.height * zoom, 12 * rem);
+    const start = (middle, all, shown) => Math.max(0, Math.min(all - shown, middle - shown / 2));
+    return { zoom, width, height, left: start((x + w / 2) * size.width * zoom, size.width * zoom, width),
+      top: start((y + h / 2) * size.height * zoom, size.height * zoom, height) };
   }
 
-  function capture(lane, spec, user) {
+  // Which pixels of the shown part carry something: words, edges, drawings. Flat color is free.
+  // Counted once into a table, so any box on it is one look.
+  function inked(data, width, height) {
+    const sum = new Uint32Array((width + 1) * (height + 1));
+    const far = (i, j) => Math.abs(data[i] - data[j]) + Math.abs(data[i + 1] - data[j + 1]) + Math.abs(data[i + 2] - data[j + 2]) > 36;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0, line = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        if (x + 1 < width && far(i, i + 4) || y + 1 < height && far(i, i + width * 4)) line++;
+        sum[(y + 1) * (width + 1) + x + 1] = sum[y * (width + 1) + x + 1] + line;
+      }
+    }
+    return (l, t, r, b) => {
+      const at = (n, most) => Math.max(0, Math.min(most, Math.round(n)));
+      const x = at(l, width), y = at(t, height), u = at(r, width), v = at(b, height);
+      return sum[v * (width + 1) + u] - sum[y * (width + 1) + u] - sum[v * (width + 1) + x] + sum[y * (width + 1) + x] > 0;
+    };
+  }
+
+  // The recognized box can be twice as high as its letters. Count the rows they really take.
+  function lettersHigh(img, box) {
+    const left = box[0] * img.naturalWidth, top = box[1] * img.naturalHeight;
+    const width = Math.max(1, Math.round(box[2] * img.naturalWidth)), height = Math.max(1, Math.round(box[3] * img.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const pen = canvas.getContext("2d", { willReadFrequently: true });
+    pen.drawImage(img, -left, -top);
+    const busy = inked(pen.getImageData(0, 0, width, height).data, width, height);
+    const middle = height >> 1;
+    let from = middle, to = middle;
+    while (from > 0 && busy(0, from - 1, width, from)) from--;
+    while (to < height && busy(0, to, width, to + 1)) to++;
+    return Math.max(to - from, height / 3);
+  }
+
+  // Under the words and above whatever comes next: the first empty rows below the phrase.
+  function underline(mark, busy, height) {
+    const middle = Math.round((mark.top + mark.bottom) / 2), tall = mark.bottom - mark.top;
+    for (let y = middle; y < Math.min(height - 1, mark.bottom + tall); y++) {
+      if (busy(mark.left, y, mark.right, y + 1)) continue;
+      let end = y;
+      while (end < y + 8 && end < height && !busy(mark.left, end, mark.right, end + 1)) end++;
+      if (end - y < 2) { y = end; continue; }
+      const thick = Math.min(3, end - y);
+      const top = y + Math.min(2, (end - y - thick) / 2);
+      return { left: mark.left, right: mark.right, top, bottom: top + thick, width: mark.right - mark.left, height: thick };
+    }
+    return { left: mark.left, right: mark.right, top: mark.bottom, bottom: mark.bottom + 3, width: mark.right - mark.left, height: 3 };
+  }
+
+  // The eye on a picture: its corner on the end of the line under the words, else the nearest
+  // empty spot with a line to it, else beside the picture on the line's own level.
+  function onPicture(line, frame, busy, scale) {
+    const free = beside(line, frame, busy, scale, [84, 56], 1, 3) || near(line, frame, busy, scale, 0, 260 * scale);
+    if (free) return free;
+    const width = 56 * scale, height = width * 162 / 290, y = (line.top + line.bottom) / 2;
+    const tip = frame.right - line.right <= line.left - frame.left ? "left" : "right";
+    return { left: tip === "left" ? frame.right + 4 : frame.left - width - 4, top: y - height / 2, width, height, tip,
+      leader: { x: tip === "left" ? line.right : line.left, y } };
+  }
+
+  // The whole picture as it was sent, in the same window as Look at it before Send.
+  function wholePicture(img, opener) {
+    const dialog = node(document.body, "vision-preview", "dialog");
+    dialog.setAttribute("aria-label", img.alt);
+    dialog.appendChild(img.cloneNode()).removeAttribute("style");
+    const done = node(dialog, "vision-show", "button", "Done");
+    done.type = "button";
+    done.onclick = () => dialog.close();
+    dialog.onclose = () => { dialog.remove(); opener.focus({ preventScroll: true }); };
+    dialog.showModal();
+  }
+
+  // The answer's lane is rebuilt as its record changes. The same marks stay the same
+  // picture on the page: no second reading, no second arrival and no jump.
+  let lastCapture = { key: "", section: null };
+  function capture(lane, marks, user) {
     if (!user || user.pending || !user.turnId || !user.threadId) return;
+    const lines = [...new Set(marks.map(m => m.line))];
+    const key = JSON.stringify([user.threadId, user.turnId, lines]);
+    if (lastCapture.key === key) { lane.appendChild(lastCapture.section); return; }
     const section = node(lane, "vision-copy", "figure");
+    lastCapture = { key, section };
     const heading = node(section, "", "figcaption", "On this capture · " +
       new Date(user.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
-    const preview = node(section, "vision-copy-frame");
-    const message = node(section, "", "p");
+    for (const line of lines) mark(section, line, user, heading);
+    const note = node(section, "", "p", "On the picture you sent. I can’t see changes in the other app.");
     const next = node(section, "vision-show", "button", "Capture the next step…");
     next.type = "button";
     next.onclick = () => window.RichBridge.invoke("glance_capture_open", {}).catch(() => {
-      message.textContent = "RichGlance could not open.";
+      note.textContent = "RichGlance could not open.";
     });
+  }
+
+  function mark(section, line, user, heading) {
+    const preview = node(section, "vision-copy-frame");
+    const message = node(section, "", "p");
     const failed = () => {
-      preview.replaceChildren();
-      message.textContent = "I couldn’t confirm the exact words on the picture you sent.";
+      preview.remove();
+      message.textContent = "I couldn’t find “" + line + "” on the picture you sent.";
     };
     async function load() {
       const { picture, boxes, mime } = await window.RichBridge.invoke("capture_mark", {
-        threadId: user.threadId, turnId: user.turnId, line: spec.line
+        threadId: user.threadId, turnId: user.turnId, line
       });
       if (!section.isConnected) return;
-      const img = node(preview, "", "img");
+      const crop = node(preview, "vision-copy-crop", "button");
+      crop.type = "button";
+      crop.title = "Look at it";
+      crop.setAttribute("aria-label", "Look at it");
+      crop.onclick = () => wholePicture(img, crop);
+      const img = node(crop, "", "img");
       img.alt = "Your capture";
-      const bytes = Uint8Array.from(atob(picture), c => c.charCodeAt(0));
-      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-      try {
-        img.src = url;
-        await img.decode();
-      } finally { URL.revokeObjectURL(url); }
+      img.src = "data:" + mime + ";base64," + picture;
+      await img.decode();
       if (!section.isConnected) return;
-      const rings = boxes.map(([x,y,w,h]) => {
-        const ring = node(preview, "vision-copy-target");
-        Object.assign(ring.style, {left: x*100+"%",top:y*100+"%",width:w*100+"%",height:h*100+"%"});
-        return ring;
-      });
-      function point(index, origin) {
-        const target = rings[index];
-        for (const ring of rings) { ring.hidden = ring !== target; ring.textContent = ""; }
-        const eye = node(preview, "vision-tip");
-        const [x,,w] = boxes[index];
-        const tip = x + w / 2 < .33 ? "right" : "left";
-        preview.dataset.tip = tip;
+      function point(box, origin) {
+        const under = node(preview, "vision-copy-line"), join = node(preview, "vision-copy-join"), eye = node(preview, "vision-tip");
         const motion = matchMedia("(prefers-reduced-motion: reduce)");
-        let from = origin;
-        function placeOnCopy() {
-          const box = preview.getBoundingClientRect(), t = target.getBoundingClientRect();
-          if (!t.width || !box.width) return;
-          const scale = parseFloat(getComputedStyle(document.documentElement).fontSize)/16;
-          const p = copyPosition(t,box,scale,tip);
-          draw(eye,p,from,motion.matches);
-          move(eye,p.left-box.left,p.top-box.top);
+        const tall = lettersHigh(img, box);
+        let from = origin, arrived = false;
+        function lay() {
+          const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+          const size = { width: img.naturalWidth, height: img.naturalHeight };
+          let place, line;
+          for (const side of [0, 4.75 * rem]) {
+            const width = Math.round(section.clientWidth - side);
+            if (width < 1) return;
+            const at = cropFor(box, size, width, rem, tall), height = Math.round(at.height);
+            const canvas = document.createElement("canvas");
+            canvas.width = width;
+            canvas.height = height;
+            const pen = canvas.getContext("2d", { willReadFrequently: true });
+            pen.drawImage(img, -at.left, -at.top, size.width * at.zoom, size.height * at.zoom);
+            const busy = inked(pen.getImageData(0, 0, width, height).data, width, height);
+            const [x, y, w, h] = box, all = { width: size.width * at.zoom, height: size.height * at.zoom };
+            line = underline({ left: x * all.width - at.left, right: (x + w) * all.width - at.left,
+              top: y * all.height - at.top, bottom: (y + h) * all.height - at.top }, busy, height);
+            place = onPicture(line, { left: 0, top: 0, right: width, bottom: height }, busy, rem / 16);
+            const inside = place.left >= 0 && place.left + place.width <= width;
+            if (!inside && !side) continue;
+            preview.dataset.tip = inside ? "" : place.tip;
+            Object.assign(crop.style, { width: width + "px", height: height + "px" });
+            Object.assign(img.style, { width: all.width + "px", height: all.height + "px", left: -at.left + "px", top: -at.top + "px" });
+            break;
+          }
+          move(under, line.left, line.top);
+          Object.assign(under.style, { width: line.width + "px", height: line.height + "px" });
+          if (!arrived) return;
+          const host = preview.getBoundingClientRect();
+          draw(eye, { ...place, left: place.left + host.left, top: place.top + host.top }, from, motion.matches);
           from = null;
+          move(eye, place.left, place.top);
+          join.hidden = !place.leader;
+          if (place.leader) connect(join, place);
         }
-        const observe = new ResizeObserver(placeOnCopy);
+        join.hidden = true;
+        lay();
         const seen = new IntersectionObserver(entries => {
           if (!entries.some(e => e.intersectionRatio >= .99)) return;
           seen.disconnect();
-          placeOnCopy();
-          observe.observe(preview);
+          arrived = true;
+          lay();
         }, { threshold: .99 });
-        seen.observe(target);
-        message.textContent = "On the picture you sent. I can’t see changes in the other app.";
+        seen.observe(under);
+        let width = section.clientWidth;
+        new ResizeObserver(() => {
+          if (section.clientWidth === width) return;
+          width = section.clientWidth;
+          lay();
+        }).observe(section);
       }
-      if (rings.length === 1) {
-        point(0,heading.getBoundingClientRect());
-      } else {
-        message.textContent = "Two places match. Which one did you mean?";
-        rings.forEach((ring,i) => {
-          ring.textContent = String(i+1);
-          const choose = node(message, "vision-show", "button", String(i+1));
-          choose.type = "button";
-          choose.onclick = () => {
-            const origin = choose.getBoundingClientRect();
-            message.replaceChildren();
-            point(i,origin);
-          };
-        });
-      }
+      if (boxes.length === 1) return point(boxes[0], heading.getBoundingClientRect());
+      const rings = boxes.map(([x, y, w, h], i) => {
+        const ring = node(preview, "vision-copy-target", "div", String(i + 1));
+        Object.assign(ring.style, { left: x * 100 + "%", top: y * 100 + "%", width: w * 100 + "%", height: h * 100 + "%" });
+        return ring;
+      });
+      message.textContent = "Two places match. Which one did you mean?";
+      boxes.forEach((box, i) => {
+        const choose = node(message, "vision-show", "button", String(i + 1));
+        choose.type = "button";
+        choose.onclick = () => {
+          const origin = choose.getBoundingClientRect();
+          message.replaceChildren();
+          for (const ring of rings) ring.remove();
+          point(box, origin);
+        };
+      });
     }
     const visible = new IntersectionObserver(entries => {
       if (!entries.some(e => e.isIntersecting)) return;
@@ -726,7 +846,10 @@
     const spec = offered(stream);
     if (!spec) return;
     if (spec.panel === "request") return requestCapture(lane);
-    if (spec.panel === "capture") return capture(lane, spec, user);
+    // Everything the person asked about is marked, not only the last of it.
+    if (spec.panel === "capture") {
+      return capture(lane, stream.map(item => item.kind === "activity" && item.showControl).filter(c => c?.panel === "capture"), user);
+    }
     if (spec.panel === "chart" || spec.panel === "form") return visualTask(lane, user, spec.panel === "form");
     if (spec.panel === "settings") {
       // The menu itself stays closed until a press. Check the current
@@ -762,5 +885,5 @@
     };
   }
 
-  window.RichVisionGuide = { find, position, place, copyPosition, reveal, offered, offer, draw, controlName, visibleBottom, restore };
+  window.RichVisionGuide = { find, position, place, cropFor, underline, onPicture, reveal, offered, offer, draw, controlName, visibleBottom, restore };
 })();

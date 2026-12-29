@@ -66,7 +66,7 @@ pub(crate) fn offer(arguments: Value) -> Result<Value, String> {
 pub(crate) fn mark_tool() -> Value {
     json!({
         "name":MARK,
-        "description":"Use request=true to offer a RichGlance capture button. Otherwise use line to point at an exact visible phrase in the one screenshot attached to this request. A request only. The Mac independently checks the sent copy and can decline. Never say you marked or pointed at anything. Give the location in words. If unreadable, skip this tool. No screen access, input, opening or editing.",
+        "description":"Use request=true to offer a RichGlance capture button. Otherwise use line to point at an exact visible phrase in the one screenshot attached to this request. Call once for each thing the person asked about. A request only. The Mac independently checks the sent copy and can decline. Never say you marked or pointed at anything. Give the location in words. If unreadable, skip this tool. No screen access, input, opening or editing.",
         "inputSchema":{"type":"object","additionalProperties":false,"oneOf":[{"required":["line"]},{"required":["request"]}],
             "properties":{"request":{"type":"boolean","const":true},"line":{"type":"string","minLength":2,"maxLength":160}}},
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}

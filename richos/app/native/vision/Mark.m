@@ -8,7 +8,11 @@ static NSString *normalized(NSString *phrase) {
     NSString *text = [phrase stringByReplacingOccurrencesOfString:@"’" withString:@"'"];
     text = [text stringByReplacingOccurrencesOfString:@"‘" withString:@"'"];
     text = [text stringByReplacingOccurrencesOfString:@"“" withString:@"\""];
-    return [text stringByReplacingOccurrencesOfString:@"”" withString:@"\""];
+    text = [text stringByReplacingOccurrencesOfString:@"”" withString:@"\""];
+    // Old-style figures: Vision reads the zeros in 30 or 5,000 as a small o. After
+    // a digit, up to the end of the number, they can only be zeros.
+    return [text stringByReplacingOccurrencesOfString:@"(?<=\\d[,.]?[oO]{0,6})[oO](?=[oO]*(?!\\p{L}))" withString:@"0"
+        options:NSRegularExpressionSearch range:NSMakeRange(0,text.length)];
 }
 
 static NSRegularExpression *literalPhrase(NSString *line) {
@@ -47,8 +51,10 @@ int rv_find_phrase(const void *bytes, size_t length, const char *phrase, double 
         if (![handler performRequests:@[text] error:nil]) return 0;
         int count = 0;
         for (VNRecognizedTextObservation *item in text.results) {
+            // The phrase was read by Rich and is read again here. When both agree letter by
+            // letter, a middling confidence for the whole line is no reason to drop it.
             VNRecognizedText *match = [item topCandidates:1].firstObject;
-            if (!match || match.confidence < 0.6) continue;
+            if (!match || match.confidence < 0.5) continue;
             NSString *observed = normalized(match.string);
             NSArray *hits = [phraseMatch matchesInString:observed options:0 range:NSMakeRange(0,observed.length)];
             for (NSTextCheckingResult *hit in hits) {
