@@ -50,6 +50,10 @@ int main(void) {
         assert(found(@"14 days’ written notice", @"14 days' written notice"));
         assert(!found(@"Payment terms", @"Paymentterms"));
         assert(found(@"Payment  terms, see below", @"payment terms"));
+        // A letter that gets longer in lower case, on the line or in the phrase.
+        assert(found(@"Straße GmbH: Payment Terms", @"Payment Terms"));
+        assert(found(@"Straße GmbH: PAYMENT TERMS", @"straße gmbh: payment terms"));
+        assert(found(@"İstanbul office: Total Due", @"total due"));
 
         // A sentence runs over the end of its lines. Each line keeps its own part.
         NSArray *page = @[@"3. Payment terms", @"is due within 30 days. An invoice paid late bears interest at 1.5% per",

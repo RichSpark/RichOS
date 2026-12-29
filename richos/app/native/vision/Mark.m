@@ -23,9 +23,16 @@ static BOOL inWord(NSString *text, NSUInteger at) {
 }
 
 static NSString *comparable(NSString *text) {
-    NSString *folded = [normalized(text) stringByFoldingWithOptions:NSCaseInsensitiveSearch locale:nil];
-    // Offsets have to stay those of the recognized line.
-    return folded.length == text.length ? folded : normalized(text);
+    // Offsets have to stay those of the recognized line. Folded letter by letter, one that
+    // gets longer, as the German sharp s does, stays what it is and the others still compare.
+    NSMutableString *folded = [normalized(text) mutableCopy];
+    for (NSUInteger i = 0; i < folded.length; i++) {
+        if (CFStringIsSurrogateHighCharacter([folded characterAtIndex:i]) || CFStringIsSurrogateLowCharacter([folded characterAtIndex:i])) continue;
+        NSRange one = NSMakeRange(i,1);
+        NSString *letter = [[folded substringWithRange:one] stringByFoldingWithOptions:NSCaseInsensitiveSearch locale:nil];
+        if (letter.length == 1) [folded replaceCharactersInRange:one withString:letter];
+    }
+    return folded;
 }
 
 // The boxes of the lines, top-left and in pixels. `at` is where in line `index` the phrase goes
