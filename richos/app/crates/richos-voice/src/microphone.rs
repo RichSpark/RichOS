@@ -2,9 +2,9 @@
 //!
 //! It is the Mac's own default input, until someone who is not being heard picks another one from
 //! the line that says so. That pick is RichOS's alone (Talk to Rich, RichScribe and RichBrief) and
-//! never changes the Mac's sound setting. It holds for as long as the Mac's default is still the
-//! input it replaced: choosing another input in System Settings afterwards is the newer choice, so
-//! RichOS follows it. An input that is no longer connected is never waited for either.
+//! never changes the Mac's sound setting. The newest choice wins, wherever it was made: once the
+//! Mac's default input changes, the pick is forgotten for good ([`follow_the_mac`]), so changing it
+//! back later does not bring the pick back. An input that is no longer connected is never waited for.
 //!
 //! Inputs are kept by CoreAudio's device UID, never by `AudioObjectID`, which macOS hands to
 //! another device after a replug (`capture.rs`, machine note).
@@ -60,6 +60,62 @@ fn keep(data_dir: &Path, input: &str, default_input: &str) -> std::io::Result<()
         };
     }
     std::fs::write(file, serde_json::to_vec(&Choice { input: input.into(), instead_of: default_input.into() })?)
+}
+
+/// The Mac's default input is `default_input` now: a pick made instead of another one is over.
+fn forget_older(data_dir: &Path, default_input: &str) {
+    if choice(data_dir).is_some_and(|pick| pick.instead_of != default_input) {
+        if let Err(e) = std::fs::remove_file(data_dir.join(FILE)) {
+            eprintln!("[richos-voice] the older microphone pick could not be forgotten: {e}");
+        }
+    }
+}
+
+/// Watch the Mac's default input for as long as RichOS runs and forget a pick it supersedes, also
+/// while nothing is listening. Called again, it does nothing.
+#[cfg(target_os = "macos")]
+pub fn follow_the_mac(data_dir: &Path) {
+    use std::ffi::c_void;
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+
+    #[repr(C)]
+    struct Address {
+        selector: u32,
+        scope: u32,
+        element: u32,
+    }
+    type Listener = extern "C" fn(u32, u32, *const Address, *mut c_void) -> i32;
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectAddPropertyListener(object: u32, address: *const Address, listener: Listener, client: *mut c_void) -> i32;
+    }
+    /// `kAudioObjectSystemObject`, `kAudioHardwarePropertyDefaultInputDevice`,
+    /// `kAudioObjectPropertyScopeGlobal`, `kAudioObjectPropertyElementMain`.
+    const SYSTEM: u32 = 1;
+    const DEFAULT_INPUT: Address =
+        Address { selector: u32::from_be_bytes(*b"dIn "), scope: u32::from_be_bytes(*b"glob"), element: 0 };
+
+    static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+    extern "C" fn changed(_: u32, _: u32, _: *const Address, _: *mut c_void) -> i32 {
+        let default_input = cpal::default_host().default_input_device().and_then(|d| uid(&d));
+        if let (Some(data_dir), Some(default_input)) = (DATA_DIR.get(), default_input) {
+            forget_older(data_dir, &default_input);
+        }
+        0
+    }
+
+    if DATA_DIR.set(data_dir.to_owned()).is_err() {
+        return;
+    }
+    // SAFETY: the address is a constant, the listener is a plain function that lives as long as the
+    // process, and it takes no client data. CoreAudio copies the address.
+    let status = unsafe { AudioObjectAddPropertyListener(SYSTEM, &DEFAULT_INPUT, changed, std::ptr::null_mut()) };
+    if status != 0 {
+        eprintln!("[richos-voice] the Mac's default input is not watched (OSStatus {status})");
+    }
+    // It may have changed since RichOS last ran.
+    changed(SYSTEM, 1, &DEFAULT_INPUT, std::ptr::null_mut());
 }
 
 /// Listen to the input with this id from the next time RichOS opens the microphone.
@@ -141,6 +197,13 @@ mod tests {
         keep(&dir, "desk-mic", "capture-card").unwrap();
         assert_eq!(choice(&dir).unwrap().standing("capture-card").as_deref(), Some("desk-mic"));
         assert_eq!(choice(&dir).unwrap().standing("headset"), None, "the Mac's newer setting wins");
+        // And it keeps winning when the Mac is set back to the input the pick once replaced.
+        forget_older(&dir, "capture-card");
+        assert!(choice(&dir).is_some(), "nothing newer was chosen yet");
+        forget_older(&dir, "headset");
+        forget_older(&dir, "capture-card");
+        assert_eq!(choice(&dir), None, "an older pick came back");
+        keep(&dir, "desk-mic", "capture-card").unwrap();
         keep(&dir, "capture-card", "capture-card").unwrap();
         assert_eq!(choice(&dir), None);
         keep(&dir, "capture-card", "capture-card").unwrap();

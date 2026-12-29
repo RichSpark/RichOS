@@ -4532,6 +4532,12 @@ fn main() {
                     // second program starting competes for the processor in the first fraction of a
                     // second (Sage's plan 2026-11-14, rule 3).
                     first_frame::after_page(app, move || dictation_app::boot(host));
+                    // Also while nothing listens: a microphone chosen in System Settings later on is
+                    // newer than the one picked in RichOS.
+                    let picks = attachments_home.clone();
+                    first_frame::after_page(app, move || {
+                        std::thread::spawn(move || richos_voice::microphone::follow_the_mac(&picks));
+                    });
                 }
 
                 // ================================================================

@@ -52,7 +52,7 @@ final class CoreAudioCapture {
     // The microphone: one engine per input device. Everything below is touched on `micQueue`
     // (start, device changes, stop), except the timeline, which the engine's tap block writes.
     private let micQueue = DispatchQueue(label: "com.richos.companion.mic")
-    private let microphone: (input: String, insteadOf: String)?
+    private var microphone: (input: String, insteadOf: String)?
     private var engine: AVAudioEngine?
     private var configObserver: NSObjectProtocol?
     private var defaultInputListener: AudioObjectPropertyListenerBlock?
@@ -440,11 +440,12 @@ final class CoreAudioCapture {
         return status == noErr && device != kAudioObjectUnknown ? device : nil
     }
 
-    /// The input to record now: the pick while the default is still the one it replaced and the
-    /// picked input is connected, otherwise the default.
+    /// The input to record now: the pick while its input is connected, otherwise the default. Once
+    /// the default has changed, that is the newer choice and the pick is over for this recording.
     private func inputDevice() -> AudioObjectID {
         let standard = Self.defaultInput()
-        guard let pick = microphone, Self.input(uid: pick.insteadOf) == standard else { return standard }
+        if let pick = microphone, Self.input(uid: pick.insteadOf) != standard { microphone = nil }
+        guard let pick = microphone else { return standard }
         return Self.input(uid: pick.input) ?? standard
     }
 
