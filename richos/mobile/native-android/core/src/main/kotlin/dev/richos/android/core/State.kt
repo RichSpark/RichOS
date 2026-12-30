@@ -78,6 +78,8 @@ data class Pairing(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val macAsks: Int = 0,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val nextAskAt: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val lastAskAt: Long? = null,
+    /** The chat named by the Mac, independent of notification taps on this phone. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val macThreadId: String? = null,
 )
 
 /** What the user owns on this phone and what survives a restart: `app.js`'s `model`, plus `theme` and `pairing`. */
@@ -289,6 +291,19 @@ data class AppState(
     @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
     val fileFetches: Map<String, FileFetch> = emptyMap(),
 ) {
+    val shareChats: List<ConversationThread>
+        get() = threads.filter { it.canReceiveShare && it.visible(System.currentTimeMillis()) &&
+            ("chats" !in capabilities || it.companyId != null) }
+
+    /** Only the sheet falls back to the pairing choice. Leave the open conversation and draft alone. */
+    val shareDestination: ConversationThread?
+        get() {
+            val chats = shareChats
+            return chats.firstOrNull { it.id == selectedThreadId }
+                ?: chats.firstOrNull { it.id == pairing.macThreadId }
+                ?: chats.firstOrNull()
+        }
+
     /**
      * What the gold circle in the composer shows: the microphone becomes the send arrow
      * "the moment there is a draft" (round-12 `comp-typing`). A draft of only whitespace

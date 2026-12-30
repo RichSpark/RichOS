@@ -25,6 +25,8 @@ data class ConversationThread(
     @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("later_until") val laterUntil: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("last_words") val lastWords: String? = null,
 ) {
+    val canReceiveShare get() = id.isNotBlank() && !id.startsWith("call:") && name.isNotBlank() &&
+        (!local || companyId != null)
     val name get() = if (titled) title else "New chat"
     val local get() = id.startsWith(LOCAL)
     fun visible(now: Long) = !archived && (laterUntil?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0) <= now

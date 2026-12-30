@@ -85,7 +85,7 @@ sealed interface UiEvent {
     data object AttachCardNotNow : UiEvent
     data object ShareSend : UiEvent
     data object ShareCancel : UiEvent
-    data object ShareOpenToPair : UiEvent
+    data object ShareOpenApp : UiEvent
 
     // --- settings, notifications, updates -----------------------------------------------------
     data object OpenSettings : UiEvent

@@ -59,6 +59,20 @@ class PhoneChatsTest {
         assertEquals("new_chat", request["kind"]?.jsonPrimitive?.content)
     }
 
+    @Test fun shareUsesTheNamedCompanyAndChatAfterSwitching() = runTest {
+        val core = DevRuntime.create().core
+        core.frame("hello", hello)
+        val chosen = core.dispatch(Action.SelectThread("thr_catalog")).shareDestination!!
+        core.dispatch(Action.SelectThread("thr_lease"))
+        core.dispatch(Action.Compose("Keep my draft"))
+        val state = core.dispatch(Action.Share("one", chosen.id, "shared", companyId = chosen.companyId))
+        assertEquals("thr_catalog", state.outbox.single().threadId)
+        assertEquals("Keep my draft", state.draft)
+        assertFailsWith<CoreError> {
+            core.dispatch(Action.Share("two", chosen.id, "wrong company", companyId = "elsewhere"))
+        }
+    }
+
     @Test fun everyListChangeIsIdempotent() = runTest {
         val dev = DevRuntime.create()
         val core = dev.core

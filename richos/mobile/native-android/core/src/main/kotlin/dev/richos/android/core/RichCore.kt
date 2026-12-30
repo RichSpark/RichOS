@@ -185,18 +185,20 @@ class RichCore private constructor(
         is Action.Share -> {
             mutex.withLock {
                 if (!session.paired) throw CoreError("Pair this phone with your Mac first")
+                // A notification may have moved the phone since the person saw the sheet.
+                val threadId = action.threadId
+                if (state.shareChats.none { it.id == threadId && it.companyId == action.companyId }) {
+                    throw CoreError("Choose a chat first.")
+                }
                 val text = action.text.trim()
                 if (action.files.isEmpty()) {
                     if (text.isEmpty()) throw CoreError("There is nothing to send")
-                    val threadId = session.selectedThreadId ?: throw CoreError("Choose a conversation before sending")
                     val sentAt = isoMillis(ports.clock.now())
                     enqueue(OutboxItem(clientId = action.clientId, threadId = threadId, kind = "text", text = text, queuedAt = sentAt,
                         wire = Wire.text(action.clientId, threadId, text, sentAt)))
                 } else {
                     checkAttachments(action.files)
-                    enqueue(enqueueAttachments(action.files, text).copy(clientId = action.clientId).let { item ->
-                        item.copy(wire = Wire.attachments(action.clientId, item.threadId, text, action.files, item.queuedAt))
-                    })
+                    enqueue(enqueueAttachments(action.files, text, threadId, action.clientId))
                 }
                 emit()
             }
@@ -486,6 +488,10 @@ class RichCore private constructor(
             val rows = if (keepReading) (held.filter { old -> h.messages.none { it.id == old.id } } + h.messages).sortedBy { it.cursor }
                 else bounded(h.messages)
             val modern = "chats" in h.capabilities
+            val named = h.threadId?.takeIf { id ->
+                (s.pairing.macThreadId == null || id != s.selectedThreadId) &&
+                    h.threads.any { it.id == id && it.canReceiveShare }
+            }
             val next = s.copy(
                 threads = if (modern) s.threads else h.threads.ifEmpty { s.threads } + s.threads.filter { it.local && h.threads.isNotEmpty() },
                 chats = s.chats.copy(enabled = true, companies = h.companies),
@@ -493,7 +499,8 @@ class RichCore private constructor(
                 capabilities = h.capabilities,
                 macBuild = h.build ?: s.macBuild,
                 attachmentLimits = if ("attachments" in h.capabilities) h.attachmentLimits ?: s.attachmentLimits else null,
-                pairing = h.challenge?.let { s.pairing.copy(challenge = it) } ?: s.pairing,
+                pairing = s.pairing.copy(challenge = h.challenge ?: s.pairing.challenge,
+                    macThreadId = named ?: s.pairing.macThreadId),
                 cache = if (thread == null) s.cache else s.cache + (thread to rows),
                 // The Mac holds older rows exactly when the oldest one it sent is not cursor 1.
                 olderAvailable = if (thread == null) s.olderAvailable else s.olderAvailable + (thread to ((rows.minOfOrNull { it.cursor } ?: 1L) > 1L)),
@@ -1171,9 +1178,12 @@ class RichCore private constructor(
         return if (tray != session.pendingAttachments) commit(session.copy(pendingAttachments = tray)) else emit()
     }
 
-    private fun enqueueAttachments(files: List<Attachment>, text: String): OutboxItem {
-        val threadId = session.selectedThreadId ?: throw CoreError("Choose a conversation before sending")
-        val clientId = ports.ids.next()
+    private fun enqueueAttachments(
+        files: List<Attachment>,
+        text: String,
+        threadId: String = session.selectedThreadId ?: throw CoreError("Choose a conversation before sending"),
+        clientId: String = ports.ids.next(),
+    ): OutboxItem {
         val sentAt = isoMillis(ports.clock.now())
         return OutboxItem(
             clientId = clientId, threadId = threadId, kind = "attachments", text = text, queuedAt = sentAt,
@@ -1297,6 +1307,7 @@ class RichCore private constructor(
                             caFingerprint = answer.caFingerprint,
                             words = words,
                             challenge = answer.challenge,
+                            macThreadId = answer.threadId,
                             macWaitBoundMs = MacWait.boundMs(answer.confirmWithinSeconds),
                         ),
                     ),
