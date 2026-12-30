@@ -111,6 +111,8 @@ internal fun Session.created(local: String, id: String, at: String): Session {
     val draft = chats.drafts[local]
     return copy(
         selectedThreadId = if (selectedThreadId == local) id else selectedThreadId,
+        keptRecordings = keptRecordings.map { if (it.threadId == local) it.copy(threadId = id) else it },
+        activeRecording = activeRecording?.let { if (it.threadId == local) it.copy(threadId = id) else it },
         threads = rows, chats = chats.copy(
             drafts = if (draft == null) chats.drafts else chats.drafts - local + (id to draft),
             destinations = chats.destinations + (local to id),

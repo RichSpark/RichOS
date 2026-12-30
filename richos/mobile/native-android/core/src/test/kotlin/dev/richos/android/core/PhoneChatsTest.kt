@@ -42,6 +42,35 @@ class PhoneChatsTest {
         assertEquals("second", dev.core.dispatch(Action.SelectThread(b.id)).draft)
     }
 
+    @Test fun recordingStaysWithItsChatAcrossThePenAndNotification() = runTest {
+        val dev = DevRuntime.create()
+        dev.execute(DevRequest.Fixture("offline"))
+        val core = dev.core
+        core.frame("hello", JsonObject(hello + ("capabilities" to JsonArray(listOf("chats", "voice", "text").map(::JsonPrimitive)))))
+        core.dispatch(Action.SelectThread("thr_catalog"))
+        core.dispatch(Action.MicrophonePermission(Microphone.GRANTED))
+        val now = dev.export().now
+        core.dispatch(Action.VoiceStartLocked("catalog", 360.0, now - 3000))
+        assertEquals(VoicePhase.LOCKED, core.state.voice?.phase)
+        core.dispatch(Action.NewChat("lumen"))
+        assertNull(core.state.voice)
+        assertTrue(core.state.keptRecordings.isEmpty())
+        core.dispatch(Action.SendKept("catalog"))
+        assertTrue(core.state.outbox.isEmpty())
+        val local = core.state.selectedThreadId!!
+        core.dispatch(Action.VoiceStartLocked("second", 360.0, now - 2000))
+        core.dispatch(Action.OpenedFromNotification("row", "thr_catalog"))
+        assertNull(core.state.voice)
+        assertEquals("catalog", core.state.keptRecordings.single().id)
+        core.dispatch(Action.SendKept("catalog"))
+        assertEquals("thr_catalog", core.state.outbox.single().threadId)
+        dev.execute(DevRequest.Restart)
+        dev.core.dispatch(Action.SelectThread(local))
+        assertEquals("second", dev.core.state.keptRecordings.single().id)
+        dev.core.dispatch(Action.ShowChats)
+        assertTrue(dev.core.state.threads.any { it.id == local })
+    }
+
     @Test fun companyMustBeChosenAndSurvivesOffline() = runTest {
         val dev = DevRuntime.create()
         dev.execute(DevRequest.Fixture("offline"))

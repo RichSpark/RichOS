@@ -114,7 +114,7 @@ class RichCore private constructor(
 
     private suspend fun dispatchReady(action: Action): AppState = when (action) {
         Action.PlayKept -> mutex.withLock {
-            val kept = session.keptRecordings.lastOrNull()
+            val kept = session.keptRecordings.lastOrNull { it.belongsTo(session.selectedThreadId) }
             if (!visible || voiceSession != null || kept == null) return@withLock emit()
             endReply()
             if (playingRecordingId == kept.id) {
@@ -285,9 +285,9 @@ class RichCore private constructor(
             flush()
         }
         Action.ShowChats -> mutex.withLock {
-            if (voiceSession != null) voiceLocked(Action.VoiceInterrupted(ports.clock.now()))
-            endReply()
-            val empty = session.selectedThreadId?.takeIf { state.newChat && session.draft.isEmpty() && session.pendingAttachments.isEmpty() }
+            leaveChat()
+            val empty = session.selectedThreadId?.takeIf { state.newChat && session.draft.isEmpty() &&
+                session.pendingAttachments.isEmpty() && session.keptRecordings.none { it.threadId == session.selectedThreadId } }
             val next = if (empty == null) session else session.openThread(null).copy(threads = session.threads.filterNot { it.id == empty })
             commit(next.copy(chats = next.chats.copy(list = true)))
         }
@@ -297,7 +297,7 @@ class RichCore private constructor(
             val company = if (action.companyId == null) companies.singleOrNull()
                 else companies.find { it.id == action.companyId } ?: throw CoreError("Choose a company first.")
             val chat = ConversationThread(LOCAL + ports.ids.next(), "New chat", false, company?.id, company?.name, isoMillis(ports.clock.now()))
-            endReply()
+            leaveChat()
             commit(session.openThread(chat.id).copy(threads = listOf(chat) + session.threads))
         }
         is Action.ChooseCompany -> mutex.withLock {
@@ -310,8 +310,7 @@ class RichCore private constructor(
         is Action.SeenReply -> seenReply(action)
         is Action.SelectThread -> mutex.withLock {
             if (session.threads.none { it.id == action.threadId }) throw CoreError("Unknown conversation")
-            if (voiceSession != null) voiceLocked(Action.VoiceInterrupted(ports.clock.now()))
-            endReply()
+            leaveChat()
             attachNotice = null
             focusMessageId = null
             commit(session.openThread(action.threadId))
@@ -878,6 +877,13 @@ class RichCore private constructor(
 
     /** Counts presses and stops, so audio that arrives for a press no longer wanted never plays. */
     private var replyAsk = 0
+
+    private suspend fun leaveChat() {
+        if (voiceSession != null) voiceLocked(Action.VoiceInterrupted(ports.clock.now()))
+        if (playingRecordingId != null || reply != null) ports.recorder.stopPlayback()
+        playingRecordingId = null
+        endReply()
+    }
 
     private fun endReply() {
         reply = null
@@ -1583,7 +1589,7 @@ class RichCore private constructor(
     private var microphoneCanAsk = false
 
     private fun voiceWorld() =
-        VoiceWorld(voiceSession, session.microphone, session.keptRecordings, toast, microphonePrompt, canRecord(), microphoneCard, microphoneCanAsk)
+        VoiceWorld(voiceSession, session.microphone, session.keptRecordings, toast, microphonePrompt, canRecord(), microphoneCard, microphoneCanAsk, session.selectedThreadId)
 
     private fun canRecord() = (!session.selectedThreadId.orEmpty().startsWith(LOCAL) || session.threads.find { it.id == session.selectedThreadId }?.companyId != null) && session.paired && "voice" in session.capabilities && !unsupported && !session.voicePaused
 
@@ -1672,7 +1678,10 @@ class RichCore private constructor(
             is Action.OpenedFromNotification -> {
                 focusMessageId = action.messageId
                 val thread = action.threadId?.takeIf { id -> session.threads.any { it.id == id } }
-                if (thread != null) commit(session.openThread(thread)) else emit()
+                if (thread != null) {
+                    if (thread != session.selectedThreadId) leaveChat()
+                    commit(session.openThread(thread))
+                } else emit()
             }
             is Action.ProvisionalReply -> {
                 val held = session.cache[action.threadId].orEmpty()
@@ -1746,7 +1755,7 @@ class RichCore private constructor(
                     ports.recorder.stopPlayback()
                     playingRecordingId = null
                     endReply()
-                    val journal = session.copy(activeRecording = KeptRecording(effect.id, 0, reason = KeptReason.INTERRUPTED, recordedAt = ports.clock.now()))
+                    val journal = session.copy(activeRecording = KeptRecording(effect.id, 0, reason = KeptReason.INTERRUPTED, recordedAt = ports.clock.now(), threadId = session.selectedThreadId))
                     ports.session.write(journal)
                     session = journal
                     if (!visible) {
@@ -1813,7 +1822,7 @@ class RichCore private constructor(
             microphonePrompt = microphonePrompt,
             microphoneCard = microphoneCard && session.microphone == Microphone.DENIED,
             microphoneCanAsk = microphoneCanAsk && session.microphone == Microphone.DENIED,
-            keptRecordings = session.keptRecordings,
+            keptRecordings = session.keptRecordings.filter { it.belongsTo(session.selectedThreadId) },
             toast = toast,
             canRecord = canRecord(),
             notifications = session.notifications,
