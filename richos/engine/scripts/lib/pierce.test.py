@@ -1260,6 +1260,24 @@ print(json.dumps({"structured_output": {
         captured = json.loads((self.root / "captured.json").read_text())
         self.assertEqual(captured["argv"][0], env["RICHOS_CLAUDE_BIN"])
 
+    def test_inspection_uses_selected_credits_while_parent_still_on_plan(self):
+        env = self.fake_provider({"verdict": "PASS", "report": "PASS"})
+        state = self.root / "engine-state"
+        state.mkdir(exist_ok=True)
+        (state / "claude-quota.json").write_text(json.dumps({"apiCredits": {
+            "selected": "1", "connections": {"1": {"enabled": True, "route": "api-test"}}}}))
+        app = self.root / "app"
+        app.write_text("#!/bin/sh\n"
+                       'test "$1" = --claude-credit-review && test "$RICHOS_CLAUDE_ACCOUNT" = api-test || exit 2\n'
+                       'echo private >&2\nexit 7\n')
+        app.chmod(0o700)
+        env.update(RICHOS_APP_STATE=str(state), RICHOS_RESOURCE_READER=str(app),
+                   RICHOS_CLAUDE_ACCOUNT="1", RICHOS_CLAUDE_BIN=str(self.root / "bin/claude"))
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(P.ReviewError, "exit 7.*no verdict"):
+                P.run_review(dict(project_dir=str(self.project), read_roots=[]), "Inspect")
+            self.assertEqual(os.environ["RICHOS_CLAUDE_ACCOUNT"], "1")
+
     def test_credit_review_runs_through_app_and_keeps_json_error_status(self):
         env = self.fake_provider({"verdict": "PASS", "report": "PASS"})
         app = self.root / "app"

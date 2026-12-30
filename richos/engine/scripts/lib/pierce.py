@@ -861,10 +861,17 @@ def run_review(request, profile, model="opus", effort=None, output_format="json"
         raise ValueError("Claude Code executable was not found on PATH")
     command = claude_command(cli, profile, request["read_roots"], model, effort, output_format,
         classification_schema(quiet_recovery(request)) if request.get("recovery_assignment_context") else SCHEMA)
-    if os.environ.get("RICHOS_APP_STATE"):
-        import quota_watch
-        command = quota_watch.review_command(command, os.environ.get("RICHOS_CLAUDE_ACCOUNT"))
     env = dict(os.environ)
+    if state := env.get("RICHOS_APP_STATE"):
+        import quota_watch
+        account = env.get("RICHOS_CLAUDE_ACCOUNT")
+        # An inspection starts a new provider even if a busy lease cannot move yet.
+        if not quota_watch.credit_account(account):
+            gate = quota_watch.gate_admission(state, time.time(), account, new_review=True)
+            selected = (gate["account"] or {}).get("id")
+            if quota_watch.credit_account(selected):
+                env["RICHOS_CLAUDE_ACCOUNT"] = account = selected
+        command = quota_watch.review_command(command, account)
     env.pop("CLAUDECODE", None)
     env["CLAUDE_CODE_SAFE_MODE"] = "1"
     began = time.monotonic()
@@ -894,7 +901,7 @@ def run_review(request, profile, model="opus", effort=None, output_format="json"
             # Keep the status and metrics. Never repeat raw provider text on credits.
             status = response.get("api_error_status")
             detail = f"API status {status}" if isinstance(status, int) else ""
-            if not detail and not os.environ.get("RICHOS_CLAUDE_ACCOUNT", "").startswith("api-"):
+            if not detail and not env.get("RICHOS_CLAUDE_ACCOUNT", "").startswith("api-"):
                 detail = (err.strip() or str(response.get("result") or ""))[-2000:]
             raise ReviewError(f"Claude Code inspection failed (exit {process.returncode}): "
                               f"{detail or 'no verdict'}", metrics)

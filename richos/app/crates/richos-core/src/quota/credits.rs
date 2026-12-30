@@ -208,29 +208,38 @@ impl Store {
     }
 }
 
-/// Only the signed app reads Keychain. Neither the engine nor the hook receives
-/// a credential or an open pipe. Refuse a stale selection even if the key still
-/// exists during replacement or a switch back to a plan.
+/// Only a still-selected credit route may read or use its key. A busy Stu
+/// keeps his lease until his workers finish, but Pierce can already inspect
+/// the next dispatch on the plan that came back.
 #[cfg(unix)]
-fn selected_review(state: &Path, route: &str) -> io::Result<()> {
+fn review_needs_key(state: &Path, route: &str, command: &mut Command) -> io::Result<bool> {
     let view: View = super::gate::read_json(&state.join("claude-quota.json"))?;
-    let saved: BTreeMap<String, Connection> = super::gate::read_json(
-        &state
-            .parent()
-            .ok_or(io::ErrorKind::InvalidInput)?
-            .join(FILE),
-    )?;
+    let dir = state.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let saved: BTreeMap<String, Connection> = super::gate::read_json(&dir.join(FILE))?;
     let now = crate::util::now_millis();
+    let credits = view.api_credits;
+    let changed = || io::Error::other("Claude billing changed");
     let matches = |c: &Connection| c.route == route && c.available(now);
-    if is_api(route)
-        && view.api_credits.selected.as_ref().is_some_and(|plan| {
-            view.api_credits.connections.get(plan).is_some_and(matches)
-                && saved.get(plan).is_some_and(matches)
-        })
-    {
-        Ok(())
-    } else {
-        Err(io::Error::other("Claude billing changed"))
+    let (owner, _) = credits.connections.iter().find(|(id, c)| {
+        is_api(route) && matches(c) && saved.get(*id).is_some_and(matches)
+    }).ok_or_else(changed)?;
+    match &credits.selected {
+        Some(id) if id == owner => Ok(true),
+        None if !credits.plans_out && command.get_args().next() == Some("--print".as_ref()) => {
+            let plan = crate::claude_accounts::Accounts::open(dir)?.in_use();
+            command.env(super::gate::ACCOUNT_ENV, &plan.id);
+            if let Some(folder) = plan.folder {
+                command.env("CLAUDE_CONFIG_DIR", folder);
+            } else if std::env::var_os("RICHOS_CLAUDE_ACCOUNT_DIR").is_some() {
+                // Returning from an added account to the machine's original folder.
+                command.env_remove("CLAUDE_CONFIG_DIR");
+                if let Some(folder) = std::env::var_os("RICHOS_CLAUDE_HOME") {
+                    command.env("CLAUDE_CONFIG_DIR", folder);
+                }
+            }
+            Ok(false)
+        }
+        _ => Err(changed()),
     }
 }
 
@@ -296,7 +305,6 @@ pub fn run_credit_review() -> io::Result<()> {
     {
         return Err(invalid());
     }
-    selected_review(&state, &route)?;
     let verified = crate::setup::verify_claude_signature(Path::new(&cli));
     if !verified.trusted {
         return Err(invalid());
@@ -305,12 +313,14 @@ pub fn run_credit_review() -> io::Result<()> {
     command.args(args);
     review_environment(&mut command, |name| std::env::var_os(name));
     command.env(super::gate::ACCOUNT_ENV, &route);
-    let key = vault::get(dir, &route)
-        .ok()
-        .filter(|k| valid(k))
-        .ok_or_else(invalid)?;
-    selected_review(&state, &route)?;
-    configure_api(&mut command, &key)?;
+    if review_needs_key(&state, &route, &mut command)? {
+        let key = vault::get(dir, &route);
+        // A Keychain prompt can outlast the switch back to a plan.
+        if review_needs_key(&state, &route, &mut command)? {
+            let key = key.ok().filter(|k| valid(k)).ok_or_else(invalid)?;
+            configure_api(&mut command, &key)?;
+        }
+    }
     Err(command.exec())
 }
 
@@ -791,6 +801,44 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn api_credits_review_of_a_running_dispatch_follows_the_returning_plan() {
+        let root = Scratch::new();
+        let s = Service::open(root.path()).unwrap();
+        let state = root.path().join("engine-state");
+        let route = fixture(&s, "1");
+        let file = root.path().join(FILE);
+        atomic_write(&file, &*s.credits.connections.lock().unwrap()).unwrap();
+        let now = now_millis();
+        let five = |used| vec![Window {
+            id: "five_hour".into(), label: "Five".into(), used_percent: used,
+            resets_at: Some(now + 3_600_000), duration_ms: 18_000_000,
+        }];
+        let mut review = Command::new("claude");
+        review.arg("--print").env(gate::ACCOUNT_ENV, &route);
+        assert_eq!(s.before_turn("1", Some((five(100.), now))), route);
+        assert!(review_needs_key(&state, &route, &mut review).unwrap());
+
+        assert_eq!(s.before_turn("1", Some((five(1.), now + 1))), "1");
+        assert!(gate::decide(&state, Some(&route), now + 2).0.allows_work());
+        assert!(!review_needs_key(&state, &route, &mut review).unwrap());
+        let account = std::ffi::OsStr::new(gate::ACCOUNT_ENV);
+        assert!(review.get_envs().any(|(k, v)| k == account && v == Some("1".as_ref())));
+
+        let work = s.accounts.add("Work").unwrap();
+        s.sign_in_known(&work.id, &crate::provider_auth::AuthState::Connected);
+        s.accounts.use_first(&work.id).unwrap();
+        assert_eq!(s.before_turn(&work.id, Some((five(1.), now + 3))), work.id);
+        assert!(!review_needs_key(&state, &route, &mut review).unwrap());
+        let env = review.get_envs().collect::<BTreeMap<_, _>>();
+        assert_eq!(env[account], Some(work.id.as_ref()));
+        assert_eq!(env[std::ffi::OsStr::new("CLAUDE_CONFIG_DIR")], work.folder.as_deref().map(Path::as_os_str));
+        assert!(review_needs_key(&state, &route, Command::new("claude").arg("-p")).is_err());
+        atomic_write(&file, &json!({})).unwrap();
+        assert!(review_needs_key(&state, &route, &mut review).is_err());
+    }
+
     #[test]
     fn api_credits_plan_first_gate_reset_and_probe_isolation() {
         let root = Scratch::new();
@@ -820,10 +868,12 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
         {
             let file = root.path().join(FILE);
             atomic_write(&file, &*s.credits.connections.lock().unwrap()).unwrap();
-            selected_review(&state, &key).unwrap();
-            assert!(selected_review(&state, "api-other").is_err());
+            let mut review = Command::new("claude");
+            review.arg("--print");
+            assert!(review_needs_key(&state, &key, &mut review).unwrap());
+            assert!(review_needs_key(&state, "api-other", &mut review).is_err());
             atomic_write(&file, &json!({})).unwrap();
-            assert!(selected_review(&state, &key).is_err());
+            assert!(review_needs_key(&state, &key, &mut review).is_err());
             assert_eq!(gate::decide(root.path(), Some(&key), now).0, super::super::Admission::Ready);
         }
         assert!(!gate::decide(&state, Some("1"), now + 2).0.allows_work());

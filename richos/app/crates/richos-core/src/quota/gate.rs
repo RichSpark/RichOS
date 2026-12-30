@@ -37,11 +37,12 @@ pub(super) fn admission(state: &Path, now: u64) -> Admission {
 /// reading only when there is no row for it (one account, or `None`). With the admission comes
 /// what a release inside the twenty-minute window is judged on (`stagger::Release`).
 pub(super) fn decide(state: &Path, account: Option<&str>, now: u64) -> (Admission, Option<super::stagger::Release>) {
-    decide_call(state, account, false, now)
+    decide_call(state, account, Call::Reading, now)
 }
 
-/// [`decide`] for one tool call; `helper` when a running helper makes it (the payload's
-/// `agent_id`).
+enum Call { Reading, Dispatch, Helper }
+
+/// [`decide`] for one tool call or a reading of the named plan.
 ///
 /// **A helper running on an account being left carries on**, at a weekly switch and at a
 /// five-hour one alike (the CEO's §153, 2026-10-31: "why would I want there to be any difference
@@ -56,11 +57,11 @@ pub(super) fn decide(state: &Path, account: Option<&str>, now: u64) -> (Admissio
 /// rv-20261031T211217Z-4e33879e-8378: a helper building for minutes spends nothing, its account's
 /// weekly speed reads 0, the point rises back over the reading and `leaving` clears while it and
 /// Stu are still there); or its row used up (`exhaustedUntil`, which the weekly point and, with
-/// the setting on Switch, the five-hour line set); or `leaving`. A new agent's dispatch is not a helper's call and is still held there, so no
-/// new work starts on the account being left. With no account to move to (one account, every
+/// the setting on Switch, the five-hour line set); or `leaving`. For plan-to-plan moves, new dispatches are held on the
+/// account being left. Selected API credits admit them during the move. With no account to move to (one account, every
 /// account used up, or the setting on Pause, where the five-hour line pauses the team and moves
 /// nobody) there is no switch, and the hold holds the helper as before.
-fn decide_call(state: &Path, account: Option<&str>, helper: bool, now: u64) -> (Admission, Option<super::stagger::Release>) {
+fn decide_call(state: &Path, account: Option<&str>, call: Call, now: u64) -> (Admission, Option<super::stagger::Release>) {
     // An API lease has no subscription windows, even if publication failed.
     if account.is_some_and(super::credits::is_api) {
         return (Admission::Ready, None);
@@ -68,12 +69,12 @@ fn decide_call(state: &Path, account: Option<&str>, helper: bool, now: u64) -> (
     let Ok(view) = read_json::<View>(&state.join("claude-quota.json")) else {
         return (Admission::Unknown, None);
     };
-    // New work follows the selected route. Helpers on the old lease must
-    // drain before Stu rotates. An explicit plan dispatch keeps its own hold.
-    if (account.is_none() || helper) && view.api_credits.selected.is_some() {
+    // A busy lease can still name the depleted plan. Admit its dispatches
+    // and helpers on the team's selection. A reading of that plan stays held.
+    if view.api_credits.selected.is_some() && (account.is_none() || !matches!(call, Call::Reading)) {
         return (Admission::Ready, None);
     }
-    let carries_on = helper && view.accounts.len() > 1 && account.is_some_and(|id|
+    let carries_on = matches!(call, Call::Helper) && view.accounts.len() > 1 && account.is_some_and(|id|
         view.moving.as_ref().is_some_and(|m| m.from == id)
             || view.leaving.iter().any(|left| left == id)
             || view.accounts.iter().any(|a| a.id == id && a.exhausted_until.is_some_and(|t| t > now)));
@@ -337,7 +338,8 @@ fn wait(
             return Err(work_ended(scope));
         }
         let now = crate::util::now_millis();
-        let (admission, release) = decide_call(state, Some(account), worker, now);
+        let call = if worker { Call::Helper } else { Call::Dispatch };
+        let (admission, release) = decide_call(state, Some(account), call, now);
         if admission.allows_work() {
             if let Some(guard) = observation.take() { guard.release(); }
             return Ok(());
@@ -1319,6 +1321,19 @@ mod tests {
         let said = dispatch_held(&state, "1", &view.admission, crate::util::now_millis());
         assert!(said.contains("Usage is unknown for Work."), "{said}");
         assert!(!said.contains("Every signed-in"), "{said}");
+    }
+
+    #[test]
+    fn api_credits_admit_dispatch_while_stu_still_runs_on_the_held_plan() {
+        let (_root, service, state, scope) = setup();
+        atomic_write(&scope, &json!({"version":1,"actions_allowed":true})).unwrap();
+        super::super::credits::fixture(&service, "1");
+        publish(&service, 3_600_000);
+        let dispatch = json!({"tool_name":"Agent","session_id":"stu","tool_use_id":"new"});
+        assert!(!decide(&state, Some("1"), crate::util::now_millis()).0.allows_work());
+        gate(&dispatch, &state, &scope, "1", Duration::ZERO, Duration::ZERO).unwrap();
+        service.credit_preferences(Some(true), None).unwrap();
+        assert!(gate(&dispatch, &state, &scope, "1", Duration::ZERO, Duration::ZERO).is_err());
     }
 
     #[test]
