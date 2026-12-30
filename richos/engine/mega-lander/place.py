@@ -51,7 +51,8 @@ def stamp(app, root, request):
                for _, r in app.receipts(root))
     if used >= job["limit"]:
         raise ValueError("RichPlace production allowance reached. Return checked work and report the gap.")
-    return {"revision": job["revision"], "candidate": job.get("candidate", {}).get("key")}
+    return {"revision": job["revision"], "candidate": job.get("candidate", {}).get("key"),
+            "design": job.get("design", {}).get("key")}
 
 
 def contribution(app, root, obligation, job, identity, actor=None, reviewing=False):
@@ -68,7 +69,8 @@ def contribution(app, root, obligation, job, identity, actor=None, reviewing=Fal
         raise ValueError("need a complete observed answer from this assignment and revision")
     if actor and who != actor:
         raise ValueError("expected a contribution from " + actor)
-    if reviewing and stamp.get("candidate") != job["candidate"]["key"]:
+    stage = "design" if reviewing == "design" else "candidate"
+    if reviewing and stamp.get(stage) != job[stage]["key"]:
         raise ValueError("the reviewer must see the current files")
     value = json.loads(answer["message"])
     if not isinstance(value, dict):
@@ -301,8 +303,8 @@ def check_objections(app, root, obligation, candidate, resolved=None):
     # A hand-picked list of positive receipts cannot erase an observed failure.
     # The same check runs at completion in case a late objection arrived.
     for _, record in app.receipts(root):
-        reviewed = (record.get("place") or {}).get("candidate")
-        if record["request"]["obligation_id"] != obligation or not reviewed:
+        stamp = record.get("place") or {}
+        if record["request"]["obligation_id"] != obligation or not stamp:
             continue
         answer = record.get("consult_answer") or {}
         if not answer.get("answered") or answer.get("truncated"):
@@ -311,7 +313,8 @@ def check_objections(app, root, obligation, candidate, resolved=None):
             review = json.loads(answer["message"])
         except ValueError:
             continue  # ordinary consultations can be prose
-        if (isinstance(review, dict) and review.get("key") == reviewed and
+        reviewed = review.get("key") if isinstance(review, dict) else None
+        if (reviewed and reviewed in (stamp.get("candidate"), stamp.get("design")) and
                 (review.get("pass") is False or review.get("private") is False)):
             if reviewed == candidate["key"]:
                 raise ValueError("open RichPlace objection " + record["id"] +
@@ -335,18 +338,21 @@ def check_playback(app, candidate, playback):
 
 
 def accept(app, root, obligation, job, args):
-    candidate = job.get("candidate")
-    if not candidate or job["mode"] == "preview" or candidate["mode"] != job["mode"]:
+    partial = args.get("mode") == "design" and job["mode"] == "film"
+    stage = "design" if partial else "candidate"
+    candidate = job.get(stage)
+    mode = "design" if partial else job["mode"]
+    if not candidate or mode == "preview" or candidate["mode"] != mode:
         raise ValueError("a preview cannot close the project")
     verify(candidate)
     decider = job["editor"] if job["size"] == "edit" else "placewynn"
     required = {job["editor"]} if job["size"] == "edit" else {"placeruth", "placezane", "placewynn"}
-    if job["mode"] == "film":
+    if mode == "film":
         required.update(("placeeve", "placerhys"))
     reports = {}
     decision = {}
     for identity in args.get("reviews", []):
-        who, review = contribution(app, root, obligation, job, identity, reviewing=True)
+        who, review = contribution(app, root, obligation, job, identity, reviewing=stage)
         if who in reports or who not in required or review.get("key") != candidate["key"]:
             raise ValueError("supply one current report per required reviewer")
         app.text(review, "evidence", 8000)
@@ -356,7 +362,7 @@ def accept(app, root, obligation, job, args):
             decision = review
         elif review.get("pass") is not True and review.get("observed") is not True:
             raise ValueError("return the independent observations or repair the named issue")
-        if who == "placerhys" and job["mode"] == "film":
+        if who == "placerhys" and mode == "film":
             check_playback(app, candidate, review.get("playback"))
         if who in ("placezane", job["editor"]) and review.get("private") is not True:
             raise ValueError("privacy inspection missing")
@@ -371,9 +377,10 @@ def accept(app, root, obligation, job, args):
             raise ValueError("Wynn must consider the exact current independent reports")
     resolved = decision.get("resolved", {})
     check_objections(app, root, obligation, candidate, resolved)
-    job["checked"] = dict(candidate, reviews=reports, resolved=resolved)
+    destination = "checked_design" if partial else "checked"
+    job[destination] = dict(candidate, reviews=reports, resolved=resolved)
     checkpoint(app, root, obligation, job)
-    return job["checked"]
+    return job[destination]
 
 
 def check_completion(app, scope, root, obligation, answer):
@@ -471,6 +478,7 @@ def produce(app, scope, obligation, job, inputs):
                     outputs = media.render(build, dict(inputs, original=photo), active)
                 active()
                 candidate = {"key": key, "revision": revision, "mode": inputs["mode"],
+                             "conversation": [scope["binding"]["entity_id"], scope["binding"]["thread_id"]],
                              "source": str(target / "Source.json"),
                              "deliver": [str(target / name) for name in outputs],
                              "files": {str(target / p.name): fingerprint(p) for p in build.iterdir()}}

@@ -210,6 +210,21 @@ class DesktopWork(unittest.TestCase):
             self.app.save(root/(identity+".json"), dict(schema=1, id=identity, status="run-ended",
                 request=request, consult_answer=answer, place=dict(revision=1, candidate=key)))
             return identity
+        job["design"] = dict(candidate, key="design-only",mode="design",deliver=["Plan.txt"])
+        def design_report(who, **fields):
+            identity = report(who,"design", key="design-only", **fields)
+            path = root/(identity+".json")
+            record = self.app.bounded(path)
+            record["place"]["design"] = "design-only"
+            self.app.save(path, record)
+            return identity
+        others = [design_report(who) for who in ("placeruth", "placezane")]
+        lead = design_report("placewynn", considered=others)
+        partial = place.accept(host, root, obligation, job, dict(mode="design", reviews=others+[lead]))
+        self.assertEqual(partial["deliver"], ["Plan.txt"])
+        self.assertNotIn("checked", job)
+        with self.assertRaisesRegex(ValueError, "provisional"):
+            place.check_completion(host, self.scope, root, obligation, "Plan.txt")
         required = [report(who) for who in ("placeeve","placezane")]
         required.append(report("placeruth", **{"pass":None, "observed":True, "evidence":"I prefer amber."}))
         def accept(playback, **decision):
