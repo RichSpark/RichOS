@@ -715,7 +715,9 @@ int main(void) { @autoreleasepool {
         @[brave,en,@"Recipes - Brave (Private)",@"You're Private",@"",@1],
         @[brave,en,[odd stringByAppendingString:@" - Brave"],@"Brave Wallet",@"",@0],
         @[firefox,en,@"Recipes \u2014 Private Browsing",@"",@"Recipes",@1],
-        @[firefox,en,@"Mozilla Firefox \u2014 Private Browsing",@"",@"",@1],
+        // Without a page to compare it with, its title proves nothing.
+        @[firefox,en,@"Mozilla Firefox \u2014 Private Browsing",@"",@"",@0],
+        @[firefox,en,@"Tips \u2014 Private Browsing",@"",@"",@0],
         @[firefox,en,odd,@"",odd,@0],
         @[firefox,en,odd,@"",@"",@0],
         @[firefox,en,@"Tips \u2014 Private Browsing",@"",@"Tips \u2014 Private Browsing",@0],
@@ -739,6 +741,14 @@ int main(void) { @autoreleasepool {
         BOOL offered=((BOOL (*)(id,SEL,id,id))[c methodForSelector:name])(c,name,win,running);
         check(offered==[one[5] boolValue],[NSString stringWithFormat:@"%@ \"%@\" is %@",one[0][1],one[2],offered ? @"offered to a private job" : @"kept from a private job"]);
     }
+    // The one the job has just opened there is its own all the same.
+    c=visit(firefox[0],firefox[1],@[]);
+    Node *commands=[[[theApp.a[@"AXMenuBar"] a][@"AXChildren"] firstObject] a][@"AXChildren"][0];
+    commands.a[@"AXChildren"]=@[[commands.a[@"AXChildren"] firstObject],node(@"AXMenuItem",W,@{@"AXTitle":@"New Private Window",@"AXMenuItemCmdChar":@"P",
+        @"AXMenuItemCmdModifiers":@1,@"opens":@"Mozilla Firefox \u2014 Private Browsing"},nil)];
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"Firefox"});
+    view=seen(go(c,@{@"action":@"new_private_window",@"frame":[c valueForKey:@"_frame"]}));
+    check([view[@"private_window"] boolValue] && [view[@"image"] boolValue],@"a private window the job opened in Firefox is its own");
     running=nil;
 
     // A private job hears of no ordinary window, neither at the start nor later. One the

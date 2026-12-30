@@ -594,8 +594,9 @@ static double settle=14;
 // Chrome     "Recipes - Google Chrome (Incognito)", in German "(anonym)" beside a button "Inkognito"
 // Edge       "Recipes - Microsoft Edge (InPrivate)"    Brave "Recipes - Brave (Private)"
 // Firefox    "Recipes — Private Browsing"
-// An ordinary Safari or Firefox window has nothing but the page's title.
-- (BOOL)showsPrivate:(id)window of:(NSRunningApplication *)app {
+// An ordinary Safari or Firefox window has nothing but the page's title, so without a page
+// to compare it with a title proves nothing, except in a window the job has JUST opened.
+- (BOOL)showsPrivate:(id)window of:(NSRunningApplication *)app just:(BOOL)just {
     NSString *title=attr(window,kAXTitleAttribute);
     if (![title isKindOfClass:NSString.class]) return NO;
     NSArray *words=[self privateWords:app];
@@ -606,6 +607,9 @@ static double settle=14;
     BOOL (^bracket)(NSString *)=^BOOL(NSString *text) { return [text hasSuffix:@")"] || [text hasSuffix:@"\uff09"]; };
     if (!says(title) && !bracket(title)) return NO;
     BOOL safari=[app.bundleIdentifier isEqual:@"com.apple.Safari"];
+    // These always end the title with their own name.
+    BOOL named=[@[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac"] containsObject:app.bundleIdentifier];
+    if (just && !safari && !named) return says(title);
     __block BOOL bar=NO;
     __block NSString *page=@"";
     walk(window,^BOOL(id item, NSString *role) {
@@ -626,9 +630,8 @@ static double settle=14;
         return NO;
     });
     if (safari) return bar;
-    // The browser's own part comes last. Where the page cannot be read, that is what follows the last dash.
-    NSRange dash=[title rangeOfString:[app.bundleIdentifier isEqual:@"org.mozilla.firefox"] ? @" \u2014 " : @" - " options:NSBackwardsSearch];
-    NSString *own=page.length ? [title substringFromIndex:page.length] : dash.length ? [title substringFromIndex:NSMaxRange(dash)] : @"";
+    NSRange dash=[title rangeOfString:@" - " options:NSBackwardsSearch];
+    NSString *own=page.length ? [title substringFromIndex:page.length] : named && dash.length ? [title substringFromIndex:NSMaxRange(dash)] : @"";
     return says(own) || (bracket(own) && bar);
 }
 - (NSArray<NSString *> *)privateWords:(NSRunningApplication *)app {
@@ -654,7 +657,7 @@ static double settle=14;
 // Whether the job hears of WINDOW. One that works in private hears of private windows
 // only, and of an ordinary one it was in for the person before that.
 - (BOOL)offers:(id)window of:(NSRunningApplication *)app {
-    return ![self isPrivate:app] || [_private containsObject:window] || [_chosen containsObject:window] || [self showsPrivate:window of:app];
+    return ![self isPrivate:app] || [_private containsObject:window] || [_chosen containsObject:window] || [self showsPrivate:window of:app just:NO];
 }
 
 // Only for the window in front of an app. A new one belongs to the job when it
@@ -664,7 +667,7 @@ static double settle=14;
     if ([_ours containsObject:window] || [_chosen containsObject:window]) return YES;
     CGWindowID number=[self numberOf:window in:app];
     if (!number || [before containsObject:@(number)] || NSProcessInfo.processInfo.systemUptime-_acted>10) return NO;
-    if ([self isPrivate:app] && ![self showsPrivate:window of:app]) return NO;
+    if ([self isPrivate:app] && ![self showsPrivate:window of:app just:YES]) return NO;
     [_ours addObject:window];
     if ([self isPrivate:app]) [_private addObject:window];
     return YES;
