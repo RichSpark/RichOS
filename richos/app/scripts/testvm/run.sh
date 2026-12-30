@@ -113,8 +113,14 @@ if [ -n "$API_SOURCE" ]; then
   [ -z "$(ls -A "$FIXTURE_HOME")" ] || die "API walks require an empty fixture"
   case "$API_SOURCE" in
     probe) ;;
+    pipe)
+      # Preserve the caller's anonymous pipe for provisioning only. Boot SSH
+      # must see EOF. The caller waits for api-credits.py before writing.
+      [ -p /dev/stdin ] || die "API pipe mode requires a pipe"
+      exec 9<&0 </dev/null
+      ;;
     /*) [ -f "$API_SOURCE" ] && [ -x "$API_SOURCE" ] || die "missing API supplier" ;;
-    *) die "expected probe or an absolute supplier path" ;;
+    *) die "expected probe, pipe or an absolute supplier path" ;;
   esac
 else
 HOST_LOGIN_REFUSAL="$("$HERE/claude-login.sh" host-check 2>&1 >/dev/null)" \
@@ -410,7 +416,12 @@ fi
 # account the app has already left for being nearly used up.
 if [ -n "$API_SOURCE" ]; then
   [ "$CREATED_CLONE" = 1 ] && [ "$KEYCHAIN_RC" = 0 ] || die "API walk requires a fresh clone and unlocked guest keychain"
-  python3 -B "$HERE/api-credits.py" "$VM" "$GUEST_HOME" "$APP" "$API_SOURCE" || die "guest API setup failed"
+  if [ "$API_SOURCE" = pipe ]; then
+    python3 -B "$HERE/api-credits.py" "$VM" "$GUEST_HOME" "$APP" pipe <&9 9<&- || die "guest API setup failed"
+    exec 9<&-
+  else
+    python3 -B "$HERE/api-credits.py" "$VM" "$GUEST_HOME" "$APP" "$API_SOURCE" || die "guest API setup failed"
+  fi
   CLAUDE_LOGIN_LINE="claude login: API only, no subscription pushed"
 elif [ "$NEWUSER" -eq 1 ]; then
   # A new user is signed out until they sign in; the walk signs in when it means to.

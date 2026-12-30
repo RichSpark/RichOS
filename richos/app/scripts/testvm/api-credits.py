@@ -36,6 +36,16 @@ def provision(vm, home, app, source):
         check=True, timeout=45)
     if source == 'probe':
         key = b'sk-ant-' + b'invalid-walk-probe-' + uuid.uuid4().hex.encode()
+    elif source == 'pipe':
+        import select
+        import stat
+        import os
+        if not stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode):
+            raise SystemExit('Expected pipe input')
+        print('Ready for the API connection over stdin: ' + vm, flush=True)
+        if not select.select([sys.stdin], [], [], 600)[0]:
+            raise SystemExit('API connection timed out')
+        key = sys.stdin.buffer.read(513)
     elif Path(source).is_absolute():
         print('Requesting the guest API connection now. Check for a macOS consent prompt.', flush=True)
         key = subprocess.run([source], check=True, stdin=subprocess.DEVNULL,

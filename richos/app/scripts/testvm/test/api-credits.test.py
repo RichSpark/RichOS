@@ -38,6 +38,23 @@ class Provision(unittest.TestCase):
             self.assertNotIn(fake.hex(), str(call.args))
 
     @patch.object(subprocess, 'run')
+    def test_single_use_pipe(self, run):
+        import os
+        import sys
+        from contextlib import redirect_stdout
+        from io import StringIO
+        fake = b'sk-ant-' + b'x' * 33
+        read, write = os.pipe()
+        with os.fdopen(write, 'wb') as dest:
+            dest.write(fake)
+        with os.fdopen(read) as source, patch.object(sys, 'stdin', source), redirect_stdout(StringIO()) as output:
+            api.provision(vm, root + 'home', root + 'RichOS.app', 'pipe')
+        self.assertEqual(output.getvalue().strip(), 'Ready for the API connection over stdin: ' + vm)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args.kwargs['input'], fake)
+        self.assertNotIn(fake.decode(), str(run.call_args.args))
+
+    @patch.object(subprocess, 'run')
     def test_refuse_wrong_destination_or_invalid_input(self, run):
         with self.assertRaises(SystemExit):
             api.provision('base', root + 'home', root + 'RichOS.app', 'probe')

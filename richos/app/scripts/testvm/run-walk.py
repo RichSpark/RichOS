@@ -109,7 +109,7 @@ def main():
                         "speaker: nothing reaches this Mac's microphone or speakers")
     p.add_argument('--no-audio',action='store_true',
                    help='accepted so older command lines parse: no host passthrough is the default')
-    p.add_argument('--api-only',metavar='SOURCE',help='skip both plan logins. Use probe for a deliberately invalid key or an absolute path to an approved key supplier (stdout pipe only)')
+    p.add_argument('--api-only',metavar='SOURCE',help='skip both plan logins. Use probe for a deliberately invalid key, pipe for a single credential over stdin at the ready signal or an absolute path to an approved key supplier (stdout pipe only)')
     p.add_argument('--new-user',action='store_true',
                    help='launch the app as a new user does: HOME only, no harness claude path, login or engine '
                         '(run.sh --new-user; new-user-walk.py)')
