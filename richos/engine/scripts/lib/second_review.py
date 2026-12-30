@@ -850,6 +850,15 @@ def admit(wait_seconds, say):
         time.sleep(min(ADMISSION_SAMPLE_SECONDS, max(0.0, deadline - time.monotonic())))
 
 
+def review_admission(accounts):
+    import quota_watch
+    state = os.path.join(os.path.dirname(os.path.abspath(accounts)), "engine-state")
+    plan = account_in_use(accounts)
+    gate = quota_watch.gate_admission(state, time.time(), (plan or {}).get("id"), new_review=True)
+    credit = quota_watch.credit_account((gate["account"] or {}).get("id"))
+    return gate, credit or plan
+
+
 def quota_hold(engine_root, accounts=""):
     """(held, reading). His 93% rule.
 
@@ -865,13 +874,7 @@ def quota_hold(engine_root, accounts=""):
 
     In a terminal: quota-watch's own --once (SECOND_REVIEW_QUOTA_CMD replaces it in tests)."""
     if accounts:
-        import quota_watch  # sibling in scripts/lib: the app's published reading, read one way
-        state = os.path.join(os.path.dirname(os.path.abspath(accounts)), "engine-state")
-        # Judged on the account the review will run on (account_in_use, read again when it
-        # starts), as the gate judges every call on its own account: during a move the file's top
-        # level is still the account being left.
-        account = account_in_use(accounts)
-        gate = quota_watch.gate_admission(state, time.time(), (account or {}).get("id"))
+        gate, _ = review_admission(accounts)
         return gate["held"], gate["line"]
     cmd = (os.environ.get("SECOND_REVIEW_QUOTA_CMD") or "").strip()
     argv = [cmd] if cmd else ["bash", os.path.join(engine_root, "scripts", "quota-watch.sh"), "--once"]
@@ -1580,14 +1583,26 @@ def _review_owned(a, w):
         row["why"] = "no reviewer could run: %sthe claude CLI was not found" % (
             (row["fallback_why"] + "; ") if row["fallback_why"] else "")
         return finish(None, raw)
-    account = account_in_use(a.accounts) if a.accounts else None
+    account = None
+    argv = claude_argv(claude)
+    if a.accounts:
+        import quota_watch
+        gate, account = review_admission(a.accounts)
+        if gate["held"]:
+            row.update(quota_held=True, why=gate["line"], quota=gate["line"])
+            return finish(None, raw)
+        try:
+            argv = quota_watch.review_command(argv, (account or {}).get("id"))
+        except ValueError as error:
+            row["why"] = str(error)
+            return finish(None, raw)
     if a.accounts and account is None:
         row["why"] = "the app's Claude account list could not be read (%s), so no review started" % a.accounts
         return finish(None, raw)
     row["reviewer"], row["cli_version"] = "claude", version_of(claude)
     row["reviewer_model"], row["reviewer_effort"] = "", CLAUDE_EFFORT
     so, se = os.path.join(out_dir, "claude.stdout.json"), os.path.join(out_dir, "claude.stderr.txt")
-    rc, secs = run_bounded(claude_argv(claude), export, prompt, so, se, limit, env=claude_env(account))
+    rc, secs = run_bounded(argv, export, prompt, so, se, limit, env=claude_env(account))
     row["duration_s"] = round((row["duration_s"] or 0) + secs, 1)
     raw = raw + [so, se]
     answer, facts = read_claude_result(so)

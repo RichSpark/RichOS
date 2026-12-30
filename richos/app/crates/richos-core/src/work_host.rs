@@ -2623,6 +2623,33 @@ impl WorkHost {
         Ok(format!("work-input:{}", delivery.id))
     }
 
+    /// A chat can be busy between named assignments, including after Stu closes
+    /// the job and before Rich receives its answer. An idle lease is not work.
+    pub fn handoff_pending(&self, entity: &str, thread: &str) -> bool {
+        let scope = crate::status_tools::StatusToolScope {
+            version: 1, state_root: self.state.clone(), entity_id: entity.into(), thread_id: thread.into(),
+        };
+        if let Some(backend) = self.backend(thread) {
+            let inner = backend.inner.lock().unwrap();
+            if inner.automatic_turn || inner.processing || inner.move_check == Some(true)
+                || !inner.reloads.is_empty() || !inner.live_assignment_inputs.is_empty() {
+                return true;
+            }
+            let session = inner.lease_session.clone();
+            drop(inner);
+            if session.is_some_and(|id| self.lease_sessions().contains(&id)
+                && crate::app_workers::returning_result(&self.state, &id)) {
+                return true;
+            }
+        }
+        ["stu", "rich"].iter().any(|role| {
+            let Ok(path) = crate::session_tools::inbox(&scope, role) else { return false };
+            crate::session_tools::undelivered_where(&scope, role, &|end|
+                crate::turn_gate::arrived(&self.turn_gate, &path, end)
+                    || !crate::turn_gate::waiting(&self.turn_gate, thread)).unwrap_or(false)
+        })
+    }
+
     /// Current display state for one conversation's assignments, in input order.
     pub fn assignment_activity(&self, rows: &[Assignment]) -> Vec<Display> {
         use std::collections::HashSet;
@@ -8003,6 +8030,7 @@ done
             "type":"system","subtype":"task_notification","status":"completed","tool_use_id":"call-one",
         }));
         h.host.note_automatic_turn(&backend, &session, true);
+        assert!(h.host.handoff_pending("depot", "thread-one"));
         let integrating = h.host.assignment_activity(&read())[0];
         assert_eq!(integrating.state, Some(AssignmentState::Running));
         assert!(integrating.working_since.is_some());

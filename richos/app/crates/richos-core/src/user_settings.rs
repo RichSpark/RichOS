@@ -39,9 +39,9 @@ pub const FILES: [&str; 5] = [RICH, STU, INSTRUCTIONS, ORCHESTRATION_CONFIG, SET
 pub const APP_KEYS: [&str; 1] = ["SESSION_TEAMS_DIR"];
 
 /// The keys whose value, when the user's file does not set one, is the engine's own: its line
-/// in the shipped engine's `orchestration.config`, as written there (build plan item 7). So a
-/// new user gets the engine's full model list and order and its cost ceiling (`opus`), and a
-/// model added there reaches every user's app with the engine, with nothing to change here.
+/// in the shipped engine's `orchestration.config`. Each session rebuilds the generated copy
+/// with the current defaults. The shipped ceiling lets Stu use the full job table unless
+/// the user has set a lower limit in their own file.
 pub const ENGINE_DEFAULTS: [&str; 3] = ["ALLOWED_MODELS", "MODEL_TIERS", "MODEL_CEILING"];
 
 /// Create `path` with `body` only when nothing is at that name; returns whether it did. An

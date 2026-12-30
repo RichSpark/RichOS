@@ -41,15 +41,21 @@ impl VoiceDesk {
     }
     pub fn synthesize(&self, text: &str) -> Result<Vec<u8>, String> {
         let _guard = self.busy.try_lock().map_err(|_| "Rich is already processing audio. Try playback again shortly.")?;
-        if text.is_empty() || text.chars().count() > 2400 { return Err("This reply is too long for audio playback. The complete reply is in the conversation.".into()); }
+        let text = playback_text(text)?;
         let scratch = self.scratch()?;
         crate::voice_provision::fetch_rich_voice_in_background();
-        let speech = RichVoice::new().synthesize_bounded(text,16000,&scratch.0,std::time::Duration::from_secs(20)).map_err(|_| "Audio playback is unavailable. The reply remains in the conversation.")?;
+        let speech = RichVoice::new().synthesize_bounded(&text,16000,&scratch.0,std::time::Duration::from_secs(20)).map_err(|_| "Audio playback is unavailable. The reply remains in the conversation.")?;
         let bytes = wav::encode_pcm16_mono(&speech.samples,16000);
         if bytes.len() > MAX_REPLY { return Err("This reply is too long for audio playback. The complete reply is in the conversation.".into()); }
         Ok(bytes)
     }
 }
+fn playback_text(text: &str) -> Result<String, String> {
+    let text = richos_voice::speakable(text);
+    if text.is_empty() || text.chars().count() > 2400 { return Err("This reply is too long for audio playback. The complete reply is in the conversation.".into()); }
+    Ok(text)
+}
+
 // Whisper emits this marker for silent spans within an otherwise useful recording.
 // Remove the known marker, not arbitrary brackets or parenthesized spoken content.
 fn clean_transcript(text: &str) -> String {
@@ -67,6 +73,15 @@ pub fn validate(bytes: &[u8]) -> Result<Vec<f32>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hear_it_reads_the_words_and_counts_only_spoken_characters() {
+        let reply = "## Opening hours\n- **See** [our hours](https://example.test)\n\n| Day | Opens |\n| :--- | ---: |\n| Monday | 9:00 |";
+        assert_eq!(playback_text(reply).unwrap(), "Opening hours. See our hours. Day, Opens. Monday, 9.");
+        let full = "é".repeat(2400);
+        assert_eq!(playback_text(&format!("**{full}**")).unwrap(), full);
+        assert!(playback_text(&format!("{full}!")).is_err());
+        assert_eq!(playback_text("## **").unwrap_err(), playback_text("").unwrap_err());
+    }
     #[test] fn silent_spans_never_become_conversation_text() {
         assert_eq!(clean_transcript("A quick message. [BLANK_AUDIO] Then another."), "A quick message. Then another.");
         assert_eq!(clean_transcript("[BLANK_AUDIO] [BLANK_AUDIO]"), "");

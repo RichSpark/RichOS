@@ -61,15 +61,17 @@ pub(super) fn decide(state: &Path, account: Option<&str>, now: u64) -> (Admissio
 /// account used up, or the setting on Pause, where the five-hour line pauses the team and moves
 /// nobody) there is no switch, and the hold holds the helper as before.
 fn decide_call(state: &Path, account: Option<&str>, helper: bool, now: u64) -> (Admission, Option<super::stagger::Release>) {
+    // An API lease has no subscription windows, even if publication failed.
+    if account.is_some_and(super::credits::is_api) {
+        return (Admission::Ready, None);
+    }
     let Ok(view) = read_json::<View>(&state.join("claude-quota.json")) else {
         return (Admission::Unknown, None);
     };
-    // A key-backed provider has no subscription window. Let running
-    // helpers on the previous lease drain too, or Stu cannot rotate.
-    if let Some(id) = account {
-        if super::credits::is_api(id) || (helper && view.api_credits.selected.is_some()) {
-            return (Admission::Ready, None);
-        }
+    // New work follows the selected route. Helpers on the old lease must
+    // drain before Stu rotates. An explicit plan dispatch keeps its own hold.
+    if (account.is_none() || helper) && view.api_credits.selected.is_some() {
+        return (Admission::Ready, None);
     }
     let carries_on = helper && view.accounts.len() > 1 && account.is_some_and(|id|
         view.moving.as_ref().is_some_and(|m| m.from == id)

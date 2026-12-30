@@ -2750,6 +2750,13 @@ fn main() {
         } else { Err(std::io::Error::other("quota MCP requires a scope, data directory and Claude executable")) };
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("--claude-credit-review") {
+        if richos_core::quota::credits::run_credit_review().is_err() {
+            eprintln!("Claude API review unavailable");
+        }
+        std::process::exit(1);
+    }
     if std::env::args().nth(1).as_deref() == Some("--claude-quota-gate") {
         std::process::exit(richos_core::quota::gate::run_cli());
     }

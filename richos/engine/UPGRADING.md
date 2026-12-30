@@ -313,9 +313,11 @@ engine's structural improvements** — never replace.
   the prose cannot drift from the data; the template's §Models shows the shape.
   **New key since 2026-09-03: `MODEL_CEILING`** (the COST ceiling, which is a
   DIFFERENT order from the capability one above — the top-tier alias is also the
-  most expensive seat). Ships as `MODEL_CEILING="opus"`: the normal ceiling for
-  critical work, with the tier above it reserved for super-critical work and
-  extreme one-off cases. Re-derive it for your models and your budget. Until it
+  most expensive seat). The shipped `MODEL_CEILING="fable"` lets Stu use the
+  full job table in `app/agents/stu.md`. The app refreshes its generated default
+  on update. A limit in your own file stays in force. Remove that line to
+  follow the shipped default again. In a repository, set the ceiling to suit
+  your budget and update any quotation in `CLAUDE.md` to match. Until it
   is present, `guard-model-ceiling.sh` allows every spawn and ANNOUNCES per
   spawn that nothing is checking, and the probe's Layer MC WARNS — the upgrade
   is green without it, but you are running with no ceiling and being told so on

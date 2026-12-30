@@ -1248,6 +1248,27 @@ print(json.dumps({"structured_output": {
         captured = json.loads((self.root / "captured.json").read_text())
         self.assertEqual(captured["argv"][0], env["RICHOS_CLAUDE_BIN"])
 
+    def test_credit_review_runs_through_app_and_keeps_json_error_status(self):
+        env = self.fake_provider({"verdict": "PASS", "report": "PASS"})
+        app = self.root / "app"
+        app.write_text("#!" + sys.executable + "\nimport sys, json\n"
+                       "assert sys.argv[1:3] == ['--claude-credit-review', " + repr(env["PATH"].split(os.pathsep)[0] + "/claude") + "]\n"
+                       "assert sys.argv[3:6] == ['--print', '--safe-mode', '--restricted']\n"
+                       "print(json.dumps(dict(type='result', is_error=True, api_error_status=401, result='private')))\n"
+                       "sys.exit(1)\n")
+        app.chmod(0o700)
+        env.update(RICHOS_APP_STATE=str(self.root / "app-state"), RICHOS_RESOURCE_READER=str(app),
+                   RICHOS_CLAUDE_ACCOUNT="api-test", RICHOS_CLAUDE_BIN=str(self.root / "bin/claude"))
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(P.ReviewError) as failed:
+                P.run_review(dict(project_dir=str(self.project), read_roots=[]), "Inspect")
+        self.assertEqual(failed.exception.metrics["api_error_status"], 401)
+        refusal = P.refusal(dict(verdict="UNAVAILABLE", report=str(failed.exception), id="x"))
+        self.assertIn("API status 401", refusal)
+        self.assertIn("Do not ask the user", refusal)
+        self.assertNotIn("private", refusal)
+        self.assertNotIn("--dismiss", refusal)
+
     def test_expired_report_and_empty_dismissal_refuse(self):
         with patch.object(P, "invoke", return_value={"verdict": "FINDINGS", "report": "A fault"}):
             result = P.inspect(self.payload)

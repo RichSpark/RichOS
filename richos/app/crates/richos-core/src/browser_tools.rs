@@ -32,8 +32,8 @@
 //! browser setting is changed, no cookie, password or token is read, and the user stays signed
 //! in because it is their own browser showing the page. A browser add-on covers Chromium
 //! browsers only and must be installed; a browser's own agent switch is different in each
-//! browser and the user must turn it on; copying cookies out needs the keychain. The one thing
-//! the user ever sees is the Accessibility permission RichScribe already asks for.
+//! browser and the user must turn it on; copying cookies out needs the keychain. The reader uses
+//! existing Accessibility access only. Background work must never request it.
 //!
 //! **reference: Cua Driver (`trycua/cua`, MIT) — COPY THE DESIGN, not the code.** Read
 //! 2026-11-13: its typed browser engine is CDP-only and its own plan refuses Safari and Firefox
@@ -83,7 +83,6 @@
 //! LinkedIn reader is unchanged and stays the tool for a LinkedIn profile.
 use crate::linkedin_tools::{self as shared, BrowserApp, BrowserHost, Switch, Tab};
 use serde_json::{json, Value};
-use std::cell::Cell;
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -951,11 +950,9 @@ struct Held {
     part: usize,
 }
 
-/// One server's life: the page it has open, the numbers it has given out, and whether it has
-/// already raised macOS's Accessibility request.
+/// One server's life: the page it has open and the numbers it has given out.
 #[derive(Default)]
 pub struct Session {
-    asked: Cell<bool>,
     held: Option<Held>,
     /// Numbers given out so far. They never repeat, so a number from an earlier reading names
     /// nothing now and is refused, never pressed as another item.
@@ -1137,7 +1134,9 @@ impl Session {
     pub fn open(&mut self, host: &dyn PageHost, url: &str) -> Result<Value, String> {
         let url = check_url(url)?;
         self.close(host);
-        let allowed_now = shared::wait_for_permission(host, &self.asked, "The page was")?;
+        if !host.trusted() {
+            return Err("The page was NOT read. The browser reader needs macOS Accessibility permission. Nothing was opened. Try WebFetch for a public page.".into());
+        }
         let Some(app) = host.default_browser() else {
             return Err("RichOS could not find the default web browser on this Mac. Nothing was opened.".into());
         };
@@ -1209,9 +1208,6 @@ impl Session {
         if revealed {
             notes.push(format!("{} had no window on screen (it was hidden or its windows were minimized), so RichOS \
                 brought one back to read the page. It is left showing.", self.held.as_ref().expect("held").app.name));
-        }
-        if allowed_now {
-            notes.push("The user allowed RichOS's macOS Accessibility permission during this read.".to_string());
         }
         match self.read(host, None, notes) {
             Ok(mut out) => {
@@ -1433,7 +1429,7 @@ pub fn serve(host: &dyn PageHost, frames: Receiver<(Vec<u8>, bool)>, mut writer:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
     const MAIL: &str = "https://mail.example/inbox";
@@ -1980,7 +1976,7 @@ mod tests {
     }
 
     #[test]
-    fn without_the_permission_it_asks_macos_once_and_opens_nothing() {
+    fn without_permission_the_reader_never_prompts_waits_or_opens_a_tab() {
         let mut fake = store(safari());
         fake.trusted = false;
         let mut session = Session::default();
@@ -1988,7 +1984,8 @@ mod tests {
             let err = session.open(&fake, ADMIN).unwrap_err();
             assert!(err.starts_with("The page was NOT read") && err.contains("Accessibility") && err.contains("Nothing was opened"), "{err}");
         }
-        assert_eq!(fake.asked.get(), 1);
+        assert_eq!(fake.asked.get(), 0);
+        assert_eq!(fake.slept.get(), 0);
         assert!(fake.opened.borrow().is_empty());
     }
 
