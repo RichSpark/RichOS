@@ -1079,8 +1079,25 @@ fn rich_s_own_instructions_name_the_file_a_standing_order_is_saved_in() {
     assert!(says.to_lowercase().contains("from now on"), "the paragraph naming {file} does not say a standing order goes there: {says}");
 }
 
+#[test]
+fn an_update_replaces_only_the_generated_model_ceiling() {
+    let f = Scratch::new();
+    let folder = f.0.join("central");
+    let user = folder.join("orchestration.config");
+    let generated = prepare_for_user(&f, &folder).coordination.join("orchestration.config");
+    assert!(!user.exists());
+    let old = "MODEL_CEILING=\"opus\"\n";
+    std::fs::write(&generated, old).unwrap();
+    for (settings, expected) in [("# Other settings\n", "fable"), (old, "opus")] {
+        std::fs::write(&user, settings).unwrap();
+        let profile = prepare_for_user(&f, &folder);
+        assert_eq!(richos_core::user_settings::config_value(&profile.coordination, "MODEL_CEILING").unwrap().as_deref(), Some(expected));
+        assert_eq!(std::fs::read_to_string(&user).unwrap(), settings);
+    }
+}
+
 /// With no file of the user's, the generated config carries the engine's own model list, order
-/// and cost ceiling (build plan item 7: the engine's full list, the shipped ceiling Opus); with
+/// and ceiling so Stu can use the full model table for each job. With
 /// one, each key appears once: the user's value where the user set it, the engine's where not,
 /// and the app's own key the app's, whatever the user's file says.
 #[test]
@@ -1092,7 +1109,7 @@ fn the_users_orchestration_config_reaches_the_coordination_folder_beside_the_app
     let shipped = std::fs::read_to_string(engine().join("orchestration.config")).unwrap();
     let engine_line = |key: &str| shipped.lines().find(|l| l.starts_with(&format!("{key}="))).unwrap().to_string();
     assert_eq!(engine_line("ALLOWED_MODELS"), "ALLOWED_MODELS=\"fable opus sonnet haiku\"");
-    assert_eq!(engine_line("MODEL_CEILING"), "MODEL_CEILING=\"opus\"");
+    assert_eq!(engine_line("MODEL_CEILING"), "MODEL_CEILING=\"fable\"");
     let today = format!("# Generated desktop coordination, not target-repository configuration.\n{}\n{}\n{}\nSESSION_TEAMS_DIR='{}'\n",
         engine_line("ALLOWED_MODELS"), engine_line("MODEL_TIERS"), engine_line("MODEL_CEILING"), teams.display());
     assert_eq!(std::fs::read_to_string(profile.coordination.join("orchestration.config")).unwrap(), today,

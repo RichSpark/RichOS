@@ -2128,10 +2128,14 @@ fn mcp_config(executable: &Path, onboarding_scope: &Path, assignments_scope: &Pa
     // teammate whose definition lists the tool calls it (stock Reed and Clark do; measured on
     // `claude` 2.1.322). Stu himself coordinates and the app hook refuses his own call. On the
     // conversation lease it is Rich's for a read the user asks him for directly (§123).
-    // It reads the browser and changes nothing in RichOS: no scope.
+    // Only the work reader needs to check whether the user supplied this address.
     config["mcpServers"][crate::linkedin_tools::SERVER_NAME] = json!({
         "type": "stdio", "command": executable, "args": ["--linkedin-mcp"]
     });
+    if role == LeaseRole::Work {
+        config["mcpServers"][crate::linkedin_tools::SERVER_NAME]["env"] =
+            json!({(crate::linkedin_tools::WORK_SCOPE): status_scope});
+    }
     // **Reading any website in the user's own browser, on BOTH leases, for the same callers**
     // (`browser_tools.rs`, "Who calls it").
     config["mcpServers"][crate::browser_tools::SERVER_NAME] = json!({
@@ -2581,7 +2585,7 @@ impl NativeClient {
 
         // The work monitor copies this command's environment after spawn.
         // Only the provider may inherit the selected credential.
-        command.env_remove("ANTHROPIC_API_KEY");
+        command.env_remove("ANTHROPIC_API_KEY").env_remove("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR");
         let lease_pid=child.id();
         let stdin = Arc::new(Mutex::new(child.stdin.take().ok_or(NativeError::Closed)?));
         let stdout = child.stdout.take().ok_or(NativeError::Closed)?;
@@ -7471,6 +7475,7 @@ exec /bin/sleep 1000
         // The LinkedIn reader is the app's own executable with nothing but its flag: it reads
         // the user's browser and no RichOS scope.
         assert_eq!(chat["mcpServers"][crate::linkedin_tools::SERVER_NAME]["args"], json!(["--linkedin-mcp"]));
+        assert!(chat["mcpServers"][crate::linkedin_tools::SERVER_NAME]["env"].is_null());
         assert_eq!(chat["mcpServers"][crate::browser_tools::SERVER_NAME]["args"], json!(["--browser-mcp"]));
         // Named on its own as well, because the list above is the WHAT and this is the WHY.
         assert_eq!(chat["mcpServers"]["richos_work"]["args"].as_array().unwrap().len(), 2);
@@ -7487,7 +7492,7 @@ exec /bin/sleep 1000
         );
         // The work lease carries the same reader for Stu's named specialists: a teammate gets the
         // MCP tools of the session it runs in (Stu's own call is refused by the app hook).
-        assert_eq!(work["mcpServers"][crate::linkedin_tools::SERVER_NAME], chat["mcpServers"][crate::linkedin_tools::SERVER_NAME]);
+        assert_eq!(work["mcpServers"][crate::linkedin_tools::SERVER_NAME]["env"]["RICHOS_LINKEDIN_WORK_SCOPE"], json!(status));
         assert_eq!(work["mcpServers"][crate::browser_tools::SERVER_NAME], chat["mcpServers"][crate::browser_tools::SERVER_NAME]);
         // **The back end holds the work and NOTHING ELSE, and that is the third absence.**
         // The list above read `["richos_onboarding", "richos_work"]` until 2026-09-18. Named

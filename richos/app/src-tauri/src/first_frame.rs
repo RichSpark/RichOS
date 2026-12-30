@@ -110,6 +110,8 @@ mod tests {
         "richos_core::browser_tools::run_stdio",
         "richos_core::git_name::redo_cli", "richos_core::git_name::wait_cli", "richos_core::linkedin_tools::run_stdio",
         "richos_core::question_tools::run_stdio", "richos_core::quota::gate::run_cli",
+        // --claude-credit-review replaces this process with Claude or exits before any window.
+        "richos_core::quota::credits::run_credit_review",
         "richos_core::quota::reset_tools::run_stdio", "richos_core::quota::terminal::run",
         "richos_core::rich_files::run_stdio", "richos_core::runtime::remember_verified_at",
         "richos_core::search_tools::run_computer_stdio", "richos_core::search_tools::run_steps_stdio",
