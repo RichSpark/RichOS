@@ -3,7 +3,7 @@ use crate::{AppState, NavigationTree, ThreadRow};
 use richos_core::{
     assignment::{self, AssignmentState, NoticeKind},
     git_name,
-    ledger::{AttentionTier, GroupedThreadHistory, Source, Turn, TurnState},
+    ledger::{AttentionTier, GroupedThreadHistory, Source, TurnState},
     questions::{Question, State},
     quota::{self, holds::Hold},
     read_view::SpineView,
@@ -93,7 +93,7 @@ impl Facts {
 
 #[allow(clippy::too_many_arguments)]
 fn facts(
-    turns: &[&Turn],
+    history: &GroupedThreadHistory<'_>,
     state_root: &std::path::Path,
     work: &richos_core::work_host::WorkHost,
     gate: &richos_core::turn_gate::TurnGate,
@@ -107,6 +107,9 @@ fn facts(
     let Some(entity) = &row.entity_id else {
         return result;
     };
+    let turns = history.turns_for(&row.id);
+    let mut team_since = history.pending_report_since(&row.id);
+    let mut reports = Vec::new();
     let mut newest_progress = 0;
     let mut stop_detail = None;
     let mut stopped_independently = false;
@@ -140,12 +143,18 @@ fn facts(
                     &mut result.working_since,
                     turn.started_at.unwrap_or(turn.created_at),
                 );
+                if turn.stu_report() {
+                    earliest(&mut team_since, turn.created_at);
+                }
                 result.recovering |= restart_successors.contains(turn.id.as_str());
                 work_detail = Some("Rich".to_owned());
             }
             TurnState::Completed => {
-                if let Some(at) = turn.ended_at {
+                if let Some(at) = turn.ended_at.filter(|_| !turn.assistant_text.trim().is_empty()) {
                     latest(&mut result.result_at, at);
+                    if turn.stu_report() {
+                        reports.push((turn.created_at, at));
+                    }
                     if is_long(turn.started_at.unwrap_or(turn.created_at), at) {
                         latest(&mut result.long_finish_at, at);
                     }
@@ -182,6 +191,7 @@ fn facts(
     result.include_first_save(first_save, entity, &row.id);
     if let Ok(scan) = assignment::scan_all(state_root, entity, &row.id) {
         let activities = work.assignment_activity(&scan.rows);
+        let mut handoff = None;
         for (job, activity) in scan.rows.into_iter().zip(activities) {
             let Some(status) = activity.state else { continue };
             result.unconfirmed_assignments |= status == AssignmentState::Unknown;
@@ -192,18 +202,19 @@ fn facts(
                 Some(AssignmentState::Registered | AssignmentState::Preparing | AssignmentState::Running)) {
                 cut_off = true;
             }
+            // During a reload the previous helper has ended and the next has
+            // not started. Settlement also precedes the message to Rich.
             match status {
+                AssignmentState::Registered | AssignmentState::Unknown if job.updated_at_ms >= gate.since_ms() => {
+                    latest(&mut handoff, job.registered_at_ms);
+                }
                 AssignmentState::Blocked => {
                     earliest(&mut result.waiting_since, job.updated_at_ms);
                     latest(&mut result.question_at, job.updated_at_ms);
                 }
                 AssignmentState::WaitingForQuota => result.paused = true,
-                AssignmentState::Running => {
-                    if let Some(started) = activity.working_since {
-                        earliest(&mut result.working_since, started);
-                        result.team_working = true;
-                        work_detail = Some("Team · running".into());
-                    }
+                AssignmentState::Running if activity.working_since.is_some() => {
+                    earliest(&mut team_since, job.registered_at_ms);
                 }
                 AssignmentState::Failed | AssignmentState::Interrupted
                     if result.stopped_at.is_none_or(|old| job.updated_at_ms >= old) =>
@@ -213,9 +224,13 @@ fn facts(
                     stop_detail = Some(job.detail);
                 }
                 AssignmentState::Settled => {
-                    latest(&mut result.result_at, job.updated_at_ms);
-                    if is_long(job.registered_at_ms, job.updated_at_ms) {
-                        latest(&mut result.long_finish_at, job.updated_at_ms);
+                    let next = reports.partition_point(|(start, _)| *start < job.updated_at_ms);
+                    if let Some(&(_, at)) = reports.get(next) {
+                        if is_long(job.registered_at_ms, job.updated_at_ms) {
+                            latest(&mut result.long_finish_at, at);
+                        }
+                    } else if job.updated_at_ms >= gate.since_ms() {
+                        latest(&mut handoff, job.registered_at_ms);
                     }
                 }
                 _ => {}
@@ -225,12 +240,22 @@ fn facts(
                 .iter()
                 .filter(|n| matches!(n.kind, NoticeKind::Answer | NoticeKind::Settled))
             {
-                latest(&mut result.result_at, notice.raised_at_ms);
-                if is_long(job.registered_at_ms, notice.raised_at_ms) {
-                    latest(&mut result.long_finish_at, notice.raised_at_ms);
+                if let Some(at) = notice.delivered_at_ms {
+                    latest(&mut result.result_at, at);
+                    if is_long(job.registered_at_ms, at) {
+                        latest(&mut result.long_finish_at, at);
+                    }
                 }
             }
         }
+        if let Some(start) = handoff.filter(|_| team_since.is_some() || work.handoff_pending(entity, &row.id)) {
+            earliest(&mut team_since, start);
+        }
+    }
+    if let Some(at) = team_since {
+        earliest(&mut result.working_since, at);
+        result.team_working = true;
+        work_detail = Some("Team · running".into());
     }
     // The answer to a failed piece of work is a newer attempt in this chat.
     if result.stopped_at.is_some_and(|at| at < newest_progress) {
@@ -342,7 +367,7 @@ pub(crate) fn snapshot(state: &AppState, history: &GroupedThreadHistory<'_>, tre
     let facts: Vec<_> = rows(tree)
         .map(|row| {
             facts(
-                history.turns_for(&row.id),
+                history,
                 &state_root,
                 &state.work,
                 &state.turn_gate,
@@ -701,6 +726,71 @@ pub(crate) fn recent_diagnostics() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_handoffs_keep_working_until_there_is_a_reply_to_read() {
+        use richos_core::{cognition::MockLeaseFactory, entity::EntityId, ledger::Ledger,
+            session_tools, status_tools::StatusToolScope, turn_gate::TurnGate, work_host::{SilentNotifier, WorkHost}};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let gate = TurnGate::at_launch(root);
+        let mut ledger = Ledger::open(root.join("ledger.jsonl")).unwrap();
+        let id = ledger.create_thread("Website", &EntityId::parse("shop").unwrap()).unwrap();
+        let binding = ledger.thread_binding(&id).unwrap();
+        gate.user_acted(&binding);
+        let row = ThreadRow {
+            id: id.clone(), entity_id: Some("shop".into()), title: "Website".into(), display_title: "Website".into(),
+            binding_revision: 1, created_at: 1, last_activity: 1, message_count: 0, pinned: false,
+            archived: false, last_turn_state: None, has_pending_turn: false, chat: Row::default(),
+        };
+        let work = WorkHost::new(root, Box::new(MockLeaseFactory::new(vec![])), std::sync::Arc::new(SilentNotifier));
+        let read = |ledger: &Ledger| facts(&ledger.grouped_thread_history(),
+            root, &work, &gate, &row, &[], None, &[], None);
+        let receipt = assignment::register(root, &assignment::Registration {
+            entity_id: "shop".into(), thread_id: id.clone(), obligation_id: "footer".into(),
+            instruction_ledger_ref: format!("ledger:{id}:request"), instruction_sha256: "a".repeat(64),
+            title: "Update the footer".into(), repositories: Vec::new(), needs_screen: false,
+        }).unwrap();
+        let mut job = assignment::read(root, "shop", &id, &receipt.id).unwrap();
+        let folder = std::fs::read_dir(root.join("assignments")).unwrap().flatten()
+            .find(|f| f.path().is_dir()).unwrap().path();
+        let save = |job: &assignment::Assignment| std::fs::write(folder.join(format!("{}.json", job.id)),
+            serde_json::to_vec(job).unwrap()).unwrap();
+        let scope = StatusToolScope { version: 1, state_root: root.into(), entity_id: "shop".into(), thread_id: id.clone() };
+        let message = |to: &str, from: &str| {
+            let path = session_tools::inbox(&scope, to).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("{{\"from\":\"{from}\",\"text\":\"Ready\"}}\n")).unwrap();
+            path
+        };
+        job.state = AssignmentState::Preparing;
+        save(&job);
+        assert!(!read(&ledger).team_working, "an old assignment alone is not activity");
+        let reload = message("stu", "team-reload");
+        let activating = read(&ledger);
+        std::fs::remove_file(reload).unwrap();
+        job.state = AssignmentState::Settled;
+        save(&job);
+        let delivery = message("rich", "stu");
+        let settled = read(&ledger);
+        std::fs::remove_file(delivery).unwrap();
+        let report = ledger.record_prompt_received(&binding, r#"{"from":"stu","text":"Ready"}"#, Source::Agent).unwrap();
+        ledger.mark_turn_started(&report, "rich").unwrap();
+        assert!(ledger.grouped_thread_history().turns_for(&id).is_empty(), "the report itself stays private");
+        let checking = read(&ledger);
+        ledger.append_assistant_delta(&report, "The footer is updated.", 0).unwrap();
+        let writing = read(&ledger);
+        ledger.complete_turn(&report, "end_turn").unwrap();
+        let answered = read(&ledger);
+        assert_eq!(settled.result_at, None, "settling the assignment is not a new answer");
+        for (stage, facts) in [("reload", activating), ("delivery", settled), ("checking", checking), ("writing", writing)] {
+            assert!(facts.team_working, "{stage}: {facts:?}");
+            assert_eq!(facts.working_since, Some(job.registered_at_ms), "{stage}");
+            assert_eq!(facts.result_at, None, "{stage}");
+        }
+        assert!(!answered.team_working && answered.working_since.is_none());
+        assert_eq!(answered.result_at, ledger.turn(&report).unwrap().ended_at);
+    }
 
     #[test]
     fn first_save_needs_the_owner_only_in_the_asking_chat_until_answered() {

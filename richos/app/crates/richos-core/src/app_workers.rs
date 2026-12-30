@@ -135,6 +135,8 @@ fn fold_row(fold: &mut Fold, row: &serde_json::Value, session: &str) -> Result<(
                     fold.launched.insert(id.to_string());
                 }
             }
+            // A background result belongs to the lead until the lead's next Stop.
+            fold.launched.retain(|id| fold.open.contains_key(id));
         }
         Some("PostToolUse") if callback["tool_name"] == "Agent" => {
             let response = &callback["tool_response"];
@@ -151,18 +153,24 @@ fn fold_row(fold: &mut Fold, row: &serde_json::Value, session: &str) -> Result<(
 
 /// The session's journal folded, or `None` when its evidence cannot be read right now.
 fn read_fold(state: &Path, session: &str, patience: std::time::Duration) -> Option<Fold> {
+    if session.is_empty() || session.len() > 128 || !session.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return None;
+    }
     let folder = state.join("evidence").join(session);
     let _lock = evidence_lock(&folder, patience)?;
     fold_journal(&folder.join("callbacks.jsonl"), session).ok()
+}
+
+/// The helper has stopped but Claude Code has yet to finish returning its result.
+pub(crate) fn returning_result(state: &Path, session: &str) -> bool {
+    read_fold(state, session, EVIDENCE_LOCK_PATIENCE)
+        .is_some_and(|fold| fold.launched.iter().any(|id| fold.started.contains_key(id) && !fold.open.contains_key(id)))
 }
 
 /// **The kind of each helper counted `active` by [`status`]** (the teammate's definition name
 /// for a teammate), one entry per running helper, from the same fold, so a list built from
 /// this and the count `status` gives always agree. Empty when nothing is attributed.
 pub fn active_kinds(state: &Path, session: &str) -> Vec<String> {
-    if session.is_empty() || session.len() > 128 || !session.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-        return Vec::new();
-    }
     let Some(Fold { open, launched, .. }) = read_fold(state, session, EVIDENCE_LOCK_PATIENCE) else { return Vec::new() };
     open.into_iter().filter(|(id, _)| launched.contains(id)).map(|(_, kind)| kind).collect()
 }
@@ -332,6 +340,12 @@ pub fn session_ended(state: &Path, session: &str) -> Option<bool> {
         std::fs::write(&path,launch("w1")+&launch("w2")).unwrap();
         assert_eq!(status(&root,Some("session-one")).active,2);
         let mut journal=std::fs::read_to_string(&path).unwrap();
+        journal+=&row("SubagentStop","w1","");
+        std::fs::write(&path,&journal).unwrap();
+        assert!(returning_result(&root, "session-one"));
+        journal+=&row("Stop","","");
+        std::fs::write(&path,&journal).unwrap();
+        assert!(!returning_result(&root, "session-one"));
         journal+=&row("SessionStart","","resume");
         std::fs::write(&path,&journal).unwrap();
         assert_eq!(status(&root,Some("session-one")).active,0);

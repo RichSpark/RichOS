@@ -625,9 +625,15 @@ pub(crate) struct ThreadHistory<'a> {
     pub entity: &'a ThreadEntity,
     pub last_activity: Option<u64>,
     pub turns: Vec<&'a Turn>,
+    pending_report_since: Option<u64>,
 }
 
 impl<'a> GroupedThreadHistory<'a> {
+    /// A report Rich is checking still takes work even while the report itself stays private.
+    pub fn pending_report_since(&self, thread_id: &str) -> Option<u64> {
+        self.threads.get(thread_id)?.pending_report_since
+    }
+
     /// Scoped turns in ledger order. Unbound and unknown threads have no readable turns.
     pub fn turns_for(&self, thread_id: &str) -> &[&'a Turn] {
         self.threads.get(thread_id).map_or(&[], |history| history.turns.as_slice())
@@ -771,7 +777,7 @@ pub struct Turn {
 impl Turn {
     /// Only the plain peer envelope can be withheld. Unknown fields (including
     /// attached files and failure metadata) require normal presentation.
-    pub(crate) fn stu_report(&self) -> bool {
+    pub fn stu_report(&self) -> bool {
         if self.source != Source::Agent || self.quarantined || self.superseded_by.is_some() {
             return false;
         }
@@ -2443,12 +2449,19 @@ impl Ledger {
                 entity: thread.entity(),
                 last_activity: None,
                 turns: Vec::new(),
+                pending_report_since: None,
             });
         }
         for turn in self.history_iter() {
             let thread_id = turn.thread_id.as_str();
             let Some(history) = threads.get_mut(thread_id) else { continue };
-            if turn.withheld_report() { continue; }
+            if turn.withheld_report() {
+                if turn.already_given.is_none() && history.entity.entity_id().is_some_and(|entity|
+                    Self::turn_in_scope(turn, thread_id, entity)) {
+                    history.pending_report_since.get_or_insert(turn.created_at);
+                }
+                continue;
+            }
             // Recency has always used the latest ledger timestamp, including entries
             // excluded from the scoped conversation. Only the timestamp is kept here.
             history.last_activity = std::cmp::max(history.last_activity, Some(turn.created_at));
