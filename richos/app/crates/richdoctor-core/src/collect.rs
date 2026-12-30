@@ -817,7 +817,7 @@ fn configuration(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
     finish(item, &lines.join("\n"), ctx, false)
 }
 
-// The four most recent operation outcomes. Never read a project, receipt or brief.
+// The latest outcome for each supported operation. Never read a project, receipt or brief.
 fn place_health(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
     let category = Category::Configuration;
     let source = "RichPlace operations";
@@ -828,7 +828,7 @@ fn place_health(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
     let root = scope.data_root();
     let mut item = Item::new(category, source).expect("random source");
     let mut lines = Vec::new();
-    for stage in ["begin", "draw", "image", "produce", "accept"] {
+    for stage in ["draw", "image", "produce"] {
         let name = format!("engine-state/place-{stage}.json");
         let path = match contained(&root, &root.join(&name), &scope.home) {
             Ok(path) if path.ends_with(&name) => path,
@@ -1567,14 +1567,15 @@ mod tests {
         let root = scope.data_root().join("engine-state");
         write(&root.join("place-draw.json"), r#"{"stage":"draw","at_ms":1792658590000,"elapsed_ms":48,"outcome":"ok","brief":"secret"}"#);
         write(&root.join("place-image.json"), r#"{"stage":"image","at_ms":1792658590000,"elapsed_ms":230,"outcome":"limit","prompt":"secret"}"#);
-        write(&root.join("place-begin.json"), r#"{"stage":"begin","at_ms":1,"elapsed_ms":3,"outcome":"secret"}"#);
+        write(&root.join("place-begin.json"), r#"{"stage":"begin","at_ms":1,"elapsed_ms":3,"outcome":"ok"}"#);
         let item = collect(Category::Configuration, &scope, &Context::default(), 0)
             .into_iter().find(|item| item.source == "RichPlace operations").unwrap();
         assert_eq!(item.status, Status::Collected);
         assert!(item.text.contains("draw ok elapsed_ms=48"));
         assert!(item.text.contains("image limit elapsed_ms=230"));
         assert!(!item.text.contains("secret"));
-        assert!(item.input_bytes <= 2048);
+        assert!(!item.text.contains("begin"));
+        assert!(item.input_bytes <= 1536);
     }
 
     #[test]
