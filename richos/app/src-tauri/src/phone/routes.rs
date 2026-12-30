@@ -1129,12 +1129,14 @@ fn events(channel: &Channel, request: &Incoming) -> Outcome {
             }
         }
         Replay::Hello => {
-            let Ok(hello) = hello_frame(channel, &thread_id) else { return Outcome::NotFound };
+            let list = channel.bridge.chat_list();
+            let Ok(hello) = hello_frame(channel, &thread_id, list.as_ref()) else { return Outcome::NotFound };
             opening.push(hello.to_wire());
             // `recent=<n>`: the last messages of the newest chats, once, behind the `hello`, so
             // they open at once and can be read without the Mac (round 174, point 7).
-            if let Some(count) = query_value(&request.query, "recent").and_then(|v| v.parse::<usize>().ok()) {
-                for frame in recent_frames(channel, &thread_id, count.min(RECENT_CHATS)) {
+            let recent = query_value(&request.query, "recent").and_then(|v| v.parse::<usize>().ok());
+            if let (Some(list), Some(count)) = (list, recent) {
+                for frame in recent_frames(channel, &list, &thread_id, count) {
                     opening.push(frame.to_wire());
                 }
             }
@@ -1147,17 +1149,17 @@ fn events(channel: &Channel, request: &Incoming) -> Outcome {
 pub const RECENT_CHATS: usize = 20;
 pub const RECENT_MESSAGES: usize = 30;
 
-/// One `recent` frame for each of the newest chats other than the one the `hello` carries:
-/// `{thread_id, messages:[…rows…], more}`. The list is already newest first and leaves out
-/// what is archived or put off, as the phone's own list does.
-fn recent_frames(channel: &Channel, opened: &str, count: usize) -> Vec<Frame> {
-    let Some(list) = channel.bridge.chat_list() else { return Vec::new() };
-    let mut chats: Vec<&Value> = list["chats"].as_array().into_iter().flatten()
+/// Take the newest eligible chats from the very same snapshot as the hello.
+pub(super) fn recent_threads<'a>(list: &'a Value, opened: &str, count: usize) -> Vec<&'a str> {
+    let mut chats: Vec<_> = list["chats"].as_array().into_iter().flatten()
         .filter(|chat| chat["archived"] != true && chat["later_until"].is_null() && chat["id"] != opened)
         .collect();
-    chats.sort_by_key(|chat| std::cmp::Reverse(chat["last_at"].as_str().map(str::to_owned)));
-    chats.into_iter().take(count).filter_map(|chat| {
-        let thread = chat["id"].as_str()?;
+    chats.sort_by_key(|chat| std::cmp::Reverse(chat["last_at"].as_str()));
+    chats.into_iter().filter_map(|chat| chat["id"].as_str()).take(count.min(RECENT_CHATS)).collect()
+}
+
+fn recent_frames(channel: &Channel, list: &Value, opened: &str, count: usize) -> Vec<Frame> {
+    recent_threads(list, opened, count).into_iter().filter_map(|thread| {
         let mut rows = rows_from_payload(&channel.bridge.snapshot(Some(thread)).ok()?);
         let start = rows.len().saturating_sub(RECENT_MESSAGES);
         annotate_voice_notes(channel, &mut rows[start..]);
@@ -1174,7 +1176,7 @@ fn annotate_voice_notes(channel: &Channel, rows: &mut [Value]) {
 
 /// The `hello` the phone opens on: the challenge, the API base, the thread list and everything
 /// that is already true. Built from the gated projection and nothing else.
-fn hello_frame(channel: &Channel, thread_id: &str) -> Result<Frame, ()> {
+fn hello_frame(channel: &Channel, thread_id: &str, list: Option<&Value>) -> Result<Frame, ()> {
     let payload = channel.bridge.snapshot(Some(thread_id)).map_err(|e| {
         eprintln!("[richos] the phone channel could not read the thread: {e}");
     })?;
@@ -1213,7 +1215,7 @@ fn hello_frame(channel: &Channel, thread_id: &str) -> Result<Frame, ()> {
     });
     // Round 174: the companies in the sidebar's order and every chat with its state. Absent
     // on a Mac that cannot read them, so a phone offers nothing it was not given.
-    if let Some(list) = channel.bridge.chat_list() {
+    if let Some(list) = list {
         data["companies"] = list["companies"].clone();
         data["chats"] = list["chats"].clone();
     }

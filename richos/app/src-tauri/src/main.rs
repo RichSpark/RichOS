@@ -6907,7 +6907,8 @@ fn turn_state_str(s: TurnState) -> &'static str {
 
 /// The rail takes the same scoped turns as the chat list. Grouping supplies no turns for
 /// unbound threads and drops quarantined turns.
-fn thread_turn_facts(turns: &[&Turn]) -> (Option<String>, bool) {
+fn thread_turn_facts(turns: &[&Turn]) -> (Option<String>, bool, Option<u64>) {
+    let mut last_message = None;
     let mut pending = false;
     let mut last: Option<&Turn> = None;
     for turn in turns.iter().copied().filter(|turn| turn.source != Source::Internal) {
@@ -6915,8 +6916,19 @@ fn thread_turn_facts(turns: &[&Turn]) -> (Option<String>, bool) {
         if last.is_none_or(|previous| turn.created_at >= previous.created_at) {
             last = Some(turn);
         }
+        // A reply can arrive after another chat has started. The timeline stamps it
+        // with the text run's time, even if the turn is still working.
+        if turn.superseded_by.is_some() || turn.tier == Some(AttentionTier::Silent) {
+            continue;
+        }
+        if !turn.pressed && !matches!(turn.source, Source::Agent | Source::Proactive) {
+            last_message = last_message.max(Some(turn.created_at));
+        }
+        if let Some(reply) = turn.text_runs.last() {
+            last_message = last_message.max(Some(reply.at));
+        }
     }
-    (last.map(|turn| turn_state_str(turn.state).to_string()), pending)
+    (last.map(|turn| turn_state_str(turn.state).to_string()), pending, last_message)
 }
 
 /// The sentence an unbound thread is explained with. It is the CORE error's own wording
@@ -6970,7 +6982,7 @@ fn project_navigation_tree(
 
     let summaries = history.summaries();
     let row = |s: &ThreadSummary| -> ThreadRow {
-        let (last_turn_state, has_pending_turn) = thread_turn_facts(history.turns_for(&s.id));
+        let (last_turn_state, has_pending_turn, last_message) = thread_turn_facts(history.turns_for(&s.id));
         let display_title = nav_state.display_title(&s.id, &s.title);
         ThreadRow {
             id: s.id.clone(),
@@ -6981,7 +6993,7 @@ fn project_navigation_tree(
             entity_id: s.entity_id.clone(),
             binding_revision: s.binding_revision,
             created_at: s.created_at,
-            last_activity: s.last_activity,
+            last_activity: last_message.unwrap_or(s.last_activity),
             message_count: s.message_count,
             pinned: nav_state.pinned_threads.iter().any(|t| t == &s.id),
             archived: nav_state.archived_threads.iter().any(|t| t == &s.id),

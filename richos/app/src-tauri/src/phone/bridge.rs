@@ -511,6 +511,32 @@ mod tests {
     }
 
 
+    #[test]
+    fn a_late_reply_moves_a_chat_into_the_twenty_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = String::new();
+        for at in 1..=21 {
+            let thread = format!("thr_{at}");
+            let created = json!({"event":"ThreadCreated","thread_id":thread,"title":"Order","at":0,
+                "entity_id":"north","person_id":"ceo-default","binding_revision":at});
+            let prompt = json!({"event":"PromptReceived","thread_id":thread,"turn_id":thread,
+                "entity_id":"north","binding_revision":at,"text":"Ready?","source":"text","at":at});
+            ledger.push_str(&format!("{created}\n{prompt}\n"));
+        }
+        ledger.push_str(r#"{"event":"AssistantDelta","turn_id":"thr_1","text":"Yes","at":22}"#);
+        ledger.push('\n');
+        std::fs::write(dir.path().join("ledger.jsonl"), ledger).unwrap();
+
+        let tree = crate::build_navigation_tree(&sidebar(dir.path()), &Default::default());
+        let list = PhoneBridge::project_chats(&tree, &[], vec![], None, |_| None);
+        assert_eq!(list["chats"][0]["id"], "thr_1");
+        assert_eq!(list["chats"][0]["last_at"], crate::phone::rows::iso8601(22));
+        let recent = crate::phone::routes::recent_threads(&list, "other", 20);
+        assert_eq!(recent.len(), 20);
+        assert_eq!(recent[0], "thr_1");
+        assert!(!recent.contains(&"thr_2"));
+    }
+
     /// The phone's list names a conversation as the Mac's rail does: the CEO's rename when he
     /// made one, the ledger's title otherwise. Until this, a rename never reached the phone at all.
     #[test]
