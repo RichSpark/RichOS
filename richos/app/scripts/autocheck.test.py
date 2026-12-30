@@ -3441,6 +3441,44 @@ class TimeLimit(unittest.TestCase):
             self.assertTrue(result.admitted)
             self.assertGreaterEqual(result.admission_seconds, 3)
 
+    def test_fast_cargo_check_times_the_tests_after_the_build(self):
+        import types
+        spec = importlib.util.spec_from_file_location("autocheck_under_test", AUTOCHECK / "autocheck.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text('[package]\nname="probe"\nversion="0.1.0"\n')
+            (root / "scripts").mkdir()
+            suite = root / "scripts/run-tests.sh"
+            suite.write_text('#!/bin/sh\nexec "$WRAPPER" test --quiet --lib -- --exact probe\n')
+            suite.chmod(0o755)
+            cargo = root / "cargo"
+            cargo.write_text("""#!/bin/sh
+[ "$1" = test ] || exit 1
+echo "    Blocking waiting for file lock on build directory" >&2
+sleep 3
+echo '{"success":true, "reason":"build-finished"}'
+echo ran >> runs
+echo 'test output'
+if [ "$HANG" = yes ]; then exec sleep 300; fi
+exit 17
+""")
+            cargo.chmod(0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                       WRAPPER=str(HERE / "bin/cargo"), RICHOS_AUTOCHECK_ACTIVE="fixture")
+            repo = types.SimpleNamespace(top=HERE.parents[2], env=env)
+            def check(hang):
+                # load-bound: exceed this test budget in the build, then hang only in the test.
+                return module.run_admitted(repo, ["scripts/run-tests.sh"], cwd=root, timeout=2,
+                                           env=dict(env, HANG=hang), text=True, stdin=subprocess.DEVNULL)
+            result = check("no")
+            self.assertEqual((result.returncode, result.stdout), (17, "test output\n"))
+            with self.assertRaises(subprocess.TimeoutExpired) as expired:
+                check("yes")
+            self.assertFalse(expired.exception.external_deadline)
+            self.assertEqual((root / "runs").read_text().splitlines(), ["ran", "ran"])
+
     def test_admitted_timeout_allows_the_owned_supervisor_to_close_a_detached_browser(self):
         import types
         spec = importlib.util.spec_from_file_location("autocheck_under_test", AUTOCHECK / "autocheck.py")

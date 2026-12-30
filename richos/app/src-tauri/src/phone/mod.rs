@@ -1001,10 +1001,10 @@ impl PhoneRuntime {
         // The job on this Mac, as it changes: a `job` frame on the open connection, and the
         // phone is told of an okay that opened the way it is told of a question.
         let watching = Arc::downgrade(&runtime);
-        jobs::desk().listen(Box::new(move |job, opened| {
+        jobs::desk().listen(Box::new(move |frame, opened| {
             let Some(runtime) = watching.upgrade() else { return };
-            send_job(&runtime.hub, job);
-            let opened = opened.zip(job["thread_id"].as_str()).map(|(okay, thread)| (thread.to_owned(), okay.to_owned()));
+            drop(runtime.hub.publish("job", runtime.hub.cursor_now(), frame.to_string()));
+            let opened = opened.zip(frame["thread_id"].as_str()).map(|(okay, thread)| (thread.to_owned(), okay.to_owned()));
             // Off the job's own thread: the list is read from the sidebar's snapshot and
             // reaching the notification service is network work.
             drop(std::thread::Builder::new().name("richos-job-told".into()).spawn(move || {
@@ -1751,16 +1751,12 @@ impl PhoneRuntime {
     /// in a loop; nothing is sent when the phone's list is the same.
     pub fn chats_changed_now(&self) {
         let Some(bridge) = self.running.lock().unwrap().as_ref().map(|r| Arc::clone(&r.bridge)) else { return };
-        if let Some(changed) = bridge.chats_changed_now() {
-            drop(self.hub.publish("chats", self.hub.cursor_now(), changed.to_string()));
-        }
+        send_chats(&self.hub, bridge.chats_changed_now());
     }
 
     pub fn chats_changed(&self, tree: &crate::NavigationTree) {
         let Some(bridge) = self.running.lock().unwrap().as_ref().map(|r| Arc::clone(&r.bridge)) else { return };
-        if let Some(changed) = bridge.chats_changed(tree) {
-            drop(self.hub.publish("chats", self.hub.cursor_now(), changed.to_string()));
-        }
+        send_chats(&self.hub, bridge.chats_changed(tree));
     }
 
     /// **An okay opened on the Mac: the paired phone is told as it is told of a question**, also
@@ -1926,10 +1922,10 @@ pub(crate) fn send_threads(hub: &stream::PhoneHub, threads: &[routes::PhoneThrea
     drop(hub.publish("threads", hub.cursor_now(), threads_frame(threads)));
 }
 
-/// The job on the live stream as its own `job` frame, under the newest cursor like the list:
-/// a state is not a row and takes none.
-pub(crate) fn send_job(hub: &stream::PhoneHub, job: &serde_json::Value) {
-    drop(hub.publish("job", hub.cursor_now(), serde_json::json!({ "thread_id": job["thread_id"], "job": job }).to_string()));
+fn send_chats(hub: &stream::PhoneHub, changed: Option<serde_json::Value>) {
+    if let Some(changed) = changed {
+        drop(hub.publish("chats", hub.cursor_now(), changed.to_string()));
+    }
 }
 
 /// The data of a `threads` frame: the conversation list in the `hello`'s own shape.

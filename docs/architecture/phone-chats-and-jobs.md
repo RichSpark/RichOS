@@ -67,7 +67,8 @@ In every `hello`, beside `threads`:
   frame brings `titled: true`; then the title changes in place.
 - **`archived`** and **`later_until`** (put off for later, until then): not in the list, found by search.
 - **`last_words`** is one line of the last message, at most 140 characters, for the newest 100
-  chats that are not archived; `null` otherwise.
+  chats. An archived chat keeps its line only while the Mac still has it cached for that
+  message. Otherwise the field is `null`.
 - **The list's order is the phone's:** `needs_you` first, then `pinned`, then newest `last_at`.
 
 Replace both from each `hello`; never merge across one.
