@@ -462,29 +462,29 @@ fn model_name(model: richos_core::config::ModelChoice) -> &'static str {
     }
 }
 
+/// What a reply shown on the phone, finished at `at`, does to a chat's marks: `None` when it
+/// changes nothing. A chat marked unread by hand on the Mac after it was read there loses the
+/// mark too, though the reply is not newer than what was seen.
+fn seen_on_phone(chat: &Preferences, since: u64, at: u64) -> Option<Preferences> {
+    let seen = chat.seen_at.unwrap_or(since);
+    if at <= seen && !chat.unread {
+        return None;
+    }
+    let mut next = chat.clone();
+    next.seen_at = Some(at.max(seen));
+    next.unread = false;
+    if next.back_at.is_some_and(|back| back <= at) {
+        next.back_at = None;
+    }
+    Some(next)
+}
+
 pub(crate) fn reply_seen_on_phone(app: &AppHandle, state: &AppState, thread: &str, at: u64) {
     let mut nav = state.nav.lock().unwrap();
     let since = nav.state().chat_list_since.unwrap_or(0);
-    let seen = nav
-        .state()
-        .chat_list
-        .get(thread)
-        .and_then(|chat| chat.seen_at)
-        .unwrap_or(since);
-    if at <= seen {
-        return;
-    }
-    if nav
-        .update_chat_list(|prefs| {
-            let chat = prefs.chat_list.entry(thread.to_owned()).or_default();
-            chat.seen_at = Some(at);
-            chat.unread = false;
-            if chat.back_at.is_some_and(|back| back <= at) {
-                chat.back_at = None;
-            }
-        })
-        .is_ok()
-    {
+    let before = nav.state().chat_list.get(thread).cloned().unwrap_or_default();
+    let Some(after) = seen_on_phone(&before, since, at) else { return };
+    if nav.update_chat_list(|prefs| { prefs.chat_list.insert(thread.to_owned(), after); }).is_ok() {
         drop(nav);
         drop(app.emit("rich://chat-list-preferences", ()));
     }
@@ -704,6 +704,22 @@ pub(crate) fn recent_diagnostics() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// Read on one, read on the other (design round 174): a chat marked unread by hand on
+    /// the Mac is read again when its reply is on the phone's screen.
+    #[test]
+    fn a_reply_shown_on_the_phone_clears_new_and_a_mark_set_by_hand() {
+        use super::{seen_on_phone, Preferences};
+        let chat = |seen_at, unread| Preferences { seen_at, unread, ..Preferences::default() };
+        // A new reply: seen now.
+        assert_eq!(seen_on_phone(&chat(Some(100), false), 0, 200), Some(chat(Some(200), false)));
+        // Already seen and not marked: nothing changes.
+        assert_eq!(seen_on_phone(&chat(Some(300), false), 0, 200), None);
+        // Seen on the Mac, then marked unread there: the mark goes and what was seen stays.
+        assert_eq!(seen_on_phone(&chat(Some(300), true), 0, 200), Some(chat(Some(300), false)));
+        // Never opened anywhere: counted from when the list began.
+        assert_eq!(seen_on_phone(&chat(None, false), 150, 100), None);
+    }
+
     use super::*;
 
     #[test]

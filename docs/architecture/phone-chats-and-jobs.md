@@ -80,7 +80,9 @@ data: {"chats":[ …entries that are new or different… ],"gone":["thr_…"],"c
 ```
 
 Replace each entry by `id`, remove every id in `gone`, replace the companies when the key is there
-(it is absent when they did not change). The frame takes no cursor of its own. The Mac sends it from
+(it is absent when they did not change). The frame takes no cursor of its own; a
+phone that reconnects with its last position is sent the `chats` and `job` frames of that position
+again. Applying one twice is harmless. The Mac sends it from
 the same observer that redraws its own sidebar, so nothing is polled on either side.
 
 **Read on one, read on the other.** Phone to Mac is today's request: `POST /api/pair` with
@@ -137,8 +139,9 @@ data: {"thread_id":"thr_catalog","job":{
   "changed_at":"2026-12-29T15:12:00.000Z"}}
 ```
 
-The line and the card belong to the chat of `thread_id`; in the list that chat says Working or
-Needs you through its own `chats` entry.
+The line and the card belong to the chat of `thread_id`. In the list that chat says `needs_you`
+while the job waits for the person (an okay or Rich's question) and Working otherwise, through its
+own `chats` entry.
 
 | `state` | The line |
 |---|---|
@@ -176,8 +179,9 @@ was one of the running ones.
 - `kind` is `first` (the three ways), `app` (another app after "Allow once": Allow once or Cancel) or
   `second` (send, buy, pay, delete for good: Cancel or its one button, which the Mac names).
 - Draw the choices as given. For `time` the person may change `length` and `unit` inside the limits
-  given; the phone then writes its own label and "until" from them. The time last chosen, on either
-  side, is the one offered next.
+  given; the phone then writes its own label and "until" from them and always sends the `length` and
+  `unit` it showed. The time last chosen, on either side, is the one offered next. When the time is
+  changed on the Mac's card, that card closes unanswered and a new one opens with a new id.
 - `preview: true` (the second okay): the picture of the Mac's window is at
   `GET /api/messages?kind=file&file_id=okay_<id>&thread_id=<chat>&preview=1`, while that card is open.
 
@@ -210,15 +214,17 @@ POST /api/messages
 
 ```json
 POST /api/messages
-{"client_id":"01J…","thread_id":"thr_catalog","kind":"job_stop"}
+{"client_id":"01J…","thread_id":"thr_catalog","kind":"job_stop","job_id":"…"}
 → 200 {"message_id":"…","thread_id":"…","stopped":true,"job":{…}}
 ```
 
-This is the Mac's own Stop, as its button and Esc twice give it, for the job of that chat. Say
+This is the Mac's own Stop, as its button and Esc twice give it, for the job the phone shows:
+`job_id` names it. Say
 "Stopped" only on `stopped: true` or on a `job` frame with state `stopped`; until then the line says
 "Stopping…". `stopped: false` means the stop is sent and the Mac has not let go within five seconds.
-`409`: no job of this chat is running (`job` says how it ended). Without a connection, keep the press
-and send it first. A message that is only "Stop" goes to Rich like any message. He ends the job.
+`409`: that job is over or is not the one on the Mac (`job` says what is there now); a press kept
+while the phone was away never stops a later job. Without a connection, keep the press and send it
+first. A message that is only "Stop" goes to Rich like any message. He ends the job.
 
 ## 7. The picture of a job in the report
 

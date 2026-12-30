@@ -143,7 +143,7 @@ function run(steps) {
 		if (what === 'begin') job = { id: arg.id, thread_id: arg.thread_id, company: arg.company, state: 'starting', question: null, okay: null, answered: null };
 		else if (what === 'card' && arg.open && job && !ended()) {
 			job = { ...job, state: arg.kind === 'second' ? 'second_okay' : 'waiting', okay: { id: arg.id, kind: arg.kind, title: arg.title, rows: arg.rows, foot: arg.foot, choices: arg.choices, preview: arg.preview !== undefined } };
-			opened = arg.id;
+			opened = arg.again ? null : arg.id;
 		} else if (what === 'card' && !arg.open && job && job.okay && job.okay.id === arg.id) {
 			const ways = job.okay.choices.length === 4;
 			const second = job.okay.kind === 'second';
@@ -185,6 +185,8 @@ const JOB_SEQUENCES = [
 		steps: run([BEGIN, ['card', firstCard('3a')], ['card', closed('3a', 1, 'mac')], ['working'], ['card', appCard('3b')], ['card', closed('3b', 1, 'phone')], ['working']]) },
 	{ name: 'what would be sent changed: the card closes unanswered and a new one opens',
 		steps: run([BEGIN, ['working'], ['card', secondCard('4a')], ['card', closed('4a', 0, 'mac')], ['card', secondCard('4b', 'Send this email?', 'Send', ['Email', 'Dana Whitlock <dana@brightwellprint.example>\nSpring catalog reorder, 600 copies'])]]) },
+	{ name: 'the time is changed on the Mac card: the old card closes unanswered and a new one stands, with no second notification',
+		steps: run([BEGIN, ['card', firstCard('7a')], ['card', closed('7a', 0, 'mac')], ['card', { ...firstCard('7b'), again: true, choices: [FIRST_CHOICES[0], { ...FIRST_CHOICES[1], label: 'Allow all for the next 8 hours', covers: 'Every job until 11:12 PM', length: 8 }, FIRST_CHOICES[2], FIRST_CHOICES[3]] }]]) },
 	{ name: 'stopped while an okay is open: the card closes with the job',
 		steps: run([BEGIN, ['card', firstCard('5a')], ['card', closed('5a', 0, 'mac')], ['ended', false], ['card', closed('5a', 1, 'phone')]]) }
 ];
@@ -211,7 +213,6 @@ const FIELD_CASES = [
 	['Allow once', { answer: 'once' }, { way: 'once', length: 0, hours: false }],
 	['Allow all for the next 45 minutes', { answer: 'time', length: 45, unit: 'minutes' }, { way: 'time', length: 45, hours: false }],
 	['Allow all for the next 24 hours (the most)', { answer: 'time', length: 24, unit: 'hours' }, { way: 'time', length: 24, hours: true }],
-	['the time the Mac card shows, unchanged', { answer: 'time' }, { way: 'time', length: 0, hours: false }],
 	['Always allow', { answer: 'always' }, { way: 'always', length: 0, hours: false }],
 	['Send, Buy, Pay or Delete on the second okay', { answer: 'yes' }, { way: 'yes', length: 0, hours: false }],
 	['Cancel', { answer: 'cancel' }, { way: 'cancel', length: 0, hours: false }],
@@ -220,6 +221,7 @@ const FIELD_CASES = [
 	['no time at all', { answer: 'time', length: 0, unit: 'hours' }, null],
 	['a unit the Mac does not have', { answer: 'time', length: 2, unit: 'days' }, null],
 	['a length without its unit', { answer: 'time', length: 2 }, null],
+	['a time without the length the phone showed', { answer: 'time' }, null],
 	['a word that is no choice', { answer: 'forever' }, null],
 	['no answer', {}, null]
 ].map(([name, fields, parsed]) => ({ name, fields, mac_outcome: parsed === null ? { accepted: false, status: 422 } : { accepted: true, parsed } }));
@@ -279,7 +281,7 @@ export function chatsAndJobs() {
 		job: {
 			rule: 'One job runs on a Mac at a time. hello carries it as job (null when there is none, the last one until the next begins) and every change arrives as a job frame {thread_id, job}. The line and the card belong to the chat of thread_id.',
 			states: { starting: 'Starting on your Mac…', waiting: 'the okay card (or "Rich needs your okay" with Show when scrolled away)', working: 'Rich is working on your Mac', paused: 'Rich paused. Only the Mac offers Continue.', question: 'Rich needs your answer', second_okay: 'the second okay card', done: 'Done on your Mac', stopped: 'Stopped. Your Mac is yours again.' },
-			okay: 'okay is the card that is open on the Mac, with the Mac own words: title, rows as [label, value] pairs, foot and choices. Draw the choices as given. For the time choice the phone may change length and unit inside the limits and writes its own label and "until" from them. preview true: the picture of the Mac window is at the file request with file_id okay_<id> and preview=1.',
+			okay: 'okay is the card that is open on the Mac, with the Mac own words: title, rows as [label, value] pairs, foot and choices. Draw the choices as given. For the time choice the phone may change length and unit inside the limits and writes its own label and "until" from them; it always sends the length and unit it showed. When the time is changed on the Mac the card closes unanswered and a new one opens with a new id. preview true: the picture of the Mac window is at the file request with file_id okay_<id> and preview=1.',
 			answered: 'answered is the last answer, with who gave it (mac or phone). When it names the card the phone shows, close that card to its one row.',
 			sequences: JOB_SEQUENCES
 		},
@@ -303,12 +305,12 @@ export function chatsAndJobs() {
 			meaning: 'The same as on the Mac. once: this job only. time and always: every later job and every app it needs, for every company on this Mac, until the time is over or the person ends it in Settings on the Mac. The second okay (send, buy, pay, delete for good) and whatever always asks on the Mac ask here too.'
 		},
 		stop: {
-			rule: 'Stop from the phone is the Mac own Stop for the job of that chat. Say "Stopped" only on stopped true or on a job frame with state stopped. Until then the line says "Stopping…". Without a connection keep the press and send it first.',
-			request: post('job stop', { client_id: '01JCHATS0000000000000000S1', thread_id: 'thr_catalog', kind: 'job_stop' }),
+			rule: 'Stop from the phone is the Mac own Stop for the job the phone shows: send its job_id. A press kept while away stops only that job; when it is over the answer says how it ended and no later job is stopped. Say "Stopped" only on stopped true or on a job frame with state stopped. Until then the line says "Stopping…". Without a connection keep the press and send it first.',
+			request: post('job stop', { client_id: '01JCHATS0000000000000000S1', thread_id: 'thr_catalog', kind: 'job_stop', job_id: 'f3a1c2d4e5b60718293a4b5c6d7e8f90' }),
 			answers: [
 				{ status: 200, body: '{"message_id","thread_id","stopped":true,"job"}', client_action: 'the Mac has let go' },
 				{ status: 200, body: '{"message_id","thread_id","stopped":false,"job"}', client_action: 'the stop is sent and the Mac has not let go within 5 seconds: keep "Stopping…" until the job frame' },
-				{ status: 409, body: '{"retry":false,"reason","job"}', client_action: 'final: no job of this chat is running (job says how it ended)' }
+				{ status: 409, body: '{"retry":false,"reason","job"}', client_action: 'final: that job is over or is not the one on the Mac (job says what is there now)' }
 			]
 		},
 		previews: {

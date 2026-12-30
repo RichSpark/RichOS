@@ -132,6 +132,8 @@ impl PhoneBridge {
             .chain(tree.unbound.iter().map(|row| (row, None)))
             .collect();
         rows.sort_by_key(|row| std::cmp::Reverse(row.0.last_activity));
+        // The chat whose job waits for the person (an okay or Rich's question) needs them.
+        let asking = super::jobs::desk().job().filter(super::jobs::asks).and_then(|job| job["thread_id"].as_str().map(str::to_owned));
         let chats: Vec<Value> = rows.iter().enumerate().map(|(place, (row, company))| {
             let facts = &row.chat.facts;
             let chat = super::chats::Chat {
@@ -141,7 +143,7 @@ impl PhoneBridge {
                 company_id: row.entity_id.clone(),
                 last_at: row.last_activity,
                 questions: facts.question_count,
-                waiting: facts.waiting_since.is_some(),
+                waiting: facts.waiting_since.is_some() || asking.as_deref() == Some(row.id.as_str()),
                 stopped: facts.stopped_at.is_some(),
                 paused: facts.paused,
                 working: facts.working_since.is_some() || row.has_pending_turn,
@@ -175,6 +177,14 @@ impl PhoneBridge {
 
     /// What changed in the list since the phone was last given it, as the data of a `chats`
     /// frame. `None` when nothing did.
+    /// [`chats_changed`](Self::chats_changed) from a snapshot taken now, for a change the
+    /// sidebar's observer does not see: the job on the Mac began or stopped asking.
+    pub fn chats_changed_now(&self) -> Option<Value> {
+        self.cache.lock().unwrap().chats.as_ref()?;
+        let state = self.app.state::<AppState>();
+        self.chats_changed(&crate::navigation_snapshot(&state))
+    }
+
     pub fn chats_changed(&self, tree: &crate::NavigationTree) -> Option<Value> {
         // No phone has been given the list yet: its `hello` will carry all of it.
         self.cache.lock().unwrap().chats.as_ref()?;

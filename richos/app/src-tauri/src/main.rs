@@ -1598,6 +1598,13 @@ fn tell_the_phone_the_threads(app: &AppHandle) {
         let runtime = Arc::clone(&runtime);
         tauri::async_runtime::spawn_blocking(move || runtime.threads_changed());
     }
+    tell_the_phone_the_sidebar(app);
+}
+
+/// The sidebar changed by the person's own hand (a rename, a pin, an archive, the companies'
+/// order): its observer (`chat_list::watch`) looks again, and the paired phone's list follows.
+fn tell_the_phone_the_sidebar(app: &AppHandle) {
+    drop(app.emit("rich://chat-list-preferences", ()));
 }
 
 #[richos_command::command]
@@ -8839,20 +8846,25 @@ fn set_company_order(_app: AppHandle, state: State<AppState>, order: Vec<String>
     state.nav.lock().unwrap().set_company_order(order, spine.entity_registry()).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     if let Some(host) = _app.try_state::<Arc<dictation_app::Host>>() { host.publish_vocabulary(); }
+    tell_the_phone_the_sidebar(&_app);
     Ok(())
 }
 
 #[richos_command::command]
-fn set_thread_pinned(state: State<AppState>, thread_id: String, pinned: bool) -> Result<(), String> {
-    state.nav.lock().unwrap().set_thread_pinned(&thread_id, pinned).map_err(|e| e.to_string())
+fn set_thread_pinned(app: AppHandle, state: State<AppState>, thread_id: String, pinned: bool) -> Result<(), String> {
+    state.nav.lock().unwrap().set_thread_pinned(&thread_id, pinned).map_err(|e| e.to_string())?;
+    tell_the_phone_the_sidebar(&app);
+    Ok(())
 }
 
 /// Archive REMOVES FROM THE NORMAL LIST (§3.2) — it does not delete, and it does not touch
 /// the thread's entity home. An archived thread is still bound to exactly the entity it was
 /// always bound to and is still fully readable from the archive view.
 #[richos_command::command]
-fn set_thread_archived(state: State<AppState>, thread_id: String, archived: bool) -> Result<(), String> {
-    state.nav.lock().unwrap().set_thread_archived(&thread_id, archived).map_err(|e| e.to_string())
+fn set_thread_archived(app: AppHandle, state: State<AppState>, thread_id: String, archived: bool) -> Result<(), String> {
+    state.nav.lock().unwrap().set_thread_archived(&thread_id, archived).map_err(|e| e.to_string())?;
+    tell_the_phone_the_sidebar(&app);
+    Ok(())
 }
 
 /// **Haiku's title for a new conversation** (CEO, 2026-10-19), kept as a display title beside

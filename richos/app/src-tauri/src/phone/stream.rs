@@ -265,10 +265,17 @@ impl PhoneHub {
 /// `rv-20261019T115102Z-1f88727c-a59d`): a conversation made on the Mac while the phone was away
 /// goes out under the number the phone comes back with. A list replaces the phone's list whole,
 /// so sending one the phone already had is harmless; leaving it out loses the conversation.
+/// The frames that are no row: the conversation list, the chats that changed and the job on
+/// the Mac. Each goes out under the newest row's cursor, so a phone that comes back with that
+/// cursor must still be sent them: replacing a list or a state it already had is harmless.
+fn takes_no_cursor(kind: &str) -> bool {
+    matches!(kind, "threads" | "chats" | "job")
+}
+
 fn catch_up_row(frames: Vec<Frame>, history: &VecDeque<Frame>) -> Option<Vec<Frame>> {
     let still_arriving = frames.iter().any(|f| f.kind == "delta" || is_incomplete_row(f));
     if !still_arriving {
-        return Some(frames.into_iter().filter(|f| f.kind == "threads").collect());
+        return Some(frames.into_iter().filter(|f| takes_no_cursor(f.kind)).collect());
     }
     coalesce_rows(frames, history)
 }
@@ -540,6 +547,25 @@ mod tests {
         match hub.replay_after(Some(cursor)) {
             // The question itself is not sent again: the phone already has it whole.
             Replay::Tail(frames) => assert_eq!(frames, vec![Frame { cursor, kind: "threads", data: list }]),
+            other => panic!("expected a tail, got {other:?}"),
+        }
+    }
+
+    /// An okay opened on the Mac, or a chat changed, while the phone was away: both go out
+    /// under the newest row's number, the one the phone comes back with, and must be in its tail.
+    #[test]
+    fn a_job_and_the_chats_that_changed_reach_a_phone_that_resumes_at_the_newest_cursor() {
+        let hub = live_hub();
+        hub.seed_cursor(40);
+        let cursor = hub.next_cursor();
+        let reply = serde_json::json!({ "id": "r", "cursor": cursor, "role": "rich", "kind": "text", "text": "Done.", "complete": true });
+        hub.publish("message", cursor, reply.to_string()).unwrap();
+        let job = "{\"thread_id\":\"A\",\"job\":{\"state\":\"waiting\"}}".to_string();
+        let chats = "{\"chats\":[{\"id\":\"A\",\"state\":\"needs_you\"}],\"gone\":[]}".to_string();
+        hub.publish("job", hub.cursor_now(), job.clone()).unwrap();
+        hub.publish("chats", hub.cursor_now(), chats.clone()).unwrap();
+        match hub.replay_after(Some(cursor)) {
+            Replay::Tail(frames) => assert_eq!(frames, vec![Frame { cursor, kind: "job", data: job }, Frame { cursor, kind: "chats", data: chats }]),
             other => panic!("expected a tail, got {other:?}"),
         }
     }

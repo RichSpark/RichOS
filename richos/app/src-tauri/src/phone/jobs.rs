@@ -18,8 +18,8 @@ use std::sync::Mutex;
 pub struct Answer {
     /// `once`, `time`, `always`, `yes` or `cancel`: the id of the choice the card offered.
     pub way: &'static str,
-    /// For `time`: how long, as chosen on the phone. The Mac's limits hold (1 to 99 minutes,
-    /// 1 to 24 hours).
+    /// For `time`: how long, as shown and chosen on the phone, which must send it. The Mac's
+    /// limits hold (1 to 99 minutes, 1 to 24 hours).
     pub length: i64,
     pub hours: bool,
 }
@@ -33,8 +33,8 @@ impl Answer {
                 let length = length.as_i64().filter(|n| (1..=if hours { 24 } else { 99 }).contains(n))?;
                 (length, hours)
             }
-            // No time sent: the one the Mac's card shows.
-            ("time", None, None) => (0, false),
+            // Always the time the phone showed: the Mac's card can be set to another one
+            // meanwhile, and a press must give what the person read.
             ("time", _, _) => return None,
             _ => (0, false),
         };
@@ -135,7 +135,9 @@ impl Desk {
         if told["open"] == true {
             use base64::{engine::general_purpose::STANDARD, Engine};
             let picture = told["preview"].as_str().and_then(|text| STANDARD.decode(text).ok());
-            self.change(true, |held| {
+            // The same question told again with another time on it is no new thing to tell
+            // a phone in a pocket.
+            self.change(told["again"] != true, |held| {
                 let Some(job) = held.job.as_mut().filter(|job| !ended(job)) else { return };
                 let second = told["kind"] == "second";
                 job["state"] = json!(if second { "second_okay" } else { "waiting" });
@@ -225,6 +227,12 @@ impl Desk {
     }
 }
 
+/// Whether the job waits for the person: an okay is open or Rich asked. The chat of such a job
+/// says "Needs you" in the phone's list.
+pub fn asks(job: &Value) -> bool {
+    matches!(job["state"].as_str(), Some("waiting" | "second_okay" | "question"))
+}
+
 fn ended(job: &Value) -> bool {
     matches!(job["state"].as_str(), Some("done" | "stopped"))
 }
@@ -273,7 +281,9 @@ mod tests {
         desk.working();
         desk.paused(Some("Which printer?"));
         assert_eq!(desk.job().unwrap()["question"], "Which printer?");
+        assert!(asks(&desk.job().unwrap()), "a job with a question needs the person");
         desk.working();
+        assert!(!asks(&desk.job().unwrap()), "a working job does not");
         desk.card(&second("c2"));
         assert!(desk.job().unwrap()["okay"]["preview"] == true && desk.preview("c2").is_some() && desk.preview("c1").is_none());
         desk.card(&closed("c2", 2, "mac"));
@@ -333,6 +343,24 @@ mod tests {
         assert_eq!(desk.job().unwrap()["state"], "stopped");
     }
 
+    /// The time is changed on the Mac's card: the phone's card said the old time, so it is
+    /// closed unanswered and a new one stands. The phone in a pocket is not told a second time.
+    #[test]
+    fn a_time_changed_on_the_mac_is_a_new_card_and_the_old_one_gives_nothing() {
+        let (desk, seen) = told();
+        desk.begin("job-1", "thr_1", "Northwind");
+        desk.card(&first("c1"));
+        desk.card(&closed("c1", 0, "mac"));
+        let mut again = first("c2");
+        again["again"] = json!(true);
+        again["choices"][1] = json!({"id": "time", "label": "Allow all for the next 8 hours", "length": 8, "unit": "hours"});
+        desk.card(&again);
+        assert_eq!(desk.answer("thr_1", "c1", || panic!("the old time was pressed")), Err(Refused::Gone));
+        assert_eq!(desk.job().unwrap()["okay"]["choices"][1]["length"], 8);
+        let told: Vec<_> = seen.lock().unwrap().iter().filter_map(|(_, okay)| okay.clone()).collect();
+        assert_eq!(told, vec!["c1".to_string()], "one question, one notification");
+    }
+
     #[test]
     fn cancel_on_the_first_okay_ends_the_job_and_a_job_that_never_began_is_none() {
         let (desk, seen) = told();
@@ -353,10 +381,9 @@ mod tests {
         assert_eq!(parse(json!({"answer": "once"})), Some(Answer { way: "once", length: 0, hours: false }));
         assert_eq!(parse(json!({"answer": "time", "length": 45, "unit": "minutes"})), Some(Answer { way: "time", length: 45, hours: false }));
         assert_eq!(parse(json!({"answer": "time", "length": 24, "unit": "hours"})), Some(Answer { way: "time", length: 24, hours: true }));
-        assert_eq!(parse(json!({"answer": "time"})), Some(Answer { way: "time", length: 0, hours: false }));
         for bad in [json!({"answer": "time", "length": 100, "unit": "minutes"}), json!({"answer": "time", "length": 25, "unit": "hours"}),
             json!({"answer": "time", "length": 0, "unit": "hours"}), json!({"answer": "time", "length": 2, "unit": "days"}),
-            json!({"answer": "time", "length": 2}), json!({"answer": "forever"}), json!({})] {
+            json!({"answer": "time", "length": 2}), json!({"answer": "time"}), json!({"answer": "forever"}), json!({})] {
             assert_eq!(parse(bad.clone()), None, "{bad}");
         }
         assert_eq!(parse(json!({"answer": "always"})).unwrap().way, "always");

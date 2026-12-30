@@ -1812,7 +1812,7 @@
       "done": "Done on your Mac",
       "stopped": "Stopped. Your Mac is yours again."
     },
-    "okay": "okay is the card that is open on the Mac, with the Mac own words: title, rows as [label, value] pairs, foot and choices. Draw the choices as given. For the time choice the phone may change length and unit inside the limits and writes its own label and \"until\" from them. preview true: the picture of the Mac window is at the file request with file_id okay_<id> and preview=1.",
+    "okay": "okay is the card that is open on the Mac, with the Mac own words: title, rows as [label, value] pairs, foot and choices. Draw the choices as given. For the time choice the phone may change length and unit inside the limits and writes its own label and \"until\" from them; it always sends the length and unit it showed. When the time is changed on the Mac the card closes unanswered and a new one opens with a new id. preview true: the picture of the Mac window is at the file request with file_id okay_<id> and preview=1.",
     "answered": "answered is the last answer, with who gave it (mac or phone). When it names the card the phone shows, close that card to its one row.",
     "sequences": [
       {
@@ -3794,6 +3794,317 @@
         ]
       },
       {
+        "name": "the time is changed on the Mac card: the old card closes unanswered and a new one stands, with no second notification",
+        "steps": [
+          {
+            "event": {
+              "begin": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "7a",
+                "kind": "first",
+                "title": "Let Rich use your Mac for this job?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "The job",
+                    "Reorder the spring catalog from Brightwell Print"
+                  ],
+                  [
+                    "Apps",
+                    "Safari, Mail"
+                  ],
+                  [
+                    "Goes to",
+                    "Anthropic · pictures and text from these apps"
+                  ]
+                ],
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "choices": [
+                  {
+                    "id": "once",
+                    "label": "Allow once",
+                    "covers": "This job only"
+                  },
+                  {
+                    "id": "time",
+                    "label": "Allow all for the next 2 hours",
+                    "covers": "Every job until 5:12 PM",
+                    "length": 2,
+                    "unit": "hours",
+                    "minutes": {
+                      "min": 1,
+                      "max": 99
+                    },
+                    "hours": {
+                      "min": 1,
+                      "max": 24
+                    }
+                  },
+                  {
+                    "id": "always",
+                    "label": "Always allow",
+                    "covers": "Every job, until you end it in Settings"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "7a",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": {
+                  "id": "7a",
+                  "kind": "first",
+                  "title": "Let Rich use your Mac for this job?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "The job",
+                      "Reorder the spring catalog from Brightwell Print"
+                    ],
+                    [
+                      "Apps",
+                      "Safari, Mail"
+                    ],
+                    [
+                      "Goes to",
+                      "Anthropic · pictures and text from these apps"
+                    ]
+                  ],
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "choices": [
+                    {
+                      "id": "once",
+                      "label": "Allow once",
+                      "covers": "This job only"
+                    },
+                    {
+                      "id": "time",
+                      "label": "Allow all for the next 2 hours",
+                      "covers": "Every job until 5:12 PM",
+                      "length": 2,
+                      "unit": "hours",
+                      "minutes": {
+                        "min": 1,
+                        "max": 99
+                      },
+                      "hours": {
+                        "min": 1,
+                        "max": 24
+                      }
+                    },
+                    {
+                      "id": "always",
+                      "label": "Always allow",
+                      "covers": "Every job, until you end it in Settings"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": false
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "7a",
+                "choice": 0,
+                "by": "mac"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "7b",
+                "kind": "first",
+                "title": "Let Rich use your Mac for this job?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "The job",
+                    "Reorder the spring catalog from Brightwell Print"
+                  ],
+                  [
+                    "Apps",
+                    "Safari, Mail"
+                  ],
+                  [
+                    "Goes to",
+                    "Anthropic · pictures and text from these apps"
+                  ]
+                ],
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "choices": [
+                  {
+                    "id": "once",
+                    "label": "Allow once",
+                    "covers": "This job only"
+                  },
+                  {
+                    "id": "time",
+                    "label": "Allow all for the next 8 hours",
+                    "covers": "Every job until 11:12 PM",
+                    "length": 8,
+                    "unit": "hours",
+                    "minutes": {
+                      "min": 1,
+                      "max": 99
+                    },
+                    "hours": {
+                      "min": 1,
+                      "max": 24
+                    }
+                  },
+                  {
+                    "id": "always",
+                    "label": "Always allow",
+                    "covers": "Every job, until you end it in Settings"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ],
+                "again": true
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": {
+                  "id": "7b",
+                  "kind": "first",
+                  "title": "Let Rich use your Mac for this job?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "The job",
+                      "Reorder the spring catalog from Brightwell Print"
+                    ],
+                    [
+                      "Apps",
+                      "Safari, Mail"
+                    ],
+                    [
+                      "Goes to",
+                      "Anthropic · pictures and text from these apps"
+                    ]
+                  ],
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "choices": [
+                    {
+                      "id": "once",
+                      "label": "Allow once",
+                      "covers": "This job only"
+                    },
+                    {
+                      "id": "time",
+                      "label": "Allow all for the next 8 hours",
+                      "covers": "Every job until 11:12 PM",
+                      "length": 8,
+                      "unit": "hours",
+                      "minutes": {
+                        "min": 1,
+                        "max": 99
+                      },
+                      "hours": {
+                        "min": 1,
+                        "max": 24
+                      }
+                    },
+                    {
+                      "id": "always",
+                      "label": "Always allow",
+                      "covers": "Every job, until you end it in Settings"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": false
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          }
+        ]
+      },
+      {
         "name": "stopped while an okay is open: the card closes with the job",
         "steps": [
           {
@@ -4755,20 +5066,6 @@
         }
       },
       {
-        "name": "the time the Mac card shows, unchanged",
-        "fields": {
-          "answer": "time"
-        },
-        "mac_outcome": {
-          "accepted": true,
-          "parsed": {
-            "way": "time",
-            "length": 0,
-            "hours": false
-          }
-        }
-      },
-      {
         "name": "Always allow",
         "fields": {
           "answer": "always"
@@ -4870,6 +5167,16 @@
         }
       },
       {
+        "name": "a time without the length the phone showed",
+        "fields": {
+          "answer": "time"
+        },
+        "mac_outcome": {
+          "accepted": false,
+          "status": 422
+        }
+      },
+      {
         "name": "a word that is no choice",
         "fields": {
           "answer": "forever"
@@ -4891,30 +5198,30 @@
     "meaning": "The same as on the Mac. once: this job only. time and always: every later job and every app it needs, for every company on this Mac, until the time is over or the person ends it in Settings on the Mac. The second okay (send, buy, pay, delete for good) and whatever always asks on the Mac ask here too."
   },
   "stop": {
-    "rule": "Stop from the phone is the Mac own Stop for the job of that chat. Say \"Stopped\" only on stopped true or on a job frame with state stopped. Until then the line says \"Stopping…\". Without a connection keep the press and send it first.",
+    "rule": "Stop from the phone is the Mac own Stop for the job the phone shows: send its job_id. A press kept while away stops only that job; when it is over the answer says how it ended and no later job is stopped. Say \"Stopped\" only on stopped true or on a job frame with state stopped. Until then the line says \"Stopping…\". Without a connection keep the press and send it first.",
     "request": {
       "method": "POST",
       "target": "/api/messages",
       "headers": {
-        "Authorization": "RichOS-Device dev_8d4c57b7ff82.f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer.ThXZSpMG1vikyR292s7vbIYsE0NsuglolQITGDl6D2LiY3HjXO98g63Gn085hyAG2bXjUomrInb8azpz_K1Yqw",
+        "Authorization": "RichOS-Device dev_8d4c57b7ff82.f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer.gjiNMnklT5ptkex3GVpyrcVTHSLsAONwtLt-kG53SmseHpbd5NyzCzRT7TXPp7tOe9YwNd1FlCduPE6w8mhClA",
         "Content-Type": "application/json"
       },
       "body": {
-        "utf8": "{\"client_id\":\"01JCHATS0000000000000000S1\",\"thread_id\":\"thr_catalog\",\"kind\":\"job_stop\"}",
-        "sha256_hex": "ed89299de38cd6e6840643b90233f997f4bd913cdf56286c9d26d5d2dd79abfc",
-        "length": 86
+        "utf8": "{\"client_id\":\"01JCHATS0000000000000000S1\",\"thread_id\":\"thr_catalog\",\"kind\":\"job_stop\",\"job_id\":\"f3a1c2d4e5b60718293a4b5c6d7e8f90\"}",
+        "sha256_hex": "da51e7ed0ce6798204864475f1db88da7651d2dbd7a460a497c5ec6a7b59bcef",
+        "length": 130
       },
       "signed": {
         "credential": "header",
         "challenge": "f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer",
         "path_with_query": "/api/messages",
-        "body_sha256_hex": "ed89299de38cd6e6840643b90233f997f4bd913cdf56286c9d26d5d2dd79abfc",
-        "signing_string": "f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer\nPOST\n/api/messages\ned89299de38cd6e6840643b90233f997f4bd913cdf56286c9d26d5d2dd79abfc",
-        "signature_b64url": "ThXZSpMG1vikyR292s7vbIYsE0NsuglolQITGDl6D2LiY3HjXO98g63Gn085hyAG2bXjUomrInb8azpz_K1Yqw",
-        "authorization": "RichOS-Device dev_8d4c57b7ff82.f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer.ThXZSpMG1vikyR292s7vbIYsE0NsuglolQITGDl6D2LiY3HjXO98g63Gn085hyAG2bXjUomrInb8azpz_K1Yqw"
+        "body_sha256_hex": "da51e7ed0ce6798204864475f1db88da7651d2dbd7a460a497c5ec6a7b59bcef",
+        "signing_string": "f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer\nPOST\n/api/messages\nda51e7ed0ce6798204864475f1db88da7651d2dbd7a460a497c5ec6a7b59bcef",
+        "signature_b64url": "gjiNMnklT5ptkex3GVpyrcVTHSLsAONwtLt-kG53SmseHpbd5NyzCzRT7TXPp7tOe9YwNd1FlCduPE6w8mhClA",
+        "authorization": "RichOS-Device dev_8d4c57b7ff82.f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer.gjiNMnklT5ptkex3GVpyrcVTHSLsAONwtLt-kG53SmseHpbd5NyzCzRT7TXPp7tOe9YwNd1FlCduPE6w8mhClA"
       },
       "mac": {
-        "signing_string": "f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer\nPOST\n/api/messages\ned89299de38cd6e6840643b90233f997f4bd913cdf56286c9d26d5d2dd79abfc",
+        "signing_string": "f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer\nPOST\n/api/messages\nda51e7ed0ce6798204864475f1db88da7651d2dbd7a460a497c5ec6a7b59bcef",
         "verdict": "accepted"
       }
     },
@@ -4932,7 +5239,7 @@
       {
         "status": 409,
         "body": "{\"retry\":false,\"reason\",\"job\"}",
-        "client_action": "final: no job of this chat is running (job says how it ended)"
+        "client_action": "final: that job is over or is not the one on the Mac (job says what is there now)"
       }
     ]
   },

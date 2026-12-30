@@ -860,7 +860,7 @@ fn messages(channel: &Channel, request: &Incoming) -> Outcome {
 /// ```json
 /// {"client_id":"…","thread_id":"thr_…","kind":"okay","okay_id":"…","answer":"once"|"time"|"always"|"yes"|"cancel",
 ///  "length":2,"unit":"hours"}
-/// {"client_id":"…","thread_id":"thr_…","kind":"job_stop"}
+/// {"client_id":"…","thread_id":"thr_…","kind":"job_stop","job_id":"…"}
 /// ```
 ///
 /// Neither keeps a receipt: an okay is spent by its own id (the first answer counts and a second
@@ -870,6 +870,12 @@ fn job_message(channel: &Channel, body: &Value, client_id: &str, kind: &str) -> 
     if !channel.bridge.jobs_available() { return Outcome::NotFound; }
     let Some(thread) = body["thread_id"].as_str().filter(|id| !id.is_empty() && id.len() <= 256) else { return Outcome::NotFound };
     if kind == "job_stop" {
+        // The job the phone showed, by its id: a press kept while the phone was away must not
+        // stop another job that began in the same chat since.
+        let Some(job) = body["job_id"].as_str().filter(|id| !id.is_empty() && id.len() <= 64) else { return Outcome::NotFound };
+        if !channel.bridge.job().is_some_and(|now| now["id"] == job && now["thread_id"] == thread) {
+            return Outcome::Json { status: 409, body: json!({"retry": false, "reason": "That job is no longer the one on your Mac.", "job": channel.bridge.job()}).to_string() };
+        }
         return match channel.bridge.stop_job(thread) {
             Ok(stopped) => Outcome::Json { status: 200, body: json!({"message_id": client_id, "thread_id": thread, "stopped": stopped,
                 "job": channel.bridge.job()}).to_string() },
@@ -3198,10 +3204,14 @@ mod tests {
     #[test]
     fn stop_from_the_phone_is_the_macs_stop_for_the_job_of_that_chat() {
         let (f, bridge) = chats_fixture("job-stop");
-        let stop = |thread: &str| post(&f, json!({"client_id": "s", "thread_id": thread, "kind": "job_stop"}));
+        let stop_job = |thread: &str, job: &str| post(&f, json!({"client_id": "s", "thread_id": thread, "kind": "job_stop", "job_id": job}));
+        let stop = |thread: &str| stop_job(thread, "job-1");
         assert_eq!(stop("thr_5c1e").0, 409, "no job runs");
         bridge.jobs.begin("job-1", "thr_5c1e", "Northwind");
         bridge.jobs.working();
+        // A press kept for a job that has since ended stops none that began after it.
+        assert_eq!(stop_job("thr_5c1e", "job-0").0, 409, "another job's Stop");
+        assert_eq!(post(&f, json!({"client_id": "s", "thread_id": "thr_5c1e", "kind": "job_stop"})).0, 404, "a Stop names its job");
         assert_eq!(stop("thr_lease").0, 409, "another chat's Stop stops nothing");
         assert!(bridge.stops.lock().unwrap().is_empty());
         let (status, stopped) = stop("thr_5c1e");
@@ -3213,7 +3223,7 @@ mod tests {
         assert!(f.bridge.submitted.lock().unwrap().is_empty(), "a Stop is no message");
         // A Mac without jobs does not know either kind.
         let old = fixture("job-stop-old");
-        assert_eq!(post(&old, json!({"client_id": "s", "thread_id": "thr_5c1e", "kind": "job_stop"})).0, 404);
+        assert_eq!(post(&old, json!({"client_id": "s", "thread_id": "thr_5c1e", "kind": "job_stop", "job_id": "job-1"})).0, 404);
     }
 
     /// The small picture of a picture's card is the file's own request with `preview=1`.
