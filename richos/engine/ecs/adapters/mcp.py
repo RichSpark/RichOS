@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """App-owned continuity tools. Scope and state paths come only from the host."""
 import json
-from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from threading import Lock
 from pathlib import Path
 import sys
@@ -78,8 +78,13 @@ def serve(scope_path, reader, writer, *, tools=None, handler=None, server_name="
             result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
         send({"jsonrpc": "2.0", "id": identity, "result": result})
 
-    # Use Python's CPU-sized pool. The project serializes writers per destination.
-    with ThreadPoolExecutor() as rendering:
+    # Only the commissioned production advertises drawing. Other sessions
+    # must neither start a pool nor execute a direct call to a hidden tool.
+    with ExitStack() as resources:
+        rendering = None
+        if server_name == "richos_work" and any(tool["name"] == "place_draw" for tool in tools):
+            from concurrent.futures import ThreadPoolExecutor
+            rendering = resources.enter_context(ThreadPoolExecutor())
         _requests(scope_path, reader, tools, handler, server_name, send, rendering, draw)
 
 
@@ -119,6 +124,8 @@ def _requests(scope_path, reader, tools, handler, server_name, send, rendering, 
             elif method == "tools/call":
                 params = request.get("params", {})
                 if server_name == "richos_work" and params.get("name") == "place_draw":
+                    if rendering is None:
+                        raise ValueError("Drawing requires a RichPlace production")
                     rendering.submit(draw, identity, params.get("arguments", {}))
                     continue
                 try:

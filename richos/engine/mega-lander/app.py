@@ -2138,7 +2138,7 @@ def worker_context(scope, payload):
             return None
         if payload.get("tool_name") == "mcp__richos_work__place_draw":
             if "continue_from" in payload.get("tool_input", {}):
-                raise ValueError("only Stu can continue a delivered project")
+                raise ValueError("only Stan can continue an earlier project")
             if place().job(carried_obligation(scope), payload.get("tool_input", {})) != record["request"]["obligation_id"]:
                 raise ValueError("open only this assignment's project")
             return None

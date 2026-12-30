@@ -48,9 +48,17 @@ INSTRUCTION_NAMES={"CLAUDE.md","CLAUDE.local.md","AGENTS.md","AGENTS.override.md
 
 class DesktopWork(unittest.TestCase):
     def test_only_the_production_session_advertises_drawing(self):
+        transport = self.app.load("place_transport", ENGINE/"ecs/adapters/mcp.py")
         with patch.dict(os.environ, RICHOS_PLACE_PRODUCTION="0"), patch.object(self.app, "load") as loader:
             self.assertNotIn("place_draw", [tool["name"] for tool in self.app.available_tools()])
             self.assertFalse(self.app.place_specialist({"role":"consult", "teammate":"frank"}))
+            stream = io.BytesIO(b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"place_draw"}}\n')
+            output = io.StringIO()
+            with patch.object(self.app, "call") as handler:
+                transport.serve(self.scope_path, stream, output, tools=self.app.available_tools(),
+                                handler=handler, server_name="richos_work")
+                handler.assert_not_called()
+            self.assertIn("RichPlace production", json.loads(output.getvalue().splitlines()[-1])["error"]["message"])
             loader.assert_not_called()
         with patch.dict(os.environ, RICHOS_PLACE_PRODUCTION="1"):
             self.assertIn("place_draw", [tool["name"] for tool in self.app.available_tools()])
@@ -81,7 +89,8 @@ class DesktopWork(unittest.TestCase):
         writer = io.StringIO()
         with patch.object(self.app.media(), "draw", side_effect=draw), \
                 patch.object(self.app.media(), "project_pixels", return_value=b"preview"):
-            transport.serve(self.scope_path, reader, writer, handler=handle, server_name="richos_work")
+            transport.serve(self.scope_path, reader, writer, tools=[self.app.place().DRAW],
+                            handler=handle, server_name="richos_work")
         replies = {row["id"]:row["result"] for row in map(json.loads, writer.getvalue().splitlines())}
         for i in (1, 2):
             self.assertFalse(replies[i]["isError"], replies[i])
@@ -334,7 +343,7 @@ class DesktopWork(unittest.TestCase):
         for bad in (project.parent/"wrong", project/"exit/file", self.repo/"wrong"):
             with self.assertRaises(ValueError):
                 check("Write", file_path=str(bad))
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "only Stan"):
             check("mcp__richos_work__place_draw", obligation_id="fixture-task", continue_from="older")
 
     def test_stu_replaces_legacy_host_interruption_but_cannot_override_user_stop(self):
