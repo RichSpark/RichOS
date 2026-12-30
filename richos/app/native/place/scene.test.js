@@ -102,3 +102,45 @@ async function project() {
   }
 }
 project().catch(error=>{ console.error(error); process.exitCode = 1; });
+
+// Geometry in metres, independent of a GPU and of any particular project.
+function production() {
+  const fs = require("node:fs"), path = require("node:path");
+  const modules = ["casting","interiors","planting","daylight","optics"].map(name =>
+    fs.readFileSync(path.join(__dirname,"../../../engine/skills/richplace/starter",name+".js"),"utf8"));
+  const api = new Function("THREE","placeFurniture",modules.join("\n")+"\n"+
+    "return {placeLoft,placeHand,placeReach,placeExpression,placeDaylight,placePlant,placeInteriors};")(THREE,furniture);
+  const root = new THREE.Scene();
+  const surface = api.placeLoft({parent:root,rows:[[0,0,0,0,0],[.5,0,-.3,.3,.4],[1,0,0,0,0]],
+    spacing:.04,point,paint:()=>new THREE.Color(0xbbaaff)});
+  const blink = api.placeExpression(surface,p=>point(0,-p.y*.001,0));
+  blink(.5);
+  assert.equal(surface.morphTargetInfluences[0],.5);
+  const hand = api.placeHand(new THREE.MeshStandardMaterial());
+  root.add(hand.root);
+  root.rotation.y=.33;
+  root.position.set(.6,.4,.7);
+  hand.digits[0].joints[1].rotation.x=.28;
+  const target=point(.63,.94,.21);
+  assert.ok(hand.contact(target)<1e-6);
+  const shoulder=point(.1,1,.4);
+  const elbow=api.placeReach(shoulder,target,point(-.5,.3,0),.33,.29);
+  assert.ok(Math.abs(elbow.distanceTo(shoulder)-.33)<1e-6);
+  assert.ok(Math.abs(elbow.distanceTo(target)-.29)<1e-6);
+  assert.equal(api.placeReach(shoulder,target,point(1,0,0),.13,.18),null);
+  const plant=api.placePlant({height:1,spread:.66,seed:3});
+  root.add(plant);
+  const world=new THREE.Scene();
+  world.add(new THREE.Mesh(new THREE.BoxGeometry(1,.5,.8),new THREE.MeshStandardMaterial()));
+  const bake=api.placeDaylight({world},{bounds:new THREE.Box3(point(-1,-1,-1),point(1,1,1)),openings:[]});
+  assert.ok(bake.field.image.data.includes(255));
+  assert.ok(bake.field.image.data.includes(0));
+  bake.dispose();
+  const small={world,finish(color,roughness){return new THREE.MeshStandardMaterial({color,roughness});},place(m,p,y){m.position.set(...p);m.rotation.y=y;world.add(m);return m;}};
+  const kit=api.placeInteriors(small);
+  for(const shape of ["desk","chair","sofa","reading-lamp"]) {
+    const prop=kit.finish({shape,size:[.85,.92,.72],color:0xa89b98,position:[0,0,0]});
+    assert.ok(Number.isFinite(new THREE.Box3().setFromObject(prop).max.y));
+  }
+}
+production();
