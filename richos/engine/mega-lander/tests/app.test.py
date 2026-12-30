@@ -47,6 +47,15 @@ REPOSITORY_INSTRUCTIONS="## The repository's own instructions"
 INSTRUCTION_NAMES={"CLAUDE.md","CLAUDE.local.md","AGENTS.md","AGENTS.override.md"}
 
 class DesktopWork(unittest.TestCase):
+    def test_only_the_production_session_advertises_drawing(self):
+        with patch.dict(os.environ, RICHOS_PLACE_PRODUCTION="0"), patch.object(self.app, "load") as loader:
+            self.assertNotIn("place_draw", [tool["name"] for tool in self.app.available_tools()])
+            self.assertFalse(self.app.place_specialist({"role":"consult", "teammate":"frank"}))
+            loader.assert_not_called()
+        with patch.dict(os.environ, RICHOS_PLACE_PRODUCTION="1"):
+            self.assertIn("place_draw", [tool["name"] for tool in self.app.available_tools()])
+            self.assertNotIn("place_draw", [tool["name"] for tool in self.app.available_tools(read_only=True)])
+
     def test_richplace_render_does_not_block_other_work(self):
         transport = self.app.load("place_transport", ENGINE/"ecs/adapters/mcp.py")
         root = Path(self.call("place_draw", dict(obligation_id="fixture-task"))[0]["text"])
@@ -70,8 +79,8 @@ class DesktopWork(unittest.TestCase):
         reader = io.BytesIO(b"".join((json.dumps(dict(call, jsonrpc="2.0", id=i))+"\n").encode()
                                      for i, call in enumerate(calls)))
         writer = io.StringIO()
-        with patch.object(self.app.MEDIA, "draw", side_effect=draw), \
-                patch.object(self.app.MEDIA, "project_pixels", return_value=b"preview"):
+        with patch.object(self.app.media(), "draw", side_effect=draw), \
+                patch.object(self.app.media(), "project_pixels", return_value=b"preview"):
             transport.serve(self.scope_path, reader, writer, handler=handle, server_name="richos_work")
         replies = {row["id"]:row["result"] for row in map(json.loads, writer.getvalue().splitlines())}
         for i in (1, 2):
@@ -80,7 +89,7 @@ class DesktopWork(unittest.TestCase):
         self.assertFalse(replies[3]["isError"])
 
     def test_richplace_writers_wait_only_for_matching_output_and_observe_stop(self):
-        place = self.app.PLACE
+        place = self.app.place()
         root = place.project(self.root, "job")
         other = place.project(self.root, "other")
         waiting = threading.Event()
@@ -107,14 +116,14 @@ class DesktopWork(unittest.TestCase):
         def draw(**args):
             return self.call("place_draw", dict(obligation_id="fixture-task", **args))
         root = Path(draw()[0]["text"])
-        bridge = self.app.PLACE.place_image
+        bridge = self.app.place().place_image
         state = self.root / "engine-state/place-image.json"
         brief = "private visual brief"
         png = b"\x89PNG\r\n\x1a\nfixture"
         (root/"one.png").write_bytes(png)
         (root/"escape.png").symlink_to(self.root/"outside.png")
         with patch.object(bridge, "generate", return_value=png) as make, \
-                patch.object(self.app.MEDIA, "project_pixels", return_value=png) as pixels:
+                patch.object(self.app.media(), "project_pixels", return_value=png) as pixels:
             for args in (dict(output="one.png"), dict(output="../bad.png"), dict(output="new.jpg"),
                          dict(output="new.png", scripts=["a.js"]), dict(output="new.png", references=["escape.png"]),
                          dict(output="new.png", references=["../outside.png"])):
@@ -139,7 +148,7 @@ class DesktopWork(unittest.TestCase):
             self.assertEqual(json.loads(state.read_text())["outcome"], "refused")
 
     def test_richplace_image_protocol(self):
-        bridge = self.app.PLACE.place_image
+        bridge = self.app.place().place_image
         with patch.object(bridge, "find_codex", return_value="fixture"), patch.object(bridge.server, "client") as client:
             rpc = client.return_value.__enter__.return_value
             def run(account, *events):
@@ -223,8 +232,8 @@ class DesktopWork(unittest.TestCase):
                 output.write_bytes(str(trace["samples"]).encode())
             else:
                 output.write_bytes(b"full picture")
-        with patch.object(self.app.MEDIA, "draw", side_effect=draw), \
-                patch.object(self.app.MEDIA, "project_pixels", return_value=b"preview") as pixels:
+        with patch.object(self.app.media(), "draw", side_effect=draw), \
+                patch.object(self.app.media(), "project_pixels", return_value=b"preview") as pixels:
             blocks = project(scripts=["studio.js"], output="detail.png")
             self.assertTrue(pixels.call_args.kwargs["preview"])
             self.assertEqual(blocks[-1]["data"], "cHJldmlldw==")
@@ -252,15 +261,15 @@ class DesktopWork(unittest.TestCase):
         pdf = self.root/"attachments/thread-a/sent/plan.PDF"
         pdf.parent.mkdir(parents=True)
         pdf.write_bytes(b"%PDF-")
-        with patch.object(self.app.MEDIA, "photo_pixels", return_value=b"page") as render:
+        with patch.object(self.app.media(), "photo_pixels", return_value=b"page") as render:
             project(photos={"plan.jpg":str(pdf)})
             self.assertEqual((root/"plan.jpg").read_bytes(), b"page")
             self.assertEqual(render.call_args.args[0], pdf)
             self.assertEqual((root/"plan.pdf").read_bytes(), pdf.read_bytes())
             project(photos={"all.pdf":str(pdf)})
             self.assertEqual((root/"all.pdf").read_bytes(), pdf.read_bytes())
-            with patch.object(self.app.MEDIA, "pdf_page", return_value=b"page two") as page, \
-                 patch.object(self.app.MEDIA, "project_pixels", return_value=b"preview"):
+            with patch.object(self.app.media(), "pdf_page", return_value=b"page two") as page, \
+                 patch.object(self.app.media(), "project_pixels", return_value=b"preview"):
                 project(look="all.pdf", page=2, dpi=288, output="second.png")
                 self.assertEqual(page.call_args.args[:3], (root/"all.pdf", 2, 288))
                 self.assertEqual((root/"second.png").read_bytes(), b"page two")

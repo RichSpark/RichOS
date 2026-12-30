@@ -311,13 +311,6 @@ pub fn active_team(engine: &Path, data: &Path) -> Result<std::collections::BTree
         let body = std::fs::read_to_string(engine.join(format!("agents/{name}.md"))).map_err(|e| RuntimeError(e.to_string()))?;
         team.insert(name.to_string(), body);
     }
-    // The shipped skill brings its own studio. Older installed engines have no
-    // studio folder. Read it from the same engine as the rest of this lease.
-    for (name, body) in definitions_in(&engine.join("skills/richplace/team"))? {
-        if name.starts_with("place") {
-            team.insert(name, body);
-        }
-    }
     for (name, body) in user_definitions(data)? {
         team.insert(name, body);
     }
@@ -544,16 +537,23 @@ pub fn with_resource_access(body: &str) -> String {
 /// (`scripts/lib/resolve-roots.sh` `resolve_agent_def`, `mega-lander/app.py` `active_definition`).
 pub const AGENT_ROSTER_ENV: &str = "RICHOS_AGENT_ROSTER";
 
-fn render_team(engine:&Path, data:&Path, coordination:&Path, plugin:&Path, preserve_loaded:bool, company:Option<&str>)->Result<Vec<String>,RuntimeError> {
+fn render_team(engine:&Path, data:&Path, coordination:&Path, plugin:&Path, preserve_loaded:bool, binding:Option<&crate::entity::ThreadBinding>)->Result<Vec<String>,RuntimeError> {
     // The governed repositories' current definitions reach the team first (`team_sync.rs`); a
     // failure there never stops a lease, the team as it stands runs.
-    match crate::team_sync::sync(data, company) {
+    match crate::team_sync::sync(data, binding.map(|b|b.entity_id().as_str())) {
         Ok(report) if report.changed() || !report.kept_edited.is_empty() => eprintln!("[richos] {}", report.summary()),
         Ok(_) => {}
         Err(e) => eprintln!("[richos] the team could not be brought up to date: {e}"),
     }
-    let team=active_team(engine,data)?;
-    for root in [plugin.join("agents"),coordination.join(".claude/agents")] {
+    let mut team=active_team(engine,data)?;
+    // The shared roster belongs to ordinary sessions. Only Stan's private
+    // plugin contains the studio, including when his session is refreshed.
+    for root in [coordination.join(".claude/agents"),plugin.join("agents")] {
+        if binding.is_some_and(|b| b.is_production()) && root == plugin.join("agents") {
+            for (name,body) in definitions_in(&engine.join("skills/richplace/team"))? {
+                if name.starts_with("place") {team.entry(name).or_insert(body);}
+            }
+        }
         for (name,body) in &team {
             let path=root.join(format!("{name}.md"));
             if !preserve_loaded || !path.exists() {write(&path,&with_resource_access(body))?;}
@@ -574,7 +574,7 @@ fn render_team(engine:&Path, data:&Path, coordination:&Path, plugin:&Path, prese
 impl EngineProfile {
     pub fn refresh_team(&self)->Result<Vec<String>,RuntimeError> {
         let data=self.state.parent().ok_or_else(||RuntimeError("Missing app data directory".into()))?;
-        render_team(&self.engine,data,&self.coordination,&self.plugin,true,self.work_scope.as_ref().map(|(entity,_)|entity.as_str()))
+        render_team(&self.engine,data,&self.coordination,&self.plugin,true,self.search_binding.as_ref())
     }
 
     /// The app's lease profile: this install's machine settings, the user's own settings
@@ -870,7 +870,12 @@ impl EngineProfile {
         // The team this lease runs is the company's own: its governed repository's definitions
         // first (`team_sync.rs`), re-rendered into this lease's own plugin before it starts.
         let data = self.state.parent().ok_or_else(|| RuntimeError("Missing app data directory".into()))?;
-        render_team(&self.engine, data, &self.coordination, &self.plugin, false, Some(binding.entity_id().as_str()))?;
+        render_team(&self.engine, data, &self.coordination, &self.plugin, false, Some(binding))?;
+        if binding.is_production() {
+            if let (Some(folder), Some(root)) = (&self.user.folder, &self.user.standing) {
+                crate::user_settings::standing_for(folder, &self.engine.join("app"), root, true)?;
+            }
+        }
         // The attachments folder exists before the session starts, because the session is
         // given it as a read root and a file attached later in the conversation lands in it.
         // Private like the desk's own folders, and never a redirect.

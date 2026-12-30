@@ -10,6 +10,7 @@ import errno
 import fcntl
 import hashlib
 import importlib.util
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -40,8 +41,18 @@ ONCE = load("richos_notice_once", ENGINE / "scripts/lib/notice_once.py")
 ROSTER = load("richos_agent_roster", ENGINE / "scripts/lib/agent_roster.py")
 
 
-PLACE = load("richos_place", ENGINE / "mega-lander/place.py")
-MEDIA = load("richos_place_media", ENGINE / "skills/richplace/media.py")
+@cache
+def place():
+    return load("richos_place", ENGINE / "mega-lander/place.py")
+
+
+@cache
+def media():
+    return load("richos_place_media", ENGINE / "skills/richplace/media.py")
+
+
+def place_specialist(request):
+    return (request.get("teammate") or "").startswith("place") and place().specialist(request)
 
 
 def bounded(path, limit=1024 * 1024):
@@ -1754,8 +1765,8 @@ def prepare(scope_path, scope, args):
         # brief, so it holds INSTRUCTIONS.PLACEHOLDER, and the section waits beside the receipt
         # for `dispatch_intent` to put in its place once the dispatch is admitted.
         duty = DUTIES[role].read_text(encoding="utf-8").strip()
-        if PLACE.specialist(normalized):
-            project_root = PLACE.project(root, obligation)
+        if place_specialist(normalized):
+            project_root = place().project(root, obligation)
             duty = (f"Your RichPlace project is {project_root}. Work directly in this shared folder with "
                     "your ordinary tools. Create and change project files here only. Use the media skills "
                     "for video and audio. Use richos-app-engine:richplace for shared procedures. Respect the assignment, sources, permissions and Stop. Change no "
@@ -2128,13 +2139,13 @@ def worker_context(scope, payload):
         if payload.get("tool_name") == "mcp__richos_work__place_draw":
             if "continue_from" in payload.get("tool_input", {}):
                 raise ValueError("only Stu can continue a delivered project")
-            if PLACE.job(carried_obligation(scope), payload.get("tool_input", {})) != record["request"]["obligation_id"]:
+            if place().job(carried_obligation(scope), payload.get("tool_input", {})) != record["request"]["obligation_id"]:
                 raise ValueError("open only this assignment's project")
             return None
         if str(payload.get("tool_name", "")).startswith("mcp__richos_"):
             raise ValueError("CEO-scoped continuity, onboarding and orchestration tools are not worker tools")
-        if PLACE.specialist(record["request"]):
-            project_root = PLACE.project(root, record["request"]["obligation_id"])
+        if place_specialist(record["request"]):
+            project_root = place().project(root, record["request"]["obligation_id"])
             if payload.get("tool_name") in WRITE_TOOLS:
                 args = payload.get("tool_input", {})
                 raw = args.get("file_path") or args.get("notebook_path")
@@ -2145,7 +2156,7 @@ def worker_context(scope, payload):
                     path = Path(payload["cwd"]) / path
                 if not path.is_relative_to(project_root):
                     raise ValueError("write only inside the assigned RichPlace project")
-                PLACE.local(project_root, str(path.relative_to(project_root)))
+                place().local(project_root, str(path.relative_to(project_root)))
             return assignment_notice(payload, f"Work only inside the shared RichPlace project {project_root}. "
                                      "Use ordinary file tools here. Shell commands follow native permissions.")
         if record["request"]["role"] == "consult":
@@ -3446,7 +3457,7 @@ def call(scope_path, name, args):
                 ("resume_confirmed" if resume else "pause_confirmed"): ok, "hold": line}
     if name == "repositories": return {"repositories":repositories(scope)}
     if name == "place_draw":
-        job = PLACE.job(carried_obligation(scope), args)
+        job = place().job(carried_obligation(scope), args)
         if "continue_from" in args:
             previous = text(args, "continue_from")
             source = assignment_record(scope, previous)
@@ -3459,8 +3470,8 @@ def call(scope_path, name, args):
                         or current.get("state") not in ("registered", "preparing", "running", "blocked")):
                     raise ValueError("continue into a new active assignment in this conversation")
             check_destination()
-            PLACE.continue_project(folder(scope), previous, job, check_destination)
-        return PLACE.draw(folder(scope), state(), scope["binding"]["thread_id"], job, args, MEDIA,
+            place().continue_project(folder(scope), previous, job, check_destination)
+        return place().draw(folder(scope), state(), scope["binding"]["thread_id"], job, args, media(),
                           lambda: require_not_stopped(scope, job), save)
     if name == "prepare": return prepare(scope_path,scope,args)
     if name == "integrate": return integrate(scope_path,scope,args)
@@ -3532,7 +3543,6 @@ def call_read_only(scope_path, name, args):
 
 
 TOOLS = [
-    PLACE.DRAW,
     {"name":"pause_message","description":"Pause a teammate: this tool first freezes it (its running commands suspended, its next ones wait), then returns the one standard pause message. pause_confirmed says whether the hold is in place and hold says what was done; a refused or lost message never undoes it. Submit message_payload unchanged to SendMessage: it tells the teammate to wait. Do not write, append or summarize pause instructions yourself. Nothing is ended and no message is sent by this tool.","inputSchema":{"type":"object","properties":{"to":{"type":"string"},"reason":{"type":"string","enum":["manual","quota"]},"reset":{"type":"string","pattern":"^(?:[01][0-9]|2[0-3]):[0-5][0-9]Z$"}},"required":["to"],"additionalProperties":False}},
     {"name":"resume_message","description":"Resume a paused teammate: this tool first releases its hold (its suspended commands run again, its next ones run), then returns the one standard resume message. resume_confirmed says whether the hold is gone and hold says what was done; a refused or lost message never undoes it. Submit message_payload unchanged to SendMessage: it tells the teammate to carry on. Do not write your own resume instructions.","inputSchema":{"type":"object","properties":{"to":{"type":"string"}},"required":["to"],"additionalProperties":False}},
     {"name":"complete","description":"Close a code assignment in ECS only after every requirement is satisfied and every final worker has a passing independent review, verified local integration and completed cleanup. For independent Stu sessions, supply the obligation_id returned by the operational record or background_work. Stan and other assignment-bound connections derive it from the host scope. Never invent one. Supply all final worker receipts, across every repository. Unresolved execution or omitted work is refused. Do not use this to claim unrelated or unverified business outcomes. For an assignment without implementation work, supply answer with your verified outcome instead of worker_ids. Unresolved execution and code work refuse this answer-only path. Completion updates the operational record but never sends Rich a message. Local completion never means publication.","inputSchema":{"type":"object","properties":{"obligation_id":{"type":"string"},"answer":{"type":"string","minLength":1,"maxLength":262144},"worker_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":50}},"required":[],"additionalProperties":False}},
@@ -3545,7 +3555,10 @@ TOOLS = [
     {"name":"settle","description":"Settle one receipt whose worker never ran, with your reason: a preparation you replaced in this same turn, or one you will not dispatch. Receipts that never ran are already settled by themselves when a new request replaces failed or refused work for the same duty, when the work a review was for is integrated, and when the assignment completes; use this only for the rest. A receipt whose run started is refused. Its worktree and branch are removed only when they hold no commit and no uncommitted file; anything else is kept and reported in settled.retained, never discarded. With registry_record instead of request_id, it removes one record the workspace registry reports as unreadable, only when no workspace lifecycle wrote it (a stray test fixture); it is moved aside, never deleted, and a record that could own a workspace is refused. With superseded_by (a commit already integrated that redid this receipt's work) and request_id, it settles a receipt whose run ENDED and whose branch was redone elsewhere: the replaced tip is recorded, not merged, and the receipt's chain is landed, so complete can close the assignment. A commit that is not integrated, or that touches none of the branch's files, is refused.","inputSchema":{"type":"object","properties":{"request_id":{"type":"string"},"registry_record":{"type":"string"},"superseded_by":{"type":"string","maxLength":64},"reason":{"type":"string","minLength":10,"maxLength":2000}},"required":["reason"],"additionalProperties":False}},
 ]
 def available_tools(read_only=False):
-    if not read_only: return TOOLS
+    if not read_only:
+        if os.environ.get("RICHOS_PLACE_PRODUCTION") == "1":
+            return [place().DRAW, *TOOLS]
+        return TOOLS
     result = []
     for tool in TOOLS:
         if tool["name"] not in ("inspect", "repositories", "team"): continue

@@ -624,7 +624,6 @@ fn a_lease_registers_the_always_active_and_the_users_team_and_drops_what_is_no_l
         "placebea", "placeada", "placetheo", "placekit", "placejules", "placeowen", "placelux", "placenell", "placegus", "placefern", "placemae", "placehugo", "placevera", "placesol", "placeed", "placetess", "placemax", "placejade", "placepip", "placecole", "placeruth", "placezane", "placeeve", "placejune", "placerosa", "placebram", "placeliv", "placewynn", "placecleo", "placenia", "placerhys"
     ];
     let mut expected = vec!["clark", "dean", "frank", "mark", "pierce", "reed"];
-    expected.extend(studio);
     expected.sort_unstable();
     for name in studio {
         let shipped = std::fs::read_to_string(engine().join(format!("skills/richplace/team/{name}.md"))).unwrap();
@@ -634,9 +633,8 @@ fn a_lease_registers_the_always_active_and_the_users_team_and_drops_what_is_no_l
                      "mcp__richos_work__place_draw"] {
             assert!(tools.split(',').any(|item| item.trim() == tool), "{name} lacks {tool}");
         }
-        let loaded = richos_core::engine_profile::with_resource_access(&shipped);
-        assert_eq!(std::fs::read_to_string(first.plugin.join(format!("agents/{name}.md"))).unwrap(), loaded);
-        assert_eq!(std::fs::read_to_string(roster.join(format!("{name}.md"))).unwrap(), loaded);
+        assert!(!first.plugin.join(format!("agents/{name}.md")).exists());
+        assert!(!roster.join(format!("{name}.md")).exists());
     }
     assert_eq!(registered(&first), expected);
     assert_eq!(on_roster(), expected);
@@ -1016,8 +1014,8 @@ fn rich_and_stu_start_from_the_users_own_copies_which_the_app_never_writes_again
 
     let manifest: serde_json::Value = serde_json::from_slice(
         &std::fs::read(standing.join(".claude-plugin/plugin.json")).unwrap()).unwrap();
-    assert!(manifest["agents"].as_array().unwrap().iter().any(|agent| agent == "./agents/stan.md"));
-    assert!(std::fs::read_to_string(standing.join("agents/stan.md")).unwrap().contains("RichPlace Production Manager"));
+    assert!(!manifest["agents"].as_array().unwrap().iter().any(|agent| agent == "./agents/stan.md"));
+    assert!(!standing.join("agents/stan.md").exists());
     let edited = std::fs::read_to_string(folder.join(RICH)).unwrap() + "\nFixture rule: end every reply with the word teal.\n";
     std::fs::write(folder.join(RICH), &edited).unwrap();
     std::fs::write(folder.join(INSTRUCTIONS), "My own rules.\n").unwrap();

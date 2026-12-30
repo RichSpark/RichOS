@@ -2175,6 +2175,9 @@ fn mcp_config(executable: &Path, onboarding_scope: &Path, assignments_scope: &Pa
         let args = vec![profile.engine.join("mega-lander/app.py").to_string_lossy().to_string(), scope.to_string_lossy().to_string()];
         config["mcpServers"]["richos_work"] = json!({"type":"stdio", "command":bridge.python,
             "args":args, "env":{"PYTHONDONTWRITEBYTECODE":"1"}});
+        if profile.search_binding.as_ref().is_some_and(|b|b.is_production()) {
+            config["mcpServers"]["richos_work"]["env"]["RICHOS_PLACE_PRODUCTION"]=json!("1");
+        }
     }
     config
 }
@@ -6994,7 +6997,10 @@ while True:
         let engine = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().join("engine");
         let bridge = crate::ecs::EcsBridge::new(Path::new(String::from_utf8_lossy(&python.stdout).trim()), &engine, &root.join("ecs")).unwrap();
         let mut profile = fixture_profile(&root);
-        profile.work_scope = Some(("company".into(),"conversation".into()));
+        profile.engine = engine.clone();
+        let folder = root.join("central");
+        profile.user = crate::user_settings::UserSetup::prepare(Some(folder), &engine.join("app"), &root.join("standing")).unwrap();
+        assert!(!root.join("standing/agents/stan.md").exists());
         let scope = crate::status_tools::StatusToolScope {
             version:1, state_root:profile.state.clone(), entity_id:"company".into(), thread_id:"conversation".into()
         };
@@ -7008,7 +7014,12 @@ while True:
             binding.production = Some(crate::session_tools::Production {
                 role:role.clone(), seat:seat.clone(), obligation:obligation.into(),
             });
-            profile.search_binding = Some(binding.clone());
+            profile.scope_to(&binding).unwrap();
+            assert!(root.join("standing/agents/stan.md").is_file());
+            let active = profile.refresh_team().unwrap();
+            assert_eq!(active.iter().filter(|n|n.starts_with("richos-app-engine:place")).count(),31);
+            assert!(!profile.coordination.join(".claude/agents/placeada.md").exists());
+            assert!(profile.plugin.join("agents/placeada.md").is_file());
             let args = session_args(Path::new("claude"), &session, None,
                 Some((Path::new("agents/stan.md"),Path::new("."))),Some(&profile),LeaseRole::Work);
             assert!(args.contains(&"rich-skills:stan".into()));
