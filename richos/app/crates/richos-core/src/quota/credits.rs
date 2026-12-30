@@ -1264,7 +1264,7 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
 
     #[test]
     fn api_credits_parity_rich_and_team() {
-        // Each pair is (Rich, Stu and Pierce / new and running workers).
+        // Each pair is (Rich, Stu, Stan and Pierce / new and running workers).
         // Keep the other window well below its line.
         for (five, week, expected) in [
             // 5h   week   no credits        working credits         empty credits

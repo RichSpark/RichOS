@@ -5122,37 +5122,60 @@ pub(crate) mod tests {
         }
     }
 
-    // Exercise the real inbox and lease. Worker admission alone cannot
-    // tell us whether a message reached Stu.
+    // A worker gate cannot tell us whether either lead got its own input.
     pub(crate) fn check_credit_handoff(quota: Arc<crate::quota::Service>, lead: &str, empty: bool) {
+        use crate::session_tools::{bind, send, undelivered};
         let refused = lead == "wait" && !empty;
-        let stu = stu_with_a_usage_limit(harness(0), quota, usize::from(refused));
-        let text = "Finish the draft";
-        let scope = stu.host.message_scope(&stu.h.binding);
-        crate::session_tools::send(&stu.h.root.join("peer-status.json"), &scope,
-            serde_json::json!({"text": text})).unwrap();
-        stu.host.wake_messages(&stu.h.binding);
-        assert_eq!(stu.host.balance_paused(), lead == "wait" && empty);
-        if stu.host.balance_paused() {
-            assert!(stu.host.peer_work_pending());
-            assert!(stu.deliveries(text).is_empty());
-            let due = stu.quota.view().api_credits.connections["1"].retry_at.unwrap();
-            stu.quota.check_balance_at(due, || true, |_| true);
-            stu.host.wake_messages(&stu.h.binding);
-        }
-        // Hang guard. The recorded clock handles a plan refusal without sleeping.
-        assert!(stu.host.wait_for_completed(1, std::time::Duration::from_secs(30)));
+        let h = harness(0);
+        let (job, scope) = screen_job(&h, "intake", "Plan a place", false);
+        let operator = h.state.join("operator.json");
+        bind(&operator, &scope, "operator", "stu", None).unwrap();
+        let stan = format!("stan-{}", job.id);
+        send(&operator, &scope, serde_json::json!({
+            "place_assignment":job.id, "text":"Film the place"
+        })).unwrap();
+        let trial = stu_with_a_usage_limit(h, quota, usize::from(refused));
+        trial.host.wake_messages(&trial.h.binding);
+        // The clock simulates the provider refusing each lead once at 100%.
+        // Finish the first refusal before arming the second.
+        let completed = |count| {
+            // Hang guard. Only completed inbox turns advance the count.
+            assert!(trial.host.wait_for_completed(count, std::time::Duration::from_secs(30)));
+        };
         if refused {
-            assert_eq!(stu.clock.0.lock().unwrap().len(), 1);
-            assert_eq!(stu.deliveries(text), ["1", "1"]);
-            assert!(stu.notices.0.lock().unwrap()[0].1.contains("Claude usage limit"));
-        } else {
-            assert_eq!(stu.deliveries(text), [stu.quota.billing_account().id]);
+            completed(1);
+            trial.cut.store(1, Ordering::SeqCst);
         }
-        assert!(crate::session_tools::pending(&scope, "stu").unwrap().is_none());
+        trial.host.wake_productions(&trial.h.binding).unwrap();
+        assert_eq!(trial.host.balance_paused(), lead == "wait" && empty);
+        if trial.host.balance_paused() {
+            assert!(trial.host.peer_work_pending());
+            assert!(trial.prompts.lock().unwrap().is_empty());
+            for role in ["stu", &stan] {
+                assert!(undelivered(&scope, role).unwrap());
+            }
+            let due = trial.quota.view().api_credits.connections["1"].retry_at.unwrap();
+            trial.quota.check_balance_at(due, || true, |_| true);
+            trial.host.wake_messages(&trial.h.binding);
+            trial.host.wake_productions(&trial.h.binding).unwrap();
+        }
+        completed(2);
+        for (role, text) in [("stu", "Handoff: Plan a place"), (stan.as_str(), "Film the place")] {
+            // Stu retains the delivered handoff until the job closes.
+            assert!(!undelivered(&scope, role).unwrap(), "{role}");
+            if refused {
+                assert_eq!(trial.deliveries(text), ["1", "1"], "{role}");
+            } else {
+                assert_eq!(trial.deliveries(text), [trial.quota.billing_account().id], "{role}");
+            }
+        }
+        if refused {
+            assert_eq!(trial.clock.0.lock().unwrap().len(), 2);
+            assert!(trial.notices.0.lock().unwrap()[0].1.contains("Claude usage limit"));
+        }
         until("the chat still reports a pending handoff", ||
-            !stu.host.handoff_pending(stu.h.binding.entity_id().as_str(), stu.h.binding.thread_id()));
-        stu.end();
+            !trial.host.handoff_pending(&scope.entity_id, &scope.thread_id));
+        trial.end();
     }
 
     #[test]
