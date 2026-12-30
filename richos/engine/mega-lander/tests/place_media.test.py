@@ -52,8 +52,11 @@ class Media(unittest.TestCase):
             out = root / "finished.mp4"
             media.join(clips, out, active)
             self.assertEqual(media.inspect(out, active), 6)
-            self.assertNotEqual(media.look(out, 2, 1, active), media.look(out, 3, 1, active))
-            self.assertTrue(media.look(out, 1, 5, active).startswith(b"\x89PNG"))
+            self.assertNotEqual(media.look(out, 2, 1, active)[0], media.look(out, 3, 1, active)[0])
+            sheet, timing = media.look(out, 4, 5, active)
+            self.assertTrue(sheet.startswith(b"\x89PNG"))
+            self.assertIn("Frames 4–5 (zero-based) of 6", timing)
+            self.assertIn("Presentation times (s):", timing)
 
 
 if __name__ == "__main__":

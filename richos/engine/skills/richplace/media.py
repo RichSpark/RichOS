@@ -95,12 +95,16 @@ FFMPEG = ["ffmpeg", "-nostdin", "-v", "error", "-xerror"]
 MOV = ["-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-i"]
 
 
+def probe(path, active, *, times=False):
+    fields = "stream=duration,nb_frames,avg_frame_rate" + (":packet=pts_time" if times else "")
+    info = json.loads(run(["ffprobe", "-v", "error", *MOV, str(path), "-select_streams", "v:0",
+                           "-show_entries", fields, "-of", "json"], active))
+    require(float(info["streams"][0]["duration"]) <= 180, "film exceeds three minutes")
+    return info
+
+
 def inspect(path, active):
-    data = run(["ffprobe", "-v", "error", *MOV, str(path), "-select_streams", "v:0",
-                "-show_entries", "stream=duration,nb_frames", "-of", "json"], active)
-    stream = json.loads(data)["streams"][0]
-    require(float(stream["duration"]) <= 180, "film exceeds three minutes")
-    return int(stream["nb_frames"])
+    return int(probe(path, active)["streams"][0]["nb_frames"])
 
 
 def draw(scripts, assets, first, count, output, active):
@@ -168,7 +172,9 @@ def join(clips, output, active):
 
 
 def look(path, first, count, active):
-    total = inspect(path, active)
+    info = probe(path, active, times=True)
+    stream = info["streams"][0]
+    total = int(stream["nb_frames"])
     count = min(count, total - first)
     require(first >= 0 and count > 0, "frame outside this file")
     filters = f"trim=start_frame={first}:end_frame={first+count},setpts=PTS-STARTPTS"
@@ -179,4 +185,9 @@ def look(path, first, count, active):
     data = run([*FFMPEG, *MOV, str(path), "-vf", filters, "-frames:v", "1", "-c:v", "png",
                 "-f", "image2pipe", "pipe:1"], active)
     require(data, "no picture decoded")
-    return data
+    detail = f"Frames {first}–{first+count-1} (zero-based) of {total}. Average {stream['avg_frame_rate']} fps."
+    # Decode order may differ from presentation order.
+    times = sorted(float(p["pts_time"]) for p in info["packets"] if "pts_time" in p)
+    if len(times) == total:
+        detail += " Presentation times (s): " + ", ".join(f"{t:.6f}" for t in times[first:first+count])
+    return data, detail

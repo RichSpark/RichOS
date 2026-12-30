@@ -129,7 +129,8 @@ def work(root, state, thread, args, media, active):
     if args.get("look"):
         path = local(root, args["look"])
         if path.suffix.lower() == ".mp4":
-            blocks.append(image(media.look(path, args.get("frame", 0), args.get("frames", 1), active)))
+            pixels, detail = media.look(path, args.get("frame", 0), args.get("frames", 1), active)
+            blocks.extend(({"type":"text", "text":detail}, image(pixels)))
         else:
             blocks.append(image(media.photo_pixels(path, active), "jpeg"))
     if len(blocks) == 1:
