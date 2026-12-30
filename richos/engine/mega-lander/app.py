@@ -1190,8 +1190,8 @@ def never_dispatched(record):
 # Frank could not run at all on a job that changes none -- Dean's activation of a shelf
 # teammate included. A consult is spawned against the coordination folder alone, which is
 # the session's own repository, so `spawn.py` creates no workspace for it (native isolation
-# only, the same as any spawn); `worker_context` refuses its file edits as it refuses a
-# reviewer's; `observe` keeps its final message on the receipt, where `inspect` hands it back.
+# only, the same as any spawn). RichPlace specialists can edit their assigned project only.
+# Other consults are read-only. The receipt carries the answer back to Stu.
 DUTIES = {"worker": ENGINE / "mega-lander/duties/worker.md", "reviewer": ENGINE / "mega-lander/duties/reviewer.md",
           "consult": ENGINE / "mega-lander/duties/consult.md"}
 # What a consult may not name: it has no repository, so nothing about one applies to it.
@@ -1753,6 +1753,12 @@ def prepare(scope_path, scope, args):
         # brief, so it holds INSTRUCTIONS.PLACEHOLDER, and the section waits beside the receipt
         # for `dispatch_intent` to put in its place once the dispatch is admitted.
         duty = DUTIES[role].read_text(encoding="utf-8").strip()
+        if PLACE.specialist(normalized):
+            project_root = PLACE.project(root, obligation)
+            duty = (f"Your RichPlace project is {project_root}. Work directly in this shared folder with "
+                    "your ordinary tools. Create and change project files here only. Use the media skills "
+                    "for video and audio. Respect the assignment, sources, permissions and Stop. Change no "
+                    "repository. Return the resulting file paths, findings and remaining issues to Stu.")
         head = reviewer_words_block(words) + "\n\n" if role == "reviewer" else ""
         body = head + duty + "\n\n" + (INSTRUCTIONS.PLACEHOLDER + "\n\n" if instructions else "") + brief
         with os.fdopen(fd,"w") as out: out.write(body); out.flush(); os.fsync(out.fileno())
@@ -2119,11 +2125,28 @@ def worker_context(scope, payload):
         if browser_reader(payload.get("tool_name")):
             return None
         if payload.get("tool_name") == "mcp__richos_work__place_draw":
+            if "continue_from" in payload.get("tool_input", {}):
+                raise ValueError("only Stu can continue a delivered project")
             if PLACE.job(carried_obligation(scope), payload.get("tool_input", {})) != record["request"]["obligation_id"]:
                 raise ValueError("open only this assignment's project")
             return None
         if str(payload.get("tool_name", "")).startswith("mcp__richos_"):
             raise ValueError("CEO-scoped continuity, onboarding and orchestration tools are not worker tools")
+        if PLACE.specialist(record["request"]):
+            project_root = PLACE.project(root, record["request"]["obligation_id"])
+            if payload.get("tool_name") in WRITE_TOOLS:
+                args = payload.get("tool_input", {})
+                raw = args.get("file_path") or args.get("notebook_path")
+                if not raw:
+                    raise ValueError("expected a project file")
+                path = Path(raw)
+                if not path.is_absolute():
+                    path = Path(payload["cwd"]) / path
+                if not path.is_relative_to(project_root):
+                    raise ValueError("write only inside the assigned RichPlace project")
+                PLACE.local(project_root, str(path.relative_to(project_root)))
+            return assignment_notice(payload, f"Work only inside the shared RichPlace project {project_root}. "
+                                     "Use ordinary file tools here. Shell commands follow native permissions.")
         if record["request"]["role"] == "consult":
             # Read-only, as for a reviewer, and with no target workspace at all.
             if payload.get("tool_name") in WRITE_TOOLS:
@@ -3423,6 +3446,13 @@ def call(scope_path, name, args):
     if name == "repositories": return {"repositories":repositories(scope)}
     if name == "place_draw":
         job = PLACE.job(carried_obligation(scope), args)
+        if "continue_from" in args:
+            previous = text(args, "continue_from")
+            source = assignment_record(scope, previous)
+            if not source or source.get("state") != "settled":
+                raise ValueError("select a completed project from this conversation")
+            require_not_stopped(scope, previous)
+            PLACE.continue_project(folder(scope), previous, job, lambda: require_not_stopped(scope, job))
         return PLACE.draw(folder(scope), state(), scope["binding"]["thread_id"], job, args, MEDIA,
                           lambda: require_not_stopped(scope, job), save)
     if name == "prepare": return prepare(scope_path,scope,args)

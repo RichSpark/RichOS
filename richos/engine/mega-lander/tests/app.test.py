@@ -51,26 +51,63 @@ class DesktopWork(unittest.TestCase):
         def project(job="fixture-task", **args):
             return self.call("place_draw", dict(obligation_id=job, **args))
         note = "Keep the bench. Move it under the window."
-        root = Path(project(starter=True, write={"notes.md":note, "src/build.js":"const w = 2;"})[0]["text"])
+        root = Path(project(starter=True)[0]["text"])
         self.assertIn("function studio", (root/"studio.js").read_text())
-        project(write={"studio.js":"// personal changes"})
+        (root/"studio.js").write_text("// personal changes")
+        (root/"notes.md").write_text(note)
         project(starter=True)
         self.assertEqual((root/"studio.js").read_text(), "// personal changes")
-        self.assertIn(note, project(read=["notes.md"])[1]["text"])
+        self.assertIn("notes.md", project()[1]["text"])
         self.assertNotEqual(project("other")[0]["text"], str(root))
         self.assertEqual(project("other")[1]["text"], "Empty project")
-        project(write={"src/build.js":"const w = 3;"})
-        self.assertEqual((root/"src/build.js").read_text(), "const w = 3;")
+        with self.assertRaisesRegex(ValueError, "completed project"):
+            project("revision", continue_from="unrelated")
+        def assignment(scope, key):
+            return {"state":"settled"} if key == "fixture-task" else None
+        with patch.object(self.app, "assignment_record", side_effect=assignment):
+            edited = Path(project("revision", continue_from="fixture-task")[0]["text"])
+            self.assertEqual((edited/"notes.md").read_text(), note)
+            (edited/"notes.md").write_text("changed")
+            self.assertEqual((root/"notes.md").read_text(), note)
+            with self.assertRaisesRegex(ValueError, "new assignment"):
+                project("revision", continue_from="fixture-task")
         (root/"exit").symlink_to(root.parent)
+        with patch.object(self.app, "assignment_record", side_effect=assignment):
+            with self.assertRaisesRegex(ValueError, "redirected"):
+                project("unsafe", continue_from="fixture-task")
+            self.assertEqual(project("unsafe")[1]["text"], "Empty project")
         for name in ("../escape", "/elsewhere", "exit/escape"):
             with self.assertRaises(ValueError):
-                project(write={name:"outside"})
+                project(look=name)
         with self.assertRaises(ValueError):
             project(photos={"ref.jpg":str(root/"notes.md")})
         with patch.object(self.app, "require_not_stopped", side_effect=ValueError("stopped")):
             with self.assertRaisesRegex(ValueError, "stopped"):
-                project(write={"notes.md":"changed"})
+                project(starter=True)
         self.assertEqual((root/"notes.md").read_text(), note)
+
+    def test_richplace_maker_works_only_in_assigned_project(self):
+        name = "placepip"
+        (self.coord/".claude/agents/placepip.md").write_text((ENGINE/"skills/richplace/team/placepip.md").read_text())
+        ready = self.call("prepare", dict(request_id="animation", obligation_id="fixture-task", role="consult",
+                                         teammate=name, title="Animate", brief="Block the movement."))
+        project = Path(self.call("place_draw", {"obligation_id":"fixture-task"})[0]["text"])
+        prompt = self.stored_call(ready)["prompt"]
+        self.assertIn(str(project), prompt)
+        self.assertNotIn("Do not write, edit", prompt)
+        self.start_fixture_worker(ready, "studio-pip")
+        def check(tool, **args):
+            return self.app.worker_context(self.scope, dict(session_id=self.session, agent_id="studio-pip",
+                                           cwd=str(self.coord), tool_name=tool, tool_input=args))
+        check("Write", file_path=str(project/"scene.js"))
+        check("Edit", file_path=str(project/"scene.js"))
+        check("Bash", command="pwd")
+        (project/"exit").symlink_to(self.repo)
+        for bad in (project.parent/"wrong", project/"exit/file", self.repo/"wrong"):
+            with self.assertRaises(ValueError):
+                check("Write", file_path=str(bad))
+        with self.assertRaises(ValueError):
+            check("mcp__richos_work__place_draw", obligation_id="fixture-task", continue_from="older")
 
     def test_stu_replaces_legacy_host_interruption_but_cannot_override_user_stop(self):
         identity=json.dumps(["depot","thread-a"],separators=(",", ":"))

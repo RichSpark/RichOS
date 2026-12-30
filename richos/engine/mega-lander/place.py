@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 import time
 
@@ -56,6 +57,41 @@ def write(path, data, active):
             Path(stream.name).unlink(missing_ok=True)
 
 
+def specialist(request):
+    name = request.get("teammate", "")
+    return (request["role"] == "consult" and re.fullmatch("place[a-z]+", name)
+            and (Path(__file__).resolve().parents[1] / "skills/richplace/team" / (name + ".md")).is_file())
+
+
+def project(folder, obligation):
+    root = folder / ("place-" + digest(obligation))
+    if root.is_symlink():
+        raise ValueError("redirected project")
+    root.mkdir(mode=0o700, exist_ok=True)
+    return root
+
+
+def continue_project(folder, previous, current, active):
+    """Start from an editable copy. Leave the delivered files at their original paths."""
+    source = folder / ("place-" + digest(previous))
+    target = folder / ("place-" + digest(current))
+    if source.is_symlink() or not source.is_dir() or target.exists() or target.is_symlink():
+        raise ValueError("continue an existing project into a new assignment")
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        for path in source.rglob("*"):
+            active()
+            if path.is_symlink():
+                raise ValueError("redirected project input")
+            if path.is_dir():
+                continue
+            relative = path.relative_to(source)
+            dest = Path(temp) / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(local(source, str(relative)), dest)
+        active()
+        os.rename(temp, target)
+
+
 def work(root, state, thread, args, media, active):
     active()
     if root.is_symlink():
@@ -68,18 +104,12 @@ def work(root, state, thread, args, media, active):
             dest = local(root, file.name)
             if not dest.exists():
                 write(dest, read(file), active)
-    for name, text in args.get("write", {}).items():
-        write(local(root, name), text.encode(), active)
-    for name, encoded in args.get("binary", {}).items():
-        write(local(root, name), base64.b64decode(encoded, validate=True), active)
     for name, source in args.get("photos", {}).items():
         write(local(root, name), photo(state, thread, source, media, active), active)
     if args.get("stock"):
         for name, files in media.library(args["stock"], active).items():
             for filename, data in files.items():
                 write(local(root, f"{name}/{filename}"), data, active)
-    for name in args.get("read", []):
-        blocks.append({"type":"text", "text":name + "\n" + read(local(root, name)).decode()})
     if args.get("scripts") or args.get("join"):
         out = local(root, args["output"])
         out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -137,10 +167,11 @@ def draw(folder, state, thread, obligation, args, media, active, save):
 FILES = {"type":"object", "additionalProperties":{"type":"string"}}
 NAMES = {"type":"array", "items":{"type":"string"}}
 DRAW = {"name":"place_draw",
-        "description":"Shared RichPlace folder. Write or read ordinary files, draw Three.js scripts to PNG or MP4, join clips or look at actual frames. See richplace/PRODUCTION.md.",
+        "description":"Shared RichPlace folder. Draw Three.js scripts to PNG or MP4, join clips or look at actual frames. See richplace/PRODUCTION.md.",
         "inputSchema":{"type":"object", "properties":{
             "obligation_id":{"type":"string", "description":"Assignment for an independent session."},
-            "starter":{"type":"boolean"}, "write":FILES, "binary":FILES, "photos":FILES, "read":NAMES, "stock":NAMES,
+            "continue_from":{"type":"string", "description":"Stu only. Copy a settled project in this conversation into a new assignment before dispatch."},
+            "starter":{"type":"boolean"}, "photos":FILES, "stock":NAMES,
             "scripts":NAMES, "assets":NAMES, "frame":{"type":"integer"}, "frames":{"type":"integer"},
             "output":{"type":"string"}, "join":NAMES, "look":{"type":"string"}
         }}}
