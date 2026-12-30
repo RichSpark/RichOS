@@ -705,3 +705,11 @@ The helper accepts requests through a private Unix socket on the Mac.
 [MS MARCO MiniLM-L6-v2](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2/tree/eeed17e3bfc6fa06a790f2d12a9501fec587fccf)
 and [MS MARCO TinyBERT-L2-v2](https://huggingface.co/cross-encoder/ms-marco-TinyBERT-L2-v2/tree/81d1926f67cb8eee2c2be17ca9f793c7c3bd20cc)
 are bundled under Apache-2.0 with the license in `Resources/RichFinder/Ranking`.
+
+## Three.js for RichPlace
+
+| Work | Upstream | Revision / version | License | Copyright | Full terms | Verified |
+|---|---|---|---|---|---|---|
+| `richos/app/third-party/three/three.min.js` | [three](https://www.npmjs.com/package/three/v/0.160.1) | 0.160.1 | MIT | © 2010-2023 three.js authors | `richos/app/third-party/three/LICENSE` | unmodified npm package, SHA-256 `170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa` |
+
+The app includes the full MIT license at `Three/LICENSE` in Resources.

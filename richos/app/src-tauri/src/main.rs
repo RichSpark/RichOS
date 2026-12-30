@@ -2724,6 +2724,20 @@ fn start_window_services(app: &AppHandle) -> Result<(), Box<dyn std::error::Erro
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--render-richplace")) {
+        unsafe extern "C" {
+            fn richos_render_place(program: *const u8, length: usize) -> i32;
+        }
+        const PROGRAM: &str = concat!(
+            include_str!("../../third-party/three/three.min.js"),
+            "\n;",
+            include_str!("../../native/place/scene.js"),
+        );
+        // SAFETY: the embedded program lives for the entire process. The native
+        // reader consumes exactly this many bytes on the process main thread.
+        std::process::exit(unsafe { richos_render_place(PROGRAM.as_ptr(), PROGRAM.len()) });
+    }
     // Media is optional. Never verify or calibrate a speech model on the
     // path that starts a chat. A transcription can ask after setup finishes.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--speech-model")) {

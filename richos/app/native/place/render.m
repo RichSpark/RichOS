@@ -1,0 +1,74 @@
+#import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
+
+// A signed, noninteractive child. No URL loader, filesystem bridge or page
+// source comes from the project. Only the compiled scripts are executable.
+@interface PlaceRenderer : NSObject <WKNavigationDelegate>
+@property(nonatomic, strong) WKWebView *page;
+@property(nonatomic, strong) NSDictionary *data;
+@property(nonatomic, strong) NSString *program;
+@property(nonatomic) NSInteger index;
+@property(nonatomic) NSInteger count;
+@end
+
+@implementation PlaceRenderer
+- (void)nextFrame {
+    if (self.index == self.count) {
+        exit(fflush(stdout) == 0 ? 0 : 6);
+    }
+    [self.page callAsyncJavaScript:@"return window.placeFrame(index)"
+                        arguments:@{@"index": @(self.index)}
+                          inFrame:nil inContentWorld:WKContentWorld.pageWorld
+                completionHandler:^(id result, NSError *error) {
+        if (error || ![result isKindOfClass:NSString.class] || [result length] > 16000000) exit(4);
+        NSData *bytes = [[NSData alloc] initWithBase64EncodedString:result options:0];
+        if (!bytes.length || fwrite(bytes.bytes, 1, bytes.length, stdout) != bytes.length) exit(5);
+        self.index++;
+        [self nextFrame];
+    }];
+}
+
+- (void)webView:(WKWebView *)page didFinishNavigation:(WKNavigation *)navigation {
+    (void)navigation;
+    [page evaluateJavaScript:self.program completionHandler:^(id result, NSError *error) {
+        (void)result;
+        if (error) exit(3);
+        [page callAsyncJavaScript:@"window.placeSetup(input)" arguments:@{@"input":self.data}
+                inFrame:nil inContentWorld:WKContentWorld.pageWorld
+                completionHandler:^(id value, NSError *failure) {
+            (void)value;
+            if (failure) exit(3);
+            [self nextFrame];
+        }];
+    }];
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)page {
+    (void)page;
+    exit(4);
+}
+@end
+
+int richos_render_place(const char *program, size_t length) {
+    @autoreleasepool {
+        NSData *input = [[NSFileHandle fileHandleWithStandardInput] readDataOfLength:1024 * 1024 + 1];
+        if (!input.length || input.length > 1024 * 1024) return 2;
+        id data = [NSJSONSerialization JSONObjectWithData:input options:0 error:nil];
+        if (![data isKindOfClass:NSDictionary.class] || ![data[@"frames"] isKindOfClass:NSNumber.class]) return 2;
+        NSInteger frames = [data[@"frames"] integerValue];
+        if (frames < 0 || frames > 4320) return 2;
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+        config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+        PlaceRenderer *renderer = [PlaceRenderer new];
+        renderer.page = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 720) configuration:config];
+        renderer.page.navigationDelegate = renderer;
+        renderer.count = MAX(1, frames);
+        renderer.data = data;
+        renderer.program = [[NSString alloc] initWithBytes:program length:length encoding:NSUTF8StringEncoding];
+        [renderer.page loadHTMLString:@"<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'\"><body>" baseURL:nil];
+        [NSApp run];
+        return 7;
+    }
+}
