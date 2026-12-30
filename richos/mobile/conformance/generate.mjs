@@ -24,6 +24,7 @@ import { challengeRefresh, retry, errors } from './generator/transport.mjs';
 import { events } from './generator/events.mjs';
 import { voice } from './generator/voice.mjs';
 import { attachments, fcm } from './generator/native.mjs';
+import { chatsAndJobs } from './generator/chats.mjs';
 
 const SCHEMA = 1;
 const here = dirname(fileURLToPath(import.meta.url));
@@ -62,6 +63,8 @@ function count(file, body) {
 		case 'voice.json': return n(body.uploads);
 		case 'attachments.json': return n(body.attachment_id_cases) + n(body.upload_cases) + n(body.limit_sequence) + n(body.commit_cases);
 		case 'push-registration-fcm.json': return n(body.registration_cases) + n(body.requests);
+		case 'chats-and-jobs.json': return n(body.state_cases) + n(body.last_words_cases) + n(body.chats_frame.cases) + n(body.new_chat.requests) + n(body.job.sequences)
+			+ n(body.okay.requests) + n(body.okay.answer_cases) + n(body.okay.field_cases) + n(body.previews.offered_cases) + 4;
 		default: return n(body.cases);
 	}
 }
@@ -79,7 +82,8 @@ export async function build() {
 		'events.json': await events(),
 		'voice.json': await voice(),
 		'attachments.json': attachments(),
-		'push-registration-fcm.json': await fcm()
+		'push-registration-fcm.json': await fcm(),
+		'chats-and-jobs.json': chatsAndJobs()
 	};
 	const out = {};
 	for (const [name, body] of Object.entries(files)) out[name] = { schema: SCHEMA, file: name, ...body };
@@ -93,7 +97,7 @@ export async function build() {
 		files: Object.keys(files).map((name) => ({
 			file: name,
 			cases: count(name, files[name]),
-			expectations: ['attachments.json', 'push-registration-fcm.json'].includes(name)
+			expectations: ['attachments.json', 'push-registration-fcm.json', 'chats-and-jobs.json'].includes(name)
 				? 'Mac-defined: declared in the generator, proven by verifier/ against the Mac code'
 				: 'the reference client modules; signatures proven by verifier/'
 		}))

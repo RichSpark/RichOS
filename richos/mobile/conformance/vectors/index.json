@@ -73,6 +73,11 @@
       "file": "push-registration-fcm.json",
       "cases": 27,
       "expectations": "Mac-defined: declared in the generator, proven by verifier/ against the Mac code"
+    },
+    {
+      "file": "chats-and-jobs.json",
+      "cases": 75,
+      "expectations": "Mac-defined: declared in the generator, proven by verifier/ against the Mac code"
     }
   ]
 }

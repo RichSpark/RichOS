@@ -466,7 +466,12 @@ The rules, exactly as `api.js` implements them:
 ## 10. What this contract deliberately does not contain
 
 Voice transcription (slice B — the route answers 503 and says so, `capabilities` leaves it out and
-the phone therefore shows no control for it), thread creation or renaming,
-more than one paired device, more than one company, any machinery or drill-down view, settings,
-permission approvals and any route that takes a file path. Plan §6 is the full list and none of it
+the phone therefore shows no control for it), thread renaming,
+more than one paired device, any machinery or drill-down view, settings
+and any route that takes a file path. Plan §6 is the full list and none of it
 comes back through this door.
+
+**Added since, on the same routes:** starting a chat in a chosen company, the companies and every
+chat's state and the okay for a job on the Mac given on the phone. They are described in
+[`phone-chats-and-jobs.md`](phone-chats-and-jobs.md). One sentence of §5.2 above is no longer true:
+a message that names no chat is refused and is never sent to the chat open on the Mac.

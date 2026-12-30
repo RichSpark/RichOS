@@ -13,7 +13,7 @@
 
 use richos_conformance_verifier as mac;
 use mac::device::{parse_authorization, signing_string, DeviceDesk, Presented, PublicKeyForm, Refusal};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// The package root AT RUN TIME (cargo runs integration tests there), never the compile-time
@@ -228,6 +228,12 @@ fn every_signed_request_in_the_corpus_gets_the_verdict_the_corpus_records() {
         "conformance verifier: NOT PROVEN HERE: this tree's Mac predates protocol_version 1 (no attachments, FCM registration or delta thread_id), so the {} Mac-defined expectations in attachments.json and push-registration-fcm.json were not checked against production code",
         mac_defined_count()
     );
+
+    // ---- design rounds 172 (version B) and 174: chats, companies and the job on the Mac --------
+    #[cfg(mac_chats_and_jobs)]
+    println!("conformance verifier: {} chat and job expectations proven against phone/chats.rs, phone/jobs.rs and the constants in phone/routes.rs", chats_and_jobs());
+    #[cfg(not(mac_chats_and_jobs))]
+    println!("conformance verifier: NOT PROVEN HERE: this tree's Mac predates design rounds 172 and 174, so chats-and-jobs.json was not checked against production code");
 
     println!(
         "conformance verifier: {} signed requests from {} files through the production DeviceDesk::verify: {accepted} accepted, {refused} refused as recorded; included modules {:?} from {}",
@@ -481,6 +487,137 @@ fn native_additions(desk: &DeviceDesk, device_id: &str) -> usize {
             (Err(missing), false) => assert_eq!(missing.0, strings(&want["missing"]), "{name}: missing"),
             (got, want) => panic!("attachments.json: {name}: the corpus says all_present={want}, the Mac says {got:?}"),
         }
+        proven += 1;
+    }
+    proven
+}
+
+/// Every Mac-defined expectation of chats-and-jobs.json, against the production code: a chat's
+/// state and entry, one line of last words, what a `chats` frame carries, every state of a job,
+/// the first answer, an old card and the answer's fields. Returns how many were proven.
+#[cfg(mac_chats_and_jobs)]
+fn chats_and_jobs() -> usize {
+    use mac::chats::{changes, entry, one_line, state, Chat};
+    use mac::jobs::{Answer, Desk, Refused};
+    let corpus = load("chats-and-jobs.json");
+    let mut proven = 0;
+
+    assert_eq!(corpus["no_chat"]["answer"]["body"]["reason"].as_str(), Some(mac::routes::NO_CHAT), "the sentence a message without a chat is refused with");
+    assert!(corpus["capabilities"].get(mac::routes::CHATS_CAPABILITY).is_some() && corpus["capabilities"].get(mac::routes::JOBS_CAPABILITY).is_some(), "the capability names");
+    assert_eq!(corpus["recent"]["limits"], json!({"chats": mac::routes::RECENT_CHATS, "messages": mac::routes::RECENT_MESSAGES}), "the recent limits");
+    assert_eq!(corpus["previews"]["longest_side"].as_u64(), Some(u64::from(mac::previews::LONGEST_SIDE)), "the preview's longest side");
+    proven += 4;
+
+    let millis = |v: &Value| v.as_u64();
+    for case in corpus["state_cases"].as_array().unwrap() {
+        let (name, f) = (case["name"].as_str().unwrap(), &case["facts"]);
+        let flag = |key: &str| f[key].as_bool().unwrap();
+        let chat = Chat {
+            id: f["id"].as_str().unwrap().into(), title: f["title"].as_str().unwrap().into(), titled: flag("titled"),
+            company_id: f["company_id"].as_str().map(str::to_owned), last_at: millis(&f["last_at"]).unwrap(),
+            questions: f["questions"].as_u64().unwrap() as usize, waiting: flag("waiting"), stopped: flag("stopped"), paused: flag("paused"),
+            working: flag("working"), back: flag("back"), unread: flag("unread"), pinned: flag("pinned"), archived: flag("archived"),
+            later_until: millis(&f["later_until"]),
+        };
+        let expected = &case["mac_outcome"];
+        assert_eq!(state(&chat), expected["state"].as_str(), "chats-and-jobs.json: state: {name}");
+        assert_eq!(entry(&chat, expected["entry"]["company"].as_str(), expected["entry"]["last_words"].as_str()), expected["entry"], "chats-and-jobs.json: entry: {name}");
+        proven += 1;
+    }
+    for case in corpus["last_words_cases"].as_array().unwrap() {
+        assert_eq!(Some(one_line(case["text"].as_str().unwrap()).as_str()), case["mac_outcome"]["line"].as_str(), "chats-and-jobs.json: last words: {}", case["name"]);
+        proven += 1;
+    }
+    for case in corpus["chats_frame"]["cases"].as_array().unwrap() {
+        let mut frame = changes(&case["before"], &case["after"]).unwrap_or(Value::Null);
+        // The Mac lists what is gone in the order it held them; the corpus sorts the ids.
+        if let Some(gone) = frame.get_mut("gone").and_then(Value::as_array_mut) {
+            gone.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        }
+        assert_eq!(frame, case["mac_outcome"]["frame"], "chats-and-jobs.json: chats frame: {}", case["name"]);
+        proven += 1;
+    }
+    assert_eq!(changes(&json!({}), &corpus["hello"]).map(|frame| frame["chats"].clone()), Some(corpus["hello"]["chats"].clone()), "the hello's own list is a list of entries");
+
+    // A job, event by event, through the production desk. The times are the desk's own clock.
+    let timeless = |mut job: Value| {
+        if job.get("changed_at").is_some() { job["changed_at"] = json!("-"); }
+        if job["answered"].is_object() { job["answered"]["at"] = json!("-"); }
+        job
+    };
+    let apply = |desk: &Desk, event: &Value| {
+        if let Some(begin) = event.get("begin") {
+            desk.begin(begin["id"].as_str().unwrap(), begin["thread_id"].as_str().unwrap(), begin["company"].as_str().unwrap());
+        } else if let Some(card) = event.get("card") {
+            desk.card(card);
+        } else if let Some(question) = event.get("paused") {
+            desk.paused(question.as_str());
+        } else if let Some(done) = event.get("ended") {
+            desk.ended(done.as_bool().unwrap());
+        } else {
+            desk.working();
+        }
+    };
+    for sequence in corpus["job"]["sequences"].as_array().unwrap() {
+        let name = sequence["name"].as_str().unwrap();
+        let desk = Desk::default();
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+        let log = told.clone();
+        desk.listen(Box::new(move |_, okay| log.lock().unwrap().push(okay.map(str::to_owned))));
+        for (at, step) in sequence["steps"].as_array().unwrap().iter().enumerate() {
+            let before = told.lock().unwrap().len();
+            apply(&desk, &step["event"]);
+            let expected = &step["mac_outcome"];
+            let sent: Vec<Option<String>> = told.lock().unwrap()[before..].to_vec();
+            assert_eq!(!sent.is_empty(), expected["frame_sent"].as_bool().unwrap(), "chats-and-jobs.json: job: {name}: step {at}: whether a frame goes out");
+            assert_eq!(sent.first().cloned().flatten(), expected["notification_for_okay"].as_str().map(str::to_owned), "chats-and-jobs.json: job: {name}: step {at}: the okay the phone is told of");
+            assert_eq!(desk.job().map(&timeless).unwrap_or(Value::Null), timeless(expected["job"].clone()), "chats-and-jobs.json: job: {name}: step {at}");
+            if let Some(okay) = expected["job"]["okay"]["id"].as_str() {
+                assert_eq!(desk.preview(okay).is_some(), expected["job"]["okay"]["preview"].as_bool().unwrap(), "chats-and-jobs.json: job: {name}: step {at}: the picture");
+            }
+        }
+        proven += 1;
+    }
+
+    for case in corpus["okay"]["answer_cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let desk = Desk::default();
+        case["before"].as_array().unwrap().iter().for_each(|event| apply(&desk, event));
+        let pressed = std::cell::Cell::new(false);
+        let outcome = desk.answer(case["thread_id"].as_str().unwrap(), case["okay_id"].as_str().unwrap(), || {
+            pressed.set(true);
+            let takes = case["card"].as_bool().unwrap_or(false);
+            if takes { desk.card(&case["closes"]); }
+            takes
+        });
+        let expected = &case["mac_outcome"];
+        assert_eq!(pressed.get(), !case["card"].is_null(), "chats-and-jobs.json: okay: {name}: whether the press reaches the Mac's card");
+        match (outcome, expected["refusal"].as_str()) {
+            (Ok(answered), None) => assert_eq!(timeless(json!({"answered": answered}))["answered"], timeless(json!({"answered": expected["answered"]}))["answered"], "chats-and-jobs.json: okay: {name}"),
+            (Err(Refused::Answered(answered)), Some("answered")) => assert_eq!(timeless(json!({"answered": answered}))["answered"], timeless(json!({"answered": expected["answered"]}))["answered"], "chats-and-jobs.json: okay: {name}"),
+            (Err(Refused::Gone), Some("gone")) | (Err(Refused::Failed), Some("failed")) => {}
+            (other, recorded) => panic!("chats-and-jobs.json: okay: {name}: the Mac says {other:?}, the corpus {recorded:?}"),
+        }
+        proven += 1;
+    }
+    for case in corpus["okay"]["field_cases"].as_array().unwrap() {
+        let parsed = Answer::parse(&case["fields"]);
+        let expected = &case["mac_outcome"];
+        assert_eq!(parsed.is_some(), expected["accepted"].as_bool().unwrap(), "chats-and-jobs.json: answer fields: {}", case["name"]);
+        if let Some(answer) = parsed {
+            assert_eq!(json!({"way": answer.way, "length": answer.length, "hours": answer.hours}), expected["parsed"], "chats-and-jobs.json: answer fields: {}", case["name"]);
+        }
+        proven += 1;
+    }
+    // Every request in the file is one the routes parse: the answer of each `okay` request is one
+    // of the card's choices.
+    for request in corpus["okay"]["requests"].as_array().unwrap() {
+        let body: Value = serde_json::from_str(request["request"]["body"]["utf8"].as_str().unwrap()).unwrap();
+        assert!(Answer::parse(&body).is_some(), "chats-and-jobs.json: okay request: {}", request["name"]);
+        proven += 1;
+    }
+    for case in corpus["previews"]["offered_cases"].as_array().unwrap() {
+        assert_eq!(mac::previews::offered(case["name"].as_str().unwrap()), case["mac_outcome"]["offered"].as_bool().unwrap(), "chats-and-jobs.json: preview offered: {}", case["name"]);
         proven += 1;
     }
     proven
