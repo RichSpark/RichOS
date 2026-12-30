@@ -2024,11 +2024,30 @@ def _failure_block(a, why, now):
     return (json.dumps({"text": text}) if a.jsonl else text) + "\n"
 
 
-def _nap(seconds, alive):
+def _review_wake():
+    """An append only requests a fresh look. due_set still checks this chat's exact tips."""
+    app = os.environ.get("RICHOS_APP_STATE")
+    if not app or not _in_app():
+        return None
+    from app_review import app_paths
+    from quiet_wait import Watch
+    path = app_paths(app)["ledger"]
+    try:
+        # Watch follows a missing file through its parent, including the first review.
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    except OSError:
+        return None
+    return Watch(paths=[path])
+
+
+def _nap(seconds, alive, wake=None):
     left = seconds
     while left > 0:
         step = min(5.0, left)
-        time.sleep(step)
+        if wake is None:
+            time.sleep(step)
+        elif wake.wait(step):
+            return
         left -= step
         if alive is not None and not alive():
             return
@@ -2065,8 +2084,14 @@ def run_loop(a, src, exit_on_notice=False):
     keep_alive = bool(a.monitor and not a.jsonl and spid and sid
                       and os.environ.get("CLAUDE_CODE_SESSION_ID") == sid)
     failing = ""
+    wake = None
     try:
         while alive is None or alive():
+            # Arm before looking. Reopen each time in case the ledger appeared or moved.
+            if a.monitor and a.jsonl:
+                if wake is not None:
+                    wake.close()
+                wake = _review_wake()
             ok, printed, why = _child_look(a, src, sid, sd, poll, keep_alive)
             if ok:
                 beat["last_look"] = time.time()
@@ -2085,8 +2110,10 @@ def run_loop(a, src, exit_on_notice=False):
             if printed and exit_on_notice:
                 print("  To be told of the next one, start this again as a background command: %s --watch" % a.command)
                 return 0
-            _nap(poll, alive)
+            _nap(poll, alive, wake)
     finally:
+        if wake is not None:
+            wake.close()
         os.close(fd)
     return 0
 

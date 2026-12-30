@@ -1842,6 +1842,55 @@ check "M01  --monitor tells the stall once over several looks, --alive says watc
     "out=$MOUT alive=$ALIVE arc=$ARC second_gone=$SECOND_GONE untouched=$UNTOUCHED ended=$ENDED err=$(cat "$SB/monitor.err")"
 export RICHOS_SESSION_PID="$SLEEPER"
 
+# A verdict written during a look must wake the next look, even on the first review.
+# No wall-clock threshold. The normal sleep fails the positive case and ends the fallback case.
+python3 - "$ENGINE" "$SB/verdict" <<'PY'
+import os, select, sys
+from types import SimpleNamespace
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1] + "/scripts/lib")
+import stall_watch as sw
+from app_review import app_paths
+
+class Done(Exception):
+    pass
+
+def check(wake):
+    root = sys.argv[2]
+    ledger = app_paths(root)["ledger"]
+    looks = []
+    def look(*args):
+        looks.append(True)
+        if len(looks) == 2:
+            assert wake, "without a watch the normal poll should run"
+            raise Done
+        if wake:
+            os.makedirs(os.path.dirname(ledger), exist_ok=True)
+            with open(ledger, "a") as out:
+                out.write('{"trigger":"handover","verdict":"passed"}\n')
+        return True, 0, ""
+    def sleep(_):
+        assert not wake, "the monitor slept through a handover verdict"
+        raise Done
+    env = dict(RICHOS_APP_ENTITY="shop", RICHOS_APP_THREAD="site",
+               RICHOS_APP_STATE=root, STALL_WATCH_STATE_DIR=root + "/stall-watch")
+    if not wake:
+        env["RICHOS_APP_STATE"] = ledger  # cannot open a ledger under a regular file
+    # Only two loop entries. An ordinary timeout spends a check inside _nap and fails.
+    with patch.dict(os.environ, env), patch.object(sw, "_child_look", look), patch.object(sw.time, "sleep", sleep), \
+            patch.object(sw, "session_alive_check", return_value=iter([True, True, False]).__next__):
+        try:
+            sw.run_loop(SimpleNamespace(monitor=True, jsonl=True), SimpleNamespace(session=lambda: ("stu", 1)))
+        except Done:
+            return
+        raise AssertionError("the monitor did not run")
+
+if hasattr(select, "kqueue"):
+    check(True)
+check(False)
+PY
+check "M03  the app monitor wakes on a review and retains its ordinary poll without a watch" "$?" "review wake"
+
 new_state m2
 ALIVE="$(bash "$SW" --alive 2>&1)"; ARC=$?
 check "M02  --alive with nothing watching: NOT WATCHED, exit 1, and the fallback command" \
