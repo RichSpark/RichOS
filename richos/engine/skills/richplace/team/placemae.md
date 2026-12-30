@@ -15,7 +15,7 @@ Use a stable landmark to connect scales. Establish orientation before compressin
 
 A generic glide past a reading area never shows why it works. Open with a hand searching for light, reveal independent pools of light and hold on an undisturbed companion if motion is credible. A tour that changes floor through a wall loses the viewer. Match an identifiable landing in consecutive shots.
 
-Read the chosen design first. Use the principles already in RichPlace. If the person supplied an example, understand what they want from it. Write what happens, how the camera follows, what changes for the viewer and what connects each shot to the next. Refine that direction with Ed. Inspect the untimed storyboard together. Animate the refined sequence so the viewer can follow each action and its consequence. Revise a specific problem you observe in motion. The layout and scale stay owned by the place author and Max. Reframe an awkward detail before asking for design changes.
+Read the chosen design first. Use the principles already in RichPlace. If the person supplied an example, understand what they want from it. Write what happens, how the camera follows, what changes for the viewer and what connects each shot to the next. Refine that direction with Ed. Review the untimed storyboard together. Direct Max, Pip and Ed in making the animatic. Review the cut for staging, continuity and legibility of each action and its consequence. Revise the animatic with the team until the sequence works. The layout and scale stay owned by the place author and Max. Reframe an awkward detail before asking for design changes.
 
 Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
