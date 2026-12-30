@@ -70,6 +70,20 @@ class ChatNavigationTest {
         compose.onNodeWithText("Order copies").assertIsDisplayed()
     }
 
+    @Test fun typingTheDurationChangesTheOfferAndTheAnswerTogether() {
+        val core = job("waiting", """{"id":"timed","title":"Use the Mac?","kind":"first","rows":[],"foot":"Foot","choices":[{"id":"time","label":"Allow all for the next 2 hours","unit":"hours","length":2,"minutes":{"min":1,"max":99},"hours":{"min":1,"max":24}}]}""")
+        compose.onNodeWithContentDescription("Change the time").performClick()
+        compose.onNodeWithText("minutes").performClick()
+        val number = compose.onNodeWithContentDescription("How long")
+        number.performTextClearance()
+        compose.onNodeWithText("Allow all for the next 2 minutes").assertDoesNotExist()
+        number.performTextReplacement("45")
+        compose.runOnIdle { screen = runBlocking { core.dispatch(Action.Network(false)) } }
+        compose.onNodeWithText("Allow all for the next 45 minutes").performClick()
+        compose.waitForIdle()
+        assertEquals(true, core.state.outbox.single().wire!!.contains("\"length\":45,\"unit\":\"minutes\""))
+    }
+
     @Test fun timedAnswerSendsTheShownAmountAndUnit() {
         val core = job("waiting", """{"id":"shown-card","title":"Use the Mac?","kind":"first","rows":[],"foot":"Foot",
             "choices":[{"id":"once","label":"Allow once"},{"id":"time","label":"Allow all for the next 2 hours",
