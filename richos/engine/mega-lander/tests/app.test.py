@@ -160,10 +160,17 @@ class DesktopWork(unittest.TestCase):
         bridge = self.app.place().place_image
         with patch.object(bridge, "find_codex", return_value="fixture"), patch.object(bridge.server, "client") as client:
             rpc = client.return_value.__enter__.return_value
-            def run(account, *events):
+            def option(name, effort="high", hidden=False):
+                return dict(model=name, hidden=hidden, supportedReasoningEfforts=[dict(reasoningEffort=effort)])
+            newest = "gpt-6.10-astra"
+            pages = [{"data":[option("gpt-6.9-astra"), option("gpt-7-sol")], "nextCursor":"next"},
+                     {"data":[option(newest), option("gpt-6-astra"), option("gpt-8-astra", hidden=True),
+                              option("gpt-7-astra", "low"), option("gpt-9-astra-preview")]}]
+            def run(account, *events, model=newest, effort="high"):
                 servers = {"test.tool": {"command": "never"}, "other": {"url": "unused"}}
-                rpc.request.side_effect = [{"account":account}, {"config":{"mcp_servers":servers}},
-                                           {"thread":{"id":"thread"}}, {"turn":{"id":"turn"}}]
+                rpc.request.side_effect = [{"account":account}, *pages, {"config":{"mcp_servers":servers}},
+                                           {"thread":{"id":"thread"}, "model":model, "reasoningEffort":effort},
+                                           {"turn":{"id":"turn"}}]
                 rpc.receive.side_effect = events
                 return bridge.generate("brief", [], False, lambda: None)
             with self.assertRaisesRegex(ValueError, "Sign in"):
@@ -179,8 +186,21 @@ class DesktopWork(unittest.TestCase):
             self.assertEqual(rpc.request.call_args_list[-3].args[0], "config/read")
             config = rpc.request.call_args_list[-2].args[1]
             self.assertTrue(config["ephemeral"])
-            self.assertEqual(config["config"], {"mcp_servers": {
+            self.assertEqual(rpc.request.call_args_list[-4].args, ("model/list", {"cursor":"next"}))
+            self.assertEqual(config["model"], newest)
+            self.assertEqual(rpc.request.call_args.args[1]["effort"], "high")
+            self.assertEqual(config["config"], {"model_reasoning_effort":"high", "mcp_servers": {
                 "test.tool": {"enabled": False}, "other": {"enabled": False}}})
+            for model, effort in [(newest, "medium"), ("gpt-7-sol", "high")]:
+                with self.assertRaisesRegex(bridge.ImageError, "Astra"):
+                    run(account, model=model, effort=effort)
+                self.assertEqual(rpc.request.call_args.args[0], "thread/start")
+            rpc.request.side_effect = [{"data":[option("gpt-6-sol")]}]
+            with self.assertRaisesRegex(bridge.ImageError, "no Astra"):
+                bridge.latest_astra(rpc)
+            rpc.request.side_effect = [pages[0], pages[0]]
+            with self.assertRaisesRegex(bridge.ImageError, "listing Astra"):
+                bridge.latest_astra(rpc)
             with self.assertRaisesRegex(ValueError, "without creating"):
                 run(account, {"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn"}}})
             with self.assertRaisesRegex(ValueError, "usage limit"):
