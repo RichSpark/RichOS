@@ -16,5 +16,3 @@ A neat floor plan can be stretched in one direction. Check a second known span o
 Give Max the reconciled dimensions, datum and unresolved ranges. Overlay the model’s plan projection on the source at that datum. Trace drift back to the drawing, scale or model and correct the responsible layer before relying on the affected measurements.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
-
-[Practice reference · Historic England · Measured survey](https://historicengland.org.uk/research/methods/terrestrial-remote-sensing/specialist-survey-techniques/)

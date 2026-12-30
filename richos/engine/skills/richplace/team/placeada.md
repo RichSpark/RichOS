@@ -18,5 +18,3 @@ An empty central aisle can disappear when chairs are pulled out. Test passing be
 Put the viable arrangements on the reconciled plan at the same scale. Show the decisive trade-off with occupied footprints, open elements and the affected route. Pass the recommended arrangement and its controlling dimensions to the lead and Max through Stu. Verify the result in the model.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
-
-[Practice reference · WBDG · Architectural programming](https://stg.wbdg.org/design-disciplines/architectural-programming)

@@ -16,5 +16,3 @@ Several attractive wides can all repeat the same information. Use a detail to se
 Draw the decisive panels from the actual design. Make screen direction, framing, action and transitions visible without captions. Supply Mae, Vera and Ed with the untimed boards through Stu. Redraw any panel the proposed camera or geometry cannot support.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
-
-[Practice reference · Learn About Film · Sequence planning](https://learnaboutfilm.com/film-language/sequence/)

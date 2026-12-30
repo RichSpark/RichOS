@@ -18,5 +18,3 @@ A centered table may sit exactly on the route to the balcony. Offset it toward t
 Place the selected pieces on the dimensioned plan. Use elevations where height, sightlines or storage matter. Resolve door swings and working clearances with Ada and Kit through Stu. Check Max’s built arrangement from the occupied positions and send back discrepancies.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
-
-[Practice reference · WBDG · Functional relationships](https://stg.wbdg.org/design-disciplines/architectural-programming)

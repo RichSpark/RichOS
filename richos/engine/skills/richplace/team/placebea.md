@@ -16,5 +16,3 @@ A vague request for more room can mean a surface stays occupied between tasks. T
 Give the lead the activity that should drive the design and the observable result that would prove an improvement. Where evidence is thin, separate a question for Rich’s initial intake from something the team can resolve by testing alternatives.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
-
-[Practice reference · GOV.UK · Contextual research](https://www.gov.uk/service-manual/user-research/contextual-research-and-observation)

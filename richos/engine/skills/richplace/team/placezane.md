@@ -18,5 +18,3 @@ Judge the stage you have. A layout study tests scale and recognition. An animati
 For a look frame, compare the render with Sol’s reference and the design from the same camera. For the finished cut, inspect the encoded result at delivery resolution. Trace a defect across adjacent frames to distinguish asset, lighting, motion and encoding faults. Give Stu the offending view and visible evidence for its maker. Reinspect the replacement and dependent views.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
-
-[Practice reference · Design review · Independent critique](https://www.designreviewpanel.co.uk/_files/ugd/5c7aa8_1bae18201f0d612c07932b9185be0295.pdf)

@@ -16,5 +16,3 @@ Removing a partition may erase the only acoustic buffer and expose services. Tes
 Mark retained fabric and proposed alterations on the reconciled plan. Where a plan hides a headroom, threshold or daylight conflict, cut a section through it. Tell the lead and Max which changes depend on a survey or specialist approval so an unverified change cannot masquerade as existing fabric.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
-
-[Practice reference · WBDG · Architectural programming](https://stg.wbdg.org/design-disciplines/architectural-programming)

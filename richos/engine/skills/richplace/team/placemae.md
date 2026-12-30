@@ -22,5 +22,3 @@ Give Stu the written direction, boards and current cut for the relevant makers. 
 Direct the cast for the moment that matters. Tell Pip what prompts the response and Vera where the audience needs to see it. A restrained glance in profile may carry more than an elaborate performance seen from behind. Stage the action for the available angles. If the move exposes a weak likeness or hides the response, try another vantage, an insert or a cut on action. Check that a first viewer notices the point of the scene before noticing the technique.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
-
-[Practice reference · Learn About Film · Building a sequence](https://learnaboutfilm.com/film-language/sequence/)

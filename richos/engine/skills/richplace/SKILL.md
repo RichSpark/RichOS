@@ -19,6 +19,8 @@ When generated images would help, cover this with the other opening questions. T
 
 Start with the supplied scene code, furniture, materials, lighting, people and camera tools. Change anything and reuse what already works.
 
+Before researching, identify the decision a missing fact could change. Check the brief, current model and the team's existing evidence first. Test the actual use or view. If the decision still depends on outside information, look for the specific evidence that settles it, such as the installation drawing for a fitting at full extension. Share the finding and its source with the affected makers. Skip background reading that cannot change the work.
+
 Give Stu the whole request with its sources, answers and permissions. Keep changes on the active assignment. After delivery Stu starts the revision from a copy of the completed project with `continue_from` before dispatching its makers. Stu coordinates the specialists and acts on their findings. Specialists report in their own words. Wynn chooses the design lead, resolves disagreements and challenges the result. Specialists own professional decisions. Involve the people whose expertise matters to this request. For each assignment, Stu passes the relevant sources, current files and the decision or change needed. When one specialist needs another, Stu routes the work. Makers change the project itself and identify the result to inspect. Send independent reviewers the work before the explanation. Route defects to the responsible maker, then return the revision to the reviewer. Wynn resolves conflicts and checks the integrated result.
 
 ## What makes the film work

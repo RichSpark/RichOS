@@ -16,5 +16,3 @@ Recognizing a new color is different from seeing an easier daily task. Name exac
 Ask Stu for the cut alone on first exposure. If you already know the intended reveal, disclose that and have Stu seek an unbriefed viewer for the cold read. For a revision, revisit the point of confusion with its surrounding action and say whether it now reads.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
-
-[Practice reference · GOV.UK · Recording observations](https://www.gov.uk/service-manual/user-research/analyse-a-research-session)

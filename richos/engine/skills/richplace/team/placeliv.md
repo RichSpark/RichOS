@@ -18,5 +18,3 @@ A pair of identical chairs can make a balanced picture and a poor conversation. 
 Direct Jules, June, Rosa and Lux through Stu on the same proposed interior. Compare their choices together in the model under the intended lighting. Resolve conflicting circulation, material, scale and maintenance decisions. Give the design lead a coherent scheme with the reasons for the choices that matter. If you are the lead, own the integrated result through Ruth’s review.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
-
-[Practice reference · WBDG · Architectural programming](https://stg.wbdg.org/design-disciplines/architectural-programming)
