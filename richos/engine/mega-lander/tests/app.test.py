@@ -81,6 +81,15 @@ class DesktopWork(unittest.TestCase):
                 project(look=name)
         with self.assertRaises(ValueError):
             project(photos={"ref.jpg":str(root/"notes.md")})
+        pdf = self.root/"attachments/thread-a/sent/plan.PDF"
+        pdf.parent.mkdir(parents=True)
+        pdf.write_bytes(b"%PDF-")
+        with patch.object(self.app.MEDIA, "photo_pixels", return_value=b"page") as render:
+            project(photos={"plan.jpg":str(pdf)})
+            self.assertEqual((root/"plan.jpg").read_bytes(), b"page")
+            self.assertEqual(render.call_args.args[0], pdf)
+            with self.assertRaisesRegex(ValueError, "attached"):
+                project(photos={"wrong.jpg":str(self.repo/"plan.PDF")})
         with patch.object(self.app, "require_not_stopped", side_effect=ValueError("stopped")):
             with self.assertRaisesRegex(ValueError, "stopped"):
                 project(starter=True)

@@ -40,8 +40,8 @@ def photo(state, thread, name, media, active):
     path = Path(name)
     if (path.parent.parent != state.parent / "attachments" / segment or ".." in path.parts
             or path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1
-            or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"}):
-        raise ValueError("use a photo attached to this conversation")
+            or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".pdf"}):
+        raise ValueError("use a photo or PDF plan attached to this conversation")
     return media.photo_pixels(path, active)
 
 
