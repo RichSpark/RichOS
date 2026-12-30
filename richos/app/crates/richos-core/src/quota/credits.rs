@@ -228,14 +228,11 @@ fn review_needs_key(state: &Path, route: &str, command: &mut Command) -> io::Res
         None if !credits.plans_out && command.get_args().next() == Some("--print".as_ref()) => {
             let plan = crate::claude_accounts::Accounts::open(dir)?.in_use();
             command.env(super::gate::ACCOUNT_ENV, &plan.id);
-            if let Some(folder) = plan.folder {
+            let original = || std::env::var_os("RICHOS_CLAUDE_ORIGINAL_CONFIG_DIR").map(Into::into);
+            if let Some(folder) = plan.folder.or_else(original) {
                 command.env("CLAUDE_CONFIG_DIR", folder);
-            } else if std::env::var_os("RICHOS_CLAUDE_ACCOUNT_DIR").is_some() {
-                // Returning from an added account to the machine's original folder.
+            } else {
                 command.env_remove("CLAUDE_CONFIG_DIR");
-                if let Some(folder) = std::env::var_os("RICHOS_CLAUDE_HOME") {
-                    command.env("CLAUDE_CONFIG_DIR", folder);
-                }
             }
             Ok(false)
         }
@@ -799,6 +796,23 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
             args.extend(["--settings".into(), "other.json".into()]);
             assert!(!review_args(&args, &app, state));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn api_credits_review_restores_account_one_login_after_added_account_credits() {
+        let root = Scratch::new();
+        let s = Service::open(root.path()).unwrap();
+        let work = s.accounts.add("Work").unwrap();
+        let route = fixture(&s, &work.id);
+        atomic_write(&root.path().join(FILE), &*s.credits.connections.lock().unwrap()).unwrap();
+        s.publish().unwrap();
+        let mut review = Command::new("claude");
+        review.arg("--print").env("CLAUDE_CONFIG_DIR", work.folder.unwrap());
+        assert!(!review_needs_key(&root.path().join("engine-state"), &route, &mut review).unwrap());
+        let dir = review.get_envs().find(|(k, _)| *k == "CLAUDE_CONFIG_DIR").and_then(|(_, v)| v);
+        let original = std::env::var_os("RICHOS_CLAUDE_ORIGINAL_CONFIG_DIR");
+        assert_eq!(dir, original.as_deref(), "even an explicit ~/.claude selects a different login");
     }
 
     #[cfg(unix)]
