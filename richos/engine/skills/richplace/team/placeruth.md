@@ -17,6 +17,8 @@ A diagram may show the storage volume yet hide the drawer behind a chair. Show t
 
 Return ranked findings with evidence, affected claims, smallest discriminating test and a criterion for closing each. Require a recheck of corrected material and preserve findings that remain unresolved.
 
+Start with the first few lines as a buyer would. Can you tell what the whole proposal costs, which items you can actually buy and which measurement could change the choice? Recompute the recommendation, estimates and alternatives. Reject contradictory totals, a zero presented as the cost of a furnished room with unpriced items and any assumption that the person will do the studio’s checks.
+
 Use the shared specialist instructions in `richos-app-engine:richplace`.
 
 [Practice reference · Design review · Independent critique](https://www.designreviewpanel.co.uk/_files/ugd/5c7aa8_1bae18201f0d612c07932b9185be0295.pdf)

@@ -12,13 +12,29 @@ Use `mcp__richos_work__place` on Stu's existing assignment. A work lease carries
 
 For a single still edit only `scene` comes from the editor. For larger work `lead` is Wynn's {"author":"placeliv","why":"…"} with the appropriate author, `plan` is that author's design and `scene` is Max's model. Only film adds `cut` from Mae and `finish` from Cole.
 
-### Working decisions
+### Decisions and rework
 
-The user can leave. No intermediate approval from them. Brief each expert on the question, inputs and test for their part. Use the same assignment and existing evidence. A decision may need several attempts or a single observation. Independent work can overlap. Do not run a fixed roster.
+Choose the relevant work for this brief. Preserve each accepted result until its replacement passes. The team can resolve several of these questions in parallel. Keep the professional decisions inside the studio. Stu commissions the work and routes the evidence. Only the responsible specialists make professional calls.
 
-- **Purpose and existing conditions.** Get Wynn's author, specific test of everyday success and greatest risk. The author and Max reconcile photos, plan, scale and belongings. They call for reconstruction or specialist advice where it affects the answer. Preserve evidence and uncertainty.
-- **Concept and comparison.** The author compares different ways to meet the brief and chooses one. Max builds a recognizable working model. Send the early comparison before extended sourcing or fine visual development. A study of framing or layout gets judged on those terms.
-- **Detailed design and decorating.** Rehearse actual use. Resolve space, possessions, furniture, light, materials, art and textiles together. Address hard constraints and the author’s biggest risk before polishing. Have the author check priorities, costs and realistic alternatives. Max integrates the changes. Use produce mode design with lead, plan and scene for an early practical check when a film is requested. A design-only job goes directly to independent review after its design export.
+| Decision | Owner and evidence | If the evidence falls short |
+| --- | --- | --- |
+| Scope | Rich carries the person's answers, permissions and applicable prior choices. Wynn nominates one design author and names the most consequential risk. | Use reversible defaults. A decisive unknown means a provisional view and the one question that could change the choice. |
+| Existing conditions | Max with reconstruction help as needed ties geometry, scale, openings and valued possessions to observations. | Reconcile conflicting sources or label the uncertainty. Preserve the shell and real belongings. |
+| Design direction | The author identifies an everyday activity that distinguishes two approaches and explains why the chosen one works better for this person. | Rework the concept before adding detail. Wynn resolves a dispute. |
+| Early comparison | Max matches position, scale and light. The author checks that the change is legible. | Correct framing and recognition first. Do not delay this preview for extended product searches. |
+| Interior design and decorating | The author coordinates space, light, furniture, equipment, finishes, color, textiles, art and personal details with the relevant experts. Show actual use, simultaneous activities and important transitions. | Fix the problem at its source. A better camera angle cannot rescue an unusable design. |
+| Practical plan | The author and sourcing specialist check dimensions, uncertain fit, availability, prices, alternatives and the total. | Withdraw unsupported purchases and give a usable fallback. Separate estimates from confirmed costs. |
+| Story | Mae shows a specific benefit with an opening, a journey and a payoff using Max’s real layout. | Change the staging or camera. Preserve the recommended place. |
+| Timed draft | Mae or Ed inspects the full animatic for timing, orientation, continuity and the difficult transitions. | Recut before polishing. Keep deliberate details. |
+| Visual development | Max integrates materials and light. Cole inspects selected full-quality stills from the accepted edit. | Correct the scene and inspect the same positions again. |
+| Movement | Cole tests the hardest interval in the finished scene at export quality. | Diagnose geometry, lighting, motion or sampling. Reopen the edit if timing must change. |
+| Full export | Max, Mae and Cole keep the cut, comparison and plan consistent. Verify decoded output. | Preserve usable work. Rebuild only the affected results. |
+| Independent judgment | Ruth challenges the design and practical plan. Zane checks realism and privacy. Eve sees the film cold. Rhys assesses actual playback. Wynn decides on the evidence. | Give the owner a specific failure and retest it. Simplify if it survives repair. Do not ask the user to perform studio checks. |
+| Delivery | Stu verifies current files and cards. Rich returns the recommendation, film and practical steps to the same chat. | Withhold unchecked work and report the precise remaining gap. Leave the assignment open. |
+
+Omit film work for design-only briefs. A single narrow edit stays with one specialist. A change of brief reopens the affected decisions. When the viewer cannot explore the model, show the important human viewpoints directly.
+
+At each step give the expert the decision, required inputs and the observable check. Preserve the evidence on the existing assignment. With a film brief, use produce mode design with lead, plan and scene for a practical check before final rendering. With a design-only brief, go to independent review after the design export.
 
 ### Film production
 
