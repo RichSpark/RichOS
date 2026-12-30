@@ -458,6 +458,11 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
             )
         }
         // Pose a review frame: the reader has scrolled to older history, or to the very top.
+        LaunchedEffect(model.focusedId) {
+            val id = model.focusedId ?: return@LaunchedEffect
+            val index = thread.asReversed().indexOfFirst { it.id == id }
+            if (index >= 0) controller.list.scrollToItem(index)
+        }
         LaunchedEffect(model.scroll, thread.size) {
             when (model.scroll) {
                 ScrollPose.TOP -> controller.list.scrollToItem(thread.size + 1)
