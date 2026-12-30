@@ -28,7 +28,12 @@ final class NotificationService: UNNotificationServiceExtension {
               let text = try? NotificationPreview.decrypt(content.userInfo, key: key) else { return content }
         mutable.body = text
         // Replies from the same conversation stack together on the lock screen.
-        if let target = NotificationTarget(userInfo: content.userInfo) { mutable.threadIdentifier = target.thread }
+        if let target = NotificationTarget(userInfo: content.userInfo) {
+            mutable.threadIdentifier = target.thread
+            if settings.companyHost == target.host, let company = settings.companies?[target.thread] {
+                mutable.subtitle = company
+            }
+        }
         return mutable
     }
 

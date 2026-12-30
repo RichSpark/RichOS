@@ -15,6 +15,31 @@ struct RichOSNativeApp: App {
     @UIApplicationDelegateAdaptor(PlatformAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var store: AppStore?
+    @State private var pendingTarget: NotificationTarget?
+
+    private func openNotification(_ store: AppStore) {
+        guard let target = pendingTarget, let host = store.state.notifications.hostID else { return }
+        guard target.host == host else { pendingTarget = nil; return }
+        if let book = store.state.book {
+            guard let chat = book.chats.first(where: { target.belongs(toHost: host, thread: $0.id) }) else { return }
+            store.send(.chat(.open(chat.id)))
+        }
+        let state = store.state
+        guard target.belongs(toHost: host, thread: state.chatID) else { return }
+        pendingTarget = nil
+        if let card = state.currentJob?.okay, target.event == NotificationTarget.reference(card.id) { return }
+        if let action = NotificationTapRouter.action(for: target, state: state, hostID: host) {
+            store.send(action)
+        } else {
+            store.send(.openedFromNotificationReference(target.event, preview: target.preview, at: SystemClock().nowMs()))
+        }
+    }
+
+    private func markRead(_ read: ReadReplies.Read, in store: AppStore) {
+        guard store.state.book?.canCreate == true, let last = read.replyIDs.last else { return }
+        store.send(.chat(.seen(thread: read.threadID, message: last)))
+    }
+
     @State private var platform: PlatformEffects?
     @State private var networkMonitor = NetworkMonitor()
     /// The hosted update policy's check, Release builds only (`UpdateCheck`); `nil` in Debug.
@@ -154,14 +179,8 @@ struct RichOSNativeApp: App {
                     }
                 }
                 NotificationPlatform.shared.onOpen = { target in
-                    let state = loaded.state
-                    if let action = NotificationTapRouter.action(for: target, state: state, hostID: state.notifications.hostID) {
-                        loaded.send(action)
-                    } else if target.belongs(toHost: state.notifications.hostID, thread: state.mac?.threadID) {
-                        // The reply is not loaded yet: the core fetches older history until it appears.
-                        loaded.send(.openedFromNotificationReference(target.event, preview: target.preview,
-                                                                     at: Int64(Date().timeIntervalSince1970 * 1000)))
-                    }
+                    pendingTarget = target
+                    openNotification(loaded)
                 }
                 PlatformEffects.permissionMirror().forEach { loaded.send($0) }
                 NotificationPlatform.shared.deliverPending()
@@ -187,11 +206,26 @@ struct RichOSNativeApp: App {
                 }
                 if let store, store.ticking { store.send(.tick(at: SystemClock().nowMs())) }
             }
+            .onChange(of: store?.state.linkOpen) { _, connected in
+                if connected == true, let read = readReplies, let store { markRead(read, in: store) }
+            }
+            .onChange(of: store?.state.notifications.hostID) { _, _ in
+                if let store {
+                    openNotification(store)
+                    NotificationPlatform.shared.mirrorCompanies(store.state.book?.chats, host: store.state.notifications.hostID)
+                }
+            }
             .onChange(of: readReplies) { _, read in
                 // D04: read replies leave Notification Center, however the app was opened. Only when
                 // what is read changes, only on screen: no timer, nothing in the background.
                 guard let read, let store else { return }
+                markRead(read, in: store)
                 NotificationPlatform.shared.withdrawRead(read, hostID: store.state.notifications.hostID)
+            }
+            .onChange(of: store?.state.book?.chats) { _, chats in
+                guard let store else { return }
+                openNotification(store)
+                NotificationPlatform.shared.mirrorCompanies(chats, host: store.state.notifications.hostID)
             }
             .onChange(of: shareContext) { _, _ in
                 // Only when what the Share extension reads changed (pairing, the Mac, appearance,
