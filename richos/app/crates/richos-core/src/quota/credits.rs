@@ -48,6 +48,10 @@ pub struct Status {
     pub selected: Option<String>,
     #[serde(default)]
     pub plans_out: bool,
+    // Missing readings authorize neither a switch to credits nor a return
+    // notice. Only a current plan window confirms recovery after a restart.
+    #[serde(skip)]
+    plan_ready: bool,
     /// Room for Rich after the team has paused. Never overrides team admission.
     #[serde(default)]
     pub remaining_plan: Option<String>,
@@ -199,7 +203,7 @@ impl Service {
             }
         } else if let Some(id) = h.active.as_ref() {
             let enabled = status.connections.get(id).is_some_and(|c| c.enabled);
-            if !enabled || !status.plans_out {
+            if !enabled || status.plan_ready {
                 h.active = None;
                 if enabled {
                     h.back_at = Some(now);
@@ -476,6 +480,7 @@ impl Service {
             selected: None,
             history: self.credits.history.lock().unwrap().clone(),
             plans_out: false,
+            plan_ready: false,
             remaining_plan: None,
             balance_pause: None,
         };
@@ -494,6 +499,7 @@ impl Service {
         let mut plan_at: Option<u64> = None;
         let current = self.accounts.in_use();
         let mut room = None;
+        let mut unread = false;
         for a in &plans {
             // A top-up must keep an existing credit session on credits
             // while its owner is still signed out of the plan.
@@ -502,10 +508,12 @@ impl Service {
             }
             let mut back = self.accounts.limited_until(&a.id).filter(|t| *t > now);
             let mut handoff = false;
+            let mut observed = false;
             if let Some(r) = readings.get(&a.id) {
                 for w in &r.windows {
                     let Some(end) = w.resets_at.filter(|t| *t > now) else { continue };
                     if !matches!(w.id.as_str(), "five_hour" | "seven_day") { continue; }
+                    observed = true;
                     if w.used_percent >= 100. {
                         back = back.max(Some(end));
                     } else if early {
@@ -521,10 +529,14 @@ impl Service {
                 plan_at = Some(plan_at.map_or(end, |at| at.min(end)));
             } else if handoff {
                 if room.is_none() || a.id == current.id { room = Some(a.id.clone()); }
-            } else {
+            } else if observed {
+                status.plan_ready = true;
                 return status;
+            } else {
+                unread = true;
             }
         }
+        if unread { return status; }
         status.selected = std::iter::once(&current)
             .chain(plans.iter())
             .find(|a| {
@@ -604,11 +616,8 @@ impl Service {
     pub(crate) fn check_balance_at(&self, now: u64, needed: impl FnOnce() -> bool, check: impl FnOnce(&str) -> bool) {
         if !self.balance_stopped() { return; }
         let status = self.credit_status(&self.readings(), now);
-        if !status.plans_out {
-            self.clear_balance(None);
-            return;
-        }
-        if status.selected.is_some() { return; }
+        if status.plan_ready { self.clear_balance(None); }
+        if !status.plans_out || status.selected.is_some() { return; }
         let Some(c) = status.connections.values()
             .filter(|c| c.enabled && c.stopped == Some(Failure::Balance))
             .min_by_key(|c| c.retry_at)
@@ -1318,6 +1327,28 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
     }
 
     #[test]
+    fn api_credits_parity_relaunch_waits_for_reading() {
+        let root = Scratch::new();
+        let s = Service::open(root.path()).unwrap();
+        let key = fixture(&s, "1");
+        s.before_turn("1", Some((plan_window(100.), now_millis())));
+        s.credit_failed(&key, Failure::Balance);
+        drop(s);
+        let s = Service::open(root.path()).unwrap();
+        let now = now_millis();
+        s.publish().unwrap();
+        s.check_balance_at(now, || true, |_| panic!("no reading"));
+        let saved = || Store::open(root.path()).connections.into_inner().unwrap()["1"].stopped;
+        assert_eq!(saved(), Some(Failure::Balance));
+        assert!(s.view().api_credits.history.back_at.is_none());
+        s.before_turn("1", Some((plan_window(100.), now)));
+        assert!(s.balance_paused());
+        s.before_turn("1", Some((plan_window(90.), now + 1)));
+        s.check_balance_at(now + 1, || true, |_| panic!("plan returned"));
+        assert_eq!(saved(), None);
+    }
+
+    #[test]
     fn api_credits_balance_uses_room_after_early_handoff() {
         for (id, used) in [("five_hour", 94.), ("seven_day", 99.)] {
             let root = Scratch::new();
@@ -1411,6 +1442,7 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
             s.credit_failed(&key, Failure::Balance);
             if plan {
                 s.accounts.reset_used("1").unwrap();
+                s.before_turn("1", Some((plan_window(1.), now_millis())));
                 s.check_balance_at(now_millis(), || true, |_| panic!("plan returned"));
             } else {
                 s.observe_billing_frame(&key, &mut json!({"type":"result","subtype":"success","stop_reason":"end_turn"}));
