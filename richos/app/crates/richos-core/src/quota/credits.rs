@@ -208,6 +208,105 @@ impl Store {
     }
 }
 
+/// Only the signed app reads Keychain. Neither the engine nor the hook receives
+/// a credential or an open pipe. Refuse a stale selection even if the key still
+/// exists during replacement or a switch back to a plan.
+#[cfg(unix)]
+fn selected_review(state: &Path, route: &str) -> io::Result<()> {
+    let view: View = super::gate::read_json(&state.join("claude-quota.json"))?;
+    let saved: BTreeMap<String, Connection> = super::gate::read_json(
+        &state
+            .parent()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .join(FILE),
+    )?;
+    let now = crate::util::now_millis();
+    let matches = |c: &Connection| c.route == route && c.available(now);
+    if is_api(route)
+        && view.api_credits.selected.as_ref().is_some_and(|plan| {
+            view.api_credits.connections.get(plan).is_some_and(matches)
+                && saved.get(plan).is_some_and(matches)
+        })
+    {
+        Ok(())
+    } else {
+        Err(io::Error::other("Claude billing changed"))
+    }
+}
+
+#[cfg(unix)]
+fn review_args(args: &[String], app: &Path, state: &Path) -> bool {
+    use serde_json::{json, Value};
+    // Accept only the engine's two review forms. In particular the caller
+    // cannot inject settings, a remote endpoint, a log path or an MCP server.
+    let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let json_arg = |s: &str| serde_json::from_str::<Value>(s).ok();
+    match args.as_slice() {
+        ["--print", "--safe-mode", "--restricted", "--model", "opus",
+         "--system-prompt", prompt, "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep",
+         "--permission-mode", "dontAsk", "--strict-mcp-config", "--mcp-config", mcp,
+         "--no-session-persistence", "--output-format", "json", "--json-schema", schema, roots @ ..] => {
+            !prompt.starts_with('-') && schema.starts_with('{')
+                && json_arg(mcp) == Some(json!({"mcpServers": {}}))
+                && (roots.is_empty() || matches!(roots, ["--add-dir", dirs @ ..]
+                    if dirs.iter().all(|path| Path::new(path).is_absolute())))
+        }
+        ["-p", "--mcp-config", mcp, "--model", "opus", "--effort", "high",
+         "--setting-sources", "", "--strict-mcp-config", "--settings", settings,
+         "--permission-mode", "bypassPermissions", "--disallowedTools", "Edit,Write,NotebookEdit",
+         "--permission-prompts", "none", "--json-schema", schema, "--output-format", "json",
+         "--no-session-persistence"] => {
+            schema.starts_with('{')
+                && json_arg(settings) == Some(json!({"sandbox": {"enabled": true,
+                    "autoAllowBashIfSandboxed": true, "allowUnsandboxedCommands": false}}))
+                && json_arg(mcp) == Some(json!({"mcpServers": {"richos_status":
+                    {"command": app, "args": ["--resources-mcp", state]}}}))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
+pub fn run_credit_review() -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let invalid = || io::Error::other("Claude API review unavailable");
+    let state = std::path::PathBuf::from(std::env::var_os("RICHOS_APP_STATE").ok_or_else(invalid)?);
+    let dir = state.parent().ok_or_else(invalid)?;
+    let route = std::env::var(super::gate::ACCOUNT_ENV).map_err(|_| invalid())?;
+    let mut argv = std::env::args().skip(2);
+    let cli = argv.next().ok_or_else(invalid)?;
+    let args: Vec<_> = argv.collect();
+    if !state.is_absolute()
+        || !Path::new(&cli).is_absolute()
+        || !review_args(&args, &std::env::current_exe()?, &state)
+    {
+        return Err(invalid());
+    }
+    selected_review(&state, &route)?;
+    let verified = crate::setup::verify_claude_signature(Path::new(&cli));
+    if !verified.trusted {
+        return Err(invalid());
+    }
+    let mut command = Command::new(verified.checked);
+    command.args(args).env_clear();
+    for name in [
+        "HOME", "PATH", "TMPDIR", "LANG", "USER", "LOGNAME", "SHELL",
+        "CLAUDE_CONFIG_DIR", "CARGO_BUILD_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL", "MAKEFLAGS",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command.env(super::gate::ACCOUNT_ENV, &route);
+    let key = vault::get(dir, &route)
+        .ok()
+        .filter(|k| valid(k))
+        .ok_or_else(invalid)?;
+    selected_review(&state, &route)?;
+    configure_api(&mut command, &key)?;
+    Err(command.exec())
+}
+
 pub fn is_api(id: &str) -> bool {
     id.starts_with("api-")
 }
@@ -645,6 +744,31 @@ mod tests {
     use crate::util::now_millis;
     use serde_json::json;
 
+    #[cfg(unix)]
+    #[test]
+    fn api_credits_review_accepts_the_engine_commands_only() {
+        let app = std::env::current_exe().unwrap();
+        let state = app.parent().unwrap();
+        let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../engine/scripts/lib");
+        let out = Command::new("python3")
+            .args(["-I", "-B", "-c", r#"import json, sys
+sys.path.insert(0, sys.argv[1])
+import pierce, second_review
+print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
+                  second_review.claude_argv("claude")[1:]]))"#])
+            .arg(lib)
+            .env("RICHOS_RESOURCE_READER", &app)
+            .env("RICHOS_APP_STATE", state)
+            .output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let commands: Vec<Vec<String>> = serde_json::from_slice(&out.stdout).unwrap();
+        for mut args in commands {
+            assert!(review_args(&args, &app, state));
+            args.extend(["--settings".into(), "other.json".into()]);
+            assert!(!review_args(&args, &app, state));
+        }
+    }
+
     #[test]
     fn api_credits_plan_first_gate_reset_and_probe_isolation() {
         let root = Scratch::new();
@@ -669,6 +793,17 @@ mod tests {
         assert_eq!(s.before_turn("1", Some((week(100.), now))), home.id);
         assert_eq!(s.before_turn(&home.id, Some((week(100.), now + 1))), key);
         assert!(gate::decide(&state, Some(&key), now + 2).0.allows_work());
+        assert_eq!(gate::admission(&state, now + 2), super::super::Admission::Ready);
+        #[cfg(unix)]
+        {
+            let file = root.path().join(FILE);
+            atomic_write(&file, &*s.credits.connections.lock().unwrap()).unwrap();
+            selected_review(&state, &key).unwrap();
+            assert!(selected_review(&state, "api-other").is_err());
+            atomic_write(&file, &json!({})).unwrap();
+            assert!(selected_review(&state, &key).is_err());
+            assert_eq!(gate::decide(root.path(), Some(&key), now).0, super::super::Admission::Ready);
+        }
         assert!(!gate::decide(&state, Some("1"), now + 2).0.allows_work());
         assert_eq!(s.before_turn(&key, Some((week(0.), now + 2))), key);
         assert_eq!(s.lease_account().id, home.id);
