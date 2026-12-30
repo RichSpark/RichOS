@@ -278,7 +278,7 @@ public enum ConversationReducer {
 
     private static func send(_ s: inout AppState, clientID: String, at: Int64, _ effects: inout [Effect]) {
         let text = s.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard s.pairing == .paired, s.consentGiven, !text.isEmpty || !s.pendingAttachments.isEmpty,
+        guard let thread = s.mac?.threadID, !thread.isEmpty, s.pairing == .paired, s.consentGiven, !text.isEmpty || !s.pendingAttachments.isEmpty,
               s.connectionNotice != .incompatible else { return }
         // The update policy switched text off, or requires an update: the draft stays, and a toast
         // says why (the required update's takeover already does).
@@ -299,7 +299,7 @@ public enum ConversationReducer {
         }
         guard !s.outbox.contains(where: { $0.clientID == clientID }) else { return }
         s.outbox.append(OutboxItem(clientID: clientID, kind: .text,
-                                   body: textBody(clientID: clientID, threadID: s.mac?.threadID, text: text, sentAt: at),
+                                   body: textBody(clientID: clientID, threadID: thread, text: text, sentAt: at),
                                    queuedAt: at))
         s.messages.append(Message(id: clientID, author: .me, text: text, sentAt: at, delivery: .waiting, clientID: clientID, echoAfterCursor: s.messages.compactMap(\.cursor).max() ?? 0,
                                       echoAfterMessageID: s.messages.last(where: { $0.cursor != nil })?.id))

@@ -16,6 +16,7 @@ public struct RichFile: Codable, Equatable, Sendable {
     public var moments: MediaMoments?
     public var youtubeId: String?
     public var mediaType: String?
+    public var preview: Bool?
     public var downloadName: String?
 
     public var transferName: String { downloadName ?? name }
@@ -36,6 +37,7 @@ public struct RichFile: Codable, Equatable, Sendable {
         moments = try c.decodeIfPresent(MediaMoments.self, forKey: .moments)
         youtubeId = try c.decodeIfPresent(String.self, forKey: .youtubeId)
         mediaType = try c.decodeIfPresent(String.self, forKey: .mediaType)
+        preview = try c.decodeIfPresent(Bool.self, forKey: .preview)
         downloadName = try c.decodeIfPresent(String.self, forKey: .downloadName)
     }
 }

@@ -151,7 +151,7 @@ enum VoiceReducer {
                 s.toast = .ceilingWarning
             }
         case .sendKept(let id, let at):
-            guard let i = s.keptRecordings.firstIndex(where: { $0.id == id }), s.pairing == .paired,
+            guard s.mac?.threadID?.isEmpty == false, let i = s.keptRecordings.firstIndex(where: { $0.id == id }), s.pairing == .paired,
                   s.voiceAvailability == .available, s.connectionNotice != .incompatible else { return }
             let kept = s.keptRecordings.remove(at: i)
             enqueueVoice(&s, id: kept.id, durationMs: kept.durationMs, levels: kept.levels, at: at, &effects)
@@ -208,6 +208,7 @@ enum VoiceReducer {
 
     private static func send(_ s: inout AppState, at: Int64, _ effects: inout [Effect]) {
         guard let v = s.voice else { return }
+        guard s.mac?.threadID?.isEmpty == false else { keep(&s, reason: .interrupted, &effects); return }
         s.voice?.phase = .ending(.sent)
         effects.append(.stopRecording(id: v.id, keep: true))
         enqueueVoice(&s, id: v.id, durationMs: Int(v.elapsedMs), levels: v.levels, at: at, &effects)
