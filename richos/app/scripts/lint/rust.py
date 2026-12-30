@@ -50,13 +50,20 @@ def run_cargo(args, *, cwd, timeout, clock):
     LOCK_WAIT_GUARD is refused as a hang (TimeoutError). Past `timeout` of work it raises
     subprocess.TimeoutExpired, as run() does. The process group is owned either way."""
     started = time.monotonic()
-    state = {"waited": 0.0, "since": None}
+    state = {"waited": 0.0, "since": None, "building": None, "build": 0.0, "linting": False}
     guard = threading.Lock()
     out, err = [], []
     process = subprocess.Popen(
         [str(a) for a in args], cwd=cwd, text=True, errors="surrogateescape",
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         start_new_session=True)
+
+    # A cold Tauri build can spend minutes compiling dependencies. Cargo's
+    # verbose Running line identifies the first application lint even when
+    # build.rs was compiled early and there is no "Checking" line for the app.
+    def build_time(now):
+        start = state["building"]
+        return now - state["waited"] - start if start is not None else state["build"]
 
     def read(stream, into):
         for text_line in iter(stream.readline, ""):
@@ -67,6 +74,14 @@ def run_cargo(args, *, cwd, timeout, clock):
                     state["since"] = None
                 if into is err and LOCK_WAIT in text_line:
                     state["since"] = now
+                elif into is err and "--verbose" in args and not state["linting"]:
+                    line = text_line.lstrip()
+                    if line.startswith("Running ") and "clippy-driver" in line and "--crate-name build_script_build " not in line:
+                        state["build"] = build_time(now)
+                        state["building"] = None
+                        state["linting"] = True
+                    elif state["building"] is None and line.startswith(("Compiling ", "Checking ")):
+                        state["building"] = now - state["waited"]
             into.append(text_line)
 
     readers = [threading.Thread(target=read, args=(process.stdout, out), daemon=True),
@@ -83,7 +98,10 @@ def run_cargo(args, *, cwd, timeout, clock):
             with guard:
                 now = time.monotonic()
                 waiting = now - state["since"] if state["since"] is not None else 0.0
-                work = now - started - state["waited"] - waiting
+                build = build_time(now - waiting)
+                work = now - started - state["waited"] - waiting - build
+            if build >= LOCK_WAIT_GUARD:
+                raise TimeoutError(f"Cargo dependency build exceeded {LOCK_WAIT_GUARD}s (hang guard)")
             if waiting >= LOCK_WAIT_GUARD:
                 raise TimeoutError(f"Cargo's lock was still held by another build after "
                                    f"{LOCK_WAIT_GUARD}s of waiting (hang guard)")
@@ -103,21 +121,26 @@ def run_cargo(args, *, cwd, timeout, clock):
                     state["waited"] += now - state["since"]
                     state["since"] = None
                 clock["lock_wait"] = clock.get("lock_wait", 0.0) + state["waited"]
+                clock["build"] = clock.get("build", 0.0) + build_time(now)
     return (subprocess.CompletedProcess(args, process.returncode, "".join(out), "".join(err)),
             time.monotonic() - started)
 
 
 def collect(root, commands, deadline=None, clock=None):
     """Clippy over `commands`. `deadline` (monotonic) bounds Clippy's own work: it moves
-    later by every second spent waiting for Cargo's lock, which `clock["lock_wait"]` sums."""
+    later by the lock wait and cold dependency build measured by run_cargo()."""
     counts, diagnostics = {}, []
     clock = {} if clock is None else clock
     clock.setdefault("lock_wait", 0.0)
+    clock.setdefault("build", 0.0)
     for command in commands:
-        remaining = deadline + clock["lock_wait"] - time.monotonic() if deadline else 900
+        remaining = deadline + clock["lock_wait"] + clock["build"] - time.monotonic() if deadline else 900
         if remaining <= 0:
             raise TimeoutError("Tauri Clippy deadline expired")
-        result, _ = run_cargo(command + ["--message-format=json"], cwd=root, timeout=remaining,
+        flags = ["--message-format=json"]
+        if deadline:
+            flags.append("--verbose")
+        result, _ = run_cargo(command + flags, cwd=root, timeout=remaining,
                               clock=clock)
         if result.returncode:
             errors = []

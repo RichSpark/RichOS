@@ -262,6 +262,32 @@ def command(arguments, environment, cwd):
     return args, shared_build_environment(args, env, cwd, workspace_root(directory), cache, private)
 
 
+def timed_test(cargo, arguments):
+    """Keep one Cargo invocation and one lock acquisition. Even --quiet emits
+    build-finished before starting the test binaries. Diagnostics stay on stderr."""
+    from owned_command import external_wait
+    with external_wait():
+        args, env = command(arguments, os.environ, Path.cwd())
+        process = subprocess.Popen([cargo, "test", "--message-format=json-render-diagnostics", *args[1:]],
+                                   env=env, stdout=subprocess.PIPE)
+        for line in process.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                # A tool without Cargo events gets the ordinary test deadline.
+                sys.stdout.buffer.write(line)
+                break
+            if event.get("reason") == "build-finished":
+                break
+    # Everything after the Cargo records is the test's own output, including
+    # non-UTF8 bytes and JSON. Pass it through along with Cargo's exit status.
+    with process:
+        while data := process.stdout.read1():
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+    return process.returncode
+
+
 def main():
     if sys.argv[1:2] == ["--richos-target-dir"]:
         print(target_dir(sys.argv[2], os.environ, cwd=sys.argv[2])[1])
@@ -271,6 +297,10 @@ def main():
     cargo = cargo_executable(os.environ)
     if not cargo:
         raise ValueError("cargo is not on PATH")
+    if (os.environ.get("RICHOS_AUTOCHECK_ACTIVE") and os.environ.get("RICHOS_PHASE_EXTERNAL_DIR")
+            and sys.argv[1:2] == ["test"] and not any(
+                a.startswith("--message-format") or a in ("--help", "-h") for a in sys.argv[2:])):
+        sys.exit(timed_test(cargo, sys.argv[1:]))
     args, env = command(sys.argv[1:], os.environ, Path.cwd())
     os.execvpe(cargo, [cargo, *args], env)
 
