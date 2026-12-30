@@ -93,6 +93,14 @@ class ThreadController(val list: LazyListState, val follow: FollowState) {
 
     /** Where a message sits in the list, for a jump back to it (a reference chip), or -1. */
     fun indexOf(messageId: String): Int = ids.indexOf(messageId)
+
+    // The reversed list normally shows a row's bottom. Read the job before its controls.
+    internal suspend fun revealApproval(index: Int) {
+        val layout = list.layoutInfo
+        val row = layout.visibleItemsInfo.find { it.index == index } ?: return
+        val available = layout.viewportEndOffset - layout.afterContentPadding
+        if (row.size > available && available > 0) list.scrollToItem(index, row.size - available)
+    }
 }
 
 @Composable
@@ -151,8 +159,12 @@ fun Thread(
     // following and never while a finger owns the list.
     val newest = items.firstOrNull()?.key
     val growth = (items.firstOrNull() as? Item.Row)?.message?.let { m -> (m.body as? dev.richos.android.ui.model.Body.Text)?.text?.length ?: 0 }
-    LaunchedEffect(newest, growth, items.size, bottomPadding) {
-        if (follow.shouldJumpToNewest() && items.isNotEmpty()) state.scrollToItem(0)
+    val approval = messages.lastOrNull()?.okay
+    LaunchedEffect(newest, growth, items.size, bottomPadding, if (approval != null) topPadding else null) {
+        if (follow.shouldJumpToNewest() && items.isNotEmpty()) {
+            state.scrollToItem(0)
+            if (approval != null) controller.revealApproval(0)
+        }
     }
     // Reaching the oldest loaded message asks core for the next chunk (no pagination).
     val nearOldest by remember { derivedStateOf { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index == state.layoutInfo.totalItemsCount - 1 } }

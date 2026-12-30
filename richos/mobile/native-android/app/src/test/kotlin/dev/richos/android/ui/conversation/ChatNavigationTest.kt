@@ -63,6 +63,13 @@ class ChatNavigationTest {
         assertEquals("shown", core.state.outbox.single().jobId)
     }
 
+    @Test fun longApprovalOpensAtTheJobBeforeTheButtons() {
+        val foot = "This is what you are allowing. ".repeat(48)
+        job("waiting", """{"id":"tall","title":"Let Rich use your Mac?","kind":"first","rows":[["The job","Order copies"]],"foot":"$foot","choices":[{"id":"once","label":"Allow once"}]}""")
+        compose.onNodeWithText("Let Rich use your Mac?").assertIsDisplayed()
+        compose.onNodeWithText("Order copies").assertIsDisplayed()
+    }
+
     @Test fun timedAnswerSendsTheShownAmountAndUnit() {
         val core = job("waiting", """{"id":"shown-card","title":"Use the Mac?","kind":"first","rows":[],"foot":"Foot",
             "choices":[{"id":"once","label":"Allow once"},{"id":"time","label":"Allow all for the next 2 hours",

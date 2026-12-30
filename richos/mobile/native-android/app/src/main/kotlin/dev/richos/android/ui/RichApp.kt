@@ -570,7 +570,10 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
                     }
                     MacLine(app, inView, show = {
                         val index = target?.let { controller.indexOf(it.id) } ?: -1
-                        if (index >= 0) scope.launch { controller.list.animateScrollToItem(index) }
+                        if (index >= 0) scope.launch {
+                            controller.list.animateScrollToItem(index)
+                            if (job.okay != null) controller.revealApproval(index)
+                        }
                     }, emit = onEvent)
                 }
                 var prompt by remember(app.currentChat?.companyId) { mutableStateOf(false) }

@@ -60,10 +60,12 @@ internal fun MacLine(app: AppState, inView: Boolean, show: () -> Unit, emit: (Ui
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (line.live) PulseDot(c.signal, 10.dp, 8.dp)
                     else RichIcon(when {
-                        !app.online && !job.ended -> RichIcons.Alert
                         job.ended -> RichIcons.Check
-                        job.state == "starting" || app.stopping -> RichIcons.Spinner
-                        else -> RichIcons.Mac
+                        app.stopping -> RichIcons.Spinner
+                        !app.online -> RichIcons.Alert
+                        job.state == "starting" -> RichIcons.Spinner
+                        job.state == "paused" -> RichIcons.Pause
+                        else -> RichIcons.Ask
                     }, chatGold(), 20.dp, Modifier.padding(end = 8.dp))
                     BasicText(line.title, style = t.readStrong.copy(color = c.ink, lineHeight = 21.sp))
                 }

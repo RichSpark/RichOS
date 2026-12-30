@@ -70,6 +70,9 @@ object RichIcons {
     val Check = icon("check", listOf("M5 12.5l4.5 4.5L19 7"), width = 2.4f)
     val Spinner = icon("spinner", listOf("M12 4a8 8 0 1 1-8 8"), width = 2.4f)
     val Clock = icon("clock", listOf(circle(12f, 12f, 8f), "M12 8v4l3 2"), width = 2.4f)
+    val Ask = icon("ask", listOf(circle(12f, 12f, 8.5f), "M9.7 9.8a2.4 2.4 0 1 1 3.4 2.3c-.8.4-1.1.8-1.1 1.6"),
+        fill = listOf(circle(12f, 16.4f, .9f)))
+    val Pause = icon("pause", listOf("M8.5 6v12M15.5 6v12"), width = 3f)
     val Alert = icon("alert", listOf(circle(12f, 12f, 8.5f), "M12 8v5"), fill = listOf(circle(12f, 16.2f, 0.9f)), width = 2.4f)
     val ChevronRight = icon("chevron-right", listOf("M9 6l6 6-6 6"))
     val ChevronLeft = icon("chevron-left", listOf("M15 6l-6 6 6 6"))
