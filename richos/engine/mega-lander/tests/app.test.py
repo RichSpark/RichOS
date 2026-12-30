@@ -127,13 +127,19 @@ class DesktopWork(unittest.TestCase):
         media = self.app.load("media", ENGINE/"skills/richplace/media.py")
         with patch.object(self.app, "load", return_value=media), patch.object(media, "frames", side_effect=frame):
             result = self.call("place_draw", dict(receipt=worker["id"], scene=scene))
-            self.assertEqual(result, [{"type":"image","mimeType":"image/png","data":"aW1hZ2U="}])
-            self.call("place_draw", dict(receipt=worker["id"], objects=[dict(id="paint", color="#d1d2d3")]))
-            self.assertEqual(media.frames.call_args.args[1]["scene"]["objects"][0]["color"], "#d1d2d3")
+            self.assertEqual(result[0], {"type":"image","mimeType":"image/png","data":"aW1hZ2U="})
+            # A detailed scene can exceed the text answer bound. Hand back the
+            # exact approved draft, keeping the author's final change intact.
+            parts = [dict(scene["objects"][0], id=f"part{i}", finish="paint", state="both") for i in range(850)]
+            parts.append(dict(id="paint", color="#d1d2d3"))
+            final = self.call("place_draw", dict(receipt=worker["id"], objects=parts))
+            self.assertNotEqual(final[1], result[1])
+            inspected = media.frames.call_args.args[1]["scene"]
+            self.assertEqual(inspected["objects"][0]["color"], "#d1d2d3")
             with patch.object(self.app, "require_not_stopped", side_effect=ValueError("user stopped")):
                 with self.assertRaisesRegex(ValueError, "user stopped"):
                     self.call("place_draw", dict(receipt=worker["id"]))
-        self.finish_fixture_worker("specialist-one", '{"objects":[]}')
+        self.finish_fixture_worker("specialist-one", final[1]["text"])
         with self.assertRaisesRegex(ValueError, "active RichPlace"):
             self.call("place_draw", dict(receipt=worker["id"]))
         host = self.app.place_host()
@@ -141,7 +147,17 @@ class DesktopWork(unittest.TestCase):
         job = place("inspect")
         self.assertEqual(job["calls"][0]["who"], "placemax")
         self.assertEqual(self.app.PLACE.contribution(host, root, "fixture-task", job, worker["id"]),
-                         ("placemax", {"objects":[]}))
+                         ("placemax", json.loads(final[1]["text"])))
+        def read_scene():
+            return self.app.PLACE.inputs_for(host, root, "fixture-task", dict(job, size="edit", editor="placemax"),
+                                             {"scene": worker["id"]})["scene"]
+        seen = read_scene()
+        self.assertGreater(len(json.dumps(seen)), self.app.CONSULT_ANSWER_LIMIT)
+        self.assertEqual(seen, inspected)
+        path = self.app.PLACE.location(root, "fixture-task").parent / (worker["id"] + ".draft")
+        self.app.save(path, scene)
+        with self.assertRaisesRegex(ValueError, "inspected scene changed"):
+            read_scene()
         with self.assertRaisesRegex(ValueError, "provisional"):
             self.call("complete", dict(ob, answer="Finished"))
         update = dict(revision=1, size="room", mode="design", brief="Reading room. Keep the shelves.")

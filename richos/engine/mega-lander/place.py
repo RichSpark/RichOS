@@ -207,7 +207,16 @@ TOOL = {"name": "place", "description": "RichPlace only. Begin or update one sco
 
 def inputs_for(app, root, obligation, job, args):
     def get(key, actor=None):
-        return contribution(app, root, obligation, job, args.get(key), actor)[1]
+        identity = args.get(key)
+        value = contribution(app, root, obligation, job, identity, actor)[1]
+        if key == "scene" and "draft" in value:
+            # Resolve only the maker's own last inspected scene. A receipt
+            # can never select a path or silently switch to a different draft.
+            scene = app.bounded(location(root, obligation).parent / (identity + ".draft"))
+            if value != {"draft": scene_key(scene)}:
+                raise ValueError("the inspected scene changed. Ask its maker to recheck it.")
+            return scene
+        return value
 
     if job["size"] == "edit":
         return {"scene": get("scene", job["editor"]), "mode": "still"}
@@ -379,6 +388,10 @@ def maker(app, root, scope, identity):
     return location(root, obligation).parent
 
 
+def scene_key(scene):
+    return digest(json.dumps(scene, sort_keys=True, allow_nan=False))
+
+
 def revise_scene(scene, args):
     if not scene:
         raise ValueError("start with a scene")
@@ -416,6 +429,8 @@ def draw(app, scope, args):
             raise ValueError("a draw is in progress. Continue independent work first") from exc
         initial = args.get("scene") or (app.bounded(path) if path.exists() else None)
         scene = revise_scene(initial, args)
+        if len(json.dumps(scene, ensure_ascii=False).encode()) >= 1024 * 1024:
+            raise ValueError("simplify the scene before saving a draft")
         inputs = {"mode": "preview", "scene": scene}
         if args.get("cut"):
             inputs.update(mode="film", cut=args["cut"])
@@ -436,6 +451,7 @@ def draw(app, scope, args):
             app.save(path, scene)
             blocks = [{"type": "image", "mimeType": "image/jpeg" if count else "image/png",
                        "data": base64.b64encode(p.read_bytes()).decode("ascii")} for p in pictures]
+            blocks.append({"type": "text", "text": json.dumps({"draft": scene_key(scene)})})
             if checks:
                 blocks.append({"type": "text", "text": json.dumps(checks, ensure_ascii=False)})
             return blocks
