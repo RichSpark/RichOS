@@ -191,6 +191,9 @@ fn facts(
     result.include_first_save(first_save, entity, &row.id);
     if let Ok(scan) = assignment::scan_all(state_root, entity, &row.id) {
         let activities = work.assignment_activity(&scan.rows);
+        // The register is oldest first. Only its latest job can supply a missing
+        // handoff time. A folded report leaves no visible reply to match below.
+        let newest = scan.rows.last().map(|job| job.registered_at_ms);
         let mut handoff = None;
         for (job, activity) in scan.rows.into_iter().zip(activities) {
             let Some(status) = activity.state else { continue };
@@ -248,7 +251,8 @@ fn facts(
                 }
             }
         }
-        if let Some(start) = handoff.filter(|_| team_since.is_some() || work.handoff_pending(entity, &row.id)) {
+        if let Some(start) = handoff.filter(|start| Some(*start) == newest
+            && (team_since.is_some() || work.handoff_pending(entity, &row.id))) {
             earliest(&mut team_since, start);
         }
     }
@@ -790,6 +794,44 @@ mod tests {
         }
         assert!(!answered.team_working && answered.working_since.is_none());
         assert_eq!(answered.result_at, ledger.turn(&report).unwrap().ended_at);
+
+        // A later settlement with no separate reply must never date the next job.
+        use richos_core::app_cleanup;
+        use sha2::{Digest, Sha256};
+        let now = answered.result_at.unwrap() + 1;
+        job.registered_at_ms = now - 3 * 3_600_000;
+        job.updated_at_ms = now;
+        save(&job);
+        let second = assignment::register(root, &assignment::Registration {
+            entity_id: "shop".into(), thread_id: id.clone(), obligation_id: "hours".into(),
+            instruction_ledger_ref: format!("ledger:{id}:hours"), instruction_sha256: "b".repeat(64),
+            title: "Update the hours".into(), repositories: Vec::new(), needs_screen: false,
+        }).unwrap();
+        let mut next = assignment::read(root, "shop", &id, &second.id).unwrap();
+        next.registered_at_ms = now + 1;
+        next.updated_at_ms = now + 1;
+        next.state = AssignmentState::Running;
+        save(&next);
+        let part = format!("{:x}", Sha256::digest(serde_json::to_vec(&["shop", id.as_str()]).unwrap()));
+        let receipts = root.join("work-receipts").join(&part);
+        let sessions = root.join("workspaces").join(&part).join("sessions");
+        let events = root.join("evidence/stu-one");
+        for dir in [&receipts, &sessions, &events] { std::fs::create_dir_all(dir).unwrap(); }
+        let app_cleanup::ProcessStart::Running(start) = app_cleanup::process_start(std::process::id()) else { panic!() };
+        std::fs::write(sessions.join("stu-one.json"), serde_json::json!({
+            "session_id":"stu-one", "pid":std::process::id(), "pid_start":start
+        }).to_string()).unwrap();
+        std::fs::write(receipts.join("worker.json"), serde_json::json!({
+            "schema":1, "binding":{"entity_id":"shop","thread_id":id,"session_id":"stu-one"},
+            "request":{"obligation_id":"hours","role":"worker"}, "status":"running","agent_id":"w1","tool_use_id":"t1"
+        }).to_string()).unwrap();
+        let callback = |event| serde_json::json!({"schema":1, "callback":{
+            "session_id":"stu-one","hook_event_name":event,"agent_id":"w1","agent_type":"ace",
+            "tool_name":"Agent","tool_response":{"status":"async_launched","agentId":"w1"}
+        }}).to_string() + "\n";
+        std::fs::write(events.join(".lock"), "").unwrap();
+        std::fs::write(events.join("callbacks.jsonl"), callback("SubagentStart") + &callback("PostToolUse")).unwrap();
+        assert_eq!(read(&ledger).working_since, Some(next.registered_at_ms));
     }
 
     #[test]
