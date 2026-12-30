@@ -1,0 +1,135 @@
+import Foundation
+
+public enum ChatAction: Codable, Equatable, Sendable {
+    case snapshot([String], ChatFrame, String?, MacJob?)
+    case legacy([Chat])
+    case changes(ChatFrame)
+    case recent(RecentChat)
+    case list
+    case filter(String?)
+    case open(String)
+    case new(id: String, company: String?)
+    case choose(String)
+    case created(client: String, thread: String, hash: String?, at: Int64)
+    case seen(thread: String, message: String)
+    case job(MacJob?)
+    case stop(job: String, client: String, at: Int64)
+    case okay(id: String, answer: String, length: Int?, unit: String?, client: String, at: Int64)
+    case receipt(client: String, result: JobReceipt, at: Int64)
+    case preview(id: String, thread: String, data: Data)
+}
+
+extension ConversationReducer {
+    static func chat(_ s: inout AppState, _ action: ChatAction, _ effects: inout [Effect]) {
+        switch action {
+        case .snapshot(let capabilities, let frame, let thread, let job):
+            if s.book == nil { s.book = ChatBook() }
+            s.book?.capabilities = capabilities
+            s.book?.chats = []
+            s.book?.companies = []
+            s.book?.apply(frame)
+            if let thread {
+                if s.mac?.threadID == nil { s.mac?.threadID = thread }
+                s.book?.loaded.insert(thread)
+            }
+            updateJob(&s, job, &effects)
+        case .legacy(let threads):
+            if s.book?.canCreate == false { s.book?.chats = threads }
+        case .changes(let frame):
+            s.book?.apply(frame)
+        case .recent(let recent):
+            let id = recent.thread_id
+            guard s.book?.canCreate == true, id != s.chatID, s.book?.entry(id) != nil else { return }
+            let rows = recent.messages.filter { $0.threadID == id && $0.complete }.suffix(30).map(\.message)
+            var window = s.book?.windows[id] ?? ChatWindow()
+            let ids = Set(rows.map(\.id))
+            window.messages = ordered(window.messages.filter { !ids.contains($0.id) } + rows)
+            window.beginning = !recent.more
+            s.book?.windows[id] = window
+            s.book?.loaded.insert(id)
+            s.book?.trim()
+        case .list:
+            leave(&s, &effects)
+            s.book?.showingList = true
+        case .filter(let company):
+            s.book?.filter = company
+        case .open(let id):
+            guard s.book?.entry(id) != nil else { return }
+            select(&s, id, &effects)
+        case .new(let id, let company):
+            guard let book = s.book, book.canCreate, book.entry(id) == nil, !id.isEmpty else { return }
+            let selected = book.companies.count == 1 ? book.companies.first?.id : company
+            guard selected == nil || book.companies.contains(where: { $0.id == selected }) else { return }
+            let entry = Chat(id: id, title: "New chat", titled: false, company_id: selected,
+                             company: book.companies.first { $0.id == selected }?.name)
+            s.book?.local.append(entry)
+            select(&s, id, &effects)
+            s.composerFocused = true
+        case .choose(let id):
+            guard s.creating, let company = s.book?.companies.first(where: { $0.id == id }),
+                  let i = s.book?.local.firstIndex(where: { $0.id == s.chatID }) else { return }
+            s.book?.local[i].company_id = id
+            s.book?.local[i].company = company.name
+            s.companyRequired = false
+        case .created(let client, let thread, let hash, let at):
+            created(&s, client: client, thread: thread, hash: hash, at: at, &effects)
+        case .seen(let thread, let id):
+            guard s.linkOpen, s.book?.showingList == false, s.mac?.threadID == thread,
+                  s.chatID == thread, s.messages.contains(where: { $0.id == id && $0.author == .rich && $0.cursor != nil }) else { return }
+            effects.append(.seen(thread, id))
+        default:
+            handleJob(&s, action, &effects)
+        }
+    }
+
+    static func leave(_ s: inout AppState, _ effects: inout [Effect]) {
+        VoiceReducer.keepForPolicy(&s, &effects)
+        if s.playback != nil { effects.append(.stopAudio); s.playback = nil }
+        for (id, file) in s.fileFetches where file.state == .coming { effects.append(.stopRichFile(id: id)) }
+        s.requestedPreviews = []
+        s.fileFetches = [:]
+        s.composerFocused = false
+        s.companyRequired = false
+        s.attachMenuOpen = false
+        s.attachNotice = nil
+        s.focusedMessageID = nil
+        s.notifiedReply = nil
+        s.toast = nil
+    }
+
+    static func select(_ s: inout AppState, _ id: String, _ effects: inout [Effect]) {
+        leave(&s, &effects)
+        s.book?.showingList = false
+        guard s.chatID != id else { return }
+        if let old = s.chatID {
+            var held = s.window
+            if held.following {
+                let tail = Set(held.messages.suffix(30).map(\.id))
+                held.messages.removeAll { $0.delivery == nil && !tail.contains($0.id) }
+                if held.messages.count < s.messages.count { held.beginning = false }
+            }
+            if s.creating && !held.hasWork {
+                s.book?.local.removeAll { $0.id == old }
+            } else {
+                s.book?.windows[old] = held
+            }
+        }
+        s.window = s.book?.windows.removeValue(forKey: id) ?? ChatWindow()
+        s.reply = nil
+        let local = s.book?.local.contains { $0.id == id } == true
+        s.book?.localID = local ? id : nil
+        s.book?.visited.removeAll { $0 == id }
+        s.book?.visited.insert(id, at: 0)
+        if let visits = s.book?.visited, visits.count > 20 { s.book?.visited = Array(visits.prefix(20)) }
+        s.book?.trim()
+        if !local, s.mac?.threadID != id {
+            s.mac?.threadID = id
+            refreshThread(&s, &effects)
+        }
+    }
+
+    static func refreshThread(_ s: inout AppState, _ effects: inout [Effect]) {
+        guard s.connectionNotice != .phoneOffline, s.connectionNotice != .incompatible else { return }
+        effects += [.disconnect, .connect]
+    }
+}

@@ -19,6 +19,8 @@ import Foundation
 extension Action: Codable {
     private struct Wire: Codable {
         var type: String
+        var chat: ChatAction?
+        var nested: Action?
         var anchor: ReadingAnchor?
         var text: String?
         var link: String?
@@ -77,7 +79,7 @@ extension Action: Codable {
     }
 
     public static let knownTypes = [
-        "compose", "set-appearance",
+        "chat", "in-thread", "compose", "set-appearance",
         "scan-pair", "close-scanner", "scanned", "pair", "camera-permission", "pairing-answered", "pairing-refused", "pairing-unreachable",
         "pairing-needs-mac-update", "confirm-pair", "mac-confirmation", "accept-consent", "dismiss-pairing-problem", "discard-and-pair", "open-sheet", "close-sheet",
         "send", "answer-question", "question-answered", "delivery-accepted", "delivery-failed", "tick", "retry", "discard", "messages-arrived",
@@ -107,6 +109,8 @@ extension Action: Codable {
         // Omitted stamps are taken now; given ones make a replay exact.
         let now = w.at ?? SystemClock().nowMs()
         switch w.type {
+        case "chat": self = .chat(try need(w.chat, "chat"))
+        case "in-thread": self = .inThread(try need(w.id, "id"), try need(w.nested, "nested"))
         case "compose": self = .compose(text: try need(w.text, "text"))
         case "set-appearance": self = .setAppearance(try need(w.appearance, "appearance"))
         case "scan-pair": self = .openScanner
@@ -228,6 +232,8 @@ extension Action: Codable {
     public func encode(to encoder: Encoder) throws {
         var w: Wire
         switch self {
+        case .chat(let action): w = Wire("chat"); w.chat = action
+        case .inThread(let id, let event): w = Wire("in-thread"); w.id = id; w.nested = event
         case .compose(let text): w = Wire("compose"); w.text = text
         case .setAppearance(let a): w = Wire("set-appearance"); w.appearance = a
         case .openScanner: w = Wire("scan-pair")

@@ -25,6 +25,8 @@ public actor LiveConnection {
     private let sleep: Sleep
     /// The wait behind the silence limit: the real clock in the app, a clock the test moves in tests.
     private let silence: Sleep
+    private var wantsRecent: Bool
+    private let scoped: Bool
     private var threadID: String?
     private var model: ThreadModel
     /// What the store has been told, by row id, so only changes are sent.
@@ -81,9 +83,10 @@ public actor LiveConnection {
     public init(api: APIClient, stream: any EventStreamTransport, threadID: String?, clock: any Clock = SystemClock(),
                 sleep: @escaping Sleep = { try await Task.sleep(nanoseconds: UInt64(max(0, $0)) * 1_000_000) },
                 silence: @escaping Sleep = { try await Task.sleep(nanoseconds: UInt64(max(0, $0)) * 1_000_000) },
-                sink: @escaping Sink) {
+                recent: Bool = false, scoped: Bool = false, sink: @escaping Sink) {
         self.api = api; self.stream = stream; self.clock = clock; self.sink = sink; self.sleep = sleep
         self.silence = silence
+        wantsRecent = recent; self.scoped = scoped
         self.threadID = threadID
         model = ThreadModel(selectedThread: threadID)
     }
@@ -199,6 +202,7 @@ public actor LiveConnection {
             var path = "/api/events"
             var query: [String] = []
             if let threadID { query.append("thread_id=\(Delivery.formEncode(threadID))") }
+            if wantsRecent { query.append("recent=20") }
             if let since { query.append("since=\(since)") }
             if !query.isEmpty { path += "?" + query.joined(separator: "&") }
             var resnapshot = false
@@ -330,6 +334,24 @@ public actor LiveConnection {
             lastFrameID = id
             lastFrameIsHello = event.event == "hello"
         }
+        let data = Data(event.data.utf8)
+        switch event.event {
+        case "chats":
+            await sink(.chat(.changes(try CoreJSON.decode(ChatFrame.self, from: data))))
+            return
+        case "threads":
+            let change = try CoreJSON.decode(StreamHello.self, from: data)
+            if let threads = change.threads { await sink(.chat(.legacy(threads))) }
+            return
+        case "recent":
+            await sink(.chat(.recent(try CoreJSON.decode(RecentChat.self, from: data))))
+            return
+        case "job":
+            let frame = try CoreJSON.decode(JobFrame.self, from: data)
+            if frame.job == nil || frame.job?.thread_id == frame.thread_id { await sink(.chat(.job(frame.job))) }
+            return
+        default: break
+        }
         if event.event == "hello" {
             let hello = try CoreJSON.decode(StreamHello.self, from: Data(event.data.utf8))
             if let version = hello.protocolVersion, version != 1 {
@@ -339,6 +361,13 @@ public actor LiveConnection {
             }
             if let challenge = hello.challenge { await api.adopt(challenge: challenge) }
             if threadID == nil, let thread = hello.threadID { threadID = thread; model.selectedThread = thread }
+            if hello.threads != nil || hello.chats != nil || hello.job != nil {
+                let caps = hello.capabilities ?? []
+                let modern = caps.contains("chats")
+                let frame = ChatFrame(companies: modern ? hello.companies : nil, chats: (modern ? hello.chats : hello.threads) ?? [])
+                await sink(.chat(.snapshot(caps, frame, hello.threadID, hello.job)))
+                wantsRecent = false
+            }
             // An older Mac advertises nothing; only an explicit list without "text" means it cannot
             // take text (the preserved client's `!negotiated || offers('text')`).
             if let capabilities = hello.capabilities, !capabilities.isEmpty {
@@ -354,21 +383,26 @@ public actor LiveConnection {
 
     /// Sends the store what changed: finished rows as messages, and the one reply being written.
     private func publish() async {
+        let selected = threadID
+        func emit(_ action: Action) async {
+            if scoped, let selected { await sink(.inThread(selected, action)) }
+            else { await sink(action) }
+        }
         var arrived: [Message] = []
         for row in model.view where told[row.id] != row {
             let before = told[row.id]
             told[row.id] = row
             if row.complete {
                 if row.role == "rich", before != nil, before?.complete == false {
-                    await sink(.replyFinished(row.message))
+                    await emit(.replyFinished(row.message))
                 } else {
                     arrived.append(row.message)
                 }
             } else if row.role == "rich" {
-                await sink(row.text.isEmpty ? .replyStarted : .replyDelta(text: row.text))
+                await emit(row.text.isEmpty ? .replyStarted : .replyDelta(text: row.text))
             }
         }
-        if !arrived.isEmpty { await sink(.messagesArrived(arrived)) }
+        if !arrived.isEmpty { await emit(.messagesArrived(arrived)) }
     }
 
     /// The stream went quiet for longer than `silenceLimitMs`: lost, like a dropped socket.

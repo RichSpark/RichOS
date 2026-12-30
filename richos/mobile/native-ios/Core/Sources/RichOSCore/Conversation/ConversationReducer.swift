@@ -40,6 +40,34 @@ public enum ConversationReducer {
     }
 
     static func reduce(_ s: inout AppState, _ action: Action, _ effects: inout [Effect]) {
+        let owner: String?
+        switch action {
+        case .deliveryAccepted(let id, _, _), .deliveryFailed(let id, _, _), .discardMessage(let id):
+            owner = s.book?.windows.first { $0.value.messages.contains { $0.id == id } }?.key
+        case .questionAnswered(_, let q, _):
+            owner = q.thread_id
+        default: owner = nil
+        }
+        if let owner, owner != s.chatID, var window = s.book?.windows.removeValue(forKey: owner) {
+            let visible = s.window
+            let history = s.history
+            s.window = window
+            reduceInWindow(&s, action, &effects)
+            window = s.window
+            s.book?.windows[owner] = window
+            s.window = visible
+            s.history = history
+            for i in s.messages.indices {
+                if let item = s.outbox.first(where: { $0.clientID == s.messages[i].id }), item.state == .sending {
+                    s.messages[i].delivery = .sending
+                }
+            }
+        } else {
+            reduceInWindow(&s, action, &effects)
+        }
+    }
+
+    private static func reduceInWindow(_ s: inout AppState, _ action: Action, _ effects: inout [Effect]) {
         switch action {
         case .answerQuestion(let id, let options, let text, let revision, let clientID, let at):
             questionAnswer(&s, id: id, options: options, text: text, revision: revision, clientID: clientID, at: at, &effects)
@@ -278,7 +306,7 @@ public enum ConversationReducer {
 
     private static func send(_ s: inout AppState, clientID: String, at: Int64, _ effects: inout [Effect]) {
         let text = s.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let thread = s.mac?.threadID, !thread.isEmpty, s.pairing == .paired, s.consentGiven, !text.isEmpty || !s.pendingAttachments.isEmpty,
+        guard hasDestination(&s), s.pairing == .paired, s.consentGiven, !text.isEmpty || !s.pendingAttachments.isEmpty,
               s.connectionNotice != .incompatible else { return }
         // The update policy switched text off, or requires an update: the draft stays, and a toast
         // says why (the required update's takeover already does).
@@ -298,9 +326,9 @@ public enum ConversationReducer {
             return
         }
         guard !s.outbox.contains(where: { $0.clientID == clientID }) else { return }
-        s.outbox.append(OutboxItem(clientID: clientID, kind: .text,
-                                   body: textBody(clientID: clientID, threadID: thread, text: text, sentAt: at),
-                                   queuedAt: at))
+        enqueue(&s, OutboxItem(clientID: clientID, kind: .text,
+                                   body: textBody(clientID: clientID, threadID: s.mac?.threadID, text: text, sentAt: at),
+                                   queuedAt: at), text: text)
         s.messages.append(Message(id: clientID, author: .me, text: text, sentAt: at, delivery: .waiting, clientID: clientID, echoAfterCursor: s.messages.compactMap(\.cursor).max() ?? 0,
                                       echoAfterMessageID: s.messages.last(where: { $0.cursor != nil })?.id))
         s.draft = ""
@@ -324,7 +352,7 @@ public enum ConversationReducer {
         case .phoneOffline?, .incompatible?: return
         default: break
         }
-        guard let head = s.outbox.firstIndex(where: { $0.state == .waiting }), s.outbox[head].notBefore <= at,
+        guard let head = s.outbox.firstIndex(where: { $0.readyForThread }), s.outbox[head].notBefore <= at,
               !heldByPolicy(s, s.outbox[head]) else { return }
         s.outbox[head].state = .sending
         setDelivery(&s, s.outbox[head].clientID, .sending)
@@ -335,6 +363,8 @@ public enum ConversationReducer {
     /// required, text while text is off, voice while text or recording is off (`core/client.js`
     /// `gate`). It goes when the policy lets it (`TickSchedule` owes the tick that moves it).
     static func heldByPolicy(_ s: AppState, _ item: OutboxItem) -> Bool {
+        if item.creatingCompany != nil && s.book?.canCreate != true { return true }
+        if item.jobID != nil && s.book?.hasJobs != true { return true }
         if s.update?.prominence == .required || s.textPaused { return true }
         return item.kind == .voice && s.voiceAvailability == .pausedByPolicy
     }
@@ -436,15 +466,17 @@ public enum ConversationReducer {
     }
 
     /// The text request body (contract §5.2), in the reference's field order, serialized once.
-    public static func textBody(clientID: String, threadID: String?, text: String, sentAt: Int64) -> String {
+    public static func textBody(clientID: String, threadID: String?, text: String, sentAt: Int64, companyID: String? = nil) -> String {
         func quoted(_ value: String) -> String {
             let encoder = JSONEncoder()
             encoder.outputFormatting = .withoutEscapingSlashes
             return String(decoding: (try? encoder.encode(value)) ?? Data("\"\"".utf8), as: UTF8.self)
         }
         var fields = ["\"client_id\":\(quoted(clientID))"]
-        if let threadID { fields.append("\"thread_id\":\(quoted(threadID))") }
-        fields += ["\"kind\":\"text\"", "\"text\":\(quoted(text))", "\"sent_at\":\(quoted(isoMillis(sentAt)))"]
+        if let companyID { fields.append("\"company_id\":\(quoted(companyID))") }
+        else if let threadID { fields.append("\"thread_id\":\(quoted(threadID))") }
+        let kind = companyID == nil ? "text" : "new_chat"
+        fields += ["\"kind\":\(quoted(kind))", "\"text\":\(quoted(text))", "\"sent_at\":\(quoted(isoMillis(sentAt)))"]
         return "{" + fields.joined(separator: ",") + "}"
     }
 

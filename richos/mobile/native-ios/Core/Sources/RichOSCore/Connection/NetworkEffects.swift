@@ -101,7 +101,7 @@ public actor NetworkEffects: EffectHandler {
 
     public nonisolated func handles(_ effect: Effect) -> Bool {
         switch effect {
-        case .pair, .confirmFingerprint, .checkMacConfirmation, .forgetIdentity, .deliver, .connect, .reconnect, .disconnect, .loadOlder,
+        case .seen, .preview, .pair, .confirmFingerprint, .checkMacConfirmation, .forgetIdentity, .deliver, .connect, .reconnect, .disconnect, .loadOlder,
              .requestNotifications, .unregisterNotifications, .deleteAttachments, .fetchRichFile, .findRichFile, .stopRichFile: return true
         default: return false
         }
@@ -109,6 +109,17 @@ public actor NetworkEffects: EffectHandler {
 
     public func handle(_ effect: Effect, state: AppState) async -> [Action] {
         switch effect {
+        case .seen(let thread, let message):
+            if let api = await client(for: state) {
+                _ = try? await api.signed("POST", "/api/pair", body: PairingWire.replyReceiptBody(threadID: thread, messageID: message), contentType: "application/json")
+            }
+            return []
+        case .preview(let thread, let id):
+            guard let api = await client(for: state), !Task.isCancelled else { return [] }
+            let path = RichFileRule.path(fileID: id, threadID: thread) + "&preview=1"
+            guard let result = try? await api.signed("GET", path), result.status == 200,
+                  !Task.isCancelled, result.body.count <= 1024 * 1024 else { return [] }
+            return [.chat(.preview(id: id, thread: thread, data: result.body))]
         case .pair(let link):
             do {
                 let signer = try await identities.signer(for: link.origin)
@@ -121,6 +132,9 @@ public actor NetworkEffects: EffectHandler {
                                                                          threadID: paired.answer.threadID, devicePoint: Base64URL.encode(point),
                                                                          confirmWithinSeconds: paired.answer.confirmWithinSeconds,
                                                                          offersPairWait: paired.answer.offersPairWait))]
+                    if let threads = paired.answer.threads {
+                        actions.append(.chat(.snapshot(paired.answer.capabilities ?? [], ChatFrame(chats: threads), paired.answer.threadID, nil)))
+                    }
                     if let capabilities = paired.answer.capabilities, !capabilities.isEmpty {
                         actions.append(.macCapabilities(text: capabilities.contains("text"), voice: capabilities.contains("voice")))
                 actions.append(.macQuestionCapability(capabilities.contains("questions")))
@@ -363,6 +377,8 @@ public actor NetworkEffects: EffectHandler {
     /// A delivery's answer, restamped with the time it arrived.
     static func answered(_ action: Action, at: Int64) -> Action {
         switch action {
+        case .chat(.created(let client, let thread, let hash, _)): return .chat(.created(client: client, thread: thread, hash: hash, at: at))
+        case .chat(.receipt(let client, let result, _)): return .chat(.receipt(client: client, result: result, at: at))
         case .deliveryFailed(let clientID, let failure, _): return .deliveryFailed(clientID: clientID, failure: failure, at: at)
         case .deliveryAccepted(let clientID, _, let hash): return .deliveryAccepted(clientID: clientID, at: at, textSHA256: hash)
         default: return action
@@ -410,7 +426,7 @@ public actor NetworkEffects: EffectHandler {
         let checkpoint = replayIdentity == identity ? await replay?.value : nil
         guard mine == lifecycle, live == nil else { return }
         let connection = LiveConnection(api: api, stream: stream, threadID: state.mac?.threadID, clock: clock, sleep: sleep,
-                                        silence: silence, sink: sink)
+                                        silence: silence, recent: state.needsRecent, scoped: true, sink: sink)
         // Record ownership before actor hops; a later disconnect still wins over start.
         live = connection
         replayIdentity = identity

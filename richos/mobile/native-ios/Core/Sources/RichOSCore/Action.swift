@@ -7,6 +7,8 @@ import Foundation
 /// spelling is `{"type": "<kebab-case>", …fields}`, the preserved mobile CLI's action envelope
 /// (`richos/mobile/cli/mobile.mjs`). Cases arrive with the reducer logic that gives them meaning.
 public enum Action: Equatable, Sendable {
+    case chat(ChatAction)
+    indirect case inThread(String, Action)
     // composer
     case compose(text: String)
     case setAppearance(Appearance)
@@ -257,6 +259,8 @@ public struct PairAnswer: Codable, Equatable, Sendable {
 public enum Effect: Equatable, Sendable {
     /// Write `AppState.persisted` to durable storage.
     case persist
+    case seen(String, String)
+    case preview(String, String)
     /// Generate (or reuse) this origin's device key and send `POST /api/pair` with the code.
     case pair(PairLink)
     /// Send the signed six-word answer (contract §2.5). The reducer sends it only for "They do not
@@ -325,6 +329,20 @@ public enum Reducer {
         var next = state
         var effects: [Effect] = []
         switch action {
+        case .chat(let action):
+            ConversationReducer.chat(&next, action, &effects)
+        case .inThread(let thread, let event):
+            guard next.mac?.threadID == thread else { break }
+            if next.book?.localID != nil {
+                if case .messagesArrived(let rows) = event {
+                    var held = next.book?.windows[thread] ?? ChatWindow()
+                    let ids = Set(rows.map(\.id))
+                    held.messages = ConversationReducer.ordered(held.messages.filter { !ids.contains($0.id) } + rows)
+                    next.book?.windows[thread] = held
+                }
+            } else {
+                ConversationReducer.reduce(&next, event, &effects)
+            }
         case .compose(let text):
             next.draft = text
         case .setAppearance(let appearance):
@@ -366,6 +384,16 @@ public enum Reducer {
         default:
             ConversationReducer.reduce(&next, action, &effects)
         }
+        if state.mac?.origin != next.mac?.origin || next.mac == nil {
+            next.book = nil
+            next.previews = [:]
+        }
+        switch action {
+        case .connected, .chat(.open), .messagesArrived, .inThread(_, .messagesArrived), .olderLoaded, .replyFinished, .inThread(_, .replyFinished):
+            ConversationReducer.requestPreviews(&next, &effects)
+        default: break
+        }
+        if effects.contains(.disconnect) { next.requestedPreviews = [] }
         // Whatever closes the stream (leaving the screen, no network, revocation, forgetting the Mac)
         // closes the link the outbox moves on.
         if effects.contains(.disconnect) { next.linkOpen = false }

@@ -328,7 +328,7 @@ public final class AppStore {
     }
 
     private static func isQuestionOperation(_ item: OutboxItem) -> Bool {
-        item.questionID != nil || item.clientID.hasPrefix("seen-question:")
+        item.jobID != nil || item.questionID != nil || item.clientID.hasPrefix("seen-question:")
     }
 
     private static func isRetryableFailure(_ action: Action) -> Bool {
@@ -414,13 +414,14 @@ public final class AppStore {
             guard await write.value else { return }
             var eligible = others.filter { !Self.isCleanup($0) }
             eligible.removeAll { effect in
+                if case .connect = effect, state.mac?.threadID != snapshot.mac?.threadID { return true }
                 if case .deliver(let id) = effect {
-                    return state.mac != snapshot.mac || !state.outbox.contains { $0.clientID == id && $0.state == .sending }
+                    return state.mac?.origin != snapshot.mac?.origin || state.mac?.deviceID != snapshot.mac?.deviceID || !state.outbox.contains { $0.clientID == id && $0.state == .sending }
                 }
                 return false
             }
             if !foreground {
-                eligible.removeAll { switch $0 { case .connect, .reconnect, .loadOlder, .checkMacConfirmation: return true; default: return false } }
+                eligible.removeAll { switch $0 { case .preview, .seen, .connect, .reconnect, .loadOlder, .checkMacConfirmation: return true; default: return false } }
             }
             for effect in eligible {
                 let followUps: [Action]
@@ -439,7 +440,7 @@ public final class AppStore {
                     historyTask = task
                     let actions = await task.value
                     if generation == historyGeneration { historyTask = nil }
-                    followUps = !task.isCancelled && foreground && generation == historyGeneration && state.mac == snapshot.mac ? actions : []
+                    followUps = !task.isCancelled && foreground && generation == historyGeneration && state.mac == snapshot.mac && state.chatID == snapshot.chatID ? actions : []
                 } else {
                     followUps = (try? await runner.run([effect], state: snapshot)) ?? []
                 }
@@ -659,7 +660,7 @@ public final class AppStore {
         let known: Set<String> = ["unreachable", "fault", "refused", "revoked", "background", "background-budget", "link-lost", "local-storage", ConversationReducer.rateLimitedReason]
         let kind: String
         switch actions.first {
-        case .deliveryAccepted?, .questionAnswered?: kind = "accepted"
+        case .chat(.created)?, .chat(.receipt)?, .deliveryAccepted?, .questionAnswered?: kind = "accepted"
         case .deliveryFailed(_, .retryable(let reason, _), _)?: kind = "retryable (\(reason.map { known.contains($0) ? $0 : "other" } ?? "none"))"
         case .deliveryFailed(_, .refused, _)?: kind = "refused"
         case .deliveryFailed(_, .refusedStopQueue, _)?: kind = "refused, queue stopped"

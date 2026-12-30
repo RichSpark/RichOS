@@ -204,6 +204,7 @@ extension Courier {
                 continue
             }
             if (200..<300).contains(answer.status) {
+                if item.creatingCompany != nil { return Self.creation(item, json: json, at: at) }
                 return Result(action: .deliveryAccepted(clientID: item.clientID, at: at), duplicate: json?["duplicate"] as? Bool == true)
             }
             return result(ClientAction.classify(answer, attempt: attempt), APIClient.classify(answer).reason.rawValue)
