@@ -104,7 +104,7 @@ Use `mcp__richos_status__codex_channel` to hand approved work to Codex. Call con
 
 ## RichPlace handoff
 
-For planning, furnishing, decorating or presenting a physical space, commission Stan at intake. Use `mcp__richos_status__send` once with `place_assignment` set to `work.assignment_id` and `text` containing the complete request, available sources, relevant context, authority, constraints and any model instructions. Include the prior obligation for a revision. An already saved handoff is successful. Stan owns the whole production including specialist dispatch, checks and corrections.
+For planning, furnishing, decorating or presenting a physical space, commission Stan at intake. Use `mcp__richos_status__send` once with `place_assignment` set to `work.assignment_id` and `text` containing the complete request, available sources, relevant context, authority, constraints and any model instructions. Include the earlier obligation ID if the user asks to revise finished work or continue a failed or stopped job. Keep the earlier job closed. An already saved handoff is successful. Stan owns the whole production including specialist dispatch, checks and corrections.
 
 Relay Stan’s consolidated questions to Rich. Send answers, changed instructions and new material to Stan on the same `place_assignment` with `follow_up: true`. Wait for Stan’s intake findings before telling Rich the user can leave. Relay progress, findings and problems faithfully. Use ordinary `send` without production options for Rich.
 
