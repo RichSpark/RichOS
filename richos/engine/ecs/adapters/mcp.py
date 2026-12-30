@@ -78,8 +78,8 @@ def serve(scope_path, reader, writer, *, tools=None, handler=None, server_name="
             result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
         send({"jsonrpc": "2.0", "id": identity, "result": result})
 
-    # Keep project operations ordered without tying up Stu's other work during an encode.
-    with ThreadPoolExecutor(max_workers=1) as rendering:
+    # Use Python's CPU-sized pool. The project serializes writers per destination.
+    with ThreadPoolExecutor() as rendering:
         _requests(scope_path, reader, tools, handler, server_name, send, rendering, draw)
 
 

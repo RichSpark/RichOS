@@ -1,5 +1,7 @@
 """Shared assignment files and offline drawing. No production state machine."""
 import base64
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -7,6 +9,7 @@ import re
 import shutil
 import tempfile
 import time
+import unicodedata
 
 import place_image
 
@@ -29,6 +32,26 @@ def local(root, name):
     if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
         raise ValueError("expected a regular project file")
     return path
+
+
+@contextmanager
+def writing(root, name, active):
+    """Serialize a destination across workers and sessions, including macOS aliases."""
+    path = local(root, name)
+    key = digest(unicodedata.normalize("NFD", str(path).casefold()))
+    # Keep a stable inode outside the editable project. Replacing the picture
+    # itself must not release the lock while another maker is waiting.
+    fd = os.open(root.parent / (".place-write-" + key), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                active()
+                time.sleep(.1)
+        active()
+        yield local(root, name)
 
 
 def read(path):
@@ -134,33 +157,36 @@ def work(root, state, thread, args, media, active):
     root.mkdir(mode=0o700, exist_ok=True)
     blocks = [{"type":"text", "text":str(root)}]
     if "generate" in args:
-        return blocks + generate(root, args, media, active)
+        with writing(root, args.get("output", ""), active):
+            return blocks + generate(root, args, media, active)
     if args.get("starter"):
         source = Path(media.__file__).parent / "starter"
         for file in source.glob("*.js"):
-            dest = local(root, file.name)
-            if not dest.exists():
-                write(dest, read(file), active)
+            with writing(root, file.name, active) as dest:
+                if not dest.exists():
+                    write(dest, read(file), active)
     for name, source in args.get("photos", {}).items():
-        write(local(root, name), photo(state, thread, source, media, active), active)
+        with writing(root, name, active) as dest:
+            write(dest, photo(state, thread, source, media, active), active)
     if args.get("stock"):
         for name, files in media.library(args["stock"], active).items():
             for filename, data in files.items():
-                write(local(root, f"{name}/{filename}"), data, active)
+                with writing(root, f"{name}/{filename}", active) as dest:
+                    write(dest, data, active)
     if args.get("scripts") or args.get("join"):
-        out = local(root, args["output"])
-        out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as temp:
-            result = Path(temp) / ("result" + out.suffix.lower())
-            if args.get("join"):
-                media.join([local(root, n) for n in args["join"]], result, active)
-            else:
-                source = [read(local(root, n)).decode() for n in args["scripts"]]
-                files = {n:base64.b64encode(read(local(root, n))).decode() for n in args.get("assets", [])}
-                media.draw(source, files, args.get("frame", 0), args.get("frames", 1), result, active)
-            preview = media.project_pixels(result, active, preview=True) if result.suffix == ".png" else None
-            active()
-            os.replace(result, out)
+        with writing(root, args["output"], active) as out:
+            out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=root) as temp:
+                result = Path(temp) / ("result" + out.suffix.lower())
+                if args.get("join"):
+                    media.join([local(root, n) for n in args["join"]], result, active)
+                else:
+                    source = [read(local(root, n)).decode() for n in args["scripts"]]
+                    files = {n:base64.b64encode(read(local(root, n))).decode() for n in args.get("assets", [])}
+                    media.draw(source, files, args.get("frame", 0), args.get("frames", 1), result, active)
+                preview = media.project_pixels(result, active, preview=True) if result.suffix == ".png" else None
+                active()
+                os.replace(result, local(root, args["output"]))
         blocks.append({"type":"text", "text":str(out)})
         if preview is not None:
             blocks.append(image(preview))

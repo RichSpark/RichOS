@@ -49,27 +49,59 @@ INSTRUCTION_NAMES={"CLAUDE.md","CLAUDE.local.md","AGENTS.md","AGENTS.override.md
 class DesktopWork(unittest.TestCase):
     def test_richplace_render_does_not_block_other_work(self):
         transport = self.app.load("place_transport", ENGINE/"ecs/adapters/mcp.py")
-        started = threading.Event()
-        inspected = threading.Event()
+        root = Path(self.call("place_draw", dict(obligation_id="fixture-task"))[0]["text"])
+        (root/"scene.js").write_text("fixture")
+        # Neither draw can finish until the other draw and inspection have started.
+        # load-bound: hang guard only. Arrival of all three callbacks proves concurrency.
+        together = threading.Barrier(3, timeout=120)
+        def draw(scripts, assets, first, frames, output, active):
+            together.wait()
+            output.write_bytes(str(first).encode())
         def handle(scope, name, args):
             if name == "place_draw":
-                started.set()
-                if not inspected.wait(10):
-                    raise AssertionError("inspect was blocked by the render")
-                return [{"type":"text","text":"film"}]
-            if not started.wait(10):
-                raise AssertionError("render never started")
-            inspected.set()
+                return self.app.call(scope, name, args)
+            together.wait()
             return {"state":"running"}
-        calls = [dict(method="initialize"), dict(method="tools/call", params={"name":"place_draw"}),
-                 dict(method="tools/call", params={"name":"inspect"})]
+        calls = [dict(method="initialize")]
+        for i in (1, 2):
+            args = dict(obligation_id="fixture-task", scripts=["scene.js"], frame=i, output=f"view{i}.png")
+            calls.append(dict(method="tools/call", params={"name":"place_draw", "arguments":args}))
+        calls.append(dict(method="tools/call", params={"name":"inspect"}))
         reader = io.BytesIO(b"".join((json.dumps(dict(call, jsonrpc="2.0", id=i))+"\n").encode()
                                      for i, call in enumerate(calls)))
         writer = io.StringIO()
-        transport.serve(self.scope_path, reader, writer, handler=handle, server_name="richos_work")
+        with patch.object(self.app.MEDIA, "draw", side_effect=draw), \
+                patch.object(self.app.MEDIA, "project_pixels", return_value=b"preview"):
+            transport.serve(self.scope_path, reader, writer, handler=handle, server_name="richos_work")
         replies = {row["id"]:row["result"] for row in map(json.loads, writer.getvalue().splitlines())}
-        self.assertEqual(replies[1]["content"], [{"type":"text","text":"film"}])
-        self.assertFalse(replies[2]["isError"])
+        for i in (1, 2):
+            self.assertFalse(replies[i]["isError"], replies[i])
+            self.assertEqual((root/f"view{i}.png").read_text(), str(i))
+        self.assertFalse(replies[3]["isError"])
+
+    def test_richplace_writers_wait_only_for_matching_output_and_observe_stop(self):
+        place = self.app.PLACE
+        root = place.project(self.root, "job")
+        other = place.project(self.root, "other")
+        waiting = threading.Event()
+        finished = threading.Event()
+        def writer():
+            with place.writing(root, "view.png", waiting.set):
+                finished.set()
+        def stopped():
+            raise ValueError("stopped")
+        with place.writing(root, "./VIEW.png", lambda: None):
+            thread = threading.Thread(target=writer)
+            thread.start()
+            self.assertTrue(waiting.wait(120))
+            with place.writing(other, "view.png", lambda: None):
+                self.assertFalse(finished.is_set())
+            with self.assertRaisesRegex(ValueError, "stopped"):
+                with place.writing(root, "view.png", stopped):
+                    self.fail("stopped writer started")
+        thread.join(120)
+        self.assertTrue(finished.is_set())
+        self.assertEqual(list(root.iterdir()), [])
 
     def test_richplace_codex_images(self):
         def draw(**args):
