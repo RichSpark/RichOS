@@ -1,0 +1,124 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
+package dev.richos.android.core
+
+import dev.richos.android.core.protocol.Row
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import java.time.Instant
+
+@Serializable
+data class Company(val id: String, val name: String)
+
+@Serializable
+data class ConversationThread(
+    val id: String,
+    val title: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val titled: Boolean = true,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("company_id") val companyId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val company: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("last_at") val lastAt: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val state: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val pinned: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val archived: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("later_until") val laterUntil: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("last_words") val lastWords: String? = null,
+) {
+    val name get() = if (titled) title else "New chat"
+    val local get() = id.startsWith(LOCAL)
+    fun visible(now: Long) = !archived && (laterUntil?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0) <= now
+}
+
+internal const val LOCAL = "phone:"
+private val order = compareByDescending<ConversationThread> { it.state == "needs_you" }
+    .thenByDescending { it.pinned }.thenByDescending { it.lastAt }
+
+@Serializable
+data class Draft(val text: String = "", val files: List<Attachment> = emptyList(), val anchor: ReadingAnchor? = null)
+
+@Serializable
+data class Chats(
+    val enabled: Boolean = false,
+    val list: Boolean = false,
+    val companies: List<Company> = emptyList(),
+    val drafts: Map<String, Draft> = emptyMap(),
+    // Only while another message for the provisional chat is still in the outbox.
+    val destinations: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+internal data class ChatChanges(
+    val companies: List<Company>? = null,
+    val chats: List<ConversationThread> = emptyList(),
+    val gone: List<String> = emptyList(),
+    val threads: List<ConversationThread> = emptyList(),
+)
+
+@Serializable
+internal data class Recent(@SerialName("thread_id") val thread: String, val messages: List<Row>, val more: Boolean)
+
+val AppState.currentChat get() = threads.find { it.id == selectedThreadId }
+val AppState.newChat get() = currentChat?.local == true && outbox.none { it.threadId == selectedThreadId }
+val AppState.missingHistory get() = chats.enabled && !chats.list && currentChat?.local == false &&
+    selectedThreadId !in cachedChats && sent.isEmpty()
+
+fun AppState.chatList(company: String?, search: String?, now: Long): List<ConversationThread> {
+    val term = search?.trim().orEmpty()
+    return threads.filter { chat ->
+        if (term.isNotEmpty()) chat.name.contains(term, true)
+        else chat.visible(now) && (company == null || chat.companyId == company)
+    }.sortedWith(order)
+}
+
+internal fun Session.openThread(id: String?): Session {
+    val old = selectedThreadId
+    if (old == id) return copy(chats = chats.copy(list = false))
+    val held = Draft(draft, pendingAttachments, readingAnchor)
+    var drafts = chats.drafts
+    if (old != null) drafts = if (held == Draft()) drafts - old else drafts + (old to held)
+    val entering = drafts[id] ?: Draft()
+    return copy(
+        selectedThreadId = id, draft = entering.text, pendingAttachments = entering.files, readingAnchor = entering.anchor,
+        chats = chats.copy(list = false, drafts = if (id == null) drafts else drafts - id),
+    )
+}
+
+internal fun Session.updateChats(change: ChatChanges, replace: Boolean): Session {
+    val incoming = change.chats.associateBy { it.id }
+    val gone = if (replace) threads.filter { !it.local && it.id !in incoming }.map { it.id }.toSet() else change.gone.toSet()
+    val entries = threads.filter { it.id !in gone && it.id !in incoming } + incoming.values
+    val removed = selectedThreadId in gone
+    val base = if (removed) openThread(null) else this
+    return base.copy(
+        threads = entries.sortedWith(order),
+        chats = base.chats.copy(enabled = true, list = removed || chats.list, companies = change.companies ?: chats.companies,
+            drafts = base.chats.drafts - gone),
+        cache = cache - gone, olderAvailable = olderAvailable - gone,
+        sent = sent.filterNot { it.threadId in gone }, echoes = echoes.filterNot { it.threadId in gone },
+    )
+}
+
+internal fun Session.created(local: String, id: String, at: String): Session {
+    val old = threads.find { it.id == local } ?: return this
+    val named = threads.filterNot { it.id == local }
+    val rows = if (named.any { it.id == id }) named else named + old.copy(id = id, lastAt = at, state = "working")
+    val draft = chats.drafts[local]
+    return copy(
+        selectedThreadId = if (selectedThreadId == local) id else selectedThreadId,
+        threads = rows, chats = chats.copy(
+            drafts = if (draft == null) chats.drafts else chats.drafts - local + (id to draft),
+            destinations = chats.destinations + (local to id),
+        ),
+    )
+}
+
+/** The first message names only the company. Later ones wait for the Mac's id, even across a restart. */
+internal fun OutboxItem.address(thread: String, company: String? = null): OutboxItem = copy(
+    threadId = thread, startCompany = company,
+    wire = when (kind) {
+        "voice" -> Wire.voicePath(clientId, thread, seconds!!, queuedAt, company)
+        "attachments" -> Wire.attachments(clientId, thread, text, attachments.orEmpty(), queuedAt, company)
+        else -> if (company != null) Wire.newChat(clientId, company, text, queuedAt) else Wire.text(clientId, thread, text, queuedAt)
+    },
+)

@@ -11,8 +11,6 @@ import kotlinx.serialization.Serializable
 // Names are shared with the native iOS core (build plan §3.3: "the same type and action
 // names so a reviewer can compare them side by side").
 
-@Serializable
-data class ConversationThread(val id: String, val title: String)
 
 /** Dark "Sovereign" is what a new install opens in; light "Daybreak" is a choice (ceo-decisions §15). */
 @Serializable
@@ -85,6 +83,8 @@ data class Pairing(
 /** What the user owns on this phone and what survives a restart: `app.js`'s `model`, plus `theme` and `pairing`. */
 @Serializable
 data class Session(
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val chats: Chats = Chats(),
     val threads: List<ConversationThread> = emptyList(),
     val selectedThreadId: String? = null,
     val draft: String = "",
@@ -188,6 +188,7 @@ data class OutboxItem(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val echoAfterCursor: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val echoAfterMessageId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val startCompany: String? = null,
 )
 
 /** What one pass over the outbox did, as data (`queue.js` `flush` result). */
@@ -204,6 +205,10 @@ data class SendReport(
 
 @Serializable
 data class AppState(
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val chats: Chats = Chats(),
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val cachedChats: Set<String> = emptySet(),
     val threads: List<ConversationThread>,
     val selectedThreadId: String?,
     val draft: String,
@@ -291,6 +296,8 @@ data class AppState(
 
     companion object {
         fun of(session: Session, outbox: List<OutboxItem>, dueInMs: Long?, lastSend: SendReport?, connection: ConnectionState = ConnectionState()) = AppState(
+            chats = session.chats,
+            cachedChats = if (session.chats.enabled) session.cache.keys else emptySet(),
             threads = session.threads,
             selectedThreadId = session.selectedThreadId,
             draft = session.draft,

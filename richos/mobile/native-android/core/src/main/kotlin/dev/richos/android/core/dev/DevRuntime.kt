@@ -156,7 +156,7 @@ class DevRuntime private constructor(
                         persist()
                         throw TransportFailure("unreachable", retryable = true)
                     }
-                    return Receipt("intake_${item.clientId}", duplicate, doc.receipts.size.toLong())
+                    return Receipt("intake_${item.clientId}", duplicate, doc.receipts.size.toLong(), threadId = item.startCompany?.let { "thr_${item.clientId}" } ?: item.threadId)
                 }
 
                 // The scripted Mac takes a recording the same way it takes text (runtime.js keeps

@@ -13,6 +13,14 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 sealed interface Action {
+    @Serializable @SerialName("chats")
+    data object ShowChats : Action
+    @Serializable @SerialName("new-chat")
+    data class NewChat(val companyId: String? = null) : Action
+    @Serializable @SerialName("choose-company")
+    data class ChooseCompany(val id: String) : Action
+    @Serializable @SerialName("seen-reply")
+    data class SeenReply(val threadId: String, val id: String) : Action
     @Serializable @SerialName("play-kept")
     data object PlayKept : Action
     @Serializable @SerialName("playback-ended")

@@ -75,7 +75,7 @@ class Outbox(private val storage: OutboxStorage, private val clock: Clock) {
     }
 
     /** Ordered by when the user pressed send — the only order that means anything on the phone. */
-    fun all(): List<OutboxItem> = items.sortedBy { it.queuedAt }
+    fun all(): List<OutboxItem> = items.sortedWith(compareBy<OutboxItem> { it.queuedAt }.thenByDescending { it.startCompany != null })
 
     fun isEmpty(): Boolean = items.isEmpty()
 

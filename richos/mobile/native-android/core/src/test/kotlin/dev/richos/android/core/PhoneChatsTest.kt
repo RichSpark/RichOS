@@ -1,0 +1,113 @@
+package dev.richos.android.core
+
+import dev.richos.android.core.dev.DevRequest
+import dev.richos.android.core.dev.DevRuntime
+import dev.richos.android.core.dev.TransportMode
+import java.io.File
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.*
+import kotlin.test.*
+
+class PhoneChatsTest {
+    private val vectors = Json.parseToJsonElement(File(System.getProperty("richos.conformance"), "chats-and-jobs.json").readText()).jsonObject
+    private val hello = JsonObject(vectors.getValue("hello").jsonObject + mapOf("capabilities" to JsonArray(vectors.getValue("capabilities").jsonObject.keys.map(::JsonPrimitive))))
+    private suspend fun RichCore.frame(name: String, body: JsonElement) =
+        dispatch(Action.Receive("event: $name\ndata: $body\n\n"))
+
+    @Test fun listAndRecentComeFromTheMacAndSurviveRestart() = runTest {
+        val dev = DevRuntime.create()
+        dev.execute(DevRequest.Fixture("offline"))
+        dev.core.frame("hello", hello)
+        assertEquals(listOf("thr_lease", "thr_catalog", "thr_invoice"), dev.core.state.threads.map { it.id })
+        dev.core.frame("recent", vectors.getValue("recent").jsonObject.getValue("frame").jsonObject.getValue("data"))
+        dev.execute(DevRequest.Restart)
+        val state = dev.core.dispatch(Action.SelectThread("thr_catalog"))
+        assertTrue(state.olderAvailable)
+        assertEquals("I sent the order to Dana Whitlock.", state.messages.single().text)
+    }
+
+    @Test fun notesAndReadingPlacesStayWithEachChat() = runTest {
+        val dev = DevRuntime.create()
+        dev.execute(DevRequest.Fixture("offline"))
+        val (a, b) = dev.core.state.threads
+        dev.core.dispatch(Action.SelectThread(a.id))
+        dev.core.dispatch(Action.Compose("private"))
+        dev.core.dispatch(Action.RememberReading(ReadingAnchor("row", 27)))
+        assertEquals("", dev.core.dispatch(Action.SelectThread(b.id)).draft)
+        dev.core.dispatch(Action.Compose("second"))
+        dev.execute(DevRequest.Restart)
+        val first = dev.core.dispatch(Action.SelectThread(a.id))
+        assertEquals("private", first.draft)
+        assertEquals(27, first.readingAnchor?.offset)
+        assertEquals("second", dev.core.dispatch(Action.SelectThread(b.id)).draft)
+    }
+
+    @Test fun companyMustBeChosenAndSurvivesOffline() = runTest {
+        val dev = DevRuntime.create()
+        dev.execute(DevRequest.Fixture("offline"))
+        dev.core.frame("hello", hello)
+        dev.core.dispatch(parseAction("""{"type":"new-chat"}"""))
+        dev.core.dispatch(Action.Compose("Lease"))
+        assertFailsWith<CoreError> { dev.core.dispatch(Action.Send) }
+        assertTrue(dev.core.state.outbox.isEmpty())
+        dev.core.dispatch(parseAction("""{"type":"choose-company","id":"lumen"}"""))
+        dev.core.dispatch(Action.Send)
+        dev.execute(DevRequest.Restart)
+        val request = Json.parseToJsonElement(dev.core.state.outbox.single().wire!!).jsonObject
+        assertEquals("lumen", request["company_id"]?.jsonPrimitive?.content)
+        assertNull(request["thread_id"])
+        assertEquals("new_chat", request["kind"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun everyListChangeIsIdempotent() = runTest {
+        val dev = DevRuntime.create()
+        val core = dev.core
+        for (case in vectors.getValue("chats_frame").jsonObject.getValue("cases").jsonArray) {
+            core.frame("hello", hello)
+            val frame = case.jsonObject.getValue("mac_outcome").jsonObject.getValue("frame")
+            if (frame != JsonNull) repeat(2) { core.frame("chats", frame) }
+            val after = case.jsonObject.getValue("after").jsonObject
+            val entries = after.getValue("chats").jsonArray.map { it.jsonObject }
+            assertEquals(entries.map { it["id"]!!.jsonPrimitive.content }.toSet(), core.state.threads.map { it.id }.toSet())
+            assertEquals(after["companies"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }, core.state.chats.companies.map { it.name })
+            for (row in entries) {
+                val chat = core.state.threads.single { it.id == row["id"]!!.jsonPrimitive.content }
+                assertEquals(row["state"]!!.jsonPrimitive.contentOrNull, chat.state)
+                assertEquals(row["last_words"]!!.jsonPrimitive.contentOrNull, chat.lastWords)
+                if (!chat.titled) assertEquals("New chat", chat.name)
+            }
+        }
+    }
+
+    @Test fun lostReceiptAndTwoOfflineMessagesMakeOneChat() = runTest {
+        val dev = DevRuntime.create()
+        val core = dev.core
+        core.frame("hello", hello)
+        core.dispatch(Action.NewChat("lumen"))
+        repeat(2) {
+            core.dispatch(Action.Compose("message $it"))
+            core.dispatch(Action.Send)
+        }
+        assertFailsWith<CoreError> { core.dispatch(Action.ChooseCompany("north")) }
+        dev.execute(DevRequest.SetTransport(TransportMode.LOSE_ACK))
+        core.dispatch(Action.Network(true))
+        dev.execute(DevRequest.Restart)
+        val state = dev.core.dispatch(Action.Retry)
+        assertTrue(state.outbox.isEmpty(), state.outbox.toString())
+        assertTrue(state.selectedThreadId!!.startsWith("thr_"))
+        assertEquals(state.selectedThreadId, dev.export().receipts.last().threadId)
+        assertEquals(listOf("message 0", "message 1"), state.sent.map { it.text })
+    }
+
+    @Test fun wireExamplesForEveryFirstMessage() {
+        val cases = vectors.getValue("new_chat").jsonObject.getValue("requests").jsonArray.map { it.jsonObject["request"]!!.jsonObject }
+        fun body(i: Int) = cases[i]["body"]!!.jsonObject["utf8"]!!.jsonPrimitive.content
+        val at = "2026-12-29T15:12:00.000Z"
+        assertEquals(body(0), Wire.newChat("01JCHATS0000000000000000N1", "lumen", "Draft the lease reply", at))
+        assertEquals(cases[3]["target"]!!.jsonPrimitive.content, Wire.voicePath("01JCHATS0000000000000000N4", "", 2.0, at, "lumen"))
+        val files = Json.parseToJsonElement(body(4)).jsonObject["attachments"]!!.jsonArray.map {
+            Attachment(it.jsonObject["id"]!!.jsonPrimitive.content, "file", "", 1, it.jsonObject["sha256"]!!.jsonPrimitive.content)
+        }
+        assertEquals(body(4), Wire.attachments("01JCHATS0000000000000000N5", "", "The signed lease", files, at, "lumen"))
+    }
+}

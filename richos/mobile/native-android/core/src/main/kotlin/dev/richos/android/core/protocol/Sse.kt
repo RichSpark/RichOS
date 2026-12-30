@@ -115,6 +115,8 @@ data class Row(
 
 @Serializable
 data class Hello(
+    val companies: List<dev.richos.android.core.Company> = emptyList(),
+    val chats: List<dev.richos.android.core.ConversationThread> = emptyList(),
     val challenge: String? = null,
     @SerialName("thread_id") val threadId: String? = null,
     @SerialName("latest_cursor") val latestCursor: Long = 0,

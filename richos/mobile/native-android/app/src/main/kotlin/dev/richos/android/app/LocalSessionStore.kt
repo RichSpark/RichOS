@@ -35,7 +35,7 @@ class LocalSessionStore(dir: File, private val clock: Clock = Clock { System.cur
             lastUser = metadata
         }
         val rows = session.cache.mapValues { (thread, rows) ->
-            val anchor = if (thread == session.selectedThreadId) session.readingAnchor?.messageId else null
+            val anchor = if (thread == session.selectedThreadId) session.readingAnchor?.messageId else session.chats.drafts[thread]?.anchor?.messageId
             val index = anchor?.let { id -> rows.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
             val count = if (index == null) Session.CACHE_ROWS else maxOf(Session.CACHE_ROWS, rows.size - index + 20).coerceAtMost(READING_CACHE_ROWS)
             rows.takeLast(count)

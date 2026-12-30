@@ -267,9 +267,37 @@ class RichCore private constructor(
             mutex.withLock { receive(action.wire) }
             if (outbox.all().any { it.kind == "question_seen" }) flush() else flow.value
         }
+        Action.ShowChats -> mutex.withLock {
+            if (voiceSession != null) voiceLocked(Action.VoiceInterrupted(ports.clock.now()))
+            endReply()
+            val empty = session.selectedThreadId?.takeIf { state.newChat && session.draft.isEmpty() && session.pendingAttachments.isEmpty() }
+            val next = if (empty == null) session else session.openThread(null).copy(threads = session.threads.filterNot { it.id == empty })
+            commit(next.copy(chats = next.chats.copy(list = true)))
+        }
+        is Action.NewChat -> mutex.withLock {
+            if ("chats" !in session.capabilities || session.chats.companies.isEmpty()) throw CoreError("This Mac needs a newer RichOS app.")
+            val companies = session.chats.companies
+            val company = if (action.companyId == null) companies.singleOrNull()
+                else companies.find { it.id == action.companyId } ?: throw CoreError("Choose a company first.")
+            val chat = ConversationThread(LOCAL + ports.ids.next(), "New chat", false, company?.id, company?.name, isoMillis(ports.clock.now()))
+            endReply()
+            commit(session.openThread(chat.id).copy(threads = listOf(chat) + session.threads))
+        }
+        is Action.ChooseCompany -> mutex.withLock {
+            val company = session.chats.companies.find { it.id == action.id }
+            if (!state.newChat || company == null) throw CoreError("Choose a company first.")
+            commit(session.copy(threads = session.threads.map {
+                if (it.id == session.selectedThreadId) it.copy(companyId = company.id, company = company.name) else it
+            }))
+        }
+        is Action.SeenReply -> seenReply(action)
         is Action.SelectThread -> mutex.withLock {
             if (session.threads.none { it.id == action.threadId }) throw CoreError("Unknown conversation")
-            commit(session.copy(selectedThreadId = action.threadId, readingAnchor = null))
+            if (voiceSession != null) voiceLocked(Action.VoiceInterrupted(ports.clock.now()))
+            endReply()
+            attachNotice = null
+            focusMessageId = null
+            commit(session.openThread(action.threadId))
         }
         is Action.RememberReading -> mutex.withLock { commit(session.copy(readingAnchor = action.anchor)) }
         is Action.Compose -> mutex.withLock {
@@ -435,16 +463,18 @@ class RichCore private constructor(
             // versions"; none at all is a Mac that predates the field and speaks version 1.
             unsupported = h.protocolVersion != null && h.protocolVersion != 1L
             resnapshotRequested = unsupported
-            val thread = h.threadId ?: s.selectedThreadId
+            val thread = h.threadId ?: s.selectedThreadId?.takeUnless { it.startsWith(LOCAL) }
             val held = ProvisionalReply.retire(s.cache[thread].orEmpty(), h.messages)
             // A fresh snapshot covers only the newest page. Keep the contiguous loaded history
             // while the person is reading it, replacing overlapping rows with authoritative ones.
             val keepReading = thread == s.selectedThreadId && held.any { it.id == s.readingAnchor?.messageId }
             val rows = if (keepReading) (held.filter { old -> h.messages.none { it.id == old.id } } + h.messages).sortedBy { it.cursor }
                 else bounded(h.messages)
-            s.copy(
-                threads = h.threads.ifEmpty { s.threads },
-                selectedThreadId = s.selectedThreadId ?: thread,
+            val modern = "chats" in h.capabilities
+            val next = s.copy(
+                threads = if (modern) s.threads else h.threads.ifEmpty { s.threads } + s.threads.filter { it.local && h.threads.isNotEmpty() },
+                chats = s.chats.copy(enabled = true, companies = h.companies),
+                selectedThreadId = if (s.chats.list) s.selectedThreadId else s.selectedThreadId ?: thread,
                 capabilities = h.capabilities,
                 macBuild = h.build ?: s.macBuild,
                 attachmentLimits = if ("attachments" in h.capabilities) h.attachmentLimits ?: s.attachmentLimits else null,
@@ -453,6 +483,16 @@ class RichCore private constructor(
                 // The Mac holds older rows exactly when the oldest one it sent is not cursor 1.
                 olderAvailable = if (thread == null) s.olderAvailable else s.olderAvailable + (thread to ((rows.minOfOrNull { it.cursor } ?: 1L) > 1L)),
             )
+            if (modern) next.updateChats(ChatChanges(h.companies, h.chats), replace = true) else next
+        } ?: s
+        "threads" -> if ("chats" in s.capabilities) s else decode(ChatChanges.serializer(), frame.data)?.let { s.copy(threads = it.threads) } ?: s
+        "chats" -> if ("chats" !in s.capabilities) s else decode(ChatChanges.serializer(), frame.data)?.let { s.updateChats(it, replace = false) } ?: s
+        "recent" -> decode(Recent.serializer(), frame.data)?.let { recent ->
+            if ("chats" !in s.capabilities || s.threads.none { it.id == recent.thread }) return@let s
+            val held = s.cache[recent.thread].orEmpty()
+            val rows = bounded(recent.messages + held, held.size)
+            s.copy(cache = s.cache + (recent.thread to rows),
+                olderAvailable = s.olderAvailable + (recent.thread to (recent.more && rows.firstOrNull()?.cursor != 1L)))
         } ?: s
         "message" -> decode(Row.serializer(), frame.data)?.let { row ->
             val held = ProvisionalReply.retire(s.cache[row.threadId].orEmpty(), listOf(row))
@@ -513,7 +553,8 @@ class RichCore private constructor(
      * stay queued, untried, and go once the policy lets them (a newer revision, or its expiry).
      */
     private fun heldByPolicy(item: OutboxItem): Boolean =
-        session.update?.prominence == UpdateNotice.Prominence.REQUIRED ||
+        (item.threadId.startsWith(LOCAL) && "chats" !in session.capabilities) ||
+            session.update?.prominence == UpdateNotice.Prominence.REQUIRED ||
             (session.textPaused && item.kind in TEXT_KINDS) || (session.voicePaused && item.kind == "voice")
 
     /** The action boundary for a typed message: refused while the policy holds it, the draft kept. */
@@ -526,6 +567,7 @@ class RichCore private constructor(
         // Photos or files waiting in the composer go as round 12.1 orders them ("Order of sending"):
         // the photos as one album message, then each file as its own message; the draft's words
         // ride on the album, or on the last file when there are no photos.
+        if (session.chats.list) throw CoreError("Choose a chat first.")
         if (session.pendingAttachments.isNotEmpty()) {
             mutex.withLock {
                 if (session.update?.prominence == UpdateNotice.Prominence.REQUIRED) throw CoreError("Update RichConnect to send. Your photos and files stay here.")
@@ -562,6 +604,9 @@ class RichCore private constructor(
 
     /** The journal and consumed input commit together; replay uses the same stable client IDs. */
     private suspend fun enqueueConsuming(items: List<OutboxItem>, consumed: Session) {
+        if (items.any { it.threadId.startsWith(LOCAL) && session.threads.find { chat -> chat.id == it.threadId }?.companyId == null }) {
+            throw CoreError("Choose a company first.")
+        }
         ports.performance.mark("send-requested")
         commit(consumed.copy(pendingEnqueues = items.map(::withBoundary)))
         ports.performance.mark("durable-queued")
@@ -569,7 +614,13 @@ class RichCore private constructor(
     }
 
     /** Every queued message records its echo boundary as it enters the outbox. */
-    private suspend fun enqueue(item: OutboxItem): OutboxItem = outbox.enqueue(withBoundary(item))
+    private suspend fun enqueue(item: OutboxItem): OutboxItem {
+        if (item.threadId.isBlank()) throw CoreError("Choose a chat first.")
+        if (!item.threadId.startsWith(LOCAL)) return outbox.enqueue(withBoundary(item))
+        val company = session.threads.find { it.id == item.threadId }?.companyId ?: throw CoreError("Choose a company first.")
+        val first = outbox.all().none { it.threadId == item.threadId }
+        return outbox.enqueue(if (first) item.address(item.threadId, company) else item)
+    }
 
     private suspend fun finishEnqueues() {
         if (session.pendingEnqueues.isEmpty()) return
@@ -593,7 +644,12 @@ class RichCore private constructor(
      * neither place. A failed save keeps it in memory: the Mac has the message whatever the disk
      * says, and the outbox's own removal is what makes delivery exactly-once.
      */
-    private suspend fun accepted(item: OutboxItem, receipt: Receipt) = mutex.withLock {
+    private suspend fun accepted(original: OutboxItem, receipt: Receipt) = mutex.withLock {
+        val item = if (original.startCompany != null) {
+            val id = receipt.threadId?.takeIf { it.isNotBlank() } ?: throw TransportFailure("Missing chat id", retryable = true)
+            commit(session.created(original.threadId, id, original.queuedAt))
+            original.copy(threadId = id)
+        } else original
         if (item.kind == "answer") {
             if (receipt.outcome == "conversation_deleted") throw TransportFailure("This conversation was deleted. Your answer is saved on this phone.", retryable = false, aboutThisMessage = true)
             val q = receipt.question ?: throw TransportFailure("The Mac has not confirmed your answer", retryable = true)
@@ -624,7 +680,12 @@ class RichCore private constructor(
     private suspend fun flush(): AppState {
         if (!session.online) return flow.value
         val before = outbox.all()
-        val report = outbox.flush(lease = { reserveCompletion() }, held = ::heldByPolicy) { item ->
+        val report = outbox.flush(lease = { reserveCompletion() }, held = ::heldByPolicy) { queued ->
+            val item = if (queued.threadId.startsWith(LOCAL) && queued.startCompany == null) {
+                val id = session.chats.destinations[queued.threadId]
+                    ?: throw TransportFailure("Choose a company first.", retryable = false, aboutThisMessage = true)
+                queued.address(id)
+            } else queued
             if (item.kind in listOf("answer", "question_seen") && !visible) throw TransportFailure("background", retryable = true)
             // A typed text is the one send whose echo the Mac puts on the stream at once (its spine
             // permitting): the owner uses its acceptance as a check that the stream is alive.
@@ -642,6 +703,10 @@ class RichCore private constructor(
         val left = outbox.all().map { it.clientId }.toSet()
         before.filter { it.clientId !in left }.flatMap { it.attachments.orEmpty() }.forEach { ports.files.delete(it.id) }
         return mutex.withLock {
+            val live = outbox.all().map { it.threadId }.toSet()
+            if (session.chats.destinations.keys.any { it !in live }) {
+                commit(session.copy(chats = session.chats.copy(destinations = session.chats.destinations.filterKeys { it in live })))
+            }
             lastSend = report
             // Every response's challenge replaces the one held (contract §3.3).
             val challenge = freshChallenge?.takeIf { it != session.pairing.challenge }
@@ -681,14 +746,30 @@ class RichCore private constructor(
     private var loadingOlder = false
     @Volatile private var historyJob: Job? = null
 
+    private suspend fun seenReply(action: Action.SeenReply): AppState {
+        val p = session.pairing
+        if (!visible || !session.online || !session.paired || session.chats.list || action.threadId != session.selectedThreadId ||
+            "chats" !in session.capabilities || p.apiBase == null || p.deviceId == null || p.challenge == null) return state
+        val body = kotlinx.serialization.json.buildJsonObject {
+            put("seen_reply", kotlinx.serialization.json.buildJsonObject {
+                put("thread", kotlinx.serialization.json.JsonPrimitive(action.threadId))
+                put("id", kotlinx.serialization.json.JsonPrimitive(action.id))
+            })
+        }
+        try {
+            api.signed(p.apiBase, p.deviceId, p.challenge, "POST", "/api/pair", body.toString().toByteArray(), "application/json")
+        } catch (_: TransportFailure) { /* The next foreground read can tell the Mac. */ }
+        return state
+    }
+
     private suspend fun loadOlder(): AppState = coroutineScope {
         val operation = currentCoroutineContext()[Job]!!
         var mine = 0
         val request = mutex.withLock {
             val thread = session.selectedThreadId
             val p = session.pairing
-            val oldest = thread?.let { session.cache[it] }?.minOfOrNull { it.cursor }
-            if (!visible || !session.online || loadingOlder || thread == null || oldest == null || !hasOlder(thread) || !session.paired ||
+            val oldest = if (state.missingHistory) Long.MAX_VALUE else thread?.let { session.cache[it] }?.minOfOrNull { it.cursor }
+            if (!visible || !session.online || loadingOlder || thread == null || oldest == null || (!state.missingHistory && !hasOlder(thread)) || !session.paired ||
                 p.apiBase == null || p.deviceId == null || p.challenge == null
             ) {
                 return@withLock null
@@ -1086,6 +1167,7 @@ class RichCore private constructor(
                 session.copy(
                     paired = false,
                     threads = emptyList(),
+                    chats = Chats(enabled = true, list = true),
                     selectedThreadId = null,
                     cache = emptyMap(), olderAvailable = emptyMap(), streamCursor = null, readingAnchor = null,
                     sent = emptyList(), echoes = emptyList(),
@@ -1412,7 +1494,7 @@ class RichCore private constructor(
     private fun voiceWorld() =
         VoiceWorld(voiceSession, session.microphone, session.keptRecordings, toast, microphonePrompt, canRecord(), microphoneCard, microphoneCanAsk)
 
-    private fun canRecord() = session.paired && "voice" in session.capabilities && !unsupported && !session.voicePaused
+    private fun canRecord() = (!session.selectedThreadId.orEmpty().startsWith(LOCAL) || session.threads.find { it.id == session.selectedThreadId }?.companyId != null) && session.paired && "voice" in session.capabilities && !unsupported && !session.voicePaused
 
     // --- notifications, settings, update notices (the iOS core's SettingsReducer, UpdateReducer) ----
 
@@ -1499,7 +1581,7 @@ class RichCore private constructor(
             is Action.OpenedFromNotification -> {
                 focusMessageId = action.messageId
                 val thread = action.threadId?.takeIf { id -> session.threads.any { it.id == id } }
-                if (thread != null && thread != session.selectedThreadId) commit(session.copy(selectedThreadId = thread)) else emit()
+                if (thread != null) commit(session.openThread(thread)) else emit()
             }
             is Action.ProvisionalReply -> {
                 val held = session.cache[action.threadId].orEmpty()
@@ -1629,7 +1711,9 @@ class RichCore private constructor(
     @Volatile private var vpn: Boolean? = null
 
     private fun snapshot() =
-        AppState.of(session, (outbox.all() + session.pendingEnqueues).distinctBy { it.clientId }, outbox.dueInMs(::heldByPolicy), lastSend, Connections.view(effectiveConnection(), ports.clock.now())).copy(
+        AppState.of(session, (outbox.all() + session.pendingEnqueues).distinctBy { it.clientId }.map { item ->
+            session.chats.destinations[item.threadId]?.let { item.copy(threadId = it) } ?: item
+        }, outbox.dueInMs(::heldByPolicy), lastSend, Connections.view(effectiveConnection(), ports.clock.now())).copy(
             voice = voiceSession,
             playingRecordingId = playingRecordingId,
             replyPlayback = reply,

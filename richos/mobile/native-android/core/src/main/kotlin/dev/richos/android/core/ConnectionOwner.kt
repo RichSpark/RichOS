@@ -416,8 +416,13 @@ class ConnectionOwner(
          * empty opening the Mac holds until its 15 s keep-alive).
          */
         fun eventsPath(state: AppState, resnapshot: Boolean = false): String {
-            val thread = state.selectedThreadId
-            val base = "/api/events" + (thread?.let { "?thread_id=${Signing.encodeURIComponent(it)}" } ?: "")
+            val thread = state.selectedThreadId?.takeUnless { it.startsWith(LOCAL) }
+            val needRecent = "chats" in state.capabilities && (state.cachedChats.isEmpty() ||
+                state.threads.filter { !it.local && !it.archived && it.id != thread }.sortedByDescending { it.lastAt }
+                    .take(20).any { it.id !in state.cachedChats })
+            val query = listOfNotNull(thread?.let { "thread_id=${Signing.encodeURIComponent(it)}" },
+                "recent=20".takeIf { needRecent })
+            val base = "/api/events" + if (query.isEmpty()) "" else "?" + query.joinToString("&")
             val frame = state.streamCursor ?: 0L
             if (resnapshot || frame <= 0) return base
             return base + (if ('?' in base) "&" else "?") + "since=${frame - 1}"
