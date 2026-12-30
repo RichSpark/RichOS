@@ -81,6 +81,21 @@ class ChatNavigationTest {
         assertEquals(true, press.wire!!.contains("\"length\":3,\"unit\":\"minutes\""))
     }
 
+    @Test fun richWordsHideStreamingMarksAndLayOutTableCells() {
+        for (piece in listOf("*", "**", "**Ready", "**Ready*", "**Ready**")) {
+            assertEquals(piece.trim('*'), emphasis(piece, true).text)
+        }
+        val core = show()
+        compose.onNodeWithText("Lease renewal").performClick()
+        compose.runOnIdle {
+            val row = """{"thread_id":"lease","cursor":1,"id":"delivery","role":"rich","text":"## Delivery\n**Ready** now\n- Check\n| Order | Total |\n| --- | --- |\n| Books | 12 |","complete":true}"""
+            screen = runBlocking { core.dispatch(Action.Receive("event: message\ndata: $row\n\n")) }
+        }
+        for (line in listOf("Delivery", "Ready now", "Check", "Order", "Books", "12")) {
+            compose.onNodeWithText(line).assertExists()
+        }
+    }
+
     @Test fun chooseSendSearchAndReturn() {
         val core = show()
         compose.onNodeWithText("New chat").performClick()
