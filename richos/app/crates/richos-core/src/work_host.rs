@@ -579,10 +579,17 @@ impl WorkHost {
         let session = std::cell::RefCell::new(hold.session.clone());
         let stopped = || self.retry_stopped(backend, binding, message, &session.borrow());
         if hold.balance {
-            return quota.as_ref().is_some_and(|q| q.wait_for_balance(&stopped, |next| {
-                next != hold.account && backend.lease.lock().unwrap().as_ref()
-                    .is_some_and(|lease| Self::session_in_use(backend, lease.as_ref()))
-            }));
+            let Some(quota) = quota else { return false };
+            // Only the input that was actually refused needs to wait for
+            // a safe move. A different live lease does not block new input.
+            while quota.wait_for_balance(&stopped) {
+                if quota.billing_account().id == hold.account || backend.lease.lock().unwrap().as_ref()
+                    .is_none_or(|lease| !Self::session_in_use(backend, lease.as_ref())) {
+                    return true;
+                }
+                std::thread::sleep(crate::upstream::SystemRetryClock::POLL);
+            }
+            return false;
         }
         let clock = self.retry_clock.lock().unwrap().clone();
         let millis = |wait: std::time::Duration| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
@@ -812,6 +819,7 @@ impl WorkHost {
             return Some(until);
         }
         let view = quota.view_at(at);
+        if view.api_credits.remaining_plan.as_deref() == Some(id) { return None; }
         view.accounts.iter().find(|row| row.id == id).and_then(|row| row.exhausted_until)
             .or(view.held_until).filter(|until| *until > at)
     }
@@ -1860,9 +1868,8 @@ impl WorkHost {
             Ok(session)
         }
         };
-        // A plan limit has one retry. An empty balance pauses that same
-        // delivery until room returns, including a top-up check that still
-        // finds the balance empty. Never repeat a successful delivery.
+        // A plan limit has one retry. A balance refusal waits for confirmed
+        // room before the saved input is delivered again.
         let mut retry = !Self::usage_limit_retry_spent(message);
         let result = loop {
             let result = deliver();
@@ -2350,7 +2357,7 @@ impl WorkHost {
         let backends: Vec<_> = self.backends.lock().unwrap().values().cloned().collect();
         backends.into_iter().any(|backend| {
             let inner = backend.inner.lock().unwrap();
-            if inner.processing || inner.automatic_turn {
+            if inner.processing || inner.automatic_turn || inner.automatic_recoveries > 0 {
                 return true;
             }
             inner.binding.as_ref().is_some_and(|binding| {
@@ -2878,7 +2885,7 @@ impl WorkHost {
         let mut binding = None;
         if let Some(backend) = self.backend(&scope.thread_id) {
             let inner = backend.inner.lock().unwrap();
-            if inner.processing || inner.automatic_turn {
+            if inner.processing || inner.automatic_turn || inner.automatic_recoveries > 0 {
                 return true;
             }
             binding = inner.binding.clone();
@@ -4975,7 +4982,7 @@ mod tests {
             let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
             let route = crate::quota::credits::fixture(&quota, "1");
             quota.limit_reached("1", Some(crate::util::now_millis() + 3_600_000));
-            let stu = stu_with_a_usage_limit(h, quota, if plan { 1 } else { 2 });
+            let stu = stu_with_a_usage_limit(h, quota, 1);
             let scope = stu.host.message_scope(&stu.h.binding);
             crate::session_tools::send(&stu.h.root.join("peer-status.json"), &scope,
                 serde_json::json!({"text":"Finish the draft"})).unwrap();
@@ -4987,13 +4994,17 @@ mod tests {
             if plan {
                 stu.quota.accounts.reset_used("1").unwrap();
             } else {
-                stu.quota.set_api_credits("1", Some(true), None).unwrap();
-                until("second refusal", || stu.quota.balance_paused());
-                assert!(!stu.host.wait_for_completed(1, std::time::Duration::from_millis(300)));
-                stu.quota.set_api_credits("1", Some(true), None).unwrap();
+                for _ in 0..6 {
+                    let due = stu.quota.view().api_credits.connections["1"].retry_at.unwrap();
+                    stu.quota.check_balance_at(due, || true, |_| false);
+                    assert!(stu.quota.balance_paused());
+                }
+                assert_eq!(stu.deliveries("Finish the draft"), [route.as_str()]);
+                let due = stu.quota.view().api_credits.connections["1"].retry_at.unwrap();
+                stu.quota.check_balance_at(due, || true, |_| true);
             }
             assert!(stu.host.wait_for_completed(1, std::time::Duration::from_secs(10)));
-            let expected = if plan { vec![route, "1".into()] } else { vec![route; 3] };
+            let expected = if plan { vec![route, "1".into()] } else { vec![route; 2] };
             assert_eq!(stu.deliveries("Finish the draft"), expected);
             assert!(stu.failures().is_empty());
             stu.end();

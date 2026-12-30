@@ -1556,7 +1556,7 @@ impl Service {
             view.first_label = Some(in_use.label);
         }
         view.api_credits = self.credit_status(&readings, now);
-        if view.api_credits.selected.is_some() {
+        if view.api_credits.selected.is_some() || view.api_credits.remaining_plan.is_some() {
             view.held_until = None;
             view.admission = Admission::Ready;
             view.release = None;
@@ -2091,7 +2091,7 @@ impl Service {
             crate::util::now_millis(), |to| self.request_account_refresh(to))
             .unwrap_or(crate::claude_accounts::AfterLimit::NoRoom);
         if let Err(error) = self.publish() { eprintln!("[richos] quota snapshot: {error}"); }
-        if credits::is_api(&self.billing_account().id) {
+        if self.billing_account().id != account {
             crate::claude_accounts::AfterLimit::Continue
         } else { outcome }
     }

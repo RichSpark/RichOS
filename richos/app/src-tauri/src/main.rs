@@ -4013,6 +4013,10 @@ fn main() {
                         }
                         let bin = quota_bin.lock().unwrap().clone();
                         quota.refresh_in_background(&bin);
+                        quota.check_credit_balance(|| quota_app.try_state::<AppState>().is_some_and(|state| {
+                            state.control.has_active_turns() || state.work.peer_work_pending()
+                                || state.work.background_work().running > 0
+                        }), credit_balance_available);
                         // **Fill-first's notices, the moment they are read** (plan §15 answer 9:
                         // the high-speed alert "at once, in the conversation"). Only when no turn
                         // holds the spine: a running turn says them at its own end instead
@@ -7832,6 +7836,23 @@ fn claude_account_email(state: State<AppState>, id: String) -> Result<richos_cor
 fn claude_account_nudge_answer(state: State<AppState>, answer: String) -> Result<richos_core::quota::View, String> {
     state.quota.accounts.answer_nudge(&answer).map_err(|e| e.to_string())?;
     Ok(state.quota.view())
+}
+
+// A model listing verifies a key but says nothing about its balance.
+// Check with a single fixed message, outside Claude Code and its transcripts.
+fn credit_balance_available(key: &str) -> bool {
+    tauri::async_runtime::block_on(async {
+        drop(rustls::crypto::ring::default_provider().install_default());
+        let Ok(client) = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(10)).build() else { return false };
+        let Ok(mut header) = reqwest::header::HeaderValue::from_str(key) else { return false };
+        header.set_sensitive(true);
+        client.post("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", header).header("anthropic-version", "2023-06-01")
+            .json(&serde_json::json!({"model":"claude-haiku-5-5","max_tokens":1,
+                "messages":[{"role":"user","content":"."}]}))
+            .send().await.is_ok_and(|response| response.status() == reqwest::StatusCode::OK)
+    })
 }
 
 /// No key is returned to the webview or included in errors. Keychain can

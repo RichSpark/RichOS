@@ -71,7 +71,7 @@ fn decide_call(state: &Path, account: Option<&str>, call: Call, now: u64) -> (Ad
     };
     // A busy lease can still name the depleted plan. Admit its dispatches
     // and helpers on the team's selection. A reading of that plan stays held.
-    if view.api_credits.selected.is_some() && (account.is_none() || !matches!(call, Call::Reading)) {
+    if (view.api_credits.selected.is_some() || view.api_credits.remaining_plan.is_some()) && (account.is_none() || !matches!(call, Call::Reading)) {
         return (Admission::Ready, None);
     }
     let carries_on = matches!(call, Call::Helper) && view.accounts.len() > 1 && account.is_some_and(|id|
