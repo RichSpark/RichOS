@@ -2,6 +2,71 @@
 
 What changed in each stable version of RichOS, newest first; nightly builds are in the [nightly changelog](CHANGELOG-NIGHTLY.md).
 
+## 1.4.0
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.0)
+
+- Added RichVision: tell Rich in one sentence what to do on your Mac, such as filling in a form, comparing two web pages in a new document or measuring a distance on a map; after your okay he works in the apps the job needs and tells you in the chat what he did (macOS 14 or later; pictures and text from those apps go to Anthropic)
+- Added a choice when Rich asks to use your Mac: allow this job only, every job for a time you set or every job always; Settings, RichVision shows what you allowed and ends it with one press
+- Added a second okay before Rich sends, buys, pays for or permanently deletes anything during such a job; only an email you told him to send goes out without it, once you've allowed jobs for a time or always
+- Added ways to take your Mac back during a job: touch the mouse and Rich waits until it is still; click or press a key and he pauses until you press Continue; Stop, Esc twice or telling him to stop in the same chat, also from your phone, ends the job
+- Added a small window and an eye beside your pointer that show when Rich has it; the window shrinks to a thin bar you can drag
+- Added pictures from jobs on your Mac: ask for screenshots of an app's window and Rich saves them in Pictures/RichVision and lists them in the Output panel
+- Added Show me: ask Rich where a RichOS setting is, press Show me and RichOS takes you there and points at it; on your phone Rich tells you where to find it on your Mac
+- Added marks on pictures you send from your Mac: ask where a button or a clause is and Rich's answer shows your picture with the exact words marked
+- Added checking a contract against your calls: send a picture of a passage, ask whether it matches what you agreed and Rich answers with the words from the call, which you can play
+- Added RichMeet video calls: ask Rich to host a call for you and up to two guests, now or at a set time; he gives you one link that opens in their browser and opens your side when you want to start
+- Added an opening your RichMeet guests see while they wait, such as a short title and note, a picture or a silent video, for everyone or for one guest
+- Added inviting your RichMeet guests through your Outlook calendar if you let Rich manage its events; otherwise he gives you the link to send yourself
+- Added asking Rich which RichMeet calls are coming up and having him move, rename or cancel one or change its guests or opening; the link stays the same and if the call is also in your calendar, one press on a card changes both whenever Rich can change the event
+- Added cards for the files you attach: your messages, older ones included, show your pictures and the name and size of other files instead of long folder paths; click a card to open the file; pictures you add with the + button also show a small preview before you send
+- Added Look at it on every picture you attach, to check it before you send, with a note that Send shares it with Anthropic
+- Added the name of the silent microphone when Talk to Rich hears nothing, with a button to use another connected one; RichScribe, RichCleaner, Bust a bug and the RichBrief recording panel name it too
+- Added dragging tabs in RichFiles into the order you want; when many are open, the mouse wheel scrolls through them and a number at each end shows how many are out of sight
+- Changed Rich's replies to be short: often just "On it!" for a task and a sentence or two for a question, with more when the situation needs it or you ask
+- Changed onboarding: before you share any links, Rich tells you what his team reads and that the text goes to Anthropic; when two sources disagree about you or your company, he shows you both versions in one question card
+- Changed where RichBrief keeps events from your calendar: in RichOS's own private folder on your Mac, where Disconnect deletes them; if you had Apple Calendar connected, choose it once more in RichBrief's settings after this update
+- Changed RichGlance's icon to a new one with a viewfinder
+- Improved handing longer work to Rich's team: jobs such as research or fixing your website now go there right away much more often, so you can keep talking with Rich
+- Improved starting a new chat: RichOS gets Rich ready while you type your first message, also while he is working in another chat, so his first answer can come sooner
+- Improved connecting a calendar when Rich asks for one: once it's connected, RichOS takes you back to your conversation and Rich carries on with what you asked
+- Improved the steps for connecting an API credits key in Settings, Claude accounts to say exactly what to pick in the Claude Console
+- Fixed dragging files, folders and pictures into a chat, which did nothing; it also works for pictures straight from Safari or Photos
+- Fixed RichOS restarting for an update in the middle of a call, a recording or RichBrief's work on your notes; starting with the next update after this one, it waits and then restarts by itself
+- Fixed "Which company is this work in?" popping up as soon as you open RichOS and swallowing your first click; RichOS now asks only when you send a message or start talking with no chat open
+- Fixed messages ending up in the wrong chat or back in the message box unsent, which could happen right after you opened RichOS, right after the first message in a new chat or when you switched chats during Talk to Rich
+- Fixed a chat losing your half-typed message and opening at its first message when you came back to it after sending a message in a new chat
+- Fixed clicks sometimes doing nothing, menus closing by themselves and the cursor jumping out of a field when the screen updated at that very moment
+- Fixed Rich and his team not knowing about documents and pictures you sent in another chat of the same company, such as a price list
+- Fixed answers sometimes staying hidden: the first one in a new chat until it was finished and your team's result until you clicked somewhere
+- Fixed Rich sometimes answering the same question twice
+- Fixed chats showing the wrong status: a chat could look finished while your team's work was still being checked, show Working while the team was waiting for your answer or lose Working and Stop after you closed and reopened RichOS's window
+- Fixed question cards moving while you were answering and still offering "Retry saved answer" when Rich already had your answer
+- Fixed web links in Rich's answers showing as raw text in a conversation on your Mac; once he finishes, you can click them to open the page
+- Fixed "failed" showing in red above a right answer because one step along the way had not worked
+- Fixed the files listed under Rich's answers and in the Output panel: internal files no longer show up there and files made from something you attached are no longer left out
+- Fixed conversations you started before an update leaving out what it taught Rich, so you can ask for a RichMeet call there too (needs Claude Code 2.1.263 or later)
+- Fixed Rich sometimes trying to deal with problems and waiting jobs that belong to another conversation or even another company
+- Fixed Rich sometimes stopping at a Claude usage limit although another of your accounts still had room or he could have switched from Fable to Opus
+- Fixed Rich and his team staying on Opus for up to a week after you used a quota reset Claude offered you
+- Fixed RichOS not recognizing an expired Claude sign-in; it now sends you to Settings, Claude accounts to sign in again
+- Fixed changes getting lost when you and Rich edited Your instructions or added companies at the same time
+- Fixed RichOS holding back updates or asking before it quits because of work that had already finished and counting one assignment as two
+- Fixed the microphone staying on when you closed RichOS's window during Talk to Rich while Rich was still working
+- Fixed the last thing you say in Bust a bug or Request a feature getting lost when you turned off the microphone right after saying it
+- Fixed RichOS asking for your microphone just to play a sound, which could happen with some headsets
+- Fixed Rich saying he couldn't reach your calendar when you had never connected one or that a calendar change still needed your answer after you had given it
+- Fixed RichBrief filing a call under the wrong company when you started meeting notes in a new chat or Rich's own guess came in after your choice
+- Fixed Rich and his team saying they could not hear a video or recording in a chat you started before RichOS had finished setting up speech recognition
+- Fixed an open RichFiles folder not showing new files, such as a download or a screenshot, until you pressed Refresh
+- Fixed RichFiles freezing and then crashing in List view after you moved a file into a folder and its + button sliding out of sight when many tabs were open
+- Fixed RichGlance not letting you capture password prompts, permission questions already on your screen or windows such as Spotlight and its crosshair sometimes missing over an app in full screen
+- Fixed the RichConnect app showing a line of code or a long folder path in some messages and putting new pictures and files from Rich above messages you had already read
+- Fixed Return and Space sometimes doing nothing on Home right after you open RichOS
+- Fixed the ring standing still after the countdown when RichOS restarts for an update and macOS calling RichOS "incoming" when it asks for a permission afterward, both starting with the next update after this one
+- [technical] Added to RichDoctor's reports and to what Rich looks at when you press Bust a bug: recent RichMeet actions, switches from Fable to Opus, how long RichOS took to sort your messages, whether attaching a file worked and how your latest job on the Mac went, without names, links or content
+- [technical] Changed long conversations to be summarized automatically based on a 1-million-token window for Rich, Stu and their workers, unless your Claude Code settings name a different auto-compact window
+
 ## 1.3.16
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.16)
