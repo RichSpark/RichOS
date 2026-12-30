@@ -39,7 +39,16 @@ pub struct Status {
     #[serde(default)]
     pub plans_out: bool,
     #[serde(default)]
+    pub balance_pause: Option<BalancePause>,
+    #[serde(default)]
     pub history: History,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BalancePause {
+    pub sign_in: bool,
+    pub plan_at: Option<u64>,
 }
 
 #[derive(Default)]
@@ -448,6 +457,7 @@ impl Service {
             selected: None,
             history: self.credits.history.lock().unwrap().clone(),
             plans_out: false,
+            balance_pause: None,
         };
         if status.connections.is_empty() {
             return status;
@@ -457,41 +467,104 @@ impl Service {
         let early = !status.history.pause_first;
         // No prediction from missing data. Require a dated window or an
         // explicit refusal on EVERY plan, including the single-account case.
-        let unavailable = |a: &Account| {
-            if self.accounts.limited_until(&a.id).is_some_and(|t| t > now) {
-                return true;
+        let empty = status
+            .connections
+            .values()
+            .any(|c| c.enabled && c.stopped == Some(Failure::Balance));
+        let mut plan_at: Option<u64> = None;
+        for a in &plans {
+            // A confirmed missing login after a balance refusal cannot take
+            // over. An unread account by itself never authorizes API use.
+            if empty && self.plan_signed_out(&a.id) {
+                continue;
             }
-            let Some(r) = readings.get(&a.id) else {
-                return false;
-            };
-            r.windows.iter().any(|w| {
-                w.resets_at.is_some_and(|t| t > now)
-                    && (w.id == "seven_day"
-                        && (w.used_percent >= 100.
-                            || (early
-                                && (policy.enabled || plans.len() > 1)
-                                && r.reaches_weekly(w)))
-                        || w.id == "five_hour"
+            let refusal = self.accounts.limited_until(&a.id).filter(|t| *t > now);
+            let window = readings.get(&a.id).and_then(|r| {
+                r.windows
+                    .iter()
+                    .filter(|w| {
+                        w.id == "seven_day"
                             && (w.used_percent >= 100.
                                 || (early
-                                    && policy.enabled
-                                    && r.reaches(w, policy.pause_percent.into()))))
+                                    && (policy.enabled || plans.len() > 1)
+                                    && r.reaches_weekly(w)))
+                            || w.id == "five_hour"
+                                && (w.used_percent >= 100.
+                                    || (early
+                                        && policy.enabled
+                                        && r.reaches(w, policy.pause_percent.into())))
+                    })
+                    .filter_map(|w| w.resets_at.filter(|t| *t > now))
+                    .max()
+            });
+            let Some(back) = refusal.max(window) else {
+                return status;
+            };
+            plan_at = Some(plan_at.map_or(back, |at| at.min(back)));
+        }
+        status.plans_out = true;
+        let current = self.accounts.in_use();
+        status.selected = std::iter::once(&current)
+            .chain(plans.iter())
+            .find(|a| {
+                status
+                    .connections
+                    .get(&a.id)
+                    .is_some_and(|c| c.available(now))
             })
-        };
-        if plans.iter().all(unavailable) {
-            status.plans_out = true;
-            let current = self.accounts.in_use();
-            status.selected = std::iter::once(&current)
-                .chain(plans.iter())
-                .find(|a| {
-                    status
-                        .connections
-                        .get(&a.id)
-                        .is_some_and(|c| c.available(now))
-                })
-                .map(|a| a.id.clone());
+            .map(|a| a.id.clone());
+        if empty && status.selected.is_none() {
+            status.balance_pause = Some(BalancePause {
+                sign_in: plan_at.is_none(),
+                plan_at,
+            });
         }
         status
+    }
+
+    fn plan_signed_out(&self, id: &str) -> bool {
+        if id == crate::claude_accounts::ACCOUNT_ONE {
+            self.snapshot.lock().unwrap().signed_in == Some(false)
+        } else {
+            self.extra
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|(_, s)| s.signed_in == Some(false))
+        }
+    }
+
+    fn balance_stopped(&self) -> bool {
+        self.credits
+            .connections
+            .lock()
+            .unwrap()
+            .values()
+            .any(|c| c.enabled && c.stopped == Some(Failure::Balance))
+    }
+
+    pub(crate) fn balance_paused(&self) -> bool {
+        self.balance_stopped()
+            && self
+                .credit_status(&self.readings(), crate::util::now_millis())
+                .balance_pause
+                .is_some()
+    }
+
+    // A top-up can reuse the lease. A returning plan can require a move,
+    // which must not cut off a command or send back to a refused account.
+    pub(crate) fn wait_for_balance(
+        &self,
+        stopped: &dyn Fn() -> bool,
+        pinned: impl Fn(&str) -> bool,
+    ) -> bool {
+        while self.balance_stopped() && (self.balance_paused() || pinned(&self.billing_account().id)) {
+            if self.is_shutdown() || stopped() {
+                return false;
+            }
+            std::thread::sleep(crate::upstream::SystemRetryClock::POLL);
+        }
+        !stopped()
     }
 
     pub(crate) fn credits_enabled(&self) -> bool {
@@ -524,7 +597,9 @@ impl Service {
         c.stopped = Some(why);
         c.retry_at = match why {
             Failure::RateLimit => Some(now + 60_000),
-            Failure::Balance => Some(now + 3_600_000),
+            // A top-up outside RichOS has no notification. Retry the saved
+            // request after a minute, without a separate billable probe.
+            Failure::Balance => Some(now + 60_000),
             _ => None,
         };
         eprintln!("[richos] Claude API fallback stopped: {why:?}");
@@ -659,6 +734,16 @@ impl Service {
         let status = frame["api_error_status"].as_u64();
         let rate = status == Some(429) || rejected || frame["error"] == "rate_limit";
         if !api {
+            if (frame["error"] == "authentication_failed" || (result && frame["is_error"] == true))
+                && self.balance_stopped()
+                && crate::interruption::classify(&frame.to_string())
+                    == crate::interruption::InterruptionCause::NotSignedIn
+            {
+                self.sign_in_known(id, &crate::provider_auth::AuthState::SignedOut);
+                if self.balance_paused() || self.billing_account().id != id {
+                    frame["richos_balance"] = json!(true);
+                }
+            }
             if rate && self.credits.configured() && !confirmed(frame) {
                 if result {
                     frame["api_error_status"] = json!(null);
@@ -700,6 +785,9 @@ impl Service {
             return;
         };
         self.credit_failed(id, failure);
+        if failure == Failure::Balance {
+            frame["richos_balance"] = json!(true);
+        }
         if rejected {
             frame["rate_limit_info"]["status"] = json!("unknown");
         }
@@ -1020,9 +1108,63 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
             }
             s.observe_billing_frame(&next, &mut frame);
             assert_eq!(s.view().api_credits.connections["1"].stopped, Some(reason));
-            assert!(crate::native::usage_limit_signal(&frame).is_none());
+            assert_eq!(
+                crate::native::usage_limit_signal(&frame).map(|l| l.window),
+                (reason == Failure::Balance)
+                    .then_some(crate::claude_accounts::LimitWindow::Balance)
+            );
             assert_eq!(s.billing_account().id, "1");
             assert!(s.accounts.limited_until(&next).is_none());
+        }
+    }
+
+    #[test]
+    fn api_credits_balance_notice_and_missing_login() {
+        let root = Scratch::new();
+        let s = Service::open(root.path()).unwrap();
+        let key = fixture(&s, "1");
+        let reset = now_millis() + 7_200_000;
+        s.limit_reached("1", Some(reset));
+        let mut frame = json!({"type":"assistant","error":"billing_error"});
+        s.observe_billing_frame(&key, &mut frame);
+        let pause = s.view().api_credits.balance_pause.unwrap();
+        assert_eq!(pause.plan_at, Some(reset));
+        assert!(!pause.sign_in);
+        let success = json!({"type":"result","subtype":"success","stop_reason":"end_turn"});
+        assert!(crate::native::turn_usage_limit(
+            crate::native::usage_limit_signal(&frame),
+            &success
+        )
+        .is_none());
+        s.accounts.reset_used("1").unwrap();
+        assert!(!s.balance_paused());
+        let mut missing = json!({"type":"assistant","error":"authentication_failed",
+            "message":{"content":[{"text":"Not logged in · Please run /login"}]}});
+        s.observe_billing_frame("1", &mut missing);
+        assert!(s.view().api_credits.balance_pause.unwrap().sign_in);
+        assert_eq!(
+            crate::native::usage_limit_signal(&missing).unwrap().window,
+            crate::claude_accounts::LimitWindow::Balance
+        );
+        s.sign_in_known("1", &crate::provider_auth::AuthState::Connected);
+        assert!(!s.balance_paused());
+    }
+
+    #[test]
+    fn api_credits_balance_rechecks_external_top_up_and_respects_stop() {
+        let root = Scratch::new();
+        let s = Service::open(root.path()).unwrap();
+        let key = fixture(&s, "1");
+        s.limit_reached("1", Some(now_millis() + 3_600_000));
+        for _ in 0..2 {
+            s.credit_failed(&key, Failure::Balance);
+            assert!(s.balance_paused());
+            assert!(!s.wait_for_balance(&|| true, |_| false));
+            // Advance the eligibility time, exactly as for a Console top-up
+            // with no Settings change or separate balance request.
+            s.credits.connections.lock().unwrap().get_mut("1").unwrap().retry_at = Some(now_millis());
+            assert!(s.wait_for_balance(&|| false, |_| false));
+            assert_eq!(s.billing_account().id, key);
         }
     }
 

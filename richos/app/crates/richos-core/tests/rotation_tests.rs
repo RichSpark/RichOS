@@ -534,6 +534,46 @@ fn the_switch_is_complete_only_once_no_conversation_is_still_on_the_old_account(
 /// signals. The account is marked gone, Work is put in use, and his prompt is re-served on a
 /// fresh lease under Work: one clean exchange, the failed turn superseded and kept on disk.
 #[test]
+fn api_credits_balance_holds_rich_reports_until_plan_or_top_up() {
+    for plan in [false, true] {
+        let dir = std::env::temp_dir().join(format!("credits-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let route = format!("api-{}", uuid::Uuid::new_v4());
+        std::fs::write(dir.join("claude-api-credits.json"),serde_json::json!({
+            "1":{"enabled":true, "route":route, "stopped":"balance", "retryAt":4_070_908_800_000_u64}
+        }).to_string()).unwrap();
+        let quota = Arc::new(richos_core::quota::Service::open(&dir).unwrap());
+        quota.limit_reached("1", Some(4_070_908_800_000));
+        let (path, ledger) = tmp_ledger("balance-backstop");
+        let mut spine = support::spine(ledger);
+        let thread = spine.create_thread("General", &femcboost()).unwrap();
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        spine.set_lease_factory(Box::new(AccountFactory { quota: quota.clone(), spawned: Default::default(),
+            streamed: Default::default(), prompts: prompts.clone() }));
+        let release = std::thread::spawn({
+            let prompts = prompts.clone();
+            move || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                let held = prompts.lock().unwrap().is_empty();
+                if plan {
+                    quota.accounts.reset_used("1").unwrap();
+                } else {
+                    quota.set_api_credits("1", Some(true), None).unwrap();
+                }
+                held
+            }
+        });
+        spine.submit_prompt("Finish the draft", Source::Text).unwrap();
+        assert!(release.join().unwrap(), "the plan was tried before it returned");
+        let expected = if plan { "1".to_string() } else { route };
+        assert_eq!(*prompts.lock().unwrap(), [(expected, "Finish the draft".to_string())]);
+        assert_eq!(spine.messages(&thread).unwrap().len(), 2);
+        drop(std::fs::remove_file(path));
+        drop(std::fs::remove_dir_all(dir));
+    }
+}
+
+#[test]
 fn api_credits_rich_replays_once_and_returns_to_plan() {
     let dir = std::env::temp_dir().join(format!("credits-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
