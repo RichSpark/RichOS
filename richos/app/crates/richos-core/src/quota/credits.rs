@@ -219,12 +219,13 @@ fn review_needs_key(state: &Path, route: &str, command: &mut Command) -> io::Res
     let now = crate::util::now_millis();
     let credits = view.api_credits;
     let changed = || io::Error::other("Claude billing changed");
-    let matches = |c: &Connection| c.route == route && c.available(now);
-    let (owner, _) = credits.connections.iter().find(|(id, c)| {
-        is_api(route) && matches(c) && saved.get(*id).is_some_and(matches)
-    }).ok_or_else(changed)?;
+    // The lease must still name the same connection. Only charging it
+    // requires that it also be available in both the published and saved state.
+    let (owner, connection) = credits.connections.iter()
+        .find(|(_, c)| is_api(route) && c.route == route).ok_or_else(changed)?;
+    let stored = saved.get(owner).filter(|c| c.route == route).ok_or_else(changed)?;
     match &credits.selected {
-        Some(id) if id == owner => Ok(true),
+        Some(id) if id == owner && connection.available(now) && stored.available(now) => Ok(true),
         None if !credits.plans_out && command.get_args().next() == Some("--print".as_ref()) => {
             let plan = crate::claude_accounts::Accounts::open(dir)?.in_use();
             command.env(super::gate::ACCOUNT_ENV, &plan.id);
@@ -851,6 +852,33 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
         assert!(review_needs_key(&state, &route, Command::new("claude").arg("-p")).is_err());
         atomic_write(&file, &json!({})).unwrap();
         assert!(review_needs_key(&state, &route, &mut review).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn api_credits_review_uses_a_returned_plan_after_credits_stop() {
+        for disabled in [false, true] {
+            let root = Scratch::new();
+            let s = Service::open(root.path()).unwrap();
+            let state = root.path().join("engine-state");
+            let route = fixture(&s, "1");
+            let now = now_millis();
+            let five = |used| vec![Window {
+                id: "five_hour".into(), label: "Five".into(), used_percent: used,
+                resets_at: Some(now + 3_600_000), duration_ms: 18_000_000,
+            }];
+            assert_eq!(s.before_turn("1", Some((five(100.), now))), route);
+            if disabled {
+                s.set_api_credits("1", Some(false), None).unwrap();
+            } else {
+                s.credit_failed(&route, Failure::Balance);
+            }
+            let mut review = Command::new("claude");
+            review.arg("--print");
+            assert!(review_needs_key(&state, &route, &mut review).is_err());
+            assert_eq!(s.before_turn("1", Some((five(1.), now + 1))), "1");
+            assert!(!review_needs_key(&state, &route, &mut review).unwrap());
+        }
     }
 
     #[test]

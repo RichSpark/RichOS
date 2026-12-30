@@ -1260,7 +1260,7 @@ print(json.dumps({"structured_output": {
         captured = json.loads((self.root / "captured.json").read_text())
         self.assertEqual(captured["argv"][0], env["RICHOS_CLAUDE_BIN"])
 
-    def test_inspection_uses_selected_credits_while_parent_still_on_plan(self):
+    def test_inspection_uses_selected_credits_while_parent_is_on_an_old_route(self):
         env = self.fake_provider({"verdict": "PASS", "report": "PASS"})
         state = self.root / "engine-state"
         state.mkdir(exist_ok=True)
@@ -1272,11 +1272,12 @@ print(json.dumps({"structured_output": {
                        'echo private >&2\nexit 7\n')
         app.chmod(0o700)
         env.update(RICHOS_APP_STATE=str(state), RICHOS_RESOURCE_READER=str(app),
-                   RICHOS_CLAUDE_ACCOUNT="1", RICHOS_CLAUDE_BIN=str(self.root / "bin/claude"))
-        with patch.dict(os.environ, env, clear=True):
-            with self.assertRaisesRegex(P.ReviewError, "exit 7.*no verdict"):
-                P.run_review(dict(project_dir=str(self.project), read_roots=[]), "Inspect")
-            self.assertEqual(os.environ["RICHOS_CLAUDE_ACCOUNT"], "1")
+                   RICHOS_CLAUDE_BIN=str(self.root / "bin/claude"))
+        for parent in ("1", "api-stopped"):
+            with self.subTest(parent=parent), patch.dict(os.environ, env, RICHOS_CLAUDE_ACCOUNT=parent, clear=True):
+                with self.assertRaisesRegex(P.ReviewError, "exit 7.*no verdict"):
+                    P.run_review(dict(project_dir=str(self.project), read_roots=[]), "Inspect")
+                self.assertEqual(os.environ["RICHOS_CLAUDE_ACCOUNT"], parent)
 
     def test_credit_review_runs_through_app_and_keeps_json_error_status(self):
         env = self.fake_provider({"verdict": "PASS", "report": "PASS"})

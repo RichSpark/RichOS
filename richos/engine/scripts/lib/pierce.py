@@ -866,11 +866,10 @@ def run_review(request, profile, model="opus", effort=None, output_format="json"
         import quota_watch
         account = env.get("RICHOS_CLAUDE_ACCOUNT")
         # An inspection starts a new provider even if a busy lease cannot move yet.
-        if not quota_watch.credit_account(account):
-            gate = quota_watch.gate_admission(state, time.time(), account, new_review=True)
-            selected = (gate["account"] or {}).get("id")
-            if quota_watch.credit_account(selected):
-                env["RICHOS_CLAUDE_ACCOUNT"] = account = selected
+        gate = quota_watch.gate_admission(state, time.time(), account, new_review=True)
+        selected = (gate["account"] or {}).get("id")
+        if quota_watch.credit_account(selected):
+            env["RICHOS_CLAUDE_ACCOUNT"] = account = selected
         command = quota_watch.review_command(command, account)
     env.pop("CLAUDECODE", None)
     env["CLAUDE_CODE_SAFE_MODE"] = "1"
