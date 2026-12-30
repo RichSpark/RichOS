@@ -207,6 +207,10 @@ def run_admitted(repo, argv, **kwargs):
                    "lock and display stand-ins (ceo-decisions §65); it was not started.\n")
         return subprocess.CompletedProcess(argv, 2, "" if kwargs.get("text") else b"",
                                            refused if kwargs.get("text") else refused.encode())
+    # A fast shell suite can build Rust tests before running them. The Cargo
+    # dispatcher reports only the build interval to the existing phase clock.
+    if argv[0] == "scripts/run-tests.sh":
+        kwargs["external_timeout"] = CARGO_BUILD_SECONDS
     argv = [sys.executable, "-S", str(shield), "run", "--", *argv]
     # Signal the owned supervisor group once. proc_tree owns detached browsers and gets
     # nightly's full cleanup grace (its EXIT traps can take eight seconds). Walking and
@@ -1056,6 +1060,7 @@ def anchors_command(repo, paths):
 # A check with no recorded duration is not assumed fast; it runs at the land.
 FAST_SECONDS = 10.0        # a check whose recorded median is under this runs at the commit
 FAST_TOTAL_SECONDS = 40.0  # the most recorded time one commit spends on them; the rest wait for the land
+CARGO_BUILD_SECONDS = 1800  # independent guard for compilation and the shared target lock
 FAST_HANG_SECONDS = 120    # a fast check still running at this is a failure, as for the quick suites
 
 
@@ -1159,7 +1164,11 @@ def run_fast_checks(repo, what, commands, paths):
             result = run_admitted(repo, argv, cwd=repo.top / cwd, env={**repo.env, **MUTATION_SWITCH},
                                     stdin=subprocess.DEVNULL, text=True,
                                     timeout=FAST_HANG_SECONDS)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as error:
+            if getattr(error, "external_deadline", False):
+                banner(f"{what.upper()} REFUSED: {label} spent {CARGO_BUILD_SECONDS} s building Rust tests",
+                       ["Cargo did not finish compiling or acquiring the build lock."])
+                return ran, 1
             banner(f"{what.upper()} REFUSED: {label} did not finish in {FAST_HANG_SECONDS} s of execution",
                    ["The source inventory must finish without launching the full suite." if seconds is None else
                     f"Its recorded duration is {seconds:g} s; a hang is a failure, not a pass."])
@@ -1170,8 +1179,10 @@ def run_fast_checks(repo, what, commands, paths):
                 (result.stdout + result.stderr)[-4000:],
             ])
             return ran, 1
-        if getattr(result, "admission_seconds", 0) >= 1:
-            say(f"  {label}: admission {result.admission_seconds:.1f}s, execution {result.execution_seconds:.1f}s")
+        build = getattr(result, "external_seconds", 0)
+        if build >= 1 or getattr(result, "admission_seconds", 0) >= 1:
+            say(f"  {label}: admission {result.admission_seconds:.1f}s, Cargo build and lock {build:.1f}s, "
+                f"execution {result.execution_seconds:.1f}s")
         if result.returncode:
             sys.stderr.write((result.stdout + result.stderr)[-4000:])
             banner(f"{what.upper()} REFUSED: {label} failed for this branch", [

@@ -88,6 +88,29 @@ class Execution(unittest.TestCase):
             rust.collect(Path(tmp), commands, time.monotonic() + 3, clock)
             self.assertGreaterEqual(clock['lock_wait'], 3.5)
 
+    def test_cold_dependencies_are_not_tauris_clippy_time(self):
+        # A cold Tauri build lints build.rs before it finishes its dependencies.
+        # The first application target is where the ordinary lint budget starts.
+        build = ('echo "   Compiling dependency v1" >&2\n'
+                 'echo "     Running clippy-driver rustc --crate-name build_script_build build.rs" >&2\n'
+                 'sleep 2\n'
+                 'echo "     Running clippy-driver rustc --crate-name richos_tauri src/main.rs" >&2\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = {}
+            commands = self.fake_cargo(tmp, build)
+            # load-bound: the dependency wait deliberately outlasts the lint budget.
+            self.assertEqual(rust.collect(Path(tmp), commands, time.monotonic() + 1, clock), ({}, []))
+            self.assertGreater(clock["build"], 0)
+            commands = self.fake_cargo(tmp, build + "exec sleep 300\n")
+            with self.assertRaises(subprocess.TimeoutExpired):
+                rust.collect(Path(tmp), commands, time.monotonic() + 1)
+
+    def test_dependency_build_still_has_a_hang_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            commands = self.fake_cargo(tmp, 'echo "   Checking dependency v1" >&2\nexec sleep 300\n')
+            with patch('rust.LOCK_WAIT_GUARD', .5), self.assertRaisesRegex(TimeoutError, "Cargo dependency"):
+                rust.collect(Path(tmp), commands, time.monotonic() + 30)
+
     def test_clippys_own_work_past_the_cap_still_times_out(self):
         with tempfile.TemporaryDirectory(prefix='lint-cargo-work-') as tmp:
             commands = self.fake_cargo(tmp, 'exec sleep 60\n')
