@@ -242,6 +242,22 @@ pub(super) fn held_named(state: &Path, account: &str) -> String {
     }
 }
 
+#[cfg(test)]
+pub(super) fn check_worker_calls(state: &Path, account: &str, held: bool) {
+    let scope = state.join("scope.json");
+    super::atomic_write(&scope, &serde_json::json!({"version":1,"actions_allowed":true})).unwrap();
+    let dispatch = serde_json::json!({"tool_name":"Agent","session_id":"stu","tool_use_id":"new"});
+    let start = gate(&dispatch, state, &scope, account, Duration::ZERO, Duration::ZERO);
+    let next = helper_call(state, &scope, account, "worker");
+    if held {
+        assert!(start.unwrap_err().to_string().contains("No new agent was started"));
+        assert!(next.unwrap_err().contains("Still waiting"));
+    } else {
+        start.unwrap();
+        next.unwrap();
+    }
+}
+
 /// One tool call of helper `agent` on `account` through the gate, answered at once (no wait):
 /// what the call is told when refused, at the point the hold applies (its batch's
 /// [`HOLD_EVENT`]). For the work host's tests.
@@ -1337,20 +1353,6 @@ mod tests {
         gate(&dispatch, &state, &scope, "1", Duration::ZERO, Duration::ZERO).unwrap();
         service.credit_preferences(Some(true), None).unwrap();
         assert!(gate(&dispatch, &state, &scope, "1", Duration::ZERO, Duration::ZERO).is_err());
-    }
-
-    #[test]
-    fn api_credits_parity_pauses_dispatch_on_both_leases() {
-        let (_root, service, state, scope) = setup();
-        atomic_write(&scope, &json!({"version":1,"actions_allowed":true})).unwrap();
-        let key = super::super::credits::fixture(&service, "1");
-        publish(&service, 3_600_000);
-        service.credit_failed(&key, super::super::credits::Failure::Balance);
-        let dispatch = json!({"tool_name":"Agent","session_id":"stu","tool_use_id":"new"});
-        for account in ["1", &key] {
-            assert!(gate(&dispatch, &state, &scope, account, Duration::ZERO, Duration::ZERO).is_err());
-            assert!(!decide_call(&state, Some(account), Call::Helper, crate::util::now_millis()).0.allows_work());
-        }
     }
 
     #[test]

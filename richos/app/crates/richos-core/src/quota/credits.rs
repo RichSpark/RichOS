@@ -52,7 +52,7 @@ pub struct Status {
     // notice. Only a current plan window confirms recovery after a restart.
     #[serde(skip)]
     plan_ready: bool,
-    /// Room for Rich after the team has paused. Never overrides team admission.
+    /// Room for the leads after workers have paused. Never overrides team admission.
     #[serde(default)]
     pub remaining_plan: Option<String>,
     #[serde(default)]
@@ -252,8 +252,15 @@ fn review_needs_key(state: &Path, route: &str, command: &mut Command) -> io::Res
     let stored = saved.get(owner).filter(|c| c.route == route).ok_or_else(changed)?;
     match &credits.selected {
         Some(id) if id == owner && connection.available(now) && stored.available(now) => Ok(true),
-        None if !credits.plans_out && command.get_args().next() == Some("--print".as_ref()) => {
-            let plan = crate::claude_accounts::Accounts::open(dir)?.in_use();
+        // Pierce can inspect a handoff while the leads still have room.
+        // The worker gate separately decides whether an Agent can start.
+        None if command.get_args().next() == Some("--print".as_ref()) => {
+            let accounts = crate::claude_accounts::Accounts::open(dir)?;
+            let plan = match credits.remaining_plan {
+                Some(id) => accounts.list().into_iter().find(|a| a.id == id).ok_or_else(changed)?,
+                None if !credits.plans_out => accounts.in_use(),
+                None => return Err(changed()),
+            };
             command.env(super::gate::ACCOUNT_ENV, &plan.id);
             let original = || std::env::var_os("RICHOS_CLAUDE_ORIGINAL_CONFIG_DIR").map(Into::into);
             if let Some(folder) = plan.folder.or_else(original) {
@@ -546,7 +553,7 @@ impl Service {
                     .is_some_and(|c| c.available(now))
             })
             .map(|a| a.id.clone());
-        // Every plan has reached the team's line. Only Rich can use the
+        // Every plan has reached the worker line. The leads can use the
         // remaining room. A balance refusal is not a fresh plan window.
         status.plans_out = true;
         if empty && status.selected.is_none() {
@@ -587,12 +594,6 @@ impl Service {
                 .credit_status(&self.readings(), crate::util::now_millis())
                 .balance_pause
                 .is_some()
-    }
-
-    pub(crate) fn team_balance_paused(&self) -> bool {
-        if !self.balance_stopped() { return false; }
-        let status = self.credit_status(&self.readings(), crate::util::now_millis());
-        status.plans_out && status.selected.is_none()
     }
 
     pub(crate) fn wait_for_balance(&self, stopped: &dyn Fn() -> bool) -> bool {
@@ -1263,8 +1264,8 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
 
     #[test]
     fn api_credits_parity_rich_and_team() {
-        let mut differences = Vec::new();
-        // Each pair is (Rich, team). Keep the other window well below its line.
+        // Each pair is (Rich, Stu and Pierce / new and running workers).
+        // Keep the other window well below its line.
         for (five, week, expected) in [
             // 5h   week   no credits        working credits         empty credits
             // Default five-hour pause at 93%.
@@ -1278,9 +1279,9 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
             ( 10.,  99., [("plan", "wait"), ("credits", "credits"), ("plan", "wait")]),
             ( 10., 100., [("wait", "wait"), ("credits", "credits"), ("wait", "wait")]),
         ] {
-            for (credits, want) in ["none", "working", "empty"].into_iter().zip(expected) {
+            for (credits, (lead, worker)) in ["none", "working", "empty"].into_iter().zip(expected) {
                 let root = Scratch::new();
-                let s = Service::open(root.path()).unwrap();
+                let s = std::sync::Arc::new(Service::open(root.path()).unwrap());
                 let key = (credits != "none").then(|| fixture(&s, "1"));
                 let now = now_millis();
                 let mut windows = plan_window(five);
@@ -1293,20 +1294,44 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
                 if credits == "empty" {
                     s.credit_failed(key.as_ref().unwrap(), Failure::Balance);
                 }
-                let route = if is_api(&s.billing_account().id) { "credits" } else { "plan" };
-                let gate = gate::admission(&root.path().join("engine-state"), now + 1);
-                let team = if gate.allows_work() { route } else { "wait" };
+                eprintln!("5h {five}% week {week}% {credits}: leads {lead}, workers {worker}");
+                let state = root.path().join("engine-state");
+                let account = s.billing_account().id;
+                let view = s.view();
+                let notice = view.api_credits.balance_pause;
+                let held = worker == "wait";
+                assert_eq!(notice.is_some(), credits == "empty" && full.is_some());
+                if let Some(pause) = notice { assert_eq!(pause.plan_at, full); }
+                assert_eq!(view.admission.allows_work(), !held);
+                assert_eq!(gate::admission(&state, now + 1).allows_work(), !held);
+                gate::check_worker_calls(&state, "1", held);
+                if let Some(route) = key.as_deref() {
+                    // A busy lease can still be on credits when the next
+                    // dispatch and Pierce inspection need to use the plan.
+                    gate::check_worker_calls(&state, route, held);
+                    #[cfg(unix)]
+                    {
+                        atomic_write(&root.path().join(FILE), &view.api_credits.connections).unwrap();
+                        let mut review = Command::new("claude");
+                        let result = review_needs_key(&state, route, review.arg("--print"));
+                        match lead {
+                            "wait" => assert!(result.is_err()),
+                            "credits" => assert!(result.unwrap()),
+                            _ => {
+                                assert!(!result.unwrap());
+                                assert!(review.get_envs().any(|(k, v)| k == gate::ACCOUNT_ENV && v == Some("1".as_ref())));
+                            }
+                        }
+                    }
+                }
                 // With no connection a full plan gets the ordinary provider refusal.
                 let rich = if s.balance_paused() || (credits == "none" && full.is_some()
                     && s.limit_reached("1", full) == crate::claude_accounts::AfterLimit::NoRoom)
-                { "wait" } else { route };
-                eprintln!("5h {five}% week {week}% {credits}: Rich {rich}, team {team}");
-                if (rich, team) != want || gate.allows_work() != s.view().admission.allows_work() {
-                    differences.push((five, week, credits, want, (rich, team)));
-                }
+                { "wait" } else if is_api(&account) { "credits" } else { "plan" };
+                assert_eq!(rich, lead);
+                crate::work_host::tests::check_credit_handoff(s, lead, credits == "empty");
             }
         }
-        assert!(differences.is_empty(), "{differences:?}");
     }
 
     #[test]
@@ -1378,7 +1403,6 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
             assert!(!s.balance_paused());
             assert_eq!(s.billing_account().id, "1");
             assert!(!gate::admission(&root.path().join("engine-state"), now).allows_work());
-            assert!(s.team_balance_paused());
             s.before_turn("1", Some((windows(100.), now + 1)));
             assert!(s.balance_paused());
             let home = s.accounts.add("Home").unwrap();

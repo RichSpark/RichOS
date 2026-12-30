@@ -582,10 +582,9 @@ impl WorkHost {
             let Some(quota) = quota else { return false };
             // Only the input that was actually refused needs to wait for
             // a safe move. A different live lease does not block new input.
-            while !quota.is_shutdown() && !stopped() {
-                if !quota.team_balance_paused() && (quota.billing_account().id == hold.account
-                    || backend.lease.lock().unwrap().as_ref()
-                        .is_none_or(|lease| !Self::session_in_use(backend, lease.as_ref()))) {
+            while quota.wait_for_balance(&stopped) {
+                if quota.billing_account().id == hold.account || backend.lease.lock().unwrap().as_ref()
+                    .is_none_or(|lease| !Self::session_in_use(backend, lease.as_ref())) {
                     return true;
                 }
                 std::thread::sleep(crate::upstream::SystemRetryClock::POLL);
@@ -1396,7 +1395,7 @@ impl WorkHost {
     }
 
     fn balance_paused(&self) -> bool {
-        self.quota.lock().unwrap().as_ref().is_some_and(|q| q.team_balance_paused())
+        self.quota.lock().unwrap().as_ref().is_some_and(|q| q.balance_paused())
     }
 
     pub fn wake_messages(self: &Arc<Self>, binding: &ThreadBinding) {
@@ -3351,7 +3350,7 @@ fn stop_detail(outcomes: &[CommandStop]) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::assignment::Registration;
     use crate::cognition::WorkAssignment;
@@ -4967,6 +4966,56 @@ mod tests {
             self.host.shutdown();
             std::fs::remove_dir_all(&self.h.root).unwrap();
         }
+    }
+
+    // Exercise the real inbox and lease. Worker admission alone cannot
+    // tell us whether a message reached Stu.
+    pub(crate) fn check_credit_handoff(quota: Arc<crate::quota::Service>, lead: &str, empty: bool) {
+        let refused = lead == "wait" && !empty;
+        let stu = stu_with_a_usage_limit(harness(0), quota, usize::from(refused));
+        let text = "Finish the draft";
+        let scope = stu.host.message_scope(&stu.h.binding);
+        crate::session_tools::send(&stu.h.root.join("peer-status.json"), &scope,
+            serde_json::json!({"text": text})).unwrap();
+        stu.host.wake_messages(&stu.h.binding);
+        assert_eq!(stu.host.balance_paused(), lead == "wait" && empty);
+        if stu.host.balance_paused() {
+            assert!(stu.host.peer_work_pending());
+            assert!(stu.deliveries(text).is_empty());
+            let due = stu.quota.view().api_credits.connections["1"].retry_at.unwrap();
+            stu.quota.check_balance_at(due, || true, |_| true);
+            stu.host.wake_messages(&stu.h.binding);
+        }
+        // Hang guard. The recorded clock handles a plan refusal without sleeping.
+        assert!(stu.host.wait_for_completed(1, std::time::Duration::from_secs(30)));
+        if refused {
+            assert_eq!(stu.clock.0.lock().unwrap().len(), 1);
+            assert_eq!(stu.deliveries(text), ["1", "1"]);
+            assert!(stu.notices.0.lock().unwrap()[0].1.contains("Claude usage limit"));
+        } else {
+            assert_eq!(stu.deliveries(text), [stu.quota.billing_account().id]);
+        }
+        assert!(crate::session_tools::pending(&scope, "stu").unwrap().is_none());
+        until("the chat still reports a pending handoff", ||
+            !stu.host.handoff_pending(stu.h.binding.entity_id().as_str(), stu.h.binding.thread_id()));
+        stu.end();
+    }
+
+    #[test]
+    fn api_credits_stu_finishes_a_refused_handoff_in_the_remaining_plan_room() {
+        let h = harness(0);
+        let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+        let route = crate::quota::credits::fixture(&quota, "1");
+        let now = crate::util::now_millis();
+        quota.before_turn("1", Some((vec![crate::quota::Window {
+            id: "five_hour".into(), label: "5h".into(), used_percent: 94.,
+            resets_at: Some(now + 3_600_000), duration_ms: 18_000_000,
+        }], now)));
+        let stu = stu_with_a_usage_limit(h, quota, 1);
+        stu.send("Finish the draft", 1);
+        assert_eq!(stu.deliveries("Finish the draft"), [route.as_str(), "1"]);
+        assert!(stu.failures().is_empty());
+        stu.end();
     }
 
     fn balance_error() -> serde_json::Value {
