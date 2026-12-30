@@ -59,19 +59,22 @@ class Design(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate use test"):
             media.clearances(scene)
 
-    def test_phone_delivery_budget(self):
-        self.assertEqual(media.film_rate(24 * 20), 9_000_000)
-        self.assertEqual(media.film_rate(24 * 180), 4_000_000)
-        for count in range(12, 4321):
-            self.assertLessEqual(media.film_rate(count) * count, 90_000_000 * 8 * 24)
-        # No large fixture files. Check the actual transport boundary.
-        with tempfile.TemporaryDirectory() as folder, patch.object(Path, "stat") as stat:
-            target = Path(folder) / "Film.mp4"
-            stat.return_value.st_size = 100_000_000
-            media.check_phone_file(target)
-            stat.return_value.st_size += 1
-            with self.assertRaisesRegex(ValueError, "phone download"):
-                media.check_phone_file(target)
+    def test_desktop_export_is_independent_of_phone_transport(self):
+        # Simulate both encodes without rendering thousands of frames. The
+        # longest cut must keep the same quality settings as the short one.
+        import json
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, RICHOS_RESOURCE_READER="/fixture"), \
+                patch.object(media.subprocess, "Popen") as start, patch.object(media.subprocess, "run") as probe:
+            start.return_value.wait.return_value = 0
+            probe.return_value.stderr = b""
+            for count in (480, 4320):
+                with (Path(folder) / "Film.mp4").open("wb") as film:
+                    film.truncate(200_000_000 if count == 4320 else 18_000_000)
+                probe.return_value.stdout = json.dumps({"streams": [dict(nb_read_frames=count,
+                    width=1280, height=720, codec_name="h264", avg_frame_rate="24/1")]})
+                self.assertEqual(media.frames(Path(folder), {"scene":{"objects":[]}}, count, lambda: None), "Film.mp4")
+                command = start.call_args.args[0]
+                self.assertEqual(command[command.index("-b:v") + 1], "9M")
 
     def test_timeline_and_conservative_visibility(self):
         start = {"eye":[0, 1, 4], "at":[0, 1, 0]}
