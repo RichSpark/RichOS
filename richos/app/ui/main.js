@@ -2325,6 +2325,7 @@ async function refreshNavigation() {
 
 function applyNavigationSnapshot(latest) {
   if (!latest || latest.sequence <= navTree.sequence) return;
+  const wasPaused = balancePaused();
   navTree = latest;
   if (navTree.active && (!activeThreadId || navTree.active.thread_id === activeThreadId) &&
       (!activeContext || navTree.active.binding_revision >= activeContext.binding_revision)) {
@@ -2335,6 +2336,10 @@ function applyNavigationSnapshot(latest) {
   paintEntityPickerCounts();
   if (mainView === "conversation") {
     window.RichChatList.paintBand(threadRow(activeThreadId));
+    if (wasPaused !== balancePaused()) {
+      renderWaitBand();
+      renderDrillChip();
+    }
     window.RichChatList.markVisible(timelineModel, threadRow(activeThreadId));
   }
 }
@@ -4225,11 +4230,15 @@ function renderWaitPace(band, copy) {
   pacePaintedId = copy.pace.id;
 }
 
+function balancePaused() {
+  return !!threadRow(activeThreadId)?.chat?.balance_pause;
+}
+
 function renderWaitBand() {
   if (deferWhilePressed(el("composer-zone"), renderWaitBand)) return;
   const pending = visiblePendingSend();
   const opening = mainView === "opening" && openingThread;
-  if ((!opening && mainView !== "conversation") || (!opening && !waitTurn && !pending)) {
+  if (!opening && (mainView !== "conversation" || balancePaused() || (!waitTurn && !pending))) {
     removeWaitBand();
     return;
   }
@@ -5339,6 +5348,7 @@ function renderQuotaWorkStatus() {
   const status = el("quota-work-status");
   if (deferWhilePressed(status, renderQuotaWorkStatus)) return;
   if (!status) return; // A pending read can finish after this document has been replaced.
+  if (balancePaused()) { status.hidden = true; return; }
   const checking = quotaChecks.get(activeThreadId);
   if (checking) {
     status.hidden = false;
@@ -5374,7 +5384,8 @@ function renderDrillChip() {
   const unknown = Math.max(0, workerCounts.livenessUnknown - observedUnknownHeld);
   const done = drillItems.filter((i) => i.state === "done").length;
   const parts = [];
-  if (active) parts.push(`${active} working`);
+  const paused = balancePaused();
+  if (active) parts.push(`${active} ${paused ? "paused" : "working"}`);
   if (heldAgents.length) parts.push(`${heldAgents.length} paused`);
   quotaWorking = active;
   renderQuotaWorkStatus();
@@ -5434,9 +5445,9 @@ function renderDrillChip() {
   if (forScreen) parts.push(counted(forScreen, "assignment", "assignments") + " waiting for the screen");
   if (forQuota) parts.push(counted(forQuota, "assignment", "assignments") + " waiting to continue");
   if (held) parts.push(counted(held, "assignment", "assignments") + " waiting to start");
-  if (starting) parts.push(counted(starting, "assignment", "assignments") + " starting");
+  if (starting) parts.push(counted(starting, "assignment", "assignments") + (paused ? " paused" : " starting"));
   if (awaiting) parts.push(`${awaiting} waiting for you`);
-  if (running) parts.push(counted(running, "assignment", "assignments") + " running");
+  if (running) parts.push(counted(running, "assignment", "assignments") + (paused ? " paused" : " running"));
   // Plain language for the state the design calls `not_found`. "1 unknown" reads like an
   // error code; this says what actually happened.
   if (unknown) parts.push(`${unknown} I can't see`);

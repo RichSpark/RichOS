@@ -2091,7 +2091,7 @@ impl Service {
             crate::util::now_millis(), |to| self.request_account_refresh(to))
             .unwrap_or(crate::claude_accounts::AfterLimit::NoRoom);
         if let Err(error) = self.publish() { eprintln!("[richos] quota snapshot: {error}"); }
-        if credits::is_api(&self.billing_account().id) {
+        if self.billing_account().id != account {
             crate::claude_accounts::AfterLimit::Continue
         } else { outcome }
     }
