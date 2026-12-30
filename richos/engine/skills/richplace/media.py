@@ -1,5 +1,4 @@
 """Offline rendering and viewing for ordinary Three.js project files."""
-from contextlib import nullcontext
 import json
 import math
 import os
@@ -118,52 +117,97 @@ def inspect(path, active):
     return int(probe(path, active)["streams"][0]["nb_frames"])
 
 
-def draw(scripts, assets, first, count, output, active):
+def trace_settings(trace, assets, count, still):
+    settings = dict(width=1920, height=1080, samples=32, warm=0, cell=.08,
+                    state={"sky":{"level":400, "zenith":[.68,.83,1], "horizon":[1,1,1], "ground":[.3,.3,.3]}})
+    require(isinstance(trace, dict) and trace.keys() <= settings.keys(), "unknown trace setting")
+    settings.update(trace)
+    for field in ("width", "height", "samples", "warm"):
+        require(type(settings[field]) is int, "expected integer " + field)
+    for field in ("width", "height"):
+        size = settings[field]
+        require(32 <= size <= 16384 and (still or size % 2 == 0), "check dimensions, use even sizes for film")
+    require(settings["samples"] > 0 and settings["warm"] >= 0, "check samples and warm-up")
+    require(isinstance(settings["state"], dict), "expected lighting state")
+    settings["frames"] = count
+    settings["textures"] = {n:v for n,v in assets.items() if Path(n).suffix.lower() in (".png", ".jpg", ".jpeg")}
+    return settings
+
+
+def encode(renderer, source, output, count, active):
+    still = output.suffix == ".png"
+    codec = (["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "image2"] if still else
+             [*HD_COLOR, "-c:v", "h264_videotoolbox", "-allow_sw", "1",
+              "-b:v", "18M", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4"])
+    encoder = subprocess.Popen([*FFMPEG, *source, "-i", "pipe:0", "-an", *codec, str(output)],
+                               stdin=renderer.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    renderer.stdout.close()
+    try:
+        finish(encoder, active)
+        while renderer.poll() is None:
+            active()
+            try:
+                renderer.wait(timeout=.5)
+            except subprocess.TimeoutExpired:
+                continue
+        require(renderer.returncode == 0, "incomplete render")
+        if not still:
+            require(inspect(output, active) == count, "incomplete clip")
+    finally:
+        stop(encoder)
+
+
+def draw(scripts, assets, first, count, output, active, *, trace=None):
     binary = os.environ.get("RICHOS_RESOURCE_READER")
     require(binary and os.path.isabs(binary), "installed RichPlace renderer unavailable")
     still = output.suffix == ".png"
+    require(still or output.suffix == ".mp4", "use PNG or MP4 output")
     count = 1 if still else count
     require(0 < count <= 180 * 24, "render a positive stretch within three minutes")
-    payload = json.dumps(dict(scripts=scripts, files=assets, first=first, frames=count)).encode()
+    settings = trace_settings(trace, assets, count, still) if trace is not None else None
+    payload = json.dumps(dict(scripts=scripts, files=assets, first=first, frames=count, trace=bool(settings))).encode()
     require(len(payload) <= 24 * 1024 * 1024, "oversized renderer input")
     active()
-    # Use a seekable input so Stop also works while a long clip is being encoded.
+    # Stop remains available during export, tracing and encoding. A caller publishes only the verified file.
     with (tempfile.TemporaryFile(dir=output.parent) as request,
           tempfile.TemporaryFile(dir=output.parent) as errors,
-          output.open("w+b") if still else nullcontext(subprocess.PIPE) as target):
+          tempfile.TemporaryDirectory(dir=output.parent) as scratch):
         request.write(payload)
         request.seek(0)
-        encoder = None
-        renderer = subprocess.Popen([binary, "--render-richplace"], stdin=request, stdout=target,
-                                    stderr=errors)
+        scene = Path(scratch)/"scene.bin"
+        renderer = None
         try:
+            if settings or still:
+                with (scene if settings else output).open("wb") as target:
+                    renderer = subprocess.Popen([binary, "--render-richplace"], stdin=request, stdout=target,
+                                                stderr=errors)
+                    finish(renderer, active)
+            if settings:
+                helper = Path(binary).with_name("richplace-render")
+                require(helper.is_file() and os.access(helper, os.X_OK), "installed path tracer unavailable")
+                with scene.open("rb") as file:
+                    require(file.read(4) == b"LOOK", "expected traceScene output")
+                config = Path(scratch)/"settings.json"
+                config.write_text(json.dumps(settings, allow_nan=False))
+                active()
+                renderer = subprocess.Popen([str(helper), str(scene), str(config)], stdin=subprocess.DEVNULL,
+                                            stdout=subprocess.PIPE, stderr=errors)
+                size = f"{settings['width']}x{settings['height']}"
+                encode(renderer, ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", size, "-r", "24"], output, count, active)
+            elif not still:
+                renderer = subprocess.Popen([binary, "--render-richplace"], stdin=request, stdout=subprocess.PIPE,
+                                            stderr=errors)
+                encode(renderer, ["-f", "image2pipe", "-framerate", "24", "-c:v", "png"], output, count, active)
             if still:
-                finish(renderer, active)
-                target.seek(0)
-                require(target.read(8) == b"\x89PNG\r\n\x1a\n", "unreadable picture")
-            else:
-                encoder = subprocess.Popen([*FFMPEG, "-f", "image2pipe", "-framerate", "24", "-c:v", "png",
-                                            "-i", "pipe:0", "-an", *HD_COLOR, "-c:v", "h264_videotoolbox", "-allow_sw", "1",
-                                            "-b:v", "18M", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                                            "-f", "mp4", str(output)], stdin=renderer.stdout,
-                                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-                renderer.stdout.close()
-                finish(encoder, active)
-                while renderer.poll() is None:
-                    active()
-                    try:
-                        renderer.wait(timeout=.5)
-                    except subprocess.TimeoutExpired:
-                        continue
-                require(renderer.returncode == 0 and inspect(output, active) == count, "incomplete clip")
+                with output.open("rb") as file:
+                    require(file.read(8) == b"\x89PNG\r\n\x1a\n", "unreadable picture")
         except ValueError as exc:
             errors.seek(0)
-            detail = errors.read().decode(errors="replace").strip()
-            if detail and renderer.poll() and "stopped" not in str(exc):
+            detail = errors.read(4096).decode(errors="replace").strip()
+            if detail and renderer and renderer.poll() and "stopped" not in str(exc):
                 raise ValueError(detail) from exc
             raise
         finally:
-            stop(encoder)
             stop(renderer)
 
 

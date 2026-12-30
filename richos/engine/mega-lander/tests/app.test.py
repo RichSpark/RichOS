@@ -170,6 +170,9 @@ class DesktopWork(unittest.TestCase):
         note = "Keep the bench. Move it under the window."
         root = Path(project(starter=True)[0]["text"])
         self.assertIn("function studio", (root/"studio.js").read_text())
+        self.assertIn("function traceScene", (root/"trace.js").read_text())
+        with self.assertRaisesRegex(ValueError, "trace needs"):
+            project(trace={}, join=["x.mp4"], output="x.mp4")
         (root/"studio.js").write_text("// personal changes")
         (root/"notes.md").write_text(note)
         project(starter=True)
@@ -188,14 +191,19 @@ class DesktopWork(unittest.TestCase):
             self.assertEqual((root/"notes.md").read_text(), note)
             with self.assertRaisesRegex(ValueError, "new assignment"):
                 project("revision", continue_from="fixture-task")
-        def draw(scripts, assets, first, frames, output, active):
-            output.write_bytes(b"full picture")
+        def draw(scripts, assets, first, frames, output, active, *, trace=None):
+            if trace is not None:
+                output.write_bytes(str(trace["samples"]).encode())
+            else:
+                output.write_bytes(b"full picture")
         with patch.object(self.app.MEDIA, "draw", side_effect=draw), \
                 patch.object(self.app.MEDIA, "project_pixels", return_value=b"preview") as pixels:
             blocks = project(scripts=["studio.js"], output="detail.png")
             self.assertTrue(pixels.call_args.kwargs["preview"])
             self.assertEqual(blocks[-1]["data"], "cHJldmlldw==")
             self.assertEqual((root/"detail.png").read_bytes(), b"full picture")
+            project(scripts=["trace.js"], trace={"samples":7}, output="traced.png")
+            self.assertEqual((root/"traced.png").read_bytes(), b"7")
             pixels.side_effect = ValueError("unreadable picture")
             with self.assertRaisesRegex(ValueError, "unreadable picture"):
                 project(scripts=["studio.js"], output="second.png")

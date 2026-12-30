@@ -30,6 +30,29 @@ For a film use an MP4 `output` and supply `frames`, the number of frames to draw
 
 The renderer writes silent 24 fps video in Rec. 709. For a straight assembly, `join` takes project MP4 names in edit order and `output` takes a fresh MP4 name. Keep dimensions and encoding consistent. This copies video only. The three-minute technical ceiling applies to the assembled export. Reopen and inspect the exact files Rich or Stu will attach with `richos_files.attach_file`.
 
+## Path tracing
+
+Use the bundled Metal renderer for physically lit scenes. No compiler, downloads or custom binaries are needed. Keep the same geometry and camera choreography across previs and finishing. Choose the frame size and quality for the detail that has to survive the export. Check a demanding frame before committing the shot.
+
+Include `trace.js` from `starter`. In the shot script return a scene buffer instead of a canvas. For example, given a Three.js scene named `world`, a mesh named `panel` and a camera function `viewAt`:
+
+```js
+function frame(first, frames) {
+  return traceScene({world, first, frames, pose(t) {
+    panel.rotation.y = angleAt(t);
+    const {eye, target, fov} = viewAt(t);
+    return {eye, target, fov};
+  }});
+}
+```
+
+Draw with `{"scripts":["trace.js","geometry.js","shot.js"],"trace":{"width":1280,"height":720,"samples":16},"output":"light.png"}`. For a shot use MP4 and the selected frame range. Use `pose(t)` to set absolute transforms for fractional scene frames including shutter samples. Specify vertical FOV in degrees, focus distance or point and aperture radius in metres. The default shutter spans half a frame with two motion samples for animation. Set `sub` to change motion samples, no higher than `trace.samples`. Use `warm` in trace settings to settle temporal filtering on the first pose.
+
+- Use one material per mesh. Split material groups and instances first. Mark helpers with `userData.lookSkip=true` on each excluded mesh. Keep topology, visibility and materials fixed per shot. Rigid motion, skinning and morphs export automatically. Mark other animated vertices with `mesh.userData.deform=true`. For dense point caches render in sections with handles and inspect continuity.
+- Set `material.userData.look` on standard materials. Supported kinds include paint, planks, wood, weave, rug, stone, steel, sheer, glass, skin, hair, knit, rib and texture. Use metre UVs for fabric with `pitch` in metres. For mapped surfaces specify e.g. `{kind:"texture",texture:"linen.png",scale:1}` with normalized UVs and include the image in `assets`. Texture RGB multiplies linear base colour. Atlas large collections if they exceed the 31 texture bindings.
+- Use `trace.state` to replace default sky lighting. For a window add `portals:[{p,u,v}]` to traceScene. Give a corner and two full edge vectors whose cross product faces outdoors. Model the actual openings. Sky uses linear RGB arrays for zenith, horizon and ground multiplied by level. Optional sun uses elevation and azimuth in degrees from +Z toward +X, lux, kelvin and angular softness.
+- Place practicals on fixed scene nodes with e.g. `node.userData.lamp={id:"task",lm:600,radius:.03,kelvin:2900}`. For an emitting rectangle use `rect:[width,height]` and nits. Set dimmers and exposure in `trace.state`, e.g. `{"lamps":{"task":1},"picture":{"ev100":6,"whiteKelvin":3600}}`. Use `fade:{from,until,to}` for a transition to a second lighting state in clip-local frames. Match light positions and sun direction across the fade. Inspect shadows on both sides of any moving occluder.
+
 ## Generating and editing images
 
 Use a separate `place_draw` call for image generation. Set `generate` to the visual brief and `output` to a fresh PNG name. Add `references` with the project PNG or JPEG names for an edit. Use `transparent: true` for cutouts. For this generation request, OpenAI receives the brief and selected images through the connected Codex account. When permission covers only descriptions and generated references, exclude source files and their crops, tracings or identifiable derivatives. This permission is separate from the team's use of its model provider. Use authorized material, crop out irrelevant details first and omit names and locations. Never send the whole project or ask for a key.

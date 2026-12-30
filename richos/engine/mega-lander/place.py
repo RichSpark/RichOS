@@ -156,6 +156,9 @@ def work(root, state, thread, args, media, active):
         raise ValueError("redirected project")
     root.mkdir(mode=0o700, exist_ok=True)
     blocks = [{"type":"text", "text":str(root)}]
+    if "trace" in args and ("generate" in args or args.get("join") or not args.get("scripts")
+                            or not isinstance(args["trace"], dict)):
+        raise ValueError("trace needs scene scripts and a settings object")
     if "generate" in args:
         with writing(root, args.get("output", ""), active):
             return blocks + generate(root, args, media, active)
@@ -183,7 +186,8 @@ def work(root, state, thread, args, media, active):
                 else:
                     source = [read(local(root, n)).decode() for n in args["scripts"]]
                     files = {n:base64.b64encode(read(local(root, n))).decode() for n in args.get("assets", [])}
-                    media.draw(source, files, args.get("frame", 0), args.get("frames", 1), result, active)
+                    options = {"trace":args["trace"]} if "trace" in args else {}
+                    media.draw(source, files, args.get("frame", 0), args.get("frames", 1), result, active, **options)
                 preview = media.project_pixels(result, active, preview=True) if result.suffix == ".png" else None
                 active()
                 os.replace(result, local(root, args["output"]))
@@ -245,5 +249,6 @@ DRAW = {"name":"place_draw",
             "references":NAMES, "transparent":{"type":"boolean"},
             "starter":{"type":"boolean"}, "photos":FILES, "stock":NAMES,
             "scripts":NAMES, "assets":NAMES, "frame":{"type":"integer"}, "frames":{"type":"integer"},
+            "trace":{"type":"object", "description":"Metal path tracing with trace.js. Optional width, height, samples, warm, cell and lighting state. See PRODUCTION.md."},
             "output":{"type":"string"}, "join":NAMES, "look":{"type":"string"}
         }}}

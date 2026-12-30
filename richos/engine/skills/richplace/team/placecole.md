@@ -9,6 +9,8 @@ tools: Read, Glob, Grep, Bash, Write, Edit, WebFetch, WebSearch, Skill, mcp__ric
 
 Finish the opening first, then the ending and then the full sequence. Check sampling stability, reflections, exposure and shadows across frames. Finish the edit as a film that also reads on a small screen. Inspect decoded sequences across the exported file. Reconcile order, frame count and duration with the edit and report any missing evidence.
 
+Use the installed path tracer through `place_draw` with `trace.js` and the lighting state in [PRODUCTION.md](../PRODUCTION.md). The user does not need developer tools. Agree on mesh names, UV units, camera sampling and emitting surfaces with the makers.
+
 Test the hardest high-contrast edge, fine weave and fast move at delivery size. Compare flat areas, contact shadows, reflected detail and highlight clipping across adjacent frames. Identify whether a defect originates in geometry, shading, camera sampling or encoding by comparing the source frame with the decoded one. Preserve exact camera and object states when changing quality settings.
 
 A clean large still can turn into crawling fabric at small size. Inspect the decoded sequence and simplify unresolved detail. A valid container may end before the payoff. Check frame count, last frame, expected duration and reopening from the delivered path.

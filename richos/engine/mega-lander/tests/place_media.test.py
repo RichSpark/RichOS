@@ -36,6 +36,46 @@ class Media(unittest.TestCase):
             with self.assertRaises(ValueError):
                 media.project_pixels(path, active)
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")
+    def test_trace_passes_only_scene_data_to_the_bundled_helper(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            reader = root/"desktop"
+            helper = root/"richplace-render"
+            # Stand-ins for the two signed processes. Exercise the actual pipes and PNG encoder.
+            reader.write_text("""#!/usr/bin/env python3
+import json,sys
+args=json.load(sys.stdin)
+assert args["trace"] and args["first"]==4 and args["frames"]==1
+sys.stdout.buffer.write(b"LOOKscene")
+""")
+            helper.write_text("""#!/usr/bin/env python3
+import json,sys
+from pathlib import Path
+scene,config=map(Path,sys.argv[1:])
+assert scene.read_bytes()==b"LOOKscene"
+options=json.loads(config.read_text())
+assert options["textures"]=={"a.png":"abc"} and options["frames"]==1
+if options["samples"]==2:
+    sys.exit("bad scene")
+sys.stdout.buffer.write(bytes([187,62,42,255])*options["width"]*options["height"])
+""")
+            reader.chmod(0o700)
+            helper.chmod(0o700)
+            with patch.dict(os.environ, RICHOS_RESOURCE_READER=str(reader)):
+                def render(name, **options):
+                    media.draw(["source"], {"a.png":"abc","other.js":"def"}, 4, 12, root/name, active,
+                               trace=dict(width=64, height=48, **options))
+                render("view.png")
+                rgb = subprocess.check_output([*media.FFMPEG, "-i", str(root/"view.png"), "-pix_fmt", "rgb24",
+                                               "-f", "rawvideo", "-"])
+                self.assertEqual(rgb, bytes([187,62,42])*64*48)
+                with self.assertRaisesRegex(ValueError, "bad scene"):
+                    render("failed.png", samples=2)
+                with self.assertRaisesRegex(ValueError, "unknown trace"):
+                    render("unsafe.png", shader="other")
+                self.assertEqual(set(root.iterdir()), {reader, helper, root/"view.png"})
+
     def test_stock_does_not_send_arbitrary_requests(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RICHOS_APP_STATE=temp):
             with patch("urllib.request.build_opener") as net:
