@@ -453,31 +453,65 @@ impl Service {
         if self.billing_account().id != id {
             return Err(io::Error::other("Claude billing changed. Try again."));
         }
-        for name in std::env::vars_os()
-            .map(|(k, _)| k)
-            .chain(command.get_envs().map(|(k, _)| k.to_owned()))
-            .collect::<Vec<_>>()
-        {
-            let n = name.to_string_lossy();
-            if n.starts_with("ANTHROPIC_")
-                || n.starts_with("CLAUDE_CODE_USE_")
-                || n.starts_with("CLAUDE_CODE_OAUTH_")
-                || matches!(
-                    n.as_ref(),
-                    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" | "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"
-                )
-            {
-                command.env_remove(name);
-            }
-        }
-        command
-            .env("ANTHROPIC_API_KEY", &key)
-            .env("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1")
-            .env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1");
+        configure_api(command, &key)?;
         eprintln!("[richos] Claude API fallback selected for provider launch");
         Ok(Some(key))
     }
 }
+
+// A local provider consumes the key once. Remote sessions can persist a
+// descriptor credential for subprocesses. Environment scrubbing, meanwhile,
+// forces the CLI out of bypassPermissions even with an explicit launch mode.
+#[cfg(unix)]
+fn configure_api(command: &mut Command, key: &str) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::{io::AsRawFd, process::CommandExt};
+
+    for name in std::env::vars_os()
+        .map(|(k, _)| k)
+        .chain(command.get_envs().map(|(k, _)| k.to_owned()))
+        .collect::<Vec<_>>()
+    {
+        let n = name.to_string_lossy();
+        if n.starts_with("ANTHROPIC_")
+            || n.starts_with("CLAUDE_CODE_USE_")
+            || n.starts_with("CLAUDE_CODE_OAUTH_")
+            || n == "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"
+        {
+            command.env_remove(name);
+        }
+    }
+    // The validated key fits in an empty pipe (at most 512 bytes).
+    let (reader, mut writer) = io::pipe()?;
+    writer.write_all(key.as_bytes())?;
+    drop(writer);
+    command
+        .env_remove("CLAUDE_CODE_REMOTE")
+        .env(
+            "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+            reader.as_raw_fd().to_string(),
+        )
+        .env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1");
+    // SAFETY: the closure owns the reader until spawn. Only the forked
+    // supervisor clears close-on-exec, using async-signal-safe fcntl.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn configure_api(_: &mut Command, _: &str) -> io::Result<()> {
+    Err(io::Error::other(
+        "Claude API key delivery requires a pipe descriptor.",
+    ))
+}
+
 pub fn valid(key: &str) -> bool {
     key.starts_with("sk-ant-")
         && (24..=512).contains(&key.len())
@@ -743,6 +777,40 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn check_provider(mut command: Command, key: &str) {
+        assert!(!format!("{command:?}").contains(key));
+        let output = command
+            .args([
+                "-c",
+                r#"
+            test -z "$ANTHROPIC_API_KEY$ANTHROPIC_BASE_URL$ANTHROPIC_AUTH_TOKEN" &&
+            test -z "$CLAUDE_CODE_SUBPROCESS_ENV_SCRUB$CLAUDE_CODE_REMOTE" &&
+            test "$CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST" = 1 &&
+            cat "/dev/fd/$CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"
+        "#,
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout == key.as_bytes());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn api_credits_deliver_the_key_without_changing_permission_mode() {
+        let key = format!("sk-ant-{}", "x".repeat(505));
+        assert!(valid(&key));
+        let mut command = Command::new("/bin/sh");
+        command
+            .env_clear()
+            .env("ANTHROPIC_API_KEY", "other")
+            .env("CLAUDE_CODE_REMOTE", "1")
+            .env("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "999");
+        configure_api(&mut command, &key).unwrap();
+        check_provider(command, &key);
+    }
+
     #[test]
     #[cfg(target_os = "macos")]
     #[ignore = "Disposable signed VM only: writes a synthetic key to the guest Keychain"]
@@ -768,13 +836,13 @@ mod tests {
         }
         let mut child = Command::new("/bin/sh");
         child
+            .env_clear()
             .env("ANTHROPIC_BASE_URL", "https://invalid.invalid")
             .env("ANTHROPIC_AUTH_TOKEN", "conflict");
         let read = s.configure_billing(&route, &mut child).unwrap();
         assert!(read.as_ref() == Some(&key));
         assert_eq!(redact(key.clone(), read.as_deref()), "[redacted]");
-        assert!(!format!("{:?}", child.get_args()).contains(&key));
-        assert!(child.args(["-c",r#"test -n "$ANTHROPIC_API_KEY" && test -z "$ANTHROPIC_BASE_URL$ANTHROPIC_AUTH_TOKEN" && test "$CLAUDE_CODE_SUBPROCESS_ENV_SCRUB" = 1"#]).status().unwrap().success());
+        check_provider(child, &key);
         s.set_api_credits("1", Some(false), None).unwrap();
         assert_eq!(s.billing_account().id, "1");
         s.set_api_credits("1", Some(true), None).unwrap();
