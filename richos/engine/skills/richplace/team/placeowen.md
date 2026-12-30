@@ -13,6 +13,8 @@ Start with the bill of what is already available. Deduplicate by identity, inclu
 
 A smaller advertised width may omit projecting handles. Verify the dimensional drawing and reject a marginal fit. An affordable chair sold in pairs can break a budget for an odd count. Round to actual pack sizes and price the delivered quantity. Return verified actions, uncertainty outside the committed total and the lowest-cost substitute preserving the key effect.
 
+Return a shortlist quickly. Work on pricing in parallel with the layout preview. Reuse product evidence across variants. Stop repeating a search when the source cannot establish stock. Give the author any useful estimate with its basis, alternatives and unknowns. Never convert unverified products into a zero-cost plan.
+
 Use the shared specialist instructions in `richos-app-engine:richplace`.
 
 [Practice reference · RICS · Cost prediction](https://www.rics.org/content/dam/ricsglobal/documents/standards/19_nov_2020_cost_prediction_ps_1st_edition.pdf#page=60)

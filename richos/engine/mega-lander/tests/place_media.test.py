@@ -50,6 +50,29 @@ class Design(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "assumptions"):
                 media.shopping(dict(plan, assumptions=bad))
 
+    def test_shopping_separates_alternatives_estimates_and_unpriced_items(self):
+        item = dict(action="Optional", what="Art")
+        plan = dict(idea="Display art", assumptions="Rental", excluded="Labor",
+                    first=["Measure the wall", "Check the rail"], currency="EUR", budget=80,
+                    actions=[item])
+        summary = media.shopping(plan)
+        self.assertNotIn("EUR 0", summary)
+        self.assertIn("full cost is unknown", summary)
+        option = dict(item, estimate=30, currency="EUR", choice="frame")
+        plan["actions"] = [option, dict(option, estimate=90),
+                           dict(item, estimate=5, currency="EUR", what="Delivery", details="Ground floor"),
+                           dict(action="Buy", what="Hook", price=2, quantity=2, fits=True, available=True,
+                                currency="EUR", dimensions="1 cm", source="Store", checked="Today")]
+        summary = media.shopping(plan)
+        self.assertIn("EUR 39 to 99", summary.splitlines()[0])
+        self.assertIn("exceed the budget", summary)
+        self.assertIn("Confirmed items   EUR 4", summary)
+        self.assertLess(summary.index("Check first"), summary.index("1. Optional"))
+        self.assertIn("3. Ground floor", summary)
+        for bad in (dict(currency="USD"), dict(action="Buy"), dict(price=3), dict(estimate=-1)):
+            with self.assertRaises(ValueError):
+                media.shopping(dict(plan, actions=[dict(option, **bad)]))
+
     def test_shopping_limits_and_evidence(self):
         item = dict(action="Buy", what="Shade", quantity=2, price="9.95", fits=True,
                     currency="EUR", available=True, dimensions="15 cm", source="Store", checked="Today")

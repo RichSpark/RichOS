@@ -47,7 +47,8 @@ def shopping(plan):
     currency = words(plan, "currency", 3)
     require(re.fullmatch("[A-Z]{3}", currency), "give the currency")
     limit = money(plan["budget"]) if plan.get("budget") is not None else None
-    lines = [narrative(plan, "idea"), "", narrative(plan, "assumptions"), ""]
+    lines, details, options = [], [], {}
+    unpriced = False
     rows = plan.get("actions")
     require(isinstance(rows, list) and 1 <= len(rows) <= 200, "need prioritized actions")
     total = Decimal(0)
@@ -55,6 +56,17 @@ def shopping(plan):
         kind = words(row, "action")
         require(kind in ("Keep", "Move", "Change", "Buy", "Optional"), "invalid action")
         line = f"{index}. {kind}  {narrative(row, 'what')}"
+        if "estimate" in row or "choice" in row:
+            require(kind == "Optional" and "estimate" in row and "price" not in row
+                    and row.get("currency") == currency, "give estimates separately in the plan currency")
+            estimate = money(row["estimate"])
+            group = words(row, "choice") if "choice" in row else index
+            options.setdefault(group, []).append(estimate)
+            line += f" · estimated {currency} {estimate}"
+            if "choice" in row:
+                line += f" · choose one for {group}"
+        elif kind == "Optional":
+            unpriced = True
         if kind == "Buy" or "price" in row:
             require(kind != "Optional", "keep uncertain options outside the total")
             quantity = row.get("quantity")
@@ -65,10 +77,35 @@ def shopping(plan):
             total += quantity * price
             line += (f"\n   {quantity} × {currency} {price} each · {words(row, 'dimensions')}"
                      f"\n   {words(row, 'source')} · available when checked {words(row, 'checked')}")
+        if "details" in row:
+            details.append(f"{index}. {narrative(row, 'details')}")
         lines.append(line)
     require(limit is None or total <= limit, "recommendation exceeds the furnishing budget")
-    lines += ["", f"Included total   {currency} {total}", "Excluded   " + narrative(plan, "excluded"),
-              "", "Check measurements and prices before ordering. This is a design proposal."]
+    summary = []
+    if options:
+        low = total + sum(min(group) for group in options.values())
+        high = total + sum(max(group) for group in options.values())
+        amount = str(low) if low == high else f"{low} to {high}"
+        summary.append(f"With priced options, estimated   {currency} {amount}")
+        if limit is not None and high > limit:
+            summary.append("Some options exceed the budget." if low <= limit else
+                           "The estimated combination exceeds the budget.")
+    if total or not (options or unpriced):
+        summary.append(f"Confirmed items   {currency} {total}")
+    else:
+        summary.append("No purchases confirmed.")
+    if unpriced:
+        summary.append("Unpriced options are extra. The full cost is unknown.")
+    if limit is not None:
+        summary.append(f"Budget   {currency} {limit}")
+    if "first" in plan:
+        summary.extend(["", "Check first", narrative(plan, "first")])
+    lines = summary + ["", narrative(plan, "idea"), ""] + lines
+    lines.extend(["", "Assumptions", narrative(plan, "assumptions"), "",
+                  "Excluded", narrative(plan, "excluded")])
+    if details:
+        lines.extend(["", "Details by item", *details])
+    lines.extend(["", "Check measurements and prices before ordering. This is a design proposal."])
     return "\n".join(lines) + "\n"
 
 
