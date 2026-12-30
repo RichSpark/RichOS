@@ -4809,6 +4809,9 @@ impl NativeTurnScope {
             let status=crate::status_tools::StatusToolScope {version:1,state_root:state_root.clone(),
                 entity_id:binding.entity_id().to_string(),thread_id:binding.thread_id().to_string()};
             crate::status_tools::write_scope(status_path,&status).map_err(CognitionError::Io)?;
+            if agent.as_ref().is_some_and(|message| message.from == "stu") {
+                records.push_str(&crate::status_tools::stu_stop_context(&status));
+            }
             let waiting_notice = agent.as_ref().filter(|message| message.from == "ecs-waiting");
             crate::session_tools::bind_with_assignments(status_path,&status,&self.session_id,"rich",
                 user_instruction.clone(),self.assignments_scope.as_deref(), waiting_notice)
@@ -6863,6 +6866,20 @@ while True:
         let mut again=start("again-scope.json");
         let first=turn(&mut again,"new-session-first",crate::ledger::Source::Internal);
         assert!(full(&first),"a new session's first input lacks the full blocks: {first}");
+
+        // An unscoped report can arrive after Stop. Keep Stu's message intact
+        // and put the authoritative stop alongside it on the same input.
+        again.status_scope = Some(root.join("status.json"));
+        let job = crate::assignment::register(&questions, &crate::assignment::Registration {
+            entity_id: "depot".into(), thread_id: "thread-given".into(), obligation_id: "job-one".into(),
+            instruction_ledger_ref: "ledger:thread-given:original".into(), instruction_sha256: "a".repeat(64),
+            title: "Make a drawing".into(), repositories: vec![], needs_screen: false,
+        }).unwrap();
+        crate::assignment::record_user_stop(&questions, "depot", "thread-given", &job.id).unwrap();
+        let report = r#"{"from":"stu","text":"Work has started"}"#;
+        assert!(!turn(&mut again, report, crate::ledger::Source::Text).contains("user_stops"));
+        let received = turn(&mut again, report, crate::ledger::Source::Agent);
+        assert!(received.contains("user_stops") && received.contains(&job.id), "{received}");
     }
 
 

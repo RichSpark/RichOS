@@ -202,6 +202,33 @@ fn section(rows: &[(&Assignment, Option<AssignmentState>)]) -> (Vec<Value>, usiz
     (rows.iter().take(MAX_ROWS).map(|&(item, state)| row(item, state)).collect(), rows.len().saturating_sub(MAX_ROWS))
 }
 
+/// Stu can send progress written before a Stop reaches him. An ordinary peer
+/// message has no assignment ID, so keep the message and identify only the
+/// jobs the user stopped in this conversation. A provider interruption alone
+/// is not a user Stop.
+pub(crate) fn stu_stop_context(scope: &StatusToolScope) -> String {
+    let scan = assignment::scan_all(&scope.state_root, &scope.entity_id, &scope.thread_id);
+    let Ok(mut scan) = scan else {
+        return "\nUser Stop records unavailable. Verify status before relaying progress.\n".into();
+    };
+    let first_stop = scan.rows.iter().filter_map(|job| job.user_stop_requested_at_ms).min();
+    if first_stop.is_none() && scan.unreadable.is_empty() {
+        return String::new();
+    }
+    // Include subsequent assignments even if a new request uses the same title.
+    // Registration and Stop can share the same millisecond.
+    scan.rows.retain(|job| job.user_stop_requested_at_ms.is_some()
+        || first_stop.is_some_and(|at| job.registered_at_ms >= at));
+    scan.rows.sort_by_key(|job| std::cmp::Reverse(job.user_stop_requested_at_ms.unwrap_or(job.registered_at_ms)));
+    let jobs: Vec<_> = scan.rows.iter().take(MAX_ROWS).map(|job| json!({
+        "assignment_id": job.id, "obligation_id": job.obligation_id, "title": job.title,
+        "registered_at_ms": job.registered_at_ms, "stopped_at_ms": job.user_stop_requested_at_ms
+    })).collect();
+    let facts = json!({"user_stops_and_subsequent_assignments": jobs, "unreadable": scan.unreadable.len(),
+        "omitted": scan.rows.len().saturating_sub(MAX_ROWS)});
+    format!("\nA user Stop overrides progress and delivery for that assignment ID only. A null stopped_at_ms means no user Stop for that assignment. Honor a later request, even for the same task. Check background_work if the report is ambiguous.\n{facts}\n")
+}
+
 /// The answer, shared by the protocol adapter and the tests.
 pub fn call(
     scope_path: &Path,
@@ -918,6 +945,31 @@ mod tests {
         assert!(call(&scope,&UnknownScreen,crate::system_resources::TOOL,json!({"state_root":"elsewhere"})).is_err());
         std::fs::remove_file(&scope).unwrap();
         assert!(call(&scope,&UnknownScreen,crate::system_resources::TOOL,json!({})).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stu_stop_context_follows_the_durable_stop_and_keeps_other_jobs_separate() {
+        let (root, path) = fixture();
+        let scope = read_scope(&path).unwrap();
+        let stopped = register(&root, "thread-one", "First job");
+        let active = register(&root, "thread-one", "Other job");
+        let other = register(&root, "thread-two", "Elsewhere");
+        assignment::record_user_stop(&scope.state_root, "depot", "thread-two", &other).unwrap();
+        assert!(stu_stop_context(&scope).is_empty());
+        let row = assignment::record_user_stop(&scope.state_root, "depot", "thread-one", &stopped).unwrap();
+        let again = register(&root, "thread-one", "First job");
+        let context = stu_stop_context(&scope);
+        let facts: Value = serde_json::from_str(context.lines().last().unwrap()).unwrap();
+        let jobs = facts["user_stops_and_subsequent_assignments"].as_array().unwrap();
+        let job = |id: &str| jobs.iter().find(|entry| entry["assignment_id"] == id).unwrap();
+        assert_eq!(job(&stopped)["stopped_at_ms"], row.user_stop_requested_at_ms.unwrap());
+        assert_eq!(job(&stopped)["obligation_id"], row.obligation_id);
+        assert_eq!(job(&again)["title"], job(&stopped)["title"]);
+        assert!(job(&again)["stopped_at_ms"].is_null());
+        assert!(!context.contains(&other));
+        assert!(jobs.iter().filter(|item| !item["stopped_at_ms"].is_null()).all(|item| item["assignment_id"] == stopped));
+        assert!(assignment::read(&scope.state_root, "depot", "thread-one", &active).unwrap().accepts_input());
         std::fs::remove_dir_all(root).unwrap();
     }
 
