@@ -201,12 +201,14 @@ class JobWalk(card.CardWalk):
 
     def closed_browser(self):
         """Chrome closed and set to go on where it left off; the titles that must come back and stay."""
-        policy = ('<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>RestoreOnStartup</key><integer>1</integer></dict></plist>')
-        guest(self.vm, 'sudo mkdir -p "/Library/Managed Preferences" && echo %s | sudo tee "/Library/Managed Preferences/com.google.Chrome.plist" >/dev/null && sudo killall cfprefsd'
-              % shlex.quote(policy), 60)
-        self.page('letter.html')
+        quit_it = "osascript -e 'tell application \"Google Chrome\" to quit'"
+        fresh = '{"distribution":{"skip_first_run_ui":true},"session":{"restore_on_startup":1}}'  # read when a profile is made
+        guest(self.vm, quit_it + '; sleep 4; rm -rf "$HOME/Library/Application Support/Google/Chrome" && sudo mkdir -p /Library/Google && '
+                       'echo %s | sudo tee "/Library/Google/Google Chrome Initial Preferences" >/dev/null' % shlex.quote(fresh), 60)
+        for name in ('salary.html', 'letter.html'):
+            self.page(name, '--no-first-run --no-default-browser-check --disable-sync --use-mock-keychain')
         mine = [t for t in self.windows('Google Chrome') if any(o in t for o in PERSONS)]
-        guest(self.vm, "osascript -e 'tell application \"Google Chrome\" to quit'", 60)
+        guest(self.vm, quit_it, 60)
         time.sleep(4)
         return mine
 
@@ -392,6 +394,7 @@ class JobWalk(card.CardWalk):
                 row['document'] = ''
             wrong.append(chart_problem(row['document']) if step != 'lookup' else None)
         if step in ('private-closed', 'restored'):
+            wrong += [] if mine else ['Chrome had nothing to bring back']
             wrong += ['the person had open and it is gone: ' + t for t in mine if t not in row['chrome']]
             row['came_back'] = mine
         if step in ('lookup', 'measure', 'private', 'private-closed', 'restored'):
