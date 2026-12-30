@@ -170,7 +170,8 @@ def main():
             child=subprocess.Popen(boot,start_new_session=True,
                                    env={**env,proc_tree.SCOPE_ENV:env[proc_tree.SCOPE_ENV]+':'+active_scope})
             tracker.refresh(tags=True)
-            rc=child.wait(timeout=480)
+            # Leave the full boot allowance in place around a human-approved supplier.
+            rc=child.wait(timeout=480 + (600 if a.api_only not in (None,'probe') else 0))
             result['boot_seconds']=time.monotonic()-began
             if rc:return rc
             if a.previous_bundle:

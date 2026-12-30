@@ -29,6 +29,7 @@ class Provision(unittest.TestCase):
         api.provision(vm, root + 'home', root + 'RichOS.app', '/approved/test-supplier')
         setup, supplier, install = run.call_args_list
         self.assertEqual(supplier.kwargs['stdout'], subprocess.PIPE)
+        self.assertEqual(supplier.kwargs['timeout'], 600)
         self.assertEqual(fake, install.kwargs['input'])
         for stream in ('stdout', 'stderr'):
             self.assertEqual(install.kwargs[stream], subprocess.DEVNULL)

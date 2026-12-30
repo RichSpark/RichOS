@@ -37,9 +37,10 @@ def provision(vm, home, app, source):
     if source == 'probe':
         key = b'sk-ant-' + b'invalid-walk-probe-' + uuid.uuid4().hex.encode()
     elif Path(source).is_absolute():
+        print('Requesting the guest API connection now. Check for a macOS consent prompt.', flush=True)
         key = subprocess.run([source], check=True, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             timeout=120).stdout.rstrip(b'\r\n')
+                             timeout=600).stdout.rstrip(b'\r\n')
     else:
         raise SystemExit('Unknown API supplier')
     if not re.fullmatch(rb'sk-ant-[a-zA-Z0-9_-]{17,505}', key):
