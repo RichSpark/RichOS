@@ -50,6 +50,19 @@ class Design(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "assumptions"):
                 media.shopping(dict(plan, assumptions=bad))
 
+    def test_large_brief_checks_the_final_action_and_the_end_of_a_long_route(self):
+        plan = dict(idea="Reuse the furnishings.", assumptions="Clear route", excluded="Work outside",
+                    actions=[dict(action="Keep", what=f"Seat {i}") for i in range(201)])
+        self.assertIn("201. Keep  Seat 200", media.shopping(plan))
+        wall = dict(id="panel", shape="box", position=[40,1,0], size=[.1,2,4])
+        tests = [dict(task=str(i), path=[[0,1,0]], size=[1,1,1]) for i in range(121)]
+        tests[-1]["path"] = [[i,1,0] for i in range(41)]
+        scene = dict(objects=[wall], tests=tests)
+        self.assertEqual(media.clearances(scene)[-1]["conflicts"], ["panel"])
+        tests.append(tests[0])
+        with self.assertRaisesRegex(ValueError, "duplicate use test"):
+            media.clearances(scene)
+
     def test_concept_needs_no_commerce_or_currency(self):
         plan = dict(idea="Open a view to the garden.", assumptions="Keep the existing furniture.",
                     excluded="Fixed work", actions=[dict(action="Move", what="Turn the bench.")])

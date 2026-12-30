@@ -92,8 +92,6 @@ def begin(app, root, obligation, args, old):
         raise ValueError("the brief has changed. Inspect before revising.")
     job = dict(spec, revision=1)
     if old:
-        if size != old["size"]:
-            raise ValueError("revise within the current project size")
         job.update(revision=old["revision"] + 1,
                    checked=old.get("checked"), previous=old.get("candidate", old.get("previous")))
     checkpoint(app, root, obligation, job)

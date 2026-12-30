@@ -48,7 +48,7 @@ def shopping(plan):
     lines, details, options = [], [], {}
     unpriced = False
     rows = plan.get("actions")
-    require(isinstance(rows, list) and 1 <= len(rows) <= 200, "need prioritized actions")
+    require(isinstance(rows, list) and rows, "need prioritized actions")
     priced = any(row.get("action") == "Buy" or "price" in row or "estimate" in row for row in rows)
     if priced or limit is not None:
         currency = words(plan, "currency", 3)
@@ -160,12 +160,14 @@ def clearances(scene):
     objects = {o["id"]: o for o in scene["objects"]
                if o.get("state") != "before" and o["shape"] != "light"}
     trials = scene.get("tests", [])
-    require(isinstance(trials, list) and len(trials) <= 120, "invalid number of use tests")
+    require(isinstance(trials, list), "expected use tests")
+    tasks = set()
     bounds = {name: extent(o) for name, o in objects.items()}
     results = []
     for trial in trials:
         task = words(trial, "task", 160)
-        require(all(row["task"] != task for row in results), "duplicate use test")
+        require(task not in tasks, "duplicate use test")
+        tasks.add(task)
         # Fit the actual proposed item, including its installed position. A
         # hand-drawn envelope elsewhere cannot stand in for this measurement.
         item = trial.get("item")
@@ -176,7 +178,7 @@ def clearances(scene):
             trial = dict(trial, size=[2 * r for r in bounds[item]], moving=[item],
                          path=[objects[item]["position"], *trial.get("path", [])])
         path = trial["path"]
-        require(1 <= len(path) <= 32, "give an occupied position or a short route")
+        require(isinstance(path, list) and path, "give an occupied position or a route")
         for point in path:
             vector(point)
         vector(trial["size"], .0001)
@@ -186,12 +188,13 @@ def clearances(scene):
         margin = trial.get("uncertainty", 0)
         require(number(margin, 0, 100), "invalid measurement range")
         collisions = []
+        segments = list(zip(path, path[1:] or path))
         for name, obj in objects.items():
             if name in moving:
                 continue
             radii = [r + m / 2 + margin for r, m in zip(bounds[name], trial["size"])]
             if any(crosses(a, b, obj["position"], radii)
-                   for a, b in zip(path, path[1:] or path)):
+                   for a, b in segments):
                 collisions.append(name)
         results.append({"task": task, "conflicts": collisions, "uncertainty_m": margin})
         if item is not None:

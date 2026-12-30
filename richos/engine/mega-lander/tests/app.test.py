@@ -452,8 +452,9 @@ class DesktopWork(unittest.TestCase):
             read_scene()
         with self.assertRaisesRegex(ValueError, "provisional"):
             self.call("complete", dict(ob, answer="Finished"))
-        update = dict(revision=1, size="room", mode="design", brief="Reading room. Keep the shelves.")
+        update = dict(revision=1, size="site", mode="design", brief="Include the adjoining rooms. Keep the shelves.")
         self.assertEqual(place("begin", **update)["revision"], 2)
+        self.assertEqual(place("inspect")["size"], "site")
         self.assertEqual(place("begin", **update)["revision"], 2)
         with self.assertRaisesRegex(ValueError, "brief has changed"):
             place("begin", **first)
