@@ -248,7 +248,7 @@ def accept(app, root, obligation, job, args):
     return job["checked"]
 
 
-def check_completion(app, root, obligation, answer):
+def check_completion(app, scope, root, obligation, answer):
     job = current(app, root, obligation)
     if not job:
         return
@@ -259,6 +259,29 @@ def check_completion(app, root, obligation, answer):
     verify(result)
     if any(path not in answer for path in result["deliver"]):
         raise ValueError("return all checked files to Rich")
+    # richos_files.attach_file records the job's obligation as the turn for
+    # work seats. A path in an answer alone does not put a card in the chat.
+    missing = {str(Path(path).resolve()) for path in result["deliver"]}
+    log = app.state() / "rich-files" / "files.jsonl"
+    if log.is_file() and not log.is_symlink() and not log.parent.is_symlink():
+        with log.open(encoding="utf-8") as rows:
+            for line in rows:
+                if not line.endswith("\n"):
+                    break
+                try:
+                    card = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(card, dict) and card.get("schema") == 1
+                        and card.get("entityId") == scope["binding"]["entity_id"]
+                        and card.get("threadId") == scope["binding"]["thread_id"]
+                        and card.get("turnId") == (app.carried_obligation(scope) or scope["binding"]["turn_id"])
+                        and isinstance(card.get("path"), str)):
+                    missing.discard(card["path"])
+                if not missing:
+                    break
+    if missing:
+        raise ValueError("attach the checked RichPlace files to this conversation before completing")
 
 
 def produce(app, scope, obligation, job, inputs):

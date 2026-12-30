@@ -47,6 +47,51 @@ REPOSITORY_INSTRUCTIONS="## The repository's own instructions"
 INSTRUCTION_NAMES={"CLAUDE.md","CLAUDE.local.md","AGENTS.md","AGENTS.override.md"}
 
 class DesktopWork(unittest.TestCase):
+    def test_richplace_one_editor_checks_actual_files_before_completion(self):
+        ob = {"obligation_id":"fixture-task"}
+        def place(action, **fields):
+            return self.call("place", dict(ob, action=action, **fields))
+        def consult(identity, value):
+            ready = self.call("prepare", dict(ob, request_id=identity, title="Single edit",
+                             brief="Apply only the selected finish.", role="consult", teammate="placejune"))
+            self.start_fixture_worker(ready, identity)
+            self.finish_fixture_worker(identity, json.dumps(value))
+            return ready["id"]
+        (self.coord/".claude/agents/placejune.md").write_bytes(
+            (ENGINE/"skills/richplace/team/placejune.md").read_bytes())
+        place("begin", mode="still", size="edit", editor="placejune", brief="Change the finish")
+        design = consult("change", {"objects":[], "evidence":"Fixture"})
+        def render(build, inputs, active):
+            active()
+            (build/"Comparison.png").write_bytes(b"fixture")
+            return ["Comparison.png"]
+        media = self.app.load("media", ENGINE/"skills/richplace/media.py")
+        with patch.object(self.app, "load", return_value=media), patch.object(media, "render", side_effect=render):
+            result = place("produce", revision=1, scene=design)
+            self.assertEqual(place("produce", revision=1, scene=design), result)
+            self.assertEqual(media.render.call_count, 1)
+        with self.assertRaisesRegex(ValueError, "reviewer must see"):
+            place("accept", revision=1, reviews=[design])
+        check = consult("checked", {"key":result["key"],"pass":True,"private":True,"evidence":"Verified fixture"})
+        approved = place("accept", revision=1, reviews=[check])
+        self.assertEqual(approved["reviews"], {"placejune":check})
+        with self.assertRaisesRegex(ValueError, "all checked files"):
+            self.call("complete", dict(ob, answer="Missing the actual file"))
+        path = approved["deliver"][0]
+        Path(path).write_bytes(b"changed since review")
+        with self.assertRaisesRegex(ValueError, "file changed"):
+            self.call("complete", dict(ob, answer=path))
+        Path(path).write_bytes(b"fixture")
+        log = self.app.state() / "rich-files" / "files.jsonl"
+        log.parent.mkdir(exist_ok=True)
+        card = dict(schema=1, entityId="depot", threadId="another", turnId="turn-a", path=path)
+        log.write_text(json.dumps(card) + "\n")
+        with self.assertRaisesRegex(ValueError, "attach the checked"):
+            self.call("complete", dict(ob, answer=path))
+        card["threadId"] = "thread-a"
+        log.write_text(json.dumps(card) + "\n")
+        self.call("complete", dict(ob, answer=path))
+
     def test_richplace_receipts_follow_the_assignment_across_a_change(self):
         # A real ECS obligation, roster lookup, consult, provider stop and read-only observer.
         ob = {"obligation_id": "fixture-task"}

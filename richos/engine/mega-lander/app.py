@@ -3241,7 +3241,7 @@ def complete(scope_path, scope, args):
         answer = sent_text(args, "answer", 256 * 1024)
         with locked(scope) as root:
             require_not_stopped(scope, obligation)
-            PLACE.check_completion(place_host(), root, obligation, answer)
+            PLACE.check_completion(place_host(), scope, root, obligation, answer)
             rows = [refresh(record) for _, record in receipts(folder(scope))
                     if record["request"]["obligation_id"] == obligation]
             if unresolved(rows, scope["binding"]):
