@@ -47,6 +47,30 @@ REPOSITORY_INSTRUCTIONS="## The repository's own instructions"
 INSTRUCTION_NAMES={"CLAUDE.md","CLAUDE.local.md","AGENTS.md","AGENTS.override.md"}
 
 class DesktopWork(unittest.TestCase):
+    def test_richplace_render_does_not_block_other_work(self):
+        transport = self.app.load("place_transport", ENGINE/"ecs/adapters/mcp.py")
+        started = threading.Event()
+        inspected = threading.Event()
+        def handle(scope, name, args):
+            if name == "place_draw":
+                started.set()
+                if not inspected.wait(10):
+                    raise AssertionError("inspect was blocked by the render")
+                return [{"type":"text","text":"film"}]
+            if not started.wait(10):
+                raise AssertionError("render never started")
+            inspected.set()
+            return {"state":"running"}
+        calls = [dict(method="initialize"), dict(method="tools/call", params={"name":"place_draw"}),
+                 dict(method="tools/call", params={"name":"inspect"})]
+        reader = io.BytesIO(b"".join((json.dumps(dict(call, jsonrpc="2.0", id=i))+"\n").encode()
+                                     for i, call in enumerate(calls)))
+        writer = io.StringIO()
+        transport.serve(self.scope_path, reader, writer, handler=handle, server_name="richos_work")
+        replies = {row["id"]:row["result"] for row in map(json.loads, writer.getvalue().splitlines())}
+        self.assertEqual(replies[1]["content"], [{"type":"text","text":"film"}])
+        self.assertFalse(replies[2]["isError"])
+
     def test_richplace_shared_files(self):
         def project(job="fixture-task", **args):
             return self.call("place_draw", dict(obligation_id=job, **args))
