@@ -1868,6 +1868,9 @@ pub fn streamed_windows(frame: &Value) -> Option<Vec<crate::quota::Window>> {
 /// Preserve the named window and the reset time (ms) when the frame gives them.
 pub fn usage_limit_signal(frame: &Value) -> Option<crate::claude_accounts::UsageLimit> {
     use crate::claude_accounts::UsageLimit;
+    if frame["richos_balance"] == true {
+        return Some(UsageLimit { resets_at: None, window: crate::claude_accounts::LimitWindow::Balance });
+    }
     match frame.get("type").and_then(Value::as_str) {
         Some("rate_limit_event") => rejected_usage_limit(&frame["rate_limit_info"]),
         Some("result") => {

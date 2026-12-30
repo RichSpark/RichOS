@@ -62,13 +62,16 @@ enum Call { Reading, Dispatch, Helper }
 /// account used up, or the setting on Pause, where the five-hour line pauses the team and moves
 /// nobody) there is no switch, and the hold holds the helper as before.
 fn decide_call(state: &Path, account: Option<&str>, call: Call, now: u64) -> (Admission, Option<super::stagger::Release>) {
-    // An API lease has no subscription windows, even if publication failed.
-    if account.is_some_and(super::credits::is_api) {
+    let api = account.is_some_and(super::credits::is_api);
+    let Ok(view) = read_json::<View>(&state.join("claude-quota.json")) else {
+        return (if api { Admission::Ready } else { Admission::Unknown }, None);
+    };
+    // A still-running credit lease can outlive its balance. Its team calls
+    // then use the same plan gate as a lease that never had credits.
+    if api && !view.api_credits.connections.values().any(|c|
+        Some(c.route.as_str()) == account && c.stopped == Some(super::credits::Failure::Balance)) {
         return (Admission::Ready, None);
     }
-    let Ok(view) = read_json::<View>(&state.join("claude-quota.json")) else {
-        return (Admission::Unknown, None);
-    };
     // A busy lease can still name the depleted plan. Admit its dispatches
     // and helpers on the team's selection. A reading of that plan stays held.
     if view.api_credits.selected.is_some() && (account.is_none() || !matches!(call, Call::Reading)) {
@@ -236,6 +239,22 @@ pub(super) fn held_named(state: &Path, account: &str) -> String {
     match view.in_use {
         Some(a) => format!("{} (account {})", a.label, a.id),
         None => "the account in use".into(),
+    }
+}
+
+#[cfg(test)]
+pub(super) fn check_worker_calls(state: &Path, account: &str, held: bool) {
+    let scope = state.join("scope.json");
+    super::atomic_write(&scope, &serde_json::json!({"version":1,"actions_allowed":true})).unwrap();
+    let dispatch = serde_json::json!({"tool_name":"Agent","session_id":"stu","tool_use_id":"new"});
+    let start = gate(&dispatch, state, &scope, account, Duration::ZERO, Duration::ZERO);
+    let next = helper_call(state, &scope, account, "worker");
+    if held {
+        assert!(start.unwrap_err().to_string().contains("No new agent was started"));
+        assert!(next.unwrap_err().contains("Still waiting"));
+    } else {
+        start.unwrap();
+        next.unwrap();
     }
 }
 

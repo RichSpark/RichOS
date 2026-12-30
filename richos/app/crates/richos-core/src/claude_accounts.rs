@@ -359,6 +359,7 @@ pub enum LimitWindow {
     #[default]
     Unknown,
     Fable,
+    Balance,
     Other,
 }
 
@@ -374,6 +375,7 @@ impl UsageLimit {
         if let Some(reset) = self.resets_at { fields.push(format!("resets_at={reset}")); }
         match self.window {
             LimitWindow::Fable => fields.push("window=fable".into()),
+            LimitWindow::Balance => fields.push("window=balance".into()),
             LimitWindow::Other => fields.push("window=other".into()),
             LimitWindow::Unknown => {}
         }
@@ -389,6 +391,7 @@ impl UsageLimit {
                 match field.split_once('=') {
                     Some(("resets_at", reset)) => limit.resets_at = reset.parse().ok(),
                     Some(("window", "fable")) => limit.window = LimitWindow::Fable,
+                    Some(("window", "balance")) => limit.window = LimitWindow::Balance,
                     Some(("window", "other")) => limit.window = LimitWindow::Other,
                     _ => {}
                 }

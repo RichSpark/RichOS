@@ -71,6 +71,7 @@ struct UsageLimitHold {
     session: String,
     account: String,
     fable_move: bool,
+    balance: bool,
 }
 
 #[derive(Default)]
@@ -500,6 +501,9 @@ impl WorkHost {
             let lease = slot.as_mut()?;
             let account = lease.account()?.to_string();
             let session = lease.session_id().to_string();
+            if limit.window == crate::claude_accounts::LimitWindow::Balance {
+                return Some(UsageLimitHold { wait: std::time::Duration::ZERO, session, account, fable_move: false, balance: true });
+            }
             let fable = quota.fable_limit_reached(&account, lease.lease_model(), limit);
             if fable && quota.billing_account().id == account {
                 if let Err(error) = crate::cognition::apply_model_for_turn(
@@ -508,7 +512,7 @@ impl WorkHost {
                     eprintln!("[richos] Stu's fallback model could not be applied: {error}");
                     return None;
                 }
-                return Some(UsageLimitHold { wait: std::time::Duration::ZERO, session, account, fable_move: false });
+                return Some(UsageLimitHold { wait: std::time::Duration::ZERO, session, account, fable_move: false, balance: false });
             }
             (account, session, fable)
         };
@@ -531,7 +535,7 @@ impl WorkHost {
         // The Stop checks follow the session he is on now: a move just made is not his session
         // ending (`retry_stopped`).
         let session = backend.inner.lock().unwrap().lease_session.clone().unwrap_or(session);
-        let hold = UsageLimitHold {wait: std::time::Duration::ZERO, session, account, fable_move};
+        let hold = UsageLimitHold {wait: std::time::Duration::ZERO, session, account, fable_move, balance: false};
         if self.usage_limit_lifted(backend, &quota, &hold) {
             return Some(hold);
         }
@@ -579,6 +583,19 @@ impl WorkHost {
         // ending (as in `usage_limit_hold`).
         let session = std::cell::RefCell::new(hold.session.clone());
         let stopped = || self.retry_stopped(backend, binding, message, &session.borrow());
+        if hold.balance {
+            let Some(quota) = quota else { return false };
+            // Only the input that was actually refused needs to wait for
+            // a safe move. A different live lease does not block new input.
+            while quota.wait_for_balance(&stopped) {
+                if quota.billing_account().id == hold.account || backend.lease.lock().unwrap().as_ref()
+                    .is_none_or(|lease| !Self::session_in_use(backend, lease.as_ref())) {
+                    return true;
+                }
+                std::thread::sleep(crate::upstream::SystemRetryClock::POLL);
+            }
+            return false;
+        }
         let clock = self.retry_clock.lock().unwrap().clone();
         let millis = |wait: std::time::Duration| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
         let mut wait = hold.wait;
@@ -627,6 +644,11 @@ impl WorkHost {
             "account-switch" => fact["event"] == "account_moved" && fact["after_usage_limit"] == true,
             _ => false,
         }
+    }
+
+    fn balance_refusal(error: &str) -> bool {
+        crate::claude_accounts::UsageLimit::from_error(error)
+            .is_some_and(|l| l.window == crate::claude_accounts::LimitWindow::Balance)
     }
 
     /// A usage limit cut this turn and there is a quota service to answer it with
@@ -724,7 +746,15 @@ impl WorkHost {
         std::thread::Builder::new().name("richos-stu-usage-limit".into()).spawn(move || {
             let (Some(host), Some(backend)) = (host.upgrade(), receiving.upgrade()) else { return };
             // From here on, a move off the refused account is this recovery's one message.
-            backend.inner.lock().unwrap().automatic_recoveries += 1;
+            {
+                let mut inner = backend.inner.lock().unwrap();
+                // Several helpers can hand back the same stalled automatic
+                // turn. One wake-up suffices, with each worker saved separately.
+                if inner.automatic_recoveries > 0 && result.as_ref().is_err_and(|e| Self::balance_refusal(e)) {
+                    return;
+                }
+                inner.automatic_recoveries += 1;
+            }
             let recovering = Recovering(Arc::clone(&backend));
             let error = result.as_ref().err().cloned().unwrap_or_default();
             let Some(hold) = host.usage_limit_hold(&backend, &binding, &error) else {
@@ -876,7 +906,8 @@ impl WorkHost {
                     });
                     if retry.is_ok() { backend.wake.notify_all(); return; }
                 }
-                if limit_retry && host.usage_limit_answerable(&outcome.result) {
+                if (limit_retry || outcome.result.as_ref().is_err_and(|e| Self::balance_refusal(e)))
+                    && host.usage_limit_answerable(&outcome.result) {
                     match host.retry_live_after_usage_limit(&backend, &binding, message.clone(),
                         (input.clone(), session.clone()), text.clone(), outcome.result.clone()) {
                         Ok(()) => { backend.wake.notify_all(); return; }
@@ -939,17 +970,18 @@ impl WorkHost {
             }
             // Nested results never reach the lead's limit handler. Save one
             // recovery fact and let the usual work loop rotate at a safe boundary.
-            if let Some(account) = account.filter(|id| !crate::quota::credits::is_api(id)) {
+            let balance = limit.window == crate::claude_accounts::LimitWindow::Balance;
+            if let Some(account) = account.filter(|id| balance || !crate::quota::credits::is_api(id)) {
                 let quota = self.quota.lock().unwrap().clone();
                 if let Some(quota) = quota.filter(|q| q.credits_enabled()
                     && limit.window != crate::claude_accounts::LimitWindow::Fable
-                    && crate::quota::credits::confirmed(frame)) {
+                    && (balance || crate::quota::credits::confirmed(frame))) {
                     {
                         let mut inner = backend.inner.lock().unwrap();
                         if inner.closing || inner.lease_session.as_deref()!=Some(session)
                             || !inner.worker_limit_notices.insert(call.to_string()) {return}
                     }
-                    if quota.recover_limit(binding.thread_id(), &account, limit.resets_at, |line| {
+                    if balance || quota.recover_limit(binding.thread_id(), &account, limit.resets_at, |line| {
                         self.notifier.overload_retry(binding.thread_id(), line);
                     }) == crate::claude_accounts::AfterLimit::Continue {
                         let fact=serde_json::json!({"event":"worker_usage_limit",
@@ -1367,6 +1399,10 @@ impl WorkHost {
         inner.received = Some(found.into_iter().map(|(through, _)| through).collect());
     }
 
+    fn balance_paused(&self) -> bool {
+        self.quota.lock().unwrap().as_ref().is_some_and(|q| q.balance_paused())
+    }
+
     /// Driven by the same inbox watcher as Stu. Only an open assignment
     /// in this chat can own a production.
     pub fn wake_productions(self: &Arc<Self>, binding: &ThreadBinding) -> Result<(), String> {
@@ -1433,6 +1469,7 @@ impl WorkHost {
         };
         backend.wake.notify_all();
         let Some(input) = input else { return };
+        if self.balance_paused() { return; }
         let scope = self.message_scope(binding);
         let result = (|| {
             if let Some(session)=session.as_deref().filter(|_| !binding.is_production()) {
@@ -1762,8 +1799,7 @@ impl WorkHost {
         turn: &str,
         assignment: Option<Cause>,
     ) -> Result<String, String> {
-        // One delivery of `message` as a turn of Stu's. Called once, and a second time only
-        // after a usage limit (below), so it is never a retry loop.
+        // One delivery of `message` as a turn of Stu's.
         // The session a delivery's turn ran to a result on (its input is in that transcript).
         let ran: std::cell::RefCell<Option<String>> = Default::default();
         let deliver=|| {
@@ -1897,17 +1933,18 @@ impl WorkHost {
             Ok(session)
         }
         };
-        let result = deliver();
-        // A TURN OF STU'S CUT BY A USAGE LIMIT is sent once more, as Rich's is (`spine.rs`,
-        // "FILL-FIRST'S BACKSTOP"): at once on the next account with room, or after the hold
-        // until the refusal is lifted when it cannot go there yet. The wait is the existing retry
-        // clock's, with the overload retry's Stop checks, and it ends early once the refusal is
-        // lifted. Whatever the second delivery comes to is final, and so is the first of a
-        // message that carries on after such a hold (`usage_limit_retry_spent`).
-        let retry = !Self::usage_limit_retry_spent(message);
-        let result = match result.as_ref().err().filter(|_| retry).and_then(|error| self.usage_limit_hold(backend, binding, error)) {
-            Some(hold) => if self.usage_limit_waited(backend, binding, Some(message), &hold) { deliver() } else { result },
-            None => result,
+        // A plan limit has one retry. A balance refusal waits for confirmed
+        // room before the saved input is delivered again.
+        let mut retry = !Self::usage_limit_retry_spent(message);
+        let result = loop {
+            let result = deliver();
+            let Err(error) = &result else { break result };
+            if !Self::balance_refusal(error) {
+                if !retry { break result; }
+                retry = false;
+            }
+            let Some(hold) = self.usage_limit_hold(backend, binding, error) else { break result };
+            if !self.usage_limit_waited(backend, binding, Some(message), &hold) { break result; }
         };
         if result.is_err() {
             if let (Some(cut), Some(input)) = (ran.borrow_mut().take(), InputReceipt::of_turn(turn)) {
@@ -2047,9 +2084,9 @@ impl WorkHost {
                     host.notifier.assignment_activity_changed();
                     continue;
                 }
-                if frame["type"] == "rate_limit_event" {
+                if frame["type"] == "rate_limit_event" || frame["richos_balance"] == true {
                     if let Some(limit) = crate::native::usage_limit_signal(&frame) { *limited.lock().unwrap() = Some(limit); }
-                    continue;
+                    if frame["type"] == "rate_limit_event" { continue; }
                 }
                 if frame["type"] == "system" && frame["subtype"] == "task_notification" {
                     if let Some(backend) = receiving.upgrade() {
@@ -2207,6 +2244,7 @@ impl WorkHost {
     /// message asks of him is in his instructions (`stu.md`), never here.
     fn move_to_account_in_use(self: &Arc<Self>, backend: &Arc<Backend>, binding: &ThreadBinding, at_turn_end: bool) {
         let _moving = backend.moving.lock().unwrap();
+        if self.balance_paused() { return; }
         let due = if at_turn_end { self.account_switch_due(backend) } else { self.account_left_behind(backend) };
         if !due { return; }
         let outcome = self.renew_lease(backend, binding);
@@ -2384,7 +2422,7 @@ impl WorkHost {
         let backends: Vec<_> = self.backends.lock().unwrap().values().cloned().collect();
         backends.into_iter().any(|backend| {
             let inner = backend.inner.lock().unwrap();
-            if inner.processing || inner.automatic_turn {
+            if inner.processing || inner.automatic_turn || inner.automatic_recoveries > 0 {
                 return true;
             }
             inner.binding.as_ref().is_some_and(|binding| {
@@ -2484,6 +2522,13 @@ impl WorkHost {
                 loop {
                     if inner.closing {
                         return;
+                    }
+                    // Leave peer messages and worker continuations in the existing
+                    // inbox until a plan or credit route can take the work.
+                    if inner.binding.is_some() && self.balance_paused() {
+                        inner = backend.wake.wait_timeout(inner, std::time::Duration::from_secs(1)).unwrap().0;
+                        inner.move_check = Some(true);
+                        continue;
                     }
                     // Back ends also wake at turn and account boundaries. Leave pending
                     // input queued while the terminal owns this conversation.
@@ -2923,7 +2968,7 @@ impl WorkHost {
         let mut binding = None;
         if let Some(backend) = self.backend(&scope.thread_id) {
             let inner = backend.inner.lock().unwrap();
-            if inner.processing || inner.automatic_turn {
+            if inner.processing || inner.automatic_turn || inner.automatic_recoveries > 0 {
                 return true;
             }
             binding = inner.binding.clone();
@@ -3396,7 +3441,7 @@ fn stop_detail(outcomes: &[CommandStop]) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::assignment::Registration;
     use crate::cognition::WorkAssignment;
@@ -4956,6 +5001,7 @@ mod tests {
     /// A Stu lease on the account it was opened under that is refused by a usage limit, as
     /// `native.rs` reports it, for the first `cut` prompts given to any lease.
     struct LimitedLease {
+        quota: Arc<crate::quota::Service>,
         session: String,
         account: String,
         resets_at: u64,
@@ -4976,6 +5022,15 @@ mod tests {
             if self.cut.fetch_update(Ordering::SeqCst,Ordering::SeqCst,|left|left.checked_sub(1)).is_ok() {
                 let elsewhere=self.before_cut.lock().unwrap().take();
                 if let Some(elsewhere)=elsewhere {elsewhere();}
+                if crate::quota::credits::is_api(&self.account) {
+                    let mut frame = balance_error();
+                    self.quota.observe_billing_frame(&self.account, &mut frame);
+                    let result = serde_json::json!({"type":"result","is_error":true,"errors":["Credit balance is too low"]});
+                    let error = crate::native::turn_usage_limit(crate::native::usage_limit_signal(&frame), &result)
+                        .map(|limit| limit.error("Credit balance is too low"))
+                        .unwrap_or_else(|| crate::native::native_result(&result).unwrap_err().to_string());
+                    return Err(CognitionError::Protocol(error));
+                }
                 return Err(CognitionError::Protocol(crate::claude_accounts::usage_limit_error(Some(self.resets_at),
                     "[\"You've hit your session limit\"]")));
             }
@@ -4989,7 +5044,7 @@ mod tests {
         fn spawn(&self)->Result<Box<dyn Cognition>,CognitionError> {unreachable!()}
         fn spawn_work(&self,_:&ThreadBinding)->Result<Box<dyn Cognition>,CognitionError> {
             let n=self.spawns.fetch_add(1,Ordering::SeqCst);
-            Ok(Box::new(LimitedLease {session:format!("stu-limited-{n}"),account:self.quota.billing_account().id,
+            Ok(Box::new(LimitedLease {quota:self.quota.clone(),session:format!("stu-limited-{n}"),account:self.quota.billing_account().id,
                 resets_at:self.resets_at,cut:self.cut.clone(),prompts:self.prompts.clone(),commands:self.commands.clone(),
                 before_cut:self.before_cut.clone()}))
         }
@@ -5065,6 +5120,149 @@ mod tests {
             self.host.shutdown();
             std::fs::remove_dir_all(&self.h.root).unwrap();
         }
+    }
+
+    // A worker gate cannot tell us whether either lead got its own input.
+    pub(crate) fn check_credit_handoff(quota: Arc<crate::quota::Service>, lead: &str, empty: bool) {
+        use crate::session_tools::{bind, send, undelivered};
+        let refused = lead == "wait" && !empty;
+        let h = harness(0);
+        let (job, scope) = screen_job(&h, "intake", "Plan a place", false);
+        let operator = h.state.join("operator.json");
+        bind(&operator, &scope, "operator", "stu", None).unwrap();
+        let stan = format!("stan-{}", job.id);
+        send(&operator, &scope, serde_json::json!({
+            "place_assignment":job.id, "text":"Film the place"
+        })).unwrap();
+        let trial = stu_with_a_usage_limit(h, quota, usize::from(refused));
+        trial.host.wake_messages(&trial.h.binding);
+        // The clock simulates the provider refusing each lead once at 100%.
+        // Finish the first refusal before arming the second.
+        let completed = |count| {
+            // Hang guard. Only completed inbox turns advance the count.
+            assert!(trial.host.wait_for_completed(count, std::time::Duration::from_secs(30)));
+        };
+        if refused {
+            completed(1);
+            trial.cut.store(1, Ordering::SeqCst);
+        }
+        trial.host.wake_productions(&trial.h.binding).unwrap();
+        assert_eq!(trial.host.balance_paused(), lead == "wait" && empty);
+        if trial.host.balance_paused() {
+            assert!(trial.host.peer_work_pending());
+            assert!(trial.prompts.lock().unwrap().is_empty());
+            for role in ["stu", &stan] {
+                assert!(undelivered(&scope, role).unwrap());
+            }
+            let due = trial.quota.view().api_credits.connections["1"].retry_at.unwrap();
+            trial.quota.check_balance_at(due, || true, |_| true);
+            trial.host.wake_messages(&trial.h.binding);
+            trial.host.wake_productions(&trial.h.binding).unwrap();
+        }
+        completed(2);
+        for (role, text) in [("stu", "Handoff: Plan a place"), (stan.as_str(), "Film the place")] {
+            // Stu retains the delivered handoff until the job closes.
+            assert!(!undelivered(&scope, role).unwrap(), "{role}");
+            if refused {
+                assert_eq!(trial.deliveries(text), ["1", "1"], "{role}");
+            } else {
+                assert_eq!(trial.deliveries(text), [trial.quota.billing_account().id], "{role}");
+            }
+        }
+        if refused {
+            assert_eq!(trial.clock.0.lock().unwrap().len(), 2);
+            assert!(trial.notices.0.lock().unwrap()[0].1.contains("Claude usage limit"));
+        }
+        until("the chat still reports a pending handoff", ||
+            !trial.host.handoff_pending(&scope.entity_id, &scope.thread_id));
+        trial.end();
+    }
+
+    #[test]
+    fn api_credits_stu_finishes_a_refused_handoff_in_the_remaining_plan_room() {
+        let h = harness(0);
+        let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+        let route = crate::quota::credits::fixture(&quota, "1");
+        let now = crate::util::now_millis();
+        quota.before_turn("1", Some((vec![crate::quota::Window {
+            id: "five_hour".into(), label: "5h".into(), used_percent: 94.,
+            resets_at: Some(now + 3_600_000), duration_ms: 18_000_000,
+        }], now)));
+        let stu = stu_with_a_usage_limit(h, quota, 1);
+        stu.send("Finish the draft", 1);
+        assert_eq!(stu.deliveries("Finish the draft"), [route.as_str(), "1"]);
+        assert!(stu.failures().is_empty());
+        stu.end();
+    }
+
+    fn balance_error() -> serde_json::Value {
+        serde_json::json!({"type":"assistant","isApiErrorMessage":true,"error":"billing_error",
+            "apiErrorStatus":400,"message":{"content":[{"type":"text","text":"Credit balance is too low"}]}})
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn api_credits_balance_resume_once() {
+        for plan in [false, true] {
+            let h = harness(0);
+            let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+            let route = crate::quota::credits::fixture(&quota, "1");
+            quota.limit_reached("1", Some(crate::util::now_millis() + 3_600_000));
+            let stu = stu_with_a_usage_limit(h, quota, 1);
+            let scope = stu.host.message_scope(&stu.h.binding);
+            crate::session_tools::send(&stu.h.root.join("peer-status.json"), &scope,
+                serde_json::json!({"text":"Finish the draft"})).unwrap();
+            stu.host.wake_messages(&stu.h.binding);
+            until("billing refusal", || stu.quota.view().api_credits.connections["1"].stopped.is_some());
+            assert!(!stu.host.wait_for_completed(1, std::time::Duration::from_millis(300)),
+                "the refused turn ended instead of waiting for room");
+            assert_eq!(stu.deliveries("Finish the draft"), [route.as_str()]);
+            if plan {
+                stu.quota.accounts.reset_used("1").unwrap();
+            } else {
+                for _ in 0..6 {
+                    let due = stu.quota.view().api_credits.connections["1"].retry_at.unwrap();
+                    stu.quota.check_balance_at(due, || true, |_| false);
+                    assert!(stu.quota.balance_paused());
+                }
+                assert_eq!(stu.deliveries("Finish the draft"), [route.as_str()]);
+                let due = stu.quota.view().api_credits.connections["1"].retry_at.unwrap();
+                stu.quota.check_balance_at(due, || true, |_| true);
+            }
+            assert!(stu.host.wait_for_completed(1, std::time::Duration::from_secs(10)));
+            let expected = if plan { vec![route, "1".into()] } else { vec![route; 2] };
+            assert_eq!(stu.deliveries("Finish the draft"), expected);
+            assert!(stu.failures().is_empty());
+            stu.end();
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn api_credits_balance_worker_receipt() {
+        let h = harness(0);
+        let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+        let route = crate::quota::credits::fixture(&quota, "1");
+        quota.limit_reached("1", Some(crate::util::now_millis() + 3_600_000));
+        let stu = stu_with_a_usage_limit(h, quota, 0);
+        stu.send("Start the draft", 1);
+        let backend = stu.host.backend(stu.h.binding.thread_id()).unwrap();
+        let session = backend.inner.lock().unwrap().lease_session.clone().unwrap();
+        stu.host.note_automatic_turn(&backend, &session, true);
+        let mut frame = balance_error();
+        frame["parent_tool_use_id"] = "call".into();
+        frame["agent_id"] = "worker-id".into();
+        stu.quota.observe_billing_frame(&route, &mut frame);
+        for _ in 0..2 {
+            stu.host.observe_worker(&backend, &stu.h.binding, &session, &frame);
+        }
+        assert!(backend.inner.lock().unwrap().worker_limit_notices.contains("call"), "worker refusal lost");
+        stu.host.note_automatic_turn(&backend, &session, false);
+        assert!(!stu.host.wait_for_completed(2, std::time::Duration::from_millis(300)));
+        stu.quota.accounts.reset_used("1").unwrap();
+        assert!(stu.host.wait_for_completed(2, std::time::Duration::from_secs(10)));
+        assert_eq!(stu.deliveries("worker-id"), ["1"]);
+        stu.end();
     }
 
     #[test]

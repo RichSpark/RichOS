@@ -291,7 +291,7 @@ impl State {
                 let estimate_based_on = reading.fable_observation.filter(|o| !o.at_point && !distinct_reset).map(|o| o.at);
                 (fable_reset, estimate_based_on)
             }
-            LimitWindow::Other => return None,
+            LimitWindow::Other | LimitWindow::Balance => return None,
         };
         Some((until.filter(|t| *t > now), estimate_based_on))
     }
