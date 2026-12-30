@@ -213,6 +213,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     // Browsers the person wants a private window in, and those windows.
     NSMutableSet<NSURL *> *_privateIn;
     NSMutableArray *_private;
+    NSMutableDictionary<NSNumber *, NSArray<NSString *> *> *_privateWords;
     // Windows a hidden app would have shown, put aside until the job ends.
     NSMutableArray *_aside;
     NSRunningApplication *_choosing;
@@ -581,19 +582,35 @@ static double settle=14;
 // Whether WINDOW shows itself to be a private one. Its title then carries the word that
 // only the app's command for a private window has, in whatever language.
 - (BOOL)showsPrivate:(id)window of:(NSRunningApplication *)app {
-    id element=[self elementFor:app], title=attr(window,kAXTitleAttribute);
+    id title=attr(window,kAXTitleAttribute);
+    if (![title isKindOfClass:NSString.class]) return NO;
+    for (NSString *part in [self privateWords:app]) if ([title localizedCaseInsensitiveContainsString:part]) return YES;
+    return NO;
+}
+- (NSArray<NSString *> *)privateWords:(NSRunningApplication *)app {
+    if (!_privateWords) _privateWords=[NSMutableDictionary dictionary];
+    NSNumber *pid=@(app.processIdentifier);
+    if (_privateWords[pid]) return _privateWords[pid];
+    id element=[self elementFor:app];
     id command=attr(newItem(element,[app.bundleIdentifier isEqual:@"org.mozilla.firefox"] ? @"P" : @"N",kAXMenuItemModifierShift),kAXTitleAttribute);
     id plain=attr(newItem(element,@"N",0),kAXTitleAttribute);
-    if (![title isKindOfClass:NSString.class] || ![command isKindOfClass:NSString.class] || ![plain isKindOfClass:NSString.class]) return NO;
+    if (![command isKindOfClass:NSString.class] || ![plain isKindOfClass:NSString.class]) return nil;
+    NSMutableArray *parts=[NSMutableArray array];
     for (NSString *word in [command componentsSeparatedByCharactersInSet:NSCharacterSet.letterCharacterSet.invertedSet]) {
         // Chinese and Japanese say in two characters what takes others five letters.
         NSUInteger n=word.length && [word characterAtIndex:0]>=0x3000 ? 2 : 5;
         for (NSUInteger i=0;i+n<=word.length;i++) {
             NSString *part=[word substringWithRange:NSMakeRange(i,n)];
-            if ([title localizedCaseInsensitiveContainsString:part] && ![plain localizedCaseInsensitiveContainsString:part]) return YES;
+            if (![plain localizedCaseInsensitiveContainsString:part]) [parts addObject:part];
         }
     }
-    return NO;
+    return _privateWords[pid]=parts;
+}
+
+// Whether the job hears of WINDOW. One that works in private hears of private windows
+// only, and of an ordinary one it was in for the person before that.
+- (BOOL)offers:(id)window of:(NSRunningApplication *)app {
+    return ![self isPrivate:app] || [_private containsObject:window] || [_chosen containsObject:window] || [self showsPrivate:window of:app];
 }
 
 // Only for the window in front of an app. A new one belongs to the job when it
@@ -820,7 +837,7 @@ static double settle=14;
     NSMutableArray *windows=[NSMutableArray array], *titles=[NSMutableArray array];
     for (id window in windowsOf([self elementFor:app])) {
         id title=attr(window,kAXTitleAttribute);
-        if (![title isKindOfClass:NSString.class] || ![title length] || windows.count==64) continue;
+        if (![title isKindOfClass:NSString.class] || ![title length] || windows.count==64 || ![self offers:window of:app]) continue;
         [windows addObject:window];
         [titles addObject:@[@(windows.count),[title substringToIndex:MIN((NSUInteger)180,[title length])]]];
     }
@@ -941,7 +958,7 @@ static double settle=14;
     NSMutableArray *others=[NSMutableArray array], *windows=[NSMutableArray array];
     for (id other in windowsOf(_app)) {
         id title=attr(other,kAXTitleAttribute);
-        if ([other isEqual:_window] || ![title isKindOfClass:NSString.class] || ![title length] || windows.count==64) continue;
+        if ([other isEqual:_window] || ![title isKindOfClass:NSString.class] || ![title length] || windows.count==64 || ![self offers:other of:_owner]) continue;
         [windows addObject:other];
         [others addObject:@[@(windows.count),[title substringToIndex:MIN((NSUInteger)180,[title length])]]];
     }

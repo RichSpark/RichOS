@@ -680,6 +680,30 @@ int main(void) { @autoreleasepool {
     }
     running=nil;
 
+    // A private job hears of no ordinary window, neither at the start nor later. One the
+    // person named, which it was in before, stays.
+    for (NSNumber *named in @[@NO,@YES]) {
+        c=visit(safari[0],safari[1],@[]);
+        openWindow(@"Bank statement");
+        view=seen(go(c,@{@"action":@"open",@"frame":@0,@"text":@"Safari"}));
+        if (named.boolValue) {
+            NSUInteger at=[[view[@"already_open"] valueForKeyPath:@"@unionOfArrays.self"] indexOfObject:@"Diary"]/2+1;
+            go(c,@{@"action":@"window",@"frame":[c valueForKey:@"_frame"],@"number":@(at)});
+        }
+        view=seen(go(c,@{@"action":@"new_private_window",@"frame":[c valueForKey:@"_frame"]}));
+        NSArray *offered=[[view[@"other_windows"] valueForKeyPath:@"@unionOfArrays.self"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"self isKindOfClass: %@",NSString.class]];
+        check([view[@"private_window"] boolValue] && [offered isEqual:named.boolValue ? @[@"Diary"] : @[]],
+              [NSString stringWithFormat:@"a private job is offered %@",named.boolValue ? @"the one ordinary window the person named" : @"no ordinary window"]);
+        go(c,@{@"action":@"window",@"frame":[c valueForKey:@"_frame"],@"number":@1});
+        check([((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXTitle"] isEqual:named.boolValue ? @"Diary" : @"Private"],@"what a private job can bring forward");
+        // In front of an ordinary window it hears of none either.
+        openWindow(@"Letter");
+        @try { [c setValue:@0 forKey:@"_acted"]; } @catch (NSException *e) { (void)e; }
+        view=seen(go(c,@{@"action":@"screenshot"}));
+        check(!view[@"image"] && ![[view[@"already_open"] description] containsString:@"Bank"] && ![[view[@"already_open"] description] containsString:@"Letter"],@"the titles of ordinary windows stay unread");
+    }
+    running=nil;
+
     // The command for a private window opens one that does not show itself to be private.
     c=visit(safari[0],safari[1],@[]);
     [[[[[theApp.a[@"AXMenuBar"] a][@"AXChildren"] firstObject] a][@"AXChildren"][0] a][@"AXChildren"][1] a][@"opens"]=@"Start page";
