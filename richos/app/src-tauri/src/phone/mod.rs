@@ -1001,10 +1001,10 @@ impl PhoneRuntime {
         // The job on this Mac, as it changes: a `job` frame on the open connection, and the
         // phone is told of an okay that opened the way it is told of a question.
         let watching = Arc::downgrade(&runtime);
-        jobs::desk().listen(Box::new(move |job, opened| {
+        jobs::desk().listen(Box::new(move |frame, opened| {
             let Some(runtime) = watching.upgrade() else { return };
-            send_job(&runtime.hub, job);
-            let opened = opened.zip(job["thread_id"].as_str()).map(|(okay, thread)| (thread.to_owned(), okay.to_owned()));
+            drop(runtime.hub.publish("job", runtime.hub.cursor_now(), frame.to_string()));
+            let opened = opened.zip(frame["thread_id"].as_str()).map(|(okay, thread)| (thread.to_owned(), okay.to_owned()));
             // Off the job's own thread: the list is read from the sidebar's snapshot and
             // reaching the notification service is network work.
             drop(std::thread::Builder::new().name("richos-job-told".into()).spawn(move || {
@@ -1924,12 +1924,6 @@ struct Gathered {
 /// a list is not a row and takes none (`stream.rs`, `subscribe_from`).
 pub(crate) fn send_threads(hub: &stream::PhoneHub, threads: &[routes::PhoneThread]) {
     drop(hub.publish("threads", hub.cursor_now(), threads_frame(threads)));
-}
-
-/// The job on the live stream as its own `job` frame, under the newest cursor like the list:
-/// a state is not a row and takes none.
-pub(crate) fn send_job(hub: &stream::PhoneHub, job: &serde_json::Value) {
-    drop(hub.publish("job", hub.cursor_now(), serde_json::json!({ "thread_id": job["thread_id"], "job": job }).to_string()));
 }
 
 /// The data of a `threads` frame: the conversation list in the `hello`'s own shape.

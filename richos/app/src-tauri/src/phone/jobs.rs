@@ -65,7 +65,7 @@ type Listener = Box<dyn Fn(&Value, Option<&str>) + Send + Sync>;
 #[derive(Default)]
 pub struct Desk {
     held: Mutex<Held>,
-    /// Called with the job after every change, and with the id of an okay that just opened.
+    /// Called with the job frame after every change, and with the id of an okay that just opened.
     listener: Mutex<Option<Listener>>,
 }
 
@@ -94,19 +94,24 @@ impl Desk {
 
     /// Change the job and tell the listener when it is different now.
     fn change(&self, opened: bool, with: impl FnOnce(&mut Held)) {
-        let (job, okay) = {
+        let (frame, okay) = {
             let mut held = self.held.lock().unwrap();
             let before = held.job.clone();
             with(&mut held);
             if held.job == before {
                 return;
             }
-            let Some(job) = held.job.as_mut() else { return };
-            job["changed_at"] = json!(now());
-            (job.clone(), opened.then(|| job["okay"]["id"].as_str().map(str::to_owned)).flatten())
+            if let Some(job) = held.job.as_mut() {
+                job["changed_at"] = json!(now());
+            }
+            // A failed start clears the line in the chat that saw it start.
+            let Some(owner) = held.job.as_ref().or(before.as_ref()) else { return };
+            let frame = json!({"thread_id": owner["thread_id"], "job": held.job});
+            let okay = opened.then(|| frame["job"]["okay"]["id"].as_str().map(str::to_owned)).flatten();
+            (frame, okay)
         };
         if let Some(listener) = self.listener.lock().unwrap().as_ref() {
-            listener(&job, okay.as_deref());
+            listener(&frame, okay.as_deref());
         }
     }
 
@@ -196,9 +201,7 @@ impl Desk {
 
     /// A job that could not begin at all was never one.
     pub fn forget(&self) {
-        let mut held = self.held.lock().unwrap();
-        held.job = None;
-        held.preview = None;
+        self.change(false, |held| *held = Held::default());
     }
 
     /// The phone's answer. `press` is the press on the Mac's card (`rv_answer`): `true` when
@@ -262,8 +265,8 @@ mod tests {
         let desk = Desk::default();
         let seen = Arc::new(Lock::new(Vec::new()));
         let log = seen.clone();
-        desk.listen(Box::new(move |job, okay| {
-            log.lock().unwrap().push((job["state"].as_str().unwrap().to_string(), okay.map(str::to_owned)));
+        desk.listen(Box::new(move |frame, okay| {
+            log.lock().unwrap().push((frame["job"]["state"].as_str().unwrap().to_string(), okay.map(str::to_owned)));
         }));
         (desk, seen)
     }
@@ -362,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_on_the_first_okay_ends_the_job_and_a_job_that_never_began_is_none() {
+    fn cancel_on_the_first_okay_ends_the_job() {
         let (desk, seen) = told();
         desk.begin("job-1", "thr_1", "Northwind");
         desk.card(&first("c1"));
@@ -370,8 +373,23 @@ mod tests {
         assert!(desk.job().unwrap()["state"] == "waiting" && desk.job().unwrap()["answered"]["answer"] == "cancel");
         desk.ended(false);
         assert_eq!(seen.lock().unwrap().last().unwrap().0, "stopped");
-        desk.begin("job-2", "thr_1", "Northwind");
+    }
+
+    #[test]
+    fn an_unavailable_app_clears_starting_on_the_live_stream_and_on_reconnect() {
+        let desk = Desk::default();
+        let frames = Arc::new(Lock::new(Vec::new()));
+        let sent = frames.clone();
+        desk.listen(Box::new(move |frame, okay| {
+            assert!(okay.is_none());
+            sent.lock().unwrap().push(frame.clone());
+        }));
+        desk.begin("job-1", "thr_1", "Northwind");
         desk.forget();
+        let frames = frames.lock().unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["job"]["state"], "starting");
+        assert_eq!(frames[1], json!({"thread_id":"thr_1", "job":null}));
         assert_eq!(desk.job(), None);
     }
 
