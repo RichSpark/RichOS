@@ -399,7 +399,15 @@ accel.indexBuffer = idxB
 accel.indexType = .uInt32
 accel.triangleCount = nt
 accel.maskBuffer = maskB
-func rebuild() { accel.rebuild() }
+if !movers.isEmpty { accel.usage = .refit }
+// The scene protocol keeps triangle connectivity fixed for the shot.
+// Update the tree bounds after a pose without re-partitioning static geometry.
+func refit() {
+  let cb = resource(queue.makeCommandBuffer())
+  accel.encodeRefit(commandBuffer: cb)
+  cb.commit()
+  done(cb)
+}
 let tri = MPSRayIntersector(device: dev)
 tri.rayDataType = .originMaskDirectionMaxDistance
 tri.rayStride = 32
@@ -455,7 +463,7 @@ func pose(_ step: Int, _ w: Float = 1, first: Bool = true) {  // step = frame * 
 }
 
 if !movers.isEmpty { pose(0) }
-rebuild()
+accel.rebuild()
 
 // ---- kernels ----
 var pipes = [String: MTLComputePipelineState]()
@@ -718,7 +726,7 @@ for (i, s) in sets.enumerated() {
               Float(total),
               max(0, num(states[i]["bakeFrame"], i == 0 ? 0 : Double(num(fade?["until"]))))))))
         * sub)
-    rebuild()
+    refit()
   }
   bake()
   caches.append((cacheDir, cacheInd, fu.avgE))
@@ -873,7 +881,7 @@ func render(_ frame: Int, seed: Int) {
   for grp in 0..<groups {
     if moving {
       pose(frame * sub + grp)
-      rebuild()
+      refit()
     }
     for y0 in stride(from: 0, to: H, by: band) {
       let rows = min(band, H - y0)
@@ -931,7 +939,7 @@ func render(_ frame: Int, seed: Int) {
   }
   if moving {
     for g in 0..<sub { pose(frame * sub + g, 1 / Float(sub), first: g == 0) }
-    rebuild()
+    refit()
   }
   if !haveHist { prevB.contents().copyMemory(from: posB.contents(), byteCount: nv * 16) }
   var cam = camera(frame, 0.5)
