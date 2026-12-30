@@ -6828,6 +6828,8 @@ struct ThreadRow {
     id: String,
     title: String,
     display_title: String,
+    #[serde(skip)]
+    titled: bool,
     entity_id: Option<String>,
     binding_revision: u64,
     created_at: u64,
@@ -6973,6 +6975,8 @@ fn project_navigation_tree(
         ThreadRow {
             id: s.id.clone(),
             title: s.title.clone(),
+            titled: !display_title.trim().is_empty() && (display_title != "New thread"
+                || nav_state.renamed_threads.contains_key(&s.id) || nav_state.auto_titles.contains_key(&s.id)),
             display_title,
             entity_id: s.entity_id.clone(),
             binding_revision: s.binding_revision,
@@ -10203,6 +10207,19 @@ mod navigation_tests {
         assert_eq!(row.title, "Running");
         assert_eq!(row.display_title, "Rich's desk");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_phone_keeps_a_ledger_title_but_waits_for_a_name_on_a_new_chat() {
+        let (mut spine, path) = spine_from_real_ledger("phone-titles");
+        let company = EntityId::parse("richos").unwrap();
+        let new = spine.create_thread_unopened("New thread", &company).unwrap();
+        let tree = build_navigation_tree(&spine, &nav::NavState::default());
+        let row = |id: &str| tree.groups.iter().flat_map(|g| &g.threads).find(|t| t.id == id).unwrap();
+        assert_eq!(row(BOUND_ID).display_title, "Running");
+        assert!(row(BOUND_ID).titled);
+        assert!(!row(&new).titled);
+        std::fs::remove_file(path).unwrap();
     }
 
     /// CEO, 2026-10-19: Haiku's title replaces the provisional one in the sidebar by itself,

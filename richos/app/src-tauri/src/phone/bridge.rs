@@ -117,11 +117,7 @@ impl PhoneBridge {
 
     fn chats_of(&self, tree: &crate::NavigationTree) -> Value {
         let state = self.app.state::<AppState>();
-        let (order, titled): (Vec<String>, std::collections::HashSet<String>) = {
-            let nav = state.nav.lock().unwrap();
-            let nav = nav.state();
-            (nav.company_order.clone(), nav.renamed_threads.keys().chain(nav.auto_titles.keys()).cloned().collect())
-        };
+        let order = state.nav.lock().unwrap().state().company_order.clone();
         let mut groups: Vec<_> = tree.groups.iter().filter(|group| group.entity.status == "active").collect();
         groups.sort_by_key(|group| order.iter().position(|id| id == &group.entity.id).unwrap_or(order.len()));
         let companies: Vec<Value> = groups.iter()
@@ -139,7 +135,7 @@ impl PhoneBridge {
             let chat = super::chats::Chat {
                 id: row.id.clone(),
                 title: row.display_title.clone(),
-                titled: titled.contains(&row.id),
+                titled: row.titled,
                 company_id: row.entity_id.clone(),
                 last_at: row.last_activity,
                 questions: facts.question_count,
