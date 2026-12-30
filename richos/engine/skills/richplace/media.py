@@ -113,6 +113,15 @@ def clearances(scene):
     for trial in trials:
         task = words(trial, "task", 160)
         require(all(row["task"] != task for row in results), "duplicate use test")
+        # Fit the actual proposed item, including its installed position. A
+        # hand-drawn envelope elsewhere cannot stand in for this measurement.
+        item = trial.get("item")
+        if item is not None:
+            require(isinstance(item, str) and item in objects, "test a visible proposed item")
+            require("size" not in trial and "moving" not in trial,
+                    "item tests use the item's own dimensions and exclude only itself")
+            trial = dict(trial, size=[2 * r for r in bounds[item]], moving=[item],
+                         path=[objects[item]["position"], *trial.get("path", [])])
         path = trial["path"]
         require(1 <= len(path) <= 32, "give an occupied position or a short route")
         for point in path:
@@ -131,7 +140,25 @@ def clearances(scene):
                    for a, b in zip(path, path[1:] or path)):
                 collisions.append(name)
         results.append({"task": task, "conflicts": collisions, "uncertainty_m": margin})
+        if item is not None:
+            results[-1]["item"] = item
     return results
+
+
+def check_placements(actions, checks):
+    verified = {test["item"] for test in checks if test.get("item") and not test["conflicts"]}
+    purchased = set()
+    for action in actions:
+        if action.get("action") not in ("Buy", "Move"):
+            continue
+        ids = action.get("objects")
+        require(isinstance(ids, list) and ids and all(isinstance(i, str) and i in verified for i in ids),
+                "each purchase or move needs its own measured scene item in objects")
+        require(len(set(ids)) == len(ids), "do not count one item twice")
+        if action["action"] == "Buy":
+            require(len(ids) == action.get("quantity"), "check the placement of each unit purchased")
+            require(purchased.isdisjoint(ids), "one scene item appears in two purchases")
+            purchased.update(ids)
 
 
 def shot_frames(shot):
@@ -447,11 +474,8 @@ def render(build, inputs, active):
     if full:
         for result in checks:
             require(not result["conflicts"], "occupied space conflicts with " + ", ".join(result["conflicts"][:8]))
-        verified = {test["task"] for test in checks}
-        for action in inputs["plan"]["actions"]:
-            if action.get("action") == "Buy":
-                require(action.get("test") in verified, "purchase needs a corresponding measured fit check")
         body = shopping(inputs["plan"])
+        check_placements(inputs["plan"]["actions"], checks)
         sources = sorted({o[k] for o in inputs["scene"]["objects"] for k in ("asset", "surface") if k in o})
         if "sky" in inputs["scene"]:
             sources.append(inputs["scene"]["sky"])

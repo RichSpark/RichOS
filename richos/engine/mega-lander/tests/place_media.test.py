@@ -59,6 +59,33 @@ class Design(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate use test"):
             media.clearances(scene)
 
+    def test_placement_is_checked_at_the_actual_item_including_each_purchased_unit(self):
+        desk = dict(id="desk", position=[0, .5, 0], shape="desk", size=[2, 1, .4])
+        seat = dict(id="seat", position=[0, .5, 1], shape="chair", size=[.5, 1, .5])
+        trial = dict(task="Install", item="seat")
+        scene = dict(objects=[desk, seat], tests=[trial])
+        buy = dict(action="Buy", objects=["seat"], quantity=1)
+        measured = media.clearances(scene)
+        media.check_placements([buy], measured)
+        media.check_placements([dict(action="Keep")], [])
+        for actions in ([dict(buy, objects=["desk"])], [dict(buy, quantity=2)], [buy, buy],
+                        [dict(buy, objects=["seat", "seat"], quantity=2)], [dict(action="Move")]):
+            with self.assertRaises(ValueError):
+                media.check_placements(actions, measured)
+        for claim in ([], [{"task":"Install", "conflicts":[] }]):
+            with self.assertRaises(ValueError):
+                media.check_placements([buy], claim)
+        for change in (dict(size=[.01,.01,.01]), dict(moving=["desk"]), dict(item="absent")):
+            with self.assertRaises(ValueError):
+                media.clearances(dict(scene, tests=[dict(trial, **change)]))
+        desk["rotation"] = [0,90,0]
+        self.assertEqual(media.clearances(scene)[0]["conflicts"], ["desk"])
+        with self.assertRaises(ValueError):
+            media.check_placements([buy], media.clearances(scene))
+        seat["state"] = "before"
+        with self.assertRaises(ValueError):
+            media.clearances(scene)
+
     def test_desktop_export_is_independent_of_phone_transport(self):
         # Simulate both encodes without rendering thousands of frames. The
         # longest cut must keep the same quality settings as the short one.
