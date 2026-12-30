@@ -517,7 +517,6 @@ mod tests {
         assert_eq!(crate::phone::chats::changes(&before, &after).unwrap()["gone"], json!(["call:planning"]));
     }
 
-
     #[test]
     fn a_late_reply_moves_a_chat_into_the_twenty_newest() {
         let dir = tempfile::tempdir().unwrap();
@@ -560,6 +559,42 @@ mod tests {
         let row = &tree.groups[0].threads[0];
         cache.lock().unwrap().last_words.insert(id, (row.last_activity, row.message_count, Some("All done".into())));
         assert_eq!(words(), "All done");
+    }
+
+    #[test]
+    fn sidebar_edits_reach_a_connected_phone_without_another_hello() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spine = sidebar(dir.path());
+        let id = spine.create_thread_unopened("Plans", &richos_core::entity::EntityId::parse("north").unwrap()).unwrap();
+        let mut nav = crate::nav::NavStore::open(dir.path().join("nav.json"));
+        let hub = crate::phone::stream::PhoneHub::new();
+        hub.set_live(true);
+        let mut phone = hub.subscribe();
+        let snapshot = |nav: &crate::nav::NavState| {
+            let tree = crate::build_navigation_tree(&spine, nav);
+            PhoneBridge::project_chats(&tree, &nav.company_order, vec![], None, |_| None)
+        };
+        let mut before = snapshot(nav.state());
+        assert_eq!(before["chats"][0]["title"], "Plans");
+        assert_eq!(before["chats"][0]["titled"], true);
+        let mut receive = |nav: &crate::nav::NavState| -> Value {
+            let after = snapshot(nav);
+            crate::phone::send_chats(&hub, crate::phone::chats::changes(&before, &after));
+            before = after;
+            let frame = phone.try_recv().expect("a live sidebar change");
+            assert_eq!(frame.kind, "chats");
+            serde_json::from_str(&frame.data).unwrap()
+        };
+        nav.set_company_order(vec!["lumen".into(), "north".into()], spine.entity_registry()).unwrap();
+        assert_eq!(receive(nav.state())["companies"][0]["id"], "lumen");
+        nav.set_thread_pinned(&id, true).unwrap();
+        assert_eq!(receive(nav.state())["chats"][0]["pinned"], true);
+        nav.set_thread_archived(&id, true).unwrap();
+        assert_eq!(receive(nav.state())["chats"][0]["archived"], true);
+        nav.rename_thread(&id, "June plans").unwrap();
+        let changed = receive(nav.state());
+        assert_eq!(changed["chats"][0]["id"], id);
+        assert_eq!(changed["chats"][0]["title"], "June plans");
     }
 
     /// The phone's list names a conversation as the Mac's rail does: the CEO's rename when he

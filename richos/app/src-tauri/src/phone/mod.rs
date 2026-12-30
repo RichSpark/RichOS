@@ -1751,16 +1751,12 @@ impl PhoneRuntime {
     /// in a loop; nothing is sent when the phone's list is the same.
     pub fn chats_changed_now(&self) {
         let Some(bridge) = self.running.lock().unwrap().as_ref().map(|r| Arc::clone(&r.bridge)) else { return };
-        if let Some(changed) = bridge.chats_changed_now() {
-            drop(self.hub.publish("chats", self.hub.cursor_now(), changed.to_string()));
-        }
+        send_chats(&self.hub, bridge.chats_changed_now());
     }
 
     pub fn chats_changed(&self, tree: &crate::NavigationTree) {
         let Some(bridge) = self.running.lock().unwrap().as_ref().map(|r| Arc::clone(&r.bridge)) else { return };
-        if let Some(changed) = bridge.chats_changed(tree) {
-            drop(self.hub.publish("chats", self.hub.cursor_now(), changed.to_string()));
-        }
+        send_chats(&self.hub, bridge.chats_changed(tree));
     }
 
     /// **An okay opened on the Mac: the paired phone is told as it is told of a question**, also
@@ -1924,6 +1920,12 @@ struct Gathered {
 /// a list is not a row and takes none (`stream.rs`, `subscribe_from`).
 pub(crate) fn send_threads(hub: &stream::PhoneHub, threads: &[routes::PhoneThread]) {
     drop(hub.publish("threads", hub.cursor_now(), threads_frame(threads)));
+}
+
+fn send_chats(hub: &stream::PhoneHub, changed: Option<serde_json::Value>) {
+    if let Some(changed) = changed {
+        drop(hub.publish("chats", hub.cursor_now(), changed.to_string()));
+    }
 }
 
 /// The data of a `threads` frame: the conversation list in the `hello`'s own shape.
