@@ -37,6 +37,15 @@ FENCES = load("richos_app_review_fences", ENGINE / "scripts/lib/operator_fences.
 CLOSURE = load("richos_scope_closure", ENGINE / "scripts/lib/scope_closure.py")
 ONCE = load("richos_notice_once", ENGINE / "scripts/lib/notice_once.py")
 ROSTER = load("richos_agent_roster", ENGINE / "scripts/lib/agent_roster.py")
+PLACE = load("richos_place", ENGINE / "mega-lander/place.py")
+
+
+def place_host():
+    from types import SimpleNamespace
+    return SimpleNamespace(locked=locked, folder=folder, bounded=bounded, save=save, text=text,
+                           read_record=read_record, refresh=refresh, receipts=receipts, require_not_stopped=require_not_stopped,
+                           assignment_instruction=assignment_instruction, carried_obligation=carried_obligation,
+                           ecs=ecs, state=state, load=load)
 
 
 def bounded(path, limit=1024 * 1024):
@@ -1668,6 +1677,9 @@ def prepare(scope_path, scope, args):
             "recovery_acceptance": hashlib.sha256(json.dumps({k:item.get(k) for k in
                 ("item_id", "title", "details", "beneficiary")}, sort_keys=True).encode()).hexdigest(),
             "instruction_ref":instruction["ledger_ref"],"original_user_instruction":instruction,"request":normalized,"name":name,"status":"preparing"}
+        place_stamp = PLACE.stamp(place_host(), root, normalized)
+        if place_stamp:
+            record["place"] = place_stamp
         if revises is not None:
             record["revision_pending"] = True
         if args.get("continue_of") is not None:
@@ -1751,6 +1763,8 @@ def prepare(scope_path, scope, args):
         duty = DUTIES[role].read_text(encoding="utf-8").strip()
         head = reviewer_words_block(words) + "\n\n" if role == "reviewer" else ""
         body = head + duty + "\n\n" + (INSTRUCTIONS.PLACEHOLDER + "\n\n" if instructions else "") + brief
+        if place_stamp:
+            body += f"\n\nYour RichPlace consult ID for place_draw is {identity}. Use the RichPlace skill."
         with os.fdopen(fd,"w") as out: out.write(body); out.flush(); os.fsync(out.fileno())
         if instructions:
             save_words(root / (identity + ".instructions"), instructions)
@@ -2113,6 +2127,11 @@ def worker_context(scope, payload):
         # delegated research, granted by the teammate's own definition (stock Reed and Clark
         # list them), never by this gate.
         if browser_reader(payload.get("tool_name")):
+            return None
+        if payload.get("tool_name") == "mcp__richos_work__place_draw":
+            if payload.get("tool_input", {}).get("receipt") != record["id"]:
+                raise ValueError("a maker can only draw under their own receipt")
+            PLACE.maker(place_host(), root, scope, record["id"])
             return None
         if str(payload.get("tool_name", "")).startswith("mcp__richos_"):
             raise ValueError("CEO-scoped continuity, onboarding and orchestration tools are not worker tools")
@@ -3220,8 +3239,9 @@ def complete(scope_path, scope, args):
         if set(args) - {"obligation_id", "answer"}: raise ValueError("answer completion takes no worker set")
         obligation = carried_obligation(scope) or text(args, "obligation_id")
         answer = sent_text(args, "answer", 256 * 1024)
-        with locked(scope):
+        with locked(scope) as root:
             require_not_stopped(scope, obligation)
+            PLACE.check_completion(place_host(), root, obligation, answer)
             rows = [refresh(record) for _, record in receipts(folder(scope))
                     if record["request"]["obligation_id"] == obligation]
             if unresolved(rows, scope["binding"]):
@@ -3413,6 +3433,8 @@ def call(scope_path, name, args):
         return {"message_payload": payload, "delivered": False,
                 ("resume_confirmed" if resume else "pause_confirmed"): ok, "hold": line}
     if name == "repositories": return {"repositories":repositories(scope)}
+    if name == "place": return PLACE.run(place_host(), scope, args)
+    if name == "place_draw": return PLACE.draw(place_host(), scope, args)
     if name == "prepare": return prepare(scope_path,scope,args)
     if name == "integrate": return integrate(scope_path,scope,args)
     if name == "complete": return complete(scope_path,scope,args)
@@ -3483,6 +3505,7 @@ def call_read_only(scope_path, name, args):
 
 
 TOOLS = [
+    PLACE.TOOL, PLACE.DRAW,
     {"name":"pause_message","description":"Pause a teammate: this tool first freezes it (its running commands suspended, its next ones wait), then returns the one standard pause message. pause_confirmed says whether the hold is in place and hold says what was done; a refused or lost message never undoes it. Submit message_payload unchanged to SendMessage: it tells the teammate to wait. Do not write, append or summarize pause instructions yourself. Nothing is ended and no message is sent by this tool.","inputSchema":{"type":"object","properties":{"to":{"type":"string"},"reason":{"type":"string","enum":["manual","quota"]},"reset":{"type":"string","pattern":"^(?:[01][0-9]|2[0-3]):[0-5][0-9]Z$"}},"required":["to"],"additionalProperties":False}},
     {"name":"resume_message","description":"Resume a paused teammate: this tool first releases its hold (its suspended commands run again, its next ones run), then returns the one standard resume message. resume_confirmed says whether the hold is gone and hold says what was done; a refused or lost message never undoes it. Submit message_payload unchanged to SendMessage: it tells the teammate to carry on. Do not write your own resume instructions.","inputSchema":{"type":"object","properties":{"to":{"type":"string"}},"required":["to"],"additionalProperties":False}},
     {"name":"complete","description":"Close a code assignment in ECS only after every requirement is satisfied and every final worker has a passing independent review, verified local integration and completed cleanup. For independent Stu sessions, supply the obligation_id returned by the operational record or background_work. A legacy assignment-bound connection derives it from its host scope. Never invent one. Supply all final worker receipts, across every repository. Unresolved execution or omitted work is refused. Do not use this to claim unrelated or unverified business outcomes. For an assignment without implementation work, supply answer with your verified outcome instead of worker_ids. Unresolved execution and code work refuse this answer-only path. Completion updates the operational record but never sends Rich a message. Local completion never means publication.","inputSchema":{"type":"object","properties":{"obligation_id":{"type":"string"},"answer":{"type":"string","minLength":1,"maxLength":262144},"worker_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":50}},"required":[],"additionalProperties":False}},

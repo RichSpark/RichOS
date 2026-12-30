@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Exercise the active receipt guard in mega-lander/place.py via the app service.
+# The separate ledger and timeline tests import skills/richplace/media.py.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+python3 -B "$here/app.test.py" test_richplace_receipts_follow_the_assignment_across_a_change
+python3 -B "$here/place_media.test.py"

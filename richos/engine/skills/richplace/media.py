@@ -1,0 +1,319 @@
+"""A single data-only scene drives the matched views and the final cut."""
+from decimal import Decimal, InvalidOperation
+import json
+import math
+import os
+import re
+import subprocess
+import time
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def words(obj, field, length=1200):
+    value = obj.get(field)
+    require(isinstance(value, str) and value.strip() and len(value) <= length and
+            all(c.isprintable() for c in value), "invalid " + field)
+    return value.strip()
+
+
+def money(raw):
+    try:
+        value = Decimal(str(raw))
+    except InvalidOperation as exc:
+        raise ValueError("invalid price") from exc
+    require(value.is_finite() and 0 <= value <= 10**11 and value.as_tuple().exponent >= -4,
+            "price must be a nonnegative amount")
+    return value
+
+
+def shopping(plan):
+    currency = words(plan, "currency", 3)
+    require(re.fullmatch("[A-Z]{3}", currency), "give the currency")
+    limit = money(plan["budget"]) if plan.get("budget") is not None else None
+    lines = [words(plan, "idea"), "", words(plan, "assumptions"), ""]
+    rows = plan.get("actions")
+    require(isinstance(rows, list) and 1 <= len(rows) <= 200, "need prioritized actions")
+    total = Decimal(0)
+    for index, row in enumerate(rows, 1):
+        kind = words(row, "action")
+        require(kind in ("Keep", "Move", "Change", "Buy", "Optional"), "invalid action")
+        line = f"{index}. {kind}  {words(row, 'what')}"
+        if kind == "Buy" or "price" in row:
+            require(kind != "Optional", "keep uncertain options outside the total")
+            quantity = row.get("quantity")
+            require(type(quantity) is int and 1 <= quantity <= 10000, "invalid quantity")
+            price = money(row["price"])
+            require(row.get("fits") is True and row.get("available") is True and
+                    row.get("currency") == currency, "exclude unverified fit, currency or availability")
+            total += quantity * price
+            line += (f"\n   {quantity} × {currency} {price} each · {words(row, 'dimensions')}"
+                     f"\n   {words(row, 'source')} · available when checked {words(row, 'checked')}")
+        lines.append(line)
+    require(limit is None or total <= limit, "recommendation exceeds the furnishing budget")
+    lines += ["", f"Included total   {currency} {total}", "Excluded   " + words(plan, "excluded"),
+              "", "Check measurements and prices before ordering. This is a design proposal."]
+    return "\n".join(lines) + "\n"
+
+
+def number(n, low, high):
+    return type(n) in (float, int) and low <= n <= high and math.isfinite(n)
+
+
+def vector(v, low=-10000, high=10000):
+    require(isinstance(v, list) and len(v) == 3 and all(number(n, low, high) for n in v),
+            "use three bounded coordinates in metres")
+
+
+def camera(view):
+    vector(view["eye"])
+    vector(view["at"])
+    require(math.dist(view["eye"], view["at"]) > 0.01, "camera has no direction")
+    require(number(view.get("fov", 48), 12, 100), "invalid lens")
+
+
+def validate(inputs):
+    scene = inputs["scene"]
+    camera(scene["view"])
+    words(scene, "evidence", 4000)
+    seen = set()
+    require(0 < len(scene["objects"]) <= 900, "invalid scene complexity")
+    for obj in scene["objects"]:
+        name = words(obj, "id", 96)
+        require(name not in seen, "duplicate object identity")
+        seen.add(name)
+        require(obj.get("shape") in ("box", "ball", "cylinder", "panel", "light", "cone"),
+                "unknown shape")
+        vector(obj["size"], .0001)
+        vector(obj["position"])
+        vector(obj.get("rotation", [0, 0, 0]), -360, 360)
+        require(obj.get("state", "both") in ("before", "after", "both"), "unknown object state")
+        require(re.fullmatch("#[0-9a-fA-F]{6}", words(obj, "color")), "invalid color")
+        require(obj.get("finish", "paint") in ("paint", "wood", "cloth", "metal", "glass", "stone"),
+                "invalid material")
+        if obj["shape"] == "light":
+            require(number(obj.get("power"), 0, 5000), "invalid lamp intensity")
+    require(sum(o["shape"] == "light" for o in scene["objects"]) <= 12, "too many lamps")
+    for state in ("before", "after"):
+        require(any(o.get("state", "both") in ("both", state) and o["shape"] != "light"
+                    for o in scene["objects"]), "missing comparison geometry")
+    if inputs["mode"] != "film":
+        return 0
+    shots = inputs["cut"]["shots"]
+    require(1 <= len(shots) <= 60, "invalid shot count")
+    frames = 0
+    for shot in shots:
+        camera(shot["from"])
+        camera(shot["to"])
+        require(number(shot["seconds"], .5, 45), "invalid shot duration")
+        frames += round(shot["seconds"] * 24)
+        require(shot.get("state", "after") in ("before", "after"), "invalid shot state")
+        require(len(shot.get("moves", [])) <= 100, "too many simultaneous actions")
+        if "label" in shot:
+            words(shot, "label", 52)
+        for motion in shot.get("moves", []):
+            require(motion["id"] in seen, "missing animated object")
+            vector(motion["delta"])
+    require(frames <= 4320, "simplify the film to at most three minutes")
+    return frames
+
+def wait(proc, active, seconds):
+    end = time.monotonic() + seconds
+    while True:
+        active()
+        require(time.monotonic() < end, "media operation timed out")
+        try:
+            require(proc.wait(timeout=1) == 0, "media operation failed")
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def stop(proc):
+    if proc is not None and proc.poll() is None:
+        proc.kill()
+        proc.wait()
+
+
+def frames(build, inputs, count, active):
+    binary = os.environ.get("RICHOS_RESOURCE_READER")
+    require(binary and os.path.isabs(binary), "installed RichPlace renderer unavailable")
+    data = {k: v for k, v in inputs.items() if k in ("scene", "mode", "cut")}
+    data["frames"] = count
+    data["scene"] = {k: v for k, v in data["scene"].items() if k in ("objects", "view")}
+    process = encoder = None
+    output = build / ("Film.mp4" if count else "Comparison.png")
+    try:
+        process = subprocess.Popen([binary, "--render-richplace"], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with process.stdin:
+            process.stdin.write(json.dumps(data, allow_nan=False).encode())
+        command = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
+                   "-threads", "2", "-f", "image2pipe", "-framerate", "24", "-c:v", "png",
+                   "-i", "pipe:0", "-map_metadata", "-1", "-an"]
+        if count:
+            command.extend(["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "9M",
+                            "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        else:
+            command.extend(["-frames:v", "1", "-c:v", "copy", "-f", "image2"])
+        encoder = subprocess.Popen([*command, str(output)], stdin=process.stdout,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process.stdout.close()
+        wait(process, active, 60 + count * 3)
+        wait(encoder, active, 90)
+    finally:
+        stop(encoder)
+        stop(process)
+    # Decode the actual file from start to finish. Timing and decode integrity
+    # are separate from the specialists' review of content and perceived motion.
+    probe = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries",
+                            "stream=nb_read_frames,width,height,codec_name,avg_frame_rate",
+                            "-of", "json", str(output)], timeout=120, check=True, capture_output=True)
+    streams = json.loads(probe.stdout)["streams"]
+    require(not probe.stderr and len(streams) == 1, "unexpected streams or decode errors")
+    stream = streams[0]
+    require(int(stream["nb_read_frames"]) == (count or 1) and
+            stream["codec_name"] == ("h264" if count else "png") and
+            (stream["width"], stream["height"]) == ((1280, 720) if count else (2560, 720))
+            and (not count or stream["avg_frame_rate"] == "24/1"), "incomplete or wrong export")
+    return output.name
+
+
+
+
+def direction(eye, target):
+    distance = math.dist(eye, target)
+    if distance < .01:
+        raise ValueError("the camera crosses its target")
+    return [(b - a) / distance for a, b in zip(eye, target)]
+
+
+def dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def interpolate(a, b, t):
+    return [x + (y - x) * t for x, y in zip(a, b)]
+
+
+def coverage(eye, axis, position, size, fov):
+    # Conservative bounding sphere. Occlusion must be checked in the export.
+    offset = [p - e for p, e in zip(position, eye)]
+    depth = dot(axis, offset)
+    if depth <= 0:
+        return 0
+    half = depth * math.tan(math.radians(fov / 2))
+    horizontal = [-axis[2], 0, axis[0]]
+    length = math.hypot(*horizontal)
+    horizontal = [v / length for v in horizontal] if length else [1, 0, 0]
+    x = dot(offset, horizontal)
+    y = math.sqrt(max(0, dot(offset, offset) - depth**2 - x**2))
+    radius = math.hypot(*size) / 2
+    if abs(x) > half * 16 / 9 + radius or y > half + radius:
+        return 0
+    return min(1, radius / half)
+
+
+def analyse(scene, shots):
+    objects = {o["id"]: o for o in scene["objects"]}
+    rows = []
+    frame = 0
+    previous = {}
+    for shot in shots:
+        count = math.floor(shot["seconds"] * 24 + .5)
+        a, b = shot["from"], shot["to"]
+        moves = {m["id"]: m["delta"] for m in shot.get("moves", [])}
+        subjects = shot.get("focus", [])
+        if len(subjects) > 12 or not set(subjects) <= objects.keys():
+            raise ValueError("identify the actual subjects of each shot")
+        sizes = {name: [] for name in subjects}
+        row = {"first_frame": frame, "frames": count, "max_m_s": 0, "max_m_s2": 0,
+               "max_degrees_s": 0, "longest_hold": 0, "max_step_m": 0,
+               "cut_position_changes": [], "inspect_frames": [frame]}
+        hold = 0
+        prior_eye = prior_axis = velocity = None
+        visible = {name: obj for name, obj in objects.items()
+                   if obj.get("state", "both") in ("both", shot.get("state", "after"))}
+        for i in range(count):
+            f = i / (count - 1)
+            t = f * f * (3 - 2 * f)
+            eye = interpolate(a["eye"], b["eye"], t)
+            axis = direction(eye, interpolate(a["at"], b["at"], t))
+            lens = a.get("fov", 48) + (b.get("fov", 48) - a.get("fov", 48)) * t
+            positions = {}
+            step = 0
+            for name in (visible if i == 0 or i == count - 1 else moves.keys() | sizes.keys()):
+                if name not in visible:
+                    continue
+                o = visible[name]
+                p = o["position"]
+                if name in moves:
+                    p = [v + d * t for v, d in zip(p, moves[name])]
+                positions[name] = p
+                if name in previous:
+                    delta = math.dist(previous[name], p)
+                    if i == 0 and delta > .001:
+                        row["cut_position_changes"].append(name)
+                    step = max(step, delta)
+                if name in sizes:
+                    sizes[name].append(coverage(eye, axis, p, o["size"], lens))
+            if i:
+                v = [(x - y) * 24 for x, y in zip(eye, prior_eye)]
+                speed = math.hypot(*v)
+                turn = math.degrees(math.acos(max(-1, min(1, dot(prior_axis, axis))))) * 24
+                acceleration = 24 * math.dist(v, velocity) if velocity else 0
+                hold = hold + 1 if speed < .005 and step < .001 and turn < .1 and abs(lens - last_lens) < .01 else 0
+                for field, value in (("max_m_s", speed), ("max_degrees_s", turn),
+                                     ("max_m_s2", acceleration), ("max_step_m", step),
+                                     ("longest_hold", hold / 24)):
+                    if value > row[field]:
+                        row[field] = value
+                        row[field + "_frame"] = frame
+                velocity = v
+            prior_eye, prior_axis, previous, last_lens = eye, axis, positions, lens
+            frame += 1
+        row["inspect_frames"] += sorted(set(v for k, v in row.items() if k.endswith("_frame")))
+        row["projected_bounds_before_occlusion"] = {
+            name: dict(seconds=sum(x > 0 for x in values) / 24, max_screen_height=max(values, default=0))
+            for name, values in sizes.items()}
+        rows.append(row)
+    return rows
+
+
+def review_material(build, rows, active):
+    # Contact sheets cover every interval and consecutive frames on both
+    # sides of the events detected in the model. Decode the delivered bytes.
+    (build / "Motion.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    events = sorted({int(i) for row in rows for i in row["inspect_frames"]})
+    select = "not(mod(n\\,6))" + "".join(f"+between(n\\,{max(0, n-3)}\\,{n+3})" for n in events)
+    command = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
+               "-threads", "2", "-i", str(build / "Film.mp4"), "-an", "-vf",
+               f"select={select},scale=320:180,tile=4x5", "-fps_mode", "vfr", "-q:v", "3",
+               str(build / "Review-%03d.jpg")]
+    proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        wait(proc, active, 180)
+    finally:
+        stop(proc)
+    require((build / "Review-001.jpg").is_file(), "no review frames")
+    count = rows[-1]["first_frame"] + rows[-1]["frames"]
+    sequence = [n for n in range(count) if n % 6 == 0 or any(abs(n - e) <= 3 for e in events)]
+    (build / "FrameIndex.json").write_text(json.dumps(sequence), encoding="utf-8")
+
+
+def render(build, inputs, active):
+    count = validate(inputs)
+    full = inputs["mode"] in ("design", "film")
+    if full:
+        (build / "Plan.txt").write_text(shopping(inputs["plan"]), encoding="utf-8")
+    outputs = [frames(build, inputs, 0, active)]
+    if count:
+        rows = analyse(inputs["scene"], inputs["cut"]["shots"])
+        outputs.append(frames(build, inputs, count, active))
+        review_material(build, rows, active)
+    if full:
+        outputs.append("Plan.txt")
+    return outputs

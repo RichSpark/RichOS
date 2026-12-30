@@ -98,7 +98,10 @@ def serve(scope_path, reader, writer, *, tools=None, handler=None, server_name="
                 params = request.get("params", {})
                 try:
                     value = handler(scope_path, params.get("name"), params.get("arguments", {}))
-                    result = {"content": [{"type": "text", "text": json.dumps(value)}], "isError": False}
+                    if server_name == "richos_work" and params.get("name") == "place_draw":
+                        result = {"content": value, "isError": False}
+                    else:
+                        result = {"content": [{"type": "text", "text": json.dumps(value)}], "isError": False}
                 except Exception as error:
                     result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
             else:

@@ -47,6 +47,68 @@ REPOSITORY_INSTRUCTIONS="## The repository's own instructions"
 INSTRUCTION_NAMES={"CLAUDE.md","CLAUDE.local.md","AGENTS.md","AGENTS.override.md"}
 
 class DesktopWork(unittest.TestCase):
+    def test_richplace_receipts_follow_the_assignment_across_a_change(self):
+        # A real ECS obligation, roster lookup, consult, provider stop and read-only observer.
+        ob = {"obligation_id": "fixture-task"}
+        def place(action, **fields):
+            return self.call("place", dict(ob, action=action, **fields))
+        def prepare(identity):
+            return self.call("prepare", dict(ob, request_id=identity, title="Work on the room",
+                             brief="Return the existing scene for the requested space.",
+                             role="consult", teammate="placemax"))
+        (self.coord/".claude/agents/placemax.md").write_bytes(
+            (ENGINE/"skills/richplace/team/placemax.md").read_bytes())
+        self.assertNotIn("place", [t["name"] for t in self.app.available_tools(True)])
+        first = dict(mode="preview", size="room", brief="A plan. Purpose still unknown.")
+        self.assertEqual(place("begin", **first)["revision"], 1)
+        worker = prepare("initial")
+        self.start_fixture_worker(worker, "specialist-one")
+        payload = {"session_id": self.session, "agent_id": "specialist-one", "cwd": str(self.coord),
+                   "tool_name": "mcp__richos_work__place_draw", "tool_input": {"receipt": worker["id"]}}
+        with self.assertRaisesRegex(ValueError, "own receipt"):
+            self.app.worker_context(self.scope, dict(payload, tool_input={"receipt": "0" * 64}))
+        self.app.worker_context(self.scope, payload)
+        with self.assertRaisesRegex(ValueError, "not worker tools"):
+            self.app.worker_context(self.scope, dict(payload, tool_name="mcp__richos_work__place"))
+        scene = dict(view=dict(eye=[0,1,2], at=[0,1,0]), evidence="Known",
+                     objects=[dict(id="paint", shape="box", position=[0,0,0], size=[1,1,1], color="#123456")])
+        def frame(folder, inputs, count, active):
+            active()
+            (folder/"check.png").write_bytes(b"image")
+            return "check.png"
+        media = self.app.load("media", ENGINE/"skills/richplace/media.py")
+        with patch.object(self.app, "load", return_value=media), patch.object(media, "frames", side_effect=frame):
+            result = self.call("place_draw", dict(receipt=worker["id"], scene=scene))
+            self.assertEqual(result, [{"type":"image","mimeType":"image/png","data":"aW1hZ2U="}])
+            self.call("place_draw", dict(receipt=worker["id"], objects=[dict(id="paint", color="#d1d2d3")]))
+            self.assertEqual(media.frames.call_args.args[1]["scene"]["objects"][0]["color"], "#d1d2d3")
+            with patch.object(self.app, "require_not_stopped", side_effect=ValueError("user stopped")):
+                with self.assertRaisesRegex(ValueError, "user stopped"):
+                    self.call("place_draw", dict(receipt=worker["id"]))
+        self.finish_fixture_worker("specialist-one", '{"objects":[]}')
+        with self.assertRaisesRegex(ValueError, "active RichPlace"):
+            self.call("place_draw", dict(receipt=worker["id"]))
+        host = self.app.place_host()
+        root = self.app.folder(self.scope)
+        job = place("inspect")
+        self.assertEqual(job["calls"][0]["who"], "placemax")
+        self.assertEqual(self.app.PLACE.contribution(host, root, "fixture-task", job, worker["id"]),
+                         ("placemax", {"objects":[]}))
+        with self.assertRaisesRegex(ValueError, "provisional"):
+            self.call("complete", dict(ob, answer="Finished"))
+        update = dict(revision=1, size="room", mode="design", brief="Reading room. Keep the shelves.")
+        self.assertEqual(place("begin", **update)["revision"], 2)
+        self.assertEqual(place("begin", **update)["revision"], 2)
+        with self.assertRaisesRegex(ValueError, "brief has changed"):
+            place("begin", **first)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            place("produce", revision=1)
+        with self.assertRaisesRegex(ValueError, "assignment and revision"):
+            self.app.PLACE.contribution(host, root, "fixture-task", place("inspect"), worker["id"])
+        with self.assertRaisesRegex(ValueError, "allowance"):
+            with patch.object(self.app.PLACE, "remaining", return_value=0):
+                prepare("exhausted")
+
     def test_stu_replaces_legacy_host_interruption_but_cannot_override_user_stop(self):
         identity=json.dumps(["depot","thread-a"],separators=(",", ":"))
         root=self.root/"engine-state/assignments"/hashlib.sha256(identity.encode()).hexdigest();root.mkdir(parents=True)
