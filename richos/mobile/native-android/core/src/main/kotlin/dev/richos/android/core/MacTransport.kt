@@ -140,8 +140,14 @@ class MacTransport(
     override suspend fun sendText(item: OutboxItem): Receipt {
         val (apiBase, deviceId, challenge) = credentials()
         val body = (item.wire ?: Wire.text(item.clientId, item.threadId, item.text, item.queuedAt)).toByteArray(Charsets.UTF_8)
-        val signed = api.signed(apiBase, deviceId, challenge, "POST", "/api/messages", body, "application/json")
+        val signed = api.signed(apiBase, deviceId, challenge, "POST", "/api/messages", body, "application/json", jobPress = item.jobId != null)
         onChallenge(signed.challenge)
+        if (item.jobId != null) {
+            val frame = runCatching { lenient.decodeFromString(JobFrame.serializer(), signed.response.text) }.getOrNull()
+            if (frame == null && signed.response.status == 200) throw TransportFailure("fault", retryable = true)
+            return Receipt(item.clientId, cursor = 0, job = frame?.job, answered = frame?.answered,
+                stopped = frame?.stopped, conflict = signed.response.status != 200)
+        }
         return receipt(signed.response.text)
     }
 

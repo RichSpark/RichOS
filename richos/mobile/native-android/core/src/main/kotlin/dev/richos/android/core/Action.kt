@@ -13,6 +13,10 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 sealed interface Action {
+    @Serializable @SerialName("answer-okay")
+    data class AnswerOkay(val id: String, val answer: String, val length: Int? = null, val unit: String? = null) : Action
+    @Serializable @SerialName("job-stop")
+    data class StopJob(val id: String) : Action
     @Serializable @SerialName("chats")
     data object ShowChats : Action
     @Serializable @SerialName("new-chat")
@@ -32,6 +36,8 @@ sealed interface Action {
     @Serializable @SerialName("reply-stop")
     data class StopReply(val id: String) : Action
     /** A tap on a file Rich attached ([RichFile.id]): it comes over from the Mac, then opens. */
+    @Serializable @SerialName("file-preview")
+    data class Preview(val id: String, val thread: String) : Action
     @Serializable @SerialName("file-open")
     data class OpenRichFile(val id: String, val at: Long? = null) : Action
     /** The × on a file coming over: it stops, and nothing half-written is kept. */

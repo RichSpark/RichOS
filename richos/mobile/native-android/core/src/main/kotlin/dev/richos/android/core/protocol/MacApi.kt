@@ -225,7 +225,7 @@ class MacApi(private val http: Http, private val keys: DeviceKeys) {
      */
     suspend fun signed(
         apiBase: String, deviceId: String, challenge: String, method: String, pathWithQuery: String, body: ByteArray?,
-        contentType: String? = null, unsigned: Map<String, String> = emptyMap(),
+        contentType: String? = null, unsigned: Map<String, String> = emptyMap(), jobPress: Boolean = false,
     ): Signed {
         var current = challenge
         repeat(2) { attempt ->
@@ -236,6 +236,7 @@ class MacApi(private val http: Http, private val keys: DeviceKeys) {
                 putAll(unsigned)
             }
             val response = exchange(HttpRequest(method, apiBase + pathWithQuery, headers, body))
+            if (jobPress && response.status in setOf(409, 422)) return Signed(response, response.headers["x-richos-challenge"] ?: current)
             val fresh = response.headers["x-richos-challenge"]
             if (response.status in 200..299) return Signed(response, fresh ?: current)
             if (response.status == 404 && attempt == 0 && fresh != null && fresh != current) {

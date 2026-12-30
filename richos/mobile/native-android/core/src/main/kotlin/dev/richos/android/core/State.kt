@@ -188,6 +188,8 @@ data class OutboxItem(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val echoAfterCursor: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val echoAfterMessageId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val jobId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val okayId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val startCompany: String? = null,
 )
 
@@ -209,6 +211,10 @@ data class AppState(
     val chats: Chats = Chats(),
     @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
     val cachedChats: Set<String> = emptySet(),
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val previews: Map<String, String> = emptyMap(),
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val pictures: Map<String, String> = emptyMap(),
     val threads: List<ConversationThread>,
     val selectedThreadId: String?,
     val draft: String,

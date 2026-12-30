@@ -68,6 +68,7 @@ class RichCore private constructor(
      * screen 3); not saved: a kept copy is found again on disk. Declared before [flow], whose first
      * snapshot reads it: Kotlin initializes properties in the order written.
      */
+    private val previews = mutableMapOf<String, String>()
     private val fetches = LinkedHashMap<String, FileFetch>()
 
     /** The tap whose file is coming over, so × can stop it. */
@@ -133,6 +134,7 @@ class RichCore private constructor(
             emit()
         }
         is Action.HearReply -> hearReply(action.id)
+        is Action.Preview -> preview(action)
         is Action.OpenRichFile -> openRichFile(action.id, action.at)
         is Action.StopRichFile -> mutex.withLock {
             fetchJobs.remove(action.id)?.cancel()
@@ -266,6 +268,19 @@ class RichCore private constructor(
         is Action.Receive -> {
             mutex.withLock { receive(action.wire) }
             if (outbox.all().any { it.kind == "question_seen" }) flush() else flow.value
+        }
+        is Action.AnswerOkay, is Action.StopJob -> {
+            mutex.withLock {
+                val job = state.chatJob ?: throw CoreError("This job has changed on your Mac.")
+                val press = job.press(ports.ids.next(), action, isoMillis(ports.clock.now()))
+                if (state.stopping || (press.okayId != null && outbox.all().any { it.okayId == press.okayId })) return@withLock
+                if (action is Action.StopJob) {
+                    outbox.all().filter { it.jobId == job.id && it.okayId != null }.forEach { outbox.discard(it.clientId) }
+                }
+                enqueue(press)
+                emit()
+            }
+            flush()
         }
         Action.ShowChats -> mutex.withLock {
             if (voiceSession != null) voiceLocked(Action.VoiceInterrupted(ports.clock.now()))
@@ -483,8 +498,10 @@ class RichCore private constructor(
                 // The Mac holds older rows exactly when the oldest one it sent is not cursor 1.
                 olderAvailable = if (thread == null) s.olderAvailable else s.olderAvailable + (thread to ((rows.minOfOrNull { it.cursor } ?: 1L) > 1L)),
             )
-            if (modern) next.updateChats(ChatChanges(h.companies, h.chats), replace = true) else next
+            val listed = if (modern) next.updateChats(ChatChanges(h.companies, h.chats), replace = true) else next
+            listed.withJob(h.job.takeIf { "jobs" in h.capabilities })
         } ?: s
+        "job" -> if ("jobs" !in s.capabilities) s else decode(JobFrame.serializer(), frame.data)?.let { s.withJob(it.job) } ?: s
         "threads" -> if ("chats" in s.capabilities) s else decode(ChatChanges.serializer(), frame.data)?.let { s.copy(threads = it.threads) } ?: s
         "chats" -> if ("chats" !in s.capabilities) s else decode(ChatChanges.serializer(), frame.data)?.let { s.updateChats(it, replace = false) } ?: s
         "recent" -> decode(Recent.serializer(), frame.data)?.let { recent ->
@@ -645,6 +662,25 @@ class RichCore private constructor(
      * says, and the outbox's own removal is what makes delivery exactly-once.
      */
     private suspend fun accepted(original: OutboxItem, receipt: Receipt) = mutex.withLock {
+        if (original.jobId != null) {
+            val current = session.chats.job ?: return@withLock
+            if (current.id != original.jobId || current.ended ||
+                original.okayId != null && current.okay?.id != original.okayId) return@withLock
+            val reported = receipt.job
+            val next = when {
+                reported != null && reported.id != current.id -> reported
+                receipt.stopped == true -> current.copy(state = "stopped", okay = null)
+                reported != null && reported.changedAt >= current.changedAt -> reported
+                original.okayId != null -> current.copy(okay = null, answered = receipt.answered,
+                    state = if (receipt.answered == null) "working" else "starting")
+                receipt.conflict -> null
+                else -> current
+            }
+            val updated = session.withJob(next)
+            commit(if (receipt.stopped == false && next?.id == current.id && !next.ended)
+                updated.copy(chats = updated.chats.copy(stopping = current.id)) else updated)
+            return@withLock
+        }
         val item = if (original.startCompany != null) {
             val id = receipt.threadId?.takeIf { it.isNotBlank() } ?: throw TransportFailure("Missing chat id", retryable = true)
             commit(session.created(original.threadId, id, original.queuedAt))
@@ -681,6 +717,13 @@ class RichCore private constructor(
         if (!session.online) return flow.value
         val before = outbox.all()
         val report = outbox.flush(lease = { reserveCompletion() }, held = ::heldByPolicy) { queued ->
+            if (queued.jobId != null) {
+                val job = session.chats.job
+                if ("jobs" !in session.capabilities || job == null || job.id != queued.jobId || job.ended ||
+                    queued.okayId != null && queued.okayId != job.okay?.id) {
+                    return@flush Receipt(queued.clientId, cursor = 0)
+                }
+            }
             val item = if (queued.threadId.startsWith(LOCAL) && queued.startCompany == null) {
                 val id = session.chats.destinations[queued.threadId]
                     ?: throw TransportFailure("Choose a company first.", retryable = false, aboutThisMessage = true)
@@ -985,6 +1028,43 @@ class RichCore private constructor(
         }
         if (outcome.state != FileFetchState.KEPT) withContext(NonCancellable) { writer?.abandon() }
         return finishFetch(id, outcome)
+    }
+
+    /** The small JPEG never stands in for the full file, and never opens the viewer. */
+    private suspend fun preview(action: Action.Preview): AppState {
+        val id = action.id
+        val p = session.pairing
+        if (!visible || !session.paired || state.pictures[id] != action.thread || id in previews) return state
+        val key = "preview-" + id
+        val name = "preview.jpg"
+        var writer: RichFileWriter? = null
+        try {
+            val path = ports.richFiles.kept(key, name) ?: run {
+                if (!session.online || p.challenge == null || p.apiBase == null || p.deviceId == null) return state
+                val output = ports.richFiles.begin(key, name) ?: return state
+                writer = output
+                var received = 0
+                val status = withTimeoutOrNull(10_000) {
+                    fetchFile(p, RichFileRule.preview(id, action.thread)) { bytes ->
+                        received += bytes.size
+                        if (received > 2_000_000) throw java.io.IOException("Preview too large")
+                        output.write(bytes)
+                    }
+                }
+                if (status != 200 || received == 0) return state
+                output.finish().also { writer = null }
+            }
+            return mutex.withLock {
+                if (p.deviceId == session.pairing.deviceId && state.pictures[id] == action.thread) previews[id] = path
+                emit()
+            }
+        } catch (_: java.io.IOException) {
+            return state
+        } catch (_: TransportFailure) {
+            return state
+        } finally {
+            withContext(NonCancellable) { writer?.abandon() }
+        }
     }
 
     private suspend fun finishFetch(id: String, outcome: FileFetch): AppState = mutex.withLock {
@@ -1739,6 +1819,16 @@ class RichCore private constructor(
             textPaused = session.textPaused,
             macWaitDueInMs = macWaitDue(),
             fileFetches = fetches.toMap(),
+            previews = previews.toMap(),
+            pictures = buildMap {
+                val current = session.selectedThreadId?.takeUnless { session.chats.list } ?: return@buildMap
+                session.chats.job?.takeIf { it.threadId == current }?.let { job ->
+                    job.okay?.takeIf { it.preview }?.let { put("okay_" + it.id, job.threadId) }
+                }
+                if ("file-previews" in session.capabilities) {
+                    for (row in session.cache[current].orEmpty()) row.file?.takeIf { it.preview && it.exists }?.let { put(it.id, current) }
+                }
+            },
         )
 
     // --- the connection (connection.js + client.js onState) --------------------------------------
