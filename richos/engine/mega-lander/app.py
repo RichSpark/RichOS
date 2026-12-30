@@ -3450,10 +3450,16 @@ def call(scope_path, name, args):
         if "continue_from" in args:
             previous = text(args, "continue_from")
             source = assignment_record(scope, previous)
-            if not source or source.get("state") != "settled":
-                raise ValueError("select a completed project from this conversation")
-            require_not_stopped(scope, previous)
-            PLACE.continue_project(folder(scope), previous, job, lambda: require_not_stopped(scope, job))
+            if not source or (source.get("state") not in ("settled", "failed")
+                              and source.get("user_stop_requested_at_ms") is None):
+                raise ValueError("select a completed, failed or stopped project from this conversation")
+            def check_destination():
+                current = assignment_record(scope, job)
+                if (not current or current.get("user_stop_requested_at_ms") is not None
+                        or current.get("state") not in ("registered", "preparing", "running", "blocked")):
+                    raise ValueError("continue into a new active assignment in this conversation")
+            check_destination()
+            PLACE.continue_project(folder(scope), previous, job, check_destination)
         return PLACE.draw(folder(scope), state(), scope["binding"]["thread_id"], job, args, MEDIA,
                           lambda: require_not_stopped(scope, job), save)
     if name == "prepare": return prepare(scope_path,scope,args)

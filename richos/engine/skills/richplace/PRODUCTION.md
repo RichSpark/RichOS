@@ -6,7 +6,7 @@ Use `mcp__richos_work__place_draw`. For an independent session include the curre
 
 A call with just the assignment lists project files. The first returned path is the absolute project folder. Use absolute paths with Read, Write and Edit. Run local commands from that folder. Tool arguments for project files are relative to it. Give Stan absolute paths for delivery. Coordinate edits through Stan and use separate names for alternatives. Save new work separately from files already handed over.
 
-For a revision after delivery, Stan opens the new assignment with `continue_from` set to the completed project’s obligation_id in this conversation **before** dispatching anyone. The new folder starts with the prior files. Use the new ID alone thereafter.
+When the user asks to revise or carry on, Stan uses `continue_from` with the earlier project’s obligation_id in this conversation **before** dispatching anyone. This copies its files into the empty new assignment. A stopped or failed job stays closed. Inspect which outputs are sound and reuse them. Work only under the new ID.
 
 ## Working in the shared folder
 

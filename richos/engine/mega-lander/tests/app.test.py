@@ -180,15 +180,34 @@ class DesktopWork(unittest.TestCase):
         self.assertIn("notes.md", project()[1]["text"])
         self.assertNotEqual(project("other")[0]["text"], str(root))
         self.assertEqual(project("other")[1]["text"], "Empty project")
-        with self.assertRaisesRegex(ValueError, "completed project"):
+        with self.assertRaisesRegex(ValueError, "completed, failed or stopped"):
             project("revision", continue_from="unrelated")
+        (root/"library").mkdir()
+        (root/"library"/"empty").mkdir()
+        (root/"library"/"source").symlink_to("../notes.md")
+        (root/"library"/"again").symlink_to(root/"library")
+        project("revision")
+        original = {"state":"settled"}
         def assignment(scope, key):
-            return {"state":"settled"} if key == "fixture-task" else None
+            return original if key == "fixture-task" else {"state":"running"}
         with patch.object(self.app, "assignment_record", side_effect=assignment):
             edited = Path(project("revision", continue_from="fixture-task")[0]["text"])
             self.assertEqual((edited/"notes.md").read_text(), note)
             (edited/"notes.md").write_text("changed")
             self.assertEqual((root/"notes.md").read_text(), note)
+            self.assertTrue((edited/"library"/"empty").is_dir())
+            self.assertEqual((edited/"library"/"again"/"source").read_text(), "changed")
+            self.assertFalse((edited/"library"/"again").readlink().is_absolute())
+            for state in ("failed", "interrupted"):
+                original.update(state=state)
+                if state == "interrupted":
+                    with self.assertRaisesRegex(ValueError, "completed, failed or stopped"):
+                        project("carry", continue_from="fixture-task")
+                    original["user_stop_requested_at_ms"] = 1
+                copy = Path(project("carry-" + state, continue_from="fixture-task")[0]["text"])
+                self.assertEqual((copy/"notes.md").read_text(), note)
+            with self.assertRaisesRegex(ValueError, "active assignment"):
+                project("fixture-task", continue_from="fixture-task")
             with self.assertRaisesRegex(ValueError, "new assignment"):
                 project("revision", continue_from="fixture-task")
         def draw(scripts, assets, first, frames, output, active, *, trace=None, textures=None):

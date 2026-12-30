@@ -115,19 +115,28 @@ def continue_project(folder, previous, current, active):
     """Start from an editable copy. Leave the delivered files at their original paths."""
     source = folder / ("place-" + digest(previous))
     target = folder / ("place-" + digest(current))
-    if source.is_symlink() or not source.is_dir() or target.exists() or target.is_symlink():
+    if (previous == current or source.is_symlink() or not source.is_dir()
+            or target.is_symlink() or (target.exists() and (not target.is_dir() or any(target.iterdir())))):
         raise ValueError("continue an existing project into a new assignment")
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         for path in source.rglob("*"):
             active()
-            if path.is_symlink():
-                raise ValueError("redirected project input")
-            if path.is_dir():
-                continue
             relative = path.relative_to(source)
             dest = Path(temp) / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(local(source, str(relative)), dest)
+            if path.is_symlink():
+                # Rebase even absolute links. Never walk a linked directory,
+                # which can point back to a parent in the same scene.
+                try:
+                    ref = path.resolve(strict=True)
+                    ref.relative_to(source)
+                except (OSError, RuntimeError, ValueError):
+                    raise ValueError(f"redirected or broken project input: {relative}") from None
+                dest.symlink_to(os.path.relpath(ref, path.parent))
+            elif path.is_dir():
+                dest.mkdir(exist_ok=True)
+            else:
+                shutil.copyfile(local(source, str(relative)), dest)
         active()
         os.rename(temp, target)
 
@@ -282,7 +291,7 @@ DRAW = {"name":"place_draw",
         "description":"Shared RichPlace folder. Generate or edit a PNG with Codex using authorized references. Draw Three.js scripts to PNG or MP4, join clips or look at actual frames. See richplace/PRODUCTION.md.",
         "inputSchema":{"type":"object", "properties":{
             "obligation_id":{"type":"string", "description":"Assignment for an independent session."},
-            "continue_from":{"type":"string", "description":"For Stan. Copy a settled project in this conversation into a new assignment before dispatch."},
+            "continue_from":{"type":"string", "description":"For Stan. On a user request to revise or resume, copy a finished, failed or stopped project from this conversation into the empty new assignment before dispatch."},
             "generate":{"type":"string", "description":"Visual brief sent to OpenAI through Codex. Give a fresh PNG output."},
             "references":NAMES, "transparent":{"type":"boolean"},
             "starter":{"type":"boolean"}, "photos":FILES, "stock":NAMES,
