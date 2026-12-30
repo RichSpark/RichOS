@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {frameAt,photoCrop,frameSize,viewAt,parquet} = require("./scene.js");
+const {frameAt,photoCrop,frameSize,viewAt,parquet,pose} = require("./scene.js");
 for (const [x,y] of [[.24,.6],[5.95,.25],[6.1,.3],[10.38,2.91],[3.6,11.84]]) {
   assert.equal(parquet(x,y),parquet(x+12,y));
   assert.equal(parquet(x,y),parquet(x,y+12));
@@ -19,6 +19,11 @@ const shots = [
   {from, to, seconds:1, moves:[{id:"screen", delta:[1, 0, 0]}]},
   {from:to, to:from, seconds:2, state:"before"}
 ];
+const beat = {from,to,moves:shots[0].moves};
+assert.deepEqual(pose(beat,0),frameAt(shots,0));
+assert.deepEqual(pose(beat,1),frameAt(shots,23));
+assert.deepEqual(pose(beat,.5).offsets.get("screen"),[.5,0,0]);
+assert.deepEqual(frameSize({mode:"storyboard",frames:1}), [640,360]);
 const proof = {cut:{shots}, selection:[11,23,24,59]};
 for (const [index, frame] of proof.selection.entries()) {
   assert.deepEqual(viewAt(proof,index), frameAt(shots,frame));

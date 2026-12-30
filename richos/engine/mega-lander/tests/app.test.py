@@ -112,6 +112,8 @@ class DesktopWork(unittest.TestCase):
             if count and seen.count(("film", 24)) == 1:
                 raise ValueError("encode failed")
             name = "Film.mp4" if count else "Comparison.png"
+            if inputs["mode"] == "storyboard":
+                name = "Board-001.png"
             if inputs["mode"] == "animatic":
                 name = "Animatic.mp4"
             if inputs["mode"] == "style":
@@ -138,6 +140,28 @@ class DesktopWork(unittest.TestCase):
             with patch.object(service, "contribution", side_effect=read):
                 with self.assertRaisesRegex(ValueError, "timed cut"):
                     service.inputs_for(host, root, ob, job, args)
+                board_args = dict(mode="storyboard", story="beats", lead="lead")
+                with self.assertRaisesRegex(ValueError, "design and practical plan"):
+                    service.inputs_for(host, root, ob, job, board_args)
+                with self.assertRaisesRegex(ValueError, "untimed storyboard"):
+                    service.inputs_for(host, root, ob, job, dict(mode="animatic", **args))
+                design = service.inputs_for(host, root, ob, job, dict(mode="design", **args))
+                ready = service.produce(host, self.scope, ob, job, design)
+                job = service.current(host, root, ob)
+                replies["beats"] = dict(key=ready["key"], idea="A place for two",
+                                        shots=[{"from":view,"to":view,"purpose":"Find the chair"}])
+                board = service.inputs_for(host, root, ob, job, board_args)
+                board["cut"]["shots"][0]["seconds"] = 1
+                with self.assertRaisesRegex(ValueError, "untimed"):
+                    service.produce(host, self.scope, ob, job, board)
+                del board["cut"]["shots"][0]["seconds"]
+                strip = service.produce(host, self.scope, ob, job, board)
+                self.assertEqual([Path(p).name for p in strip["deliver"]], ["Board-001.png"])
+                job = service.current(host, root, ob)
+                with self.assertRaisesRegex(ValueError, "current storyboard"):
+                    service.inputs_for(host, root, ob, job, dict(mode="animatic", **args))
+                timing = dict(key=strip["key"], evidence="Static reading pose", seconds=[1])
+                replies["edit"] = timing
                 draft = service.inputs_for(host, root, ob, job, dict(mode="animatic", **args))
                 timed = service.produce(host, self.scope, ob, job, draft)
                 self.assertEqual([Path(p).name for p in timed["deliver"]], ["Animatic.mp4"])
@@ -155,7 +179,7 @@ class DesktopWork(unittest.TestCase):
                 replies["edit"] = dict(shots=[dict(cut["shots"][0], seconds=2)])
                 with self.assertRaisesRegex(ValueError, "edit changed"):
                     service.inputs_for(host, root, ob, job, style)
-                replies["edit"] = cut
+                replies["edit"] = timing
                 def proof(job, step):
                     selected = service.inputs_for(host, root, ob, job, step)
                     result = service.produce(host, self.scope, ob, job, selected)
@@ -189,8 +213,8 @@ class DesktopWork(unittest.TestCase):
                 service.accept(host, root, ob, recovered, {})
             final = service.produce(host, self.scope, ob, recovered, full)
             self.assertEqual([Path(p).name for p in final["deliver"]], ["Comparison.png","Film.mp4","Plan.txt"])
-            self.assertEqual(seen, [("preview",0), ("animatic",24), ("style",1), ("style",1),
-                                    ("motion",14), ("design",0), ("film",24), ("film",24)])
+            self.assertEqual(seen, [("preview",0), ("design",0), ("storyboard",1), ("animatic",24),
+                                    ("style",1), ("style",1), ("motion",14), ("film",24), ("film",24)])
 
     def test_richplace_review_cannot_skip_dissent_or_assert_playback_with_a_flag(self):
         place = self.app.PLACE

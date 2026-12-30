@@ -187,12 +187,12 @@ TOOL = {"name": "place", "description": "RichPlace only. Begin or update one sco
                             "action": {"enum": ["begin", "inspect", "stock", "produce", "accept"], "type": "string"},
                             "revision": {"type": "integer", "minimum": 0},
                             "size": {"type": "string", "enum": list(SIZES)},
-                            "mode": {"type": "string", "enum": ["preview", "animatic", "style", "motion", "design", "film", "still"]},
+                            "mode": {"type": "string", "enum": ["preview", "storyboard", "animatic", "style", "motion", "design", "film", "still"]},
                             "models": {"type": "array", "maxItems": 8, "items": {"type": "string"},
                                        "description": "Stock only. Download the specified public Poly Haven files only when authorized. No project data."},
                             "reviews": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
                             **{key: {"type": "string"} for key in
-                               ("obligation_id", "brief", "editor", "lead", "plan", "scene", "cut", "finish")}}}}
+                               ("obligation_id", "brief", "editor", "lead", "plan", "scene", "story", "cut", "finish")}}}}
 
 PREVIOUS = {"style": "animatic", "motion": "style", "film": "motion"}
 
@@ -216,13 +216,39 @@ def inputs_for(app, root, obligation, job, args):
     # Producing it never changes the person's requested scope or revision.
     if job["mode"] == "preview" or args.get("mode") == "preview":
         return {"scene": get("scene", "placemax"), "mode": "preview"}
-    if args.get("mode") in ("animatic", "style", "motion") and job["mode"] != "film":
+    if args.get("mode") in ("storyboard", "animatic", "style", "motion") and job["mode"] != "film":
         raise ValueError("a timed draft needs a film brief")
     if args.get("mode") == "animatic":
-        return {"mode": "animatic", "scene": get("scene", "placemax"), "cut": get("cut", "placemae")}
+        board = job.get("storyboard")
+        if not board:
+            raise ValueError("inspect the untimed storyboard in the actual model before timing the film")
+        verify(board)
+        source = app.bounded(Path(board["source"]))
+        if source["cut"].get("key") != job.get("design", {}).get("key"):
+            raise ValueError("storyboard the current design before timing")
+        timing = get("cut", "placemae")
+        if timing.get("key") != board["key"] or "shots" in timing:
+            raise ValueError("use timing from the current storyboard")
+        app.text(timing, "evidence", 8000)
+        lengths = timing.get("seconds")
+        shots = source["cut"]["shots"]
+        if not isinstance(lengths, list) or len(lengths) != len(shots):
+            raise ValueError("give a trial duration for each storyboard shot")
+        cut = dict(timing, shots=[dict(s, seconds=t) for s,t in zip(shots, lengths)])
+        return {"mode": "animatic", "scene": source["scene"], "cut": cut}
     author = get("lead", "placewynn").get("author")
     if author not in LEADS:
         raise ValueError("Wynn must nominate a single design author")
+    if args.get("mode") == "storyboard":
+        design = job.get("design")
+        if not design:
+            raise ValueError("produce the design and practical plan before storyboarding")
+        verify(design)
+        source = app.bounded(Path(design["source"]))
+        story = get("story", "placemae")
+        if story.get("key") != design["key"] or author != source["author"]:
+            raise ValueError("storyboard the current design with its author")
+        return dict(mode="storyboard", scene=source["scene"], author=author, cut=story)
     inputs = {"scene": get("scene", "placemax"), "mode": job["mode"], "author": author,
               "plan": get("plan", author)}
     if job["mode"] == "film":
@@ -235,9 +261,9 @@ def inputs_for(app, root, obligation, job, args):
         if not prior:
             raise ValueError("produce the timed cut and its proofs in order. Missing " + PREVIOUS[mode])
         verify(prior)
-        inputs.update(mode=mode, cut=get("cut", "placemae"))
         source = app.bounded(Path(prior["source"]))
-        if source["cut"] != inputs["cut"]:
+        inputs.update(mode=mode, cut=source["cut"])
+        if get("cut", "placemae") != {k:v for k,v in source["cut"].items() if k != "shots"}:
             raise ValueError("the edit changed. Produce a new animatic before finishing")
         if mode != "style" and source["scene"] != inputs["scene"]:
             raise ValueError("the scene changed. Recheck the style frames")
@@ -432,7 +458,7 @@ def produce(app, scope, obligation, job, inputs):
         del design["cut"]
         design.pop("finish", None)
         base = produce(app, scope, obligation, job, design)
-    photo = comparison_photo(app, scope, inputs["scene"]) if inputs["mode"] not in ("animatic", "style", "motion") else None
+    photo = comparison_photo(app, scope, inputs["scene"]) if inputs["mode"] in ("preview", "still", "design") else None
     key = digest(json.dumps([revision, inputs], allow_nan=False, sort_keys=True))
     target = directory / key
     media = app.load("place_media", STUDIO / "media.py")
@@ -450,6 +476,12 @@ def produce(app, scope, obligation, job, inputs):
             latest = current(app, root, obligation)
             if latest["revision"] != revision or (base and latest.get("design", {}).get("key") != base["key"]):
                 raise ValueError("revision superseded")
+            if (inputs["mode"] == "storyboard"
+                    and inputs["cut"]["key"] != latest.get("design", {}).get("key")):
+                raise ValueError("the design changed during storyboarding")
+            if (inputs["mode"] == "animatic"
+                    and inputs["cut"]["key"] != latest.get("storyboard", {}).get("key")):
+                raise ValueError("the storyboard changed during timing")
             prior = PREVIOUS.get(inputs["mode"])
             if inputs.get("finish") and latest.get(prior, {}).get("key") != inputs["finish"]["key"]:
                 raise ValueError("the timed cut changed during finishing")
@@ -491,7 +523,7 @@ def produce(app, scope, obligation, job, inputs):
                     fresh.pop("candidate", None)
                     if stage == "preview":
                         fresh.pop("design", None)
-                    sequence = ("preview", "animatic", "style", "motion")
+                    sequence = ("preview", "storyboard", "animatic", "style", "motion")
                     if stage in sequence:
                         for dependent in sequence[sequence.index(stage) + 1:]:
                             fresh.pop(dependent, None)

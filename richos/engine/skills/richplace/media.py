@@ -271,16 +271,25 @@ def validate(inputs):
     for state in ("before", "after"):
         require(any(o.get("state", "both") in ("both", state) and o["shape"] != "light"
                     for o in scene["objects"]), "missing comparison geometry")
-    if inputs["mode"] not in ("animatic", "style", "motion", "film"):
+    if inputs["mode"] not in ("storyboard", "animatic", "style", "motion", "film"):
         return 0
+    board = inputs["mode"] == "storyboard"
+    if board:
+        narrative(inputs["cut"], "idea")
+        require(not {"seconds","duration","runtime"} & inputs["cut"].keys(), "storyboard is untimed")
     shots = inputs["cut"]["shots"]
     require(1 <= len(shots) <= 60, "invalid shot count")
     frames = 0
     for shot in shots:
         camera(shot["from"])
         camera(shot["to"])
-        require(number(shot["seconds"], .5, 45), "invalid shot duration")
-        frames += shot_frames(shot)
+        if board:
+            require(not {"seconds","duration","runtime"} & shot.keys(), "storyboard is untimed")
+            narrative(shot, "purpose")
+            require(set(shot.get("focus", [])) <= seen, "show the real subjects")
+        else:
+            require(number(shot["seconds"], .5, 45), "invalid shot duration")
+            frames += shot_frames(shot)
         require(shot.get("state", "after") in ("before", "after"), "invalid shot state")
         require(len(shot.get("moves", [])) <= 100, "too many simultaneous actions")
         if "label" in shot:
@@ -395,8 +404,11 @@ def frames(build, inputs, count, active):
     process = encoder = None
     draft = inputs.get("mode") == "animatic"
     film = "Animatic.mp4" if draft else "Film.mp4"
-    still = inputs.get("mode") == "style"
-    if still:
+    board = inputs.get("mode") == "storyboard"
+    still = board or inputs.get("mode") == "style"
+    if board:
+        film = f"Board-{inputs['selection'][0]+1:03d}.png"
+    elif still:
         film = f"Style-{inputs['selection'][0]:04d}.png"
     elif inputs.get("mode") == "motion":
         film = "MotionTest.mp4"
@@ -432,6 +444,8 @@ def frames(build, inputs, count, active):
     stream = streams[0]
     moving = count and not still
     dimensions = (640, 360) if draft else (1920, 1080)
+    if board:
+        dimensions = (1920, 360)
     require(int(stream["nb_read_frames"]) == (count or 1) and
             stream["codec_name"] == ("h264" if moving else "png") and
             (stream["width"], stream["height"]) == (dimensions if count else (2560, 720))
@@ -571,6 +585,9 @@ def finish_film(build, inputs, active):
 
 def render(build, inputs, active):
     count = validate(inputs)
+    if inputs["mode"] == "storyboard":
+        return [frames(build, dict(inputs, selection=[i]), 1, active)
+                for i in range(len(inputs["cut"]["shots"]))]
     if inputs["mode"] == "style":
         picks = inputs["selection"]
         require(isinstance(picks, list) and picks and len(picks) <= len(inputs["cut"]["shots"]) * 3

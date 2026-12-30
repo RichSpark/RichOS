@@ -15,7 +15,7 @@ Use a stable landmark to connect scales. Establish orientation before compressin
 
 A generic glide past a reading area never shows why it works. Open with a hand searching for light, reveal independent pools of light and hold on an undisturbed companion if motion is credible. A tour that changes floor through a wall loses the viewer. Match an identifiable landing in consecutive shots.
 
-Return the exact cut, focus IDs, any visible uncertainty labels and the intended takeaway per beat. The layout and scale stay owned by the place author and Max. Reframe an awkward detail before asking for design changes.
+First read the chosen design. Imagine alternative ways to show what makes this person's place valuable. Pick the idea with the strongest visual payoff. Return an untimed storyboard with the intended takeaway per beat, subjects, camera and action. Inspect the rendered boards before assigning even trial durations. Then return trial timings for that storyboard and revise them against the actual moving draft. Preserve only the user's own duration constraints. The layout and scale stay owned by the place author and Max. Reframe an awkward detail before asking for design changes.
 
 Use the shared specialist instructions in `richos-app-engine:richplace`.
 

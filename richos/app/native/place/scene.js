@@ -19,11 +19,23 @@
   }
   function frameSize(input) {
     if (!input.frames) return size;
-    return input.mode === "animatic" ? [640, 360] : [1920, 1080];
+    return ["storyboard","animatic"].includes(input.mode) ? [640, 360] : [1920, 1080];
   }
   const interpolate = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
   function viewAt(input, index) {
     return frameAt(input.cut.shots, input.selection ? input.selection[index] : index);
+  }
+  function pose(shot, f) {
+    const t = f * f * (3 - 2 * f);
+    const a = shot.from, b = shot.to;
+    const lens = a.fov || 48;
+    return {
+      state: shot.state || "after", label: shot.label || "",
+      eye: interpolate(a.eye, b.eye, t), at: interpolate(a.at, b.at, t),
+      fov: lens + ((b.fov || 48) - lens) * t,
+      shift: (a.shift || 0) + ((b.shift || 0) - (a.shift || 0)) * t,
+      offsets: new Map((shot.moves || []).map(m => [m.id, m.delta.map(v => v * t)]))
+    };
   }
   function frameAt(shots, frame) {
     for (const shot of shots) {
@@ -33,16 +45,7 @@
         continue;
       }
       const f = frame / (count - 1);
-      const t = f * f * (3 - 2 * f);
-      const a = shot.from, b = shot.to;
-      const lens = a.fov || 48;
-      return {
-        state: shot.state || "after", label: shot.label || "",
-        eye: interpolate(a.eye, b.eye, t), at: interpolate(a.at, b.at, t),
-        fov: lens + ((b.fov || 48) - lens) * t,
-        shift: (a.shift || 0) + ((b.shift || 0) - (a.shift || 0)) * t,
-        offsets: new Map((shot.moves || []).map(m => [m.id, m.delta.map(v => v * t)]))
-      };
+      return pose(shot, f);
     }
     throw Error("frame outside edit");
   }
@@ -53,7 +56,7 @@
     return [(w-width)/2, (h-height)/2, width, height];
   }
   if (typeof module === "object") {
-    module.exports = {frameAt,photoCrop,frameSize,viewAt,parquet};
+    module.exports = {frameAt,photoCrop,frameSize,viewAt,parquet,pose};
     return;
   }
 
@@ -100,7 +103,8 @@
       else if (files["Diffuse.jpg"]) finishes.set(name,await placeFinish(files,THREE));
       else models.set(name,await placeModel(files,THREE));
     }
-    const draft = input.mode === "animatic";
+    const board = input.mode === "storyboard";
+    const draft = board || input.mode === "animatic";
     const [width, height] = frameSize(input);
     const renderer = new THREE.WebGLRenderer({antialias: !draft, preserveDrawingBuffer: true});
     renderer.setSize(width, height);
@@ -204,7 +208,7 @@
     const direction = new THREE.Vector3(...(daylight?.direction ?? [-9,14,6]));
     sun.position.copy(sun.target.position).addScaledVector(direction.normalize(),distance);
     world.add(sun, sun.target);
-    const output = canvas(input.frames ? width : width * 2, height);
+    const output = canvas(board ? width * 3 : input.frames ? width : width * 2, height);
     const context = output.getContext("2d");
     context.scale(width / size[0], height / size[1]);
     function draw(view, x) {
@@ -235,7 +239,11 @@
       }
     }
     window.placeFrame = index => {
-      if (input.frames) {
+      if (board) {
+        // Block the move in the actual model before assigning any duration.
+        const shot = input.cut.shots[input.selection[0]];
+        for (let i=0; i<3; i++) draw(pose(shot, i/2), i * size[0]);
+      } else if (input.frames) {
         draw(viewAt(input, index), 0);
         if (draft) {
           context.fillStyle = "rgba(14,20,28,0.8)";
