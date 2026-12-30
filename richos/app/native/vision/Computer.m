@@ -392,6 +392,10 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     else if (!words || ![mine isKindOfClass:NSString.class] || !rvSame(words,mine)) [_wrote setObject:NSNull.null forKey:field];
 }
 
+// Apple Mail holds a message back for ten seconds, so that it can be undone, and only
+// then hears from its server. If that refuses it, the window comes back.
+static double settle=14;
+
 // Whether the message was seen to go: its window is gone or the fields it was written
 // in are gone, empty or hold the next one. Read twice, because a slow app can leave a question open. A
 // window that comes right after it, beside those that were THERE, is the program's word
@@ -404,18 +408,22 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         return error==kAXErrorInvalidUIElement;
     };
     int seen=0;
-    double until=NSProcessInfo.processInfo.systemUptime+12;
-    while (current() && NSProcessInfo.processInfo.systemUptime<until) {
-        BOOL left=NO;
-        if (!gone(_window)) for (id field in fields) {
+    BOOL closed=NO;
+    double begun=NSProcessInfo.processInfo.systemUptime, since=begun, now=begun;
+    for (;current() && now<begun+(closed ? settle+4 : 8);usleep(200000),now=NSProcessInfo.processInfo.systemUptime) {
+        BOOL left=NO, away=gone(_window);
+        if (!away) for (id field in fields) {
             if (gone(field)) continue;
             NSString *words=attr(field,kAXRoleAttribute) ? rvWords(field) : nil;
             if (!words || rvSame(words,[_wrote objectForKey:field])) left=YES;
         }
+        NSSet *shown=[self shown];
+        BOOL back=[shown containsObject:@(_windowID)];
+        if ((seen && ![shown isSubsetOfSet:there]) || (closed && back)) return NO;
+        if (away && !back) closed=YES;
+        if (left || !seen) since=now;
         seen=left ? 0 : seen+1;
-        if (seen>1 && ![[self shown] isSubsetOfSet:there]) return NO;
-        if (seen==(gone(_window) ? 20 : 2)) return YES;
-        usleep(200000);
+        if (seen>1 && now-since>=(closed ? settle : .2)) return YES;
     }
     return NO;
 }

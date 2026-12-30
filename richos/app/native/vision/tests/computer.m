@@ -44,6 +44,7 @@ static AXError fCopy(AXUIElementRef e, CFStringRef k, CFTypeRef *out) {
     if (busy) usleep((useconds_t)busy);
     // An app that was out of sight for long lets the first questions run out.
     if (silent && [(__bridge NSString *)k isEqual:@"AXMenuBar"] && silent--) return kAXErrorCannotComplete;
+    if (((__bridge Node *)(void *)e).a[@"closed"]) return kAXErrorInvalidUIElement;
     id v=((__bridge Node *)(void *)e).a[(__bridge NSString *)k];
     if (!v) return kAXErrorNoValue;
     *out=CFBridgingRetain(v);
@@ -82,8 +83,17 @@ static FApp *front, *running, *closed;
 // What macOS lists itself, front to back. Accessibility can leave out windows
 // of a hidden app until it is in sight again.
 static NSMutableArray<Node *> *unlisted;
+static Node *returning;
+static int returnsIn;
 static CFArrayRef fList(CGWindowListOption option, CGWindowID relative) {
     (void)relative;
+    // The window of a message the server refused comes back.
+    if (returning && !--returnsIn) {
+        [returning.a removeObjectForKey:@"closed"];
+        theApp.a[@"AXWindows"]=@[returning];
+        theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=returning;
+        returning=nil;
+    }
     NSMutableArray *nodes=[NSMutableArray array], *out=[NSMutableArray array];
     for (id n in [@[theApp.a[@"AXFocusedWindow"] ?: NSNull.null] arrayByAddingObjectsFromArray:theApp.a[@"AXWindows"] ?: @[]])
         if (n!=NSNull.null && ![nodes containsObject:n]) [nodes addObject:n];
@@ -185,6 +195,8 @@ static int waited;
 // asked for still stands, until they write something at the time of a hand.
 static BOOL refuses, ended, deaf, failing, away;
 static NSString *after;
+// Send closes the window: 1 for good, 2 until the server has refused it.
+static int closes;
 static NSArray *written;
 static bool saves(const char *text) { return text!=NULL; }
 // A hand comes on the mouse just before this many more inputs. It changes what CHANGE does.
@@ -251,6 +263,13 @@ static Node *addressField(void) {
     if (!down) return NO;
     clicks++;
     if (!refuses) for (Node *field in written) field.a[@"AXValue"]=after ?: @"";
+    if (closes) {
+        Node *win=theApp.a[@"AXFocusedWindow"];
+        win.a[@"closed"]=@YES;
+        theApp.a[@"AXWindows"]=@[];
+        [theApp.a removeObjectsForKeys:@[@"AXFocusedWindow",@"AXMainWindow"]];
+        if (closes>1) { returning=win; returnsIn=5; }
+    }
     if (failing) openWindow(@"The message was not sent");
     return YES;
 }
@@ -980,6 +999,18 @@ int main(void) { @autoreleasepool {
     go(c,sending(@"mail",dana,@[dana]));
     failing=NO;
     check([[record(c)[@"steps"] lastObject][@"uncertain"] boolValue],@"a window that says it did not go is heard");
+    settle=2;
+    for (closes=1;closes<=2;closes++) {
+        c=draft(dana,@"");
+        [c setValue:@YES forKey:@"_free"];
+        go(c,@{@"action":@"screenshot"});
+        refuses=YES;
+        go(c,sending(@"mail",dana,@[dana]));
+        refuses=NO;
+        check([[record(c)[@"steps"] lastObject][@"uncertain"] boolValue]==(closes==2),closes==2 ? @"a message whose window comes back was not sent" : @"a message whose window is gone was sent");
+    }
+    closes=0;
+    returning=nil;
     under=nil;
     written=nil;
     // The open conversation of a chat app, never a name in its list.
