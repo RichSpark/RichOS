@@ -327,7 +327,17 @@ extension AppState {
             outbox[i].state = .waiting
             outbox[i].notBefore = 0
         }
-        for i in messages.indices where messages[i].delivery == .sending { messages[i].delivery = .waiting }
+        func resume(_ rows: inout [Message]) {
+            for i in rows.indices where rows[i].delivery == .sending { rows[i].delivery = .waiting }
+        }
+        resume(&messages)
+        // A press can still be in flight after the person opens another chat.
+        if let windows = book?.windows {
+            for (id, var window) in windows where window.messages.contains(where: { $0.delivery == .sending }) {
+                resume(&window.messages)
+                book?.windows[id] = window
+            }
+        }
         // Saved history is on screen before the Mac has confirmed it (round-12 `launch-cached`);
         // connecting clears this.
         history.cached = !messages.isEmpty

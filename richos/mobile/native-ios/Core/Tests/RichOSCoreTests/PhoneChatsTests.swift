@@ -241,3 +241,20 @@ extension PhoneChatsTests {
         #expect(try JSONSerialization.jsonObject(with: Data(body.utf8)) as! NSDictionary == files as NSDictionary)
     }
 }
+
+extension PhoneChatsTests {
+    @Test func interruptedSendInAnotherChatWaitsOnLaunch() throws {
+        var s = try paired()
+        s = Reducer.reduce(s, .chat(.open("thr_lease"))).state
+        s = Reducer.reduce(s, .connected(at: 1)).state
+        s = Reducer.reduce(s, .compose(text: "The rent")).state
+        s = Reducer.reduce(s, .sendDraft(clientID: "rent", at: 2)).state
+        try #require(s.messages.last?.delivery == .sending)
+        s = Reducer.reduce(s, .chat(.open("thr_catalog"))).state
+        s = try AppState(restoring: s.persisted)
+        #expect(s.outbox.first?.state == .waiting)
+        #expect(s.waitingChatIDs == ["thr_lease"])
+        s = Reducer.reduce(s, .chat(.open("thr_lease"))).state
+        #expect(s.messages.last?.delivery == .waiting)
+    }
+}
