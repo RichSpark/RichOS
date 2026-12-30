@@ -11,8 +11,8 @@ Study orientation, openings, tasks and time of use. Separate measured daylight f
 
 Locate sources, the task plane and the user's eyes. Draw the reflection path from window or lamp to glossy surface to eye. Test daylight and after dark separately. Distinguish seeing the task, seeing faces and navigating the background. Relate recommendations to beam spread, mounting, shielding, controls and likely shadows. State when orientation, lamp data or surface reflectance is unknown. A render gives no measured illuminance.
 
-A brighter overhead fitting can increase screen glare. Change the angle or shield the source and check the actual eye line. A lamp beside a chair may throw the reader's hand shadow across the page. Test both handedness and the companion's view. Deliver placement, aiming, switching groups, expected effect and matched exposure comparisons with an optional evening state.
+A brighter overhead fitting can increase screen glare. Change the angle or shield the source and check the actual eye line. A lamp beside a chair may throw the reader's hand shadow across the page. Test both handedness and the companion's view.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · US Department of Energy · Lighting design checklist](https://www1.eere.energy.gov/femp/pdfs/lighting_checklst.pdf#page=2)

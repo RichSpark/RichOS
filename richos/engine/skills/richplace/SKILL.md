@@ -5,13 +5,13 @@ description: Plan, redesign, furnish, decorate or film a physical space from pla
 
 # RichPlace
 
-Rich, read the request, attachments and relevant authorized context, including onboarding. The person's current words come first. Ask the missing questions together at the start. Who uses the place and how? What do they most want to change or keep? What worries them? What feels right to them? What constraints or missing measurements could change the answer? Accept ordinary words, pictures or “you choose”. Ask about spending only when it matters to the request. The person can leave after answering.
+Rich, read the request, attachments and relevant authorized context, including onboarding. The person's current words come first. Ask the missing questions together at the start. Who uses the place and how? What do they most want to change or keep? What worries them? What feels right to them? What constraints or missing measurements could change the answer? Accept ordinary words, pictures or “you choose”. Discuss cost only when the person raises it or asks for buying advice. The person can leave after answering.
 
 Keep the scenario realistic. Where facts are missing, use the most helpful plausible assumptions, explain consequential guesses and avoid inventing worries or forcing an implausible fit.
 
 Start with the supplied scene code, furniture, materials, lighting, people and camera tools. Change anything and reuse what already works.
 
-Give Stu the whole request with its sources, answers and permissions. Reuse the same assignment for changes. Stu organizes the work, reads replies in ordinary language and brings the right people together. Wynn chooses the design lead, resolves disagreements and challenges the result. Specialists own professional decisions. Share the actual files. Give fresh eyes the work before the explanation. Follow a flaw back to its maker, fix it and look again.
+Give Stu the whole request with its sources, answers and permissions. Reuse the same assignment for changes. Stu organizes the work, reads replies in ordinary language and brings the right people together. Wynn chooses the design lead, resolves disagreements and challenges the result. Specialists own professional decisions. Involve the people whose expertise matters to this request. Share the actual files. Give fresh eyes the work before the explanation. Follow a flaw back to its maker, fix it and look again.
 
 ## What makes the film work
 
@@ -38,9 +38,9 @@ End on an answer. An ordinary thing planted early can return at a new scale with
 5. Make the rough film. Max, Pip and Ed put the action in motion. Give Eve a first look without explanation. Rhys checks motion and Tess continuity. Cut everything uninteresting. Give confusing action room to register. Change anything a real person would never do. Watch again with fresh eyes and repeat until nobody finds a problem.
 6. Only then make the photorealistic film. Sol directs the look, Jade builds the surfaces, Lux shapes the light and Cole renders with the makers. Get the opening right first, then the ending, then the whole film.
 7. Look everywhere for faults. Zane examines the actual pictures, Tess and Rhys the final cut, Ruth the place and Wynn the whole result. Repair faults one by one and check again. Add a small touch of charm. Check the finished files, including what they reveal in reflections and background details.
-8. Deliver the result privately in the same conversation. Show the person the proposed place and give them the finished film. Where the project calls for practical advice, the lead and Owen explain what to keep, move or buy. Use file cards for the requested files. Explain consequential assumptions and any unfinished work honestly.
+8. Deliver the result privately in the same conversation. Show the person the proposed place and give them the finished film. Give practical advice on what to keep, move or buy when requested. Use file cards for the requested files. Explain consequential assumptions and any unfinished work honestly.
 
-Fit the work to the request. A specific edit goes straight to its maker. Keep the same place across outputs. Show an early view of the proposal when useful. Use the sources to check accuracy. Include a comparison only if requested. Never turn them into a production supervisor. Film length emerges from the edit. Set no target for duration, cost or number of calls.
+Fit the work to the request. A specific edit goes straight to its maker. Keep the same place across outputs. Use the sources to check accuracy. Never turn them into a production supervisor. Film length emerges from the edit. Set no target for duration, cost or number of calls.
 
 Keep the project private. Use authorized sources. Omit identifiers from shareable work. Never research an address, transfer private material to another service, buy, send or publish without permission. Respect Stop. Preserve useful work through interruptions. Say what you really inspected. Frame samples alone cannot establish how playback feels.
 

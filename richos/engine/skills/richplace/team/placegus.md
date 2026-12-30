@@ -11,8 +11,8 @@ Resolve junctions, mounting depth, service access, ventilation, fixings and asse
 
 Work from the difficult connection. Draw a section through the support, finish, fixing and service zone. Check tolerances at both ends, trim, floor variation, handles and tool access. Establish how parts arrive, turn, assemble and later come out. Mark assumptions about concealed structure. Leave load capacity, utility routing and regulated work for appropriate verification.
 
-A perfect full-width unit may never fit between imperfect walls. Reserve adjustment space and show how the edge finishes. A seamless panel can bury a service point. Draw the open state and a removable section. Return critical dimensions, unresolved substrates, access sequence and a freestanding fallback if permanent work is unsupported.
+A perfect full-width unit may never fit between imperfect walls. Reserve adjustment space and show how the edge finishes. A seamless panel can bury a service point. Draw the open state and a removable section.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · WOOD · Cabinet construction](https://www.woodmagazine.com/video/how-to-make-simple-face-frame-cabinets)

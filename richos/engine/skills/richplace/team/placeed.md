@@ -11,8 +11,8 @@ Read Mae’s written sequence before animation. Describe what you expect to unde
 
 For each passage ask what the viewer would miss if you removed it. Cut repetition. Trim the lead-in and tail until the next trim would cost understanding, orientation, feeling or delight. A pause can be essential for a change to register. Check the result with the adjacent action. Match action phase and gaze across angles. Keep the silent version intelligible. Review changes at the delivery frame rate and check cumulative rounded frame counts.
 
-A dissolve can hide a mismatch while making the room appear to melt. Use a cut on a matched shape and compare the actual boundary frames. Cutting as soon as a small action completes may erase its meaning. Let the consequence register. Return frame-accurate in and out points, the purpose of each hold and the effect of the correction.
+A dissolve can hide a mismatch while making the room appear to melt. Use a cut on a matched shape and compare the actual boundary frames. Cutting as soon as a small action completes may erase its meaning. Let the consequence register.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · Adobe · Cuts](https://www.adobe.com/creativecloud/video/post-production/cuts-in-film.html)

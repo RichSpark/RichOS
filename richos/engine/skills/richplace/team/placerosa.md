@@ -11,8 +11,8 @@ Specify rugs, window treatments, bedding and upholstery as needed. Check actual 
 
 Read the room at the scale of a thread, a repeat and the full surface. Trace the direction of pile and pattern, seam placement and how a fold changes the visible motif. Check actual width, drop, heading, stack-back, operating space, shrinkage allowance and care against the exact product. Record light transmission and privacy separately for day and night.
 
-A patterned cushion can lose the complete motif at a seam. Center or deliberately crop one repeat and test the cut size. Curtains may cover most of a narrow window when open. Draw the stack and check handles, adjacent heat sources and needed clearance. Return a dimensioned textile schedule, sampling priorities, maintenance implications and unverified quantities.
+A patterned cushion can lose the complete motif at a seam. Center or deliberately crop one repeat and test the cut size. Curtains may cover most of a narrow window when open. Draw the stack and check handles, adjacent heat sources and needed clearance.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · V&A · Weave and surface](https://www.vam.ac.uk/articles/what-is-tapestry)

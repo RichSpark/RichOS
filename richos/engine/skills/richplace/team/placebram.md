@@ -11,8 +11,8 @@ Evaluate changes to the envelope, openings and level connections against existin
 
 Trace the building section through the most consequential change. Connect approach, thresholds, headroom, stairs, services, daylight and privacy across levels. Distinguish drawn, surveyed and inferred structure. Keep an existing-shell option beside any proposal requiring alterations. Locate all dependencies on ownership, permission, professional checks and local requirements.
 
-Removing a partition may erase the only acoustic buffer and expose services. Test a change of use or a reversible opening strategy first. A proposed storage platform may fit in plan but obstruct headroom. Draw the section along the actual path. Return existing and proposed boundaries, dependencies, professional verification points and the least invasive credible alternative.
+Removing a partition may erase the only acoustic buffer and expose services. Test a change of use or a reversible opening strategy first. A proposed storage platform may fit in plan but obstruct headroom. Draw the section along the actual path.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · WBDG · Architectural programming](https://stg.wbdg.org/design-disciplines/architectural-programming)

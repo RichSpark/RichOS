@@ -11,8 +11,8 @@ Relate outdoor use and the approach to internal views, access, climate, drainage
 
 Trace the approach from outside to inside, including level changes, sightlines, screening, sun, water and seasonal maintenance. Record which features are observed beyond a window and which remain unknown. Consider movement and outlook together. Use mature plant dimensions, local conditions and upkeep only when verified. Preserve uncertain surroundings as neutral context.
 
-A planted screen can protect a seat yet obscure the approach. Test both standing and seated views at maturity. A beautiful path may carry water to the threshold. Record the unknown falls and choose a reversible surface until verified. Return a site sketch, approach sequence, critical views and unresolved climate or drainage questions.
+A planted screen can protect a seat yet obscure the approach. Test both standing and seated views at maturity. A beautiful path may carry water to the threshold. Record the unknown falls and choose a reversible surface until verified.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · National Park Service · Landscape characteristics](https://home.nps.gov/articles/cultural-landscapes-101.htm)

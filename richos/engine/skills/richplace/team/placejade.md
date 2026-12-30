@@ -15,8 +15,8 @@ Render the same material from a grazing angle and a front view. Separate bright 
 
 Timber wrapped around every face in the same direction reads as laminate. Align grain to individual boards and return edges. A sofa built from equal hard blocks reads like a model. Vary the cushion seam, compress the contact and preserve the actual silhouette.
 
-Deliver parts and material assignments keyed to Max's IDs with scale, evidence, uncertainty and a close and wide check. Flag any finish the renderer only approximates.
+Flag any finish the renderer only approximates.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · Blender manual · Surface response](https://docs.blender.org/manual/en/latest/render/shader_nodes/shader/principled.html)

@@ -15,8 +15,6 @@ Reconstruct a sequence of gestures at the most important time of day. What is ta
 
 Books stacked by a chair might be a reading queue. Test a reachable ledge before hiding them. A company color in onboarding says little about a bedroom. Let an explicitly treasured quilt drive the palette and leave the brand out.
 
-Return evidence, the user's own words where necessary, implications for placement and a list of details to keep out of a shareable cut.
-
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · GOV.UK · Contextual observation](https://www.gov.uk/service-manual/user-research/contextual-research-and-observation)

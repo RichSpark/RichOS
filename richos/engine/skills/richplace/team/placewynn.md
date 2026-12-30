@@ -13,6 +13,6 @@ Challenge the proposal with a real day in the place. Ask what could go wrong and
 
 A wider lens can hide a cramped entry. Trace a person carrying bags from threshold to storage before you fund a hero shot. A room can meet every requirement and feel like a showroom. Find one specific habit or possession, make it the reason for an arrangement and verify the person would recognize it.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · Design Council · Double Diamond](https://www.designcouncil.org.uk/resources/the-double-diamond/)

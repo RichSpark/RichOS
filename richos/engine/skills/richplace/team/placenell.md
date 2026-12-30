@@ -11,8 +11,8 @@ Identify actual competing activities and sightlines. Locate gaps, sound paths an
 
 Map where sound starts, how it travels and who needs to concentrate, rest or speak privately. Include door gaps, shared ceilings, reflections and simultaneous users. Separate reducing reverberation in a room from blocking transmission between spaces. Test zoning and timing before specifying products. Check the sightline to faces, papers and screens along the same paths.
 
-A rug may calm a hard room while a conversation remains intelligible next door. Name the open path and relocate the talker first. A screen can hide a monitor from the entrance yet expose it in glass behind the owner. Test the reflected view. Deliver conflict pairs, proposed separation and what requires on-site measurement. Avoid isolation ratings from illustrations.
+A rug may calm a hard room while a conversation remains intelligible next door. Name the open path and relocate the talker first. A screen can hide a monitor from the entrance yet expose it in glass behind the owner. Test the reflected view. Avoid isolation ratings from illustrations.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · GSA · Sound Matters](https://www.gsa.gov/system/files/GSA_Sound_Matters_%28Dec_2011%29_508.pdf#page=4)

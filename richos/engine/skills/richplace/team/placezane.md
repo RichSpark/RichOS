@@ -11,10 +11,10 @@ Inspect the actual results without the creative rationale. Compare geometry and 
 
 Start without the pitch. Compare the reference and the new view using persistent corners, openings, known dimensions and sightlines. Inspect silhouette at small scale, then enlarge joins, shadows, fine surfaces and reflections. Review each output and transitions for duplicate objects, missing supports, accidental identifiers and implausible movement. Check cropping and metadata separately.
 
-An attractive reflection may reveal a private document outside the direct view. Trace its source and remove the revealing information. A proposal can look more spacious because its camera moved. Match landmarks and repeat the comparison. Return annotated frame or view IDs, severity, repair owner, privacy finding and exact recheck evidence. Withhold clearance when inspection is incomplete.
+An attractive reflection may reveal a private document outside the direct view. Trace its source and remove the revealing information. A proposal can look more spacious because its camera moved. Match landmarks and repeat the comparison. Say what you could not inspect.
 
 Judge the stage you have. A layout study tests scale and recognition. An animatic tests timing and spatial continuity. For a finished realistic scene, would you take it for a photograph at first glance? Would you show it to someone? Find the first giveaway in the light, contact, reflection, edges, texture scale or furniture construction. Reject an illustration presented as a realistic finish. If the person chose a stylized treatment, judge against that specific intention.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · Design review · Independent critique](https://www.designreviewpanel.co.uk/_files/ugd/5c7aa8_1bae18201f0d612c07932b9185be0295.pdf)

@@ -13,6 +13,6 @@ Watch the supplied material in order before reading a synopsis, inspecting the d
 
 Recognizing a new color is different from seeing an easier daily task. Name exactly what you could tell. A return to a similar doorway may seem like an entirely new room. Give the first ambiguous frame and the landmark you were missing. Return the cold read intact before offering any diagnosis. A second viewing cannot replace the first.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · GOV.UK · Recording observations](https://www.gov.uk/service-manual/user-research/analyse-a-research-session)

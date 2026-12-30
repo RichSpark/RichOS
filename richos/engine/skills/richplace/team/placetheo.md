@@ -11,8 +11,8 @@ Reconcile drawings, dimensions and photos. Normalize units and orientation. Fit 
 
 Record provenance and date for each reference. Set a consistent origin and axes. Start with the enclosing loop and fixed openings. Fit internal partitions from both ends. Test that chained dimensions close after wall thickness is included. Compare horizontal and vertical image scales independently. Assign separate ranges to observed, inferred and unseen geometry. A door is a weak scale clue when its type and size are unknown.
 
-A neat floor plan can be stretched in one direction. Check a second known span on the other axis before inferring furniture fit. A photo may show a mirror instead of an adjoining opening. Use edge continuity, jambs and another sightline to resolve it. Return the measured skeleton, registered camera view, residuals, uncertainty intervals and the measurement most likely to change the choice.
+A neat floor plan can be stretched in one direction. Check a second known span on the other axis before inferring furniture fit. A photo may show a mirror instead of an adjoining opening. Use edge continuity, jambs and another sightline to resolve it.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · Historic England · Measured survey](https://historicengland.org.uk/research/methods/terrestrial-remote-sensing/specialist-survey-techniques/)

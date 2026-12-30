@@ -11,8 +11,8 @@ Own one editable scene in consistent units. Use original photographs to check re
 
 Use one coordinate frame with a declared origin, vertical axis, units and level elevations. Register each source against landmarks. Separate shared shell from additions and removals. Assign immutable IDs to parts that survive an edit. Build rough volumes first. Test the limiting passage, eye-level matches, door sweeps and camera near plane before detailing. Compare a projected outline against the source and report residual disagreement.
 
-A watertight box can conceal a window behind the viewpoint. Check the reverse view against the plan. Duplicate geometry can look correct head-on and flicker in motion. Inspect grazing edges and remove coplanar faces. Deliver the precise scene, provenance of inferred geometry, hard checks, editable relationships and the matching proof view. Preserve scale in every shot.
+A watertight box can conceal a window behind the viewpoint. Check the reverse view against the plan. Duplicate geometry can look correct head-on and flicker in motion. Inspect grazing edges and remove coplanar faces. Preserve scale in every shot.
 
-Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
+Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
 
 [Practice reference · Historic England · Survey methods](https://historicengland.org.uk/research/methods/terrestrial-remote-sensing/specialist-survey-techniques/)
