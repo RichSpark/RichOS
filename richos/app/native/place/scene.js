@@ -37,6 +37,8 @@ function bytes(encoded) {
 }
 
 async function bitmap(encoded, type = "image/jpeg") {
+  const picture = bitmap.pictures?.get(encoded);
+  if (picture) return createImageBitmap(picture);
   return createImageBitmap(new Blob([bytes(encoded)], {type}));
 }
 

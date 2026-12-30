@@ -1,10 +1,24 @@
 // This is the only code in the page. Project JavaScript runs in a separate
 // blob worker with no window, file URL, native handler or network access.
 function installPlaceWorker(library) {
-  window.placeSetup = ({scripts, files, first}) => {
+  window.placeSetup = async ({scripts, files, first}) => {
+    // WebKit cannot read image Blobs in this offline worker. Decode only
+    // embedded raster images here, then transfer them with the first frame.
+    const pictures = new Map();
+    for (const encoded of Object.values(files)) {
+      const mime = encoded.startsWith("iVBORw0KGgo") ? "png" :
+        encoded.startsWith("/9j/") ? "jpeg" :
+        /^UklGR.{6}XRUJQ/.test(encoded) ? "webp" : null;
+      if (!mime || pictures.has(encoded)) continue;
+      const image = new Image();
+      image.src = "data:image/" + mime + ";base64," + encoded;
+      await image.decode();
+      pictures.set(encoded, await createImageBitmap(image));
+    }
     const script = [
       library,
       "\n;let drawFrame;\nself.onmessage = async ({data}) => {\ntry {\n",
+      "if (data.files) bitmap.pictures = data.pictures;\n",
       "if (data.files) drawFrame = await (async (files) => {\n",
       scripts.join("\n;\n"),
       "\n;return frame;\n})(data.files);\n",
@@ -36,7 +50,12 @@ function installPlaceWorker(library) {
           reject(e);
         }
       };
-      worker.postMessage({index:first + index, files:index === 0 ? files : null});
+      if (index === 0) {
+        worker.postMessage({index:first, files, pictures}, [...pictures.values()]);
+        pictures.clear();
+      } else {
+        worker.postMessage({index:first + index});
+      }
     });
   };
 }

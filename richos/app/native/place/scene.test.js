@@ -55,11 +55,17 @@ async function project() {
   let blob, sample;
   const scope = {
     window:{}, Blob,
+    Image:class { async decode() { assert.equal(this.src,"data:image/png;base64,iVBORw0KGgo="); } },
+    createImageBitmap:async image=>({decoded:image.src}),
     document:{createElement:()=>({getContext:()=>({drawImage(value){sample = value;}}),
                                 toDataURL:()=>"data:image/png;base64,fixture"})},
     URL:{createObjectURL(value){blob = value;}, revokeObjectURL(){}},
     Worker:class {
-      async postMessage(data) {
+      async postMessage(data, transfer) {
+        if (data.files) {
+          assert.equal(transfer.length,1);
+          data = structuredClone(data);
+        } else assert.equal(transfer,undefined);
         if (!this.realm) {
           const realm = {THREE, placeFurniture:furniture, createImageBitmap:x=>x,
                          postMessage:value=>this.onmessage({data:value})};
@@ -71,20 +77,22 @@ async function project() {
       }
     }
   };
-  vm.runInNewContext("(" + source("bridge.js") + ")('')",scope);
+  vm.runInNewContext("(" + source("bridge.js") + ")(" + JSON.stringify(source("scene.js")) + ")",scope);
   const scripts = ["studio.js","workspace.js","people.js"].map(n=>source("../../../engine/skills/richplace/starter/"+n));
   scripts.push(`
+    const texture = await bitmap(files.picture);
     const seat = seated();
     const work = workstation({diagonal:24});
     const path = route([[0,0,0],[1,0,0],[2,0,0]]);
     function frame(i) {
-      return {close(){}, i, seat, work, note:files.note, eye:path(ease(.5))};
+      return {close(){}, i, texture, seat, work, note:files.note, eye:path(ease(.5))};
     }`);
-  scope.window.placeSetup({scripts,files:{note:"shared"},first:43});
+  await scope.window.placeSetup({scripts,files:{note:"shared",picture:"iVBORw0KGgo=",copy:"iVBORw0KGgo="},first:43});
   for (const i of [0,1]) {
     await scope.window.placeFrame(i);
     assert.equal(sample.i,43+i);
     assert.equal(sample.note,"shared");
+    assert.equal(sample.texture.decoded,"data:image/png;base64,iVBORw0KGgo=");
     assert.ok(Math.abs(sample.eye.x-1)<1e-6);
     const {width,height} = sample.work.panel.geometry.parameters;
     assert.ok(Math.abs(Math.hypot(width,height) - 24*.0254)<1e-6);

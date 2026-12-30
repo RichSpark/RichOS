@@ -72,7 +72,7 @@ int richos_render_place(const char *program, size_t length) {
         renderer.count = frames;
         renderer.data = data;
         renderer.program = [[NSString alloc] initWithBytes:program length:length encoding:NSUTF8StringEncoding];
-        [renderer.page loadHTMLString:@"<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'\"><body>" baseURL:nil];
+        [renderer.page loadHTMLString:@"<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; worker-src blob:; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'\"><body>" baseURL:nil];
         [NSApp run];
         return 7;
     }
