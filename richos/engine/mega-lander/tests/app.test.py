@@ -275,8 +275,30 @@ class DesktopWork(unittest.TestCase):
         self.assertFalse({"seconds_left", "deadline", "paused", "seconds"} & info.keys())
         changed = place.begin(host, root, ob, dict(spec, mode="design", revision=1), saved)
         self.assertEqual(changed["revision"], 2)
-        self.assertEqual(changed["limit"], job["limit"])
+        self.assertNotIn("limit", changed)
         self.assertNotIn("seconds", changed)
+
+    def test_richplace_counts_consults_without_blocking_the_next_repair(self):
+        place = self.app.PLACE
+        host = self.app.place_host()
+        root = self.app.folder(self.scope)
+        for size, count in (("edit", 6), ("room", 36), ("site", 72)):
+            ob = "repair-" + size
+            brief = dict(size=size, mode="film", brief="Repair a specific defect")
+            if size == "edit":
+                brief.update(editor="placemax", mode="still")
+            job = place.begin(host, root, ob, brief, None)
+            self.assertNotIn("limit", job)
+            # Previously saved jobs carry the obsolete ceiling. Keep history.
+            place.checkpoint(host, root, ob, dict(job, limit=count))
+            request = dict(obligation_id=ob, teammate="placemax", role="consult")
+            calls = [(None, dict(id=str(i), request=request, place=dict(revision=1),
+                                 status="blocked" if i % 2 else "run-ended")) for i in range(count + 1)]
+            with patch.object(host, "receipts", return_value=calls):
+                info = place.inspect(host, root, ob, place.current(host, root, ob))
+                self.assertEqual(len(info["calls"]), count + 1)
+                self.assertFalse({"calls_left", "limit"} & info.keys())
+                self.assertEqual(place.stamp(host, root, request)["revision"], 1)
 
     def test_richplace_receipts_follow_the_assignment_across_a_change(self):
         # A real ECS obligation, roster lookup, consult, provider stop and read-only observer.
@@ -398,10 +420,7 @@ class DesktopWork(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "assignment and revision"):
             self.app.PLACE.contribution(host, root, "fixture-task", place("inspect"), worker["id"])
         job = self.app.PLACE.current(host,root,"fixture-task")
-        job.update(seconds=0,deadline=1)
-        self.app.PLACE.checkpoint(host, root, "fixture-task", dict(job, limit=1))
-        with self.assertRaisesRegex(ValueError, "allowance"):
-            prepare("exhausted")
+        job.update(seconds=0, deadline=1, limit=1)
         self.app.PLACE.checkpoint(host, root, "fixture-task", job)
         late = prepare("late-review")
         self.assertEqual(host.read_record(root, late["id"])["place"]["revision"], 2)

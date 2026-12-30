@@ -10,9 +10,9 @@ from pathlib import Path
 
 STUDIO = Path(__file__).resolve().parents[1] / "skills/richplace"
 NAMES = {p.stem for p in (STUDIO / "team").glob("place*.md")}
-# Bound repeated dispatches separately from the provider's authorization.
-# Elapsed time is a diagnostic, never a reason to abandon a live project.
-LIMITS = {"edit": 6, "room": 36, "site": 72}
+# Size describes the brief. A consultation count measures neither cost nor
+# progress. The work service handles stop, authorization and duplicate work.
+SIZES = ("edit", "room", "site")
 LEADS = {"placeliv", "placeada", "placejune", "placebram"}
 
 
@@ -47,10 +47,6 @@ def stamp(app, root, request):
         raise ValueError("use a named RichPlace consult on this assignment")
     if job["size"] == "edit" and name not in (job["editor"], "placewynn"):
         raise ValueError("a single edit stays with its specialist")
-    used = sum(r.get("place") is not None and r["request"]["obligation_id"] == request["obligation_id"]
-               for _, r in app.receipts(root))
-    if used >= job["limit"]:
-        raise ValueError("RichPlace production allowance reached. Return checked work and report the gap.")
     return {"revision": job["revision"], "candidate": job.get("candidate", {}).get("key"),
             "design": job.get("design", {}).get("key")}
 
@@ -82,7 +78,7 @@ def begin(app, root, obligation, args, old):
     brief = app.text(args, "brief", 16000)
     size, mode = args.get("size"), args.get("mode")
     editor = args.get("editor")
-    if size not in LIMITS or mode not in ("preview", "design", "film", "still"):
+    if size not in SIZES or mode not in ("preview", "design", "film", "still"):
         raise ValueError("choose a project size and requested results")
     if size == "edit":
         if editor not in NAMES or mode != "still":
@@ -94,11 +90,11 @@ def begin(app, root, obligation, args, old):
         return old
     if args.get("revision", 0) != (old["revision"] if old else 0):
         raise ValueError("the brief has changed. Inspect before revising.")
-    job = dict(spec, revision=1, limit=LIMITS[size])
+    job = dict(spec, revision=1)
     if old:
         if size != old["size"]:
             raise ValueError("revise within the current project size")
-        job.update(revision=old["revision"] + 1, limit=old["limit"],
+        job.update(revision=old["revision"] + 1,
                    checked=old.get("checked"), previous=old.get("candidate", old.get("previous")))
     checkpoint(app, root, obligation, job)
     return job
@@ -108,8 +104,8 @@ def inspect(app, root, obligation, job):
     calls = [dict(id=r["id"], who=r["request"]["teammate"], status=r["status"], **r["place"])
              for _, r in app.receipts(root)
              if r.get("place") and r["request"]["obligation_id"] == obligation]
-    public = {k: v for k, v in job.items() if k not in ("boot", "started", "seconds", "deadline", "paused")}
-    return {**public, "calls": calls, "calls_left": max(0, job["limit"] - len(calls))}
+    public = {k: v for k, v in job.items() if k not in ("boot", "started", "seconds", "deadline", "paused", "limit")}
+    return {**public, "calls": calls}
 
 
 def measured(app, scope, args, drawing=False):
@@ -190,7 +186,7 @@ TOOL = {"name": "place", "description": "RichPlace only. Begin or update one sco
                         "properties": {
                             "action": {"enum": ["begin", "inspect", "stock", "produce", "accept"], "type": "string"},
                             "revision": {"type": "integer", "minimum": 0},
-                            "size": {"type": "string", "enum": list(LIMITS)},
+                            "size": {"type": "string", "enum": list(SIZES)},
                             "mode": {"type": "string", "enum": ["preview", "animatic", "style", "motion", "design", "film", "still"]},
                             "models": {"type": "array", "maxItems": 8, "items": {"type": "string"},
                                        "description": "Stock only. Download the specified public Poly Haven files only when authorized. No project data."},
