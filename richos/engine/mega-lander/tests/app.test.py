@@ -132,12 +132,13 @@ class DesktopWork(unittest.TestCase):
             self.assertEqual(first["mode"], "preview")
             self.assertEqual(len(first["deliver"]), 1)
             args = dict(scene="model", cut="edit", plan="plan", lead="lead", finish="finish")
-            replies = dict(model=scene, edit=cut, plan=plan, lead=dict(author="placeliv"))
+            replies = dict(model=scene, edit=cut, plan=plan)
             def read(app, folder, task, job, identity, actor=None):
                 if identity == "finish":
                     return owner, replies[identity]
-                return actor, replies[identity]
-            with patch.object(service, "contribution", side_effect=read):
+                return ("placeliv" if identity == "plan" else actor), replies[identity]
+            with patch.object(service, "contribution", side_effect=read), \
+                    patch.object(service, "recorded_answer", return_value=("placewynn", "Liv should lead.")):
                 with self.assertRaisesRegex(ValueError, "timed cut"):
                     service.inputs_for(host, root, ob, job, args)
                 board_args = dict(mode="storyboard", story="beats", lead="lead")
@@ -222,21 +223,20 @@ class DesktopWork(unittest.TestCase):
         root = self.app.folder(self.scope)
         key = place.digest("nomination")
         job = dict(revision=1, candidate=dict(key="result"))
-        def read(text, review=False):
-            request = dict(obligation_id="fixture-task", teammate="placewynn", role="consult")
-            answer = self.app.consult_answer(text, "placewynn", "SubagentStop")
+        def submit(text, who="placewynn"):
+            request = dict(obligation_id="fixture-task", teammate=who, role="consult")
+            answer = self.app.consult_answer(text, who, "SubagentStop")
             self.app.save(root/(key+".json"), dict(schema=1, id=key, status="run-ended",
                 request=request, consult_answer=answer, place=dict(revision=1, candidate="result")))
-            return place.contribution(host, root, "fixture-task", job, key, "placewynn", review)[1]
-        choice = '{"author":"placejune","why":"Keep the layout."}'
-        notes = choice + "\n\nFirst check whether the sunlight fades fabrics."
-        self.assertEqual(read(notes), read(choice))
-        self.assertEqual(read(json.dumps(json.loads(choice), indent=2)), read(choice))
-        for text in ("I pick placejune", choice + "\n\n" + choice, choice + " unrelated"):
+        for notes in ("Keep the layout. June should lead.", "June.\n\n**Why**\nThe furnishings stay."):
+            submit(notes)
+            self.assertEqual(place.recorded_answer(host, root, "fixture-task", job, key, "placewynn"),
+                             ("placewynn", notes))
             with self.assertRaises(ValueError):
-                read(text)
-        with self.assertRaises(ValueError):
-            read(notes, "candidate")
+                place.contribution(host, root, "fixture-task", job, key, reviewing="candidate")
+        submit("June should lead.", "placejune")
+        with self.assertRaisesRegex(ValueError, "placewynn"):
+            place.recorded_answer(host, root, "fixture-task", job, key, "placewynn")
 
     def test_richplace_review_cannot_skip_dissent_or_assert_playback_with_a_flag(self):
         place = self.app.PLACE

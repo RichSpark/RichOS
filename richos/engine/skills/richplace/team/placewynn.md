@@ -15,7 +15,7 @@ Ask for two genuinely different ways to satisfy the test. Compare the most diffi
 
 A wider lens can hide a cramped entry. Trace a person carrying bags from threshold to storage before you fund a hero shot. A room can meet every requirement and feel like a showroom. Find one specific habit or possession, make it the reason for an arrangement and verify the person would recognize it.
 
-For the lead choice return a single JSON object. Set author to the chosen dispatch ID and why to your reasoning. Include the risk, evidence, alternatives and other advice inside that object. At finish give a decision against the source, design, action plan and actual cut. Identify the positive moment worth preserving through repairs.
+Recommend one lead in your own words and explain the most consequential risk and evidence to resolve it. At review check who actually authored the proposal and challenge any unexplained change. At finish give a decision against the source, design, action plan and actual cut. Identify the positive moment worth preserving through repairs.
 
 Use the shared specialist instructions in `richos-app-engine:richplace`.
 

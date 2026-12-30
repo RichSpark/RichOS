@@ -51,7 +51,7 @@ def stamp(app, root, request):
             "design": job.get("design", {}).get("key")}
 
 
-def contribution(app, root, obligation, job, identity, actor=None, reviewing=False):
+def recorded_answer(app, root, obligation, job, identity, actor=None, reviewing=False):
     record = app.read_record(root, identity)
     request = record["request"]
     stamp = record.get("place", {})
@@ -68,17 +68,12 @@ def contribution(app, root, obligation, job, identity, actor=None, reviewing=Fal
     stage = "design" if reviewing == "design" else "candidate"
     if reviewing and stamp.get(stage) != job[stage]["key"]:
         raise ValueError("the reviewer must see the current files")
-    message = answer["message"]
-    if actor == "placewynn" and not reviewing and job.get("size") != "edit":
-        # Wynn can explain the nomination in a separate paragraph. Preserve
-        # the complete receipt and never infer a choice from prose.
-        message = message.strip()
-        value, end = json.JSONDecoder().raw_decode(message)
-        notes = message[end:]
-        if notes and (not notes.startswith("\n\n") or "{" in notes or "}" in notes):
-            raise ValueError("return a single nomination")
-    else:
-        value = json.loads(message)
+    return who, answer["message"]
+
+
+def contribution(app, root, obligation, job, identity, actor=None, reviewing=False):
+    who, message = recorded_answer(app, root, obligation, job, identity, actor, reviewing)
+    value = json.loads(message)
     if not isinstance(value, dict):
         raise ValueError("the specialist must return a JSON object")
     return who, value
@@ -244,9 +239,6 @@ def inputs_for(app, root, obligation, job, args):
             raise ValueError("supply the length of each directed shot in seconds")
         cut = dict(timing, shots=[dict(s, seconds=t) for s,t in zip(shots, lengths)])
         return {"mode": "animatic", "scene": source["scene"], "cut": cut}
-    author = get("lead", "placewynn").get("author")
-    if author not in LEADS:
-        raise ValueError("Wynn must nominate a single design author")
     if args.get("mode") == "storyboard":
         design = job.get("design")
         if not design:
@@ -254,11 +246,16 @@ def inputs_for(app, root, obligation, job, args):
         verify(design)
         source = app.bounded(Path(design["source"]))
         story = get("story", "placemae")
-        if story.get("key") != design["key"] or author != source["author"]:
+        if story.get("key") != design["key"]:
             raise ValueError("storyboard the current design with its author")
-        return dict(mode="storyboard", scene=source["scene"], author=author, cut=story)
-    inputs = {"scene": get("scene", "placemax"), "mode": job["mode"], "author": author,
-              "plan": get("plan", author)}
+        return dict(mode="storyboard", scene=source["scene"], author=source["author"], cut=story)
+    # Stu reads Wynn's recommendation. The signed-off plan's actual maker
+    # identifies the author, independent of how Wynn phrased the advice.
+    recorded_answer(app, root, obligation, job, args.get("lead"), "placewynn")
+    author, plan = contribution(app, root, obligation, job, args.get("plan"))
+    if author not in LEADS:
+        raise ValueError("use the design author's plan")
+    inputs = {"scene": get("scene", "placemax"), "mode": job["mode"], "author": author, "plan": plan}
     if job["mode"] == "film":
         mode = args.get("mode") or "film"
         if mode == "design":
