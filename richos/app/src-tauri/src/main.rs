@@ -9804,6 +9804,25 @@ mod entity_choice_tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// Design round 174: "Starting a chat on the phone does not change what the Mac shows."
+    /// A launch opens in no conversation, and `create_thread` opens the chat it makes when
+    /// none is open: a Mac that had just been started showed the chat the phone began.
+    #[test]
+    fn a_chat_the_phone_starts_is_not_opened_on_the_mac_also_when_the_mac_has_none_open() {
+        let (mut spine, path) = spine_for("phone-chat-unopened");
+        assert_eq!(spine.active_thread(), None, "a launch opens in no conversation");
+        let made = spine.create_thread_unopened("New thread", &id("deeply")).unwrap();
+        assert_eq!(spine.active_thread(), None, "the Mac opened the chat the phone started");
+        assert_eq!(spine.ledger().thread_binding(&made).unwrap().entity_id(), &id("deeply"));
+        assert!(spine.create_thread_unopened("New thread", &id("not-a-company")).is_err(), "an unknown company got a chat");
+        // With a chat open the Mac stays in it.
+        let open = spine.create_thread("Planning", &id("richos")).unwrap();
+        spine.switch_thread(&open).unwrap();
+        spine.create_thread_unopened("New thread", &id("deeply")).unwrap();
+        assert_eq!(spine.active_thread(), Some(open.as_str()));
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn a_launch_selects_no_conversation_when_the_company_already_has_some() {
         let (mut spine, path) = spine_for("launch-none");

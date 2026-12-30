@@ -277,17 +277,16 @@ impl Bridge for PhoneBridge {
     fn company_known(&self, company_id: &str) -> bool {
         EntityId::parse(company_id).is_ok_and(|id| self.app.state::<AppState>().reader.snapshot().entity_registry().contains(&id))
     }
-    /// The Mac's own way of making a chat (`create_thread_in`), without opening it: starting a
-    /// chat on the phone does not change what the Mac shows.
+    /// A chat in the Mac's own ledger that the Mac does not open, also when it has none open
+    /// (`Spine::create_thread_unopened`): starting a chat on the phone does not change what the
+    /// Mac shows.
     fn start_chat(&self, company_id: &str) -> Result<String, String> {
         let entity = EntityId::parse(company_id).map_err(|e| e.to_string())?;
         let state = self.app.state::<AppState>();
         let id = state.spine.lock().map_err(|_| "Your Mac could not start a chat just now.".to_string())?
-            .create_thread("New thread", &entity).map_err(|e| e.to_string())?;
+            .create_thread_unopened("New thread", &entity).map_err(|e| e.to_string())?;
         // The picker's list and the routes that check a chat exists read this cache.
         drop(self.threads_changed());
-        // As after a chat made on the Mac: the next one in this company starts warm.
-        crate::ready_the_next_spare(&self.app, entity);
         Ok(id)
     }
 
