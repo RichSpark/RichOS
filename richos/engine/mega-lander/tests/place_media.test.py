@@ -2,6 +2,9 @@
 import copy
 import importlib.util
 import unittest
+import os
+import tempfile
+from unittest.mock import patch
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("media", Path(__file__).resolve().parents[2] / "skills/richplace/media.py")
@@ -10,6 +13,20 @@ spec.loader.exec_module(media)
 
 
 class Design(unittest.TestCase):
+    def test_assets_are_offline_by_default_and_only_from_the_catalogue(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RICHOS_APP_STATE=temp):
+            with patch("urllib.request.build_opener") as net:
+                with self.assertRaisesRegex(ValueError, "unknown Poly Haven"):
+                    media.library(dict(objects=[dict(asset="https://example.invalid")]), lambda: None, fetch=True)
+                scene = dict(objects=[dict(asset="sofa_02")])
+                with self.assertRaisesRegex(ValueError, "unavailable locally"):
+                    media.library(scene, lambda: None)
+                net.assert_not_called()
+                net.return_value.open.return_value.__enter__.return_value.read.return_value = b"invalid"
+                with self.assertRaisesRegex(ValueError, "invalid downloaded"):
+                    media.library(scene, lambda: None, fetch=True)
+                self.assertEqual(list((Path(temp) / "place-library").iterdir()), [])
+
     def test_shopping_limits_and_evidence(self):
         item = dict(action="Buy", what="Shade", quantity=2, price="9.95", fits=True,
                     currency="EUR", available=True, dimensions="15 cm", source="Store", checked="Today")

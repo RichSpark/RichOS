@@ -1,4 +1,4 @@
-/* global THREE, placeFurniture */
+/* global THREE, placeFurniture, placeModel, placeFinish, placeSky */
 // Every frame is a pure function of the editable project and its frame number.
 // There is no animation clock, remote asset loader or executable project input.
 (() => {
@@ -20,6 +20,7 @@
         state: shot.state || "after", label: shot.label || "",
         eye: interpolate(a.eye, b.eye, t), at: interpolate(a.at, b.at, t),
         fov: lens + ((b.fov || 48) - lens) * t,
+        shift: (a.shift || 0) + ((b.shift || 0) - (a.shift || 0)) * t,
         offsets: new Map((shot.moves || []).map(m => [m.id, m.delta.map(v => v * t)]))
       };
     }
@@ -57,7 +58,15 @@
     ctx.putImageData(data, 0, 0);
     return new THREE.CanvasTexture(c);
   }
-  window.placeSetup = input => {
+  window.placeSetup = async input => {
+    const models = new Map();
+    const finishes = new Map();
+    let sky;
+    for (const [name,files] of Object.entries(input.assets || {})) {
+      if (files["environment.hdr"]) sky = placeSky(files["environment.hdr"],THREE);
+      else if (files["Diffuse.jpg"]) finishes.set(name,await placeFinish(files,THREE));
+      else models.set(name,await placeModel(files,THREE));
+    }
     const renderer = new THREE.WebGLRenderer({antialias: true, preserveDrawingBuffer: true});
     renderer.setSize(...size);
     renderer.shadowMap.enabled = true;
@@ -66,7 +75,12 @@
     renderer.toneMappingExposure = 1.1;
     const world = new THREE.Scene();
     world.background = new THREE.Color(0xe6edf2);
-    world.add(new THREE.HemisphereLight(0xfffaf0, 0xd4c9c4, 1.9));
+    if (sky) {
+      world.environment = sky;
+      world.background = sky;
+      world.backgroundBlurriness = .34;
+    }
+    world.add(new THREE.HemisphereLight(0xfffaf0, 0xd4c9c4, sky ? .62 : 1.9));
     const camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.015, 25000);
     const textures = new Map(["wood", "cloth", "stone"].map(name => [name, texture(name)]));
     const geometry = {
@@ -76,6 +90,17 @@
       cylinder: new THREE.CylinderGeometry(0.5, 0.5, 1, 48)
     };
     let lights = 0;
+    // Contact fades smoothly across the footprint instead of painting a
+    // second directional shadow. Only use it at the actual ground plane.
+    const soft = canvas(128,128);
+    const brush = soft.getContext("2d");
+    const radial = brush.createRadialGradient(64,64,0,64,64,64);
+    radial.addColorStop(0,"rgba(30,21,12,.59)");
+    radial.addColorStop(.48,"rgba(39,29,22,.41)");
+    radial.addColorStop(1,"rgba(40,30,20,0)");
+    brush.fillStyle = radial;
+    brush.fillRect(0,0,128,128);
+    const shade = new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(soft),transparent:true,depthWrite:false});
     const items = input.scene.objects.map(o => {
       let node;
       if (o.shape === "light") {
@@ -83,7 +108,9 @@
         node = new THREE.PointLight(o.color, o.power, 24, 2);
         node.castShadow = lights <= 2;
       } else {
-        if (!Object.hasOwn(geometry, o.shape)) {
+        if (o.asset) {
+          node = models.get(o.asset)(o);
+        } else if (!Object.hasOwn(geometry, o.shape)) {
           node = placeFurniture(o, textures, THREE);
           if (!node) throw Error("invalid primitive");
         } else {
@@ -94,6 +121,12 @@
             transparent: glass, opacity: glass ? 0.23 : 1, depthWrite: !glass,
             map, bumpMap: map, bumpScale: 0.002
           });
+          if (o.surface) {
+            for (const [key,tex] of Object.entries(finishes.get(o.surface))) {
+              surface[key] = tex.clone();
+              surface[key].repeat.set(...(o.tile || [1,1]));
+            }
+          }
           node = new THREE.Mesh(geometry[o.shape], surface);
           node.scale.set(...o.size);
           node.castShadow = !glass;
@@ -102,6 +135,14 @@
         node.rotation.set(...(o.rotation || [0, 0, 0]).map(v => v * Math.PI / 180));
       }
       world.add(node);
+      if (node.isGroup && !["rug","curtain","print"].includes(o.shape) &&
+          Math.abs(o.position[1]-o.size[1]/2)<.002 && !o.rotation?.[0] && !o.rotation?.[2]) {
+        const effect = new THREE.Mesh(new THREE.PlaneGeometry(1.48*o.size[0]/node.scale.x,
+                                                               1.55*o.size[2]/node.scale.z),shade);
+        effect.rotation.x = -Math.PI/2;
+        effect.position.y = (.017-o.size[1]/2)/node.scale.y;
+        node.add(effect);
+      }
       return {node, o};
     });
     const sun = new THREE.DirectionalLight(0xffefdc, 2.4);
@@ -117,7 +158,8 @@
     const context = output.getContext("2d");
     function draw(view, x) {
       for (const {node, o} of items) {
-        node.visible = !o.state || o.state === "both" || o.state === view.state;
+        node.visible = (!o.state || o.state === "both" || o.state === view.state) &&
+          (!o.ceiling || view.eye[1] < o.position[1]);
         node.position.set(...o.position);
         const delta = view.offsets && view.offsets.get(o.id);
         if (delta) node.position.add(new THREE.Vector3(...delta));
@@ -126,6 +168,7 @@
       camera.lookAt(...view.at);
       camera.fov = view.fov || 48;
       camera.updateProjectionMatrix();
+      camera.projectionMatrix.elements[9] += view.shift || 0;
       renderer.render(world, camera);
       if (renderer.getContext().isContextLost()) throw Error("renderer unavailable");
       context.drawImage(renderer.domElement, x, 0);

@@ -2734,6 +2734,8 @@ fn main() {
             "\n;",
             include_str!("../../native/place/furniture.js"),
             "\n;",
+            include_str!("../../native/place/models.js"),
+            "\n;",
             include_str!("../../native/place/scene.js"),
         );
         // SAFETY: the embedded program lives for the entire process. The native

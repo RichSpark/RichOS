@@ -171,21 +171,36 @@ def run(app, scope, args):
             raise ValueError("stale RichPlace revision")
         if action == "accept":
             return accept(app, root, obligation, job, args)
-        if action != "produce":
+        if action == "stock":
+            keys = args.get("models")
+            if not isinstance(keys, list) or not 1 <= len(keys) <= 8 or not all(isinstance(i, str) for i in keys):
+                raise ValueError("name only the approved Poly Haven catalogue models")
+        elif action != "produce":
             raise ValueError("unknown RichPlace action")
         if not remaining(job):
             raise ValueError("production time exhausted")
-        inputs = inputs_for(app, root, obligation, job, args)
+        if action == "produce":
+            inputs = inputs_for(app, root, obligation, job, args)
+    if action == "stock":
+        def active():
+            app.require_not_stopped(scope, obligation)
+            if not remaining(job) or current(app, root, obligation)["revision"] != job["revision"]:
+                raise ValueError("model request superseded")
+        media = app.load("place_media", STUDIO / "media.py")
+        assets = media.library({"objects": [{"asset": k} for k in keys]}, active, fetch=True)
+        return {"source": "Poly Haven, CC0", "models": sorted(assets)}
     return produce(app, scope, obligation, job, inputs)
 
 
 TOOL = {"name": "place", "description": "RichPlace only. Begin or update one scoped design, inspect, produce from observed specialist receipt IDs or accept checked results. Follow the RichPlace skill.",
         "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": False,
                         "properties": {
-                            "action": {"enum": ["begin", "inspect", "produce", "accept"], "type": "string"},
+                            "action": {"enum": ["begin", "inspect", "stock", "produce", "accept"], "type": "string"},
                             "revision": {"type": "integer", "minimum": 0},
                             "size": {"type": "string", "enum": list(LIMITS)},
                             "mode": {"type": "string", "enum": ["preview", "design", "film", "still"]},
+                            "models": {"type": "array", "maxItems": 8, "items": {"type": "string"},
+                                       "description": "Stock only. Download the specified public Poly Haven files only when authorized. No project data."},
                             "reviews": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
                             **{key: {"type": "string"} for key in
                                ("obligation_id", "brief", "editor", "lead", "plan", "scene", "cut")}}}}

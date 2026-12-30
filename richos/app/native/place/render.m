@@ -33,7 +33,7 @@
     [page evaluateJavaScript:self.program completionHandler:^(id result, NSError *error) {
         (void)result;
         if (error) exit(3);
-        [page callAsyncJavaScript:@"window.placeSetup(input)" arguments:@{@"input":self.data}
+        [page callAsyncJavaScript:@"await window.placeSetup(input)" arguments:@{@"input":self.data}
                 inFrame:nil inContentWorld:WKContentWorld.pageWorld
                 completionHandler:^(id value, NSError *failure) {
             (void)value;
@@ -51,8 +51,8 @@
 
 int richos_render_place(const char *program, size_t length) {
     @autoreleasepool {
-        NSData *input = [[NSFileHandle fileHandleWithStandardInput] readDataOfLength:1024 * 1024 + 1];
-        if (!input.length || input.length > 1024 * 1024) return 2;
+        NSData *input = [[NSFileHandle fileHandleWithStandardInput] readDataOfLength:24 * 1024 * 1024 + 1];
+        if (!input.length || input.length > 24 * 1024 * 1024) return 2;
         id data = [NSJSONSerialization JSONObjectWithData:input options:0 error:nil];
         if (![data isKindOfClass:NSDictionary.class] || ![data[@"frames"] isKindOfClass:NSNumber.class]) return 2;
         NSInteger frames = [data[@"frames"] integerValue];
@@ -67,7 +67,7 @@ int richos_render_place(const char *program, size_t length) {
         renderer.count = MAX(1, frames);
         renderer.data = data;
         renderer.program = [[NSString alloc] initWithBytes:program length:length encoding:NSUTF8StringEncoding];
-        [renderer.page loadHTMLString:@"<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'\"><body>" baseURL:nil];
+        [renderer.page loadHTMLString:@"<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:\"><body>" baseURL:nil];
         [NSApp run];
         return 7;
     }

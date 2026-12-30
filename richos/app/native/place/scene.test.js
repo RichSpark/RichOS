@@ -39,3 +39,23 @@ for (const shape of ["sofa","armchair","bed","table","desk","chair","shelf","rug
   assert.ok(bounds.getCenter(new THREE.Vector3()).length() < 1e-5, shape);
   assert.ok(size.distanceTo(new THREE.Vector3(...target)) < 1e-5, shape);
 }
+
+const placeModel = require("./models.js");
+const coordinates = new Float32Array([0,0,0,1,1,0,1,0,1,0,0,1,0,0,1,0,0,1,0,0,1,1,0,1]);
+const data = Buffer.concat([Buffer.from(coordinates.buffer), Buffer.from(new Uint16Array([0,1,2]).buffer)]);
+const source = {
+  buffers:[{uri:"fixture.bin"}], images:[], materials:[{pbrMetallicRoughness:{}}],
+  nodes:[{mesh:0, translation:[8,6,2]}],
+  meshes:[{primitives:[{attributes:{POSITION:0,NORMAL:1,TEXCOORD_0:2},indices:3,material:0}]}],
+  bufferViews:[0,36,72,96].map(byteOffset=>({buffer:0,byteOffset})),
+  accessors:["VEC3","VEC3","VEC2","SCALAR"].map((type,i)=>({type,bufferView:i,count:3,componentType:i===3?5123:5126}))
+};
+placeModel({"model.gltf":source,"fixture.bin":data.toString("base64")},THREE).then(make=>{
+  const target = [1.25,2,.5];
+  const model = make({size:target,tint:"#eeffff"});
+  const box = new THREE.Box3().setFromObject(model,true);
+  assert.ok(box.getCenter(new THREE.Vector3()).length() < 1e-6);
+  assert.ok(box.getSize(new THREE.Vector3()).distanceTo(new THREE.Vector3(...target)) < 1e-6);
+  assert.equal(model.children[0].material.color.getHexString(),"eeffff");
+}).catch(error=>{ console.error(error); process.exitCode = 1; });
+assert.throws(() => placeModel.placeSky(btoa("wrong"),THREE), /invalid sky/);

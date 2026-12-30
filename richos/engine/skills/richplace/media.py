@@ -69,6 +69,7 @@ def vector(v, low=-10000, high=10000):
 
 
 def camera(view):
+    require(number(view.get("shift", 0), -1, 1), "invalid camera shift")
     vector(view["eye"])
     vector(view["at"])
     require(math.dist(view["eye"], view["at"]) > 0.01, "camera has no direction")
@@ -151,7 +152,13 @@ def validate(inputs):
         vector(obj.get("rotation", [0, 0, 0]), -360, 360)
         require(obj.get("state", "both") in ("before", "after", "both"), "unknown object state")
         require(re.fullmatch("#[0-9a-fA-F]{6}", words(obj, "color")), "invalid color")
-        for key in ("trim", "accent"):
+        if "asset" in obj:
+            require(isinstance(obj["asset"], str) and obj["shape"] != "light", "invalid model name")
+        if "surface" in obj:
+            require(obj["surface"] in ("oak_wood_planks", "plank_flooring_03"), "invalid surface")
+            tile = obj.get("tile", [1, 1])
+            require(len(tile) == 2 and all(number(n,.01,100) for n in tile), "invalid material scale")
+        for key in ("trim", "accent", "tint"):
             if key in obj:
                 require(re.fullmatch("#[0-9a-fA-F]{6}", words(obj, key)), "invalid trim or accent")
         require(obj.get("finish", "paint") in ("paint", "wood", "cloth", "metal", "glass", "stone"),
@@ -200,11 +207,63 @@ def stop(proc):
         proc.wait()
 
 
+"""Only catalogue identifiers reach the downloader. The renderer stays offline."""
+def library(scene, active, fetch=False):
+    import base64
+    import hashlib
+    from pathlib import Path
+    import tempfile
+    from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+    names = {obj[key] for obj in scene["objects"] for key in ("asset", "surface") if key in obj}
+    if "sky" in scene:
+        require(scene["sky"] == "spruit_sunrise", "invalid sky")
+        names.add(scene["sky"])
+    if not names:
+        return {}
+    catalog = json.loads(Path(__file__).with_name("sources.json").read_text())
+    require(names <= catalog.keys(), "unknown Poly Haven model")
+    require(sum(v[1] for k in names for v in catalog[k].values()) <= 16000000, "use fewer models per scene")
+    root = Path(os.environ["RICHOS_APP_STATE"]) / "place-library"
+    require(root.is_absolute() and not root.is_symlink(), "invalid model library")
+    root.mkdir(mode=0o700, exist_ok=True)
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    assets = {}
+    for name in sorted(names):
+        group = {}
+        for file, (source, size, sha) in catalog[name].items():
+            active()
+            require(source.startswith("https://dl.polyhaven.org/file/ph-assets/") and
+                    re.fullmatch("[0-9a-f]{64}", sha) and 0 < size < 8000000, "invalid library entry")
+            path = root / sha
+            require(not path.is_symlink(), "redirected model")
+            if not path.exists():
+                require(fetch, "model unavailable locally. Ask Rich about the public asset download or use a built-in shape")
+                request = Request(source, headers={"User-Agent":"RichOS/1 (https://github.com/RichSpark/RichOS; interior rendering)"})
+                with build_opener(NoRedirect).open(request, timeout=25) as response:
+                    data = response.read(size + 1)
+                require(len(data) == size and hashlib.sha256(data).hexdigest() == sha, "invalid downloaded model")
+                active()
+                with tempfile.NamedTemporaryFile(dir=root, delete=False) as stream:
+                    stream.write(data)
+                os.replace(stream.name, path)
+            require(path.is_file() and path.stat().st_size == size, "unexpected model size")
+            data = path.read_bytes()
+            require(hashlib.sha256(data).hexdigest() == sha, "model changed after download")
+            group[file] = json.loads(data) if file == "model.gltf" else base64.b64encode(data).decode("ascii")
+        assets[name] = group
+    return assets
+
+
 def frames(build, inputs, count, active):
     binary = os.environ.get("RICHOS_RESOURCE_READER")
     require(binary and os.path.isabs(binary), "installed RichPlace renderer unavailable")
     data = {k: v for k, v in inputs.items() if k in ("scene", "mode", "cut")}
     data["frames"] = count
+    data["assets"] = library(inputs["scene"], active)
     data["scene"] = {k: v for k, v in data["scene"].items() if k in ("objects", "view")}
     process = encoder = None
     output = build / ("Film.mp4" if count else "Comparison.png")
@@ -379,7 +438,14 @@ def render(build, inputs, active):
         for action in inputs["plan"]["actions"]:
             if action.get("action") == "Buy":
                 require(action.get("test") in verified, "purchase needs a corresponding measured fit check")
-        (build / "Plan.txt").write_text(shopping(inputs["plan"]), encoding="utf-8")
+        body = shopping(inputs["plan"])
+        sources = sorted({o[k] for o in inputs["scene"]["objects"] for k in ("asset", "surface") if k in o})
+        if "sky" in inputs["scene"]:
+            sources.append(inputs["scene"]["sky"])
+        if sources:
+            body += "\nIllustrative models by Poly Haven (CC0)\n" + "\n".join(
+                "https://polyhaven.com/a/" + name for name in sources) + "\n"
+        (build / "Plan.txt").write_text(body, encoding="utf-8")
     outputs = [frames(build, inputs, 0, active)]
     if count:
         rows = analyse(inputs["scene"], inputs["cut"]["shots"])
