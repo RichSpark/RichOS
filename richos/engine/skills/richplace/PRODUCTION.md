@@ -20,6 +20,12 @@ For a revision after delivery, Stu opens the new assignment with `continue_from`
 
 For example, after writing `scene.js`, draw a still with `{"scripts":["studio.js","scene.js"],"frame":48,"output":"view.png"}`. Include any other scripts and assets the scene uses. Use fresh output names. A render can replace an existing file.
 
+If WebKit reports only “Script error” at line zero, check the combined source for syntax errors and repeated declarations. In the project folder, list the same scripts in the same order as the draw call. This parses the shared scope without running it.
+
+```bash
+{ printf '(async (files) => {\n'; for f in studio.js scene.js; do cat "$f"; printf '\n;\n'; done; printf 'return frame;\n});\n'; } | node --check -
+```
+
 For a film use an MP4 `output` and supply `frames`, the number of frames to draw. It defaults to one. `frame` sets the first **scene** index, starting at zero. Compute each pose from the supplied index so it can be redrawn independently. The resulting clip starts at **file** index zero even when rendering from scene index 48. Inspect its first frame with `{"look":"clip.mp4","frame":0}` in a separate call. Use the actual output name. The returned range and times refer to that file.
 
 The renderer writes silent 24 fps video in Rec. 709. For a straight assembly, `join` takes project MP4 names in edit order and `output` takes a fresh MP4 name. Keep dimensions and encoding consistent. This copies video only. The three-minute technical ceiling applies to the assembled export. Reopen and inspect the exact files Rich or Stu will attach with `richos_files.attach_file`.
