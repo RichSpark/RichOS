@@ -211,18 +211,22 @@ pub(crate) fn stu_stop_context(scope: &StatusToolScope) -> String {
     let Ok(mut scan) = scan else {
         return "\nUser Stop records unavailable. Verify status before relaying progress.\n".into();
     };
-    scan.rows.retain(|job| job.user_stop_requested_at_ms.is_some());
-    if scan.rows.is_empty() && scan.unreadable.is_empty() {
+    let first_stop = scan.rows.iter().filter_map(|job| job.user_stop_requested_at_ms).min();
+    if first_stop.is_none() && scan.unreadable.is_empty() {
         return String::new();
     }
-    scan.rows.sort_by_key(|job| std::cmp::Reverse(job.user_stop_requested_at_ms));
-    let stopped: Vec<_> = scan.rows.iter().take(MAX_ROWS).map(|job| json!({
-        "assignment_id": job.id, "obligation_id": job.obligation_id,
-        "title": job.title, "stopped_at_ms": job.user_stop_requested_at_ms
+    // Include subsequent assignments even if a new request uses the same title.
+    // Registration and Stop can share the same millisecond.
+    scan.rows.retain(|job| job.user_stop_requested_at_ms.is_some()
+        || first_stop.is_some_and(|at| job.registered_at_ms >= at));
+    scan.rows.sort_by_key(|job| std::cmp::Reverse(job.user_stop_requested_at_ms.unwrap_or(job.registered_at_ms)));
+    let jobs: Vec<_> = scan.rows.iter().take(MAX_ROWS).map(|job| json!({
+        "assignment_id": job.id, "obligation_id": job.obligation_id, "title": job.title,
+        "registered_at_ms": job.registered_at_ms, "stopped_at_ms": job.user_stop_requested_at_ms
     })).collect();
-    let facts = json!({"user_stops": stopped, "unreadable": scan.unreadable.len(),
+    let facts = json!({"user_stops_and_subsequent_assignments": jobs, "unreadable": scan.unreadable.len(),
         "omitted": scan.rows.len().saturating_sub(MAX_ROWS)});
-    format!("\nUser Stops take precedence over Stu’s progress reports for these jobs. Do not announce progress or deliver results for a stopped job. Check background_work if the job is unclear.\n{facts}\n")
+    format!("\nA user Stop overrides progress and delivery for that assignment ID only. A null stopped_at_ms means no user Stop for that assignment. Honor a later request, even for the same task. Check background_work if the report is ambiguous.\n{facts}\n")
 }
 
 /// The answer, shared by the protocol adapter and the tests.
@@ -944,10 +948,6 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// A result he has already been told is marked as such, so the front desk can answer
-    /// "what finished" without telling him the same thing twice as though it were new —
-    /// and an undelivered one is still visible, which is the half of finding 6 about a
-    /// result that reached his screen while Rich never heard of it.
     #[test]
     fn stu_stop_context_follows_the_durable_stop_and_keeps_other_jobs_separate() {
         let (root, path) = fixture();
@@ -958,16 +958,25 @@ mod tests {
         assignment::record_user_stop(&scope.state_root, "depot", "thread-two", &other).unwrap();
         assert!(stu_stop_context(&scope).is_empty());
         let row = assignment::record_user_stop(&scope.state_root, "depot", "thread-one", &stopped).unwrap();
+        let again = register(&root, "thread-one", "First job");
         let context = stu_stop_context(&scope);
         let facts: Value = serde_json::from_str(context.lines().last().unwrap()).unwrap();
-        assert_eq!(facts["user_stops"], json!([{"assignment_id": stopped, "obligation_id": row.obligation_id,
-            "title": row.title, "stopped_at_ms": row.user_stop_requested_at_ms}]));
+        let jobs = facts["user_stops_and_subsequent_assignments"].as_array().unwrap();
+        let job = |id: &str| jobs.iter().find(|entry| entry["assignment_id"] == id).unwrap();
+        assert_eq!(job(&stopped)["stopped_at_ms"], row.user_stop_requested_at_ms.unwrap());
+        assert_eq!(job(&stopped)["obligation_id"], row.obligation_id);
+        assert_eq!(job(&again)["title"], job(&stopped)["title"]);
+        assert!(job(&again)["stopped_at_ms"].is_null());
         assert!(!context.contains(&other));
-        assert!(!context.contains(&active));
+        assert!(jobs.iter().filter(|item| !item["stopped_at_ms"].is_null()).all(|item| item["assignment_id"] == stopped));
         assert!(assignment::read(&scope.state_root, "depot", "thread-one", &active).unwrap().accepts_input());
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A result he has already been told is marked as such, so the front desk can answer
+    /// "what finished" without telling him the same thing twice as though it were new —
+    /// and an undelivered one is still visible, which is the half of finding 6 about a
+    /// result that reached his screen while Rich never heard of it.
     #[test]
     fn a_result_says_whether_he_has_already_been_told() {
         let (root, scope) = fixture();
