@@ -217,7 +217,7 @@ def inputs_for(app, root, obligation, job, args):
     if job["mode"] == "preview" or args.get("mode") == "preview":
         return {"scene": get("scene", "placemax"), "mode": "preview"}
     if args.get("mode") in ("storyboard", "animatic", "style", "motion") and job["mode"] != "film":
-        raise ValueError("a timed draft needs a film brief")
+        raise ValueError("film production needs a film brief")
     if args.get("mode") == "animatic":
         board = job.get("storyboard")
         if not board:
@@ -233,7 +233,7 @@ def inputs_for(app, root, obligation, job, args):
         lengths = timing.get("seconds")
         shots = source["cut"]["shots"]
         if not isinstance(lengths, list) or len(lengths) != len(shots):
-            raise ValueError("give a trial duration for each storyboard shot")
+            raise ValueError("supply the length of each directed shot in seconds")
         cut = dict(timing, shots=[dict(s, seconds=t) for s,t in zip(shots, lengths)])
         return {"mode": "animatic", "scene": source["scene"], "cut": cut}
     author = get("lead", "placewynn").get("author")
