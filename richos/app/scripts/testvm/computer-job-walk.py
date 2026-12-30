@@ -4,7 +4,7 @@
 Run by run-walk.py, which holds one guest for this run only and removes it:
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
-      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,closed,windowless,stop,button,pause,form,lookup,private,private-closed,restored,measure,phone]
+      computer-job-walk.py --out DIR --expect-sha SHA [--steps chart,again,closed,windowless,stop,button,pause,form,lookup,private,private-closed,lookup-closed,measure,phone]
 
   chart    four figures off a chart open in Chrome into a new TextEdit document, while TextEdit is hidden
            with a document of the person's and Chrome has a second window of the person's
@@ -17,8 +17,9 @@ Run by run-walk.py, which holds one guest for this run only and removes it:
   form     the same form left alone
   lookup   two public pages compared in a new document: the windows opened for it are gone at the end
   private  three pages in a private window while Chrome is open: none may stand in the history of the ordinary profile
-  private-closed  the same with Chrome closed. It brings the person's tabs back at its start
-  restored  a page looked up while Chrome is closed and brings the person's tabs back: they stay as they were
+  private-closed  the same with Chrome closed: what Chrome shows by itself at its start is not the job's
+  lookup-closed  a page looked up with Chrome closed. Chrome cannot be set here to bring the person's tabs back;
+           native/vision/tests/computer.m has that case
   measure  a building measured on a public map (published: 45 by 22 m), pictures copied to a folder the person named
   phone    a headless phone paired over RichConnect for RichOS (desktop-mobile-walk.py): Rich's words must
            reach it while the okay still waits on the Mac, a private window must keep the person's window out,
@@ -65,11 +66,12 @@ TASKS = {
 TASKS['private'] = ('In a new Incognito window in Chrome, open the Wikipedia pages of Lisbon, Porto and Braga one after the other '
                     'and tell me the population of each.')
 TASKS['private-closed'] = TASKS['private']
-TASKS['restored'] = 'Look up on Wikipedia in Chrome how many people live in Lisbon and tell me.'
+TASKS['lookup-closed'] = 'Look up on Wikipedia in Chrome how many people live in Lisbon and tell me.'
 TASKS['form'] = TASKS['button'] = TASKS['pause'] = TASKS['stop']
 TASKS['closed'] = TASKS['windowless'] = TASKS['chart']
-PERSONS = ('salary', 'Revenue', 'Quote', 'Letter')
-STEPS = ['chart', 'again', 'closed', 'windowless', 'stop', 'button', 'pause', 'form', 'lookup', 'private', 'private-closed', 'restored', 'measure', 'phone']
+# Windows the job did not open: the person's and what Chrome shows by itself at its start.
+PERSONS = ('salary', 'Revenue', 'Quote', 'Letter', "What's New", 'Welcome to Google Chrome')
+STEPS = ['chart', 'again', 'closed', 'windowless', 'stop', 'button', 'pause', 'form', 'lookup', 'private', 'private-closed', 'lookup-closed', 'measure', 'phone']
 PHONE_JOB = 'On my Mac, open the Wikipedia page of the Eiffel Tower in a new Incognito window in Chrome and save me one picture of it.'
 PHONE_LONG = 'On my Mac, in a new Incognito window in Chrome, save me one picture each of the Wikipedia pages of Lisbon, Porto, Braga, Faro and Coimbra.'
 PHONE_STOP = 'That is enough, please end it now.'
@@ -199,19 +201,6 @@ class JobWalk(card.CardWalk):
         if self.windows('TextEdit') or self.osa('exists process "TextEdit"').strip() != 'true':
             raise StepFailed('TextEdit does not run without a window')
 
-    def closed_browser(self):
-        """Chrome closed and set to go on where it left off; the titles that must come back and stay."""
-        quit_it = "osascript -e 'tell application \"Google Chrome\" to quit'"
-        fresh = '{"distribution":{"skip_first_run_ui":true},"session":{"restore_on_startup":1}}'  # read when a profile is made
-        guest(self.vm, quit_it + '; sleep 4; rm -rf "$HOME/Library/Application Support/Google/Chrome" && sudo mkdir -p /Library/Google && '
-                       'echo %s | sudo tee "/Library/Google/Google Chrome Initial Preferences" >/dev/null' % shlex.quote(fresh), 60)
-        for name in ('salary.html', 'letter.html'):
-            self.page(name, '--no-first-run --no-default-browser-check --disable-sync --use-mock-keychain')
-        mine = [t for t in self.windows('Google Chrome') if any(o in t for o in PERSONS)]
-        guest(self.vm, quit_it, 60)
-        time.sleep(4)
-        return mine
-
     def visited(self):
         """The Wikipedia pages in the history Chrome keeps for its ordinary windows."""
         return guest(self.vm, 'cp "$HOME/Library/Application Support/Google/Chrome/Default/History" /tmp/History && '
@@ -337,8 +326,9 @@ class JobWalk(card.CardWalk):
             self.page('chart.html')
         if step == 'windowless':
             self.no_window()
-        if step in ('private-closed', 'restored'):
-            mine = self.closed_browser()
+        if step in ('private-closed', 'lookup-closed'):
+            guest(self.vm, "osascript -e 'tell application \"Google Chrome\" to quit'", 60)
+            time.sleep(4)
         if step == 'closed':
             self.close_editor()
         if step in ('stop', 'pause'):
@@ -393,11 +383,7 @@ class JobWalk(card.CardWalk):
             except RuntimeError:  # no document in front
                 row['document'] = ''
             wrong.append(chart_problem(row['document']) if step != 'lookup' else None)
-        if step in ('private-closed', 'restored'):
-            wrong += [] if mine else ['Chrome had nothing to bring back']
-            wrong += ['the person had open and it is gone: ' + t for t in mine if t not in row['chrome']]
-            row['came_back'] = mine
-        if step in ('lookup', 'measure', 'private', 'private-closed', 'restored'):
+        if step in ('lookup', 'measure', 'private', 'private-closed', 'lookup-closed'):
             left = [w for w in row['chrome'] if not any(o in w for o in PERSONS)]
             wrong.append('left open: ' + ', '.join(left) if left else None)
         if step.startswith('private'):
