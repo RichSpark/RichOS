@@ -425,7 +425,7 @@ printf '%s\n' "$CLAUDE_LOGIN_LINE" >&2
 WORK_HOST_FOLDER="${TESTVM_WORK_HOST_FOLDER:-$HOME/Library/Application Support/com.richos.app/claude-accounts/2}"
 WORK_HOST_ITEM="Claude Code-credentials-$(printf '%s' "$WORK_HOST_FOLDER" | shasum -a 256 | cut -c1-8)"
 WORK_GUEST_FOLDER="$GUEST_HOME/claude-accounts/2"
-if [ "$NO_LOGIN" = 0 ] && [ "$NEWUSER" -eq 0 ] && /usr/bin/security find-generic-password -s "$WORK_HOST_ITEM" -a "${USER:-alex}" >/dev/null 2>&1; then
+if [ "$NO_LOGIN" = 0 ] && [ "$NEWUSER" -eq 0 ] && /usr/bin/security find-generic-password -s "$WORK_HOST_ITEM" -a "${USER:-$(id -un)}" >/dev/null 2>&1; then
   "$HERE/claude-login.sh" push --account "$WORK_HOST_ITEM" --host-folder "$WORK_HOST_FOLDER" \
     --guest-home "$GUEST_HOME" "$VM" "$WORK_GUEST_FOLDER" >&2 || true
 fi
