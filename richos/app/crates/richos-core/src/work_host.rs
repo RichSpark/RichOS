@@ -3728,6 +3728,16 @@ mod tests {
         assert_eq!(result()["already_saved"], true);
         h.host.wake_messages(&h.binding);
         until("Stu receives one result", || handed_over(&h, "verified output") == 1);
+        send(&stu,&scope,json!({"place_assignment":first.id,"follow_up":true,"text":"Resolve the remaining finding"})).unwrap();
+        h.host.wake_productions(&h.binding).unwrap();
+        until("Stan gets the review", || pending(&scope, &role).unwrap().is_none());
+        let revised = || send(&stan,&scope,json!({"text":"Rechecked the correction","result":true})).unwrap();
+        assert_eq!(revised()["already_saved"], false);
+        assert_eq!(revised()["already_saved"], true);
+        assert_eq!(result()["already_saved"], true);
+        h.host.wake_messages(&h.binding);
+        until("Stu receives the correction", || handed_over(&h, "Rechecked the correction") == 1);
+        assert_eq!(handed_over(&h, "verified output"), 1);
         assert!(job(&h,&first.id).accepts_input(), "only Stu closes the assignment");
         assert_eq!(assignment::read_all(&h.state,"depot","thread-one").unwrap().len(),2);
         h.host.shutdown();

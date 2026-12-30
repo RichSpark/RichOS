@@ -549,13 +549,14 @@ fn append_record(scope:&StatusToolScope,role:&str,message:&mut Message,unique:bo
             file.set_len(complete).map_err(|e|e.to_string())?;
         }
     }
-    // Retrying a commission or a final return after a lost response cannot
-    // create a second job or delivery. Intervening questions are ordinary mail.
+    // One commission per job. Deduplicate a replay of the same result,
+    // but let Stan return a correction while Stu still has the job open.
     if message.work.is_some() && (production_id(role).is_some() && message.from == "stu"
         || role == "stu" && message.from == "stan-result") {
         file.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
         if let Some((_, through)) = find_record(&mut BufReader::new(&mut file), |saved| {
-            Ok(saved.from == message.from && saved.work == message.work)
+            Ok(saved.from == message.from && saved.work == message.work
+                && (message.from != "stan-result" || saved.text == message.text))
         })? {
             file.sync_all().map_err(|e|e.to_string())?;
             return Ok((through, true));
