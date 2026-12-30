@@ -90,8 +90,13 @@ import dev.richos.android.ui.model.Waves
  */
 @Composable
 fun MessageRow(message: Message, tail: Boolean, onEvent: (UiEvent) -> Unit, modifier: Modifier = Modifier) {
-    message.okay?.let { OkayCard(it, message.preview, message.pendingOkay, onEvent); return }
-    message.answered?.let { AnswerRow(it); return }
+    if (message.okay != null || message.answered != null) {
+        Box(modifier.fillMaxWidth(.92f).padding(vertical = 4.dp)) {
+            message.okay?.let { OkayCard(it, message.preview, message.pendingOkay, onEvent) }
+            message.answered?.let { AnswerRow(it, message.answeredTitle) }
+        }
+        return
+    }
     val mine = message.speaker == Speaker.ME
     val body = message.body
     val full = body is Body.Question || body is Body.Voice || body is Body.Album || body is Body.File || message.files.isNotEmpty()

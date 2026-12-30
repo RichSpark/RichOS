@@ -343,7 +343,7 @@ data class ScreenModel(
             job?.answered?.let { answer ->
                 val next = app.messages.firstOrNull { it.createdAt.orEmpty() > answer.at }
                 val index = folded.indexOfFirst { it.id == next?.id }.takeIf { it >= 0 } ?: folded.size
-                folded.add(index, Message("answer:" + answer.id, Speaker.RICH, Body.Text(""), "", answered = answer))
+                folded.add(index, Message("answer:" + answer.id, Speaker.RICH, Body.Text(""), "", answered = answer, answeredTitle = app.chats.answeredTitle))
             }
             job?.okay?.let { card ->
                 folded += Message("okay:" + card.id, Speaker.RICH, Body.Text(""), "", okay = card,
@@ -596,6 +596,7 @@ data class Message(
     val files: List<RichFileCard> = emptyList(),
     val okay: Okay? = null,
     val answered: Answered? = null,
+    val answeredTitle: String? = null,
     val preview: String? = null,
     val pendingOkay: Boolean = false,
 )

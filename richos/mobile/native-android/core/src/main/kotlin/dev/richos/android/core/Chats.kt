@@ -42,6 +42,7 @@ data class Draft(val text: String = "", val files: List<Attachment> = emptyList(
 @Serializable
 data class Chats(
     val job: MacJob? = null,
+    val answeredTitle: String? = null,
     val stopping: String? = null,
     val enabled: Boolean = false,
     val list: Boolean = false,

@@ -87,36 +87,33 @@ internal fun OkayCard(card: Okay, picture: String?, pending: Boolean, emit: (UiE
         val timedChoice = choice.id == "time"
         emit(UiEvent.Chat(Action.AnswerOkay(card.id, choice.id, amount.takeIf { timedChoice }, unit.takeIf { timedChoice })))
     }
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        QuestionSurface {
-            BasicText(card.title, style = t.answer.copy(fontFamily = RichFonts.Newsreader, fontSize = 22.sp, lineHeight = 28.sp, color = c.ink))
-            if (card.preview && picture != null) SmallPicture(picture, "Your Mac’s screen")
-            card.rows.forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    BasicText(row.firstOrNull().orEmpty(), Modifier.widthIn(max = 100.dp).weight(.34f), style = t.read.copy(color = c.inkSoft))
-                    BasicText(row.drop(1).joinToString("\n"), Modifier.weight(.66f), style = t.read.copy(color = c.ink))
-                }
+    QuestionSurface {
+        BasicText(card.title, style = t.answer.copy(fontFamily = RichFonts.Newsreader, fontSize = 22.sp, lineHeight = 28.sp, color = c.ink))
+        if (card.preview && picture != null) SmallPicture(picture, "Your Mac’s screen")
+        card.rows.forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                BasicText(row.firstOrNull().orEmpty(), Modifier.widthIn(max = 100.dp).weight(.34f), style = t.read.copy(color = c.inkSoft))
+                BasicText(row.drop(1).joinToString("\n"), Modifier.weight(.66f), style = t.read.copy(color = c.ink))
             }
-            BasicText(card.foot, style = t.read.copy(color = c.inkSoft, lineHeight = 22.sp), modifier = Modifier.padding(top = 6.dp))
         }
         if (pending) {
             BasicText("Waiting for your Mac…", style = t.read.copy(color = c.inkSoft))
         } else if (timed == null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 card.choices.forEach { choice ->
-                    Control(choice.label, Modifier.weight(1f), choice.id != "cancel") { answer(choice) }
+                    Control(choice.label, primary = choice.id != "cancel") { answer(choice) }
                 }
             }
         } else {
             for (choice in card.choices) {
                 if (choice.id == "cancel") {
-                    Control(choice.label, Modifier.fillMaxWidth()) { answer(choice) }
+                    Control(choice.label, Modifier) { answer(choice) }
                     continue
                 }
                 val once = choice.id == "once"
                 val time = choice.id == "time"
                 val shape = RoundedCornerShape(18.dp)
-                Row(Modifier.fillMaxWidth().floating(shape).background(if (once) c.signal else c.surface, shape)
+                Row(Modifier.fillMaxWidth().background(if (once) c.signal else c.surface, shape)
                     .border(1.dp, if (once) c.signal else edge(), shape), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button) { answer(choice) }
                         .padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -150,20 +147,32 @@ internal fun OkayCard(card: Okay, picture: String?, pending: Boolean, emit: (UiE
                 }
             }
         }
+        BasicText(card.foot, style = t.read.copy(color = c.inkSoft, lineHeight = 22.sp),
+            modifier = Modifier.padding(top = 6.dp))
     }
 }
 
 @Composable
-internal fun AnswerRow(answer: Answered) {
+internal fun AnswerRow(answer: Answered, title: String?) {
+    val c = Rich.colors
     val label = when (answer.answer) {
-        "once" -> "You allowed it once."
-        "always" -> "You chose Always allow."
-        "time" -> "You allowed it for a time."
+        "once" -> "You allowed it once"
+        "always" -> "You chose Always allow"
+        "time" -> "You allowed it for a time"
         "cancel" -> "You canceled this."
-        else -> "You approved this."
+        else -> "You approved this"
     }
     val place = if (answer.by == "phone") "phone" else "Mac"
-    BasicText("$label On your $place, " + TimeLabels.row(answer.at, null),
-        Modifier.padding(vertical = 6.dp).plane(RoundedCornerShape(18.dp)).padding(12.dp),
-        style = Rich.type.read.copy(color = Rich.colors.ink))
+    QuestionSurface {
+        title?.let {
+            BasicText(it, style = Rich.type.answer.copy(fontFamily = RichFonts.Newsreader, fontSize = 18.sp,
+                lineHeight = 25.sp, color = c.ink))
+        }
+        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (answer.answer != "cancel") RichIcon(RichIcons.Check, chatGold(), 18.dp)
+            BasicText(label, style = Rich.type.body.copy(color = c.ink))
+        }
+        BasicText("On your $place, " + TimeLabels.row(answer.at, null), style = Rich.type.read.copy(color = c.inkSoft))
+    }
 }

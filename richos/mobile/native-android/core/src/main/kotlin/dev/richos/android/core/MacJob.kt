@@ -76,7 +76,14 @@ val AppState.stopping get() = chatJob?.let { job ->
 
 internal fun Session.withJob(job: MacJob?): Session {
     val stopping = chats.stopping?.takeIf { it == job?.id && !job.ended }
-    return copy(chats = chats.copy(job = job, stopping = stopping))
+    val title = job?.answered?.let { answer ->
+        when (answer.id) {
+            chats.job?.okay?.id -> chats.job?.okay?.title
+            chats.job?.answered?.id -> chats.answeredTitle
+            else -> null
+        }
+    }
+    return copy(chats = chats.copy(job = job, stopping = stopping, answeredTitle = title))
 }
 
 data class JobLine(val title: String, val detail: String? = null, val stop: Boolean = true, val show: Boolean = false, val live: Boolean = false)

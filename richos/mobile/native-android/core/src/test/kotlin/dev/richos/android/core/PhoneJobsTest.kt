@@ -41,6 +41,9 @@ class PhoneJobsTest {
         val expected = vectors["okay"]!!.jsonObject["requests"]!!.jsonArray[1].jsonObject["request"]!!.jsonObject["body"]!!.jsonObject["utf8"]!!.jsonPrimitive.content
         assertEquals(expected.replace("01JCHATS0000000000000000K2", item.clientId), item.wire)
         core.show(job(2))
+        assertEquals("Let Rich use your Mac for this job?", core.state.chats.answeredTitle)
+        core.show(job(3))
+        assertEquals("Let Rich use your Mac for this job?", core.state.chats.answeredTitle)
         assertFailsWith<CoreError> { core.dispatch(time(45)) }
     }
 
