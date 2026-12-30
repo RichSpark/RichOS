@@ -522,7 +522,7 @@
       used: { short: "this month's credits are used up", pill: "Used up",
         head: "The team is paused: this month's API credits are used up",
         body: () => `The linked organization has no credits left and RichOS never buys any. The team waits until ${pn().bare} is fresh again ${FRESH}. Nothing is lost.`,
-        next: "New credits arrive after your next plan payment.", act: "See the balance in the Console", do: "console" },
+        next: "Add credits in the Console or wait for your plan to return.", act: "See the balance in the Console", do: "console" },
       rate: { short: "Anthropic asked RichOS to slow down", pill: "Waiting until " + RETRY,
         head: "Waiting a moment: Anthropic asked RichOS to slow down",
         body: () => `Too many requests went out on this key at once. Rich tries API credits again at ${RETRY} by himself and until then the team waits. Nothing is lost.`,

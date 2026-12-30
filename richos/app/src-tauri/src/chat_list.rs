@@ -38,6 +38,7 @@ pub(crate) struct Facts {
     pub failure_at: Option<u64>,
     pub working_since: Option<u64>,
     pub paused: bool,
+    pub balance_pause: Option<quota::credits::BalancePause>,
     /// Paused because the app's end cut its work off: it continues when he writes here, not
     /// when usage is available.
     pub cut_off: bool,
@@ -405,6 +406,14 @@ pub(crate) fn snapshot(state: &AppState, history: &GroupedThreadHistory<'_>, tre
     {
         row.archived = nav.state().archived_threads.contains(&row.id);
         row.pinned = nav.state().pinned_threads.contains(&row.id);
+        if let Some(pause) = view.api_credits.balance_pause.filter(|_| {
+            !facts.cut_off && (facts.working_since.is_some() || facts.paused || row.has_pending_turn)
+        }) {
+            facts.balance_pause = Some(pause);
+            facts.paused = true;
+            facts.resume_at = pause.plan_at;
+            facts.detail = None;
+        }
         if facts.detail.as_deref() == Some("Rich") {
             facts.detail = Some(format!("Rich · {}", model_name(models.rich)));
         } else if facts.team_working
@@ -600,7 +609,7 @@ fn rows(tree: &NavigationTree) -> impl Iterator<Item = &ThreadRow> {
 /// A killed provider need not leave a final callback or receipt change. Recheck only
 /// while the sidebar has current team activity to withdraw.
 fn activity_recheck<'a>(mut facts: impl Iterator<Item = &'a Facts>, now: u64) -> Option<u64> {
-    facts.any(|fact| fact.team_working).then_some(now.saturating_add(3_000))
+    facts.any(|fact| fact.team_working || fact.balance_pause.is_some()).then_some(now.saturating_add(3_000))
 }
 
 pub(crate) fn watch(app: AppHandle) {
@@ -643,7 +652,7 @@ pub(crate) fn watch(app: AppHandle) {
                                 p.components().any(|part| {
                                     matches!(
                                         part.as_os_str().to_str(),
-                                        Some("assignments" | "work-receipts" | "sessions" | "quota-waits" | "questions")
+                                        Some("claude-quota.json" | "assignments" | "work-receipts" | "sessions" | "quota-waits" | "questions")
                                     )
                                 })
                             })
