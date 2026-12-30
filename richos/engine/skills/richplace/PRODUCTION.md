@@ -10,7 +10,7 @@ Use `mcp__richos_work__place` on Stu's existing assignment. A work lease carries
 
 ## Production receipts
 
-For a single still edit only `scene` comes from the editor. For larger work `lead` is Wynn's {"author":"placeliv","why":"…"} with the appropriate author, `plan` is that author's design and `scene` is Max's model. A film also needs Mae’s untimed `story`, then her trial `cut` and the appropriate `finish` decision for each later step.
+For a single still edit only `scene` comes from the editor. For larger work use Wynn's nomination receipt for `lead`. Request one object such as {"author":"placeliv","why":"…","risks":"…","alternatives":"…"}. Include all advice in that object. Use that author's design for `plan` and Max's model for `scene`. A film also needs Mae’s written `story`, then her `cut` and the appropriate `finish` decision for each later step.
 
 ### Decisions and rework
 

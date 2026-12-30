@@ -68,7 +68,17 @@ def contribution(app, root, obligation, job, identity, actor=None, reviewing=Fal
     stage = "design" if reviewing == "design" else "candidate"
     if reviewing and stamp.get(stage) != job[stage]["key"]:
         raise ValueError("the reviewer must see the current files")
-    value = json.loads(answer["message"])
+    message = answer["message"]
+    if actor == "placewynn" and not reviewing and job.get("size") != "edit":
+        # Wynn can explain the nomination in a separate paragraph. Preserve
+        # the complete receipt and never infer a choice from prose.
+        message = message.strip()
+        value, end = json.JSONDecoder().raw_decode(message)
+        notes = message[end:]
+        if notes and (not notes.startswith("\n\n") or "{" in notes or "}" in notes):
+            raise ValueError("return a single nomination")
+    else:
+        value = json.loads(message)
     if not isinstance(value, dict):
         raise ValueError("the specialist must return a JSON object")
     return who, value

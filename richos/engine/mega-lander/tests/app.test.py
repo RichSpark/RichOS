@@ -216,6 +216,28 @@ class DesktopWork(unittest.TestCase):
             self.assertEqual(seen, [("preview",0), ("design",0), ("storyboard",1), ("animatic",24),
                                     ("style",1), ("style",1), ("motion",14), ("film",24), ("film",24)])
 
+    def test_richplace_nomination_can_include_notes_without_loosening_review_or_authorship(self):
+        place = self.app.PLACE
+        host = self.app.place_host()
+        root = self.app.folder(self.scope)
+        key = place.digest("nomination")
+        job = dict(revision=1, candidate=dict(key="result"))
+        def read(text, review=False):
+            request = dict(obligation_id="fixture-task", teammate="placewynn", role="consult")
+            answer = self.app.consult_answer(text, "placewynn", "SubagentStop")
+            self.app.save(root/(key+".json"), dict(schema=1, id=key, status="run-ended",
+                request=request, consult_answer=answer, place=dict(revision=1, candidate="result")))
+            return place.contribution(host, root, "fixture-task", job, key, "placewynn", review)[1]
+        choice = '{"author":"placejune","why":"Keep the layout."}'
+        notes = choice + "\n\nFirst check whether the sunlight fades fabrics."
+        self.assertEqual(read(notes), read(choice))
+        self.assertEqual(read(json.dumps(json.loads(choice), indent=2)), read(choice))
+        for text in ("I pick placejune", choice + "\n\n" + choice, choice + " unrelated"):
+            with self.assertRaises(ValueError):
+                read(text)
+        with self.assertRaises(ValueError):
+            read(notes, "candidate")
+
     def test_richplace_review_cannot_skip_dissent_or_assert_playback_with_a_flag(self):
         place = self.app.PLACE
         host = self.app.place_host()
