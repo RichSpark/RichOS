@@ -114,6 +114,10 @@ for lamp in scene["lamps"] as? [J] ?? [] {
 guard let dev = MTLCreateSystemDefaultDevice(), let queue = dev.makeCommandQueue() else {
   fail("Metal is unavailable")
 }
+func resource<T>(_ value: T?) -> T {
+  guard let value else { fail("cannot allocate graphics resources") }
+  return value
+}
 func buf(_ n: Int) -> MTLBuffer {
   guard let result = dev.makeBuffer(length: max(16, n), options: .storageModeShared) else {
     fail("not enough graphics memory")
@@ -293,17 +297,18 @@ func loadTexture(_ name: String) -> Int {
   let h = im.height
   check(w <= 16384 && h <= 16384, "texture exceeds Metal dimensions")
   let cs = CGColorSpace(name: CGColorSpace.sRGB)!
-  let c = CGContext(
-    data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs,
-    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+  let c = resource(
+    CGContext(
+      data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs,
+      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
   c.draw(im, in: CGRect(x: 0, y: 0, width: w, height: h))
   let d = MTLTextureDescriptor.texture2DDescriptor(
     pixelFormat: .rgba8Unorm_srgb, width: w, height: h, mipmapped: true)
-  let t = dev.makeTexture(descriptor: d)!
+  let t = resource(dev.makeTexture(descriptor: d))
   t.replace(
     region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: c.data!, bytesPerRow: w * 4)
-  let cb = queue.makeCommandBuffer()!
-  let e = cb.makeBlitCommandEncoder()!
+  let cb = resource(queue.makeCommandBuffer())
+  let e = resource(cb.makeBlitCommandEncoder())
   e.generateMipmaps(for: t)
   e.endEncoding()
   cb.commit()
@@ -341,9 +346,10 @@ for (i, m0) in materials.enumerated() {
 let matB = buf(matF.count * 16)
 matB.contents().copyMemory(from: matF, byteCount: matF.count * 16)
 while textures.count < 31 {
-  let t = dev.makeTexture(
-    descriptor: .texture2DDescriptor(
-      pixelFormat: .rgba8Unorm_srgb, width: 1, height: 1, mipmapped: false))!
+  let t = resource(
+    dev.makeTexture(
+      descriptor: .texture2DDescriptor(
+        pixelFormat: .rgba8Unorm_srgb, width: 1, height: 1, mipmapped: false)))
   textures.append(t)
 }
 struct Obj {
@@ -496,7 +502,7 @@ func run(
   _ cb: MTLCommandBuffer, _ name: String, _ w: Int, _ h: Int,
   _ set: (MTLComputeCommandEncoder) -> Void
 ) {
-  let e = cb.makeComputeCommandEncoder()!
+  let e = resource(cb.makeComputeCommandEncoder())
   let p = pipes[name]!
   e.setComputePipelineState(p)
   set(e)
@@ -627,7 +633,7 @@ func bake() {
       let m = min(batch, np - o)
       var s = 0
       while s < n {
-        let cb = queue.makeCommandBuffer()!
+        let cb = resource(queue.makeCommandBuffer())
         for q in s..<min(n, s + 8) {
           var C = SIMD4<UInt32>(UInt32(o), UInt32(q), UInt32(it * 1000 + 17), 0)
           run(cb, "bakeGen", m, 1) {
@@ -811,7 +817,7 @@ func tex(_ w: Int, _ h: Int) -> MTLTexture {
     pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
   d.usage = [.shaderRead, .shaderWrite]
   d.storageMode = .private
-  return dev.makeTexture(descriptor: d)!
+  return resource(dev.makeTexture(descriptor: d))
 }
 let hdr0 = tex(W, H)
 let hdr = tex(W, H)
@@ -856,7 +862,8 @@ func render(_ frame: Int, seed: Int) {
   memset(accX.contents(), 0, N * 80)
   fu.frame = UInt32(seed)
   let groups = moving ? sub : 1
-  var last: MTLCommandBuffer?
+  // Bound in-flight work and check every batch before reusing this pose.
+  var pending = [MTLCommandBuffer]()
   for grp in 0..<groups {
     if moving {
       pose(frame * sub + grp)
@@ -870,7 +877,7 @@ func render(_ frame: Int, seed: Int) {
       for s in spp * grp / groups..<spp * (grp + 1) / groups {
         fu.sample = UInt32(s)
         var cam = camera(frame, (Float(s) + 0.5) / Float(spp))
-        let cb = queue.makeCommandBuffer()!
+        let cb = resource(queue.makeCommandBuffer())
         func common(_ e: MTLComputeCommandEncoder) {
           e.setBytes(&fu, length: MemoryLayout<FrameU>.stride, index: 0)
           e.setBuffer(accD, offset: 0, index: 7)
@@ -909,11 +916,12 @@ func render(_ frame: Int, seed: Int) {
           $0.setBuffer(snap, offset: 0, index: 4)
         }
         cb.commit()
-        if s % 3 == 2 { last?.waitUntilCompleted() }
-        last = cb
+        pending.append(cb)
+        if pending.count == 3 { done(pending.removeFirst()) }
       }
     }
-    if let l = last { done(l) }
+    pending.forEach(done)
+    pending.removeAll(keepingCapacity: true)
   }
   if moving {
     for g in 0..<sub { pose(frame * sub + g, 1 / Float(sub), first: g == 0) }
@@ -923,7 +931,7 @@ func render(_ frame: Int, seed: Int) {
   var cam = camera(frame, 0.5)
   for y0 in stride(from: 0, to: H, by: band) {
     let rows = min(band, H - y0)
-    let cb = queue.makeCommandBuffer()!
+    let cb = resource(queue.makeCommandBuffer())
     fu.y0 = UInt32(y0)
     run(cb, "guide", W, rows) {
       $0.setBytes(&fu, length: MemoryLayout<FrameU>.stride, index: 0)
@@ -943,7 +951,7 @@ func render(_ frame: Int, seed: Int) {
     cb.commit()
     done(cb)
   }
-  let cb = queue.makeCommandBuffer()!
+  let cb = resource(queue.makeCommandBuffer())
   var f = Filt(
     width: UInt32(W), height: UInt32(H), step: 1, spp: Float(spp), hist: haveHist ? 1 : 0, maxN: 32,
     clip: moving || fading ? 1 : 0, iter: 0)
