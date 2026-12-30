@@ -63,7 +63,7 @@
 //! the server is on Stu's work lease (`native.rs` `mcp_config`); the app's hook refuses Stu's
 //! own call (`engine/scripts/app-engine-hook.py` `refuse_the_leads_own_read`). Rich's
 //! conversation lease keeps it for a read the user asks Rich for directly (§123). The work
-//! reader uses the existing status scope to check the original request before asking macOS
+//! reader uses the existing status scope to check the user's messages in this chat before asking macOS
 //! for permission. A link discovered during research never opens a permission window.
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -818,19 +818,34 @@ fn read_scoped(host: &dyn BrowserHost, url: &str, asked: &std::cell::Cell<bool>,
     result
 }
 
-// One server serves all teammates in the thread. If jobs with different instructions
-// overlap, we cannot attribute this call to either request, so never prompt.
+// Onboarding often starts before the user sends their profile. Only their own
+// messages in this conversation count, never a teammate's research or a reply.
 fn user_supplied(path: &Path, url: &str) -> bool {
     let Ok(scope) = crate::status_tools::read_scope(path) else { return false };
-    let Ok(jobs) = crate::assignment::read_all(&scope.state_root, &scope.entity_id, &scope.thread_id) else { return false };
-    let mut open = jobs.iter().filter(|job| job.reported_state().is_some_and(|state| state.is_open()));
-    let Some(job) = open.next() else { return false };
-    if open.any(|other| other.instruction_ledger_ref != job.instruction_ledger_ref) { return false; }
-    let Ok(text) = crate::work_host::verified_instruction(&scope.state_root, &scope.entity_id, &scope.thread_id,
-        &job.instruction_ledger_ref, &job.instruction_sha256) else { return false };
+    let Some(root) = scope.state_root.parent() else { return false };
+    let Ok(file) = std::fs::File::open(root.join("conversation-ledger.jsonl")) else { return false };
+    let mut reader = io::BufReader::new(file);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        // The app may still be appending the last row.
+        if reader.read_line(&mut line).is_err() || !line.ends_with('\n') { return false; }
+        if !line.contains("PromptReceived") { continue; }
+        let Ok(row) = serde_json::from_str::<Value>(&line) else { continue };
+        if row["event"] == "PromptReceived" && row["thread_id"] == scope.thread_id
+            && row["entity_id"] == scope.entity_id && matches!(row["source"].as_str(), Some("text" | "jam"))
+            && row["text"].as_str().is_some_and(|text| mentions_profile(text, url))
+        {
+            return true;
+        }
+    }
+}
+
+fn mentions_profile(text: &str, url: &str) -> bool {
     text.split(|c: char| c.is_whitespace() || "<>()[]".contains(c)).any(|part| {
         let link = part.trim_matches(['.', ',', ';', ':', '!', '"', '`', '*']);
-        same_page(url, link) || (link.contains("linkedin.com/") && same_page(url, &format!("https://{link}")))
+        if !link.contains('/') { return false; }
+        if link.contains("://") { same_page(url, link) } else { same_page(url, &format!("https://{link}")) }
     })
 }
 
@@ -1448,10 +1463,20 @@ mod tests {
             instruction_ledger_ref: format!("ledger:{id}:{turn}"), instruction_sha256: format!("{:x}", Sha256::digest(text)),
             title: "Research".into(), repositories: vec![], needs_screen: false,
         }).unwrap();
-        assert!(read("https://www.linkedin.com/in/ada-walker-2/").contains("Accessibility"));
+        let other = ledger.create_thread("Other", &EntityId::parse("shop").unwrap()).unwrap();
+        let unrelated = "https://www.linkedin.com/in/ada-walker-2/";
+        ledger.record_prompt_received(&ledger.thread_binding(&other).unwrap(), unrelated, Source::Text).unwrap();
+        let binding = ledger.thread_binding(&id).unwrap();
+        ledger.record_prompt_received(&binding, unrelated, Source::Agent).unwrap();
+        assert!(read(unrelated).contains("Accessibility"));
         assert_eq!((fake.asked.get(), fake.slept.get()), (0, 0));
         assert!(fake.opened.borrow().is_empty());
-        read(PROFILE);
+        let later = "https://www.linkedin.com/in/second/";
+        let spoken = "https://www.linkedin.com/in/third/";
+        ledger.record_prompt_received(&binding, later, Source::Text).unwrap();
+        ledger.record_prompt_received(&binding, "Also LinkedIn.com/in/third", Source::Jam).unwrap();
+        assert_eq!([PROFILE, later, spoken].map(|url| user_supplied(&scope, url)), [true; 3]);
+        read(later);
         assert_eq!(fake.asked.get(), 1);
         assert!(read_scoped(&ada(safari()), PROFILE, &asked, Some(&scope)).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
