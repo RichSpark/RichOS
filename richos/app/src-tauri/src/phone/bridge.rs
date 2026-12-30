@@ -118,19 +118,27 @@ impl PhoneBridge {
     fn chats_of(&self, tree: &crate::NavigationTree) -> Value {
         let state = self.app.state::<AppState>();
         let order = state.nav.lock().unwrap().state().company_order.clone();
+        // The chat whose job waits for the person (an okay or Rich's question) needs them.
+        let asking = super::jobs::desk().job().filter(super::jobs::asks).and_then(|job| job["thread_id"].as_str().map(str::to_owned));
+        Self::project_chats(tree, &order, held_calls(), asking.as_deref(), |row| self.last_words(&state, row))
+    }
+
+    fn project_chats(
+        tree: &crate::NavigationTree,
+        order: &[String],
+        calls: Vec<(String, String, u64)>,
+        asking: Option<&str>,
+        last_words: impl Fn(&crate::ThreadRow) -> Option<String>,
+    ) -> Value {
         let mut groups: Vec<_> = tree.groups.iter().filter(|group| group.entity.status == "active").collect();
         groups.sort_by_key(|group| order.iter().position(|id| id == &group.entity.id).unwrap_or(order.len()));
         let companies: Vec<Value> = groups.iter()
             .map(|group| serde_json::json!({"id": group.entity.id, "name": group.entity.display_name}))
             .collect();
-        let mut rows: Vec<(&crate::ThreadRow, Option<&str>)> = groups.iter()
+        let rows = groups.iter()
             .flat_map(|group| group.threads.iter().map(|row| (row, Some(group.entity.display_name.as_str()))))
-            .chain(tree.unbound.iter().map(|row| (row, None)))
-            .collect();
-        rows.sort_by_key(|row| std::cmp::Reverse(row.0.last_activity));
-        // The chat whose job waits for the person (an okay or Rich's question) needs them.
-        let asking = super::jobs::desk().job().filter(super::jobs::asks).and_then(|job| job["thread_id"].as_str().map(str::to_owned));
-        let chats: Vec<Value> = rows.iter().enumerate().map(|(place, (row, company))| {
+            .chain(tree.unbound.iter().map(|row| (row, None)));
+        let mut chats: Vec<_> = rows.map(|(row, company)| {
             let facts = &row.chat.facts;
             let chat = super::chats::Chat {
                 id: row.id.clone(),
@@ -139,7 +147,7 @@ impl PhoneBridge {
                 company_id: row.entity_id.clone(),
                 last_at: row.last_activity,
                 questions: facts.question_count,
-                waiting: facts.waiting_since.is_some() || asking.as_deref() == Some(row.id.as_str()),
+                waiting: facts.waiting_since.is_some() || asking == Some(row.id.as_str()),
                 stopped: facts.stopped_at.is_some(),
                 paused: facts.paused,
                 working: facts.working_since.is_some() || row.has_pending_turn,
@@ -149,8 +157,19 @@ impl PhoneBridge {
                 archived: row.archived,
                 later_until: row.chat.later_until,
             };
-            let words = (place < LAST_WORDS_CHATS && !row.archived).then(|| self.last_words(&state, row)).flatten();
-            super::chats::entry(&chat, *company, words.as_deref())
+            (chat, company, Some(row))
+        }).collect();
+        // A call waiting for its company is a question with no ledger conversation.
+        chats.extend(calls.into_iter().map(|(id, title, last_at)| {
+            let chat = super::chats::Chat {
+                id, title, titled: true, last_at, questions: 1, ..Default::default()
+            };
+            (chat, None, None)
+        }));
+        chats.sort_by_key(|(chat, _, _)| std::cmp::Reverse(chat.last_at));
+        let chats: Vec<Value> = chats.into_iter().enumerate().map(|(place, (chat, company, row))| {
+            let words = row.filter(|row| place < LAST_WORDS_CHATS && !row.archived).and_then(&last_words);
+            super::chats::entry(&chat, company, words.as_deref())
         }).collect();
         serde_json::json!({"companies": companies, "chats": chats})
     }
@@ -196,10 +215,12 @@ impl PhoneBridge {
 /// meeting's title): a held call is in no conversation, and the question must reach the phone
 /// like every other card (design round 146).
 fn with_held_calls(mut threads: Vec<PhoneThread>) -> Vec<PhoneThread> {
-    if let Some(host) = crate::call_filing_host::instance() {
-        threads.extend(host.phone_threads().into_iter().map(|(id, title)| PhoneThread { id, title, company: None }));
-    }
+    threads.extend(held_calls().into_iter().map(|(id, title, _)| PhoneThread { id, title, company: None }));
     threads
+}
+
+fn held_calls() -> Vec<(String, String, u64)> {
+    crate::call_filing_host::instance().map(|host| host.phone_threads()).unwrap_or_default()
 }
 
 /// Each conversation names its own company and uses the title the Mac's rail shows
@@ -457,7 +478,38 @@ fn write_phone_words(
 
 #[cfg(test)]
 mod tests {
-    use super::{titled, write_phone_words};
+    use super::{titled, write_phone_words, PhoneBridge};
+    use richos_core::{entity::{Entity, EntityRegistry}, ledger::Ledger, spine::Spine};
+    use serde_json::{json, Value};
+
+    fn sidebar(directory: &std::path::Path) -> Spine {
+        let mut spine = Spine::new(Ledger::open(directory.join("ledger.jsonl")).unwrap());
+        spine.set_entity_registry(EntityRegistry::new(vec![
+            Entity::new("north", "Northwind", &["/fixture/north"]).unwrap(),
+            Entity::new("lumen", "Lumen", &["/fixture/lumen"]).unwrap(),
+        ]).unwrap());
+        spine
+    }
+
+    #[test]
+    fn a_held_call_needs_an_answer_under_no_company_until_filed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = crate::build_navigation_tree(&sidebar(dir.path()), &Default::default());
+        let call = ("call:planning".into(), "Quarterly planning".into(), 11);
+        let before = PhoneBridge::project_chats(&tree, &[], vec![call], None, |_| panic!("no ledger row"));
+        let row = &before["chats"][0];
+        assert_eq!(row["id"], "call:planning");
+        assert_eq!(row["title"], "Quarterly planning");
+        assert_eq!(row["titled"], true);
+        assert_eq!(row["company_id"], Value::Null);
+        assert_eq!(row["company"], Value::Null);
+        assert_eq!(row["state"], "needs_you");
+        assert_eq!(row["questions"], 1);
+        assert_eq!(row["last_at"], crate::phone::rows::iso8601(11));
+        let after = PhoneBridge::project_chats(&tree, &[], vec![], None, |_| None);
+        assert_eq!(crate::phone::chats::changes(&before, &after).unwrap()["gone"], json!(["call:planning"]));
+    }
+
 
     /// The phone's list names a conversation as the Mac's rail does: the CEO's rename when he
     /// made one, the ledger's title otherwise. Until this, a rename never reached the phone at all.
