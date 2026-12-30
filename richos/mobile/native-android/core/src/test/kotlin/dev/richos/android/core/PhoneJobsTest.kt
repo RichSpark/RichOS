@@ -17,6 +17,17 @@ class PhoneJobsTest {
         it.dispatch(Action.SelectThread("thr_catalog"))
     }
 
+    @Test fun unavailableAppClearsStartingLiveAndOnReconnect() = runTest {
+        val core = phone()
+        core.show(job(0))
+        assertNotNull(core.state.jobLine(inView = true))
+        core.show(JsonNull)
+        assertNull(core.state.jobLine(inView = true))
+        core.show(job(0))
+        core.dispatch(Action.Receive("event: hello\ndata: $hello\n\n"))
+        assertNull(core.state.jobLine(inView = true))
+    }
+
     @Test fun stopGoesFirstByShownId() = runTest {
         val core = phone()
         core.show(job(3))
