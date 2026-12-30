@@ -285,6 +285,11 @@ private fun RichFileRow(card: RichFileCard, onEvent: (UiEvent) -> Unit) {
         !file.exists -> RichFileRule.GONE
         else -> file.meta
     }
+    card.preview?.let { path ->
+        Box(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Open") { onEvent(UiEvent.OpenRichFile(file.id)) }) {
+            SmallPicture(path, file.name)
+        }
+    }
     val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier.fillMaxWidth()
@@ -444,6 +449,16 @@ private fun ViewerFrame(file: RichFile, path: String, time: String, close: () ->
 }
 
 /** A PDF's first page as Android draws it (and its page count), or a picture; null for anything else. */
+@Composable
+internal fun SmallPicture(path: String, label: String) {
+    val picture by produceState<ImageBitmap?>(null, path) {
+        value = withContext(Dispatchers.IO) { firstPage(path, "jpg")?.first }
+    }
+    picture?.let {
+        Image(it, label, Modifier.fillMaxWidth().aspectRatio(it.width.toFloat() / it.height).clip(RoundedCornerShape(12.dp)))
+    }
+}
+
 private fun firstPage(path: String, ext: String): Pair<ImageBitmap, Int>? = runCatching {
     val file = File(path)
     when (ext.uppercase()) {

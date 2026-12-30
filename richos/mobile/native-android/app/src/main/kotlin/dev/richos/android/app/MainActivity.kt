@@ -58,6 +58,13 @@ import dev.richos.android.platform.ReadReplies
 import dev.richos.android.platform.StagedPhotos
 import dev.richos.android.ui.attach.LocalPhotoPixels
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.collectLatest
 import dev.richos.android.ui.RichApp
 import dev.richos.android.ui.model.ScreenModel
 import dev.richos.android.ui.toAction
@@ -166,6 +173,17 @@ class MainActivity : ComponentActivity() {
             }
         }
         // A reply read here leaves the shade, however the app was opened (D04, platform/ReadReplies.kt).
+        // Only the visible chat's thumbnails. A new chat or a hidden activity cancels the work.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                store.states.filterNotNull().map { Triple(it.pairing.deviceId, it.online, it.pictures) }
+                    .distinctUntilChanged().collectLatest { (_, _, pictures) ->
+                        for ((id, thread) in pictures) {
+                            store.current?.dispatch(dev.richos.android.core.Action.Preview(id, thread))
+                        }
+                    }
+            }
+        }
         ReadReplies.follow(this, store.states) { read ->
             store.dispatch(dev.richos.android.core.Action.SeenReply(read.threadId, read.replyIds.last()))
         }

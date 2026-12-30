@@ -6,6 +6,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import dev.richos.android.core.Action
+import dev.richos.android.core.chatJob
+import androidx.compose.runtime.derivedStateOf
+import dev.richos.android.ui.conversation.MacLine
 import dev.richos.android.core.currentChat
 import dev.richos.android.core.missingHistory
 import dev.richos.android.core.newChat
@@ -356,7 +359,7 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
     val density = LocalDensity.current
     val projected = remember(model.app.messages, model.app.outbox, model.app.sent, model.app.echoes, model.app.selectedThreadId,
         model.voiceMs, model.replyAudio, model.playing, model.zone, (model.nowMs ?: System.currentTimeMillis()) / 60_000,
-        model.extra, model.extraAfter, model.focusedId, model.app.online, model.app.replyPlayback, model.app.capabilities) { model.thread }
+        model.app.chatJob, model.app.previews, model.app.fileFetches, model.extra, model.extraAfter, model.focusedId, model.app.online, model.app.replyPlayback, model.app.capabilities) { model.thread }
     // (`online`: a reply still arriving is drawn arriving only while its stream is open, D02.
     // `replyPlayback`, `capabilities`: "Hear it", preparing and playing follow core, and a Mac that
     // offers audio shows "Hear it"; without them the row kept its last drawing.)
@@ -494,7 +497,7 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
                 // Notes above the composer scroll inside a bounded height; the compose row never
                 // leaves the screen (iOS audit F1, F11).
                 val openQuestions = thread.filter { (it.body as? dev.richos.android.ui.model.Body.Question)?.let { q -> q.card.state == "open" && q.savedAnswer == null } == true }
-                if (openQuestions.isNotEmpty()) {
+                if (openQuestions.isNotEmpty() && app.chatJob?.state != "question") {
                     BasicText("${openQuestions.size} question${if (openQuestions.size == 1) "" else "s"} open", style = Rich.type.read.copy(color = Rich.colors.ink), modifier = Modifier.align(Alignment.CenterHorizontally).background(Rich.colors.surface, CircleShape)
                         .border(1.dp, if (model.app.theme == dev.richos.android.core.Theme.DARK) Rich.colors.ink.copy(alpha = 0.46f) else Rich.colors.line, CircleShape)
                         .heightIn(min = 48.dp).clickable(role = Role.Button) {
@@ -540,6 +543,28 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
                 }
                 model.mediaViewer?.let { card ->
                     key(card.file.id) { RichMediaDock(card, onEvent) }
+                }
+                app.chatJob?.let { job ->
+                    val target = when {
+                        job.okay != null -> thread.find { it.okay != null }
+                        job.state == "question" -> openQuestions.firstOrNull() ?: thread.lastOrNull {
+                            (it.body as? dev.richos.android.ui.model.Body.Text)?.text == job.question
+                        }
+                        else -> null
+                    }
+                    val inView by remember(controller, target?.key) {
+                        derivedStateOf {
+                            val layout = controller.list.layoutInfo
+                            target != null && layout.visibleItemsInfo.any {
+                                it.key == "m:" + target.key && it.offset + it.size > 0 &&
+                                    it.offset < layout.viewportEndOffset - layout.afterContentPadding
+                            }
+                        }
+                    }
+                    MacLine(app, inView, show = {
+                        val index = target?.let { controller.indexOf(it.id) } ?: -1
+                        if (index >= 0) scope.launch { controller.list.animateScrollToItem(index) }
+                    }, emit = onEvent)
                 }
                 var prompt by remember(app.currentChat?.companyId) { mutableStateOf(false) }
                 if (prompt) BasicText("Choose a company first.", style = Rich.type.readStrong.copy(color = Rich.colors.ink),

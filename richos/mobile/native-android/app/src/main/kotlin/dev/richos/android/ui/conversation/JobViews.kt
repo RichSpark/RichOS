@@ -1,0 +1,169 @@
+package dev.richos.android.ui.conversation
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.richos.android.core.*
+import dev.richos.android.design.*
+import dev.richos.android.ui.UiEvent
+import dev.richos.android.ui.attach.SmallPicture
+import dev.richos.android.ui.model.TimeLabels
+
+@Composable
+private fun edge() = if (Rich.colors.isDark) Rich.colors.ink.copy(alpha = .46f) else Rich.colors.line
+
+@Composable
+private fun Control(label: String, modifier: Modifier = Modifier, primary: Boolean = false, click: () -> Unit) {
+    val c = Rich.colors
+    Box(modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+        .then(if (primary) Modifier.background(c.signal, CircleShape) else Modifier.border(1.dp, edge(), CircleShape))
+        .clickable(role = Role.Button, onClick = click).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+        BasicText(label, style = Rich.type.readStrong.copy(color = if (primary) c.onSignal else c.ink, textAlign = TextAlign.Center))
+    }
+}
+
+@Composable
+internal fun MacLine(app: AppState, inView: Boolean, show: () -> Unit, emit: (UiEvent) -> Unit) {
+    val job = app.chatJob ?: return
+    val line = app.jobLine(inView) ?: return
+    var hidden by remember(job.id, job.state) { mutableStateOf(false) }
+    if (hidden) return
+    if (job.state == "stopped") LaunchedEffect(job.id) {
+        kotlinx.coroutines.delay(4000)
+        hidden = true
+    }
+    val c = Rich.colors
+    val t = Rich.type
+    val large = LocalDensity.current.fontScale > 1.15f
+    val button = @Composable {
+        if (line.show) Control("Show", click = show)
+        else if (line.stop) Control("Stop") { emit(UiEvent.Chat(Action.StopJob(job.id))) }
+    }
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).plane(RoundedCornerShape(18.dp))
+        .heightIn(min = 60.dp).padding(start = 14.dp, end = 7.dp, top = 7.dp, bottom = 7.dp)
+        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.Center) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (line.live) PulseDot(c.signal, 10.dp, 8.dp)
+                    else RichIcon(when {
+                        !app.online && !job.ended -> RichIcons.Alert
+                        job.ended -> RichIcons.Check
+                        job.state == "starting" || app.stopping -> RichIcons.Spinner
+                        else -> RichIcons.Mac
+                    }, chatGold(), 20.dp, Modifier.padding(end = 8.dp))
+                    BasicText(line.title, style = t.readStrong.copy(color = c.ink, lineHeight = 21.sp))
+                }
+                line.detail?.let { BasicText(it, style = t.read.copy(color = c.inkSoft, lineHeight = 22.sp)) }
+            }
+            if (!large) button()
+        }
+        if (large) Box(Modifier.align(Alignment.End)) { button() }
+    }
+}
+
+@Composable
+internal fun OkayCard(card: Okay, picture: String?, pending: Boolean, emit: (UiEvent) -> Unit) {
+    val c = Rich.colors
+    val t = Rich.type
+    val timed = card.choices.find { it.id == "time" }
+    var amount by rememberSaveable(card.id) { mutableIntStateOf(timed?.length ?: 2) }
+    var unit by rememberSaveable(card.id) { mutableStateOf(timed?.unit ?: "hours") }
+    var editing by rememberSaveable(card.id) { mutableStateOf(false) }
+    fun answer(choice: Choice) {
+        val timedChoice = choice.id == "time"
+        emit(UiEvent.Chat(Action.AnswerOkay(card.id, choice.id, amount.takeIf { timedChoice }, unit.takeIf { timedChoice })))
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        QuestionSurface {
+            BasicText(card.title, style = t.answer.copy(fontFamily = RichFonts.Newsreader, fontSize = 22.sp, lineHeight = 28.sp, color = c.ink))
+            if (card.preview && picture != null) SmallPicture(picture, "Your Mac’s screen")
+            card.rows.forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    BasicText(row.firstOrNull().orEmpty(), Modifier.widthIn(max = 100.dp).weight(.34f), style = t.read.copy(color = c.inkSoft))
+                    BasicText(row.drop(1).joinToString("\n"), Modifier.weight(.66f), style = t.read.copy(color = c.ink))
+                }
+            }
+            BasicText(card.foot, style = t.read.copy(color = c.inkSoft, lineHeight = 22.sp), modifier = Modifier.padding(top = 6.dp))
+        }
+        if (pending) {
+            BasicText("Waiting for your Mac…", style = t.read.copy(color = c.inkSoft))
+        } else if (timed == null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                card.choices.forEach { choice ->
+                    Control(choice.label, Modifier.weight(1f), choice.id != "cancel") { answer(choice) }
+                }
+            }
+        } else {
+            for (choice in card.choices) {
+                if (choice.id == "cancel") {
+                    Control(choice.label, Modifier.fillMaxWidth()) { answer(choice) }
+                    continue
+                }
+                val once = choice.id == "once"
+                val time = choice.id == "time"
+                val shape = RoundedCornerShape(18.dp)
+                Row(Modifier.fillMaxWidth().floating(shape).background(if (once) c.signal else c.surface, shape)
+                    .border(1.dp, if (once) c.signal else edge(), shape), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button) { answer(choice) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        val length = "$amount " + if (amount == 1) unit.removeSuffix("s") else unit
+                        val label = if (time) "Allow all for the next $length" else choice.label
+                        val until = System.currentTimeMillis() + amount * if (unit == "hours") 3600000L else 60000L
+                        val covers = if (time) "Every job until " + TimeLabels.row(isoMillis(until), null) else choice.covers
+                        BasicText(label, style = t.readStrong.copy(color = if (once) c.onSignal else c.ink))
+                        if (covers != null) BasicText(covers, style = t.read.copy(color = if (once) c.onSignal else c.inkSoft))
+                    }
+                    if (time) Box(Modifier.size(48.dp).semantics { contentDescription = "Change the time" }
+                        .clickable(role = Role.Button) { editing = !editing }, contentAlignment = Alignment.Center) {
+                        RichIcon(if (editing) RichIcons.ChevronLeft else RichIcons.ChevronRight, c.ink, 22.dp)
+                    }
+                }
+                if (time && editing) {
+                    val limits = timed.range(unit) ?: continue
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        Control("−", Modifier.semantics { contentDescription = "Less" }) { amount = maxOf(limits.min, amount - 1) }
+                        BasicText(amount.toString(), Modifier.padding(horizontal = 20.dp).semantics { contentDescription = "How long" },
+                            style = t.bodyStrong.copy(color = c.ink))
+                        Control("+", Modifier.semantics { contentDescription = "More" }) { amount = minOf(limits.max, amount + 1) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (option in listOf("minutes", "hours")) {
+                            Control(option, Modifier.weight(1f), unit == option) {
+                                timed.range(option)?.let { amount = amount.coerceIn(it.min, it.max); unit = option }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AnswerRow(answer: Answered) {
+    val label = when (answer.answer) {
+        "once" -> "You allowed it once."
+        "always" -> "You chose Always allow."
+        "time" -> "You allowed it for a time."
+        "cancel" -> "You canceled this."
+        else -> "You approved this."
+    }
+    val place = if (answer.by == "phone") "phone" else "Mac"
+    BasicText("$label On your $place, " + TimeLabels.row(answer.at, null),
+        Modifier.padding(vertical = 6.dp).plane(RoundedCornerShape(18.dp)).padding(12.dp),
+        style = Rich.type.read.copy(color = Rich.colors.ink))
+}
