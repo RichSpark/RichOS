@@ -236,6 +236,7 @@ pub fn collect(category: Category, scope: &Scope, ctx: &Context, used: u64) -> V
             companion_timing(scope, ctx, &mut budget, CompanionTiming::Gestures),
             companion_timing(scope, ctx, &mut budget, CompanionTiming::Desktop),
             suite_memory_health(scope, ctx),
+            place_health(scope, ctx, &mut budget),
             codex_channel_health(scope, ctx, &mut budget),
         ],
         Category::Richscribe => vec![richscribe(scope, ctx, &mut budget)],
@@ -813,6 +814,51 @@ fn configuration(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
         "These are the settings as they are now. They do not show what they were when the problem happened.".to_string(),
     ];
     item.summary = "Current settings (not a history).".into();
+    finish(item, &lines.join("\n"), ctx, false)
+}
+
+// The four most recent operation outcomes. Never read a project, receipt or brief.
+fn place_health(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
+    let category = Category::Configuration;
+    let source = "RichPlace operations";
+    let missing = |status| unread(category, source, status);
+    if !scope.diagnostics {
+        return missing(Status::Denied);
+    }
+    let root = scope.data_root();
+    let mut item = Item::new(category, source).expect("random source");
+    let mut lines = Vec::new();
+    for stage in ["begin", "draw", "produce", "accept"] {
+        let name = format!("engine-state/place-{stage}.json");
+        let path = match contained(&root, &root.join(&name), &scope.home) {
+            Ok(path) if path.ends_with(&name) => path,
+            _ => continue,
+        };
+        let limit = (*budget).min(512);
+        if limit == 0 {
+            break;
+        }
+        let Ok(read) = crate::util::bounded_head(&path, limit, SOURCE_READ_BOUND) else { continue };
+        let bytes = read.bytes.len() as u64;
+        *budget -= bytes;
+        item.input_bytes += bytes;
+        if read.truncated {
+            continue;
+        }
+        let Ok(row) = serde_json::from_slice::<serde_json::Value>(&read.bytes) else { continue };
+        let (Some(at), Some(ms), Some(outcome)) = (row["at_ms"].as_u64(), row["elapsed_ms"].as_u64(), row["outcome"].as_str()) else { continue };
+        if row["stage"].as_str() != Some(stage)
+            || !matches!(outcome, "ok" | "failed" | "refused" | "timeout" | "stopped" | "superseded" | "limit") {
+            continue;
+        }
+        item.observed_at = Some(item.observed_at.unwrap_or(0).max(at));
+        lines.push(format!("{stage} {outcome} elapsed_ms={ms} at_ms={at}"));
+    }
+    if lines.is_empty() {
+        return Item { input_bytes: item.input_bytes, ..missing(Status::Absent) };
+    }
+    item.coverage = Coverage::Current;
+    item.summary = "Latest RichPlace tool durations including validation and cleanup.".into();
     finish(item, &lines.join("\n"), ctx, false)
 }
 
@@ -1512,6 +1558,21 @@ mod tests {
         };
         assert!(sample(100., now - 60_000).contains("Active switches 1."));
         assert!(sample(0., now).contains("Active switches 0. The latest switch ended when a reading showed Fable quota available."));
+    }
+
+    #[test]
+    fn place_health_collects_only_known_operation_fields() {
+        let h = home();
+        let scope = scope(&h.0, Window::around(T));
+        let root = scope.data_root().join("engine-state");
+        write(&root.join("place-draw.json"), r#"{"stage":"draw","at_ms":1792658590000,"elapsed_ms":48,"outcome":"ok","brief":"secret"}"#);
+        write(&root.join("place-begin.json"), r#"{"stage":"begin","at_ms":1,"elapsed_ms":3,"outcome":"secret"}"#);
+        let item = collect(Category::Configuration, &scope, &Context::default(), 0)
+            .into_iter().find(|item| item.source == "RichPlace operations").unwrap();
+        assert_eq!(item.status, Status::Collected);
+        assert!(item.text.contains("draw ok elapsed_ms=48"));
+        assert!(!item.text.contains("secret"));
+        assert!(item.input_bytes <= 2048);
     }
 
     #[test]

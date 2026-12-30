@@ -61,6 +61,9 @@ class DesktopWork(unittest.TestCase):
         self.assertNotIn("place", [t["name"] for t in self.app.available_tools(True)])
         first = dict(mode="preview", size="room", brief="A plan. Purpose still unknown.")
         self.assertEqual(place("begin", **first)["revision"], 1)
+        health = self.app.bounded(self.app.state() / "place-begin.json")
+        self.assertEqual(set(health), {"stage", "at_ms", "elapsed_ms", "outcome"})
+        self.assertEqual((health["stage"], health["outcome"]), ("begin", "ok"))
         worker = prepare("initial")
         self.start_fixture_worker(worker, "specialist-one")
         payload = {"session_id": self.session, "agent_id": "specialist-one", "cwd": str(self.coord),

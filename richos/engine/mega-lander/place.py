@@ -117,6 +117,38 @@ def inspect(app, root, obligation, job):
             "seconds_left": remaining(job)}
 
 
+def measured(app, scope, args, drawing=False):
+    """Publish only bounded operation metadata for RichDoctor."""
+    start = time.monotonic()
+    action = "draw" if drawing else args.get("action")
+    outcome = "failed"
+    try:
+        value = draw(app, scope, args) if drawing else run(app, scope, args)
+        outcome = "ok"
+        return value
+    except ValueError as exc:
+        message = str(exc)
+        if "stopped" in message:
+            outcome = "stopped"
+        elif "superseded" in message or "stale" in message:
+            outcome = "superseded"
+        elif "exhausted" in message or "limit reached" in message:
+            outcome = "limit"
+        elif "timed out" in message:
+            outcome = "timeout"
+        else:
+            outcome = "refused"
+        raise
+    finally:
+        try:
+            if action in ("begin", "draw", "produce", "accept"):
+                row = {"stage": action, "outcome": outcome, "at_ms": int(time.time() * 1000),
+                       "elapsed_ms": int((time.monotonic() - start) * 1000)}
+                app.save(app.state() / ("place-" + action + ".json"), row)
+        except (OSError, ValueError):
+            pass
+
+
 def run(app, scope, args):
     obligation = app.carried_obligation(scope) or app.text(args, "obligation_id")
     action = args.get("action")

@@ -3433,8 +3433,8 @@ def call(scope_path, name, args):
         return {"message_payload": payload, "delivered": False,
                 ("resume_confirmed" if resume else "pause_confirmed"): ok, "hold": line}
     if name == "repositories": return {"repositories":repositories(scope)}
-    if name == "place": return PLACE.run(place_host(), scope, args)
-    if name == "place_draw": return PLACE.draw(place_host(), scope, args)
+    if name == "place": return PLACE.measured(place_host(), scope, args)
+    if name == "place_draw": return PLACE.measured(place_host(), scope, args, drawing=True)
     if name == "prepare": return prepare(scope_path,scope,args)
     if name == "integrate": return integrate(scope_path,scope,args)
     if name == "complete": return complete(scope_path,scope,args)
