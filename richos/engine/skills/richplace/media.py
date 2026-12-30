@@ -88,6 +88,9 @@ def photo_pixels(source, active):
         return scaled.read_bytes()
 
 
+# Convert the RGB frames and signal the same matrix in the stream and container.
+HD_COLOR = ["-vf", "scale=out_color_matrix=bt709:out_range=tv", "-colorspace", "bt709",
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
 FFMPEG = ["ffmpeg", "-nostdin", "-v", "error", "-xerror"]
 MOV = ["-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-i"]
 
@@ -123,7 +126,7 @@ def draw(scripts, assets, first, count, output, active):
                 output.write_bytes(data)
             else:
                 encoder = subprocess.Popen([*FFMPEG, "-f", "image2pipe", "-framerate", "24", "-c:v", "png",
-                                            "-i", "pipe:0", "-an", "-c:v", "h264_videotoolbox", "-allow_sw", "1",
+                                            "-i", "pipe:0", "-an", *HD_COLOR, "-c:v", "h264_videotoolbox", "-allow_sw", "1",
                                             "-b:v", "18M", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                                             "-f", "mp4", str(output)], stdin=renderer.stdout,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

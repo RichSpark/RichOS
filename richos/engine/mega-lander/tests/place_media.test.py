@@ -30,6 +30,18 @@ class Media(unittest.TestCase):
                 self.assertEqual(list((Path(temp) / "place-library").iterdir()), [])
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg unavailable")
+    def test_export_matrix_matches_the_pixels(self):
+        rgb = bytes([190, 60, 40])
+        video = subprocess.check_output([*media.FFMPEG, "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", "64x48", "-i", "pipe:0", *media.HD_COLOR, "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"],
+            input=rgb * 64 * 48)
+        decoded = subprocess.check_output([*media.FFMPEG, "-f", "rawvideo", "-pix_fmt", "yuv420p",
+            "-s", "64x48", "-i", "pipe:0", "-vf", "scale=in_color_matrix=bt709:in_range=tv",
+            "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], input=video)
+        self.assertEqual(len(decoded), 64 * 48 * 3)
+        self.assertLessEqual(max(abs(a-b) for a, b in zip(decoded, rgb * 64 * 48)), 3)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg unavailable")
     def test_join_and_read_real_frames(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
