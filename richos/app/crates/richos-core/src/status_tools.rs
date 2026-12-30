@@ -202,6 +202,29 @@ fn section(rows: &[(&Assignment, Option<AssignmentState>)]) -> (Vec<Value>, usiz
     (rows.iter().take(MAX_ROWS).map(|&(item, state)| row(item, state)).collect(), rows.len().saturating_sub(MAX_ROWS))
 }
 
+/// Stu can send progress written before a Stop reaches him. An ordinary peer
+/// message has no assignment ID, so keep the message and identify only the
+/// jobs the user stopped in this conversation. A provider interruption alone
+/// is not a user Stop.
+pub(crate) fn stu_stop_context(scope: &StatusToolScope) -> String {
+    let scan = assignment::scan_all(&scope.state_root, &scope.entity_id, &scope.thread_id);
+    let Ok(mut scan) = scan else {
+        return "\nUser Stop records unavailable. Verify status before relaying progress.\n".into();
+    };
+    scan.rows.retain(|job| job.user_stop_requested_at_ms.is_some());
+    if scan.rows.is_empty() && scan.unreadable.is_empty() {
+        return String::new();
+    }
+    scan.rows.sort_by_key(|job| std::cmp::Reverse(job.user_stop_requested_at_ms));
+    let stopped: Vec<_> = scan.rows.iter().take(MAX_ROWS).map(|job| json!({
+        "assignment_id": job.id, "obligation_id": job.obligation_id,
+        "title": job.title, "stopped_at_ms": job.user_stop_requested_at_ms
+    })).collect();
+    let facts = json!({"user_stops": stopped, "unreadable": scan.unreadable.len(),
+        "omitted": scan.rows.len().saturating_sub(MAX_ROWS)});
+    format!("\nUser Stops take precedence over Stu’s progress reports for these jobs. Do not announce progress or deliver results for a stopped job. Check background_work if the job is unclear.\n{facts}\n")
+}
+
 /// The answer, shared by the protocol adapter and the tests.
 pub fn call(
     scope_path: &Path,
@@ -925,6 +948,26 @@ mod tests {
     /// "what finished" without telling him the same thing twice as though it were new —
     /// and an undelivered one is still visible, which is the half of finding 6 about a
     /// result that reached his screen while Rich never heard of it.
+    #[test]
+    fn stu_stop_context_follows_the_durable_stop_and_keeps_other_jobs_separate() {
+        let (root, path) = fixture();
+        let scope = read_scope(&path).unwrap();
+        let stopped = register(&root, "thread-one", "First job");
+        let active = register(&root, "thread-one", "Other job");
+        let other = register(&root, "thread-two", "Elsewhere");
+        assignment::record_user_stop(&scope.state_root, "depot", "thread-two", &other).unwrap();
+        assert!(stu_stop_context(&scope).is_empty());
+        let row = assignment::record_user_stop(&scope.state_root, "depot", "thread-one", &stopped).unwrap();
+        let context = stu_stop_context(&scope);
+        let facts: Value = serde_json::from_str(context.lines().last().unwrap()).unwrap();
+        assert_eq!(facts["user_stops"], json!([{"assignment_id": stopped, "obligation_id": row.obligation_id,
+            "title": row.title, "stopped_at_ms": row.user_stop_requested_at_ms}]));
+        assert!(!context.contains(&other));
+        assert!(!context.contains(&active));
+        assert!(assignment::read(&scope.state_root, "depot", "thread-one", &active).unwrap().accepts_input());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_result_says_whether_he_has_already_been_told() {
         let (root, scope) = fixture();
