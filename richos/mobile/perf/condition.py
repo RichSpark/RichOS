@@ -37,6 +37,7 @@ import json
 import os
 
 FILE_FIXTURE = "synthetic-conversation/1"
+CHAT_FIXTURE = "synthetic-chats/1"
 BRIDGE_FIXTURE = "devbridge-hello/1"
 AS_INSTALLED = "as-installed"
 # The default row counts are the ones the established benchmarks were measured with: the
@@ -97,6 +98,19 @@ def file_fixture(rows):
     history = {"identity": _API + "\n" + _DEVICE, "rows": {_THREAD: out}, "older": {_THREAD: False},
                "cursor": 2 * rows}
     return {"session.json": json.dumps(session).encode(), "history.json": json.dumps(history).encode()}
+
+
+def chat_fixture():
+    """Fixed lab input. Keep the pairing placeholder in the manifest, never on the paired phone."""
+    path = os.path.join(os.path.dirname(__file__), "fixtures", "chats.json")
+    with open(path, "rb") as stream:
+        return {**file_fixture(FILE_DEFAULT_ROWS), "chats.json": stream.read()}
+
+
+def for_chats(build, seeded_by):
+    """The 20-chat condition. Each phone separately proves its live pairing and saved files."""
+    files = chat_fixture()
+    return seeded(CHAT_FIXTURE, FILE_DEFAULT_ROWS, _manifest_sha256(files), "reachable", build, seeded_by, files)
 
 
 def file_fixture_marker(rows):

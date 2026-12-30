@@ -142,6 +142,10 @@ only worth keeping if two builds are measured the same way, so:
 - **Every record names its condition** (`condition` in the record, `condition.py`): the conversation
   the app held (fixture name, row count and the SHA-256 of exactly what was seeded), whether the Mac
   was reachable, and the build type. `KEYS` in `condition.py` are the fields that must be equal.
+- The paired lab uses `synthetic-chats/1`. Both phones use `condition.chat_fixture()` for
+  three companies, 20 chats and the same 100 rows as the offline fixture in `perf-thread`.
+  The manifest covers the fixed input including the placeholder session. Each test app
+  keeps its own live pairing. Compare only with another run of this fixture with the lab reachable.
 - **`perf.py android` seeds a fixed, made-up conversation by default** (`--conversation fixture`):
   - Debug build with its development bridge: `devbridge-hello/1`, 40 rows by default, the scripted
     Mac unreachable (`--mac reachable` sets it accepting).

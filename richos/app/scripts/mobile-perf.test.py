@@ -1475,6 +1475,27 @@ def _():
 import benchmark  # noqa: E402
 import condition  # noqa: E402
 
+
+@case("Paired chat seed shares the 100 rows but never compares with the offline benchmark")
+def paired_chat_seed():
+    files = condition.chat_fixture()
+    offline = condition.file_fixture(100)
+    assert {name: files[name] for name in offline} == offline
+    book = json.loads(files["chats.json"])
+    companies = {c["id"]: c["name"] for c in book["companies"]}
+    chats = book["chats"]
+    assert len(chats) == len({c["id"] for c in chats}) == 20
+    assert len(companies) == 3 and {c["company_id"] for c in chats} == set(companies)
+    assert all(c["company"] == companies[c["company_id"]] for c in chats)
+    selected = json.loads(files["session.json"])["selectedThreadId"]
+    assert chats[0]["id"] == selected
+    assert chats[0]["last_at"] == json.loads(files["history.json"])["rows"][selected][-1]["created_at"]
+    live = condition.for_chats("release", "lab")
+    assert live["conversation"]["sha256"] == condition._manifest_sha256(files)
+    assert live["mac"] == "reachable" and live["conversation"]["rows"] == 100
+    assert condition.why_not_comparable(live, condition.for_files(100, "release", "offline"))
+
+
 PERF_PY = os.path.join(PERF, "perf.py")
 # The fixture class's condition: the made-up conversation of 100 rows, the Mac unreachable, release.
 COND = condition.for_files(100, "release", "fixture")
