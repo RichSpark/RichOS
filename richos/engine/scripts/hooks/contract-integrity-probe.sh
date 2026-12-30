@@ -887,7 +887,7 @@ run_layer_MC() {
         # shellcheck disable=SC1090
         . "$MC_TIERS_LIB"
         if [ -z "$MC_DECLARED" ]; then
-            emit_warn "MC. no MODEL_CEILING declared in $REPO_ROOT/orchestration.config — the cost ceiling is UNENFORCED here (the guard allows every spawn and announces that per spawn, which is loud but is not a ceiling). Declare it beside MODEL_TIERS, e.g. MODEL_CEILING=\"opus\": the normal ceiling for critical work, with the tier above reserved for super-critical work and extreme one-off cases."
+            emit_warn "MC. no MODEL_CEILING declared in $REPO_ROOT/orchestration.config — the cost ceiling is UNENFORCED here (the guard allows every spawn and announces that per spawn, which is loud but is not a ceiling). Declare it beside MODEL_TIERS. The engine ships with MODEL_CEILING=\"fable\". Choose a lower ranked model to limit spending."
         else
             MC_CEIL_RANK="$(model_tier_rank "$MC_DECLARED" "${MODEL_TIERS:-}" 2>/dev/null || true)"
             if [ -z "$MC_CEIL_RANK" ]; then
@@ -4213,9 +4213,9 @@ Integrity probe FAILED — $FAIL layer(s) broken. Most fixes:
     ABOVE" / "was allowed but NOT SILENTLY" (Layer MC)
        -> the COST ceiling, which is a different order from the capability one.
           Declare MODEL_CEILING once in orchestration.config, naming an alias
-          MODEL_TIERS ranks (shipped: "opus" — the normal ceiling for critical
-          work, with the tier above reserved for super-critical work and extreme
-          one-off cases). If the canary itself fails, the guard is dead or
+          MODEL_TIERS ranks. The engine ships with MODEL_CEILING="fable" to
+          allow the full job table. The canary sets a lower limit in its sandbox.
+          If the canary itself fails, the guard is dead or
           inverted: \`git diff scripts/hooks/guard-model-ceiling.sh\` and
           scripts/lib/resolve-model.sh, then run scripts/hooks/install.sh.
 
