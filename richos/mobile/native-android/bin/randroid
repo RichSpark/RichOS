@@ -65,6 +65,8 @@
 #                                       when it reaches no internet
 #       hold -- <command>               run <command> (a walker's script) holding the phone, so its
 #                                       many device commands are one use
+#       wake                            wake the display and dismiss only a confirmed swipe screen.
+#                                       Report keyguardShowing and secure (null if unknown).
 #       build                           the installed build: version, debuggable, configuration
 #       install [APK]                   the release APK (default: `randroid build release`'s), over
 #                                       the installed app with `adb install -r`, data kept; refuses a
@@ -487,6 +489,38 @@ device() {
       [ "$#" -ge 1 ] || fail "hold runs a command holding the phone: randroid device --serial S hold -- <command>"
       exec "${hold[@]}" "$@" ;;
     build) exec "${hold[@]}" python3 "$phys" android-build --adb "$ADB" --serial "$serial" ;;
+    wake)
+      [ "$#" -eq 0 ] || fail "device wake takes no options"
+      exec "${hold[@]}" python3 - "$phys" "$ADB" "$serial" <<'PYWAKE'
+import json, re, subprocess, sys, time
+
+phys, adb, serial = sys.argv[1:]
+gate = subprocess.run([sys.executable, phys, "android-gate", "--adb", adb, "--serial", serial],
+                      stdout=subprocess.DEVNULL)
+if gate.returncode:
+    sys.exit(gate.returncode)
+
+def shell(*args):
+    return subprocess.check_output([adb, "-s", serial, "shell", *args], text=True, timeout=30)
+
+def keyguard():
+    policy = shell("dumpsys", "window", "policy").partition("KeyguardServiceDelegate")[2]
+    def flag(name):
+        match = re.search(r"^\s*" + name + r"=(true|false)\s*$", policy, re.MULTILINE)
+        return match.group(1) == "true" if match else None
+    return flag("showing"), flag("secure")
+
+# WAKEUP is idempotent. POWER would lock an already awake phone.
+shell("input", "keyevent", "KEYCODE_WAKEUP")
+time.sleep(0.5)
+showing, secure = keyguard()
+if showing and secure is False:
+    shell("wm", "dismiss-keyguard")
+    time.sleep(0.5)
+    showing, secure = keyguard()
+print(json.dumps({"ok": True, "keyguardShowing": showing, "secure": secure}))
+PYWAKE
+      ;;
     install)
       local apk="" expect=""
       while [ "$#" -gt 0 ]; do
