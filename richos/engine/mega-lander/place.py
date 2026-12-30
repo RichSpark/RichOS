@@ -347,16 +347,33 @@ def check_objections(app, root, obligation, candidate, resolved=None):
 
 
 def check_playback(app, candidate, playback):
-    # A structured attestation is still a claim by the reviewer. Sample
-    # sheets and the presence of a file do not establish actual playback.
-    if not isinstance(playback, dict) or playback.get("watched") is not True:
+    # A reviewer must interpret actual timing and pixels. A successful decode
+    # or a human-sounding assertion in prose is not evidence of motion.
+    if not isinstance(playback, dict):
         raise ValueError("missing actual playback evidence")
     app.text(playback, "method")
     app.text(playback, "observation", 4000)
-    rows = app.bounded(Path(candidate["source"]).with_name("Motion.json"))
+    folder = Path(candidate["source"]).parent
+    rows = app.bounded(folder / "Motion.json")
     frame = playback.get("frame")
-    if type(frame) is not int or not 0 <= frame < rows[-1]["first_frame"] + rows[-1]["frames"]:
+    count = rows[-1]["first_frame"] + rows[-1]["frames"]
+    if type(frame) is not int or not 0 <= frame < count:
         raise ValueError("playback observation must reference a frame in the delivered film")
+    if playback.get("method") == "desktop-1x":
+        path = folder / "Playback.json"
+        if str(path) not in candidate["files"] or fingerprint(path) != candidate["files"][str(path)]:
+            raise ValueError("missing current desktop playback")
+        trace = app.bounded(path)
+        if (trace["frames"] != count or trace["fps"] != 24 or len(trace["samples"]) != count
+                or len(trace["shots"]) != len(rows)
+                or any(abs(m[0] - i/24) >= .001 for i, m in enumerate(trace["samples"]))):
+            raise ValueError("incomplete or mistimed desktop playback")
+        for topic in ("pace", "continuity", "stability"):
+            app.text(playback, topic, 4000)
+        if playback.get("watched"):
+            raise ValueError("describe instrumented playback accurately")
+    elif playback.get("watched") is not True:
+        raise ValueError("missing actual playback evidence")
 
 
 def accept(app, root, obligation, job, args):

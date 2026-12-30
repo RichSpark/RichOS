@@ -261,6 +261,24 @@ class DesktopWork(unittest.TestCase):
                         dict(observed, frame=26), dict(observed, frame=-1), dict(observed, method="")):
             with self.assertRaises(ValueError):
                 accept(invalid)
+        meter = dict(method="desktop-1x",frame=14,observation="Turn",pace="Measured",
+                     continuity="Cut between views",stability="No hold")
+        with self.assertRaisesRegex(ValueError, "current desktop playback"):
+            accept(meter)
+        trace_file = self.root/"Playback.json"
+        def trace(**change):
+            body = dict(frames=26, fps=24, samples=[[i/24,0,0] for i in range(26)], shots=[{},{}])
+            self.app.save(trace_file, {**body, **change})
+            candidate["files"][str(trace_file)] = place.fingerprint(trace_file)
+        for bad in (dict(samples=[[0,0,0]]*26), dict(frames=25), dict(shots=[]), dict(samples=[])):
+            trace(**bad)
+            with self.assertRaisesRegex(ValueError, "incomplete or mistimed"):
+                accept(meter)
+        trace()
+        accept(meter)
+        for bad in (dict(watched=True), dict(stability=""), dict(continuity=""), dict(pace="")):
+            with self.assertRaises(ValueError):
+                accept(dict(meter, **bad))
         accept(observed)
         with self.assertRaisesRegex(ValueError, "Wynn"):
             accept(observed, considered=required)

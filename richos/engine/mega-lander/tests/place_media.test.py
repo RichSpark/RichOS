@@ -171,6 +171,25 @@ class Design(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "floor box"):
                 media.validate(dict(mode="preview", scene=dict(scene, objects=[dict(floor, **update)])))
 
+    def test_export_with_repeated_or_missing_presentation_timestamp_is_refused(self):
+        rows = [dict(first_frame=0, frames=2)]
+        for second in (0, 2/24):
+            stamps = [dict(best_effort_timestamp_time=t) for t in (0,second)]
+            with patch.object(media.subprocess, "run") as probe:
+                probe.return_value.stdout = media.json.dumps(dict(frames=stamps))
+                with self.assertRaisesRegex(ValueError, "playback timestamps"):
+                    media.playback(Path("."), rows, lambda: None)
+
+    def test_instrument_finds_holds_and_excludes_the_cut_from_motion(self):
+        rows = [dict(first_frame=0, frames=4), dict(first_frame=4, frames=3)]
+        trace = media.playback_report(rows, [(0,0,0), (1/24,0,0), (2/24,0,0), (3/24,80,80),
+                                             (4/24,255,175), (5/24,250,5), (6/24,230,20)])
+        self.assertEqual(trace["samples"][-1][0], 6/24)
+        self.assertEqual(trace["shots"][0]["held_intervals"], 2)
+        self.assertEqual(trace["shots"][0]["brightness_step"], 3)
+        self.assertEqual(trace["shots"][1]["largest_step"], 6)
+        self.assertEqual(trace["shots"][1]["last"], 6)
+
     def test_timeline_and_conservative_visibility(self):
         start = {"eye":[0, 1, 4], "at":[0, 1, 0]}
         end = {"eye":[1, 1, 4], "at":[0, 1, 0]}

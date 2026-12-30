@@ -17,6 +17,8 @@ An eased camera can still whip around a nearby target. Inspect the fastest turn 
 
 Return times, observed effect, likely cause, proposed repair and the exact verification method. Separate numerical checks from consecutive-frame inspection and actual playback. Report missing playback plainly. No simulated human testimony.
 
+With the desktop meter, inspect every shot against the decoded image sequence, its observed timing and the intended motion. Start with the most abrupt change, brightest transient and longest hold in each shot. Follow the subject through each cut. Report the effect, including any uncertainty the instrument cannot resolve. The review is instrumented. Never say you watched a video from stills. A clean meter alone cannot pass the film.
+
 Use the shared specialist instructions in `richos-app-engine:richplace`.
 
 [Practice reference · Blender manual · Motion paths](https://docs.blender.org/manual/en/latest/animation/motion_paths.html)

@@ -554,25 +554,85 @@ def analyse(scene, shots):
     return rows
 
 
+def playback(build, rows, active):
+    """Decode the export at native speed and measure against its media clock."""
+    import tempfile
+    film = build / "Film.mp4"
+    count = rows[-1]["first_frame"] + rows[-1]["frames"]
+    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                            "frame=best_effort_timestamp_time", "-of", "json", str(film)],
+                           timeout=120, capture_output=True, check=True)
+    times = [float(f["best_effort_timestamp_time"]) for f in json.loads(probe.stdout)["frames"]]
+    require(len(times) == count and all(abs(t - i/24) < .001 for i, t in enumerate(times)),
+            "unexpected playback timestamps")
+    # -re follows the source clock. Preserve discontinuities rather than
+    # letting the decoder duplicate or drop pictures to force a cadence.
+    command = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
+               "-threads", "2", "-re", "-i", str(film), "-an", "-vf", "scale=96:54:flags=area",
+               "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"]
+    metrics = []
+    size = 96 * 54
+    with tempfile.TemporaryFile(dir=build) as stream:
+        proc = subprocess.Popen(command, stdout=stream, stderr=subprocess.DEVNULL)
+        try:
+            wait(proc, active, 120 + count/24)
+        finally:
+            stop(proc)
+        require(stream.tell() == size * count, "unexpected decoded frame count")
+        stream.seek(0)
+        previous = None
+        for t in times:
+            pixels = stream.read(size)
+            change = sum(abs(a-b) for a,b in zip(pixels,previous)) / size if previous else 0
+            metrics.append((t, round(sum(pixels)/size,2), round(change,2)))
+            previous = pixels
+    trace = playback_report(rows, metrics)
+    (build / "Playback.json").write_text(json.dumps(trace), encoding="utf-8")
+
+
+def playback_report(rows, metrics):
+    # Compare consecutive decoded images inside each shot. An intentional cut
+    # is a boundary to inspect, not a camera speed measurement.
+    events = []
+    for shot in rows:
+        first = shot["first_frame"]
+        end = first + shot["frames"]
+        inside = range(first+1, end)
+        change = lambda i: metrics[i][2]
+        brightness = lambda i: abs(metrics[i][1] - metrics[i-1][1])
+        freeze = longest = 0
+        hold = first
+        for i in inside:
+            freeze = freeze + 1 if change(i) <= .05 else 0
+            if freeze > longest:
+                longest, hold = freeze, i-freeze
+        events.append(dict(first=first, last=end-1, largest_step=max(inside, key=change),
+                           brightness_step=max(inside, key=brightness),
+                           hold_start=hold, held_intervals=longest))
+    return dict(method="local 1x decoded luminance analysis", frames=len(metrics),
+                fps=24, shots=events,
+                columns=["seconds", "mean_luma", "mean_absolute_step"], samples=metrics)
+
+
 def review_material(build, rows, active, movie="Film.mp4"):
-    # Contact sheets cover every interval and consecutive frames on both
-    # sides of the events detected in the model. Decode the delivered bytes.
+    # One sheet per second. The last sheet is padded only after the last
+    # decoded frame. Keep the frame count so no tail or cut is skipped.
     (build / "Motion.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
-    events = sorted({int(i) for row in rows for i in row["inspect_frames"]})
-    select = "not(mod(n\\,6))" + "".join(f"+between(n\\,{max(0, n-3)}\\,{n+3})" for n in events)
     command = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
                "-threads", "2", "-i", str(build / movie), "-an", "-vf",
-               f"select={select},scale=320:180,tile=4x5", "-fps_mode", "vfr", "-q:v", "3",
+               "scale=256:144,tile=4x6", "-fps_mode", "vfr", "-q:v", "3",
                str(build / "Review-%03d.jpg")]
     proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         wait(proc, active, 180)
     finally:
         stop(proc)
-    require((build / "Review-001.jpg").is_file(), "no review frames")
     count = rows[-1]["first_frame"] + rows[-1]["frames"]
-    sequence = [n for n in range(count) if n % 6 == 0 or any(abs(n - e) <= 3 for e in events)]
-    (build / "FrameIndex.json").write_text(json.dumps(sequence), encoding="utf-8")
+    require(all((build / f"Review-{i+1:03d}.jpg").is_file() for i in range((count+23)//24)),
+            "missing review frames")
+    (build / "FrameIndex.json").write_text(json.dumps(list(range(count))), encoding="utf-8")
+    if movie == "Film.mp4":
+        playback(build, rows, active)
 
 
 def finish_film(build, inputs, active):
