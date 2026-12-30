@@ -285,36 +285,37 @@ private fun RichFileRow(card: RichFileCard, onEvent: (UiEvent) -> Unit) {
         !file.exists -> RichFileRule.GONE
         else -> file.meta
     }
-    card.preview?.let { path ->
-        Box(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Open") { onEvent(UiEvent.OpenRichFile(file.id)) }) {
-            SmallPicture(path, file.name)
-        }
-    }
     val shape = RoundedCornerShape(14.dp)
-    Row(
+    Column(
         Modifier.fillMaxWidth()
             .clip(shape)
             .background(c.ground, shape)
             .border(1.dp, c.lineFaint, shape)
-            .clickable(role = Role.Button, onClickLabel = "Open") {
+            .clickable(role = Role.Button, onClickLabel = if (state == FileFetchState.COMING) "Stop" else "Open") {
                 onEvent(if (state == FileFetchState.COMING) UiEvent.StopRichFile(file.id) else UiEvent.OpenRichFile(file.id))
             }
-            .semantics { contentDescription = "${file.name}, $line"; testTag = "rich-file" }
-            .padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .semantics { contentDescription = "${file.name}, $line"; testTag = "rich-file" },
     ) {
-        Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
-            FileIcon(file.ext)
-            when (state) {
-                FileFetchState.COMING -> FetchDisc(RichIcons.Close, "Stop", RichFileRule.fraction(fetch!!)) { onEvent(UiEvent.StopRichFile(file.id)) }
-                FileFetchState.WAITING -> FetchDisc(RichIcons.Clock, "Waiting for your Mac", null, null)
-                else -> Unit
+        card.preview?.let { SmallPicture(it, null) }
+        Row(
+            Modifier.fillMaxWidth().padding(start = if (card.preview == null) 6.dp else 12.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (card.preview == null || state == FileFetchState.COMING || state == FileFetchState.WAITING) {
+                Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                    FileIcon(file.ext)
+                    when (state) {
+                        FileFetchState.COMING -> FetchDisc(RichIcons.Close, "Stop", RichFileRule.fraction(fetch!!)) { onEvent(UiEvent.StopRichFile(file.id)) }
+                        FileFetchState.WAITING -> FetchDisc(RichIcons.Clock, "Waiting for your Mac", null, null)
+                        else -> Unit
+                    }
+                }
             }
-        }
-        Column(Modifier.weight(1f)) {
-            BasicText(Sizes.breakable(file.name), style = t.bodyStrong.copy(color = c.ink, lineHeight = t.body.lineHeight))
-            BasicText(line, style = t.read.copy(color = c.inkSoft, fontFeatureSettings = "tnum"), modifier = Modifier.padding(top = 2.dp))
+            Column(Modifier.weight(1f)) {
+                BasicText(Sizes.breakable(file.name), style = t.bodyStrong.copy(color = c.ink, lineHeight = t.body.lineHeight))
+                BasicText(line, style = t.read.copy(color = c.inkSoft, fontFeatureSettings = "tnum"), modifier = Modifier.padding(top = 2.dp))
+            }
         }
     }
 }
@@ -448,14 +449,14 @@ private fun ViewerFrame(file: RichFile, path: String, time: String, close: () ->
     }
 }
 
-/** A PDF's first page as Android draws it (and its page count), or a picture; null for anything else. */
 @Composable
-internal fun SmallPicture(path: String, label: String) {
+internal fun SmallPicture(path: String, label: String?) {
     val picture by produceState<ImageBitmap?>(null, path) {
         value = withContext(Dispatchers.IO) { firstPage(path, "jpg")?.first }
     }
     picture?.let {
-        Image(it, label, Modifier.fillMaxWidth().aspectRatio(it.width.toFloat() / it.height).clip(RoundedCornerShape(12.dp)))
+        val shape = if (label == null) Modifier else Modifier.clip(RoundedCornerShape(12.dp))
+        Image(it, label, Modifier.fillMaxWidth().aspectRatio(it.width.toFloat() / it.height).then(shape))
     }
 }
 

@@ -1,6 +1,9 @@
 package dev.richos.android.ui.conversation
 
 import dev.richos.android.ui.RichApp
+import dev.richos.android.design.RichTheme
+import dev.richos.android.ui.attach.RichFileRows
+import dev.richos.android.ui.model.RichFileCard
 import dev.richos.android.ui.toAction
 
 import android.app.Application
@@ -61,6 +64,19 @@ class ChatNavigationTest {
         compose.onNodeWithText("Stop").performClick()
         compose.onNodeWithText("Stop has not reached your Mac yet").assertIsDisplayed()
         assertEquals("shown", core.state.outbox.single().jobId)
+    }
+
+    @Test fun aPictureAndItsFileNameAreOneOpenAction() {
+        val file = RichFile("aerial", "Aerial view.jpg", "JPG", meta = "JPG · 233 KB")
+        val events = mutableListOf<dev.richos.android.ui.UiEvent>()
+        compose.setContent {
+            RichTheme(Theme.LIGHT) {
+                RichFileRows(listOf(RichFileCard(file, null, "preview.jpg")), { events.add(it) })
+            }
+        }
+        compose.onAllNodes(hasClickAction()).assertCountEquals(1)
+        compose.onNodeWithTag("rich-file").performClick()
+        assertEquals(Action.OpenRichFile(file.id), events.single().toAction())
     }
 
     @Test fun longApprovalOpensAtTheJobBeforeTheButtons() {
