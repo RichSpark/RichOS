@@ -172,6 +172,38 @@ class DesktopWork(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, late):
             accept(observed)
 
+    def test_richplace_awake_time_survives_sleep_revisions_and_restart(self):
+        place = self.app.PLACE
+        host = self.app.place_host()
+        root = self.app.folder(self.scope)
+        ob = "fixture-task"
+        spec = dict(size="room", mode="preview", brief="Floor plan")
+        # A separate clock avoids affecting the surrounding fixture or locks.
+        with patch.object(place, "time") as clock, patch.object(place, "boot") as boot:
+            clock.monotonic.return_value = 100
+            clock.time.return_value = 100000
+            boot.return_value = "first"
+            job = place.begin(host, root, ob, spec, None)
+            clock.time.return_value += 86400
+            clock.monotonic.return_value += 25
+            self.assertEqual(place.remaining(job), 3575)
+            self.assertNotIn("boot", place.inspect(host, root, ob, job))
+            job.update(seconds=place.balance(job, clock.monotonic()), paused=True)
+            place.checkpoint(host, root, ob, job)
+            clock.monotonic.return_value += 4000
+            self.assertEqual(place.remaining(job), 3575)
+            job = place.begin(host, root, ob, dict(spec, mode="design", revision=1), job)
+            clock.monotonic.return_value += 75
+            place.checkpoint(host, root, ob, job)
+            boot.return_value = "second"
+            clock.monotonic.return_value = 9000
+            saved = place.current(host, root, ob)
+            self.assertEqual(place.remaining(saved), 3500)
+            place.checkpoint(host, root, ob, saved)
+            clock.monotonic.return_value += 3501
+            self.assertEqual(place.remaining(saved), 0)
+            self.assertEqual(place.remaining({"deadline": 120, "paused": 110}), 10)
+
     def test_richplace_receipts_follow_the_assignment_across_a_change(self):
         # A real ECS obligation, roster lookup, consult, provider stop and read-only observer.
         ob = {"obligation_id": "fixture-task"}

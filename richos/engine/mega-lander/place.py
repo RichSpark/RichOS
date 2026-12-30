@@ -3,7 +3,10 @@
 Only the lead can request materialization. Data comes from observed consult
 handbacks. No code, user-selected destination or shell command is accepted.
 """
+import functools
 import hashlib
+import subprocess
+import sys
 import json
 import time
 from pathlib import Path
@@ -32,14 +35,37 @@ def current(app, root, obligation):
     return app.bounded(path) if path.exists() else None
 
 
+@functools.lru_cache(maxsize=1)
+def boot():
+    # Compare uptime only across processes in the same boot. Never expose the
+    # platform identifier in the tool response or diagnostics.
+    if sys.platform == "darwin":
+        return digest(subprocess.check_output(
+            ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], text=True, timeout=3).strip())
+    return digest(Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+
+
 def checkpoint(app, root, obligation, job):
+    if "seconds" in job:
+        now = time.monotonic()
+        job.update(seconds=balance(job, now), started=now, boot=boot())
     path = location(root, obligation)
     path.parent.mkdir(mode=0o700, exist_ok=True)
     app.save(path, job)
 
 
+def balance(job, now):
+    # The bundled Python uses mach_absolute_time, which stops during sleep.
+    # A restarted machine resumes with the last saved balance.
+    if "seconds" not in job:
+        return max(0, job["deadline"] - job.get("paused", time.time()))
+    if job.get("paused") or job.get("boot") != boot():
+        return job["seconds"]
+    return max(0, job["seconds"] - max(0, now - job["started"]))
+
+
 def remaining(job):
-    return max(0, int(job["deadline"] - time.time()))
+    return int(balance(job, time.monotonic()))
 
 
 def stamp(app, root, request):
@@ -55,6 +81,7 @@ def stamp(app, root, request):
                for _, r in app.receipts(root))
     if not remaining(job) or used >= job["limit"]:
         raise ValueError("RichPlace production allowance reached. Return checked work and report the gap.")
+    checkpoint(app, root, request["obligation_id"], job)
     return {"revision": job["revision"], "candidate": job.get("candidate", {}).get("key")}
 
 
@@ -97,14 +124,12 @@ def begin(app, root, obligation, args, old):
     if args.get("revision", 0) != (old["revision"] if old else 0):
         raise ValueError("the brief has changed. Inspect before revising.")
     calls, seconds = LIMITS[size]
-    job = dict(spec, revision=1, limit=calls, deadline=time.time() + seconds)
+    job = dict(spec, revision=1, limit=calls, seconds=seconds)
     if old:
         if size != old["size"]:
             raise ValueError("revise within the current project size")
-        job.update(revision=old["revision"] + 1, limit=old["limit"], deadline=old["deadline"],
+        job.update(revision=old["revision"] + 1, limit=old["limit"], seconds=balance(old, time.monotonic()),
                    checked=old.get("checked"), previous=old.get("candidate", old.get("previous")))
-        if old["mode"] == "preview" and mode != "preview":
-            job["deadline"] = time.time() + max(0, old["deadline"] - old.get("paused", time.time()))
     checkpoint(app, root, obligation, job)
     return job
 
@@ -113,7 +138,8 @@ def inspect(app, root, obligation, job):
     calls = [dict(id=r["id"], who=r["request"]["teammate"], status=r["status"], **r["place"])
              for _, r in app.receipts(root)
              if r.get("place") and r["request"]["obligation_id"] == obligation]
-    return {**job, "calls": calls, "calls_left": max(0, job["limit"] - len(calls)),
+    public = {k: v for k, v in job.items() if k not in ("boot", "started", "seconds")}
+    return {**public, "calls": calls, "calls_left": max(0, job["limit"] - len(calls)),
             "seconds_left": remaining(job)}
 
 
@@ -161,6 +187,8 @@ def run(app, scope, args):
         raise ValueError("RichPlace requires the original user request")
     with app.locked(scope) as root:
         job = current(app, root, obligation)
+        if job and "seconds" in job and job.get("boot") != boot():
+            checkpoint(app, root, obligation, job)
         if action == "begin":
             job = begin(app, root, obligation, args, job)
         if not job:
@@ -422,7 +450,8 @@ def produce(app, scope, obligation, job, inputs):
             else:
                 fresh["candidate"] = candidate
             if job["mode"] == "preview":
-                fresh.setdefault("paused", time.time())
+                fresh["seconds"] = balance(fresh, time.monotonic())
+                fresh["paused"] = True
             checkpoint(app, root, obligation, fresh)
         return candidate
 
