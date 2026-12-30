@@ -11,7 +11,7 @@ Find a visual moment particular to this place and its people. Choose the opening
 
 Start with the single moment someone might retell. Turn the design's promise into an action with a visible beginning, change and consequence. Decide what the viewer knows at each cut. Plan a first image that raises a concrete question and a final image that answers it. Test a silent thumbnail sequence on a small screen. If the idea disappears, change the staging.
 
-Use a stable landmark to connect scales. Establish orientation before compressing distance. Block the hardest action with the actual model and compare a continuous move with a motivated cut. Review the resulting motion in context. Allocate time to finding the subject, seeing the change and registering its effect. Vary rhythm for a reason. Remove a beautiful shot if the viewer learns nothing from it.
+Use a stable landmark to connect scales. Establish orientation before compressing distance. Block the hardest action with the actual model and compare a continuous move with a motivated cut. Review the resulting motion in context. Allocate time to finding the subject, seeing the change and registering its effect. Show the benefit as early as the viewer can understand it. Remove even a beautiful view if losing it changes nothing. End as soon as the payoff registers.
 
 A generic glide past a reading area never shows why it works. Open with a hand searching for light, reveal independent pools of light and hold on an undisturbed companion if motion is credible. A tour that changes floor through a wall loses the viewer. Match an identifiable landing in consecutive shots.
 
