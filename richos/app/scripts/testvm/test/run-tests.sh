@@ -2033,6 +2033,10 @@ t "launch speed: click to the splash showing from log lines, the p95 against the
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/launch-speed-walk.test.py" >"$TMP/launch-speed-walk.log" 2>&1; ok $? "$(cat "$TMP/launch-speed-walk.log")"
 t_done
 
+t "API-only walk: signed guest, invalid probe, pipe-only key and rejected inputs"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/api-credits.test.py" >"$TMP/api-credits.log" 2>&1; ok $? "$(cat "$TMP/api-credits.log")"
+t_done
+
 t "run-walk --wait reaches the guest-slot admission; the default still refuses at once; hold-walk.py is retired"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/run-walk-wait.test.py" >"$TMP/run-walk-wait.log" 2>&1; ok $? "$(cat "$TMP/run-walk-wait.log")"
 t_done

@@ -109,6 +109,7 @@ def main():
                         "speaker: nothing reaches this Mac's microphone or speakers")
     p.add_argument('--no-audio',action='store_true',
                    help='accepted so older command lines parse: no host passthrough is the default')
+    p.add_argument('--api-only',metavar='SOURCE',help='skip both plan logins. Use probe for a deliberately invalid key or an absolute path to an approved key supplier (stdout pipe only)')
     p.add_argument('--new-user',action='store_true',
                    help='launch the app as a new user does: HOME only, no harness claude path, login or engine '
                         '(run.sh --new-user; new-user-walk.py)')
@@ -164,6 +165,7 @@ def main():
             # Give each subprocess a group so interruption cannot strand the SSH
             # command. stop.sh subsequently reaps the captured VM process.
             boot=boot_argv(vm,a.bundle,a.home,a.engine,a.tailnet,a.new_user,a.audio)
+            if a.api_only is not None:boot.extend(['--api-only',a.api_only])
             active_scope=uuid.uuid4().hex
             child=subprocess.Popen(boot,start_new_session=True,
                                    env={**env,proc_tree.SCOPE_ENV:env[proc_tree.SCOPE_ENV]+':'+active_scope})

@@ -50,12 +50,13 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib.sh"
 
-BUNDLE=""; FIXTURE_HOME=""; VM="richos-test-1"; ENGINE=""; KEEP=0; TAILNET=1; NOAPP=0; NEWUSER=0; AUDIO=0
+BUNDLE=""; FIXTURE_HOME=""; VM="richos-test-1"; ENGINE=""; KEEP=0; TAILNET=1; NOAPP=0; NEWUSER=0; AUDIO=0; API_SOURCE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --bundle) BUNDLE="$2"; shift 2 ;;
     --no-app) NOAPP=1; shift ;;
     --new-user) NEWUSER=1; shift ;;
+    --api-only) API_SOURCE="${2:?missing API source}"; shift 2 ;;
     --home)   FIXTURE_HOME="$2"; shift 2 ;;
     --vm)     VM="$2"; shift 2 ;;
     --engine) ENGINE="$2"; shift 2 ;;
@@ -100,18 +101,25 @@ SLOT="$(python3 "$HERE/slots.py" check 2>&1)" || die "no guest is booted outside
   The slot is held for that run only and is free again the moment it ends."
 
 # --- 0. what this host can give the guest, asked BEFORE anything boots --------
-# Both of these are properties of THIS Mac, so they are answered before a 25 GB
-# clone exists to clean up. A guest gets the host's claude binary and the host's
-# claude login at every run (see claude-sync.sh / claude-login.sh); a host that
-# has neither cannot hand over either, and finding that out after a boot costs a
-# minute and leaves a VM behind.
+# Check the binary and required login before cloning. API walks use an empty
+# fixture and never inspect, copy or refresh either subscription login.
 host_claude_path >/dev/null 2>&1 \
   || die "no claude binary on this host at $TESTVM_HOST_CLAUDE — the app shells out to it; install Claude Code first"
 # host-check says WHY it refuses (signed out, or the app's account list unreadable), and that
 # reason is the one passed on: a fixed "not logged in" sent the reader to /login for a list
 # that could not be read (Tom's review of 9bbb8777).
+if [ -n "$API_SOURCE" ]; then
+  [ "$NOAPP$NEWUSER$KEEP$TAILNET" = 0000 ] || die "API walks require a disposable guest with --bundle and --no-tailnet"
+  [ -z "$(ls -A "$FIXTURE_HOME")" ] || die "API walks require an empty fixture"
+  case "$API_SOURCE" in
+    probe) ;;
+    /*) [ -f "$API_SOURCE" ] && [ -x "$API_SOURCE" ] || die "missing API supplier" ;;
+    *) die "expected probe or an absolute supplier path" ;;
+  esac
+else
 HOST_LOGIN_REFUSAL="$("$HERE/claude-login.sh" host-check 2>&1 >/dev/null)" \
   || die "the host's Claude login cannot be handed to the guest: ${HOST_LOGIN_REFUSAL#\[testvm\] }"
+fi
 
 START=$(date +%s)
 preflight_tart
@@ -400,7 +408,11 @@ fi
 # WHOSE login: the account the app has in use on this Mac (claude-accounts.json
 # inUse; claude-login.sh "WHICH ACCOUNT"), so a guest is never signed in as an
 # account the app has already left for being nearly used up.
-if [ "$NEWUSER" -eq 1 ]; then
+if [ -n "$API_SOURCE" ]; then
+  [ "$CREATED_CLONE" = 1 ] && [ "$KEYCHAIN_RC" = 0 ] || die "API walk requires a fresh clone and unlocked guest keychain"
+  python3 -B "$HERE/api-credits.py" "$VM" "$GUEST_HOME" "$APP" "$API_SOURCE" || die "guest API setup failed"
+  CLAUDE_LOGIN_LINE="claude login: API only, no subscription pushed"
+elif [ "$NEWUSER" -eq 1 ]; then
   # A new user is signed out until they sign in; the walk signs in when it means to.
   CLAUDE_LOGIN_LINE="claude login: guest NOT logged in (--new-user: nothing pushed)"
 else
@@ -415,7 +427,7 @@ printf '%s\n' "$CLAUDE_LOGIN_LINE" >&2
 WORK_HOST_FOLDER="${TESTVM_WORK_HOST_FOLDER:-$HOME/Library/Application Support/com.richos.app/claude-accounts/2}"
 WORK_HOST_ITEM="Claude Code-credentials-$(printf '%s' "$WORK_HOST_FOLDER" | shasum -a 256 | cut -c1-8)"
 WORK_GUEST_FOLDER="$GUEST_HOME/claude-accounts/2"
-if [ "$NEWUSER" -eq 0 ] && /usr/bin/security find-generic-password -s "$WORK_HOST_ITEM" -a "${USER:-alex}" >/dev/null 2>&1; then
+if [ -z "$API_SOURCE" ] && [ "$NEWUSER" -eq 0 ] && /usr/bin/security find-generic-password -s "$WORK_HOST_ITEM" -a "${USER:-alex}" >/dev/null 2>&1; then
   "$HERE/claude-login.sh" push --account "$WORK_HOST_ITEM" --host-folder "$WORK_HOST_FOLDER" \
     --guest-home "$GUEST_HOME" "$VM" "$WORK_GUEST_FOLDER" >&2 || true
 fi
