@@ -318,6 +318,11 @@
       "checkedOverShell": 170,
       "consideredOverShell": 158
     },
+    "vision-settings": {
+      "//": "Round 173 (2026-12-29): RichVision in Settings while Rich is allowed for a time: the sentence, the button that ends it, the three forms and the line about the eye. Set from its first walk, both themes: 84 measured of 1632 considered; 18 and 142 over the bare shell, outside the three-node tolerance, so the floor can bite.",
+      "checkedOverShell": 18,
+      "consideredOverShell": 142
+    },
     "git-name-sheet": {
       "//": "Round 41 piece 2 (CEO 2026-10-25, Build #15): Your name in Git, changed later from Settings: the two fields, the GitHub hint and Save. Set from its first walk on 2026-10-25, both themes: 28 measured of 906 considered; 16 and 126 over the bare shell, outside the three-node tolerance, so the floor can bite.",
       "checkedOverShell": 16,

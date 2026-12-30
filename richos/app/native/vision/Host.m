@@ -1,6 +1,7 @@
 #import "Panel.h"
 #import "Form.h"
 #import "Computer.h"
+#import "Allow.h"
 
 // One callback scoped to a synchronous native call. No retained Rust
 // references, AX objects, image paths or approval tokens in JavaScript.
@@ -88,6 +89,26 @@ void *rv_begin(const char *company, const char *task, bool screen, bool light, c
     }
 }
 
+// What the person allowed, from RichOS's settings and back to them.
+void rv_setup(const char *saved, bool (*save)(const char *)) {
+    @autoreleasepool { [RVAllow load:saved ? [NSString stringWithUTF8String:saved] : nil save:save]; }
+}
+char *rv_allowed(void) {
+    @autoreleasepool { return json(RVAllow.state); }
+}
+bool rv_ask_each_job(void) {
+    @autoreleasepool { return [RVAllow askEachJob]; }
+}
+bool rv_show(const char *what) {
+    @autoreleasepool {
+        if (![RVAllow setShow:[NSString stringWithUTF8String:what]]) return false;
+        [RVPanel formChanged];
+        return true;
+    }
+}
+
+bool rv_asking(void) { return RVPanel.asking; }
+
 bool rv_paused(void *ctx) {
     return [(__bridge RVWork *)ctx control].paused;
 }
@@ -115,14 +136,14 @@ bool rv_resume(void *ctx, bool fromChat, bool contextOnly) {
             dispatch_sync(dispatch_get_main_queue(), ^{ ok=[job.control resumeComputer:contextOnly]; });
             if (!ok) return false;
             [job.computer keepAwake];
-            [job.panel progress:@"Rich has your pointer" text:@"Esc to interrupt · Esc twice to stop"];
+            [job.panel working];
             return true;
         }
         return false;
     }
 }
 
-char *rv_computer(void *ctx, const char *input, RVLive live, void *caller) {
+char *rv_computer(void *ctx, const char *input, RVLive live, void *caller, bool (*still)(void *, uint64_t), void *list) {
     @autoreleasepool {
         if (@available(macOS 14.0,*)) {
             RVWork *job = (__bridge RVWork *)ctx;
@@ -131,9 +152,11 @@ char *rv_computer(void *ctx, const char *input, RVLive live, void *caller) {
             NSDictionary *request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if (![request isKindOfClass:NSDictionary.class]) return NULL;
             if (!job.computer && [request[@"action"] isEqual:@"begin"]) job.computer = [RVComputer new];
+            job.computer.stillAsked = ^BOOL(NSNumber *entry){ return still(list,entry.unsignedLongLongValue); };
             NSArray *result = [job.computer step:request panel:job.panel task:job.task current:^BOOL{
                 return !job.control.paused && live(caller);
             }];
+            job.computer.stillAsked = nil;
             if (!result || !live(caller)) return NULL;
             NSData *encoded = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
             NSString *answer = [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding];
@@ -143,10 +166,25 @@ char *rv_computer(void *ctx, const char *input, RVLive live, void *caller) {
     }
 }
 
+// What the job did and whether the person ended it, for the message Rich
+// gets when no receipt comes. Never a picture and nothing read after a stop.
+char *rv_record(void *ctx) {
+    @autoreleasepool {
+        if (@available(macOS 14.0,*)) {
+            RVWork *job=(__bridge RVWork *)ctx;
+            NSMutableDictionary *record=[[job.computer record] mutableCopy];
+            record[@"stopped_by_person"]=@(job.control.emergency);
+            return json(record);
+        }
+        return NULL;
+    }
+}
+
 void rv_end(void *ctx) {
     @autoreleasepool {
         RVWork *job = CFBridgingRelease(ctx);
         [job.control stop];
+        if (@available(macOS 14.0,*)) [job.computer giveBack];
         [job.panel close];
         [job.control finish];
     }

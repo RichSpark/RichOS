@@ -299,6 +299,8 @@ const APP_SURFACES = [
   { name: "RichCleaner settings sheet", file: "cleaner.html", panel: ".cs-sheet", scope: ".cs-head", bridge: CLEANER_BRIDGE, open: async (page) => { await page.click("#cleaner-state"); } },
   // The library also shows the app icon beside empty-state copy below the title bar.
   { name: "RichCleaner window", file: "cleaner.html", panel: ".rf-win", scope: ".rf-win-bar", bridge: CLEANER_BRIDGE },
+  { name: "RichVision settings sheet", file: "index.html", panel: "#vision-settings",
+    open: async (page) => { await page.click("#set-btn"); await page.click("#set-vision-open"); } },
   { name: "RichGlance settings sheet", file: "index.html", panel: "#richglance-capture-settings", bridge: GLANCE_BRIDGE,
     open: async (page) => { await page.click("#set-btn"); await page.click("#set-richglance-capture-open"); } },
 ];

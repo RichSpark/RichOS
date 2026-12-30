@@ -1,4 +1,7 @@
 #import "Panel.h"
+#import "Eye.h"
+#import "Allow.h"
+#import "Hand.h"
 #import <stdatomic.h>
 
 // Round 170 artwork in its original 290 by 162 coordinates. Keep the original
@@ -47,17 +50,7 @@
     [tr scaleXBy:scale yBy:scale*blink];
     [tr translateXBy:(_right ? -594 : -304) yBy:-127];
     [tr concat];
-    NSBezierPath *eye = [NSBezierPath bezierPath];
-    [eye moveToPoint:NSMakePoint(449,208)];
-    [eye curveToPoint:NSMakePoint(314.9,138.5) controlPoint1:NSMakePoint(403.8,208) controlPoint2:NSMakePoint(358.7,184.6)];
-    [eye lineToPoint:NSMakePoint(304,127)];
-    [eye lineToPoint:NSMakePoint(314.9,115.5)];
-    [eye curveToPoint:NSMakePoint(449,46) controlPoint1:NSMakePoint(358.7,69.4) controlPoint2:NSMakePoint(403.8,46)];
-    [eye curveToPoint:NSMakePoint(583.1,115.5) controlPoint1:NSMakePoint(494.2,46) controlPoint2:NSMakePoint(539.3,69.4)];
-    [eye lineToPoint:NSMakePoint(594,127)];
-    [eye lineToPoint:NSMakePoint(583.1,138.5)];
-    [eye curveToPoint:NSMakePoint(449,208) controlPoint1:NSMakePoint(539.3,184.6) controlPoint2:NSMakePoint(494.2,208)];
-    [eye closePath];
+    NSBezierPath *eye = rvEyeLids();
     for (NSUInteger i=0;i<2;i++) {
         [NSGraphicsContext saveGraphicsState];
         NSRectClip(NSMakeRect(280,i ? 127 : 0,340,127));
@@ -66,17 +59,7 @@
         [eye stroke];
         [NSGraphicsContext restoreGraphicsState];
     }
-    [eye moveToPoint:NSMakePoint(350.8,127)];
-    [eye curveToPoint:NSMakePoint(449,174.5) controlPoint1:NSMakePoint(384.1,158.5) controlPoint2:NSMakePoint(417.1,174.5)];
-    [eye curveToPoint:NSMakePoint(547.2,127) controlPoint1:NSMakePoint(481,174.5) controlPoint2:NSMakePoint(514,158.5)];
-    [eye curveToPoint:NSMakePoint(449,79.5) controlPoint1:NSMakePoint(514,95.5) controlPoint2:NSMakePoint(481,79.5)];
-    [eye curveToPoint:NSMakePoint(350.8,127) controlPoint1:NSMakePoint(417,79.5) controlPoint2:NSMakePoint(384,95.5)];
-    [eye closePath];
-    eye.windingRule = NSWindingRuleEvenOdd;
-    [eye appendBezierPathWithOvalInRect:NSMakeRect(449-39.1+(_right ? 26 : -26)*travel,127-39.1,78.2,78.2)];
-    NSGradient *gold = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithRed:.565 green:.412 blue:.059 alpha:1]
-        endingColor:[NSColor colorWithRed:.627 green:.471 blue:.086 alpha:1]];
-    [gold drawInBezierPath:eye angle:-36];
+    rvEyeGold((_right ? 26 : -26)*travel);
     [NSGraphicsContext restoreGraphicsState];
 }
 @end
@@ -112,8 +95,15 @@
 }
 @end
 
-static NSPanel *panel(void) {
-    NSPanel *p = [[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,1,1)
+// A number can be typed on a card while the app in front stays in front.
+@interface RVKeyPanel : NSPanel
+@end
+@implementation RVKeyPanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+@end
+
+NSPanel *rvPanel(void) {
+    NSPanel *p = [[RVKeyPanel alloc] initWithContentRect:NSMakeRect(0,0,1,1)
         styleMask:NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskBorderless
         backing:NSBackingStoreBuffered defer:NO];
     p.level = NSFloatingWindowLevel;
@@ -126,33 +116,44 @@ static NSPanel *panel(void) {
     return p;
 }
 
+static atomic_bool standing;
+
 @implementation RVPanel {
     NSPanel *_card, *_spot;
     NSTimer *_animation;
     NSMutableArray<NSPanel *> *_overlays;
     atomic_long _choice;
     NSRect _screenArea;
+    RVHand *_hand;
 }
+static __weak RVPanel *shown;
+
 - (void)choose:(NSButton *)button {
     BOOL cancel=[button.title isEqual:@"Cancel"];
+    // The press itself gives it, nothing else does.
+    if (_content.ways && !cancel) [RVAllow pressed:button.tag];
     if ([button.title isEqual:@"Stop"] || (cancel && !self.authorizing)) [self.control stopAll];
-    else if (([button.title isEqual:@"Allow once"] || self.authorizing) &&
+    else if (([button.title isEqual:@"Allow once"] || _content.ways || self.authorizing) &&
              ![self.control allowOnce] && !self.control.paused) [self.control stopAll];
     button.enabled = NO;
     [_card orderOut:nil];
-    atomic_store(&_choice,button.tag);
+    atomic_store(&_choice,_content.ways && cancel ? -1 : button.tag);
 }
 
 - (void)clear {
     [_card orderOut:nil];
     _card = nil;
+    _content.ways = nil;
     for (NSPanel *window in _overlays) [window orderOut:nil];
     _overlays = nil;
 }
 
 - (void)show:(NSString *)title text:(NSString *)text preview:(NSData *)image buttons:(NSArray<NSString *> *)buttons {
+    RVWays *ways = _content.ways;
     [self clear];
+    [_hand hide];
     if (_control && !_control.live) return;
+    _content.ways = ways;
     atomic_store(&_choice,0);
     BOOL working = buttons.count == 1 && [buttons.firstObject isEqual:@"Stop"];
     CGFloat width = _content.rows.count ? 568 : 456;
@@ -179,9 +180,9 @@ static NSPanel *panel(void) {
     if (NSIntersectsRect(box,_screenArea)) box.origin.y = NSMinY(screen)+14;
     if (NSIntersectsRect(box,_screenArea)) box.origin.x = NSMaxX(screen)-size.width-14;
     if (!NSContainsRect(screen,box) || (NSIntersectsRect(box,_screenArea) && working)) {
-        [self.control stopAll]; atomic_store(&_choice,-1); return;
+        [self.control stop]; atomic_store(&_choice,-1); return;
     }
-    _card = panel();
+    _card = rvPanel();
     _card.hasShadow = YES;
     _card.appearance = [NSAppearance appearanceNamed:_content.light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
     _card.title = title;
@@ -189,6 +190,16 @@ static NSPanel *panel(void) {
     [_card setFrame:box display:YES];
     if (content != stack) [stack scrollPoint:NSMakePoint(0,stack.isFlipped ? 0 : stack.frame.size.height-size.height)];
     [_card orderFrontRegardless];
+    // The card grows downward when the time is changed on it.
+    __weak NSPanel *card = _card;
+    ways.resized = ^{
+        NSSize now = stack.fittingSize;
+        NSRect old = card.frame, box = old;
+        box.size.height = MIN(now.height,NSHeight(screen)-28);
+        box.origin.y = MAX(NSMinY(screen)+14,NSMaxY(old)-box.size.height);
+        if (content != stack) stack.frame = NSMakeRect(0,0,now.width,now.height);
+        [card setFrame:box display:YES];
+    };
 }
 
 - (NSInteger)wait:(BOOL (^)(void))current {
@@ -200,7 +211,17 @@ static NSPanel *panel(void) {
 - (NSInteger)ask:(NSString *)title text:(NSString *)text preview:(NSData *)image buttons:(NSArray<NSString *> *)buttons
           while:(BOOL (^)(void))current {
     dispatch_sync(dispatch_get_main_queue(), ^{ [self show:title text:text preview:image buttons:buttons]; });
-    return [self wait:current];
+    atomic_store(&standing,true);
+    NSInteger reply = [self wait:current];
+    atomic_store(&standing,false);
+    return reply;
+}
+
+- (NSInteger)askWays:(NSString *)title while:(BOOL (^)(void))current {
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        self.content.ways = [RVWays width:568 light:self.content.light target:self action:@selector(choose:)];
+    });
+    return [self ask:title text:@"" preview:nil buttons:@[@"Cancel"] while:current];
 }
 
 - (void)showPause:(NSString *)question signIn:(BOOL)signIn {
@@ -212,10 +233,40 @@ static NSPanel *panel(void) {
     });
 }
 
++ (BOOL)asking { return atomic_load(&standing); }
 - (BOOL)continueChosen { return atomic_load(&_choice)==1 && self.control.paused; }
 
 - (void)progress:(NSString *)title text:(NSString *)text {
     dispatch_sync(dispatch_get_main_queue(), ^{ [self show:title text:text preview:nil buttons:@[@"Stop"]]; });
+}
+
+- (void)working {
+    void (^show)(void) = ^{
+        [self clear];
+        atomic_store(&self->_choice,0);
+        if (!self.control.live) return;
+        if (!self->_hand) {
+            __weak RVPanel *weak = self;
+            RVHand *hand = [RVHand company:self.content.company icon:self.content.icon light:self.content.light];
+            hand.stop = ^{ [weak.control stopAll]; };
+            self->_hand = hand;
+            shown = self;
+            __weak RVHand *seen = hand;
+            self.control.overPopup = ^BOOL(CGPoint point) { return [seen over:point]; };
+            self.control.onPointer = ^(CGPoint point) { [seen pointer:point]; };
+            self.control.onHand = ^(BOOL rich, BOOL waiting) {
+                if (rich) [seen show:waiting]; else [seen hide];
+            };
+        }
+        [self.control told];
+    };
+    if (NSThread.isMainThread) show(); else dispatch_sync(dispatch_get_main_queue(),show);
+}
++ (void)formChanged {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        RVPanel *panel = shown;
+        if (panel) [panel->_hand formChanged];
+    });
 }
 
 - (BOOL)selectArea:(BOOL (^)(void))current {
@@ -231,7 +282,7 @@ static NSPanel *panel(void) {
         [self.control watchSelectionDisplay];
         self->_overlays = [NSMutableArray array];
         for (NSScreen *screen in NSScreen.screens) {
-            NSPanel *window = panel();
+            NSPanel *window = rvPanel();
             [window setFrame:screen.frame display:NO];
             RVDrag *drag = [[RVDrag alloc] initWithFrame:window.contentView.bounds];
             window.contentView = drag;
@@ -281,7 +332,7 @@ static NSPanel *panel(void) {
         view.ring = NSMakeRect(NSMinX(ring)-NSMinX(box),NSMaxY(box)-NSMaxY(ring),NSWidth(ring),NSHeight(ring));
         view.origin = NSMakePoint(NSMidX(view.ring),NSMidY(view.ring));
         view.started = NSProcessInfo.processInfo.systemUptime;
-        self->_spot = panel();
+        self->_spot = rvPanel();
         self->_spot.ignoresMouseEvents = YES;
         self->_spot.contentView = view;
         [self->_spot setFrame:box display:YES];
@@ -298,7 +349,7 @@ static NSPanel *panel(void) {
 }
 
 - (void)close {
-    if (NSThread.isMainThread) { [self hideSpot]; [self clear]; }
+    if (NSThread.isMainThread) { [self hideSpot]; [self clear]; [_hand hide]; }
     else dispatch_sync(dispatch_get_main_queue(), ^{ [self close]; });
 }
 @end

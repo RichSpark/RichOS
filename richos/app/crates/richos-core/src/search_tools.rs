@@ -447,7 +447,7 @@ fn response(endpoint: &Path, request: Value, initialized: &mut bool, mode: Serve
             let answer = match mode {
                 Server::Search=>call(endpoint,name,args).map(|v|json!([{"type":"text","text":v.to_string()}])),
                 Server::Jobs(bin,scope)=>crate::vision::session::run(bin,scope,endpoint,name,args),
-                Server::Steps(job) if !matches!(name,"begin"|"finish"|"resume"|"answer"|"job_state")=>computer_call(endpoint,job,name,args),
+                Server::Steps(job) if !matches!(name,"begin"|"finish"|"resume"|"answer"|"sendings"|"stop"|"job_state")=>computer_call(endpoint,job,name,args),
                 Server::Steps(_)=>Err("Job owns no approvals.".into()),
             };
             match answer {

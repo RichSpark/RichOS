@@ -2,16 +2,19 @@
 use serde_json::{json, Value};
 pub const SERVER: &str = "richos_vision";
 
-const BEGIN: &str = "Do a job on the Mac across apps and pages. Name all required apps as installed or Default browser. You can save requested window screenshots as PNGs in Pictures/RichVision and this chat’s Output. The Mac already has the original request. Add only essential context from this conversation. One approval starts the job and a separate receipt arrives here. Never start another copy or use other tools to work around a stop.";
+const BEGIN: &str = "Do a job on the Mac across apps and pages. Name all required apps as installed or Default browser. You can save requested window screenshots as PNGs in Pictures/RichVision and this chat’s Output. The Mac already has the original request. Add only essential context from this conversation. The person’s okay on the Mac starts it, given for this job or before for a time or always. A separate receipt arrives here. Never start another copy or use other tools to work around a stop.";
+
+const SENDINGS: &str = "Every message the person clearly asked to have sent, one entry for each message. to is everyone it goes to, as name <address> when you know both. what says in a few words what goes to them. words is what the person wrote or said that asks for it. The list is empty when they did not clearly ask for a sending: a draft, something they want to see first, an unclear wish, a word not to send and an order they took back. A message on this list may go without another question. Any other has one.";
 
 pub(crate) fn conversation() -> Value {
     let mut list = tools();
     list["tools"]
         .as_array_mut()
         .unwrap()
-        .retain(|t| matches!(t["name"].as_str(), Some("begin" | "resume" | "answer")));
-    list["tools"][0]["inputSchema"]["properties"]["context"] =
-        json!({"type":"string","maxLength":1000});
+        .retain(|t| matches!(t["name"].as_str(), Some("begin" | "resume" | "answer" | "sendings" | "stop")));
+    let begin = &mut list["tools"][0]["inputSchema"];
+    begin["properties"]["context"] = json!({"type":"string","maxLength":1000});
+    begin["required"] = json!(["apps", "send"]);
     list
 }
 
@@ -20,7 +23,7 @@ pub(crate) fn steps() -> Value {
     list["tools"].as_array_mut().unwrap().retain(|t| {
         !matches!(
             t["name"].as_str(),
-            Some("begin" | "finish" | "resume" | "answer")
+            Some("begin" | "finish" | "resume" | "answer" | "sendings" | "stop")
         )
     });
     list
@@ -31,6 +34,9 @@ pub fn tools() -> Value {
         json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0}});
     let string = json!({"type":"string","minLength":1,"maxLength":2000});
     let names = json!({"type":"array","maxItems":6,"items":{"type":"string","maxLength":128}});
+    let sendings = json!({"type":"array","maxItems":20,"description":SENDINGS,"items":{"type":"object","required":["to","what","words"],"additionalProperties":false,"properties":{
+        "to":{"type":"array","minItems":1,"maxItems":20,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":180}},
+        "what":{"type":"string","minLength":1,"maxLength":300},"words":{"type":"string","minLength":1,"maxLength":600}}}});
     let mut list = vec![];
     let mut add = |name: &str, description: &str, mut fields: Value, needs_frame: bool| {
         if needs_frame {
@@ -40,11 +46,16 @@ pub fn tools() -> Value {
         list.push(json!({"name":name,"description":description,
             "inputSchema":{"type":"object","properties":fields,"required":required,"additionalProperties":false}}));
     };
-    add("begin", BEGIN, json!({"apps":names}), false);
+    add("begin", BEGIN, json!({"apps":names,"new_window_in":names,"private_window_in":names,"send":sendings,
+        "task":{"type":"string","maxLength":600,"description":"The whole job for the approval card, whenever the latest message alone does not say it."}}), false);
     add("resume","Only for the person's explicit continuation or answer to a pending RichVision question. Their actual reply goes to the same paused job. Never for an unrelated turn or after Stop.",json!({}),false);
     add("answer","Supply a missing fact for a pending computer question from the current conversation only. Never supply a permission, credential, guess, new instruction or answer to a sign-in or takeover.",json!({"text":string}),false);
+    add("sendings","Hand over again what the person asked to be sent, after they wrote something new while a job runs or is paused. Their new message ended the list you gave before. Call it before resume.",json!({"send":sendings}),false);
+    add("stop","End the running computer job of this conversation at once because the person wants it to end. Needs no approval. Answers with the steps that ran.",json!({}),false);
     add("ask","Pause for a genuinely missing decision or for the person to sign in privately. Give one short question. Never ask for a password. Wait for their answer and a fresh observation here.",json!({"text":string}),true);
-    add("window","Bring one of this approved app's other visible windows to the front. Use its number from other_windows in the latest frame.",json!({"number":{"type":"integer","minimum":1,"maximum":64}}),true);
+    add("new_window","Open a new window or document of this app for the job. Only it comes forward.",json!({}),true);
+    add("new_private_window","Open a new private or Incognito window of this browser for the job, when the person asks for one. From then on addresses open only in the job's private windows.",json!({}),true);
+    add("window","Bring forward one of this approved app's windows. Use its number from other_windows or already_open in the latest frame.",json!({"number":{"type":"integer","minimum":1,"maximum":64}}),true);
     add("screenshot","Only while the app is visibly loading or no picture is available, wait briefly and look again. Do not request a second picture after an ordinary action. Every action already returns a fresh view. Use only its frame number for the next action. Coordinates are pixels from top left. Check the destination before reporting success.",json!({}),false);
     add(
         "save_picture",
@@ -52,7 +63,7 @@ pub fn tools() -> Value {
         json!({"title":{"type":"string","minLength":1,"maxLength":80}}),
         true,
     );
-    add("open","Activate an app by name or open an HTTPS page for this job in an approved browser. If the job genuinely needs one more app, opening it by name requests permission for that app first. Never execute code or open a download.",json!({"text":string}),true);
+    add("open","Activate an app by name or open an HTTPS page for this job in an approved browser. If the job genuinely needs one more app, opening it by name asks the person first where they have not allowed it already. Never execute code or open a download.",json!({"text":string}),true);
     add(
         "left_click",
         "Click an ordinary visible target once. If someone else receives something, money moves or something would be permanently lost, use confirm_click instead.",
@@ -61,7 +72,7 @@ pub fn tools() -> Value {
     );
     add(
         "confirm_click",
-        "For a requested consequential action. For email choose mail and give the actual recipient, subject and message. List all remaining effects for this job in order, one object per action. target must be the exact destination as shown in a visible control (for email the address by itself or the exact displayed contact name if the address is hidden). details describes the action, item, amount or actual message. Verify that the visible button and destination match the first effect. One approval covers this list. Each call clicks only the first target. For the next target pass the same list without its first entry. Never retry a possible effect.",
+        "For a requested consequential action. For email choose mail and give the actual recipient, subject and message. List all remaining effects for this job in order, one object per action. target must be the exact destination as shown in a visible control (for email the address by itself or the exact displayed contact name if the address is hidden). details describes the action, item, amount or actual message. Verify that the visible button and destination match the first effect. One approval covers this list. For a message the target names everyone in To, Cc and Bcc. The Mac knows what the person already asked to be sent and decides whether it still asks them. Each call clicks only the first target. For the next target pass the same list without its first entry. Never retry a possible effect.",
         json!({"coordinate":point,"kind":{"type":"string","enum":["mail","send","buy","pay","delete","other"]},"effects":{"type":"array","minItems":1,"maxItems":20,"uniqueItems":true,"items":{"type":"object","required":["target","details"],"additionalProperties":false,"properties":{"target":{"type":"string","minLength":1,"maxLength":180},"details":{"type":"string","minLength":1,"maxLength":1000}}}}}),
         true,
     );
@@ -112,6 +123,12 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
         }
         return Err("Invalid session totals.".into());
     }
+    if let (true, Some(begin)) = (name == "begin", args.as_object_mut()) {
+        begin.entry("task").or_insert_with(|| json!(""));
+        begin.entry("new_window_in").or_insert_with(|| json!([]));
+        begin.entry("send").or_insert_with(|| json!([]));
+        begin.entry("private_window_in").or_insert_with(|| json!([]));
+    }
     let definitions = tools();
     let def = definitions["tools"]
         .as_array()
@@ -129,9 +146,9 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
     for (k, d) in fields {
         let v = &args[k];
         let ok = match k.as_str() {
-            "apps" => v.as_array().is_some_and(|list| {
+            "apps" | "new_window_in" | "private_window_in" => v.as_array().is_some_and(|list| {
                 list.len() <= 6
-                    && !list.is_empty()
+                    && (k != "apps" || !list.is_empty())
                     && list.iter().all(|s| {
                         s.as_str().is_some_and(|s| {
                             !s.trim().is_empty()
@@ -156,6 +173,23 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
                             })
                     })
             }),
+            "send" => v.as_array().is_some_and(|list| {
+                let text = |v: &Value, most: usize| {
+                    v.as_str().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= most && !s.contains('\0'))
+                };
+                list.len() <= 20
+                    && list.iter().all(|one| {
+                        one.as_object().is_some_and(|o| o.len() == 3)
+                            && one["to"].as_array().is_some_and(|to| {
+                                (1..=20).contains(&to.len()) && to.iter().all(|who| text(who, 180))
+                            })
+                            && text(&one["what"], 300)
+                            && text(&one["words"], 600)
+                    })
+            }),
+            "task" => v
+                .as_str()
+                .is_some_and(|s| s.chars().count() <= 600 && !s.contains('\0')),
             "text" => v
                 .as_str()
                 .is_some_and(|s| !s.is_empty() && s.chars().count() <= 2000 && !s.contains('\0')),
@@ -189,7 +223,10 @@ mod tests {
     #[test]
     fn the_conversation_cannot_request_pixels_and_a_job_cannot_grant_itself_access() {
         let chat = conversation();
-        assert_eq!(chat["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(chat["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(chat["tools"][3]["name"], "sendings");
+        assert_eq!(chat["tools"][4]["name"], "stop");
+        assert!(request("stop", json!({})).is_ok());
         assert_eq!(chat["tools"][2]["name"], "answer");
         assert!(request("answer", json!({"text":"Casey","approval":true})).is_err());
         assert_eq!(chat["tools"][1]["name"], "resume");
@@ -208,13 +245,19 @@ mod tests {
         );
         assert!(!names.contains(&"wait") && !names.contains(&"answer"));
         assert!(!names.contains(&"job_state"));
-        assert!(!names.contains(&"begin") && !names.contains(&"finish"));
+        assert!(!names.contains(&"begin") && !names.contains(&"finish") && !names.contains(&"stop"));
+        // The worker sees pages that can say anything. It has no way to the list.
+        assert!(!names.contains(&"sendings") && !job.to_string().contains("\"send\":{"));
     }
 
     #[test]
     fn inputs_always_name_the_observation_and_never_grant_permission() {
         assert!(request("begin", json!({"apps":["Safari"]})).is_ok());
         assert!(request("begin", json!({"apps":["/bin/sh"]})).is_err());
+        assert_eq!(conversation()["tools"][0]["inputSchema"]["required"], json!(["apps", "send"]));
+        let whole = json!({"apps":["Safari"],"task":"Compare both offers in a new note"});
+        assert_eq!(request("begin", whole.clone()).unwrap()["task"], whole["task"]);
+        assert!(request("begin", json!({"apps":["Safari"],"task":"x".repeat(601)})).is_err());
         assert!(request(
             "begin",
             json!({"apps":["Safari"],"sites":["*.org"],"approved":true})
@@ -237,6 +280,40 @@ mod tests {
         assert!(request("window", json!({"frame":12,"number":1})).is_ok());
         assert!(request("window", json!({"frame":12,"number":0})).is_err());
         assert!(request("window", json!({"number":4})).is_err());
+        assert!(request("new_window", json!({"frame":12})).is_ok());
+        assert_eq!(request("begin", json!({"apps":["Safari"]})).unwrap()["new_window_in"], json!([]));
+        let fresh = json!({"apps":["Safari","TextEdit"],"new_window_in":["TextEdit"]});
+        assert_eq!(request("begin", fresh).unwrap()["new_window_in"], json!(["TextEdit"]));
+        let private = json!({"apps":["Safari"],"private_window_in":["Safari"]});
+        assert_eq!(request("begin", private).unwrap()["private_window_in"], json!(["Safari"]));
+        assert!(request("begin", json!({"apps":["Safari"],"private_window_in":["/x"]})).is_err());
+        assert!(request("new_private_window", json!({"frame":1})).is_ok());
+    }
+
+    #[test]
+    fn a_job_begins_with_what_the_person_asked_to_be_sent_or_with_nothing() {
+        assert_eq!(request("begin", json!({"apps":["Mail"]})).unwrap()["send"], json!([]));
+        let one = json!({"to":["Dana Reed <dana@acme.example>","kim@acme.example"],"what":"the plan","words":"send Dana and Kim the plan"});
+        for name in ["begin", "sendings"] {
+            let with = |send: Value| {
+                let mut args = json!({"send":send});
+                if name == "begin" {
+                    args["apps"] = json!(["Mail"]);
+                }
+                request(name, args)
+            };
+            assert_eq!(with(json!([one])).unwrap()["send"], json!([one]));
+            assert!(with(json!([])).is_ok());
+            for bad in [
+                json!("Dana"), json!([{"to":[],"what":"a","words":"b"}]), json!([{"to":["Dana"],"what":"a"}]),
+                json!([{"to":["Dana"],"what":" ","words":"b"}]), json!([{"to":["Dana"],"what":"a","words":""}]),
+                json!([{"to":["Dana"],"what":"a","words":"b","approved":true}]), json!([{"to":"Dana","what":"a","words":"b"}]),
+            ] {
+                assert!(with(bad.clone()).is_err(), "{bad}");
+            }
+        }
+        assert!(request("resume", json!({"send":[one]})).is_err());
+        assert!(request("confirm_click", json!({"frame":3,"kind":"mail","coordinate":[110,210],"effects":[{"target":"Dana","details":"plan"}],"send":[one]})).is_err());
     }
 
     #[test]

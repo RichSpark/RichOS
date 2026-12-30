@@ -19,10 +19,19 @@ use std::{
 };
 
 extern "C" {
+    fn rv_asking() -> bool;
     fn rv_paused(job: Handle) -> bool;
     fn rv_pause(job: Handle, question: *const c_char, sign_in: bool) -> bool;
     fn rv_resume(job: Handle, from_chat: bool, context_only: bool) -> bool;
-    fn rv_computer(job: Handle, request: *const c_char, check: Check, data: Handle) -> *mut c_char;
+    fn rv_record(job: Handle) -> *mut c_char;
+    fn rv_computer(
+        job: Handle,
+        request: *const c_char,
+        check: Check,
+        data: Handle,
+        still: extern "C" fn(Handle, u64) -> bool,
+        list: Handle,
+    ) -> *mut c_char;
 }
 
 type Reply = Result<Value, String>;
@@ -30,9 +39,45 @@ struct Call {
     request: Value,
     reply: Sender<Reply>,
 }
+// What the person asked to be sent, as Rich handed it over with the job. He has the
+// whole conversation. The worker, which sees pages that can say anything, never
+// writes it. It holds until the person writes something new.
+#[derive(Default)]
+struct Sendings {
+    turn: String,
+    list: Vec<Value>,
+    handed: usize,
+}
+impl Sendings {
+    fn hand_over(&mut self, turn: &str, send: &Value) {
+        self.turn = turn.to_owned();
+        self.list = send.as_array().cloned().unwrap_or_default();
+        for one in &mut self.list {
+            self.handed += 1;
+            one["id"] = json!(self.handed);
+        }
+    }
+    // The Mac side marks what is used up. An entry is good for one message.
+    fn open(&self, latest: &str) -> Value {
+        json!(if latest == self.turn { &self.list[..] } else { &[] })
+    }
+}
+
+// Asked by the Mac side right before it presses Send, whatever it waited for until
+// then: whether entry ID of the list still stands.
+extern "C" fn still_asked(list: Handle, id: u64) -> bool {
+    let open = unsafe { &*list.cast::<&dyn Fn() -> Value>() };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        open().as_array().is_some_and(|list| list.iter().any(|one| one["id"] == json!(id)))
+    }))
+    .unwrap_or(false)
+}
+
 struct Owner {
+    asked: Arc<Mutex<Sendings>>,
     running: Weak<()>,
-    seen: Arc<Mutex<Option<String>>>,
+    seen: Arc<Mutex<Option<Value>>>,
+    told: bool,
     grant: Weak<ConversationGrant>,
     turn: String,
     job: String,
@@ -69,7 +114,7 @@ pub(crate) fn holds_session(binding: &ThreadBinding) -> bool {
 }
 
 // Authorized work follows the original turn while the person browses
-// other companies. New instructions still require the original chat.
+// other companies. New instructions still come from the original chat.
 fn job_live(view: &impl SpineView, binding: &ThreadBinding, id: &str) -> bool {
     view.entity_registry().contains(binding.entity_id())
         && view
@@ -90,16 +135,34 @@ fn interactive(source: Source, state: TurnState) -> bool {
     matches!(source, Source::Text | Source::Jam) && state == TurnState::InFlight
 }
 
+// The last thing the person wrote or said in this conversation, whether it is answered or not.
+fn latest_message(view: &impl SpineView, binding: &ThreadBinding) -> String {
+    view.ledger().thread_turns_scoped(binding).ok()
+        .and_then(|turns| turns.iter().rev().find(|t| matches!(t.source, Source::Text | Source::Jam)).map(|t| t.id.clone()))
+        .unwrap_or_default()
+}
+
+fn card_task(request: &Value, words: &str) -> String {
+    let task = request["task"].as_str().unwrap_or_default().trim();
+    if task.is_empty() { words } else { task }.to_owned()
+}
+
+// The conversation a request came from, as it stands now. The Mac can show
+// another one meanwhile, for example while the person writes from the phone.
+fn chat(view: &impl SpineView, asked: &ThreadBinding) -> Option<ThreadBinding> {
+    let binding = view.ledger().thread_binding(asked.thread_id()).ok()?;
+    same_chat(&binding, asked).then_some(binding)
+}
+
 fn current<'a>(
     view: &'a impl SpineView,
     grant: &ConversationGrant,
 ) -> Option<&'a richos_core::ledger::Turn> {
-    let binding = view.active_binding()?;
-    if !grant.is_live() || !same_chat(binding, grant.binding()) {
+    if !grant.is_live() {
         return None;
     }
     view.ledger()
-        .thread_turns_scoped(binding)
+        .thread_turns_scoped(&chat(view, grant.binding())?)
         .ok()?
         .last()
         .copied()
@@ -128,7 +191,7 @@ pub(crate) fn call(
         .filter(|s| {
             s.len() == 36
                 || (s.is_empty()
-                    && (request["action"] == "resume" || request["action"] == "answer"))
+                    && matches!(request["action"].as_str(), Some("resume" | "answer" | "sendings" | "stop")))
         })
         .ok_or(ENDED)?;
     let name = input
@@ -137,6 +200,9 @@ pub(crate) fn call(
         .ok_or("Missing action")?;
     let name = name.as_str().ok_or("Invalid action")?;
     let request = richos_core::vision::computer::request(name, input)?;
+    if name == "stop" {
+        return stop(grant);
+    }
     let (reply, rx) = mpsc::channel();
     let mut message = Call { request, reply };
     {
@@ -155,6 +221,8 @@ pub(crate) fn call(
             let weak = Arc::downgrade(&running);
             let seen = Arc::new(Mutex::new(None));
             let counter = seen.clone();
+            let asked = Arc::new(Mutex::new(Sendings::default()));
+            let handed = asked.clone();
             let turn = current(view.as_ref(), grant).ok_or(ENDED)?;
             if same.is_some_and(|o| o.turn == turn.id) {
                 return Err(ENDED.into());
@@ -169,9 +237,13 @@ pub(crate) fn call(
             let reader = reader.clone();
             let output = output.clone();
             let access = grant.clone();
-            let binding = view.active_binding().ok_or(ENDED)?.clone();
+            let binding = chat(view.as_ref(), grant.binding()).ok_or(ENDED)?;
             let id = turn.id.clone();
-            let task = turn.user_text.clone();
+            let words = turn.user_text.clone();
+            asked.lock().map_err(|_| ENDED)?.hand_over(&id, &message.request["send"]);
+            // The person approves what the card says. An answer such as "yes"
+            // is no job, so Rich then states the whole job in its place.
+            let task = card_task(&message.request, &words);
             std::thread::Builder::new()
                 .name("richvision-job".into())
                 .spawn(move || {
@@ -181,27 +253,40 @@ pub(crate) fn call(
                         let view = reader.snapshot();
                         access.is_live() && job_live(view.as_ref(), &binding, &id)
                     };
+                    // What of the list still stands. Their next message ends it.
+                    let asked = || {
+                        let latest = latest_message(reader.snapshot().as_ref(), &binding);
+                        handed.lock().map_or_else(|_| json!([]), |list| list.open(&latest))
+                    };
+                    let stopped = || {
+                        let view = reader.snapshot();
+                        let turn = view.ledger().thread_turn_scoped(&binding, &id);
+                        turn.ok().flatten().is_some_and(|t| t.stop_requested_at.is_some())
+                    };
                     let pictures = Pictures {
                         output,
                         thread: binding.thread_id(),
                         turn: &id,
                         saved_frame: 0,
+                        saved: Arc::default(),
                     };
                     run(
                         message,
                         calls,
-                        (&company, &task),
+                        (&company, &task, &words),
                         &access,
                         &counter,
                         pictures,
-                        live,
+                        (live, stopped, asked),
                     );
                     drop(running);
                 })
                 .map_err(|_| "Could not start RichVision.")?;
             *slot = Some(Owner {
+                asked,
                 running: weak,
                 seen,
+                told: false,
                 grant: Arc::downgrade(grant),
                 turn: turn.id.clone(),
                 job,
@@ -209,6 +294,14 @@ pub(crate) fn call(
             });
         } else {
             let owner = same.ok_or(ENDED)?;
+            if name == "sendings" {
+                let turn = current(view.as_ref(), grant).ok_or(ENDED)?;
+                if owner.running.upgrade().is_none() {
+                    return Err(ENDED.into());
+                }
+                owner.asked.lock().map_err(|_| ENDED)?.hand_over(&turn.id, &message.request["send"]);
+                return Ok(json!([{"type":"text","text":"The job has the new list."}]));
+            }
             if name == "resume" {
                 let turn = current(view.as_ref(), grant).ok_or(ENDED)?;
                 if turn.id == owner.turn {
@@ -222,7 +315,7 @@ pub(crate) fn call(
             }
             if name == "job_state" {
                 return Ok(
-                    json!([{"active":owner.running.upgrade().is_some(),"seen":owner.seen.lock().ok().and_then(|seen|seen.clone())}]),
+                    json!([{"active":owner.running.upgrade().is_some(),"asking":unsafe { rv_asking() },"told":owner.told,"seen":owner.seen.lock().ok().and_then(|seen|seen.clone())}]),
                 );
             }
             owner.send.try_send(message).map_err(|e| match e {
@@ -232,6 +325,35 @@ pub(crate) fn call(
         }
     }
     rx.recv().map_err(|_| ENDED)?
+}
+
+// The person asked Rich to end it. The same stop as the button on the Mac, only
+// for the job of this conversation. The steps go back with the answer.
+fn stop(grant: &ConversationGrant) -> Reply {
+    let (running, seen) = {
+        let mut slot = OWNER.lock().map_err(|_| ENDED)?;
+        let owner = slot
+            .as_mut()
+            .filter(|o| o.running.upgrade().is_some())
+            .filter(|o| {
+                o.grant
+                    .upgrade()
+                    .is_some_and(|g| same_chat(g.binding(), grant.binding()))
+            })
+            .ok_or("No job from this conversation is running on the Mac.")?;
+        owner.told = true;
+        (owner.running.clone(), owner.seen.clone())
+    };
+    unsafe { super::rv_stop() };
+    let since = Instant::now();
+    while running.upgrade().is_some() && since.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if running.upgrade().is_some() {
+        return Err("The stop is sent but the Mac has not let go yet. Press Stop on the Mac to be certain.".into());
+    }
+    let record = seen.lock().ok().and_then(|r| r.clone()).unwrap_or_default();
+    Ok(json!([record]))
 }
 
 // One bounded sample for Bust a bug. No content or job ID is retained.
@@ -260,11 +382,33 @@ impl Drop for Timing {
     }
 }
 
+// However the job ends, its last record outlives it for the message to Rich.
+struct Ending<'a, L: Fn() -> bool> {
+    raw: Handle,
+    seen: &'a Mutex<Option<Value>>,
+    saved: Arc<Mutex<Vec<String>>>,
+    stopped_in_chat: L,
+}
+impl<L: Fn() -> bool> Drop for Ending<'_, L> {
+    fn drop(&mut self) {
+        let record = take::<Value>(unsafe { rv_record(self.raw) });
+        if let (Some(mut record), Ok(mut seen)) = (record, self.seen.lock()) {
+            if (self.stopped_in_chat)() {
+                record["stopped_by_person"] = json!(true);
+            }
+            record["saved_pictures"] = json!(self.saved.lock().map(|p| p.clone()).unwrap_or_default());
+            *seen = Some(record);
+        }
+    }
+}
+
 struct Pictures<'a> {
     output: OutputStore,
     thread: &'a str,
     turn: &'a str,
     saved_frame: u64,
+    // Every one that is on the disk, for the message of a job that ends early.
+    saved: Arc<Mutex<Vec<String>>>,
 }
 
 impl Pictures<'_> {
@@ -304,6 +448,9 @@ impl Pictures<'_> {
         let (_, path) = file.keep().map_err(|_| FAILED)?;
         self.saved_frame = frame;
         let path = path.to_string_lossy();
+        if let Ok(mut saved) = self.saved.lock() {
+            saved.push(path.to_string());
+        }
         let row = WriteRow::witnessed(
             format!("app:{}:{path}", self.turn),
             self.thread,
@@ -328,11 +475,11 @@ impl Pictures<'_> {
 fn run(
     call: Call,
     calls: mpsc::Receiver<Call>,
-    (company, task): (&str, &str),
+    (company, task, words): (&str, &str, &str),
     grant: &ConversationGrant,
-    seen: &Mutex<Option<String>>,
+    seen: &Mutex<Option<Value>>,
     mut pictures: Pictures<'_>,
-    live: impl Fn() -> bool,
+    (live, stopped_in_chat, asked): (impl Fn() -> bool, impl Fn() -> bool, impl Fn() -> Value),
 ) {
     let mut timing = Timing {
         start: Instant::now(),
@@ -355,7 +502,7 @@ fn run(
             company.as_ptr(),
             task.as_ptr(),
             true,
-            false,
+            super::light(),
             icon.as_ptr(),
             icon.len(),
         )
@@ -367,6 +514,12 @@ fn run(
         return;
     }
     let native = Native(raw);
+    let ending = Ending {
+        raw,
+        seen,
+        saved: pictures.saved.clone(),
+        stopped_in_chat,
+    };
     timing.state = "interrupted";
     // No clock on a person's review, a pause or the overall job.
     let active = || live() && unsafe { rv_live(native.0) };
@@ -486,12 +639,17 @@ fn run(
         if fresh.is_some() && !initial {
             call.request = json!({"action":"screenshot"});
         }
+        if call.request["action"] == "confirm_click" {
+            call.request["asked"] = asked();
+        }
         let Ok(request) = CString::new(call.request.to_string()) else {
             return;
         };
         let step = Instant::now();
         let result: Option<Value> = checked(&active, |check, data| {
-            take(unsafe { rv_computer(native.0, request.as_ptr(), check, data) })
+            let open: &dyn Fn() -> Value = &asked;
+            let list = std::ptr::from_ref(&open).cast_mut().cast();
+            take(unsafe { rv_computer(native.0, request.as_ptr(), check, data, still_asked, list) })
         });
         timing.steps = timing.steps.saturating_add(1);
         timing.native_ms += step.elapsed().as_millis();
@@ -516,6 +674,7 @@ fn run(
         if initial && result[0]["unavailable"] == true {
             // No card was offered. Release the native job before permitting
             // a corrected app list on the same turn. Cancel never comes here.
+            drop(ending);
             drop(native);
             if let Ok(mut slot) = OWNER.lock() {
                 *slot = None;
@@ -549,26 +708,11 @@ fn run(
         let Some(blocks) = result.as_array_mut() else {
             return;
         };
-        if blocks.iter().any(|b| b["type"] == "image") {
-            let app = blocks
-                .first()
-                .and_then(|v| v["text"].as_str())
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .and_then(|v| {
-                    v["app"]
-                        .as_str()
-                        .map(|s| s.chars().take(80).collect::<String>())
-                });
-            if let (Some(app), Ok(mut last)) = (app, seen.lock()) {
-                *last = Some(format!(
-                    "Last observed app was {app} after {}.",
-                    call.request["action"]
-                ));
-            }
-        }
         if initial {
             initial = false;
-            blocks.insert(0,json!({"type":"text","text":format!("The person's original request: {}",task.to_string_lossy())}));
+            blocks.insert(0,json!({"type":"text","text":format!("The job the person approved: {}",task.to_string_lossy())}));
+            blocks.insert(0,json!({"type":"text","text":format!("The person's latest message: {words}")}));
+            blocks.insert(2,json!({"type":"text","text":format!("What the person asked to be sent, as Rich handed it over: {}. An empty list means nothing. You cannot change it.",asked())}));
         }
         if let Some(answer) = fresh {
             blocks.insert(0,json!({"type":"text","text":format!("{answer} Resumed with a new observation. The interrupted action may have run in part. Verify first. Never repeat a possible effect.")}));
@@ -594,6 +738,7 @@ mod tests {
             thread: "thr_photos",
             turn: "turn_1",
             saved_frame: 0,
+            saved: Arc::default(),
         };
         let dir = home.path().join("Pictures/RichVision");
         let mut save = |frame, active: fn() -> bool| {
@@ -610,6 +755,9 @@ mod tests {
         }
         let list = job.output.project(job.thread).unwrap();
         assert_eq!(list.count, 2);
+        // The two that are on the disk, not the ones that failed.
+        let saved = job.saved.lock().unwrap().clone();
+        assert!(saved.len() == 2 && saved.iter().all(|path| std::path::Path::new(path).is_file()));
         assert_eq!(list.missing, 0);
         assert_eq!(job.output.project("thr_other").unwrap().count, 0);
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -650,6 +798,7 @@ mod tests {
         spine
             .submit_prompt_to(&a, "Look at the schedule", Source::Text)
             .unwrap();
+        assert_eq!(latest_message(&spine, &original), spine.ledger().thread_turns_scoped(&original).unwrap().last().unwrap().id);
         let id = spine
             .ledger()
             .thread_turns_scoped(&original)
@@ -665,6 +814,9 @@ mod tests {
         assert!(!same_chat(&original, spine.active_binding().unwrap()));
         assert!(job_live(&spine, &original, &id));
         assert!(!job_live(&spine, spine.active_binding().unwrap(), &id));
+        // Asked from the phone while the Mac shows the other conversation.
+        let asked = chat(&spine, &original).unwrap();
+        assert_eq!(spine.ledger().thread_turns_scoped(&asked).unwrap().last().unwrap().id, id);
         spine.switch_thread(&a).unwrap();
         let current = spine.active_binding().unwrap();
         assert_ne!(current, &original);
@@ -696,6 +848,40 @@ mod tests {
         assert!(!can_continue(false, true));
         assert!(can_continue(false, false));
         assert!(can_continue(true, false));
+    }
+
+    #[test]
+    fn the_list_ends_with_the_persons_next_message_and_a_new_one_starts_unused() {
+        let dana = json!([{"to":["Dana"],"what":"the plan","words":"send Dana the plan"}]);
+        let mut asked = Sendings::default();
+        assert_eq!(asked.open(""), json!([]));
+        asked.hand_over("turn_1", &dana);
+        assert_eq!(asked.open("turn_1")[0]["to"], json!(["Dana"]));
+        assert_eq!(asked.open("turn_2"), json!([]), "they wrote something new");
+        let first = asked.open("turn_1")[0]["id"].clone();
+        asked.hand_over("turn_2", &dana);
+        assert_ne!(asked.open("turn_2")[0]["id"], first, "used up is only the old one");
+        asked.hand_over("turn_2", &json!([]));
+        assert_eq!(asked.open("turn_2"), json!([]));
+        // Asked again at the press: a message that came meanwhile has ended it.
+        asked.hand_over("turn_2", &dana);
+        let id = asked.open("turn_2")[0]["id"].as_u64().unwrap();
+        let latest = std::cell::RefCell::new("turn_2");
+        let open = || asked.open(&latest.borrow());
+        let open: &dyn Fn() -> Value = &open;
+        let list: Handle = std::ptr::from_ref(&open).cast_mut().cast();
+        assert!(still_asked(list, id) && !still_asked(list, id + 1));
+        *latest.borrow_mut() = "turn_3";
+        assert!(!still_asked(list, id));
+    }
+
+    #[test]
+    fn the_card_names_the_whole_job_when_the_last_message_does_not() {
+        let whole = json!({"task":" Send Dana the approved proof. "});
+        assert_eq!(card_task(&whole, "Yes, go ahead."), "Send Dana the approved proof.");
+        for none in [json!({}), json!({"task":" "})] {
+            assert_eq!(card_task(&none, "Rename the files"), "Rename the files");
+        }
     }
 
     #[test]

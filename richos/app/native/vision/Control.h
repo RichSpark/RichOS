@@ -5,6 +5,12 @@
 @interface RVControl : NSObject
 // Stop clears the controls even if another app is still answering.
 @property(atomic,copy) void (^onStop)(void);
+// A computer job only, on the main thread: whether Rich has the pointer and
+// whether he waits for a hand on his popup, where the pointer is and whether
+// that is on what he shows himself.
+@property(atomic,copy) void (^onHand)(BOOL rich, BOOL waiting);
+@property(atomic,copy) void (^onPointer)(CGPoint point);
+@property(atomic,copy) BOOL (^overPopup)(CGPoint point);
 + (instancetype)begin;
 + (instancetype)beginWithScreen:(BOOL)screen;
 - (BOOL)readyForEntry;
@@ -17,6 +23,18 @@
 - (BOOL)allowOnce;
 - (BOOL)prepareComputer;
 - (BOOL)beginComputer;
+// Start without a card, as the person allowed.
+- (BOOL)goAhead;
+// Wait while the person's hand is on the mouse. NO once Rich may not go on.
+- (BOOL)ready:(BOOL (^)(void))current;
+// What Rich sees now is what he may act on. A hand on the mouse ends that: then
+// neither a key nor a press goes out until he has looked again.
+- (void)look;
+- (BOOL)handed;
+// The last pointer action pressed a button. Otherwise nothing was done.
+- (BOOL)pressed;
+// Says again whose the pointer is.
+- (void)told;
 - (BOOL)pauseForApproval;
 - (void)interrupt;
 - (BOOL)paused;

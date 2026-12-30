@@ -91,10 +91,11 @@ def main(argv=None):
     cf.CFRelease.argtypes = [vp]
     from pathlib import Path
     guard = Path.home() / 'testvm/.walk-tools/walk_banners.py'
+    # Looked at once: it can take seconds and Esc twice has to come within one.
+    result = subprocess.run(['/usr/bin/python3', '-B', str(guard)], stdout=subprocess.DEVNULL, timeout=7)
+    if result.returncode:
+        return result.returncode
     for n in range(a.times):
-        result = subprocess.run(['/usr/bin/python3', '-B', str(guard)], stdout=subprocess.DEVNULL, timeout=7)
-        if result.returncode:
-            return result.returncode
         for down in (True, False):
             ev = cg.CGEventCreateKeyboardEvent(None, a.keycode, down)
             if not ev:

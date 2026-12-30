@@ -2179,6 +2179,10 @@ t "computer-card-walk: a job is right only when its document says so, and every 
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/computer-card-walk.test.py" >"$TMP/computer-card-walk.log" 2>&1; ok $? "$(cat "$TMP/computer-card-walk.log")"
 t_done
 
+t "computer-job-walk: a figure must be exact, a stopped form may be short and is never mixed up"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/computer-job-walk.test.py" >"$TMP/computer-job-walk.log" 2>&1; ok $? "$(cat "$TMP/computer-job-walk.log")"
+t_done
+
 t "attached-files-walk and place-and-text-walk: a path on screen, a picture that went and a place that was lost are told from none"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/attached-files-walk.test.py" >"$TMP/attached-files-walk.log" 2>&1; ok $? "$(cat "$TMP/attached-files-walk.log")"
 t_done

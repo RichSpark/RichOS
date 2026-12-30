@@ -441,6 +441,17 @@ const SURFACES = [
     },
   },
   {
+    name: "vision-settings",
+    what: "RichVision in Settings while Rich is allowed for a time: the sentence, the button that ends it and the three forms",
+    preset: { visionAllowed: { allowed: "time", until: "5:12 PM", seconds: 7200 } },
+    drive: async (p) => {
+      await p.click("#set-btn");
+      await p.click("#set-vision-open");
+      await p.waitForSelector("#vs-end:not([hidden])");
+      await overlaySettled(p, "#vision-settings");
+    },
+  },
+  {
     // Round 41 piece 2, changed later from Settings; also measured by tests/terminal-and-git.js.
     name: "git-name-sheet",
     what: "Your name in Git from Settings: the name and email fields, the GitHub hint and Save",

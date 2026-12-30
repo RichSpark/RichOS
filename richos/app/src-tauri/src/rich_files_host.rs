@@ -211,19 +211,23 @@ pub fn start(app: AppHandle) {
                         drop(app.emit("rich://rich-file", &richos_core::your_instructions::item(&card)));
                     }
                 }
+                let mut fresh = Vec::new();
                 for card in richos_core::media_moments::all(&state_root) {
                     if seen.insert(card.id.clone()) {
                         let item = card.item();
                         drop(app.emit("rich://rich-file", &item));
-                        app.state::<std::sync::Arc<crate::phone::PhoneRuntime>>().question_changed(&item);
+                        fresh.push(item);
                     }
                 }
                 for row in richos_core::rich_files::all(&state_root) {
                     if seen.insert(row.id.clone()) {
                         let item = item(&row);
                         drop(app.emit("rich://rich-file", &item));
-                        app.state::<std::sync::Arc<crate::phone::PhoneRuntime>>().question_changed(&item);
+                        fresh.push(item);
                     }
+                }
+                for item in in_order(fresh) {
+                    app.state::<std::sync::Arc<crate::phone::PhoneRuntime>>().card_attached(&item);
                 }
             }
         })
@@ -231,8 +235,22 @@ pub fn start(app: AppHandle) {
         .unwrap_or_else(|error| eprintln!("[richos] the file cards cannot be watched: {error}"));
 }
 
+/// Cards that came at once, in the order the conversation shows them in. A transcript stays above
+/// the recording it was made before.
+fn in_order(mut cards: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    cards.sort_by_key(|card| card["createdAt"].as_u64());
+    cards
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cards_that_came_at_once_reach_the_phone_in_the_order_of_the_conversation() {
+        let card = |id: &str, at: u64| serde_json::json!({"id": id, "createdAt": at});
+        let ids: Vec<_> = super::in_order(vec![card("recording", 20), card("transcript", 10)]).into_iter().map(|c| c["id"].clone()).collect();
+        assert_eq!(ids, ["transcript", "recording"]);
+    }
+
     use richos_core::entity::{Entity, EntityId, EntityRegistry};
     use richos_core::ledger::Ledger;
     use richos_core::spine::Spine;

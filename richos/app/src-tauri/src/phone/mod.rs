@@ -1704,6 +1704,13 @@ impl PhoneRuntime {
             drop(self.hub.publish("message",cursor,row.to_string()));
         }
     }
+    /// A card Rich or Stu just put in the conversation. It is new, so it goes where the
+    /// conversation stands. A place counted from the projection is behind the live rows, which
+    /// also count what the phone sent: the card then hid above messages already read.
+    pub fn card_attached(&self, item: &serde_json::Value) {
+        send_card(&self.hub, item);
+    }
+
     pub fn bridge_refresh(&self) {
         if let Some(running) = self.running.lock().unwrap().as_ref() {
             running.bridge.refresh();
@@ -1836,6 +1843,14 @@ fn forget_a_lapsed_subscription(devices: &device::DeviceDesk, subscription: &pus
     }
 }
 
+fn send_card(hub: &stream::PhoneHub, item: &serde_json::Value) {
+    if let Some(mut row) = rows::row_from_item(item) {
+        let cursor = hub.next_cursor();
+        row["cursor"] = serde_json::json!(cursor);
+        drop(hub.publish("message", cursor, row.to_string()));
+    }
+}
+
 /// What [`PhoneRuntime::push_reply`] takes out of the lock before it does any network work.
 ///
 /// A struct rather than a tuple of five, so the thing that makes the lock's scope a BLOCK is
@@ -1870,6 +1885,21 @@ mod tests {
     /// (Ray's nightly 66 and 67 walks). The runtime's hub, as a running channel has it: the
     /// `threads` frame is published on the one live stream, under the newest cursor (no row is
     /// opened), in the list shape the `hello` uses.
+    #[test]
+    fn a_new_file_card_comes_after_what_the_phone_already_shows() {
+        let hub = super::stream::PhoneHub::new();
+        hub.set_live(true);
+        hub.seed_cursor(4);
+        // Two messages sent from the phone count twice live, once in the projection.
+        for _ in 0..4 { hub.next_cursor(); }
+        let mut rx = hub.subscribe();
+        super::send_card(&hub, &serde_json::json!({"kind":"rich_file","id":"f","turnId":"t2","threadId":"thr","createdAt":2,
+            "file":{"id":"f","name":"Hall.png","exists":true}}));
+        let frame = rx.try_recv().unwrap();
+        let row: serde_json::Value = serde_json::from_str(&frame.data).unwrap();
+        assert_eq!((frame.cursor, row["cursor"].as_u64(), row["kind"].as_str()), (9, Some(9), Some("file")));
+    }
+
     #[test]
     fn a_new_or_renamed_conversation_goes_out_to_the_phone_as_a_threads_frame() {
         let hub = stream::PhoneHub::new();

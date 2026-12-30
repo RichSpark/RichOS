@@ -37,17 +37,14 @@ pub(crate) fn ids() -> Vec<&'static String> {
 }
 
 pub(crate) fn routed(choice: &str) -> Option<&str> {
-    if choice == "select_chart" { return Some("select-chart"); }
     choice.strip_prefix("show_control:").filter(|id| controls().contains_key(*id))
 }
 
 pub(crate) fn tool() -> Value {
-    let mut options = ids().into_iter().map(String::as_str).collect::<Vec<_>>();
-    options.push("select-chart");
     json!({
-        "name":TOOL, "description":"Offer a Show me button for one RichOS setting or select-chart for a chart to TextEdit request. Nothing opens or changes until the person chooses. No screen or setting values are read.",
+        "name":TOOL, "description":"Offer a Show me button for one RichOS setting. Nothing opens or changes until the person chooses. No screen or setting values are read.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["id"],
-            "properties":{"id":{"type":"string","enum":options}}},
+            "properties":{"id":{"type":"string","enum":ids()}}},
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
     })
 }
@@ -136,9 +133,6 @@ pub(crate) fn location(id: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn lookup(id: &str) -> Option<Target> {
-    if id == "select-chart" {
-        return Some(Target { id:id.into(), panel:"chart".into(), selector:String::new(), line:None, steps:false, form:None });
-    }
     let id = id.to_owned();
     let [panel, selector, _] = controls().get(&id)?.clone();
     Some(Target {
@@ -162,7 +156,7 @@ mod tests {
         let ids = &tool()["inputSchema"]["properties"]["id"]["enum"];
         for id in ids.as_array().unwrap() {
             let reply = offer(json!({"id":id})).unwrap();
-            if id == "select-chart" { assert!(reply["setting_path"].is_null()); } else { assert!(reply["setting_path"].as_str().unwrap().contains(" > ")); }
+            assert!(reply["setting_path"].as_str().unwrap().contains(" > "));
             let payload = json!({"block":{"type":"tool_result","content":[{"type":"text","text":reply.to_string()}]}});
             assert_eq!(target(&payload).unwrap().id, id.as_str().unwrap());
         }

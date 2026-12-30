@@ -43,6 +43,7 @@ window.RichSettings = (function () {
   var accounts = null; // { open(), paint() }, "Claude accounts" for everyone (round 18, accounts.js)
   var cleaner = null;
   var glanceCapture = null;
+  var vision = null; // { open(), paint(), onOpen() }, "RichVision" (round 173, vision-settings.js)
   var richpass = null;
   var dictation = null; // { open(), paint() }, "Dictation" for everyone once it is there (round 19, dictation.js)
   var instructions = null; // { open(), paint(), onOpen() }, "Your instructions" (round 36 screen 1, your-instructions.js)
@@ -655,6 +656,11 @@ window.RichSettings = (function () {
         glanceCapture.open();
       }, "set-richglance-capture-state"));
     }
+    if (vision) {
+      doors.push(buildDisclosureRow("set-vision-open", "RichVision", function () {
+        vision.open();
+      }, "set-vision-state"));
+    }
     if (phonePairing) {
       doors.push(buildDisclosureRow("set-phone-open", "Use Rich from your phone", function () {
         phonePairing.open();
@@ -868,6 +874,7 @@ window.RichSettings = (function () {
     if (dictation && dictation.paint && menuEl.querySelector("#set-dictation-open")) dictation.paint();
     if (cleaner && cleaner.paint) cleaner.paint();
     if (glanceCapture) glanceCapture.paint();
+    if (vision) vision.paint();
     if (richpass && richpass.paint) richpass.paint();
     if (instructions && instructions.paint && menuEl.querySelector("#set-instructions-open")) instructions.paint();
     if (searchFolders && searchFolders.paint && menuEl.querySelector("#set-search-folders-open")) searchFolders.paint();
@@ -942,6 +949,8 @@ window.RichSettings = (function () {
     // the user can change in their own files while this menu is shut. Each is one local read.
     if (terminalSetup && terminalSetup.onOpen) terminalSetup.onOpen();
     if (gitName && gitName.onOpen) gitName.onOpen();
+    // AND RICHVISION: a time the person allowed can have run out while this menu was shut.
+    if (vision && vision.onOpen) vision.onOpen();
     // AND CODEX, for the same reason: it can be installed, signed in or out while this menu is
     // shut, so whether the switch can be turned on is read when the menu opens (one
     // `codex_reviews_status`: Codex's own `login status`, a few milliseconds, no network).
@@ -1291,6 +1300,9 @@ window.RichSettings = (function () {
     registerRichPass: function(host){richpass=host || null;rebuild();},
     registerCleaner: function(host){cleaner=host || null;rebuild();},
     registerGlanceCapture: function (host) { glanceCapture = host || null; rebuild(); },
+    /** "RichVision" (round 173): whether Rich may use the Mac without asking and until when.
+     *  `vision-settings.js` registers it once the app answers `vision_allowed`. */
+    registerVision: function (host) { vision = host || null; rebuild(); },
     registerDictation: function (host) { dictation = host || null; rebuild(); },
     /** "Your instructions" (round 36 screen 1): `host.open()` opens the sheet, `host.paint()` writes
      *  the row's plain line, `host.onOpen()` re-reads the file as the menu opens.
