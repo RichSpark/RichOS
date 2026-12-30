@@ -135,3 +135,28 @@ actor HubLikeStream: EventStreamTransport {
         _ = try await host.dispatch(.backgrounded(at: 4))
     }
 }
+
+extension ReopenAfterHelloTests {
+    @Test func recentChatPagesDoNotTurnTheHelloIntoAReplayCursor() async throws {
+        let frame = #"{"thread_id":"other","messages":[],"more":false}"#
+        let stream = HubLikeStream(cursor: 0, live: ["id: 0\nevent: recent\ndata: \(frame)\n\n"])
+        let network = NetworkEffects(transport: LifecycleMac(), stream: stream, identities: PairedMemoryIdentityStore(),
+                                     clock: FixedClock(ms: 5), sleep: Waits(instant: true).sleep)
+        let host = try await host(network)
+        let data = Data(#"{"chats":[{"id":"other","title":"Second chat","company":"Acme","company_id":"acme"}]}"#.utf8)
+        let directory = try CoreJSON.decode(ChatFrame.self, from: data)
+        _ = try await host.dispatch(.chat(.snapshot(["chats"], directory, "thr_5c1e", nil)))
+        _ = try await host.dispatch(.foregrounded(at: 1))
+        #expect(await becomes { (try? await host.currentState().book?.loaded.contains("other")) == true })
+        let first = try #require(await stream.opened.first)
+        #expect(first.target.contains("recent=20"))
+        _ = try await host.dispatch(.backgrounded(at: 2))
+        _ = try await host.dispatch(.foregrounded(at: 3))
+        #expect(await becomes { await stream.opened.count == 2 })
+        let second = try #require(await stream.opened.last)
+        #expect(!second.target.contains("recent="))
+        #expect(!second.target.contains("since="))
+        #expect(await stream.heldForTheKeepAlive == 0)
+        _ = try await host.dispatch(.backgrounded(at: 4))
+    }
+}

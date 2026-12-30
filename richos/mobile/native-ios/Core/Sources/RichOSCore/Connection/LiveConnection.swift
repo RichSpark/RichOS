@@ -330,7 +330,9 @@ public actor LiveConnection {
     }
 
     private func apply(_ event: SSEParser.Event) async throws {
-        if let id = event.id {
+        // Recent pages are part of the opening snapshot. The Mac never puts them
+        // in its replay log, even when their SSE id matches the hub cursor.
+        if event.event != "recent", let id = event.id {
             lastFrameID = id
             lastFrameIsHello = event.event == "hello"
         }
