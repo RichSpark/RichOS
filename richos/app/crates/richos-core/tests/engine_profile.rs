@@ -192,7 +192,8 @@ fn the_provider_is_told_which_claude_account_it_spends() {
     let environment = |profile: &EngineProfile| {
         let mut command = std::process::Command::new("/fictional/provider");
         command.env("RICHOS_CLAUDE_ACCOUNT", "9").env("RICHOS_CLAUDE_HOME", "/fictional/inherited")
-            .env("RICHOS_CLAUDE_ACCOUNT_DIR", "/fictional/inherited-account");
+            .env("RICHOS_CLAUDE_ACCOUNT_DIR", "/fictional/inherited-account")
+            .env("RICHOS_CLAUDE_ORIGINAL_CONFIG_DIR", "/fictional/inherited-original");
         profile.configure(&mut command, Path::new("/fictional/provider"), "fictional-session", &f.0.join("scope.json"));
         command.get_envs().map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|v| v.to_string_lossy().to_string())))
             .collect::<BTreeMap<_, _>>()
@@ -210,7 +211,9 @@ fn the_provider_is_told_which_claude_account_it_spends() {
     assert_eq!(two["CLAUDE_CONFIG_DIR"].as_deref(), folder.to_str());
     // **One machine-wide Claude home whichever account is spent** (2026-10-28): Account 1's folder,
     // the app's own CLAUDE_CONFIG_DIR else ~/.claude, never the added account's and never inherited.
-    let machine = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from)
+    let original = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
+    assert_eq!(two["RICHOS_CLAUDE_ORIGINAL_CONFIG_DIR"].as_deref(), original.as_deref().and_then(|p| p.to_str()));
+    let machine = original.map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude"));
     for (lease, env) in [("no account", &none), ("Account 1", &one), ("Account 2", &two)] {
         assert_eq!(env["RICHOS_CLAUDE_HOME"].as_deref(), machine.to_str(), "{lease}: the engine's home is Account 1's");

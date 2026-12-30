@@ -1047,6 +1047,11 @@ impl EngineProfile {
         if let Some(home) = machine_claude_home() {
             command.env("RICHOS_CLAUDE_HOME", home);
         }
+        // Preserve the app's explicit override separately. Even setting the default
+        // path explicitly changes the login item Claude Code looks up for Account 1.
+        if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+            command.env("RICHOS_CLAUDE_ORIGINAL_CONFIG_DIR", dir);
+        }
         if let Some(folder) = self.claude_account.as_ref().and_then(|a| a.folder.as_ref()) {
             command.env("CLAUDE_CONFIG_DIR", folder).env("RICHOS_CLAUDE_ACCOUNT_DIR", folder);
         }
